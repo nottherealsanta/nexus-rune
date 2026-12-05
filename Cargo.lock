@@ -1755,6 +1755,7 @@ name = "nexus-rune"
 version = "0.1.0"
 dependencies = [
  "js-sys",
+ "libc",
  "rune",
  "rune-kit",
  "serde",

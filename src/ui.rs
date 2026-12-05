@@ -1,0 +1,614 @@
+//! The view: NSH's desktop shell drawn with Rune.
+//!
+//! ```text
+//! ┌ top bar: panel toggle, Sessions/Files/Git ─────────────────────── Record, right panel ┐
+//! │rail│ sessions sidebar │ tab strip                                                    │
+//! │    │ + New session    │ timeline (one reading column)                                │
+//! │    │ Search ⌘K        │                                                              │
+//! │    │ rows …           │ approvals / questions, composer card, location line          │
+//! │    │ Show archived    │                                                              │
+//! └────┴──────────────────┴──────────────────────────────────────────────────────────────┘
+//! ```
+
+use rune::{El, Icon, KeyEvent, Key, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, Spinner, TextArea};
+use serde_json::Value;
+
+use crate::app::{self, LeftTab, State};
+use crate::fmt;
+use crate::icons as ic;
+use crate::model::{Approval, Conn, Question, Session};
+use crate::rows::{self, Item, Row, Thought, ToolItem, ToolState};
+use crate::theme::{Tokens, agent_color, composer_kit, kit, prose, tokens};
+
+const TOP_H: f32 = 48.0;
+const RAIL_W: f32 = 40.0;
+const LEFT_W: f32 = 272.0;
+const STRIP_H: f32 = 32.0;
+const COLUMN: f32 = 946.0;
+
+const BASE: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
+const BASE_MED: TextStyle = TextStyle::new(14.0, 500.0).lh(20.0);
+const META: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).features("'tnum' 1");
+const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
+const MONO: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0).mono();
+const ARG: TextStyle = TextStyle::new(12.0, 400.0).lh(20.0).mono();
+const RAIL_COUNT: TextStyle = TextStyle::new(10.0, 400.0).lh(12.0).mono().features("'tnum' 1");
+
+pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
+    let dark = s.dark.unwrap_or_else(|| cx.system_dark());
+    let k = kit(dark);
+    let t = tokens(dark);
+    let inset = cx.titlebar_inset();
+    let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark).key("rail"));
+    if s.left_open { body = body.child(left_sidebar(s, k, t, dark).key("left")); }
+    body = body.child(centre(s, k, t, dark).key("centre"));
+    col().w_full().h_full().fill(t.canvas)
+        .child(top_bar(s, t, inset).key("top"))
+        .child(body)
+}
+
+// ------------------------------------------------------------------------------------------ pieces
+
+fn glyph(i: &'static Icon, size: f32, c: rune::Color) -> El { icon(i, size).color(c) }
+
+/// A square icon button (NSH's `IconButton`): 32 px, 3 px radius, row-selected fill when selected.
+fn icon_button(i: &'static Icon, label: &str, size: f32, selected: bool, t: &Tokens) -> El {
+    let b = el().size(size, size).radius(3.0).center().role("button").label(label.to_owned()).help(label.to_owned())
+        .child(glyph(i, 16.0, if selected { t.text } else { t.muted }));
+    if selected { b.fill(t.row_selected) } else { b.hover_fill(t.hover) }
+}
+
+fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
+    let toggle = icon_button(&ic::PANEL_LEFT, "Toggle left sidebar", 32.0, false, t)
+        .on_press(|s: &mut State| s.left_open = !s.left_open);
+    let mut left = row().center_y().gap(2.0).child(el().w(RAIL_W).center().child(toggle));
+    if s.left_open {
+        let tab = |which: LeftTab, i: &'static Icon, label: &str| {
+            icon_button(i, label, 32.0, s.left_tab == which, t).key(label.to_owned())
+                .on_press(move |s: &mut State| s.left_tab = which)
+        };
+        left = left.w(LEFT_W + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).child(
+            row().gap(2.0).padding(2.0).radius(3.0).fill(t.raised)
+                .child(tab(LeftTab::Sessions, &ic::SESSIONS, "Sessions"))
+                .child(tab(LeftTab::Files, &ic::FILES, "Files"))
+                .child(tab(LeftTab::Git, &ic::BRANCH, "Git")),
+        );
+    }
+    let waiting = s.model.selected().is_some_and(|id| s.model.attention(id));
+    let mut right = row().center_y().gap(4.0).px(8.0);
+    if waiting {
+        right = right.child(row().key("waiting").gap(4.0).center_y().pr(4.0)
+            .child(text("◆").font(BASE).color(t.accent))
+            .child(text("waiting for you").font(BASE).color(t.accent)));
+    }
+    if let Conn::Offline(_) | Conn::Connecting = s.conn {
+        let (word, c) = if s.conn == Conn::Connecting { ("connecting", t.muted) } else { ("offline", t.error) };
+        right = right.child(text(word).font(BASE).color(c).key("conn"));
+    }
+    right = right
+        .child(el().key("record").h(28.0).px(8.0).radius(3.0).center().hover_fill(t.hover).role("button").label("Record")
+            .child(text("Record").font(BASE).color(t.muted)))
+        .child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, false, t).key("right"));
+    row().w_full().h(TOP_H).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border).window_drag()
+        .pl(if inset > 0.0 { inset + 8.0 } else { 0.0 })
+        .child(left.key("left"))
+        .child(el().grow(1.0).key("gap"))
+        .child(right.key("actions"))
+}
+
+// ------------------------------------------------------------------------------------- project rail
+
+fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+    let m = &s.model;
+    let minute = (s.now / 60.0) as i64;
+    memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark), || {
+        let labels = m.project_labels();
+        let mut tiles = col().w_full().pb(8.0);
+        for p in m.ordered_projects() {
+            let counts = m.project_counts(&p.id);
+            let current = s.project.as_deref() == Some(p.id.as_str());
+            let label_color = if current { t.highlight } else if m.project_active(&p.id, s.now) { t.text.alpha(0.7) } else { t.muted.alpha(0.6) };
+            let tones = [t.violet, t.info, t.success, t.text];
+            let corner = |i: usize| {
+                let n = counts[i];
+                text(if n == 0 { " ".to_owned() } else if n > 9 { "*".to_owned() } else { n.to_string() }).font(RAIL_COUNT).color(tones[i])
+            };
+            let names = ["attention", "unread", "running", "idle"];
+            let detail = names.iter().enumerate().map(|(i, w)| format!("{} {w}", counts[i])).collect::<Vec<_>>().join(", ");
+            let pid = p.id.clone();
+            let mut tile = col().key(p.id.clone()).w_full().items_center().py(8.0).role("button")
+                .label(format!("{} · {detail}", p.name)).help(format!("{}\n{detail}", p.name)).focus_selected(current)
+                .child(row().w_full().px(4.0).justify_between().child(corner(0)).child(corner(1)))
+                .child(text(labels.get(&p.id).cloned().unwrap_or_default()).font(BASE_MED).color(label_color))
+                .child(row().w_full().px(4.0).justify_between().child(corner(2)).child(corner(3)))
+                .on_press(move |s: &mut State| app::press_project(s, pid.clone()));
+            if counts.iter().all(|n| *n == 0) { tile = tile.child(el().w(12.0).h(1.0).fill(t.border.alpha(0.5))); }
+            tile = if current { tile.fill(t.row_selected) } else { tile.hover_fill(t.hover) };
+            tiles = tiles.child(tile);
+        }
+        let foot = |i: &'static Icon, label: &str| {
+            el().key(label.to_owned()).w_full().h(36.0).center().hover_fill(t.hover).role("button").label(label.to_owned()).help(label.to_owned())
+                .child(glyph(i, 16.0, t.muted))
+        };
+        let _ = k;
+        col().w(RAIL_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
+            .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(tiles))
+            .child(col().key("foot").w_full().pb(8.0)
+                .child(foot(&ic::GAUGE, "Provider usage"))
+                .child(foot(&ic::PLUS, "Add project"))
+                .child(foot(&ic::SETTINGS, "Settings")))
+    })
+}
+
+// --------------------------------------------------------------------------------- sessions sidebar
+
+fn left_sidebar(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+    let pane = match s.left_tab {
+        LeftTab::Sessions => sessions_pane(s, k, t, dark),
+        LeftTab::Files | LeftTab::Git => col().w_full().padding(16.0)
+            .child(text(if s.left_tab == LeftTab::Files { "Files" } else { "Git" }).font(BASE_MED).color(t.text))
+            .child(text("Not part of the Rune experiment yet.").font(BASE).color(t.muted).wrap()),
+    };
+    col().w(LEFT_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border).child(pane.key(format!("{:?}", s.left_tab as u8)))
+}
+
+fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+    let m = &s.model;
+    let minute = (s.now / 60.0) as i64;
+    let sel = m.selected().map(str::to_owned);
+    memo("sessions", (m.version, s.project.clone(), sel.clone(), s.show_archived, minute, s.worktrees.len(), dark), || {
+        let new_row = row().key("new").w_full().h(32.0).px(10.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover)
+            .role("button").label("New session")
+            .child(glyph(&ic::PLUS, 16.0, t.muted))
+            .child(text("New session").font(BASE).color(t.muted))
+            .on_press_tx(|s: &mut State, tx: &mut Tx| app::start_new(s, tx));
+        let search = row().key("search").w_full().h(32.0).px(10.0).gap(8.0).center_y().radius(3.0)
+            .fill(t.panel).border(1.0, t.border.alpha(0.6)).hover_fill(t.hover).role("button").label("Search sessions")
+            .child(glyph(&ic::SEARCH, 14.0, t.muted))
+            .child(text("Search sessions").font(BASE).color(t.muted).grow(1.0).truncate())
+            .child(text("⌘K").font(META).color(t.muted));
+        let head = col().key("head").w_full().px(12.0).py(8.0).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(new_row).child(search);
+
+        let mut list = col().w_full().pb(8.0);
+        let roots = s.project.as_deref().map(|p| m.roots_of(p, s.show_archived)).unwrap_or_default();
+        if roots.is_empty() {
+            list = list.child(text(if s.show_archived { "No archived sessions" } else { "No sessions yet" }).font(BASE).color(t.muted).key("empty").padding(16.0));
+        }
+        let mut was_archived = false;
+        for ses in roots {
+            if ses.archived && !was_archived {
+                list = list.child(el().key("archived-rule").w_full().h(1.0).my(4.0).fill(t.border));
+            }
+            was_archived = ses.archived;
+            list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), k, t));
+        }
+        let foot = row().key("foot").w_full().px(12.0).py(8.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+            .child(row().h(32.0).px(10.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover).role("button").label("Show archived")
+                .fill(if s.show_archived { t.row_selected } else { rune::Color::TRANSPARENT })
+                .child(glyph(&ic::ARCHIVE, 16.0, if s.show_archived { t.violet } else { t.muted }))
+                .child(text("Show archived").font(BASE).color(t.text))
+                .on_press(|s: &mut State| { s.show_archived = !s.show_archived; s.model.bump(); }));
+        col().w_full().h_full()
+            .child(head)
+            .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
+            .child(foot)
+    })
+}
+
+fn status_slot(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
+    let m = &s.model;
+    if m.attention(id) { text("◆").font(BASE).color(t.accent) }
+    else if m.busy(id) { Spinner::new().size(12.0).color(t.text).build(k) }
+    else { glyph(&ic::SESSIONS, 14.0, t.muted) }
+}
+
+fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) -> El {
+    let m = &s.model;
+    let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
+    let mut line2 = row().w_full().h(20.0).pl(24.0).gap(4.0).center_y();
+    if let Some(b) = s.branch_of(&ses.project_id, &ses.directory) {
+        line2 = line2.child(text(format!("⌥ {b}")).font(META).color(t.muted).truncate().shrink().min_w(0.0));
+    }
+    line2 = line2.child(el().grow(1.0)).child(text(fmt::rel_time(ses.updated, s.now)).font(META).color(t.muted));
+    let kids = m.children_of(&ses.id).len();
+    if kids > 0 {
+        line2 = line2.child(text(format!(" · {kids}")).font(META).color(t.muted)).child(glyph(&ic::SESSION, 12.0, t.muted));
+    }
+    let id = ses.id.clone();
+    let state = if m.attention(&ses.id) { "needs your input" } else if m.busy(&ses.id) { "running" } else { "idle" };
+    let r = col().key(ses.id.clone()).w_full().min_h(44.0).px(14.0).py(6.0).role("button").label(format!("{title}, {state}")).focus_selected(selected)
+        .child(row().w_full().h(20.0).gap(8.0).center_y()
+            .child(el().w(16.0).center().child(status_slot(s, &ses.id, k, t)))
+            .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if selected { t.highlight } else { t.text })
+                .truncate().grow(1.0).shrink().min_w(0.0)))
+        .child(line2)
+        .on_press(move |s: &mut State| app::open_session(s, id.clone()));
+    if selected { r.fill(t.row_selected) } else { r.hover_fill(t.hover) }
+}
+
+// ------------------------------------------------------------------------------------------- centre
+
+fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+    col().grow(1.0).min_w(0.0).h_full().fill(t.canvas)
+        .child(tab_strip(s, k, t).key("strip"))
+        .child(timeline(s, k, t, dark).key("timeline-box"))
+        .child(dock(s, k, t, dark).key("dock"))
+}
+
+fn tab_strip(s: &State, k: &Kit, t: &Tokens) -> El {
+    let m = &s.model;
+    let sel = m.selected();
+    let mut tabs = row().gap(4.0).center_y().grow(1.0).shrink().min_w(0.0);
+    for id in &s.tabs {
+        let Some(ses) = m.sessions.get(id) else { continue };
+        let active = sel == Some(id.as_str());
+        let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
+        let status = if m.attention(id) { text("◆").font(BASE).color(t.accent) }
+            else if m.busy(id) { Spinner::new().size(11.0).color(t.text).build(k) }
+            else { text("·").font(BASE).color(t.muted) };
+        let (open_id, close_id) = (id.clone(), id.clone());
+        let tab = row().key(id.clone()).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y()
+            .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
+            .child(row().grow(1.0).min_w(0.0).h_full().px(10.0).gap(6.0).center_y().role("tab").label(title.clone()).focus_selected(active)
+                .child(el().w(14.0).center().child(status))
+                .child(text(title).font(if active { BASE_MED } else { BASE }).color(if active { t.text } else { t.muted }).truncate().shrink().min_w(0.0))
+                .on_press(move |s: &mut State| app::open_session(s, open_id.clone())))
+            .child(el().w(24.0).h_full().center().role("button").label("Close tab")
+                .child(glyph(&ic::X, 14.0, t.muted))
+                .on_press(move |s: &mut State| app::close_tab(s, &close_id)));
+        tabs = tabs.child(tab);
+    }
+    if sel.is_none() {
+        tabs = tabs.child(row().key("new-tab").w(220.0).h(STRIP_H).px(10.0).center_y().fill(t.canvas)
+            .child(text("New session").font(BASE_MED).color(t.text)));
+    }
+    tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("New session")
+        .child(glyph(&ic::PLUS, 14.0, t.muted))
+        .on_press_tx(|s: &mut State, tx: &mut Tx| app::start_new(s, tx)));
+    row().w_full().h(STRIP_H + 1.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(tabs.key("tabs"))
+        .child(el().key("more").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("Group menu")
+            .child(text("⋯").font(BASE).color(t.muted)))
+}
+
+// ----------------------------------------------------------------------------------------- timeline
+
+fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+    let m = &s.model;
+    let body = match &m.view {
+        None => empty_state(s, t),
+        Some(v) if !v.loaded => col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)),
+        Some(v) => {
+            let name = |r: &str| s.model_name(r);
+            let rows = rows::build(m, v, &name);
+            let mut c = col().w_full();
+            if v.more { c = c.child(text("Older messages are not shown here.").font(META).color(t.faint).key("more").px(16.0).pb(8.0)); }
+            if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
+            if rows.is_empty() && v.error.is_none() {
+                c = c.child(text("No messages yet. Say what you want done.").font(PROSE).color(t.muted).key("empty").px(16.0));
+            }
+            let base = (m.version, s.ui_version, s.open_tools.len(), dark);
+            for (i, r) in rows.iter().enumerate() {
+                let live = if r.live() { m.stream_version } else { 0 };
+                let first = i == 0;
+                c = c.child(memo(format!("row:{}", r.key()), (base, live, first), || row_view(s, r, first, k, t, dark)).key(r.key().to_owned()));
+            }
+            c
+        }
+    };
+    col().key("timeline").w_full().grow(1.0).shrink().min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: true }).scroll_edge_fade(12.0)
+        .child(col().w_full().items_center().px(32.0).pt(16.0).pb(24.0).child(col().w_full().max_w(COLUMN).child(body)))
+}
+
+fn empty_state(s: &State, t: &Tokens) -> El {
+    let project = s.project.as_ref().and_then(|p| s.model.projects.get(p));
+    let (title, hint) = match (&s.conn, project) {
+        (Conn::Live, Some(p)) => (format!("New session in {}", p.name), format!("Work starts in {}.", fmt::home_path(&p.path, &s.home))),
+        (Conn::Live, None) => ("No project".to_owned(), "Add a project to start.".to_owned()),
+        (Conn::Connecting, _) => ("Connecting…".to_owned(), "Waiting for Nexus Core.".to_owned()),
+        (Conn::Offline(_), _) => ("Nexus Core is not reachable".to_owned(), "Start it with `nexus daemon start`.".to_owned()),
+    };
+    col().w_full().pt(120.0).px(16.0).gap(6.0)
+        .child(text(title).font(TextStyle::new(20.0, 600.0).lh(28.0)).color(t.text))
+        .child(text(hint).font(BASE).color(t.muted))
+}
+
+fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {
+    row().w_full().gap(10.0).padding(12.0).radius(4.0).fill(t.panel).border(1.0, color.alpha(0.5))
+        .child(el().w(3.0).h(16.0).radius(2.0).fill(color))
+        .child(text(msg).font(BASE).color(t.text).wrap().shrink())
+}
+
+fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) -> El {
+    match r {
+        Row::User { text: body, pasted, meta, .. } => {
+            let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
+            if *pasted > 0 {
+                content = content.child(row().gap(6.0).child(el().px(8.0).py(2.0).radius(3.0).fill(t.raised)
+                    .child(text(if *pasted == 1 { "[Pasted text]".to_owned() } else { format!("[{pasted} pasted texts]") }).font(MONO).color(t.text))));
+            }
+            if !body.is_empty() { content = content.child(text(body.clone()).font(PROSE).color(t.text).wrap().selectable(true)); }
+            col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0)
+                .child(row().w_full().px(16.0).py(10.0).gap(12.0).items_start().fill(t.band).border_sides([0.0, 0.0, 0.0, 2.0], t.border_strong)
+                    .child(content)
+                    .child(text(meta.clone()).font(META).color(t.muted).pt(3.0)))
+        }
+        Row::Notice { text: body, .. } => row().w_full().px(16.0).py(6.0).gap(8.0)
+            .child(text("ⓘ").font(BASE).color(t.info))
+            .child(text(fmt::preview(fmt::first_line(body), 200)).font(BASE).color(t.muted).truncate().shrink().min_w(0.0)),
+        Row::Text { text: body, live, .. } => {
+            let md = Markdown::new((*body).to_owned()).style(prose(dark).clone()).selectable(true).wrap_code(true).streaming(*live).build(k).w_full();
+            col().w_full().px(16.0).py(6.0).child(md)
+        }
+        Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
+        Row::Activity { key, items, running, summary, .. } => activity(s, key, items, *running, summary, k, t),
+        Row::Footer { text: f, .. } => row().w_full().px(16.0).pt(4.0).pb(8.0).justify_end()
+            .child(text(f.clone()).font(META).color(t.muted).truncate()),
+    }
+}
+
+fn thought_row(s: &State, th: &Thought, t: &Tokens) -> El {
+    let key = th.key.clone();
+    let open = s.is_open(&th.key, th.running);
+    let preview = th.text.trim().lines().next().unwrap_or_default().replace("**", "");
+    let mut head = row().w_full().min_h(24.0).gap(6.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
+        .label(format!("Thought, {}", if open { "collapse" } else { "expand" }))
+        .child(el().w(16.0).center().child(glyph(&ic::DIAMOND, 12.0, t.muted)))
+        .child(text(if th.running { "Thinking" } else { "Thought" }).font(BASE).color(t.muted));
+    if !open && !preview.is_empty() {
+        head = head.child(text("·").font(BASE).color(t.muted))
+            .child(text(preview).font(BASE.italic()).color(t.muted).truncate().shrink().min_w(0.0).grow(1.0));
+    }
+    let head = head.on_press(move |s: &mut State| s.toggle(&key));
+    let mut c = col().w_full().child(head);
+    if open {
+        c = c.child(text(th.text.trim().to_owned()).font(BASE.italic()).color(t.muted).wrap().selectable(true).pl(22.0).pr(16.0).py(4.0));
+    }
+    c
+}
+
+fn activity(s: &State, key: &str, items: &[Item], running: bool, summary: &str, k: &Kit, t: &Tokens) -> El {
+    let open = s.is_open(key, running);
+    let k2 = key.to_owned();
+    let mut head = row().w_full().min_h(28.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
+        .label(format!("{summary}, {}", if open { "collapse" } else { "expand" }))
+        .child(el().w(16.0).mr(4.0).center().child(text(if open { "⏷" } else { "⏵" }).font(META).color(t.muted)))
+        .child(text(summary.to_owned()).font(BASE).color(if running { t.secondary } else { t.secondary }).truncate().shrink());
+    if running { head = head.child(el().w(8.0)).child(Spinner::new().size(10.0).color(t.muted).build(k)); }
+    let head = head.on_press(move |s: &mut State| s.toggle(&k2));
+    let mut c = col().w_full().px(16.0).py(6.0).child(head);
+    if open {
+        // A running group keeps its last five members unless opened on purpose.
+        let hidden = if running && !s.toggled.contains(key) { items.len().saturating_sub(5) } else { 0 };
+        let mut list = col().w_full().ml(7.0).pl(14.0).mt(2.0).border_sides([0.0, 0.0, 0.0, 1.0], t.border.alpha(0.5));
+        if hidden > 0 { list = list.child(text(format!("… {hidden} earlier")).font(META).color(t.muted).key("earlier").pl(4.0)); }
+        for item in &items[hidden..] {
+            let el = match item {
+                Item::Tool(tool) => tool_row(s, tool, k, t),
+                Item::Thought(th) => thought_row(s, th, t),
+            };
+            list = list.child(el.key(item.key().to_owned()));
+        }
+        c = c.child(list);
+    }
+    c
+}
+
+fn verb_icon(name: &str) -> &'static Icon {
+    match name {
+        "read" => &ic::READ,
+        "edit" | "patch" | "write" => &ic::EDIT,
+        n if n.starts_with("bash") => &ic::SHELL,
+        n if n.starts_with("web_") || n == "firecrawl" || n.starts_with("browser_") => &ic::WEB,
+        "grep" | "glob" | "search" => &ic::SEARCH,
+        "ask" => &ic::ASK,
+        "session" | "fork" => &ic::SESSION,
+        _ => &ic::CODE,
+    }
+}
+
+fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
+    let open = s.open_tools.contains(&tool.key);
+    let mark = match tool.state {
+        ToolState::Running => Spinner::new().size(11.0).color(t.text).build(k),
+        ToolState::Error => text("✕").font(BASE).color(t.muted),
+        ToolState::Done => glyph(verb_icon(tool.name), 12.0, t.muted),
+    };
+    let arg = rows::tool_arg(tool.name, tool.args);
+    let key = tool.key.clone();
+    let mut head = row().w_full().min_h(24.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
+        .label(format!("{} {}", tool.name, match tool.state { ToolState::Running => "running", ToolState::Error => "failed", ToolState::Done => "done" }))
+        .child(el().w(16.0).mr(4.0).center().child(mark))
+        .child(text(rows::verb(tool.name)).font(BASE).color(t.secondary));
+    if !arg.is_empty() { head = head.child(el().w(8.0)).child(text(arg).font(ARG).color(t.secondary).truncate_middle().shrink().min_w(0.0)); }
+    if tool.state == ToolState::Error { head = head.child(el().grow(1.0)).child(text("failed").font(MONO).color(t.muted).pr(8.0)); }
+    let head = head.on_press(move |s: &mut State| { if !s.open_tools.remove(&key) { s.open_tools.insert(key.clone()); } });
+    let mut c = col().w_full().child(head);
+    if open {
+        let mut detail = col().w_full().gap(6.0).pl(20.0).pr(16.0).pb(6.0);
+        if tool.name == "bash" {
+            let v: Value = serde_json::from_str(tool.args).unwrap_or(Value::Null);
+            let cmd = v.get("command").and_then(Value::as_str).unwrap_or_default();
+            detail = detail.child(text(format!("$ {cmd}")).font(MONO).color(t.text).wrap().selectable(true));
+        } else if tool.diff.is_none() {
+            detail = detail.child(text(clip(&pretty(tool.args), 4000)).font(MONO).color(t.secondary).wrap().selectable(true));
+        }
+        if let Some(d) = tool.diff { detail = detail.child(diff_view(d, t)); }
+        if let Some(out) = tool.output.filter(|o| !o.is_empty() && tool.diff.is_none()) {
+            detail = detail.child(text(clip(out, 12000)).font(MONO).color(if tool.state == ToolState::Error { t.error } else { t.secondary }).wrap().selectable(true));
+        }
+        c = c.child(detail);
+    }
+    c
+}
+
+fn diff_view(d: &str, t: &Tokens) -> El {
+    let mut c = col().w_full().radius(4.0).clip_rounded(4.0).fill(t.panel).py(4.0);
+    for line in d.lines().take(400) {
+        let (bg, fg) = if line.starts_with('+') && !line.starts_with("+++") { (t.add_bg, t.success) }
+            else if line.starts_with('-') && !line.starts_with("---") { (t.del_bg, t.error) }
+            else if line.starts_with("@@") { (t.panel, t.info) }
+            else { (t.panel, t.secondary) };
+        c = c.child(row().w_full().px(10.0).fill(bg).child(text(line.to_owned()).font(MONO).color(fg)));
+    }
+    c
+}
+
+// ------------------------------------------------------------------------------------- composer dock
+
+/// Approvals, questions and the composer: everything the user answers, in one place at the bottom.
+fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+    let m = &s.model;
+    let id = m.selected().map(str::to_owned);
+    let mut c = col().w_full().max_w(COLUMN).gap(10.0);
+    if let Some(id) = &id {
+        for a in m.approvals.values().filter(|a| &a.session_id == id) { c = c.child(approval_card(a, k, t)); }
+        for q in m.questions.values().filter(|q| &q.session_id == id) { c = c.child(question_card(s, q, k, t)); }
+    }
+    if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
+    c = c.child(composer(s, id.as_deref(), t, dark).key("composer-card"));
+    col().w_full().items_center().px(32.0).pb(10.0).pt(4.0).child(c)
+}
+
+fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
+    let title = a.title.clone().unwrap_or_else(|| format!("Allow {}?", a.tool));
+    let detail = match a.args.get("command").and_then(Value::as_str) {
+        Some(cmd) => cmd.to_owned(),
+        None => clip(&serde_json::to_string_pretty(&a.args).unwrap_or_default(), 1500),
+    };
+    let (a1, a2, a3) = (a.clone(), a.clone(), a.clone());
+    let mut buttons = row().gap(8.0)
+        .child(Button::new("Allow").variant(ButtonVariant::Contrast).control_size(ControlSize::Small)
+            .on_press(move |s: &mut State| app::reply_approval(s, &a1, "allow", None)).build(k).key(format!("allow-{}", a.id)));
+    if a.grantable {
+        buttons = buttons.child(Button::new("Allow for session").variant(ButtonVariant::Outline).control_size(ControlSize::Small)
+            .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", Some("session"))).build(k).key(format!("grant-{}", a.id)));
+    }
+    buttons = buttons.child(Button::new("Deny").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
+        .on_press(move |s: &mut State| app::reply_approval(s, &a3, "deny", None)).build(k).key(format!("deny-{}", a.id)));
+    let mut card = col().key(format!("approval-{}", a.id)).w_full().gap(10.0).padding(14.0).radius(4.0).fill(t.raised)
+        .border(1.0, t.border).border_sides([0.0, 0.0, 0.0, 3.0], t.accent)
+        .child(row().gap(8.0).center_y().child(text("◆").font(BASE).color(t.accent)).child(text(title).font(BASE_MED).color(t.text)));
+    if let Some(r) = &a.reason { card = card.child(text(r.clone()).font(BASE).color(t.secondary).wrap()); }
+    card.child(col().w_full().padding(10.0).radius(4.0).fill(t.panel).child(text(detail).font(MONO).color(t.text).wrap().selectable(true)))
+        .child(buttons)
+}
+
+fn question_card(s: &State, q: &Question, k: &Kit, t: &Tokens) -> El {
+    let mut card = col().key(format!("question-{}", q.id)).w_full().gap(12.0).padding(14.0).radius(4.0).fill(t.raised)
+        .border_sides([0.0, 0.0, 0.0, 3.0], t.accent);
+    for item in &q.items {
+        let key = (q.id.clone(), item.id.clone());
+        let picked = s.picks.get(&key).cloned().unwrap_or_default();
+        let mut opts = col().w_full().gap(2.0);
+        for o in &item.options {
+            let on = picked.contains(&o.id);
+            let (key, oid, multiple) = (key.clone(), o.id.clone(), item.multiple);
+            opts = opts.child(row().key(format!("opt-{}-{}-{}", q.id, item.id, o.id)).w_full().gap(10.0).center_y().px(10.0).py(6.0).radius(3.0)
+                .fill(if on { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover).role(if multiple { "checkbox" } else { "radio" }).checked(on)
+                .child(text(if on { "◉" } else { "○" }).font(BASE).color(if on { t.accent } else { t.faint }))
+                .child(text(o.label.clone()).font(BASE).color(t.text).wrap().shrink())
+                .on_press(move |s: &mut State| {
+                    let e = s.picks.entry(key.clone()).or_default();
+                    if multiple { if let Some(i) = e.iter().position(|x| *x == oid) { e.remove(i); } else { e.push(oid.clone()); } }
+                    else { *e = vec![oid.clone()]; }
+                }));
+        }
+        card = card.child(text(item.question.clone()).font(BASE_MED).color(t.text).wrap()).child(opts);
+    }
+    let q2 = q.clone();
+    card.child(TextArea::new(&s.answer).placeholder("Add context, or type your own answer").auto_grow(1, 4).on_edit(|s: &mut State| &mut s.answer).build(k).key(format!("answer-{}", q.id)))
+        .child(row().child(Button::new("Answer").variant(ButtonVariant::Contrast).control_size(ControlSize::Small)
+            .on_press(move |s: &mut State| app::answer_question(s, &q2)).build(k).key(format!("submit-{}", q.id))))
+}
+
+fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
+    let m = &s.model;
+    let ses = id.and_then(|id| m.sessions.get(id));
+    let busy = id.is_some_and(|id| m.busy(id));
+    let empty = s.draft.text.trim().is_empty();
+    let hint = if ses.is_none() { "Message to start a new session" }
+        else if busy { "Type a message… Enter steer · Tab queue · Alt+Enter interrupt" }
+        else { "Type a message…" };
+    let area = TextArea::new(&s.draft).plain().placeholder(hint).auto_grow(1, 9).label("Message")
+        .on_edit(|s: &mut State| &mut s.draft)
+        .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            // Enter sends, Shift+Enter is a new line (as in the TUI and NSH).
+            if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.alt { app::send_prompt(s, tx); return true; }
+            false
+        })
+        .build(composer_kit(dark)).key("composer").w_full();
+
+    // Agent · model provider · effort, then context use, mic and send/stop.
+    let (agent, model_ref, effort) = match ses {
+        Some(x) => (x.agent.clone(), x.model.clone(), x.effort.clone()),
+        None => ("build".to_owned(), String::new(), String::new()),
+    };
+    let dot = || text("·").font(META).color(t.muted.alpha(0.6));
+    let pick = |label: El| row().h(28.0).px(6.0).gap(6.0).center_y().radius(3.0).hover_fill(t.hover).child(label);
+    let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y()
+        .child(pick(text(rows::capitalise(if agent.is_empty() { "build" } else { &agent })).font(BASE).color(agent_color(t, &agent))).key("agent"));
+    if !model_ref.is_empty() {
+        let name = s.model_name(&model_ref);
+        let provider = s.catalog.get(&model_ref).map(|c| c.provider.clone()).unwrap_or_else(|| model_ref.split('/').next().unwrap_or_default().to_owned());
+        selectors = selectors.child(dot().key("d1")).child(pick(row().gap(6.0).center_y()
+            .child(text(name).font(BASE).color(t.text))
+            .child(text(provider).font(BASE).color(t.muted))).key("model"));
+    }
+    if !effort.is_empty() {
+        selectors = selectors.child(dot().key("d2")).child(pick(text(effort).font(BASE).color(t.text)).key("effort"));
+    }
+    let mut controls = row().w_full().h(28.0).center_y().gap(4.0).child(selectors.key("selectors"));
+    if let Some((used, window)) = id.and_then(|id| s.context.get(id)).filter(|c| c.0 > 0) {
+        let pct = if window > &0 { format!(" · {}%", (100.0 * *used as f64 / *window as f64).round()) } else { String::new() };
+        controls = controls.child(text(format!("{}{pct}", fmt::count(*used))).font(BASE.features("'tnum' 1")).color(t.muted).px(6.0).key("usage"));
+    }
+    let round = |key: &str| el().key(key.to_owned()).size(28.0, 28.0).radius(3.0).center().role("button");
+    controls = controls.child(round("mic").label("Dictate into composer").fill(t.raised).hover_fill(t.hover).child(glyph(&ic::MIC, 16.0, t.secondary)));
+    let send = if busy && empty {
+        round("stop").label("Interrupt").fill(t.text).child(el().size(10.0, 10.0).radius(2.0).fill(t.canvas))
+            .on_press(|s: &mut State| app::interrupt(s))
+    } else {
+        let can = !empty && !s.sending;
+        round("send").label("Send message").disabled(!can).fill(if can { t.text } else { t.raised })
+            .child(glyph(&ic::ARROW_UP, 16.0, if can { t.canvas } else { t.secondary }))
+            .on_press_tx(app::send_prompt)
+    };
+    controls = controls.child(send);
+
+    let card = col().w_full().px(20.0).pt(16.0).pb(10.0).radius(4.0).fill(t.card).border(1.0, t.border)
+        .child(area).child(el().h(10.0)).child(controls);
+
+    // The location line: folder and branch on the left, the running timer on the right.
+    let project = s.project.as_ref().and_then(|p| m.projects.get(p));
+    let dir = ses.map(|x| x.directory.clone()).filter(|d| !d.is_empty()).or_else(|| project.map(|p| p.path.clone())).unwrap_or_default();
+    let mut place = fmt::home_path(&dir, &s.home);
+    if let Some(b) = ses.and_then(|x| s.branch_of(&x.project_id, &x.directory)).or_else(|| project.and_then(|p| s.branch_of(&p.id, &p.path))) {
+        place = format!("{place} ⌥ {b}");
+    }
+    let mut line = row().w_full().h(28.0).px(21.0).center_y().child(text(place).font(MONO).color(t.muted).truncate().shrink().min_w(0.0).key("place"))
+        .child(el().grow(1.0).key("gap"));
+    if busy {
+        // The running turn's start, else the last user message (NSH's WorkingRow).
+        let since = m.view.as_ref().and_then(|v| {
+            v.turns.iter().rev().find(|x| x.status == "running").map(|x| x.started)
+                .or_else(|| v.messages.iter().rev().find(|x| x.role == "user").map(|x| x.created))
+        });
+        let word = since.map_or("Working".to_owned(), |at| format!("Working · {}", fmt::duration((s.now - at).max(0.0))));
+        line = line.child(text(word).font(MONO).color(t.secondary).key("working"));
+    }
+    col().w_full().child(card).child(line)
+}
+
+fn pretty(args: &str) -> String {
+    serde_json::from_str::<Value>(args).ok().and_then(|v| serde_json::to_string_pretty(&v).ok()).unwrap_or_else(|| args.to_owned())
+}
+
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { return s.to_owned(); }
+    let cut: String = s.chars().take(max).collect();
+    format!("{cut}… [{} more characters]", s.chars().count() - max)
+}

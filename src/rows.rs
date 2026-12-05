@@ -1,0 +1,449 @@
+//! The timeline as NSH builds it (`buildStableRows` and `groupActivities` in nexus-nsh/src/ui/timeline.tsx):
+//! user bands, assistant text, runs of tool calls and thoughts folded into one activity row, and a footer
+//! closing each finished turn. Pure: no UI, so it is tested here.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::Value;
+
+use crate::fmt;
+use crate::model::{Message, Model, Part, Turn, View};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ToolState { Running, Done, Error }
+
+#[derive(Debug)]
+pub struct ToolItem<'a> {
+    pub key: String,
+    pub id: &'a str,
+    pub name: &'a str,
+    pub args: &'a str,
+    pub state: ToolState,
+    pub output: Option<&'a str>,
+    pub diff: Option<&'a str>,
+    /// Still arriving on the stream (not a stored message yet).
+    pub live: bool,
+}
+
+#[derive(Debug)]
+pub struct Thought<'a> {
+    pub key: String,
+    pub text: &'a str,
+    pub running: bool,
+}
+
+#[derive(Debug)]
+pub enum Item<'a> {
+    Tool(ToolItem<'a>),
+    Thought(Thought<'a>),
+}
+
+impl Item<'_> {
+    pub fn key(&self) -> &str { match self { Item::Tool(t) => &t.key, Item::Thought(t) => &t.key } }
+    fn live(&self) -> bool { match self { Item::Tool(t) => t.live, Item::Thought(t) => t.running } }
+}
+
+#[derive(Debug)]
+pub enum Row<'a> {
+    User { key: &'a str, text: String, pasted: usize, meta: String },
+    Notice { key: &'a str, text: &'a str },
+    Text { key: String, text: &'a str, live: bool },
+    Thought(Thought<'a>),
+    Activity { key: String, items: Vec<Item<'a>>, running: bool, live: bool, summary: String },
+    Footer { key: String, text: String },
+}
+
+impl Row<'_> {
+    pub fn key(&self) -> &str {
+        match self {
+            Row::User { key, .. } | Row::Notice { key, .. } => key,
+            Row::Text { key, .. } | Row::Activity { key, .. } | Row::Footer { key, .. } => key,
+            Row::Thought(t) => &t.key,
+        }
+    }
+    /// Changes with the live stream, not only with the model's version.
+    pub fn live(&self) -> bool {
+        match self {
+            Row::Text { live, .. } | Row::Activity { live, .. } => *live,
+            Row::Thought(t) => t.running,
+            _ => false,
+        }
+    }
+}
+
+fn is_notice(text: &str) -> bool {
+    ["[Nexus notice", "[Nexus recovery", "[Notification", "→ Background Shell Done:"].iter().any(|p| text.starts_with(p))
+}
+
+fn user_text(m: &Message) -> (String, usize) {
+    let mut text = String::new();
+    let mut pasted = 0;
+    for p in &m.parts {
+        match p {
+            Part::Text { collapsed: true, .. } => pasted += 1,
+            Part::Text { text: t, .. } => { if !text.is_empty() { text.push('\n'); } text.push_str(t); }
+            _ => {}
+        }
+    }
+    (text, pasted)
+}
+
+/// Count nouns in first-seen order; edits count the files they touch.
+pub fn activity_summary(items: &[Item]) -> String {
+    let mut order: Vec<&str> = Vec::new();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut files: HashSet<String> = HashSet::new();
+    for item in items {
+        let noun = match item {
+            Item::Thought(_) => "thought",
+            Item::Tool(t) => match t.name {
+                "bash" => "command",
+                "read" => "read",
+                "edit" | "patch" | "write" => {
+                    let v: Value = serde_json::from_str(t.args).unwrap_or(Value::Null);
+                    files.insert(v.get("path").and_then(Value::as_str).map_or_else(|| t.id.to_owned(), str::to_owned));
+                    "edit"
+                }
+                "code" => "cell",
+                "ask" => "question",
+                "web_search" => "search",
+                "web_fetch" | "firecrawl" => "page",
+                "session" => "session",
+                "fork" => "fork",
+                _ => "tool",
+            },
+        };
+        if !counts.contains_key(noun) { order.push(noun); }
+        *counts.entry(noun).or_default() += 1;
+    }
+    if let Some(n) = counts.get_mut("edit") { *n = files.len().max(1); }
+    order.iter().map(|noun| fmt::plural(counts[noun], noun)).collect::<Vec<_>>().join(", ")
+}
+
+/// One turn's footer facts, from its messages and summaries.
+struct TurnMeta {
+    models: Vec<String>,
+    tools: usize,
+    usage: Option<(u64, u64, u64, u64)>,
+    unknown: bool,
+    duration: f64,
+    finished: Option<f64>,
+    running: bool,
+}
+
+fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy: bool, name: &dyn Fn(&str) -> String) -> TurnMeta {
+    let start = starts[n];
+    let last = n + 1 == starts.len();
+    let end = if last { msgs.len() } else { starts[n + 1] };
+    let from = msgs[start].seq;
+    let to = if last { i64::MAX } else { msgs[starts[n + 1]].seq };
+    let group: Vec<&Turn> = turns.iter().filter(|t| t.start_seq + 1 >= from && t.start_seq + 1 < to).collect();
+    let mut models = Vec::new();
+    let (mut input, mut cached, mut output, mut reasoning, mut known, mut unknown) = (0, 0, 0, 0, 0, false);
+    let window = &msgs[start..end];
+    let mut end_time = window.last().map_or(msgs[start].created, |m| m.created);
+    for t in &group {
+        if let Some(f) = t.finished { end_time = end_time.max(f); }
+        for r in &t.requests {
+            if !r.model.is_empty() {
+                let m = name(&r.model);
+                if !models.contains(&m) { models.push(m); }
+            }
+            match r.usage {
+                Some(u) => { known += 1; input += u.input; cached += u.cached; output += u.output; reasoning += u.reasoning; }
+                None if !r.running => unknown = true,
+                None => {}
+            }
+            if !r.running { end_time = end_time.max(r.time); }
+        }
+    }
+    let mut ids = HashSet::new();
+    for m in window {
+        for p in &m.parts { if let Part::ToolCall { id, .. } = p { ids.insert(id.as_str()); } }
+    }
+    TurnMeta {
+        models,
+        tools: ids.len(),
+        usage: (known > 0).then_some((input, cached, output, reasoning)),
+        unknown,
+        duration: end_time - msgs[start].created,
+        finished: group.last().and_then(|t| t.finished),
+        running: busy && last,
+    }
+}
+
+fn footer_text(m: &TurnMeta, fallback_model: &str) -> String {
+    let mut seg: Vec<String> = Vec::new();
+    if !m.models.is_empty() { seg.push(m.models.join(" → ")); }
+    else if !fallback_model.is_empty() && fallback_model != "default" { seg.push(fallback_model.to_owned()); }
+    seg.push(format!("{} tool{}", m.tools, if m.tools == 1 { "" } else { "s" }));
+    if let Some((i, c, o, r)) = m.usage {
+        seg.push(format!("{}i", fmt::count(i)));
+        seg.push(format!("{}o", fmt::count(o)));
+        seg.push(format!("{}r", fmt::count(r)));
+        if i > 0 { seg.push(format!("{}%c", (100.0 * c as f64 / i as f64).round())); }
+    } else if m.unknown {
+        seg.push("usage unknown".into());
+    }
+    seg.push(fmt::duration(m.duration));
+    if let Some(f) = m.finished { let c = fmt::clock(f); if !c.is_empty() { seg.push(c); } }
+    seg.join(" · ")
+}
+
+/// The timeline rows of the open session, live stream included. `name` gives a model ref's display name.
+pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String) -> Vec<Row<'a>> {
+    let sid = v.session_id.as_str();
+    let busy = model.busy(sid);
+    let msgs = &v.messages;
+    let mut results: HashMap<&str, (&str, bool, Option<&str>)> = HashMap::new();
+    for m in msgs {
+        for p in &m.parts {
+            if let Part::ToolResult { call_id, output, is_error, diff } = p { results.insert(call_id, (output, *is_error, diff.as_deref())); }
+        }
+    }
+    // Turn starts: user messages that are not notices, handoffs or steers inside a turn.
+    let mut starts = Vec::new();
+    for (i, m) in msgs.iter().enumerate() {
+        if m.role != "user" { continue; }
+        let (text, _) = user_text(m);
+        let d = m.delivery.as_deref();
+        if is_notice(&text) || d == Some("handoff") || (d == Some("steer") && !starts.is_empty()) { continue; }
+        starts.push(i);
+    }
+    let fallback = model.sessions.get(sid).map(|s| name(&s.model)).unwrap_or_default();
+    let metas: Vec<TurnMeta> = (0..starts.len()).map(|n| turn_meta(msgs, &starts, n, &v.turns, busy, name)).collect();
+
+    let mut flat: Vec<Row<'a>> = Vec::new();
+    let mut turn_at = 0usize;
+    for (mi, msg) in msgs.iter().enumerate() {
+        match msg.role.as_str() {
+            "user" => {
+                let (text, pasted) = user_text(msg);
+                if is_notice(&text) {
+                    if let Some(Part::Text { text, .. }) = msg.parts.iter().find(|p| matches!(p, Part::Text { .. })) {
+                        flat.push(Row::Notice { key: &msg.id, text });
+                    }
+                } else {
+                    let steer = msg.delivery.as_deref() == Some("steer") && turn_at > 0;
+                    let n = if steer { turn_at - 1 } else { turn_at };
+                    if !steer && starts.contains(&mi) { turn_at += 1; }
+                    let mut meta: Vec<String> = Vec::new();
+                    if let Some(d) = msg.delivery.as_deref().filter(|d| *d == "steer" || *d == "queued") { meta.push(d.to_owned()); }
+                    if let Some(o) = msg.origin.as_deref().filter(|o| *o != "user") { meta.push(format!("via {}", capitalise(o))); }
+                    meta.push(format!("#{}", n + 1));
+                    let c = fmt::clock(msg.created);
+                    if !c.is_empty() { meta.push(c); }
+                    flat.push(Row::User { key: &msg.id, text, pasted, meta: meta.join(" · ") });
+                }
+            }
+            "assistant" => {
+                for (i, p) in msg.parts.iter().enumerate() {
+                    let key = format!("{}-{i}", msg.id);
+                    match p {
+                        Part::Text { text, .. } if !text.trim().is_empty() => flat.push(Row::Text { key, text, live: false }),
+                        Part::Reasoning(text) => flat.push(Row::Thought(Thought { key, text, running: false })),
+                        Part::ToolCall { id, name, arguments } => {
+                            let res = results.get(id.as_str());
+                            let state = match res {
+                                Some((_, true, _)) => ToolState::Error,
+                                Some(_) => ToolState::Done,
+                                None if busy => ToolState::Running,
+                                None => ToolState::Done,
+                            };
+                            flat.push(Row::Activity { key: format!("tool:{id}"), items: vec![Item::Tool(ToolItem {
+                                key: format!("tool:{id}"), id, name, args: arguments, state,
+                                output: res.map(|r| r.0), diff: res.and_then(|r| r.2), live: false,
+                            })], running: false, live: false, summary: String::new() });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        // A finished turn's footer follows its last message.
+        let next_starts = msgs.get(mi + 1).is_none() || starts.contains(&(mi + 1));
+        if turn_at > 0 && next_starts {
+            let meta = &metas[turn_at - 1];
+            if !meta.running { flat.push(Row::Footer { key: format!("footer:{sid}:{turn_at}"), text: footer_text(meta, &fallback) }); }
+        }
+    }
+    if let Some(st) = model.streaming.get(sid) {
+        if !st.reasoning.trim().is_empty() {
+            flat.push(Row::Thought(Thought { key: format!("stream-r:{sid}"), text: &st.reasoning, running: true }));
+        }
+        if !st.text.is_empty() { flat.push(Row::Text { key: format!("stream-t:{sid}"), text: &st.text, live: true }); }
+        for (id, name, args) in &st.tools {
+            flat.push(Row::Activity { key: format!("tool:{id}"), items: vec![Item::Tool(ToolItem {
+                key: format!("tool:{id}"), id, name, args, state: ToolState::Running, output: None, diff: None, live: true,
+            })], running: true, live: true, summary: String::new() });
+        }
+    }
+    group(flat, busy)
+}
+
+/// Runs of tool calls and thoughts become one activity row; a run of only thoughts stays as thought rows.
+fn group(flat: Vec<Row<'_>>, busy: bool) -> Vec<Row<'_>> {
+    let mut out = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
+    fn flush<'a>(items: &mut Vec<Item<'a>>, out: &mut Vec<Row<'a>>, running_tail: bool) {
+        if items.is_empty() { return; }
+        if items.iter().all(|i| matches!(i, Item::Thought(_))) {
+            out.extend(items.drain(..).map(|i| match i { Item::Thought(t) => Row::Thought(t), Item::Tool(_) => unreachable!() }));
+            return;
+        }
+        let running = running_tail || items.iter().any(|i| match i {
+            Item::Thought(t) => t.running,
+            Item::Tool(t) => t.state == ToolState::Running,
+        });
+        let summary = if running { "Working".to_owned() } else { activity_summary(items) };
+        let live = items.iter().any(Item::live);
+        out.push(Row::Activity { key: format!("group:{}", items[0].key()), items: std::mem::take(items), running, live, summary });
+    }
+    for row in flat {
+        match row {
+            Row::Activity { items: mut it, .. } => items.append(&mut it),
+            Row::Thought(t) => items.push(Item::Thought(t)),
+            other => { flush(&mut items, &mut out, false); out.push(other); }
+        }
+    }
+    flush(&mut items, &mut out, busy);
+    out
+}
+
+pub fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// The label and icon name a tool row shows (NSH's `VERB` and `verbIcon`).
+pub fn verb(name: &str) -> String {
+    match name {
+        "bash" => "Shell".into(),
+        "read" => "Read".into(),
+        "edit" | "patch" => "Edit".into(),
+        "write" => "Write".into(),
+        "code" => "Code".into(),
+        "ask" => "Ask".into(),
+        "web_search" => "Search".into(),
+        "web_fetch" => "Fetch".into(),
+        "firecrawl" => "Firecrawl".into(),
+        "fork" => "Fork".into(),
+        "browser_exec" => "Browser".into(),
+        "browser_screenshot" => "Screenshot".into(),
+        other => capitalise(other),
+    }
+}
+
+/// The argument a tool row shows in mono (NSH's `toolArg`).
+pub fn tool_arg(name: &str, args: &str) -> String {
+    let v: Value = serde_json::from_str(args).unwrap_or(Value::Null);
+    if !v.is_object() { return String::new(); }
+    let st = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let first = |k: &str| fmt::preview(v.get(k).and_then(Value::as_str).unwrap_or_default().lines().next().unwrap_or_default(), 80);
+    match name {
+        "edit" | "write" | "read" => st("path"),
+        "patch" => v.get("patch").and_then(Value::as_str).and_then(|p| {
+            p.lines().find_map(|l| ["*** Update File: ", "*** Add File: ", "*** Delete File: "].iter().find_map(|h| l.strip_prefix(h)).map(str::to_owned))
+        }).unwrap_or_default(),
+        "bash" => first("command"),
+        "code" => String::new(),
+        "firecrawl" => [st("action"), st("url")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" "),
+        "ask" => v.pointer("/questions/0/question").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        "fork" | "session" => { let t = first("title"); if t.is_empty() { first("prompt") } else { t } }
+        "browser_exec" => fmt::preview(v.get("code").and_then(Value::as_str).unwrap_or_default().lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim(), 80),
+        "browser_screenshot" => if v.get("full") == Some(&Value::Bool(true)) { "full page".into() } else { String::new() },
+        _ => ["pattern", "path", "query", "url", "name"].iter().find_map(|k| v.get(*k).and_then(Value::as_str)).unwrap_or_default().to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Model, Request, Turn, Usage};
+    use serde_json::json;
+
+    fn model_with(messages: Value, busy: bool) -> Model {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0}],
+            "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": if busy { "busy" } else { "idle" }, "model": "x/m"}],
+            "running": [], "approvals": [], "questions": []
+        }));
+        m.select(Some("s".into()));
+        m.apply_history("s", &json!({"messages": messages, "turns": []}));
+        m
+    }
+
+    fn call(id: &str, name: &str, args: Value) -> Value {
+        json!({"type": "tool_call", "id": id, "name": name, "arguments": args.to_string()})
+    }
+
+    #[test]
+    fn tools_and_thoughts_fold_into_one_activity_row_with_a_footer() {
+        let mut m = model_with(json!([
+            {"id": "u1", "seq": 1, "role": "user", "created": 100.0, "parts": [{"type": "text", "text": "hi"}]},
+            {"id": "a1", "seq": 2, "role": "assistant", "created": 101.0, "parts": [
+                {"type": "reasoning", "summary": "Look first"},
+                call("c1", "bash", json!({"command": "ls"})),
+                call("c2", "edit", json!({"path": "a.rs"})),
+                call("c3", "edit", json!({"path": "a.rs"})),
+            ]},
+            {"id": "t1", "seq": 3, "role": "tool", "created": 102.0, "parts": [
+                {"type": "tool_result", "call_id": "c1", "output": "ok"},
+                {"type": "tool_result", "call_id": "c2", "output": "ok"},
+                {"type": "tool_result", "call_id": "c3", "output": "ok"}]},
+            {"id": "a2", "seq": 4, "role": "assistant", "created": 110.0, "parts": [{"type": "text", "text": "Done."}]},
+        ]), false);
+        m.view.as_mut().unwrap().turns = vec![Turn { id: "t".into(), status: "completed".into(), started: 100.0, finished: Some(112.0), start_seq: 0,
+            requests: vec![Request { model: "x/m".into(), usage: Some(Usage { input: 2000, cached: 1000, output: 50, reasoning: 0 }), running: false, time: 112.0 }] }];
+        let v = m.view.as_ref().unwrap();
+        let rows = build(&m, v, &|r: &str| r.rsplit('/').next().unwrap().to_uppercase());
+        let kinds: Vec<&str> = rows.iter().map(|r| match r {
+            Row::User { .. } => "user", Row::Activity { .. } => "activity", Row::Text { .. } => "text",
+            Row::Footer { .. } => "footer", Row::Thought(_) => "thought", Row::Notice { .. } => "notice",
+        }).collect();
+        assert_eq!(kinds, ["user", "activity", "text", "footer"]);
+        let Row::Activity { summary, items, running, .. } = &rows[1] else { panic!() };
+        assert_eq!(summary, "1 thought, 1 command, 1 edit");
+        assert_eq!(items.len(), 4);
+        assert!(!running);
+        let Row::User { meta, .. } = &rows[0] else { panic!() };
+        assert!(meta.starts_with("#1"));
+        let Row::Footer { text, .. } = &rows[3] else { panic!() };
+        assert!(text.starts_with("M · 3 tools · 2.0Ki · 50o · 0r · 50%c · 12s"), "{text}");
+    }
+
+    #[test]
+    fn a_running_turn_has_an_open_working_group_and_no_footer() {
+        let m = model_with(json!([
+            {"id": "u1", "seq": 1, "role": "user", "created": 100.0, "parts": [{"type": "text", "text": "hi"}]},
+            {"id": "a1", "seq": 2, "role": "assistant", "created": 101.0, "parts": [call("c1", "read", json!({"path": "x"}))]},
+        ]), true);
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r: &str| r.to_owned());
+        assert_eq!(rows.len(), 2);
+        let Row::Activity { summary, running, .. } = &rows[1] else { panic!() };
+        assert!(running);
+        assert_eq!(summary, "Working");
+    }
+
+    #[test]
+    fn rail_labels_and_counts() {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "a", "name": "nexus", "created": 1.0}, {"id": "b", "name": "notes", "created": 2.0}, {"id": "c", "name": "no", "created": 3.0}],
+            "sessions": [
+                {"id": "s1", "project_id": "a", "status": "busy"},
+                {"id": "s2", "project_id": "a", "status": "idle"},
+                {"id": "s3", "project_id": "a", "status": "idle"},
+                {"id": "k", "project_id": "a", "parent_id": "s3", "status": "idle"}],
+            "running": [], "questions": [],
+            "approvals": [{"id": "ap", "session_id": "k", "tool": "bash", "args": {}}]
+        }));
+        let l = m.project_labels();
+        assert_eq!((l["a"].as_str(), l["b"].as_str(), l["c"].as_str()), ("N", "NT", "N2"));
+        assert_eq!(m.project_counts("a"), [1, 0, 1, 1]);
+    }
+}

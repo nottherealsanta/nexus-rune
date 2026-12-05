@@ -5,9 +5,9 @@
 
 use std::sync::OnceLock;
 
-use rune::Color;
 use rune::color::hex;
-use rune_kit::Kit;
+use rune::{Color, TextStyle};
+use rune_kit::{Kit, MarkdownStyle};
 
 #[derive(Clone, Copy)]
 pub struct Tokens {
@@ -34,6 +34,13 @@ pub struct Tokens {
     pub add_bg: Color,
     pub del_bg: Color,
     pub violet: Color,
+    /// Peak text: the selected session title and the current project's rail label.
+    pub highlight: Color,
+    /// NSH's `surface.band` (user messages) and `surface.phone_card` (the composer card), from nexus-nsh/theme-void.toml.
+    pub band: Color,
+    pub card: Color,
+    /// Agent colour slots, in `interface/theme.toml` order: amber, blue, violet, green, teal, rose, sky, gold.
+    pub agents: [Color; 8],
 }
 
 fn c(s: &str) -> Color { hex(s).expect("theme colour") }
@@ -50,6 +57,8 @@ pub fn tokens(dark: bool) -> &'static Tokens {
             active: c("#242424"), selection: c("#2c2824"),
             success: c("#8fc46a"), warning: c("#e0af68"), error: c("#f27d8f"), info: c("#7aa7f0"),
             add_bg: c("#1c2a1a"), del_bg: c("#2e1b20"), violet: c("#a78bfa"),
+            highlight: c("#ffffff"), band: c("#242424"), card: c("#1c1c1c"),
+            agents: ["#d18a38", "#5c9cf5", "#a78bfa", "#86b97a", "#55b9a5", "#dc8295", "#69b7d5", "#c9a94a"].map(c),
         })
     } else {
         LIGHT.get_or_init(|| Tokens {
@@ -60,6 +69,8 @@ pub fn tokens(dark: bool) -> &'static Tokens {
             active: c("#ffffff"), selection: c("#e8d0b9"),
             success: c("#2f7a1f"), warning: c("#8a5d00"), error: c("#c0283f"), info: c("#2a5fc4"),
             add_bg: c("#e1f0dc"), del_bg: c("#f8e1e4"), violet: c("#6743ae"),
+            highlight: c("#111111"), band: c("#ffffff"), card: c("#ffffff"),
+            agents: ["#905200", "#2459ac", "#6743ae", "#396a30", "#126d5d", "#9a405a", "#23687f", "#735d0c"].map(c),
         })
     }
 }
@@ -95,6 +106,53 @@ pub fn kit(dark: bool) -> &'static Kit {
         p.hover = t.row_selected.alpha(0.6);
         p.pressed = t.row_selected;
         p.bg_accent = t.accent;
+        k.ty.ui = TextStyle::new(14.0, 400.0).lh(20.0);
+        k.ty.ui_medium = TextStyle::new(14.0, 500.0).lh(20.0);
         k
     })
+}
+
+/// The kit with NSH's composer text (16 on a 24 line), for the composer's text area.
+pub fn composer_kit(dark: bool) -> &'static Kit {
+    static KITS: [OnceLock<Kit>; 2] = [const { OnceLock::new() }; 2];
+    KITS[dark as usize].get_or_init(|| {
+        let mut k = kit(dark).clone();
+        k.ty.ui = TextStyle::new(16.0, 400.0).lh(24.0);
+        k
+    })
+}
+
+/// Assistant prose as NSH sets it: 16 on 24, headings 20/18/17/16 semibold, code 14 on 22 in mono.
+pub fn prose(dark: bool) -> &'static MarkdownStyle {
+    static STYLES: [OnceLock<MarkdownStyle>; 2] = [const { OnceLock::new() }; 2];
+    STYLES[dark as usize].get_or_init(|| {
+        let t = tokens(dark);
+        MarkdownStyle::from_kit(kit(dark))
+            .text(t.text)
+            .muted(t.secondary)
+            .link(t.accent)
+            .body_font(TextStyle::new(16.0, 400.0).lh(24.0))
+            .heading_font(1, TextStyle::new(20.0, 600.0).lh(28.0))
+            .heading_font(2, TextStyle::new(18.0, 600.0).lh(24.0))
+            .heading_font(3, TextStyle::new(17.0, 600.0).lh(24.0))
+            .heading_font(4, TextStyle::new(16.0, 600.0).lh(24.0))
+            .code_block_font(TextStyle::new(14.0, 400.0).lh(22.0).mono())
+            .code_block(t.panel, t.panel)
+            .inline_code_bg(t.panel)
+            .rule(t.border)
+    })
+}
+
+/// NSH's agent colour: a pinned slot, else a hash of the name over the slots no pin takes.
+pub fn agent_color(t: &Tokens, name: &str) -> Color {
+    const SLOTS: [&str; 8] = ["amber", "blue", "violet", "green", "teal", "rose", "sky", "gold"];
+    const PINS: [(&str, &str); 5] = [("orchestrate", "amber"), ("build", "blue"), ("quick", "green"), ("scout", "teal"), ("fork", "sky")];
+    let key = name.to_lowercase();
+    let slot = PINS.iter().find(|(n, _)| *n == key).map(|(_, s)| *s).unwrap_or_else(|| {
+        let mut hash: u32 = 0x811c9dc5;
+        for b in key.bytes() { hash = (hash ^ b as u32).wrapping_mul(0x01000193); }
+        let start = hash as usize % SLOTS.len();
+        (0..SLOTS.len()).map(|i| SLOTS[(start + i) % SLOTS.len()]).find(|s| !PINS.iter().any(|(_, p)| p == s)).unwrap_or("blue")
+    });
+    t.agents[SLOTS.iter().position(|s| *s == slot).unwrap_or(1)]
 }

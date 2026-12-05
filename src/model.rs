@@ -15,6 +15,7 @@ pub struct Project {
     pub path: String,
     pub position: i64,
     pub status: String,
+    pub created: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -32,6 +33,7 @@ pub struct Session {
     pub updated: f64,
     pub last_user: f64,
     pub directory: String,
+    pub created: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -104,6 +106,59 @@ pub struct View {
     pub error: Option<String>,
     /// Tool names and arguments a finished call's result belongs to, by call id.
     pub calls: HashMap<String, (String, String)>,
+    /// Turn summaries (`turns` in the open bundle, then `turn.summary` events), oldest first.
+    pub turns: Vec<Turn>,
+}
+
+/// Token usage of one request; `None` on a request is unknown, never zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Usage {
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+    pub reasoning: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Request {
+    pub model: String,
+    pub usage: Option<Usage>,
+    pub running: bool,
+    pub time: f64,
+}
+
+/// A turn summary (`GET …/open` `turns`, `turn.summary`).
+#[derive(Clone, Debug, Default)]
+pub struct Turn {
+    pub id: String,
+    pub status: String,
+    pub started: f64,
+    pub finished: Option<f64>,
+    pub start_seq: i64,
+    pub requests: Vec<Request>,
+}
+
+fn usage_of(v: &Value) -> Option<Usage> {
+    let u = v.as_object()?;
+    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+    Some(Usage { input: n("input"), cached: n("cached"), output: n("output"), reasoning: n("reasoning") })
+}
+
+pub fn turn_of(v: &Value) -> Turn {
+    let started = f(v, "started");
+    Turn {
+        id: s(v, "id"),
+        status: s(v, "status"),
+        started,
+        finished: v.get("finished").and_then(Value::as_f64),
+        start_seq: v.get("start_seq").and_then(Value::as_i64).unwrap_or(0),
+        requests: v["requests"].as_array().into_iter().flatten().map(|r| Request {
+            model: s(r, "model"),
+            usage: usage_of(&r["usage"]),
+            running: r.get("status").and_then(Value::as_str) == Some("running"),
+            time: r.get("finished").and_then(Value::as_f64).or_else(|| r.get("started").and_then(Value::as_f64)).unwrap_or(started),
+        }).collect(),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,6 +209,7 @@ pub fn project_of(v: &Value) -> Project {
         path: s(v, "path"),
         position: v.get("position").and_then(Value::as_i64).unwrap_or(i64::MAX),
         status: opt(v, "status").unwrap_or_else(|| "current".into()),
+        created: f(v, "created"),
     }
 }
 
@@ -177,6 +233,7 @@ pub fn session_of(v: &Value) -> Session {
         updated: f(v, "updated"),
         last_user: f(v, "last_user_message_at"),
         directory: s(v, "directory"),
+        created: f(v, "created"),
     }
 }
 
@@ -302,6 +359,8 @@ impl Model {
         v.loaded = true;
         v.error = None;
         v.index_calls();
+        v.turns = bundle["turns"].as_array().map(|a| a.iter().map(turn_of).collect()).unwrap_or_default();
+        v.turns.sort_by_key(|t| t.start_seq);
         if let Some(row) = bundle.get("session") {
             let ses = session_of(row);
             if !ses.id.is_empty() { self.sessions.insert(ses.id.clone(), ses); }
@@ -400,6 +459,15 @@ impl Model {
             "permission.replied" => { self.approvals.remove(&s(&d, "id")); }
             "question.asked" => { let q = question_of(&d); self.questions.insert(q.id.clone(), q); }
             "question.replied" => { self.questions.remove(&s(&d, "id")); }
+            "turn.summary" => {
+                let t = turn_of(&d);
+                let owner = sid.clone().unwrap_or_default();
+                let Some(v) = self.view.as_mut().filter(|v| v.session_id == owner && !t.id.is_empty()) else { return Applied::Applied };
+                match v.turns.iter_mut().find(|x| x.id == t.id) {
+                    Some(x) => *x = t,
+                    None => { v.turns.push(t); v.turns.sort_by_key(|t| t.start_seq); }
+                }
+            }
             _ => return Applied::Applied,
         }
         if live { self.stream_version = self.stream_version.wrapping_add(1) } else { self.bump() }
@@ -418,17 +486,18 @@ impl Model {
     /// Projects in the rail's saved order (hidden ones dropped).
     pub fn ordered_projects(&self) -> Vec<&Project> {
         let mut ps: Vec<&Project> = self.projects.values().filter(|p| p.status != "inactive").collect();
-        ps.sort_by(|a, b| a.position.cmp(&b.position).then(a.name.cmp(&b.name)));
+        ps.sort_by(|a, b| a.position.cmp(&b.position).then(a.created.total_cmp(&b.created)).then(a.id.cmp(&b.id)));
         ps
     }
 
-    /// Root sessions of a project, most recently used first.
-    pub fn roots_of(&self, project: &str, limit: usize) -> Vec<&Session> {
+    /// Root sessions of a project, most recent user message first (NSH's `sessionsByUserMessage`);
+    /// archived ones only with `archived`, after the active ones.
+    pub fn roots_of(&self, project: &str, archived: bool) -> Vec<&Session> {
         let mut ss: Vec<&Session> = self.sessions.values()
-            .filter(|s| s.project_id == project && s.parent_id.is_none() && !s.archived)
+            .filter(|s| s.project_id == project && s.parent_id.is_none() && (archived || !s.archived))
             .collect();
-        ss.sort_by(|a, b| b.last_user.max(b.updated).total_cmp(&a.last_user.max(a.updated)));
-        ss.truncate(limit);
+        let at = |s: &Session| if s.last_user > 0.0 { s.last_user } else { s.created };
+        ss.sort_by(|a, b| a.archived.cmp(&b.archived).then(at(b).total_cmp(&at(a))).then(a.id.cmp(&b.id)));
         ss
     }
 
@@ -436,6 +505,73 @@ impl Model {
         let mut ss: Vec<&Session> = self.sessions.values().filter(|s| s.parent_id.as_deref() == Some(id)).collect();
         ss.sort_by(|a, b| a.updated.total_cmp(&b.updated));
         ss
+    }
+
+    /// A waiting approval or question in the session or anywhere below it.
+    pub fn attention(&self, id: &str) -> bool {
+        self.waiting(id) || self.sessions.values().any(|c| c.parent_id.as_deref() == Some(id) && self.attention(&c.id))
+    }
+
+    pub fn root_of<'a>(&'a self, id: &'a str) -> &'a str {
+        let mut cur = id;
+        for _ in 0..64 {
+            match self.sessions.get(cur).and_then(|s| s.parent_id.as_deref()) {
+                Some(p) if self.sessions.contains_key(p) => cur = p,
+                _ => break,
+            }
+        }
+        cur
+    }
+
+    /// The rail's counters over a project's root sessions: attention, finished (unread), running, idle.
+    pub fn project_counts(&self, project: &str) -> [usize; 4] {
+        let waiting: HashSet<&str> = self.approvals.values().map(|a| a.session_id.as_str())
+            .chain(self.questions.values().map(|q| q.session_id.as_str()))
+            .map(|id| self.root_of(id)).collect();
+        let mut c = [0; 4];
+        for s in self.sessions.values().filter(|s| s.project_id == project && s.parent_id.is_none() && !s.archived) {
+            let i = if waiting.contains(s.id.as_str()) { 0 }
+                else if self.running.contains(&s.id) || s.status == "busy" { 2 }
+                else if self.unread.contains(&s.id) { 1 }
+                else { 3 };
+            c[i] += 1;
+        }
+        c
+    }
+
+    /// Running, or updated within the last hour (NSH's `projectActivity`).
+    pub fn project_active(&self, project: &str, now: f64) -> bool {
+        let mut latest = 0.0f64;
+        for s in self.sessions.values().filter(|s| s.project_id == project) {
+            if self.running.contains(&s.id) || s.status == "busy" { return true; }
+            latest = latest.max(s.updated);
+        }
+        latest > 0.0 && now - latest < 3600.0
+    }
+
+    /// Rail labels: initials in creation order; on a clash the first letter and the next consonant, else a number.
+    pub fn project_labels(&self) -> HashMap<String, String> {
+        let mut ps: Vec<&Project> = self.projects.values().collect();
+        ps.sort_by(|a, b| a.created.total_cmp(&b.created).then(a.id.cmp(&b.id)));
+        let mut used: HashSet<String> = HashSet::new();
+        let mut out = HashMap::new();
+        for p in ps {
+            let chars: Vec<char> = p.name.trim().to_uppercase().chars().collect();
+            let first = chars.first().copied().unwrap_or('?');
+            let mut label = first.to_string();
+            if used.contains(&label) {
+                label = chars.iter().skip(1).filter(|c| c.is_alphabetic() && !"AEIOU".contains(**c))
+                    .map(|c| format!("{first}{c}")).find(|c| !used.contains(c)).unwrap_or_default();
+                if label.is_empty() {
+                    let mut n = 2;
+                    while used.contains(&format!("{first}{n}")) { n += 1; }
+                    label = format!("{first}{n}");
+                }
+            }
+            used.insert(label.clone());
+            out.insert(p.id.clone(), label);
+        }
+        out
     }
 }
 
