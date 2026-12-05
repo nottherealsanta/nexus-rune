@@ -1,0 +1,321 @@
+//! Talking to Core: one request helper and the event-stream supervisor, for both targets.
+//!
+//! * Native (macOS): blocking `ureq` calls on worker threads. Core is found the way the TUI finds it:
+//!   `$NEXUS10_HOME/daemon.json` (default `~/.nexus`), re-read on every request so a daemon restart is
+//!   picked up; the token goes only to that daemon's own loopback URL.
+//! * Web: same-origin `fetch`. The page is served by nexus-nsh's host (`scripts/serve.mjs`), which
+//!   proxies `/api/*` to Core and adds the token; the browser never sees it.
+//!
+//! Results come back to the UI thread through `AppHandle::update`, so nothing here touches state.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rune::{AppHandle, Tx};
+use serde_json::Value;
+
+/// What the supervisor tells the app.
+pub enum SyncMsg {
+    Connecting,
+    Live,
+    Offline(String),
+    Snapshot(Value),
+    Event(Value),
+}
+
+pub type Done<S> = Box<dyn FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send>;
+
+/// The same steps the TUI and NSH back off with, in seconds.
+const BACKOFF: [f64; 7] = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 30.0];
+
+fn deliver<S: 'static>(h: &AppHandle<S>, done: Done<S>, r: Result<Value, String>) {
+    h.update(move |s, tx| done(s, r, tx));
+}
+
+fn error_text(status: u16, body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| if body.is_empty() { format!("HTTP {status}") } else { body.chars().take(200).collect() })
+}
+
+// ------------------------------------------------------------------------------------------ native
+
+#[cfg(not(target_arch = "wasm32"))]
+mod imp {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    pub struct Daemon {
+        pub url: String,
+        pub token: Option<String>,
+    }
+
+    fn home() -> PathBuf {
+        if let Some(h) = std::env::var_os("NEXUS10_HOME") { return PathBuf::from(h); }
+        let user = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        user.join(".nexus")
+    }
+
+    /// `NEXUS_URL` points at a Core elsewhere (served without a token); otherwise `daemon.json`.
+    pub fn daemon() -> Result<Daemon, String> {
+        if let Ok(url) = std::env::var("NEXUS_URL") {
+            return Ok(Daemon { url: url.trim_end_matches('/').to_owned(), token: None });
+        }
+        let path = home().join("daemon.json");
+        let raw = std::fs::read_to_string(&path).map_err(|_| format!("Core is not running (no {}); run `nexus daemon start`", path.display()))?;
+        let v: Value = serde_json::from_str(&raw).map_err(|e| format!("unreadable daemon.json: {e}"))?;
+        let url = v.get("url").and_then(Value::as_str).ok_or("daemon.json has no url")?.trim_end_matches('/').to_owned();
+        let token = v.get("token").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned);
+        Ok(Daemon { url, token })
+    }
+
+    fn agent() -> ureq::Agent {
+        ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).build()
+    }
+
+    pub fn blocking(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+        let d = daemon()?;
+        let mut req = agent().request(method, &format!("{}{}", d.url, path)).set("accept", "application/json");
+        if let Some(t) = &d.token { req = req.set("authorization", &format!("Bearer {t}")); }
+        let res = match body {
+            Some(b) => req.send_json(b.clone()),
+            None => req.call(),
+        };
+        match res {
+            Ok(r) => {
+                let text = r.into_string().map_err(|e| e.to_string())?;
+                if text.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&text).map_err(|e| e.to_string()) }
+            }
+            Err(ureq::Error::Status(code, r)) => Err(error_text(code, &r.into_string().unwrap_or_default())),
+            Err(e) => Err(format!("Core unreachable: {e}")),
+        }
+    }
+
+    pub fn call<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, done: Done<S>) {
+        let h = h.clone();
+        std::thread::spawn(move || {
+            let r = blocking(method, &path, body.as_ref());
+            deliver(&h, done, r);
+        });
+    }
+
+    pub fn start_sync<S: 'static>(h: AppHandle<S>, resync: Arc<AtomicBool>, apply: fn(&mut S, SyncMsg, &mut Tx)) {
+        std::thread::spawn(move || {
+            let send = |m: SyncMsg| h.update(move |s, tx| apply(s, m, tx));
+            let mut failures = 0usize;
+            let mut cursor: Option<String> = None;
+            let mut pid: Option<i64> = None;
+            send(SyncMsg::Connecting);
+            loop {
+                let r = (|| -> Result<(), String> {
+                    let info = blocking("GET", "/api/info", None)?;
+                    let now = info.get("pid").and_then(Value::as_i64);
+                    if pid.is_some() && now != pid { cursor = None; }
+                    pid = now;
+                    if cursor.is_none() || resync.swap(false, Ordering::SeqCst) {
+                        let snap = blocking("GET", "/api/snapshot?message_limit=1", None)?;
+                        cursor = snap["watermark"]["head_cursor"].as_str().map(str::to_owned);
+                        send(SyncMsg::Snapshot(snap));
+                    }
+                    let d = daemon()?;
+                    let q = cursor.as_deref().map(|c| format!("?cursor={c}")).unwrap_or_default();
+                    let mut req = ureq::AgentBuilder::new().build().get(&format!("{}/api/event{q}", d.url)).set("accept", "text/event-stream");
+                    if let Some(t) = &d.token { req = req.set("authorization", &format!("Bearer {t}")); }
+                    let res = match req.call() {
+                        Ok(r) => r,
+                        Err(ureq::Error::Status(410, _)) => { cursor = None; return Err("history moved on; resyncing".into()) }
+                        Err(ureq::Error::Status(c, r)) => {
+                            let msg = error_text(c, &r.into_string().unwrap_or_default());
+                            if c == 400 || c == 409 { cursor = None; }
+                            return Err(msg);
+                        }
+                        Err(e) => return Err(format!("Core unreachable: {e}")),
+                    };
+                    let mut ev = String::new();
+                    let mut data = String::new();
+                    for line in BufReader::new(res.into_reader()).lines() {
+                        let line = line.map_err(|e| format!("stream broke: {e}"))?;
+                        if line.is_empty() {
+                            if !data.is_empty() {
+                                match ev.as_str() {
+                                    "server.connected" => { failures = 0; send(SyncMsg::Live) }
+                                    "bus.overflow" => { cursor = None; return Err("event stream overflow".into()) }
+                                    _ => if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                                        if let Some(c) = v.get("cursor").and_then(Value::as_str) { cursor = Some(c.to_owned()); }
+                                        send(SyncMsg::Event(v));
+                                    },
+                                }
+                            }
+                            ev.clear();
+                            data.clear();
+                            if resync.load(Ordering::SeqCst) { cursor = None; return Ok(()); }
+                        } else if let Some(x) = line.strip_prefix("event:") {
+                            ev = x.trim().to_owned();
+                        } else if let Some(x) = line.strip_prefix("data:") {
+                            if !data.is_empty() { data.push('\n'); }
+                            data.push_str(x.strip_prefix(' ').unwrap_or(x));
+                        }
+                    }
+                    Ok(())
+                })();
+                match r {
+                    Ok(()) => std::thread::sleep(Duration::from_millis(300)),
+                    Err(e) => {
+                        let wait = BACKOFF[failures.min(BACKOFF.len() - 1)];
+                        failures += 1;
+                        send(SyncMsg::Offline(e));
+                        std::thread::sleep(Duration::from_secs_f64(wait));
+                    }
+                }
+            }
+        });
+    }
+}
+
+// --------------------------------------------------------------------------------------------- web
+
+#[cfg(target_arch = "wasm32")]
+mod imp {
+    use super::*;
+    use js_sys::{Promise, Reflect, Uint8Array};
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
+
+    fn js_err(e: JsValue) -> String { e.as_string().unwrap_or_else(|| format!("{e:?}")) }
+
+    async fn sleep(secs: f64) {
+        let p = Promise::new(&mut |resolve, _| {
+            if let Some(w) = web_sys::window() {
+                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, (secs * 1000.0) as i32);
+            }
+        });
+        let _ = JsFuture::from(p).await;
+    }
+
+    async fn fetch(method: &str, path: &str, body: Option<&Value>, accept: &str) -> Result<web_sys::Response, String> {
+        let w = web_sys::window().ok_or("no window")?;
+        let headers = web_sys::Headers::new().map_err(js_err)?;
+        headers.set("accept", accept).map_err(js_err)?;
+        let init = web_sys::RequestInit::new();
+        init.set_method(method);
+        if let Some(b) = body {
+            headers.set("content-type", "application/json").map_err(js_err)?;
+            init.set_body(&JsValue::from_str(&b.to_string()));
+        }
+        init.set_headers(&headers);
+        let resp = JsFuture::from(w.fetch_with_str_and_init(path, &init)).await.map_err(|e| format!("network error: {}", js_err(e)))?;
+        resp.dyn_into::<web_sys::Response>().map_err(|_| "unexpected fetch response".to_owned())
+    }
+
+    async fn text(r: &web_sys::Response) -> String {
+        match r.text() {
+            Ok(p) => JsFuture::from(p).await.ok().and_then(|v| v.as_string()).unwrap_or_default(),
+            Err(_) => String::new(),
+        }
+    }
+
+    pub async fn request(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+        let r = fetch(method, path, body, "application/json").await?;
+        let t = text(&r).await;
+        if !r.ok() { return Err(error_text(r.status(), &t)); }
+        if t.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&t).map_err(|e| e.to_string()) }
+    }
+
+    pub fn call<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, done: Done<S>) {
+        let h = h.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let r = request(method, &path, body.as_ref()).await;
+            deliver(&h, done, r);
+        });
+    }
+
+    pub fn start_sync<S: 'static>(h: AppHandle<S>, resync: Arc<AtomicBool>, apply: fn(&mut S, SyncMsg, &mut Tx)) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let send = |m: SyncMsg| h.update(move |s, tx| apply(s, m, tx));
+            let mut failures = 0usize;
+            let mut cursor: Option<String> = None;
+            let mut pid: Option<i64> = None;
+            send(SyncMsg::Connecting);
+            loop {
+                let r: Result<(), String> = async {
+                    let info = request("GET", "/api/info", None).await?;
+                    let now = info.get("pid").and_then(Value::as_i64);
+                    if pid.is_some() && now != pid { cursor = None; }
+                    pid = now;
+                    if cursor.is_none() || resync.swap(false, Ordering::SeqCst) {
+                        let snap = request("GET", "/api/snapshot?message_limit=1", None).await?;
+                        cursor = snap["watermark"]["head_cursor"].as_str().map(str::to_owned);
+                        send(SyncMsg::Snapshot(snap));
+                    }
+                    let q = cursor.as_deref().map(|c| format!("?cursor={}", js_sys::encode_uri_component(c))).unwrap_or_default();
+                    let res = fetch("GET", &format!("/api/event{q}"), None, "text/event-stream").await?;
+                    if !res.ok() {
+                        let status = res.status();
+                        let t = text(&res).await;
+                        if matches!(status, 400 | 409 | 410) { cursor = None; }
+                        return Err(error_text(status, &t));
+                    }
+                    let body = res.body().ok_or("no stream body")?;
+                    let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().unchecked_into();
+                    let mut buf: Vec<u8> = Vec::new();
+                    let (mut ev, mut data) = (String::new(), String::new());
+                    loop {
+                        let chunk = JsFuture::from(reader.read()).await.map_err(|e| format!("stream broke: {}", js_err(e)))?;
+                        if Reflect::get(&chunk, &"done".into()).ok().and_then(|v| v.as_bool()).unwrap_or(true) { return Ok(()); }
+                        let value: Uint8Array = Reflect::get(&chunk, &"value".into()).map_err(js_err)?.unchecked_into();
+                        buf.extend(value.to_vec());
+                        while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+                            let raw: Vec<u8> = buf.drain(..=nl).collect();
+                            let line = String::from_utf8_lossy(&raw[..raw.len() - 1]).trim_end_matches('\r').to_owned();
+                            if line.is_empty() {
+                                if !data.is_empty() {
+                                    match ev.as_str() {
+                                        "server.connected" => { failures = 0; send(SyncMsg::Live) }
+                                        "bus.overflow" => { cursor = None; let _ = reader.cancel(); return Err("event stream overflow".into()) }
+                                        _ => if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                                            if let Some(c) = v.get("cursor").and_then(Value::as_str) { cursor = Some(c.to_owned()); }
+                                            send(SyncMsg::Event(v));
+                                        },
+                                    }
+                                }
+                                ev.clear();
+                                data.clear();
+                                if resync.load(Ordering::SeqCst) { cursor = None; let _ = reader.cancel(); return Ok(()); }
+                            } else if let Some(x) = line.strip_prefix("event:") {
+                                ev = x.trim().to_owned();
+                            } else if let Some(x) = line.strip_prefix("data:") {
+                                if !data.is_empty() { data.push('\n'); }
+                                data.push_str(x.strip_prefix(' ').unwrap_or(x));
+                            }
+                        }
+                    }
+                }.await;
+                match r {
+                    Ok(()) => sleep(0.3).await,
+                    Err(e) => {
+                        let wait = BACKOFF[failures.min(BACKOFF.len() - 1)];
+                        failures += 1;
+                        send(SyncMsg::Offline(e));
+                        sleep(wait).await;
+                    }
+                }
+            }
+        });
+    }
+}
+
+pub use imp::{call, start_sync};
+
+/// Fire a request and hand its result to `done` on the UI thread.
+pub fn send<S: 'static>(
+    h: &AppHandle<S>,
+    method: &'static str,
+    path: impl Into<String>,
+    body: Option<Value>,
+    done: impl FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send + 'static,
+) {
+    call(h, method, path.into(), body, Box::new(done));
+}

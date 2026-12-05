@@ -1,0 +1,45 @@
+[package]
+name = "nexus-rune"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Experimental Nexus client built on Rune (github.com/anomalyco/rune): one Rust UI for the browser (wasm) and a native macOS window."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "nexus-rune"
+path = "src/main.rs"
+
+[dependencies]
+# Pinned with the [patch.crates-io] list below; bump them together (Rune's README, "Bumping Rune").
+rune = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", default-features = true }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", features = ["markdown"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ureq = { version = "2", default-features = false, features = ["json"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Exactly Rune's locked versions: Rune's web-build.sh requires the wasm-bindgen CLI to match.
+js-sys = "=0.3.106"
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "=0.4.79"
+web-sys = { version = "=0.3.106", features = ["Headers", "RequestInit", "Response", "Window", "ReadableStream", "ReadableStreamDefaultReader", "AbortController", "AbortSignal", "Location", "TextDecoder"] }
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
