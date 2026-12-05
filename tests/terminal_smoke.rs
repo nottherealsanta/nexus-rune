@@ -122,7 +122,7 @@ fn a_terminal_tab_attaches_reconnects_after_a_dropped_stream_and_sends_typed_key
         .arg("--script")
         .arg(&script)
         .env("NEXUS_URL", &url)
-        .env_remove("NEXUS10_HOME")
+        .env("NEXUS10_HOME", &dir)
         .output()
         .expect("run the Rune binary");
     assert!(output.status.success(), "client exited: {:?}\n{}", output.status, String::from_utf8_lossy(&output.stderr));

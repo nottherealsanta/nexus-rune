@@ -18,7 +18,7 @@ pub struct Branch { pub name: String, pub local: bool, pub current: bool }
 
 /// A confirmed action, ready to send.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Job { pub action: String, pub value: Option<String>, pub live: Vec<String> }
+pub struct Job { pub action: String, pub value: Option<String>, pub live: Vec<String>, pub project: String, pub worktree: Option<String> }
 
 #[derive(Default)]
 pub struct GitUi {
@@ -39,7 +39,8 @@ pub fn title(action: &str) -> String {
 /// The request body of a confirmed action.
 pub fn body(job: &Job) -> Value {
     let mut b = json!({"action": job.action, "confirmed_live": job.live});
-    if let Some(v) = &job.value { b["value"] = json!(v); }
+    if let Some(v) = &job.value { if job.action == "discard" { b["paths"] = json!([v]); } else { b["value"] = json!(v); } }
+    if let Some(w) = &job.worktree { b["worktree"] = json!(w); }
     if job.action == "branch_delete_force" { b["force_confirmed"] = json!(true); }
     b
 }
@@ -50,6 +51,7 @@ pub fn confirm_text(action: &str, value: Option<&str>, upstream: Option<(&str, &
         ("push", Some((remote, branch)), _) => format!("Set upstream to {remote}/{branch}\n"),
         ("branch_delete_force", _, Some(v)) => format!("{v} (force delete; unmerged commits may be lost)\n"),
         ("commit", _, Some(v)) => format!("Commit staged changes: {v}\n"),
+        ("discard", _, Some(v)) => format!("Discard changes to {v}? This cannot be undone.\n"),
         (_, _, Some(v)) => format!("{v}\n"),
         _ => String::new(),
     };
@@ -68,9 +70,14 @@ fn sessions(v: &Value, key: &str) -> Vec<(String, String)> {
 /// Ask Core who is working in the checkout, then confirm.
 pub fn confirm_action(s: &mut State, action: &str, value: Option<String>) {
     let Some(project) = s.project.clone() else { return };
+    confirm_at(s, action, value, project, s.git.worktree.clone());
+}
+
+fn confirm_at(s: &mut State, action: &str, value: Option<String>, project: String, worktree: Option<String>) {
     let upstream = (action == "push").then(|| s.git.push_upstream.clone()).flatten();
     let action = action.to_owned();
-    net::send(&s.handle, "GET", format!("/api/project/{project}/git/live"), None, move |s: &mut State, r, _| {
+    let query = worktree.as_ref().map(|w| format!("?worktree={}", crate::panes::encode(w))).unwrap_or_default();
+    net::send(&s.handle, "GET", format!("/api/project/{project}/git/live{query}"), None, move |s: &mut State, r, _| {
         let live = match r { Ok(v) => v, Err(e) => { s.notice = Some(format!("Git {action} failed: {e}")); return; } };
         let (working, idle) = (sessions(&live, "working"), sessions(&live, "idle"));
         let value = match &upstream { Some((remote, _)) => Some(remote.clone()), None => value };
@@ -78,18 +85,21 @@ pub fn confirm_action(s: &mut State, action: &str, value: Option<String>) {
             &working.iter().map(|w| w.1.clone()).collect::<Vec<_>>(), &idle.iter().map(|w| w.1.clone()).collect::<Vec<_>>());
         s.confirm = Some(Confirm {
             title: title(&action), body, action: "Continue".into(),
-            run: ConfirmRun::Git(Job { action, value, live: working.into_iter().map(|w| w.0).collect() }),
+            run: ConfirmRun::Git(Job { action, value, live: working.into_iter().map(|w| w.0).collect(), project, worktree }),
         });
     });
 }
 
 /// The user confirmed: send it keyed, then read the pane again.
 pub fn run(s: &mut State, job: Job) {
-    let Some(project) = s.project.clone() else { return };
+    let project = job.project.clone();
     let what = job.action.clone();
-    net::send_keyed(&s.handle, "POST", format!("/api/project/{project}/git/action"), Some(body(&job)), move |s: &mut State, r, _| {
+    net::send_keyed_detailed(&s.handle, "POST", format!("/api/project/{project}/git/action"), Some(body(&job)), move |s: &mut State, r, _| {
         match r {
             Ok(_) => s.notice = Some(format!("Git {} done", what.replace('_', " "))),
+            Err(e) if e.status == Some(409) && e.code.as_deref() == Some("worktree_live") => {
+                confirm_at(s, &job.action, job.value, project, job.worktree); return;
+            }
             Err(e) => s.notice = Some(format!("Git {} failed: {e}", what.replace('_', " "))),
         }
         crate::panes::load_git(s);
@@ -106,6 +116,7 @@ pub fn command(s: &mut State, id: &str, tx: &mut Tx) {
             tx.focus("git-input", false);
         }
         "fetch" | "pull" | "push" => confirm_action(s, action, None),
+        "discard" => { if let Some(path) = s.git.selected.clone() { confirm_action(s, action, Some(path)); } }
         _ => {}
     }
 }
@@ -156,11 +167,13 @@ mod tests {
 
     #[test]
     fn actions_are_sent_with_the_live_sessions_they_were_confirmed_against() {
-        let job = Job { action: "commit".into(), value: Some("fix it".into()), live: vec!["s1".into()] };
+        let job = Job { action: "commit".into(), value: Some("fix it".into()), live: vec!["s1".into()], project: "p".into(), worktree: None };
         assert_eq!(body(&job), json!({"action": "commit", "confirmed_live": ["s1"], "value": "fix it"}));
-        let force = Job { action: "branch_delete_force".into(), value: Some("old".into()), live: vec![] };
+        let force = Job { action: "branch_delete_force".into(), value: Some("old".into()), live: vec![], project: "p".into(), worktree: None };
         assert_eq!(body(&force)["force_confirmed"], true);
-        assert!(body(&Job { action: "fetch".into(), value: None, live: vec![] }).get("value").is_none());
+        assert!(body(&Job { action: "fetch".into(), value: None, live: vec![], project: "p".into(), worktree: None }).get("value").is_none());
+        assert_eq!(body(&Job { action: "discard".into(), value: Some("a.txt".into()), live: vec![], project: "p".into(), worktree: None }), json!({"action":"discard", "paths":["a.txt"], "confirmed_live":[]}));
+        assert!(confirm_text("discard", Some("a.txt"), None, &[], &[]).contains("This cannot be undone"));
     }
 
     #[test]

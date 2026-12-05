@@ -359,7 +359,7 @@ fn build_split(s: &State, id: u32, row: bool, children: &[crate::layout::Node], 
         .divider_color(t.border)
         .active_color(t.accent)
         .label("Resize groups")
-        .on_change(move |s: &mut State, r| s.layout.resize_split(id, index, r))
+        .on_change(move |s: &mut State, r| { s.layout.resize_split(id, index, r); crate::layout_store::save(s); })
         .build(k)
 }
 
@@ -415,7 +415,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
             }
         }
         Some(Tab::File(path)) => crate::editor::view(s, path, k, t, dark),
-        Some(Tab::Diff(path)) => diff_tab(s, path, t),
+        Some(Tab::Diff(path, worktree)) => diff_tab(s, path, worktree.as_deref(), t),
         Some(Tab::Terminal(id)) => crate::terminal_ui::view(s, id, k, t, dark),
         None if focused => col().grow(1.0).min_h(0.0).w_full().child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
         None => col().grow(1.0).w_full().items_center().justify_center().child(text("No open tabs").font(META).color(t.muted)),
@@ -489,9 +489,9 @@ fn peer_dock(s: &State, gid: u32, id: &str, t: &Tokens) -> El {
     c
 }
 
-fn diff_tab(s: &State, path: &str, t: &Tokens) -> El {
+fn diff_tab(s: &State, path: &str, worktree: Option<&str>, t: &Tokens) -> El {
     let mut body = col().w_full().padding(16.0).gap(12.0);
-    match s.docs.diffs.get(path) {
+    match s.docs.diffs.get(&crate::layout::diff_key(path, worktree)) {
         None => body = body.child(text("Loading…").font(BASE).color(t.muted)),
         Some(Err(e)) => body = body.child(text(e.clone()).font(BASE).color(t.error).wrap()),
         Some(Ok((staged, unstaged))) => {
@@ -556,10 +556,10 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens) -> El {
                 let dirty = s.editor.bufs.get(p).is_some_and(|b| b.dirty());
                 (format!("{}{}", if dirty { "● " } else { "" }, p.rsplit('/').next().unwrap_or(p)), glyph(&ic::FILES, 12.0, t.muted))
             }
-            Tab::Diff(p) => (format!("{} (diff)", p.rsplit('/').next().unwrap_or(p)), glyph(&ic::BRANCH, 12.0, t.muted)),
+            Tab::Diff(p, _) => (format!("{} (diff)", p.rsplit('/').next().unwrap_or(p)), glyph(&ic::BRANCH, 12.0, t.muted)),
             Tab::Terminal(id) => (m_term_title(s, id), terminal_status(s, id, focused && active, t)),
         };
-        let key = match tab { Tab::Session(id) => id.clone(), Tab::File(p) => format!("f:{p}"), Tab::Diff(p) => format!("d:{p}"), Tab::Terminal(id) => format!("t:{id}") };
+        let key = match tab { Tab::Session(id) => id.clone(), Tab::File(p) => format!("f:{p}"), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::Terminal(id) => format!("t:{id}") };
         let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };
         let (drag_group, drag_tab, drop_gid) = (gid, tab.clone(), gid);
         let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y()

@@ -52,6 +52,7 @@ pub struct State {
     pub left_tab: LeftTab,
     /// Tab groups (session, file and diff tabs), the focused one owning the composer.
     pub layout: crate::layout::Layout,
+    pub layout_store: crate::layout_store::LayoutStore,
     /// Files and diffs the tabs show; sessions shown in groups that are not focused.
     pub docs: crate::layout::Docs,
     pub peers: HashMap<String, crate::model::View>,
@@ -190,6 +191,7 @@ impl State {
             left_open: true,
             left_tab: LeftTab::Sessions,
             layout: Default::default(),
+            layout_store: Default::default(),
             docs: Default::default(),
             peers: HashMap::new(),
             terms: crate::terminal::Terms::new(),
@@ -325,6 +327,7 @@ pub fn start(s: &mut State) {
 /// Called every frame: keeps `now` current to the second.
 pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     crate::settings::save_changed_prefs(s);
+    crate::layout_store::save(s);
     crate::draft_context::ensure(s);
     crate::compose::load_history(s);
     crate::compose::refresh_mention(s);
@@ -466,13 +469,19 @@ pub fn refresh_catalog(s: &mut State) { fetch_catalog(s, true); }
 fn load_worktrees(s: &mut State, project: &str) {
     let pid = project.to_owned();
     net::send(&s.handle, "GET", format!("/api/project/{project}/worktrees"), None, move |s: &mut State, r, _| {
-        let Ok(v) = r else { return };
+        let v = r.unwrap_or_default();
         let trees = v["worktrees"].as_array().into_iter().flatten().map(|t| Worktree {
             path: t.get("path").and_then(Value::as_str).unwrap_or_default().to_owned(),
             branch: t.get("branch").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned),
             main: t.get("main").and_then(Value::as_bool).unwrap_or(false),
         }).collect();
-        s.worktrees.insert(pid, trees);
+        s.worktrees.insert(pid.clone(), trees);
+        if s.project.as_deref() == Some(&pid) {
+            let directory = s.model.selected().and_then(|id| s.model.sessions.get(id))
+                .filter(|session| session.project_id == pid).map(|session| session.directory.clone())
+                .filter(|d| !d.is_empty()).or_else(|| s.model.projects.get(&pid).map(|p| p.path.clone())).unwrap_or_default();
+            if crate::layout_store::switch(s, &pid, &directory) { crate::layout::follow(s); }
+        }
         s.model.bump();
     });
 }
@@ -552,13 +561,27 @@ pub fn press_project(s: &mut State, id: String) {
         if s.left_open { s.left_tab = LeftTab::Sessions; }
         return;
     }
+    crate::layout_store::save(s);
     s.project = Some(id.clone());
     s.left_open = true;
     s.left_tab = LeftTab::Sessions;
     load_worktrees(s, &id);
+    let first = s.model.roots_of(&id, false).first().map(|x| x.id.clone());
+    let directory = first.as_ref().and_then(|sid| s.model.sessions.get(sid)).map(|session| session.directory.clone())
+        .filter(|d| !d.is_empty()).or_else(|| s.model.projects.get(&id).map(|p| p.path.clone())).unwrap_or_default();
+    let switched = crate::layout_store::switch(s, &id, &directory);
+    let has_tabs = s.layout.groups.iter().any(|g| !g.tabs.is_empty());
+    if switched && has_tabs {
+        let in_project = s.model.selected().and_then(|x| s.model.sessions.get(x)).is_some_and(|x| x.project_id == id);
+        if !in_project {
+            if let Some(first) = first.clone() { select_session(s, first); }
+        }
+        crate::layout::follow(s);
+        return;
+    }
     let in_project = s.model.selected().and_then(|x| s.model.sessions.get(x)).is_some_and(|x| x.project_id == id);
     if !in_project {
-        if let Some(first) = s.model.roots_of(&id, false).first().map(|x| x.id.clone()) { open_session(s, first); }
+        if let Some(first) = first { open_session(s, first); }
     }
 }
 
@@ -684,6 +707,7 @@ pub fn interrupt(s: &mut State) {
 pub fn new_session(s: &mut State, project: String, first: Option<String>) {
     if first.is_some() { s.sending = true; s.draft.clear(); }
     let mut body = json!({"project": project});
+    if s.draft_ctx.worktree { body["worktree"] = json!(true); }
     if !s.draft_ctx.disabled.is_empty() { body["disabled_tools"] = json!(s.draft_ctx.disabled); }
     let d = &s.draft_choice;
     if !d.agent.is_empty() { body["agent"] = json!(d.agent); }
