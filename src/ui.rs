@@ -17,6 +17,7 @@ use serde_json::Value;
 use crate::app::{self, LeftTab, State};
 use crate::fmt;
 use crate::icons as ic;
+use crate::layout::Tab;
 use crate::pickers;
 use crate::model::{Approval, Conn, Question, Session};
 use crate::rows::{self, Item, Row, Thought, ToolItem, ToolState};
@@ -44,6 +45,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark).key("rail"));
     if s.left_open { body = body.child(left_sidebar(s, k, t, dark).key("left")); }
     body = body.child(centre(s, k, t, dark).key("centre"));
+    if s.right_open { body = body.child(right_sidebar(s, t).key("right")); }
     let base = col().w_full().h_full().fill(t.canvas)
         .child(top_bar(s, t, inset).key("top"))
         .child(body);
@@ -51,6 +53,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::panes::switcher(s, k, t, &mut layer);
     crate::commands::palette(s, k, t, &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
+    notifications(s, k, t, &mut layer);
     rune_kit::root(base, layer)
 }
 
@@ -92,10 +95,19 @@ fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
         let (word, c) = if s.conn == Conn::Connecting { ("connecting", t.muted) } else { ("offline", t.error) };
         right = right.child(text(word).font(BASE).color(c).key("conn"));
     }
-    right = right
-        .child(el().key("record").h(28.0).px(8.0).radius(3.0).center().hover_fill(t.hover).role("button").label("Record")
-            .child(text("Record").font(BASE).color(t.muted)))
-        .child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, false, t).key("right"));
+    // Recorder → Notifications → Manager, then the right sidebar toggle (navigation.header.order).
+    let text_button = |key: &'static str, label: String, color: rune::Color, cmd: &'static str| {
+        el().key(key).h(28.0).px(8.0).radius(3.0).center().hover_fill(t.hover).role("button").label(label.clone())
+            .child(text(label).font(BASE).color(color))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx))
+    };
+    right = right.child(text_button("record", "Record".into(), t.muted, "recorder.open"));
+    let unread = s.model.unread.len();
+    if unread > 0 { right = right.child(text_button("notifications", format!("● {unread}"), t.info, "notifications.open")); }
+    let manager_on = s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false);
+    right = right.child(text_button("manager", "Manager".into(), if manager_on { t.info } else { t.muted }, "manager.header"))
+        .child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, s.right_open, t).key("right")
+            .on_press(|s: &mut State| s.right_open = !s.right_open));
     row().w_full().h(TOP_H).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border).window_drag()
         .pl(if inset > 0.0 { inset + 8.0 } else { 0.0 })
         .child(left.key("left"))
@@ -240,53 +252,160 @@ fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) ->
 
 fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     if s.centre == app::Centre::Settings { return crate::settings::view(s, k, t); }
-    col().grow(1.0).min_w(0.0).h_full().fill(t.canvas)
-        .child(tab_strip(s, k, t).key("strip"))
-        .child(timeline(s, k, t, dark).key("timeline-box"))
-        .child(dock(s, k, t, dark).key("dock"))
+    let groups = &s.layout.groups;
+    let mut area = if s.layout.column { col() } else { row() }.grow(1.0).min_w(0.0).min_h(0.0).w_full();
+    for (gi, g) in groups.iter().enumerate() {
+        let focused = gi == s.layout.focused;
+        // A zero main size and an equal grow share the space evenly (flex-basis 0).
+        let base = if s.layout.column { col().h(0.0).w_full() } else { col().w(0.0).h_full() };
+        let mut c = base.key(format!("group-{}", g.id)).grow(1.0).min_w(0.0).min_h(0.0).fill(t.canvas)
+            .child(tab_strip(s, gi, k, t).key("strip"));
+        if s.group_menu == Some(gi) { c = c.child(group_menu(s, t).key("menu")); }
+        c = c.child(group_body(s, gi, k, t, dark).key("body"));
+        if groups.len() > 1 {
+            let side = if s.layout.column { [if gi > 0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0] } else { [0.0, 0.0, 0.0, if gi > 0 { 1.0 } else { 0.0 }] };
+            c = c.border_sides(side, t.border);
+            if !focused { c = c.on_any_press(move |s: &mut State, _, _, _| crate::layout::focus_group(s, gi)); }
+        }
+        area = area.child(c);
+    }
+    area
 }
 
-fn tab_strip(s: &State, k: &Kit, t: &Tokens) -> El {
+fn group_body(s: &State, gi: usize, k: &Kit, t: &Tokens, dark: bool) -> El {
+    let g = &s.layout.groups[gi];
+    let focused = gi == s.layout.focused;
+    match g.active_tab() {
+        Some(Tab::Session(id)) if focused || s.model.selected() == Some(id.as_str()) => col().grow(1.0).min_h(0.0).w_full()
+            .child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
+        Some(Tab::Session(id)) => match s.peers.get(id) {
+            Some(v) if v.loaded => col().grow(1.0).min_h(0.0).w_full().child(timeline(s, k, t, dark, Some((g.id, v)))),
+            Some(_) => col().grow(1.0).w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)),
+            None => col().grow(1.0).w_full().items_center().padding(24.0).child(text("Shown in the focused group.").font(BASE).color(t.muted)),
+        },
+        Some(Tab::File(path)) => file_view(s, path, k, t, dark),
+        Some(Tab::Diff(path)) => diff_tab(s, path, t),
+        None if focused => col().grow(1.0).min_h(0.0).w_full().child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
+        None => col().grow(1.0).w_full().items_center().justify_center().child(text("No open tabs").font(META).color(t.muted)),
+    }
+}
+
+fn file_view(s: &State, path: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
+    let head = row().key("head").w_full().h(32.0).px(16.0).gap(8.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(text(path.to_owned()).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0))
+        .child(text("read only").font(META).color(t.faint));
+    let body = match s.docs.files.get(path) {
+        None => text("Loading…").font(BASE).color(t.muted).padding(16.0),
+        Some(Err(e)) => text(e.clone()).font(BASE).color(t.error).padding(16.0).wrap(),
+        Some(Ok(content)) if path.ends_with(".md") && !s.toggled.contains(&format!("source:{path}")) => {
+            col().w_full().items_center().px(32.0).py(20.0).child(col().w_full().max_w(COLUMN)
+                .child(Markdown::new(content.clone()).style(prose(dark).clone()).selectable(true).wrap_code(true).build(k).w_full()))
+        }
+        Some(Ok(content)) => {
+            let lines: Vec<&str> = content.lines().collect();
+            let width = lines.len().to_string().len();
+            let numbered: String = lines.iter().take(20_000).enumerate().map(|(i, l)| format!("{:>width$}  {l}\n", i + 1)).collect();
+            col().w_full().padding(16.0).child(text(numbered).font(MONO).color(t.text).selectable(true))
+        }
+    };
+    let mut head = head;
+    if path.ends_with(".md") {
+        let key = format!("source:{path}");
+        let on = s.toggled.contains(&key);
+        head = head.child(el().key("preview").h(24.0).px(8.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Toggle Markdown preview")
+            .child(text(if on { "preview" } else { "source" }).font(META).color(t.secondary)).on_press(move |s: &mut State| s.toggle(&key)));
+    }
+    col().grow(1.0).min_h(0.0).w_full().child(head).child(col().key(format!("file:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
+}
+
+fn diff_tab(s: &State, path: &str, t: &Tokens) -> El {
+    let mut body = col().w_full().padding(16.0).gap(12.0);
+    match s.docs.diffs.get(path) {
+        None => body = body.child(text("Loading…").font(BASE).color(t.muted)),
+        Some(Err(e)) => body = body.child(text(e.clone()).font(BASE).color(t.error).wrap()),
+        Some(Ok((staged, unstaged))) => {
+            for (label, d) in [("Staged", staged), ("Unstaged", unstaged)] {
+                if d.trim().is_empty() { continue; }
+                body = body.child(text(label).font(BASE_MED).color(t.secondary).key(label)).child(diff_view(d, t).key(format!("{label}-diff")));
+            }
+            if staged.trim().is_empty() && unstaged.trim().is_empty() { body = body.child(text("No changes (an untracked file shows no diff).").font(BASE).color(t.muted)); }
+        }
+    }
+    col().grow(1.0).min_h(0.0).w_full()
+        .child(row().key("head").w_full().h(32.0).px(16.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(text(format!("{path} · diff")).font(MONO).color(t.secondary).truncate_middle()))
+        .child(col().key(format!("diff:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
+}
+
+fn group_menu(s: &State, t: &Tokens) -> El {
+    let item = |label: &'static str, cmd: &'static str| {
+        let ok = crate::commands::by_id(cmd).map(|c| crate::commands::availability(s, c).is_ok()).unwrap_or(false);
+        el().key(label).h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label).opacity(if ok { 1.0 } else { 0.45 })
+            .child(text(label).font(BASE).color(t.text))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.group_menu = None; crate::commands::run(s, cmd, tx); })
+    };
+    row().w_full().px(8.0).py(4.0).gap(4.0).fill(t.raised).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(item("Split right", "layout.split_right")).child(item("Split down", "layout.split_down"))
+        .child(item("Move left", "layout.move_left")).child(item("Move right", "layout.move_right"))
+        .child(item("Close tab", "layout.tab_close")).child(item("Close group", "layout.group_close"))
+}
+
+fn tab_strip(s: &State, gi: usize, k: &Kit, t: &Tokens) -> El {
     let m = &s.model;
-    let sel = m.selected();
+    let g = &s.layout.groups[gi];
+    let focused = gi == s.layout.focused;
     let mut tabs = row().gap(4.0).center_y().grow(1.0).shrink().min_w(0.0);
-    for id in &s.tabs {
-        let Some(ses) = m.sessions.get(id) else { continue };
-        let active = sel == Some(id.as_str());
-        let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
-        let status = if m.attention(id) { text("◆").font(BASE).color(t.accent) }
-            else if m.busy(id) { Spinner::new().size(11.0).color(t.text).build(k) }
-            else { text("·").font(BASE).color(t.muted) };
-        let (open_id, close_id) = (id.clone(), id.clone());
-        let tab = row().key(id.clone()).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y()
+    for (ti, tab) in g.tabs.iter().enumerate() {
+        let active = g.active == Some(ti);
+        let (title, status) = match tab {
+            Tab::Session(id) => {
+                let title = m.sessions.get(id).map(|x| if x.title.is_empty() { "Untitled".to_owned() } else { x.title.clone() }).unwrap_or_else(|| "Session".into());
+                let st = if m.attention(id) { text("◆").font(BASE).color(t.accent) }
+                    else if m.busy(id) { Spinner::new().size(11.0).color(t.text).build(k) }
+                    else { text("·").font(BASE).color(t.muted) };
+                (title, st)
+            }
+            Tab::File(p) => (p.rsplit('/').next().unwrap_or(p).to_owned(), glyph(&ic::FILES, 12.0, t.muted)),
+            Tab::Diff(p) => (format!("{} (diff)", p.rsplit('/').next().unwrap_or(p)), glyph(&ic::BRANCH, 12.0, t.muted)),
+        };
+        let key = match tab { Tab::Session(id) => id.clone(), Tab::File(p) => format!("f:{p}"), Tab::Diff(p) => format!("d:{p}") };
+        let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y()
             .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
+            .border_sides([0.0, 0.0, if active && focused && s.layout.groups.len() > 1 { 2.0 } else { 0.0 }, 0.0], t.accent)
             .child(row().grow(1.0).min_w(0.0).h_full().px(10.0).gap(6.0).center_y().role("tab").label(title.clone()).focus_selected(active)
                 .child(el().w(14.0).center().child(status))
                 .child(text(title).font(if active { BASE_MED } else { BASE }).color(if active { t.text } else { t.muted }).truncate().shrink().min_w(0.0))
-                .on_press(move |s: &mut State| app::open_session(s, open_id.clone())))
+                .on_press(move |s: &mut State| crate::layout::activate(s, gi, ti)))
             .child(el().w(24.0).h_full().center().role("button").label("Close tab")
                 .child(glyph(&ic::X, 14.0, t.muted))
-                .on_press(move |s: &mut State| app::close_tab(s, &close_id)));
-        tabs = tabs.child(tab);
+                .on_press(move |s: &mut State| crate::layout::close(s, gi, ti)));
+        tabs = tabs.child(tab_el);
     }
-    if sel.is_none() {
+    if g.tabs.is_empty() || (focused && m.selected().is_none() && g.active.is_none()) {
         tabs = tabs.child(row().key("new-tab").w(220.0).h(STRIP_H).px(10.0).center_y().fill(t.canvas)
             .child(text("New session").font(BASE_MED).color(t.text)));
     }
     tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("New session")
         .child(glyph(&ic::PLUS, 14.0, t.muted))
-        .on_press_tx(|s: &mut State, tx: &mut Tx| app::start_new(s, tx)));
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.layout.focused = gi; app::start_new(s, tx); }));
     row().w_full().h(STRIP_H + 1.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
         .child(tabs.key("tabs"))
         .child(el().key("more").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("Group menu")
-            .child(text("⋯").font(BASE).color(t.muted)))
+            .fill(if s.group_menu == Some(gi) { t.row_selected } else { rune::Color::TRANSPARENT })
+            .child(text("⋯").font(BASE).color(t.muted))
+            .on_press(move |s: &mut State| { s.layout.focused = gi; s.group_menu = if s.group_menu == Some(gi) { None } else { Some(gi) }; }))
 }
 
 // ----------------------------------------------------------------------------------------- timeline
 
-fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+/// A session's timeline: the selected one (`peer: None`), or another group's session.
+fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crate::model::View)>) -> El {
     let m = &s.model;
-    let body = match &m.view {
+    let (view, scope, scroll_key) = match peer {
+        Some((gid, v)) => (Some(v), format!("g{gid}:"), format!("timeline-{gid}")),
+        None => (m.view.as_ref(), String::new(), "timeline".to_owned()),
+    };
+    let body = match view {
         None => empty_state(s, t),
         Some(v) if !v.loaded => col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)),
         Some(v) => {
@@ -305,7 +424,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             // The starting context opens the session, before its first turn.
             if let Some(st) = v.starting.as_ref().filter(|_| !v.more) {
                 let window = m.sessions.get(&v.session_id).and_then(|x| s.catalog.get(&x.model)).map_or(0, |c| c.context);
-                c = c.child(memo("starting", (m.version, s.ui_version, window, dark), || pickers::starting_card(s, st, window, t)).key("starting"));
+                c = c.child(memo(format!("{scope}starting"), (m.version, s.ui_version, window, dark), || pickers::starting_card(s, st, window, t)).key("starting"));
             }
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             if rows.is_empty() && v.error.is_none() {
@@ -315,12 +434,12 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             for (i, r) in rows.iter().enumerate() {
                 let live = if r.live() { m.stream_version } else { 0 };
                 let first = i == 0;
-                c = c.child(memo(format!("row:{}", r.key()), (base, live, first), || row_view(s, r, first, k, t, dark)).key(r.key().to_owned()));
+                c = c.child(memo(format!("{scope}row:{}", r.key()), (base, live, first), || row_view(s, r, first, k, t, dark)).key(r.key().to_owned()));
             }
             c
         }
     };
-    col().key("timeline").w_full().grow(1.0).shrink().min_h(0.0)
+    col().key(scroll_key).w_full().grow(1.0).shrink().min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true }).scroll_edge_fade(12.0)
         .child(col().w_full().items_center().px(32.0).pt(16.0).pb(24.0).child(col().w_full().max_w(COLUMN).child(body)))
 }
@@ -697,6 +816,100 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         line = line.child(text(word).font(MONO).color(t.secondary).key("working"));
     }
     col().w_full().child(card).child(line)
+}
+
+// ------------------------------------------------------------------------------- right sidebar
+
+/// The right sidebar's "Session info" (navigation.right_sidebar): the open session's facts and totals.
+fn right_sidebar(s: &State, t: &Tokens) -> El {
+    let m = &s.model;
+    let mut c = col().w_full().padding(16.0).gap(2.0)
+        .child(text("Session info").font(META).color(t.muted).pb(8.0).key("title"));
+    let field = |k: &str, v: String| row().key(k.to_owned()).w_full().min_h(24.0).gap(8.0).items_start()
+        .child(text(k.to_owned()).font(BASE).color(t.muted).w(96.0))
+        .child(text(v).font(BASE).color(t.text).wrap().grow(1.0).shrink().min_w(0.0).selectable(true));
+    match m.selected().and_then(|id| m.sessions.get(id)) {
+        None => c = c.child(text("Select a session to see its details.").font(BASE).color(t.secondary).wrap().key("none")),
+        Some(x) => {
+            let state = if m.attention(&x.id) { "needs input" } else if m.busy(&x.id) { "running" } else if x.archived { "archived" } else if m.unread.contains(&x.id) { "finished" } else { "idle" };
+            let mut kids = Vec::new();
+            let mut stack = vec![x.id.clone()];
+            while let Some(p) = stack.pop() {
+                for ch in m.children_of(&p) { stack.push(ch.id.clone()); kids.push(ch.id.clone()); }
+            }
+            let running = kids.iter().filter(|k| m.busy(k)).count();
+            let view = m.view.as_ref().filter(|v| v.session_id == x.id);
+            let (mut input, mut cached, mut output, mut reasoning, mut calls) = (0u64, 0u64, 0u64, 0u64, 0usize);
+            let mut tools: Vec<(String, usize)> = Vec::new();
+            if let Some(v) = view {
+                for tr in &v.turns { for r in &tr.requests { calls += 1; if let Some(u) = r.usage { input += u.input; cached += u.cached; output += u.output; reasoning += u.reasoning; } } }
+                for msg in &v.messages {
+                    for p in &msg.parts {
+                        if let crate::model::Part::ToolCall { name, .. } = p {
+                            match tools.iter_mut().find(|t| t.0 == *name) { Some(t) => t.1 += 1, None => tools.push((name.clone(), 1)) }
+                        }
+                    }
+                }
+            }
+            tools.sort_by(|a, b| b.1.cmp(&a.1));
+            let date = |secs: f64| if secs > 0.0 { format!("{} · {}", fmt::clock(secs), fmt::rel_time(secs, s.now)) } else { "—".into() };
+            c = c.child(field("Title", if x.title.is_empty() { "Untitled".into() } else { x.title.clone() }))
+                .child(field("Id", x.id.clone()))
+                .child(field("Status", state.into()))
+                .child(row().key("agent").w_full().min_h(24.0).gap(8.0).child(text("Agent").font(BASE).color(t.muted).w(96.0))
+                    .child(text(x.agent.clone()).font(BASE).color(agent_color(t, &x.agent))))
+                .child(field("Model", if x.model.is_empty() { "default".into() } else { x.model.clone() }))
+                .child(field("Effort", if x.effort.is_empty() { "default".into() } else { x.effort.clone() }))
+                .child(field("Directory", fmt::home_path(&x.directory, &s.home)))
+                .child(field("Started", date(x.created)))
+                .child(field("Last activity", date(x.updated)))
+                .child(field("Turns", format!("{}{}", view.map_or(0, |v| v.turns.len()), if calls > 0 { format!(" · {calls} calls") } else { String::new() })));
+            if !tools.is_empty() {
+                let used = tools.iter().take(2).map(|(n, c)| format!("{n} {c}")).collect::<Vec<_>>().join(" · ");
+                c = c.child(field("Used", if tools.len() > 2 { format!("{used} · +{}", tools.len() - 2) } else { used }));
+            }
+            c = c.child(field("Children", if kids.is_empty() { "none".into() } else { format!("{} ({running} running)", kids.len()) }))
+                .child(text("Context").font(META).color(t.muted).pt(16.0).pb(8.0).key("ctx-title"))
+                .child(field("Input", fmt::count(input))).child(field("Cached", fmt::count(cached)))
+                .child(field("Output", fmt::count(output))).child(field("Reasoning", fmt::count(reasoning)));
+            if let Some((used, window)) = s.context.get(&x.id) {
+                c = c.child(field("In use", if *window > 0 { format!("{} of {} · {}%", fmt::count(*used), fmt::count(*window), (100.0 * *used as f64 / *window as f64).round()) } else { fmt::count(*used) }));
+            }
+        }
+    }
+    col().w(300.0).h_full().fill(t.sidebar).border_sides([0.0, 0.0, 0.0, 1.0], t.border).scroll(ScrollSpec::default()).child(c)
+}
+
+/// The notifications list (`notifications.open`): sessions that finished unseen or wait for you, newest first.
+fn notifications(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    if !s.notifications_open { return; }
+    let m = &s.model;
+    let mut items: Vec<&crate::model::Session> = m.sessions.values()
+        .filter(|x| m.unread.contains(&x.id) || m.waiting(&x.id)).collect();
+    items.sort_by(|a, b| b.updated.total_cmp(&a.updated));
+    let mut list = col().w_full().gap(2.0);
+    if items.is_empty() { list = list.child(text("Nothing new.").font(BASE).color(t.muted).py(12.0).key("none")); }
+    for x in items {
+        let id = x.id.clone();
+        let waiting = m.waiting(&x.id);
+        let project = m.projects.get(&x.project_id).map(|p| p.name.clone()).unwrap_or_default();
+        list = list.child(row().key(x.id.clone()).w_full().min_h(36.0).px(10.0).gap(10.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
+            .label(x.title.clone())
+            .child(text(if waiting { "◆" } else { "●" }).font(BASE).color(if waiting { t.accent } else { t.info }))
+            .child(col().grow(1.0).shrink().min_w(0.0)
+                .child(text(if x.title.is_empty() { "Untitled".into() } else { x.title.clone() }).font(BASE).color(t.text).truncate())
+                .child(text(format!("{} · {project} · {}", if waiting { "needs your input" } else { "finished" }, fmt::rel_time(x.updated, s.now))).font(META).color(t.muted)))
+            .on_press(move |s: &mut State| { s.notifications_open = false; app::open_session(s, id.clone()); }));
+    }
+    let footer = row().w_full().px(16.0).py(10.0).justify_end()
+        .child(el().h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Mark all read")
+            .child(text("Mark all read").font(BASE).color(t.secondary))
+            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "notifications.mark_all_read", tx)));
+    rune_kit::Dialog::new("notifications", "Notifications").open(true).width(460.0).fit()
+        .on_close(|s: &mut State| s.notifications_open = false)
+        .child(col().w_full().px(12.0).max_h(420.0).scroll(ScrollSpec::default()).child(list))
+        .footer(footer)
+        .build(k, layer);
 }
 
 fn pretty(args: &str) -> String {

@@ -315,7 +315,7 @@ impl View {
             }
         }
     }
-    fn insert(&mut self, m: Message) {
+    pub fn insert(&mut self, m: Message) {
         if self.messages.iter().any(|x| x.id == m.id) { return; }
         for p in &m.parts {
             if let Part::ToolCall { id, name, arguments } = p {
@@ -360,7 +360,13 @@ impl Model {
     }
 
     pub fn apply_history(&mut self, id: &str, bundle: &Value) {
-        let Some(v) = self.view.as_mut().filter(|v| v.session_id == id) else { return };
+        let Some(mut v) = self.view.take() else { return };
+        if v.session_id == id { self.fill_view(&mut v, bundle); }
+        self.view = Some(v);
+    }
+
+    /// Fill a view from an open bundle (`GET …/open`): the selected session's, or another tab's.
+    pub fn fill_view(&mut self, v: &mut View, bundle: &Value) {
         let fresh: Vec<Message> = bundle["messages"].as_array().map(|a| a.iter().map(message_of).collect()).unwrap_or_default();
         // Messages that arrived on the stream while the bundle loaded stay; the bundle fills in the rest.
         let mut merged = fresh;

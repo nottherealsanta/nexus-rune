@@ -123,7 +123,11 @@ fn term(s: &State, t: &str) -> bool {
         "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.picker.is_some(),
         "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
-        "layout.tab_active" => ses.is_some(),
+        "layout.tab_active" => s.layout.focused().active.is_some(),
+        "layout.split_multiple" => s.layout.groups.len() > 1,
+        "layout.has_left" | "layout.has_up" => s.layout.focused > 0,
+        "layout.has_right" | "layout.has_down" => s.layout.focused + 1 < s.layout.groups.len(),
+        "has_notifications" => !s.model.unread.is_empty(),
         _ => true,
     }
 }
@@ -149,7 +153,10 @@ const IMPLEMENTED: &[&str] = &[
     "sessions.archived_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
     "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
     "session.jump_latest", "copy.final_message", "overlay.close", "turn.unfold_all", "turn.load_older",
-    "turn.fold_all_but_last", "nav.back", "nav.root",
+    "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
+    "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
+    "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
+    "notifications.mark_all_read", "manager.header", "manager.open_session",
 ];
 
 pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
@@ -172,14 +179,39 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "composer.focus" => tx.focus("composer", true),
         "session.new" => app::start_new(s, tx),
         "session.switch" | "session.search" => crate::panes::open_switcher(s, tx),
-        "session.tab_close" | "layout.tab_close" => if let Some(id) = sel { app::close_tab(s, &id) },
+        "session.tab_close" | "layout.tab_close" => {
+            let g = s.layout.focused;
+            if let Some(t) = s.layout.focused().active { crate::layout::close(s, g, t); }
+        }
         "session.tab_next" | "session.tab_prev" => {
-            let n = s.tabs.len();
+            let g = s.layout.focused;
+            let n = s.layout.focused().tabs.len();
             if n > 0 {
-                let at = sel.and_then(|id| s.tabs.iter().position(|t| *t == id)).unwrap_or(0);
+                let at = s.layout.focused().active.unwrap_or(0);
                 let next = if id == "session.tab_next" { (at + 1) % n } else { (at + n - 1) % n };
-                app::open_session(s, s.tabs[next].clone());
+                crate::layout::activate(s, g, next);
             }
+        }
+        "layout.split_right" => crate::layout::split(s, false),
+        "layout.split_down" => crate::layout::split(s, true),
+        "layout.group_close" => crate::layout::close_group(s),
+        "layout.focus_left" | "layout.focus_up" => crate::layout::neighbour(s, -1, false),
+        "layout.focus_right" | "layout.focus_down" => crate::layout::neighbour(s, 1, false),
+        "layout.move_left" | "layout.move_up" => crate::layout::neighbour(s, -1, true),
+        "layout.move_right" | "layout.move_down" => crate::layout::neighbour(s, 1, true),
+        "layout.group_menu" => s.group_menu = Some(s.layout.focused),
+        "sidebar.right.toggle" => s.right_open = !s.right_open,
+        "notifications.open" => s.notifications_open = !s.notifications_open,
+        "notifications.mark_all_read" => {
+            let ids: Vec<String> = s.model.unread.iter().cloned().collect();
+            for i in ids { net::send(&s.handle, "POST", format!("/api/session/{i}/seen"), Some(json!({})), report); }
+            s.model.unread.clear();
+            s.model.bump();
+        }
+        "manager.header" => app::toggle_settings(s, Some("manager")),
+        "manager.open_session" => {
+            let mid = s.manager.as_ref().and_then(|m| m.get("session_id").or_else(|| m.pointer("/call/session_id")).and_then(Value::as_str).map(str::to_owned));
+            match mid { Some(m) => app::open_session(s, m), None => s.notice = Some("The Manager has no session yet.".into()) }
         }
         "session.rename" => if let Some(id) = sel {
             let title = s.model.sessions.get(&id).map(|x| x.title.clone()).unwrap_or_default();

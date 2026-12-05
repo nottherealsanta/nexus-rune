@@ -7,6 +7,7 @@ pub mod compose;
 pub mod settings;
 pub mod fmt;
 pub mod icons;
+pub mod layout;
 pub mod model;
 pub mod net;
 pub mod panes;

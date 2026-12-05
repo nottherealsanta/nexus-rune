@@ -90,7 +90,7 @@ fn search(s: &mut State) {
     });
 }
 
-fn encode(s: &str) -> String {
+pub fn encode(s: &str) -> String {
     s.bytes().map(|b| match b {
         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
         _ => format!("%{b:02X}"),
@@ -201,7 +201,7 @@ pub fn load_dir(s: &mut State, dir: String) {
 
 fn press_file(s: &mut State, path: String, dir: bool) {
     s.files.selected = Some(path.clone());
-    if !dir { return; }
+    if !dir { crate::layout::open(s, crate::layout::Tab::File(path)); return; }
     if !s.files.expanded.remove(&path) {
         s.files.expanded.insert(path.clone());
         if !s.files.dirs.contains_key(&path) { load_dir(s, path); }
@@ -282,6 +282,16 @@ fn in_group(c: &GitChange, g: &str) -> bool {
     }
 }
 
+/// `git.stage` / `git.unstage` on one path, then read the pane again.
+pub fn git_action(s: &mut State, action: &'static str, path: String) {
+    let Some(project) = s.project.clone() else { return };
+    let body = serde_json::json!({"action": action, "paths": [path]});
+    net::send(&s.handle, "POST", format!("/api/project/{project}/git/action"), Some(body), |s: &mut State, r, _| {
+        if let Err(e) = r { s.notice = Some(format!("Git failed: {e}")); }
+        load_git(s);
+    });
+}
+
 pub fn load_git(s: &mut State) {
     let Some(project) = s.project.clone() else { return };
     if s.git.project.as_deref() != Some(project.as_str()) { s.git = Git { project: Some(project.clone()), ..Git::default() }; }
@@ -339,9 +349,16 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
                     for g in GROUPS {
                         for ch in files.iter().filter(|x| in_group(x, g)) {
                             let mark = match g { "Staged" => ch.status.chars().next(), "Untracked" => Some('?'), _ => ch.status.chars().nth(1) }.unwrap_or(' ');
-                            c = c.child(row().key(format!("{g}-{}", ch.path)).w_full().h(28.0).pl(20.0).pr(8.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover)
+                            let (open_path, act_path) = (ch.path.clone(), ch.path.clone());
+                            let action = if g == "Staged" { "unstage" } else { "stage" };
+                            c = c.child(row().key(format!("{g}-{}", ch.path)).w_full().h(28.0).pl(20.0).pr(4.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover)
+                                .role("button").label(format!("Open diff of {}", ch.path))
                                 .child(el().w(12.0).center().child(text(mark.to_string()).font(META).color(t.muted)))
-                                .child(text(ch.path.clone()).font(BASE).color(t.secondary).truncate_middle().shrink().min_w(0.0)));
+                                .child(text(ch.path.clone()).font(BASE).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0))
+                                .child(el().key("act").size(22.0, 22.0).center().radius(3.0).hover_fill(t.row_selected).role("button").label(crate::rows::capitalise(action)).help(crate::rows::capitalise(action))
+                                    .child(text(if action == "stage" { "+" } else { "−" }).font(BASE).color(t.muted))
+                                    .on_press(move |s: &mut State| git_action(s, action, act_path.clone())))
+                                .on_press(move |s: &mut State| crate::layout::open(s, crate::layout::Tab::Diff(open_path.clone()))));
                         }
                     }
                 }

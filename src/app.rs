@@ -50,8 +50,17 @@ pub struct State {
     pub project: Option<String>,
     pub left_open: bool,
     pub left_tab: LeftTab,
-    /// Open session tabs, in strip order.
-    pub tabs: Vec<String>,
+    /// Tab groups (session, file and diff tabs), the focused one owning the composer.
+    pub layout: crate::layout::Layout,
+    /// Files and diffs the tabs show; sessions shown in groups that are not focused.
+    pub docs: crate::layout::Docs,
+    pub peers: HashMap<String, crate::model::View>,
+    /// The right sidebar (session info), the notifications list and the group menu.
+    pub right_open: bool,
+    pub notifications_open: bool,
+    pub group_menu: Option<usize>,
+    /// The Manager's state (`GET /api/manager`).
+    pub manager: Option<Value>,
     pub show_archived: bool,
     pub draft: TextEdit,
     pub sending: bool,
@@ -114,7 +123,13 @@ impl State {
             project: None,
             left_open: true,
             left_tab: LeftTab::Sessions,
-            tabs: Vec::new(),
+            layout: Default::default(),
+            docs: Default::default(),
+            peers: HashMap::new(),
+            right_open: false,
+            notifications_open: false,
+            group_menu: None,
+            manager: None,
             show_archived: false,
             draft: TextEdit::new(""),
             sending: false,
@@ -209,9 +224,10 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             if first {
                 load_catalog(s);
                 load_config(s);
+                load_manager(s);
                 if s.model.selected().is_none() { pick_initial(s); }
             }
-            s.tabs.retain(|id| s.model.sessions.contains_key(id));
+            crate::layout::prune(s);
             if s.project.as_ref().is_none_or(|p| !s.model.projects.contains_key(p)) {
                 s.project = s.model.ordered_projects().first().map(|p| p.id.clone());
             }
@@ -225,6 +241,12 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             let ty = v.get("type").and_then(Value::as_str).unwrap_or("");
             let owner = v.get("session_id").and_then(Value::as_str);
             if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); }
+            // Sessions shown in other groups follow their messages too.
+            if ty == "message.added" {
+                if let (Some(o), Some(d)) = (owner, v.get("data")) {
+                    if let Some(pv) = s.peers.get_mut(o) { pv.insert(crate::model::message_of(d)); s.model.bump(); }
+                }
+            }
             if ty.starts_with("input.") { if let Some(o) = owner.map(str::to_owned) { crate::compose::load_inputs(s, &o); } }
             // Follow the end of the timeline while the open session works.
             if stuck.is_some() { tx.scroll_to_bottom("timeline"); }
@@ -311,13 +333,11 @@ fn load_selected(s: &mut State) {
     crate::compose::load_inputs(s, &id);
 }
 
-pub fn open_session(s: &mut State, id: String) {
-    s.centre = Centre::Session;
-    if !s.tabs.contains(&id) {
-        // A new tab opens after the current one, as NSH's tab strip does.
-        let at = s.model.selected().and_then(|cur| s.tabs.iter().position(|t| t == cur)).map_or(s.tabs.len(), |i| i + 1);
-        s.tabs.insert(at, id.clone());
-    }
+/// Open a session in a tab of the focused group (or show its tab there).
+pub fn open_session(s: &mut State, id: String) { crate::layout::open(s, crate::layout::Tab::Session(id)); }
+
+/// Make a session the selected one (the focused group's session): its history, context and inputs.
+pub fn select_session(s: &mut State, id: String) {
     if s.model.selected() == Some(id.as_str()) { return; }
     let project = s.model.sessions.get(&id).map(|x| x.project_id.clone());
     if let Some(p) = project.filter(|p| s.project.as_ref() != Some(p)) {
@@ -332,16 +352,7 @@ pub fn open_session(s: &mut State, id: String) {
     load_selected(s);
 }
 
-pub fn close_tab(s: &mut State, id: &str) {
-    let Some(i) = s.tabs.iter().position(|t| t == id) else { return };
-    s.tabs.remove(i);
-    if s.model.selected() == Some(id) {
-        match s.tabs.get(i).or_else(|| s.tabs.get(i.wrapping_sub(1))).cloned() {
-            Some(next) => open_session(s, next),
-            None => s.model.select(None),
-        }
-    }
-}
+pub fn close_tab(s: &mut State, id: &str) { crate::layout::close_session(s, id); }
 
 /// A rail tile: another project opens it with its sessions; the current one shows or hides the sidebar.
 pub fn press_project(s: &mut State, id: String) {
@@ -366,6 +377,10 @@ pub fn toggle_settings(s: &mut State, section: Option<&str>) {
     s.centre = Centre::Settings;
     if let Some(sec) = section { s.settings_section = sec.to_owned(); }
     crate::settings::load(s);
+}
+
+pub fn load_manager(s: &mut State) {
+    net::send(&s.handle, "GET", "/api/manager", None, |s: &mut State, r, _| { if let Ok(v) = r { s.manager = Some(v); } });
 }
 
 pub fn load_config(s: &mut State) {
@@ -455,6 +470,9 @@ pub fn new_session(s: &mut State, project: String, first: Option<String>) {
 
 /// "New session": the current project's composer with no session open (NSH's new-session view).
 pub fn start_new(s: &mut State, tx: &mut Tx) {
+    s.centre = Centre::Session;
+    let gi = s.layout.focused;
+    if let Some(g) = s.layout.groups.get_mut(gi) { g.active = None; }
     s.model.select(None);
     s.notice = None;
     s.picker = None;
