@@ -14,7 +14,72 @@ pub struct Voice {
     pub busy: bool,
     pub push_to_talk: Option<String>,
     pub holding: bool,
+    pub notification_sounds: Option<bool>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cue { Finished, Input, ManagerStart, LiveConnected }
+
+fn frequencies(cue: Cue) -> &'static [f32] {
+    match cue {
+        Cue::Finished => &[660.0], Cue::Input => &[880.0, 1174.7],
+        Cue::ManagerStart => &[523.3, 784.0], Cue::LiveConnected => &[659.3, 784.0, 1046.5],
+    }
+}
+
+pub fn event_cue(ty: &str, has_session: bool, was_busy: bool, now_busy: bool, phone: bool) -> Option<Cue> {
+    if has_session && matches!(ty, "permission.asked" | "question.asked") || ty == "automation.notified" && !phone {
+        Some(Cue::Input)
+    } else if was_busy && !now_busy { Some(Cue::Finished) } else { None }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+pub fn play_cue(cue: Cue) {
+    std::thread::spawn(move || {
+        let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, 48_000, 1)
+            .buffer_duration(std::time::Duration::from_millis(500));
+        let Ok(output) = rune_media::AudioOutput::open(spec) else { return };
+        let mut samples = Vec::new();
+        for &hz in frequencies(cue) {
+            for i in 0..4800 {
+                let time = i as f32 / 48_000.0;
+                let gain = if time < 0.02 { 0.0001 * 1000.0_f32.powf(time / 0.02) }
+                    else if time < 0.09 { 0.1 * 0.001_f32.powf((time - 0.02) / 0.07) } else { 0.0 };
+                samples.push((time * hz * std::f32::consts::TAU).sin() * gain);
+            }
+        }
+        if output.push_f32(&samples).is_ok() { output.play(); std::thread::sleep(std::time::Duration::from_millis((frequencies(cue).len() as u64 + 2) * 100)); }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn play_cue(cue: Cue) {
+    use wasm_bindgen::JsCast;
+    let Ok(context) = web_sys::AudioContext::new() else { return };
+    let _ = context.resume();
+    let now = context.current_time();
+    for (i, &frequency) in frequencies(cue).iter().enumerate() {
+        let (Ok(osc), Ok(gain)) = (context.create_oscillator(), context.create_gain()) else { continue };
+        let start = now + i as f64 * 0.1;
+        osc.frequency().set_value(frequency);
+        let p = gain.gain();
+        let _ = p.set_value_at_time(0.0001, start);
+        let _ = p.exponential_ramp_to_value_at_time(0.1, start + 0.02);
+        let _ = p.exponential_ramp_to_value_at_time(0.0001, start + 0.09);
+        let _ = osc.connect_with_audio_node(&gain);
+        let _ = gain.connect_with_audio_node(&context.destination());
+        let _ = osc.start_with_when(start);
+        let _ = osc.stop_with_when(start + 0.1);
+        if i + 1 == frequencies(cue).len() {
+            let ctx = context.clone();
+            let close = wasm_bindgen::closure::Closure::once_into_js(move || { let _ = ctx.close(); });
+            osc.set_onended(Some(close.unchecked_ref()));
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub fn play_cue(_: Cue) {}
 
 pub fn chord(ev: &rune::KeyEvent) -> Option<String> {
     let key = match &ev.key {
@@ -128,5 +193,16 @@ mod tests {
         assert_eq!(chord(&ev).as_deref(), Some("ctrl+shift+k"));
         ev.key = rune::Key::Escape;
         assert_eq!(chord(&ev), None);
+    }
+
+    #[test]
+    fn notification_events_follow_the_reference_cues() {
+        assert_eq!(event_cue("permission.asked", true, false, false, false), Some(Cue::Input));
+        assert_eq!(event_cue("question.asked", true, false, false, false), Some(Cue::Input));
+        assert_eq!(event_cue("automation.notified", false, false, false, false), Some(Cue::Input));
+        assert_eq!(event_cue("automation.notified", false, false, false, true), None);
+        assert_eq!(event_cue("session.status", true, true, false, false), Some(Cue::Finished));
+        assert_eq!(event_cue("session.status", true, true, true, false), None);
+        assert_eq!(frequencies(Cue::Input), &[880.0, 1174.7]);
     }
 }

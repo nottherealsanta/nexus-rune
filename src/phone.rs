@@ -608,6 +608,7 @@ pub fn manager_say(s: &mut State) {
     s.phone.manager.error = None;
     if s.phone.manager.call.is_some() { post_say(s, stream, text); return; }
     s.phone.manager.busy = true;
+    if s.voice.notification_sounds.unwrap_or(true) { crate::voice::play_cue(crate::voice::Cue::ManagerStart); }
     let body = json!({"stream_id": stream, "client_id": client_id(s), "audio": false});
     net::send(&s.handle, "POST", "/api/manager/start", Some(body), move |s: &mut State, r, _| {
         s.phone.manager.busy = false;

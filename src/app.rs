@@ -300,12 +300,20 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
         SyncMsg::Event(v) => {
             let sel = s.model.selected().map(str::to_owned);
             let stuck = sel.clone().filter(|id| s.model.busy(id));
-            if let Applied::Resync(_) = s.model.apply(&v) { s.resync.store(true, Ordering::SeqCst); }
             let ty = v.get("type").and_then(Value::as_str).unwrap_or("");
+            let owner = v.get("session_id").and_then(Value::as_str);
+            let root = owner.filter(|_| matches!(ty, "session.status" | "turn.recovered" | "session.created" | "session.updated" | "session.deleted" | "project.deleted"))
+                .map(|id| s.model.root_of(id).to_owned());
+            let was_busy = root.as_deref().is_some_and(|id| s.model.busy(id));
+            let applied = s.model.apply(&v);
+            if let Applied::Resync(_) = applied { s.resync.store(true, Ordering::SeqCst); }
+            if matches!(applied, Applied::Applied) && s.voice.notification_sounds.unwrap_or(true) {
+                let now_busy = root.as_deref().is_some_and(|id| s.model.busy(id));
+                if let Some(cue) = crate::voice::event_cue(ty, owner.is_some(), was_busy, now_busy, s.is_phone()) { crate::voice::play_cue(cue); }
+            }
             if ty == "voice.progress" || ty == "browser.install" { crate::settings::refresh_status(s, ty); }
             if ty == "provider.login" { crate::settings::provider_event(s, &v); }
             if ty.starts_with("mcp.") { crate::settings::mcp_event(s, &v); }
-            let owner = v.get("session_id").and_then(Value::as_str);
             if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); }
             // Sessions shown in other groups follow their messages too.
             if ty == "message.added" {

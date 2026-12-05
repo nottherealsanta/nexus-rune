@@ -24,6 +24,7 @@ struct ClientPrefs {
     show_archived: Option<bool>,
     all_projects: Option<bool>,
     push_to_talk: Option<String>,
+    notification_sounds: Option<bool>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -72,12 +73,13 @@ pub fn restore_prefs(s: &mut State) {
         s.show_archived = p.show_archived.unwrap_or(s.show_archived);
         s.phone.all_projects = p.all_projects.unwrap_or(s.phone.all_projects);
         s.voice.push_to_talk = p.push_to_talk;
+        s.voice.notification_sounds = p.notification_sounds;
     }
     s.saved_prefs = prefs_json(s);
 }
 
 fn prefs_json(s: &State) -> String {
-    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open), show_archived: Some(s.show_archived), all_projects: Some(s.phone.all_projects), push_to_talk: s.voice.push_to_talk.clone() };
+    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open), show_archived: Some(s.show_archived), all_projects: Some(s.phone.all_projects), push_to_talk: s.voice.push_to_talk.clone(), notification_sounds: s.voice.notification_sounds };
     serde_json::to_string(&p).unwrap_or_default()
 }
 
@@ -598,6 +600,7 @@ fn current(s: &State, id: &str, options: &[String]) -> Option<String> {
         "appearance.details" => on_off(s.right_open),
         "appearance.show_archived" => on_off(s.show_archived),
         "appearance.show_automation_runs" => on_off(s.show_automation_runs),
+        "notifications.sound" => on_off(s.voice.notification_sounds.unwrap_or(true)),
         "appearance.session_scope" => if s.phone.all_projects { "all projects" } else { "this project" }.to_owned(),
         "appearance.animations" => on_off(!config_value(s, "ui.reduced_motion").and_then(Value::as_bool).unwrap_or(false)),
         "workers.antigravity" => if config_value(s, "workers.antigravity").and_then(Value::as_bool).unwrap_or(false) { "ACP" } else { "off" }.to_owned(),
@@ -621,6 +624,7 @@ fn set(s: &mut State, id: &str, value: &str) {
         "appearance.details" => s.right_open = value == "on",
         "appearance.show_archived" => { s.show_archived = value == "on"; s.model.bump(); }
         "appearance.show_automation_runs" => { s.show_automation_runs = value == "on"; s.model.bump(); }
+        "notifications.sound" => { s.voice.notification_sounds = Some(value == "on"); }
         "appearance.session_scope" => { s.phone.all_projects = value == "all projects"; }
         "appearance.timeline_detail" => { s.detail = value.to_owned(); s.toggled.clear(); s.ui_version += 1; app::set_config(s, "ui.detail", json!(value)); }
         "appearance.animations" => app::set_config(s, "ui.reduced_motion", json!(value == "off")),
@@ -642,7 +646,7 @@ fn wired(id: &str) -> bool {
         | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
         | "workers.antigravity" | "browser.always_allow_chrome" | "browser.show_window" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
-        | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list" | "dictation.push_to_talk"
+        | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list" | "dictation.push_to_talk" | "notifications.sound"
         | "tools.search_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon"
         | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
         | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
@@ -930,7 +934,7 @@ mod tests {
 
     #[test]
     fn client_prefs_round_trip_and_accept_missing_fields() {
-        let p = ClientPrefs { dark: Some(true), left_open: Some(false), right_open: Some(true), show_archived: Some(true), all_projects: Some(true), push_to_talk: Some("ctrl+space".into()) };
+        let p = ClientPrefs { dark: Some(true), left_open: Some(false), right_open: Some(true), show_archived: Some(true), all_projects: Some(true), push_to_talk: Some("ctrl+space".into()), notification_sounds: Some(false) };
         assert_eq!(serde_json::from_str::<ClientPrefs>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
         assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());
     }
