@@ -20,6 +20,7 @@ icons! {
     CHEVRON_LEFT = "chevron-left",
     CHEVRON_RIGHT = "chevron-right",
     CODE = "code",
+    COPY = "copy",
     DIAMOND = "diamond",
     EDIT = "edit",
     FILES = "files",

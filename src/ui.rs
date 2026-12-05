@@ -507,12 +507,13 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
             .child(text("ⓘ").font(BASE).color(t.info))
             .child(text(fmt::preview(fmt::first_line(body), 200)).font(BASE).color(t.muted).truncate().shrink().min_w(0.0)),
         Row::Text { text: body, live, .. } => {
-            let md = Markdown::new((*body).to_owned()).style(prose(dark).clone()).selectable(true).wrap_code(true).streaming(*live).build(k).w_full();
-            col().w_full().px(16.0).py(6.0).child(md)
+            col().w_full().px(16.0).py(6.0).child(assistant_markdown(body, *live, dark, k, t))
         }
         Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
         Row::Activity { key, items, running, summary, .. } => activity(s, key, items, *running, summary, k, t),
         Row::Child { key, child, agent, title, state, meta, .. } => {
+            // NSH's child row is a plain row (no card, no border) that tints on hover.
+
             let mark = match state {
                 rows::ChildState::Running => Spinner::new().size(11.0).color(t.text).build(k),
                 rows::ChildState::Waiting => text("◆").font(BASE).color(t.accent),
@@ -520,7 +521,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                 rows::ChildState::Failed => text("✕").font(BASE).color(t.error),
                 rows::ChildState::Idle => text("·").font(BASE).color(t.muted),
             };
-            let mut card = row().w_full().min_h(36.0).px(12.0).py(6.0).gap(10.0).center_y().radius(4.0).border(1.0, t.border).fill(t.panel)
+            let mut card = row().w_full().min_h(36.0).px(12.0).py(6.0).gap(10.0).center_y().radius(4.0).hover_fill(t.hover)
                 .child(el().w(14.0).center().child(mark))
                 .child(text(agent.clone()).font(BASE_MED).color(agent_color(t, agent)))
                 .child(text(if title.is_empty() { "Sub agent".to_owned() } else { title.clone() }).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
@@ -546,6 +547,33 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
         Row::Footer { text: f, .. } => row().w_full().px(16.0).pt(4.0).pb(8.0).justify_end()
             .child(text(f.clone()).font(META).color(t.muted).truncate()),
     }
+}
+
+/// An assistant reply as NSH draws it: selectable Markdown whose fenced code blocks carry a
+/// language label and a Copy button (NSH's `CodeFence`).
+pub(crate) fn assistant_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens) -> El {
+    let tt = *t;
+    Markdown::new(body.to_owned())
+        .style(prose(dark).clone())
+        .selectable(true)
+        .wrap_code(true)
+        .streaming(live)
+        .code_frame(move |card, c| {
+            let source = c.source.to_owned();
+            let language = c.language.unwrap_or_default().to_owned();
+            col().w_full().my(4.0).gap(2.0)
+                .child(row().w_full().h(24.0).gap(6.0).center_y()
+                    .child(text(language).font(META).color(tt.muted).grow(1.0).truncate().shrink().min_w(0.0))
+                    .child(el().h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(tt.hover)
+                        .role("button").label("Copy code")
+                        .child(glyph(&ic::COPY, 12.0, tt.muted))
+                        .child(text("Copy").font(META).color(tt.secondary))
+                        .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(source.clone()))))
+                .child(card)
+        })
+        .code_frame_key((dark, live))
+        .build(k)
+        .w_full()
 }
 
 fn thought_row(s: &State, th: &Thought, t: &Tokens) -> El {

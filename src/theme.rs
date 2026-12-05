@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use rune::color::hex;
 use rune::{Color, TextStyle};
-use rune_kit::{Kit, MarkdownStyle};
+use rune_kit::{Kit, MarkdownStyle, TextAreaMetrics};
 
 #[derive(Clone, Copy)]
 pub struct Tokens {
@@ -117,7 +117,11 @@ pub fn composer_kit(dark: bool) -> &'static Kit {
     static KITS: [OnceLock<Kit>; 2] = [const { OnceLock::new() }; 2];
     KITS[dark as usize].get_or_init(|| {
         let mut k = kit(dark).clone();
-        k.ty.ui = TextStyle::new(16.0, 400.0).lh(24.0);
+        let style = TextStyle::new(16.0, 400.0).lh(24.0);
+        k.ty.ui = style;
+        // TextArea defaults to 13/1.35 (17.5) regardless of `ty.ui`; set its metrics explicitly so
+        // wrapped and new-line text keeps NSH's 24 px line pitch.
+        k.metrics.text_area = Some(TextAreaMetrics { style, padding: 8.0 });
         k
     })
 }

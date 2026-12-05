@@ -3,7 +3,7 @@
 //! a typed Manager chat. Shown instead of the desktop shell when the window is phone-width (`phone.rs`).
 
 use rune::{Cx, Drag, El, Icon, Phase, ScrollSpec, SwipeEdge, TextStyle, Tx, col, el, icon, memo, row, text};
-use rune_kit::{Kit, Markdown, Spinner, TextArea, TextInput};
+use rune_kit::{Kit, Spinner, TextArea, TextInput};
 
 use crate::app::{self, State};
 use crate::fmt;
@@ -11,7 +11,7 @@ use crate::icons as ic;
 use crate::model::{Approval, Question};
 use crate::phone::{self, Page, Tone};
 use crate::rows::{self, ChildState, Row};
-use crate::theme::{Tokens, agent_color, composer_kit, kit, prose, tokens};
+use crate::theme::{Tokens, agent_color, composer_kit, kit, tokens};
 use crate::ui::MONO;
 
 const DISPLAY: TextStyle = TextStyle::new(28.0, 600.0).lh(34.0);
@@ -421,7 +421,7 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
             row().w_full().pt(10.0).justify_end().child(el().px(14.0).py(10.0).radius(16.0).fill(t.raised).child(content))
         }
         Row::Text { text: body, live, .. } => {
-            col().w_full().py(4.0).child(Markdown::new((*body).to_owned()).style(prose(dark).clone()).selectable(true).wrap_code(true).streaming(*live).build(k).w_full())
+            col().w_full().py(4.0).child(crate::ui::assistant_markdown(body, *live, dark, k, t))
         }
         Row::Activity { items, running, .. } => {
             let g = phone::group_summary(items, *running, waiting);
@@ -451,7 +451,8 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
             };
             let name = rows::capitalise(agent);
             let task = if title.is_empty() { "Subagent".to_owned() } else { title.clone() };
-            let mut card = row().w_full().min_h(56.0).px(12.0).py(8.0).gap(10.0).items_start().radius(10.0).fill(t.panel).border(1.0, t.border)
+            // NSH's phone child row has no card: the badge, agent and title sit on the text edge.
+            let mut card = row().w_full().min_h(56.0).px(12.0).py(8.0).gap(10.0).items_start().radius(10.0)
                 .role("button").label(format!("Subagent {name}: {task}. {word}{}", if meta.is_empty() { String::new() } else { format!(", {meta}") }))
                 .child(el().pt(1.0).child(badge(mark, c)))
                 .child(col().grow(1.0).shrink().min_w(0.0)

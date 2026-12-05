@@ -166,7 +166,7 @@ fn phone_body(path: &str) -> Option<String> {
                 {"type":"tool_result","call_id":"t1","output":"x","is_error":false},
                 {"type":"tool_result","call_id":"t2","output":"y","is_error":false},
                 {"type":"tool_result","call_id":"call1","output":"all done","is_error":false}]},
-              {"id":"a2","seq":4,"role":"assistant","created":50.0,"parts":[{"type":"text","text":"phone reply"}]}
+              {"id":"a2","seq":4,"role":"assistant","created":50.0,"parts":[{"type":"text","text":"phone reply\n\n```rust\nfn main() {}\n```"}]}
             ],"messages_more":false,"turns":[],"starting":null}"#.into(),
         "/api/project/p1/files" => r#"{"entries":[{"name":"src","kind":"directory"},{"name":"README.md","kind":"file"}]}"#.into(),
         "/api/session/s3/open" => r#"{"session":{"id":"s3","project_id":"p1","title":"Needs approval","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":2.0,"updated":60.0,"last_user_message_at":55.0,"archived":false},"messages":[],"messages_more":false,"turns":[],"starting":null}"#.into(),
@@ -247,12 +247,27 @@ fn a_phone_conversation_hides_the_tab_bar_and_shows_only_the_cut_down_timeline()
     assert!(!r.keyed("tabs"), "the tab bar stays hidden in a conversation");
     let t = r.texts();
     assert!(t.contains(&"scan the repo") && t.contains(&"phone reply"), "{t:?}");
+    // Assistant code blocks carry NSH's Copy button.
+    assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Copy code")), "code Copy button is missing");
+    // The composer honours NSH's 24 px line height (kit TextArea defaults to 17.5).
+    let input = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("input")).expect("composer input");
+    let line = input["rect"][3].as_f64().unwrap_or_default();
+    assert!((line - 24.0).abs() < 0.5, "composer line pitch is {line}, expected 24");
     // One summary row per tool group (reads and commands only; the thought and footer stay out), and the subagent card.
     assert!(t.iter().any(|x| x.contains("1 read") && x.contains("1 command")), "{t:?}");
     assert!(t.contains(&"Scout child") || t.contains(&"Scan the repo"), "{t:?}");
     assert!(!t.iter().any(|x| x.contains("thinking about it") || x.contains("tools ·")), "context leaked: {t:?}");
     // Agent as three letters, effort short.
     assert!(t.contains(&"Bui") && t.contains(&"med"), "{t:?}");
+}
+
+#[test]
+fn a_multiline_phone_composer_keeps_nsh_24px_between_lines() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"one\ntwo\nthree"}]"#;
+    let r = run_client("phone-multiline", "390x844", Some("s1"), Some(script), "2.5");
+    let input = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("input")).expect("composer input");
+    let h = input["rect"][3].as_f64().unwrap_or_default();
+    assert!((h - 72.0).abs() < 1.0, "three lines are {h} high, expected 72 (3 × 24)");
 }
 
 #[test]
