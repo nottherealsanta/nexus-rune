@@ -815,7 +815,8 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens) -> El {
 
 fn keymap_table(t: &Tokens) -> El {
     let mut c = col().w_full().gap(2.0);
-    for cmd in all().iter().filter(|c| c.key.is_some() && c.context != "inspector" && !c.context.starts_with("manager")) {
+    for cmd in all().iter().filter(|c| c.key.is_some()
+        && (crate::commands::implemented(&c.id) || (c.context != "inspector" && !c.context.starts_with("manager")))) {
         c = c.child(row().key(cmd.id.clone()).w_full().h(22.0).gap(12.0).center_y()
             .child(text(cmd.title.clone()).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
             .child(text(cmd.context.clone()).font(META).color(t.faint))
