@@ -125,6 +125,7 @@ pub fn init_text(s: &mut State) {
         let value = info(s, id);
         s.settings_text.entry(id.to_owned()).or_insert_with(|| rune::TextEdit::new(value));
     }
+    init_agent_text(s);
 }
 
 fn text_value(id: &str, text: &str) -> Value {
@@ -150,7 +151,46 @@ pub fn load(s: &mut State) {
         net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert(key, v); } });
     }
     let project = s.project.clone().unwrap_or_default();
-    net::send(&s.handle, "GET", format!("/api/agent?project={project}"), None, |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert("agents", v); } });
+    net::send(&s.handle, "GET", format!("/api/agent?project={project}"), None, |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert("agents", v); init_agent_text(s); } });
+}
+
+fn init_agent_text(s: &mut State) {
+    if s.config.is_none() { return; }
+    let names: Vec<String> = s.settings_data.get("agents").and_then(|v| v["agents"].as_array()).into_iter().flatten()
+        .filter_map(|a| a["name"].as_str().map(str::to_owned)).collect();
+    for name in names {
+        for kind in ["models", "fallbacks"] {
+            let path = format!("agents.{kind}.{name}");
+            let value = config_value(s, &path).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+            s.settings_text.entry(path).or_insert_with(|| rune::TextEdit::new(value));
+        }
+    }
+}
+
+fn save_agent_text(s: &mut State, kind: &str, name: &str) {
+    let path = format!("agents.{kind}.{name}");
+    let Some(edit) = s.settings_text.get(&path) else { return };
+    let values = text_value("context.title_models", &edit.text);
+    let mut all = config_value(s, &format!("agents.{kind}")).and_then(Value::as_object).cloned().unwrap_or_default();
+    if values.as_array().is_some_and(Vec::is_empty) { all.remove(name); } else { all.insert(name.to_owned(), values); }
+    app::set_config(s, &format!("agents.{kind}"), Value::Object(all));
+}
+
+fn agent_input(s: &State, name: &str, kind: &str, k: &Kit, t: &Tokens) -> El {
+    let path = format!("agents.{kind}.{name}");
+    let Some(edit) = s.settings_text.get(&path) else { return text("Reading…").font(META).color(t.muted) };
+    let label = if kind == "models" { "Model pool" } else { "Fallback models" };
+    let edit_path = path.clone();
+    let submit_kind = kind.to_owned();
+    let submit_name = name.to_owned();
+    let button_kind = submit_kind.clone();
+    let button_name = submit_name.clone();
+    row().w_full().gap(6.0).center_y().child(text(label).font(META).color(t.secondary).w(110.0))
+        .child(TextInput::new(edit).label(label).text_style(BASE)
+            .on_edit(move |s: &mut State| s.settings_text.get_mut(&edit_path).expect("agent text initialized"))
+            .on_submit(move |s: &mut State, _| save_agent_text(s, &submit_kind, &submit_name)).build(k).grow(1.0).min_w(0.0))
+        .child(el().h(28.0).px(10.0).center().border(1.0, t.border).hover_fill(t.hover).role("button").label(format!("Save {label}"))
+            .child(text("Save").font(BASE).color(t.text)).on_press(move |s: &mut State| save_agent_text(s, &button_kind, &button_name)))
 }
 
 pub fn refresh_status(s: &mut State, event: &str) {
@@ -377,7 +417,7 @@ fn keymap_table(t: &Tokens) -> El {
     c
 }
 
-fn page(s: &State, id: &str, t: &Tokens) -> El {
+fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     let mut c = col().w_full().gap(4.0);
     match id {
         "providers" => {
@@ -393,10 +433,12 @@ fn page(s: &State, id: &str, t: &Tokens) -> El {
         }
         "agents" => {
             for a in s.settings_data.get("agents").map(|v| v["agents"].as_array().cloned().unwrap_or_default()).unwrap_or_default() {
-                c = c.child(col().key(a["name"].as_str().unwrap_or_default().to_owned()).w_full().px(12.0).py(8.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+                let name = a["name"].as_str().unwrap_or_default();
+                c = c.child(col().key(name.to_owned()).w_full().px(12.0).py(8.0).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
                     .child(row().gap(8.0).child(text(a["name"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text))
                         .child(text(format!("{} · {}", a["source"].as_str().unwrap_or(""), a["mode"].as_str().unwrap_or(""))).font(META).color(t.muted)))
-                    .child(text(a["description"].as_str().unwrap_or_default().to_owned()).font(META).color(t.muted).wrap()));
+                    .child(text(a["description"].as_str().unwrap_or_default().to_owned()).font(META).color(t.muted).wrap())
+                    .child(agent_input(s, name, "models", k, t)).child(agent_input(s, name, "fallbacks", k, t)));
             }
         }
         "mcp" => {
@@ -422,7 +464,7 @@ pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
     let mut pane = col().w_full().px(16.0).pb(24.0);
     let Some(sec) = sec else { return pane };
     if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().pb(12.0).key("note")); }
-    if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, id, t).key("page")); }
+    if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, id, &k, t).key("page")); }
     for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && crate::phone::mobile_row(r["id"].as_str().unwrap_or_default())) {
         let rid = r["id"].as_str().unwrap_or_default();
         // The phone's session list is the one place the scope applies.
@@ -461,7 +503,7 @@ pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {
     if let Some(sec) = sec {
         pane = pane.child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(TITLE).color(t.text).px(12.0).key("title"));
         if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().px(12.0).pt(6.0).pb(20.0).key("note")); }
-        if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, &current_id, t).key("page")); }
+        if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, &current_id, k, t).key("page")); }
         let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui").collect();
         let n = rows.len();
         for (i, r) in rows.into_iter().enumerate() {
