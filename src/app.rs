@@ -100,6 +100,8 @@ pub struct State {
     pub images: Vec<crate::compose::Image>,
     pub inputs: crate::compose::Inputs,
     pub slash_idx: usize,
+    /// Folded turns of the open session (`turn:<n>`).
+    pub folded: HashSet<String>,
 }
 
 impl State {
@@ -149,6 +151,7 @@ impl State {
             images: Vec::new(),
             inputs: Default::default(),
             slash_idx: 0,
+            folded: HashSet::new(),
         }
     }
 
@@ -323,6 +326,7 @@ pub fn open_session(s: &mut State, id: String) {
     }
     s.model.select(Some(id));
     s.picker = None;
+    s.folded.clear();
     s.open_tools.clear();
     s.notice = None;
     load_selected(s);
@@ -381,6 +385,23 @@ pub fn set_config(s: &mut State, path: &str, value: Value) {
     net::send(&s.handle, "PATCH", "/api/config", Some(body), |s: &mut State, r, _| match r {
         Ok(v) => { s.config = Some(v); s.model.bump(); }
         Err(e) => { s.notice = Some(e); load_config(s); }
+    });
+}
+
+/// The page of messages before the first loaded one (`turn.load_older`).
+pub fn load_older(s: &mut State) {
+    let Some(v) = s.model.view.as_mut().filter(|v| v.more && !v.loading_older) else { return };
+    let Some(first) = v.messages.first().map(|m| m.seq) else { return };
+    v.loading_older = true;
+    let id = v.session_id.clone();
+    s.model.bump();
+    net::send(&s.handle, "GET", format!("/api/session/{id}/message?limit=200&before={first}&turns=1"), None, move |s: &mut State, r, _| match r {
+        Ok(page) => s.model.prepend_history(&id, &page),
+        Err(e) => {
+            if let Some(v) = s.model.view.as_mut().filter(|v| v.session_id == id) { v.loading_older = false; }
+            s.notice = Some(format!("Older messages failed to load: {e}"));
+            s.model.bump();
+        }
     });
 }
 

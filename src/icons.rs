@@ -12,6 +12,7 @@ macro_rules! icons {
 icons! {
     ARCHIVE = "archive",
     ARROW_DOWN = "arrow-down",
+    ARROW_LEFT = "arrow-left",
     ARROW_UP = "arrow-up",
     ASK = "ask",
     BRANCH = "branch",

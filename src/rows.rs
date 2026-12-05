@@ -43,21 +43,35 @@ impl Item<'_> {
     fn live(&self) -> bool { match self { Item::Tool(t) => t.live, Item::Thought(t) => t.running } }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Hash)]
+pub enum Tone { Error, Warning, Info }
+
+#[derive(Clone, Copy, Debug, PartialEq, Hash)]
+pub enum ChildState { Running, Waiting, Done, Failed, Idle }
+
 #[derive(Debug)]
 pub enum Row<'a> {
-    User { key: &'a str, text: String, pasted: Vec<String>, meta: String },
+    /// A user message. `turn` is its turn's fold key; `folded` carries the folded row's summary.
+    User { key: &'a str, text: String, pasted: Vec<String>, meta: String, turn: String, folded: Option<String> },
     Notice { key: &'a str, text: &'a str },
     Text { key: String, text: &'a str, live: bool },
     Thought(Thought<'a>),
     Activity { key: String, items: Vec<Item<'a>>, running: bool, live: bool, summary: String },
+    /// A sub agent the turn started or messaged (`session`, `message_session`).
+    Child { key: String, child: Option<String>, agent: String, title: String, state: ChildState, meta: String },
+    /// A diagnostic: a turn's error, a recovery, a live provider error.
+    Diag { key: String, text: String, tone: Tone },
     Footer { key: String, text: String },
+    /// Older messages exist before the first loaded one.
+    Older { key: String, loading: bool },
 }
 
 impl Row<'_> {
     pub fn key(&self) -> &str {
         match self {
             Row::User { key, .. } | Row::Notice { key, .. } => key,
-            Row::Text { key, .. } | Row::Activity { key, .. } | Row::Footer { key, .. } => key,
+            Row::Text { key, .. } | Row::Activity { key, .. } | Row::Footer { key, .. } | Row::Child { key, .. }
+            | Row::Diag { key, .. } | Row::Older { key, .. } => key,
             Row::Thought(t) => &t.key,
         }
     }
@@ -69,6 +83,13 @@ impl Row<'_> {
             _ => false,
         }
     }
+}
+
+pub fn error_text(kind: &str, message: &str) -> String {
+    let k = if kind.is_empty() { "error" } else { kind };
+    if message.is_empty() { return k.to_owned(); }
+    if message.to_lowercase().contains(&k.to_lowercase()) { return capitalise(message); }
+    format!("{k}: {message}")
 }
 
 fn is_notice(text: &str) -> bool {
@@ -131,6 +152,10 @@ struct TurnMeta {
     duration: f64,
     finished: Option<f64>,
     running: bool,
+    /// The closed turns' errors and recoveries, from their summaries.
+    diags: Vec<(String, String, Tone)>,
+    /// The status glyph a folded band shows.
+    glyph: &'static str,
 }
 
 fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy: bool, name: &dyn Fn(&str) -> String) -> TurnMeta {
@@ -171,6 +196,22 @@ fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy:
         duration: end_time - msgs[start].created,
         finished: group.last().and_then(|t| t.finished),
         running: busy && last,
+        diags: group.iter().filter(|t| t.status != "running").flat_map(|t| {
+            let mut d = Vec::new();
+            if let Some((k, m, status)) = &t.error {
+                let text = error_text(k, m) + &status.map(|s| format!(" (HTTP {s})")).unwrap_or_default();
+                d.push((format!("error-{}", t.id), text, if k == "interrupted" { Tone::Warning } else { Tone::Error }));
+            }
+            if t.recovered { d.push((format!("recovered-{}", t.id), format!("turn {}: recovered after a daemon restart", t.status), Tone::Warning)); }
+            d
+        }).collect(),
+        glyph: if busy && last { "◐" } else {
+            match group.last() {
+                Some(t) if t.error.as_ref().is_some_and(|e| e.0 != "interrupted") => "✕",
+                Some(t) if t.error.is_some() || t.status == "interrupted" => "◌",
+                _ => "✓",
+            }
+        },
     }
 }
 
@@ -192,15 +233,16 @@ fn footer_text(m: &TurnMeta, fallback_model: &str) -> String {
     seg.join(" · ")
 }
 
-/// The timeline rows of the open session, live stream included. `name` gives a model ref's display name.
-pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String) -> Vec<Row<'a>> {
+/// The timeline rows of the open session, live stream included. `name` gives a model ref's display name;
+/// `folded` holds the turn keys (`turn:<n>`) the user folded.
+pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, folded: &HashSet<String>) -> Vec<Row<'a>> {
     let sid = v.session_id.as_str();
     let busy = model.busy(sid);
     let msgs = &v.messages;
     let mut results: HashMap<&str, (&str, bool, Option<&str>)> = HashMap::new();
     for m in msgs {
         for p in &m.parts {
-            if let Part::ToolResult { call_id, output, is_error, diff } = p { results.insert(call_id, (output, *is_error, diff.as_deref())); }
+            if let Part::ToolResult { call_id, output, is_error, diff } = p { results.insert(call_id.as_str(), (output, *is_error, diff.as_deref())); }
         }
     }
     // Turn starts: user messages that are not notices, handoffs or steers inside a turn.
@@ -214,36 +256,63 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String) -
     }
     let fallback = model.sessions.get(sid).map(|s| name(&s.model)).unwrap_or_default();
     let metas: Vec<TurnMeta> = (0..starts.len()).map(|n| turn_meta(msgs, &starts, n, &v.turns, busy, name)).collect();
+    // The latest `message_session` call per child re-renders its card; earlier ones stay quiet.
+    let mut followups: HashMap<String, &str> = HashMap::new();
+    for m in msgs.iter().filter(|m| m.role == "assistant") {
+        for p in &m.parts {
+            if let Part::ToolCall { id, name, arguments } = p {
+                if name == "message_session" {
+                    if let Some(c) = serde_json::from_str::<Value>(arguments).ok().and_then(|a| a["session"].as_str().map(str::to_owned)) { followups.insert(c, id); }
+                }
+            }
+        }
+    }
 
     let mut flat: Vec<Row<'a>> = Vec::new();
+    if v.more { flat.push(Row::Older { key: format!("older:{sid}"), loading: v.loading_older }); }
     let mut turn_at = 0usize;
+    let mut hide = false;
     for (mi, msg) in msgs.iter().enumerate() {
         match msg.role.as_str() {
             "user" => {
                 let (text, pasted) = user_text(msg);
                 if is_notice(&text) {
-                    if let Some(Part::Text { text, .. }) = msg.parts.iter().find(|p| matches!(p, Part::Text { .. })) {
-                        flat.push(Row::Notice { key: &msg.id, text });
+                    if !hide {
+                        if let Some(Part::Text { text, .. }) = msg.parts.iter().find(|p| matches!(p, Part::Text { .. })) {
+                            flat.push(Row::Notice { key: &msg.id, text });
+                        }
                     }
                 } else {
                     let steer = msg.delivery.as_deref() == Some("steer") && turn_at > 0;
                     let n = if steer { turn_at - 1 } else { turn_at };
                     if !steer && starts.contains(&mi) { turn_at += 1; }
+                    let turn = format!("turn:{n}");
+                    if steer && hide { continue; }
                     let mut meta: Vec<String> = Vec::new();
                     if let Some(d) = msg.delivery.as_deref().filter(|d| *d == "steer" || *d == "queued") { meta.push(d.to_owned()); }
                     if let Some(o) = msg.origin.as_deref().filter(|o| *o != "user") { meta.push(format!("via {}", capitalise(o))); }
                     meta.push(format!("#{}", n + 1));
                     let c = fmt::clock(msg.created);
                     if !c.is_empty() { meta.push(c); }
-                    flat.push(Row::User { key: &msg.id, text, pasted, meta: meta.join(" · ") });
+                    hide = !steer && folded.contains(&turn);
+                    let summary = hide.then(|| metas.get(n).map(|m| {
+                        let mut s = Vec::new();
+                        if m.tools > 0 { s.push(format!("{} tool{}", m.tools, if m.tools == 1 { "" } else { "s" })); }
+                        s.push(fmt::duration(m.duration));
+                        format!("{} · {}", s.join(" · "), m.glyph)
+                    }).unwrap_or_default());
+                    flat.push(Row::User { key: &msg.id, text, pasted, meta: meta.join(" · "), turn, folded: summary });
                 }
             }
-            "assistant" => {
+            "assistant" if !hide => {
                 for (i, p) in msg.parts.iter().enumerate() {
                     let key = format!("{}-{i}", msg.id);
                     match p {
                         Part::Text { text, .. } if !text.trim().is_empty() => flat.push(Row::Text { key, text, live: false }),
                         Part::Reasoning(text) => flat.push(Row::Thought(Thought { key, text, running: false })),
+                        Part::ToolCall { id, name, arguments } if name == "session" || name == "message_session" => {
+                            flat.push(child_row(model, sid, id, name, arguments, results.get(id.as_str()).copied(), &followups));
+                        }
                         Part::ToolCall { id, name, arguments } => {
                             let res = results.get(id.as_str());
                             let state = match res {
@@ -263,10 +332,11 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String) -
             }
             _ => {}
         }
-        // A finished turn's footer follows its last message.
+        // A finished turn's diagnostics, then its footer, follow its last message.
         let next_starts = msgs.get(mi + 1).is_none() || starts.contains(&(mi + 1));
-        if turn_at > 0 && next_starts {
+        if turn_at > 0 && next_starts && !hide {
             let meta = &metas[turn_at - 1];
+            for (key, text, tone) in &meta.diags { flat.push(Row::Diag { key: key.clone(), text: text.clone(), tone: *tone }); }
             if !meta.running { flat.push(Row::Footer { key: format!("footer:{sid}:{turn_at}"), text: footer_text(meta, &fallback) }); }
         }
     }
@@ -281,7 +351,36 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String) -
             })], running: true, live: true, summary: String::new() });
         }
     }
+    if let Some((k, m)) = &v.live_error {
+        flat.push(Row::Diag { key: format!("live-error:{sid}"), text: error_text(k, m), tone: if k == "interrupted" { Tone::Warning } else { Tone::Error } });
+    }
     group(flat, busy)
+}
+
+/// A sub agent's card: who it is, what it was asked, and where it stands (NSH's child row).
+fn child_row<'a>(model: &'a Model, sid: &str, call: &str, name: &str, args: &str, res: Option<(&str, bool, Option<&str>)>, followups: &HashMap<String, &str>) -> Row<'a> {
+    let a: Value = serde_json::from_str(args).unwrap_or(Value::Null);
+    let follow = name == "message_session";
+    let child = if follow { a["session"].as_str().and_then(|c| model.sessions.get(c)) }
+        else { model.sessions.values().find(|s| s.parent_id.as_deref() == Some(sid) && s.parent_call_id == call) };
+    let stale = child.is_some_and(|c| match followups.get(&c.id) { Some(latest) => *latest != call, None => follow });
+    let running = !stale && child.is_some_and(|c| model.busy(&c.id));
+    let waiting = child.is_some_and(|c| model.attention(&c.id));
+    let background = follow || a["wait"] == false || res.is_some_and(|r| r.0.starts_with("Started sub agent "));
+    let done = res.filter(|r| !(background && running && !r.1));
+    let state = if waiting && done.is_none() { ChildState::Waiting }
+        else if running && done.is_none() { ChildState::Running }
+        else if done.is_some_and(|r| r.1) { ChildState::Failed }
+        else if done.is_some() { ChildState::Done } else { ChildState::Idle };
+    let title = if follow { String::new() } else { a["title"].as_str().map(str::to_owned).or_else(|| a["prompt"].as_str().map(|p| fmt::first_line(p).to_owned())).unwrap_or_default() };
+    let title = if title.is_empty() { child.map(|c| c.title.clone()).unwrap_or_default() } else { title };
+    let agent = child.map(|c| c.agent.clone()).or_else(|| a["agent"].as_str().map(str::to_owned)).unwrap_or_else(|| "child".into());
+    let mut meta = Vec::new();
+    if follow { meta.push("message".to_owned()); }
+    if let Some(c) = child { if !c.model.is_empty() { meta.push(c.model.rsplit('/').next().unwrap_or_default().to_owned()); } }
+    if let Some(c) = child.filter(|_| !running && done.is_some()) { if c.updated > c.created && c.created > 0.0 { meta.push(fmt::duration(c.updated - c.created)); } }
+    if let Some(r) = done.filter(|r| r.1) { meta.push(fmt::preview(fmt::first_line(r.0), 60)); }
+    Row::Child { key: format!("child:{call}"), child: child.map(|c| c.id.clone()), agent, title: fmt::preview(&title, 60), state, meta: meta.join(" · ") }
 }
 
 /// Runs of tool calls and thoughts become one activity row; a run of only thoughts stays as thought rows.
@@ -399,13 +498,22 @@ mod tests {
             {"id": "a2", "seq": 4, "role": "assistant", "created": 110.0, "parts": [{"type": "text", "text": "Done."}]},
         ]), false);
         m.view.as_mut().unwrap().turns = vec![Turn { id: "t".into(), status: "completed".into(), started: 100.0, finished: Some(112.0), start_seq: 0,
-            requests: vec![Request { model: "x/m".into(), usage: Some(Usage { input: 2000, cached: 1000, output: 50, reasoning: 0 }), running: false, time: 112.0 }] }];
+            requests: vec![Request { model: "x/m".into(), usage: Some(Usage { input: 2000, cached: 1000, output: 50, reasoning: 0 }), running: false, time: 112.0 }],
+            ..Turn::default() }];
         let v = m.view.as_ref().unwrap();
-        let rows = build(&m, v, &|r: &str| r.rsplit('/').next().unwrap().to_uppercase());
+        let name = |r: &str| r.rsplit('/').next().unwrap().to_uppercase();
+        let rows = build(&m, v, &name, &HashSet::new());
         let kinds: Vec<&str> = rows.iter().map(|r| match r {
             Row::User { .. } => "user", Row::Activity { .. } => "activity", Row::Text { .. } => "text",
             Row::Footer { .. } => "footer", Row::Thought(_) => "thought", Row::Notice { .. } => "notice",
+            Row::Child { .. } => "child", Row::Diag { .. } => "diag", Row::Older { .. } => "older",
         }).collect();
+        // Folding the turn leaves only its band, with the turn's summary.
+        let folded: HashSet<String> = ["turn:0".to_owned()].into();
+        let rows_folded = build(&m, v, &name, &folded);
+        assert_eq!(rows_folded.len(), 1);
+        let Row::User { folded: Some(sum), .. } = &rows_folded[0] else { panic!() };
+        assert_eq!(sum, "3 tools · 12s · ✓");
         assert_eq!(kinds, ["user", "activity", "text", "footer"]);
         let Row::Activity { summary, items, running, .. } = &rows[1] else { panic!() };
         assert_eq!(summary, "1 thought, 1 command, 1 edit");
@@ -423,7 +531,7 @@ mod tests {
             {"id": "u1", "seq": 1, "role": "user", "created": 100.0, "parts": [{"type": "text", "text": "hi"}]},
             {"id": "a1", "seq": 2, "role": "assistant", "created": 101.0, "parts": [call("c1", "read", json!({"path": "x"}))]},
         ]), true);
-        let rows = build(&m, m.view.as_ref().unwrap(), &|r: &str| r.to_owned());
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r: &str| r.to_owned(), &HashSet::new());
         assert_eq!(rows.len(), 2);
         let Row::Activity { summary, running, .. } = &rows[1] else { panic!() };
         assert!(running);

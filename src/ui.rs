@@ -291,9 +291,17 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         Some(v) if !v.loaded => col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)),
         Some(v) => {
             let name = |r: &str| s.model_name(r);
-            let rows = rows::build(m, v, &name);
+            let rows = rows::build(m, v, &name, &s.folded);
             let mut c = col().w_full();
-            if v.more { c = c.child(text("Older messages are not shown here.").font(META).color(t.faint).key("more").px(16.0).pb(8.0)); }
+            // A sub agent's timeline opens with the way back to its parent (nav.back).
+            if let Some(parent) = m.sessions.get(&v.session_id).and_then(|x| x.parent_id.as_ref()).and_then(|p| m.sessions.get(p)) {
+                let pid = parent.id.clone();
+                c = c.child(row().key("parent").w_full().h(32.0).px(12.0).mb(8.0).gap(8.0).center_y().radius(3.0).fill(t.panel).hover_fill(t.hover)
+                    .role("button").label("Back to parent session")
+                    .child(glyph(&ic::ARROW_LEFT, 14.0, t.muted))
+                    .child(text(format!("Back to {}", if parent.title.is_empty() { "the parent session" } else { &parent.title })).font(BASE).color(t.secondary).truncate())
+                    .on_press(move |s: &mut State| app::open_session(s, pid.clone())));
+            }
             // The starting context opens the session, before its first turn.
             if let Some(st) = v.starting.as_ref().filter(|_| !v.more) {
                 let window = m.sessions.get(&v.session_id).and_then(|x| s.catalog.get(&x.model)).map_or(0, |c| c.context);
@@ -303,7 +311,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             if rows.is_empty() && v.error.is_none() {
                 c = c.child(text("No messages yet. Say what you want done.").font(PROSE).color(t.muted).key("empty").px(16.0));
             }
-            let base = (m.version, s.ui_version, s.open_tools.len(), dark);
+            let base = (m.version, s.ui_version, s.open_tools.len(), dark, s.folded.len());
             for (i, r) in rows.iter().enumerate() {
                 let live = if r.live() { m.stream_version } else { 0 };
                 let first = i == 0;
@@ -338,7 +346,20 @@ fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {
 
 fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) -> El {
     match r {
-        Row::User { text: body, pasted, meta, .. } => {
+        Row::User { text: body, pasted, meta, turn, folded, .. } => {
+            let fold_key = turn.clone();
+            let toggle_fold = move |s: &mut State| { if !s.folded.remove(&fold_key) { s.folded.insert(fold_key.clone()); } };
+            if let Some(summary) = folded {
+                let line = if body.is_empty() { pasted.join(" ") } else { fmt::first_line(body).to_owned() };
+                return col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0)
+                    .child(row().w_full().min_h(36.0).px(16.0).gap(8.0).center_y().radius(3.0).fill(t.band).hover_fill(t.hover)
+                        .role("button").label(format!("{meta} folded, show"))
+                        .child(glyph(&ic::CHEVRON_RIGHT, 12.0, t.muted))
+                        .child(text(line).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+                        .child(text(summary.clone()).font(META).color(t.muted))
+                        .child(text(meta.clone()).font(META).color(t.muted))
+                        .on_press(toggle_fold));
+            }
             let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
             if !pasted.is_empty() {
                 let mut chips = row().gap(6.0).flex_wrap();
@@ -348,10 +369,12 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                 content = content.child(chips);
             }
             if !body.is_empty() { content = content.child(text(body.clone()).font(PROSE).color(t.text).wrap().selectable(true)); }
+            let fold = el().size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Fold message").help("Fold message")
+                .child(glyph(&ic::CHEVRON_DOWN, 12.0, t.faint)).on_press(toggle_fold);
             col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0)
                 .child(row().w_full().px(16.0).py(10.0).gap(12.0).items_start().fill(t.band).border_sides([0.0, 0.0, 0.0, 2.0], t.border_strong)
                     .child(content)
-                    .child(text(meta.clone()).font(META).color(t.muted).pt(3.0)))
+                    .child(row().gap(4.0).center_y().child(text(meta.clone()).font(META).color(t.muted)).child(fold)))
         }
         Row::Notice { text: body, .. } => row().w_full().px(16.0).py(6.0).gap(8.0)
             .child(text("ⓘ").font(BASE).color(t.info))
@@ -362,6 +385,37 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
         }
         Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
         Row::Activity { key, items, running, summary, .. } => activity(s, key, items, *running, summary, k, t),
+        Row::Child { child, agent, title, state, meta, .. } => {
+            let mark = match state {
+                rows::ChildState::Running => Spinner::new().size(11.0).color(t.text).build(k),
+                rows::ChildState::Waiting => text("◆").font(BASE).color(t.accent),
+                rows::ChildState::Done => text("✓").font(BASE).color(t.success),
+                rows::ChildState::Failed => text("✕").font(BASE).color(t.error),
+                rows::ChildState::Idle => text("·").font(BASE).color(t.muted),
+            };
+            let mut card = row().w_full().min_h(36.0).px(12.0).py(6.0).gap(10.0).center_y().radius(4.0).border(1.0, t.border).fill(t.panel)
+                .child(el().w(14.0).center().child(mark))
+                .child(text(agent.clone()).font(BASE_MED).color(agent_color(t, agent)))
+                .child(text(if title.is_empty() { "Sub agent".to_owned() } else { title.clone() }).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
+            if !meta.is_empty() { card = card.child(text(meta.clone()).font(META).color(t.muted).truncate().max_w(280.0)); }
+            if let Some(id) = child.clone() {
+                card = card.child(text("open ↗").font(MONO).color(t.accent)).hover_fill(t.hover).role("button").label("Open sub agent")
+                    .on_press(move |s: &mut State| app::open_session(s, id.clone()));
+            }
+            col().w_full().px(16.0).py(4.0).child(card)
+        }
+        Row::Diag { text: d, tone, .. } => {
+            let c = match tone { rows::Tone::Error => t.error, rows::Tone::Warning => t.warning, rows::Tone::Info => t.info };
+            row().w_full().px(16.0).py(4.0).gap(8.0).items_start()
+                .child(text("diagnostic").font(META).color(c).pt(2.0))
+                .child(text(d.clone()).font(BASE).color(t.secondary).wrap().shrink().min_w(0.0).selectable(true))
+        }
+        Row::Older { loading, .. } => row().w_full().px(16.0).pb(10.0).justify_center()
+            .child(if *loading { text("Loading older messages…").font(META).color(t.muted) } else {
+                el().h(28.0).px(12.0).center().radius(3.0).border(1.0, t.border).hover_fill(t.hover).role("button").label("Load older messages")
+                    .child(text("Load older messages").font(BASE).color(t.secondary))
+                    .on_press(|s: &mut State| app::load_older(s))
+            }),
         Row::Footer { text: f, .. } => row().w_full().px(16.0).pt(4.0).pb(8.0).justify_end()
             .child(text(f.clone()).font(META).color(t.muted).truncate()),
     }
@@ -447,6 +501,16 @@ fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
     let mut c = col().w_full().child(head);
     if open {
         let mut detail = col().w_full().gap(6.0).pl(20.0).pr(16.0).pb(6.0);
+        let (raw_key, all_key) = (format!("{}:raw", tool.key), format!("{}:all", tool.key));
+        let raw = s.toggled.contains(&raw_key);
+        let small = |label: &str, on: bool, key: String| el().key(label.to_owned()).h(22.0).px(6.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label.to_owned())
+            .child(text(label.to_owned()).font(MONO).color(if on { t.accent } else { t.muted }))
+            .on_press(move |s: &mut State| s.toggle(&key));
+        detail = detail.child(row().key("tool-actions").w_full().justify_end().child(small("raw", raw, raw_key)));
+        if raw {
+            let body = serde_json::to_string_pretty(&serde_json::json!({"arguments": tool.args, "output": tool.output.unwrap_or_default()})).unwrap_or_default();
+            return c.child(detail.child(text(clip(&body, 40_000)).font(MONO).color(t.secondary).wrap().selectable(true)));
+        }
         if tool.name == "bash" {
             let v: Value = serde_json::from_str(tool.args).unwrap_or(Value::Null);
             let cmd = v.get("command").and_then(Value::as_str).unwrap_or_default();
@@ -456,7 +520,17 @@ fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
         }
         if let Some(d) = tool.diff { detail = detail.child(diff_view(d, t)); }
         if let Some(out) = tool.output.filter(|o| !o.is_empty() && tool.diff.is_none()) {
-            detail = detail.child(text(clip(out, 12000)).font(MONO).color(if tool.state == ToolState::Error { t.error } else { t.secondary }).wrap().selectable(true));
+            // Output keeps its last lines; the rest is one press away, as NSH's show-all.
+            const TAIL: usize = 30;
+            let lines: Vec<&str> = out.lines().collect();
+            let all = s.toggled.contains(&all_key);
+            let hidden = if all { 0 } else { lines.len().saturating_sub(TAIL) };
+            if lines.len() > TAIL {
+                let label = if all { "↑ showing all · show less".to_owned() } else { format!("↑ {hidden} earlier lines · show all") };
+                detail = detail.child(small(&label, false, all_key));
+            }
+            let shown = lines[hidden..].join("\n");
+            detail = detail.child(text(clip(&shown, 60_000)).font(MONO).color(if tool.state == ToolState::Error { t.error } else { t.secondary }).wrap().selectable(true));
         }
         c = c.child(detail);
     }

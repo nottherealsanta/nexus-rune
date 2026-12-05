@@ -34,6 +34,8 @@ pub struct Session {
     pub last_user: f64,
     pub directory: String,
     pub created: f64,
+    /// The tool call in the parent that started this session (`session` or `fork`).
+    pub parent_call_id: String,
 }
 
 #[derive(Clone, Debug)]
@@ -110,6 +112,10 @@ pub struct View {
     pub turns: Vec<Turn>,
     /// The starting context Core recorded for the session (`starting` in the open bundle), raw.
     pub starting: Option<Value>,
+    /// The running turn's provider error, shown until its summary arrives.
+    pub live_error: Option<(String, String)>,
+    /// An older page is being read.
+    pub loading_older: bool,
 }
 
 /// Token usage of one request; `None` on a request is unknown, never zero.
@@ -138,6 +144,9 @@ pub struct Turn {
     pub finished: Option<f64>,
     pub start_seq: i64,
     pub requests: Vec<Request>,
+    /// The turn's error (kind, message, HTTP status) and whether it was recovered after a restart.
+    pub error: Option<(String, String, Option<u64>)>,
+    pub recovered: bool,
 }
 
 fn usage_of(v: &Value) -> Option<Usage> {
@@ -154,6 +163,8 @@ pub fn turn_of(v: &Value) -> Turn {
         started,
         finished: v.get("finished").and_then(Value::as_f64),
         start_seq: v.get("start_seq").and_then(Value::as_i64).unwrap_or(0),
+        error: v.get("error").filter(|e| e.is_object()).map(|e| (s(e, "kind"), s(e, "message"), e.get("status").and_then(Value::as_u64))),
+        recovered: v.get("recovery").and_then(Value::as_str) == Some("done"),
         requests: v["requests"].as_array().into_iter().flatten().map(|r| Request {
             model: s(r, "model"),
             usage: usage_of(&r["usage"]),
@@ -236,6 +247,7 @@ pub fn session_of(v: &Value) -> Session {
         last_user: f(v, "last_user_message_at"),
         directory: s(v, "directory"),
         created: f(v, "created"),
+        parent_call_id: s(v, "parent_call_id"),
     }
 }
 
@@ -371,6 +383,20 @@ impl Model {
         self.bump();
     }
 
+    /// An older page (`GET …/message?before=`) in front of what is loaded.
+    pub fn prepend_history(&mut self, id: &str, page: &Value) {
+        let Some(v) = self.view.as_mut().filter(|v| v.session_id == id) else { return };
+        let older: Vec<Message> = page["messages"].as_array().map(|a| a.iter().map(message_of).collect()).unwrap_or_default();
+        for m in older { v.insert(m); }
+        v.more = page["more"].as_bool().unwrap_or(false);
+        v.loading_older = false;
+        for t in page["turns"].as_array().into_iter().flatten().map(turn_of) {
+            if !v.turns.iter().any(|x| x.id == t.id) { v.turns.push(t); }
+        }
+        v.turns.sort_by_key(|t| t.start_seq);
+        self.bump();
+    }
+
     pub fn history_failed(&mut self, id: &str, why: String) {
         if let Some(v) = self.view.as_mut().filter(|v| v.session_id == id) {
             v.loaded = true;
@@ -462,10 +488,15 @@ impl Model {
             "permission.replied" => { self.approvals.remove(&s(&d, "id")); }
             "question.asked" => { let q = question_of(&d); self.questions.insert(q.id.clone(), q); }
             "question.replied" => { self.questions.remove(&s(&d, "id")); }
+            "session.error" => {
+                let owner = sid.clone().unwrap_or_default();
+                if let Some(v) = self.view.as_mut().filter(|v| v.session_id == owner) { v.live_error = Some((s(&d, "kind"), s(&d, "message"))); }
+            }
             "turn.summary" => {
                 let t = turn_of(&d);
                 let owner = sid.clone().unwrap_or_default();
                 let Some(v) = self.view.as_mut().filter(|v| v.session_id == owner && !t.id.is_empty()) else { return Applied::Applied };
+                v.live_error = None;
                 match v.turns.iter_mut().find(|x| x.id == t.id) {
                     Some(x) => *x = t,
                     None => { v.turns.push(t); v.turns.sort_by_key(|t| t.start_seq); }

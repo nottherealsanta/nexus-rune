@@ -112,6 +112,7 @@ fn term(s: &State, t: &str) -> bool {
         "session.idle" => ses.is_some() && !busy,
         "session.archived" => ses.is_some_and(|x| x.archived),
         "session.child" => ses.is_some_and(|x| x.parent_id.is_some()),
+        "timeline.has_older" => m.view.as_ref().is_some_and(|v| v.more),
         "composer.has_text" => !s.draft.text.trim().is_empty(),
         "composer.empty" => s.draft.text.trim().is_empty(),
         "has_waiting" => ses.is_some_and(|x| m.attention(&x.id)),
@@ -147,7 +148,8 @@ const IMPLEMENTED: &[&str] = &[
     "session.interrupt", "session.continue", "model.change", "model.effort", "agent.change", "agent.cycle",
     "sessions.archived_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
     "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
-    "session.jump_latest", "copy.final_message", "overlay.close", "turn.unfold_all",
+    "session.jump_latest", "copy.final_message", "overlay.close", "turn.unfold_all", "turn.load_older",
+    "turn.fold_all_but_last", "nav.back", "nav.root",
 ];
 
 pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
@@ -232,7 +234,17 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             if let Some(t) = text { tx.copy(t); }
         }
         "overlay.close" => { s.palette = None; s.switcher = None; s.picker = None; }
-        "turn.unfold_all" => { s.toggled.clear(); s.ui_version += 1; }
+        "turn.unfold_all" => { s.folded.clear(); s.ui_version += 1; }
+        "turn.load_older" => app::load_older(s),
+        "turn.fold_all_but_last" => {
+            let n = s.model.view.as_ref().map_or(0, |v| v.messages.iter().filter(|m| m.role == "user" && m.delivery.as_deref() != Some("steer")).count());
+            s.folded = (0..n.saturating_sub(1)).map(|i| format!("turn:{i}")).collect();
+            s.ui_version += 1;
+        }
+        "nav.back" | "nav.root" => if let Some(cur) = sel {
+            let target = if id == "nav.root" { Some(s.model.root_of(&cur).to_owned()) } else { s.model.sessions.get(&cur).and_then(|x| x.parent_id.clone()) };
+            if let Some(t) = target.filter(|t| *t != cur) { app::open_session(s, t); }
+        },
         _ => s.notice = Some(format!("{id}: not in the Rune client yet")),
     }
 }
