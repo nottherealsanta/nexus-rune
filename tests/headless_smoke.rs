@@ -113,6 +113,11 @@ fn keys_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+fn keys_tab_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/config") { Some(r#"{"values":{"ui":{"detail":"high","onboarded":true}},"revision":"rev1"}"#.into()) }
+    else { keys_body(path, d) }
+}
+
 /// Core's draft context and switch-cost answers for the new-session preview and the switch confirmation.
 fn ctx_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -652,7 +657,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -906,6 +911,18 @@ fn a_focused_tool_row_opens_the_inspector_with_i() {
     let script = r#"[{"t":1.4,"type":"tap","key":"group:tool:call1:toggle"},{"t":2.2,"type":"tap","key":"tool:call1:toggle"},{"t":2.8,"type":"key","name":"i"}]"#;
     let r = run_client("keys-tool", "1200x800", Some("s1"), Some(script), "3.6");
     assert!(r.keyed("inspector"), "i on the focused tool row opens the inspector: {:?}", r.texts());
+}
+
+#[test]
+fn tab_reaches_project_tiles_and_tool_rows_without_clicking() {
+    let mut reached = HashSet::new();
+    for count in 1..=25 {
+        let steps: Vec<_> = (0..count).map(|i| serde_json::json!({"t":1.2+i as f64*0.05,"type":"key","name":"Tab"})).collect();
+        let r = run_client(&format!("keys-tab-{count}"), "1200x800", Some("s1"), Some(&serde_json::to_string(&steps).unwrap()), "3.0");
+        if let Some(key) = r.elements.iter().find(|e| e["focused"] == true).and_then(|e| e["key"].as_str()) { reached.insert(key.to_owned()); }
+        if reached.contains("p1") && reached.contains("tool:call1:toggle") { break; }
+    }
+    assert!(reached.contains("p1") && reached.contains("tool:call1:toggle"), "Tab reached: {reached:?}");
 }
 
 #[test]
