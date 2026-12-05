@@ -178,12 +178,28 @@ fn mcp_header_body(input: &str) -> Option<Value> {
     Some(json!({"entry": {"headers": {name: value}}}))
 }
 
+fn mcp_add_body(address: &str) -> Option<Value> {
+    let address = address.trim();
+    (address.starts_with("https://") || address.starts_with("http://"))
+        .then(|| json!({"entry": {"url": address}}))
+}
+
+fn mcp_toggle_body(enabled: bool) -> Value {
+    json!({"entry": {"enabled": if enabled { json!(false) } else { Value::Null }}})
+}
+
 fn mcp_write(s: &mut State, method: &'static str, path: String, body: Option<Value>, close: bool) {
     let login_server = path.strip_suffix("/login").and_then(|p| p.rsplit('/').next()).map(str::to_owned);
     net::send(&s.handle, method, path, body, move |s: &mut State, r, _| {
         match r {
             Ok(mut v) => {
-                if close { s.settings_data.remove("mcp_ui"); }
+                if method == "DELETE" && login_server.is_none() { s.settings_data.remove("mcp_ui"); }
+                if close {
+                    let scope = s.settings_data.get("mcp_ui").and_then(|ui| ui["scope"].as_str()).unwrap_or("global").to_owned();
+                    if let Some(name) = v["server"].as_str() {
+                        s.settings_data.insert("mcp_ui", json!({"action":"detail", "scope":scope, "name":name}));
+                    } else { s.settings_data.remove("mcp_ui"); }
+                }
                 if v["status"].is_string() {
                     if v["server"].is_null() { if let Some(name) = &login_server { v["server"] = json!(name); } }
                     s.settings_data.insert("mcp_login", v);
@@ -204,28 +220,12 @@ pub fn mcp_event(s: &mut State, event: &Value) {
 
 fn mcp_add(s: &mut State, scope: &str) {
     let address = s.settings_text.get("mcp.address").map(|e| e.text.trim().to_owned()).unwrap_or_default();
-    if !address.starts_with("https://") && !address.starts_with("http://") {
-        s.notice = Some("The address must start with https://".into()); return;
-    }
-    mcp_write(s, "POST", mcp_base(scope), Some(json!({"entry": {"url": address}})), true);
+    let Some(body) = mcp_add_body(&address) else { s.notice = Some("The address must start with https://".into()); return; };
+    mcp_write(s, "POST", mcp_base(scope), Some(body), true);
 }
 
-fn mcp_page(s: &State, k: &Kit, t: &Tokens) -> El {
-    let ui = s.settings_data.get("mcp_ui").unwrap_or(&Value::Null);
+fn mcp_page(s: &State, _k: &Kit, t: &Tokens) -> El {
     let mut c = col().w_full().gap(8.0).px(12.0);
-    if ui["action"] == "add" {
-        let scope = ui["scope"].as_str().unwrap_or("global").to_owned();
-        if let Some(edit) = s.settings_text.get("mcp.address") {
-            let enter_scope = scope.clone();
-            c = c.child(text("MCP server address (https://…)").font(META).color(t.muted))
-                .child(TextInput::new(edit).label("MCP server address").text_style(BASE)
-                    .on_edit(|s: &mut State| s.settings_text.get_mut("mcp.address").expect("MCP address initialized"))
-                    .on_submit(move |s: &mut State, _| mcp_add(s, &enter_scope)).build(k).key("mcp-address").w_full())
-                .child(provider_button("Add".into(), "mcp-add-confirm".into(), t, move |s| mcp_add(s, &scope)))
-                .child(provider_button("Cancel".into(), "mcp-cancel".into(), t, |s| { s.settings_data.remove("mcp_ui"); }));
-        }
-        return c;
-    }
     for (label, scope) in [("Add a remote server", "global".to_owned()), ("Add to this project", s.project.clone().unwrap_or_default())] {
         if scope.is_empty() { continue; }
         c = c.child(provider_button(label.into(), format!("mcp-add-{scope}"), t, move |s| {
@@ -239,16 +239,29 @@ fn mcp_page(s: &State, k: &Kit, t: &Tokens) -> El {
         if let Some(error) = data["error"].as_str() { c = c.child(text(error.to_owned()).font(META).color(t.muted).wrap()); }
         for server in data["servers"].as_array().into_iter().flatten().filter(|v| v["server"] != "(file)") {
             let name = server["server"].as_str().unwrap_or_default();
-            let base = format!("{}/{name}", mcp_base(&scope));
+            let state = server["state"].as_str().unwrap_or("unknown");
+            let name_owned = name.to_owned();
+            let row_scope = scope.clone();
+            c = c.child(provider_button(format!("{name} · {state} · open"), format!("mcp-open-{scope}-{name}"), t, move |s| {
+                s.settings_data.insert("mcp_ui", json!({"action":"detail", "scope":row_scope, "name":name_owned}));
+            }));
+        }
+    }
+    c
+}
+
+fn mcp_detail(s: &State, server: &Value, scope: &str, k: &Kit, t: &Tokens) -> El {
+            let name = server["server"].as_str().unwrap_or_default();
+            let base = format!("{}/{name}", mcp_base(scope));
             let state = server["state"].as_str().unwrap_or("unknown");
             let enabled = server["enabled"] != false;
-            let mut card = col().key(format!("mcp-{scope}-{name}")).w_full().gap(6.0).py(8.0).border_sides([0.0,0.0,1.0,0.0], t.border)
-                .child(text(format!("{name} · {state} · {}", if scope == "global" { "every project" } else { "this project" })).font(BASE_MED).color(t.text));
+            let mut card = col().w_full().gap(6.0)
+                .child(text(format!("{state} · {}", if scope == "global" { "every project" } else { "this project" })).font(BASE_MED).color(t.text));
             if let Some(url) = server["url"].as_str() { card = card.child(text(url.to_owned()).font(META).color(t.muted).wrap()); }
             if let Some(error) = server["error"].as_str() { card = card.child(text(error.to_owned()).font(META).color(t.muted).wrap()); }
             let toggle = base.clone();
             card = card.child(provider_button(if enabled { "Switch off" } else { "Switch on" }.into(), format!("mcp-toggle-{name}"), t,
-                move |s| mcp_write(s, "PATCH", toggle.clone(), Some(json!({"entry":{"enabled": if enabled { json!(false) } else { Value::Null }}})), false)));
+                move |s| mcp_write(s, "PATCH", toggle.clone(), Some(mcp_toggle_body(enabled)), false)));
             let restart = format!("{base}/restart");
             card = card.child(provider_button("Restart".into(), format!("mcp-restart-{name}"), t,
                 move |s| mcp_write(s, "POST", restart.clone(), Some(json!({})), false)));
@@ -301,10 +314,37 @@ fn mcp_page(s: &State, k: &Kit, t: &Tokens) -> El {
                     card = card.child(provider_button("Cancel sign-in / sign out".into(), format!("mcp-logout-{name}"), t, move |s| mcp_write(s, "DELETE", path.clone(), None, false)));
                 }
             }
-            c = c.child(card);
+            if let Some(command) = server["command"].as_str() { card = card.child(text(format!("{command} · {} arguments", server["arg_count"].as_u64().unwrap_or(0))).font(META).color(t.muted)); }
+            card.child(provider_button("Close".into(), "mcp-detail-close".into(), t, |s| { s.settings_data.remove("mcp_ui"); }))
+}
+
+fn mcp_dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(ui) = s.settings_data.get("mcp_ui") else { return };
+    let scope = ui["scope"].as_str().unwrap_or("global");
+    if ui["action"] == "add" {
+        let Some(edit) = s.settings_text.get("mcp.address") else { return };
+        let enter_scope = scope.to_owned();
+        let button_scope = enter_scope.clone();
+        let input = TextInput::new(edit).label("MCP server address").text_style(BASE)
+            .on_edit(|s: &mut State| s.settings_text.get_mut("mcp.address").expect("MCP address initialized"))
+            .on_submit(move |s: &mut State, _| mcp_add(s, &enter_scope)).build(k).key("mcp-address").w_full();
+        let note = if scope == "global" { "MCP server address (https://…)" } else { "MCP server address, added to this project (https://…). It is written to .mcp.json, which may be committed." };
+        let content = col().w_full().px(16.0).gap(10.0).child(text(note).font(META).color(t.muted).wrap()).child(input)
+            .child(row().w_full().gap(8.0).justify_end()
+                .child(provider_button("Cancel".into(), "mcp-cancel".into(), t, |s| { s.settings_data.remove("mcp_ui"); }))
+                .child(provider_button("Add".into(), "mcp-add-confirm".into(), t, move |s| mcp_add(s, &button_scope))));
+        rune_kit::Dialog::new("mcp-add-modal", "Add MCP server").open(true).width(440.0).fit()
+            .on_close(|s: &mut State| { s.settings_data.remove("mcp_ui"); }).child(content).build(k, layer);
+    } else if ui["action"] == "detail" {
+        let name = ui["name"].as_str().unwrap_or_default();
+        let key = if scope == "global" { "mcp" } else { "mcp_project" };
+        if let Some(server) = s.settings_data.get(key).and_then(|v| v["servers"].as_array()).into_iter().flatten().find(|v| v["server"] == name) {
+            rune_kit::Dialog::new("mcp-detail", format!("{name} server")).open(true).width(560.0).fit()
+                .on_close(|s: &mut State| { s.settings_data.remove("mcp_ui"); })
+                .child(col().w_full().px(16.0).pb(12.0).max_h(580.0).scroll(ScrollSpec::default()).child(mcp_detail(s, server, scope, k, t)))
+                .build(k, layer);
         }
     }
-    c
 }
 
 fn reload_providers(s: &mut State) {
@@ -798,9 +838,12 @@ pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {
         }
     }
     let _ = k;
-    row().w_full().grow(1.0).min_h(0.0).fill(t.canvas)
+    let base = row().w_full().grow(1.0).min_h(0.0).fill(t.canvas)
         .child(rail.key("rail"))
-        .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default()).child(pane))
+        .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default()).child(pane));
+    let mut layer = Vec::new();
+    mcp_dialogs(s, k, t, &mut layer);
+    rune_kit::root(base, layer)
 }
 
 #[cfg(test)]
@@ -844,5 +887,9 @@ mod tests {
         for input in ["missing colon", ": value", "name: "] { assert_eq!(mcp_header_body(input), None); }
         assert_eq!(mcp_base("global"), "/api/mcp");
         assert_eq!(mcp_base("project-id"), "/api/project/project-id/mcp");
+        assert_eq!(mcp_add_body(" https://example.com/mcp "), Some(json!({"entry":{"url":"https://example.com/mcp"}})));
+        assert_eq!(mcp_add_body("example.com"), None);
+        assert_eq!(mcp_toggle_body(true), json!({"entry":{"enabled":false}}));
+        assert_eq!(mcp_toggle_body(false), json!({"entry":{"enabled":null}}));
     }
 }
