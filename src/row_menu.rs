@@ -39,6 +39,10 @@ pub fn drop_move(ids: &[String], id: &str, target: usize) -> Option<serde_json::
 const WIDTH: f32 = 220.0;
 const ITEM_H: f32 = 30.0;
 
+/// The phone sheet's bottom padding: NSH uses `max(safeArea.bottom, 12)` so a home-indicator inset never
+/// crowds the last action.
+pub fn sheet_bottom(inset: f32) -> f32 { inset.max(12.0) }
+
 /// Open the menu on a session row: select it, then show its commands at `at`.
 pub fn open_session(s: &mut State, id: String, at: (f32, f32)) {
     // The phone stays on its list (no tab); the desktop shows the session in a tab, as a click does.
@@ -64,6 +68,7 @@ pub fn items(s: &State, target: &Target) -> Vec<(&'static Cmd, Result<(), String
 }
 
 /// The menu as an overlay: a click-away backdrop and the popup (a sheet from the bottom on the phone).
+/// `window.1` is the bottom safe-area inset on the phone.
 pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
     let Some(menu) = &s.row_menu else { return };
     let rows = items(s, &menu.target);
@@ -84,7 +89,7 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
         }));
     }
     let popup = if phone {
-        list.w_full().pin(Some(0.0), None, Some(0.0), Some(0.0))
+        list.w_full().pb(sheet_bottom(window.1)).radius(10.0).pin(Some(0.0), None, Some(0.0), Some(0.0))
     } else {
         let height = rows.len() as f32 * (ITEM_H + 1.0) + 8.0;
         let x = menu.at.0.min(window.0 - WIDTH - 8.0).max(8.0);
@@ -103,6 +108,12 @@ mod tests {
     use serde_json::json;
 
     fn ids() -> Vec<String> { ["a", "b", "c", "d"].map(str::to_owned).to_vec() }
+
+    #[test]
+    fn a_phone_sheet_keeps_the_home_indicator_inset() {
+        assert_eq!(sheet_bottom(0.0), 12.0);
+        assert_eq!(sheet_bottom(34.0), 34.0);
+    }
 
     #[test]
     fn a_dropped_project_moves_before_or_after_the_tile_it_lands_on() {

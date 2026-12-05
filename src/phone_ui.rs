@@ -54,7 +54,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     }
     let mut layer = Vec::new();
     crate::timeline_images::dialog(s, k, &mut layer);
-    crate::row_menu::view(s, t, (w, 0.0), &mut layer);
+    crate::row_menu::view(s, t, (w, bottom), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     rune_kit::root(base, layer)
 }
@@ -83,6 +83,8 @@ fn project_dot(t: &Tokens, id: &str) -> rune::Color {
 
 fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32) -> El {
     let waiting = phone::waiting_count(s);
+    let manager_dot = s.phone.page != Page::Manager
+        && (s.manager_ui.card.is_some() || !s.phone.manager.card.is_empty() || s.phone.manager.consent.is_some());
     let mut bar = row().key("tabs").w_full().px(4.0).pt(6.0).pb(safe_bottom).fill(t.canvas).border_sides([1.0, 0.0, 0.0, 0.0], t.border);
     for (page, label) in phone::TABS {
         let on = s.phone.page == page;
@@ -92,6 +94,9 @@ fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32) -> El {
         if page == Page::Sessions && waiting > 0 {
             icons = icons.child(el().key("badge").min_w(18.0).h(18.0).px(5.0).radius(9.0).center().fill(t.warning)
                 .child(text(waiting.to_string()).font(wt(NOTE, 700.0)).color(t.canvas)));
+        }
+        if page == Page::Manager && manager_dot {
+            icons = icons.child(el().key("manager-dot").size(8.0, 8.0).radius(4.0).fill(t.warning));
         }
         let name = if page == Page::Sessions && waiting > 0 { format!("{label}, {waiting} waiting on you") } else { label.to_owned() };
         bar = bar.child(col().key(label.to_owned()).grow(1.0).min_h(56.0).items_center().justify_center().gap(2.0).radius(6.0)
@@ -169,10 +174,28 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         }
         list = list.child(col().w_full().px(16.0).child(card));
     }
+    let mut body = col().w_full().grow(1.0).min_h(0.0);
+    if s.now < s.phone.refreshing_until {
+        body = body.child(row().key("refreshing").w_full().h(24.0).items_center().justify_center()
+            .child(text("Refreshing…").font(NOTE).color(t.muted)));
+    }
+    body = body.child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list));
+    // A pull that starts on the list's top edge; the scroll viewport otherwise claims vertical drags.
+    body = body.child(el().key("refresh-pull").pin(Some(0.0), Some(0.0), Some(0.0), None).w_full().h(20.0)
+        .on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| {
+            if d.phase == Phase::Up && !d.cancelled() && d.dy > 60.0 && d.dx.abs() < d.dy.abs() {
+                phone::refresh_sessions(s);
+            }
+        }));
     col().w_full().h_full()
+        .on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| {
+            if d.phase == Phase::Up && !d.cancelled() && d.start_y < 60.0 && d.dy > 60.0 && d.dx.abs() < d.dy.abs() {
+                phone::refresh_sessions(s);
+            }
+        })
         .child(title_row("Sessions", top, t, Some(add)))
         .child(head.key("head"))
-        .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
+        .child(body)
 }
 
 fn session_row(s: &State, id: &str, divider: bool, k: &Kit, t: &Tokens) -> El {
@@ -387,12 +410,17 @@ fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     let back_label = match parent { Some(p) => format!("Back to {}", if p.title.is_empty() { "parent session" } else { &p.title }), None => "Back to Sessions".to_owned() };
     let files = icon_target(&ic::FILES, "Files", 22.0, t).key("files").opacity(if ses.is_some() { 1.0 } else { 0.4 })
         .on_press(|s: &mut State| if s.model.selected().is_some() { phone::open_files(s) });
+    let menu = icon_target(&ic::MORE, "Session actions", 22.0, t).key("session-menu").opacity(if ses.is_some() { 1.0 } else { 0.4 })
+        .on_press(|s: &mut State| {
+            if let Some(id) = s.model.selected().map(str::to_owned) { crate::row_menu::open_session(s, id, (0.0, 0.0)); }
+        });
     row().key("header").w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(2.0).center_y().fill(t.canvas).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
         .child(icon_target(&ic::CHEVRON_LEFT, &back_label, 28.0, t).key("back").on_press(|s: &mut State| phone::back(s)))
         .child(col().grow(1.0).shrink().min_w(0.0).px(4.0)
             .child(text(title).font(TITLE).color(t.text).truncate().key("title"))
             .child(sub))
         .child(files)
+        .child(menu)
 }
 
 fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {

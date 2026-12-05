@@ -126,6 +126,13 @@ pub fn listed(s: &State, query: &str) -> Vec<String> {
     v.into_iter().map(|x| x.id.clone()).collect()
 }
 
+/// Pull to refresh: ask the event stream to reload the snapshot and show the brief refreshing state.
+pub fn refresh_sessions(s: &mut State) {
+    s.resync.store(true, std::sync::atomic::Ordering::SeqCst);
+    s.phone.refreshing_until = crate::fmt::now() + 0.9;
+    s.model.bump();
+}
+
 /// Sessions waiting on you (roots, not archived): the Sessions tab's badge.
 pub fn waiting_count(s: &State) -> usize {
     s.model.sessions.values().filter(|x| x.parent_id.is_none() && !x.archived && s.model.attention(&x.id)).count()
@@ -493,6 +500,8 @@ pub struct Phone {
     pub files: Files,
     /// The long-press Send choice (Queue / Interrupt and send) is showing.
     pub send_choice: bool,
+    /// Pull-to-refresh finished its visible spin at this wall-clock second.
+    pub refreshing_until: f64,
     pub manager: ManagerChat,
 }
 

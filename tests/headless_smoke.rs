@@ -754,6 +754,34 @@ fn picking_rename_from_the_row_menu_opens_the_rename_dialog() {
 }
 
 #[test]
+fn the_phone_conversation_overflow_opens_the_session_sheet() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"s1"},{"t":2.0,"type":"tap","key":"session-menu"}]"#;
+    let r = run_client("phone-overflow", "390x844", None, Some(script), "3.2");
+    assert!(r.keyed("row-menu"), "the overflow did not open the session sheet: {:?}", r.texts());
+    for id in ["session.rename", "session.archive", "session.delete"] { assert!(r.keyed(id), "{id}"); }
+    assert!(!r.keyed("session.open_inspector"), "a desktop row leaked into the phone sheet");
+}
+
+#[test]
+fn pulling_the_phone_session_list_refreshes_the_snapshot() {
+    let probe = run_client("phone-refresh-probe", "390x844", None, None, "1.6");
+    let list = el_with_key(&probe, "list").expect("session list");
+    let x = list["rect"][0].as_f64().unwrap_or_default() + list["rect"][2].as_f64().unwrap_or_default() / 2.0;
+    let y = list["rect"][1].as_f64().unwrap_or_default() + 5.0;
+    let script = format!(r#"[{{"t":1.0,"type":"drag","x":{x},"y":{y},"dx":0,"dy":130,"dur":0.4}}]"#);
+    let r = run_client("phone-refresh", "390x844", None, Some(&script), "1.9");
+    let snapshots = r.log.iter().filter(|l| l.starts_with("GET /api/snapshot")).count();
+    assert!(snapshots >= 2, "pull to refresh did not resync: {:?}", r.log);
+    assert!(r.keyed("refreshing"), "the refreshing state is shown: {:?}", r.texts());
+}
+
+#[test]
+fn the_phone_tab_bar_shows_the_manager_attention_dot() {
+    let r = run_client("manager-live-phone-dot", "390x844", None, None, "2.8");
+    assert!(r.keyed("manager-dot"), "the Manager tab has its attention dot: {:?}", r.texts());
+}
+
+#[test]
 fn a_phone_session_row_long_press_offers_rename_and_archive_only() {
     let r = run_client("menu-phone", "390x844", None, Some(r#"[{"t":1.5,"type":"secondary-click","key":"s1"}]"#), "3");
     assert!(r.keyed("row-menu"), "the long-press sheet opens");
