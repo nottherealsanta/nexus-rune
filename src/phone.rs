@@ -503,12 +503,16 @@ pub struct Phone {
     /// Pull-to-refresh finished its visible spin at this wall-clock second.
     pub refreshing_until: f64,
     pub manager: ManagerChat,
+    /// The Connect/pairing screen and Web Push's state.
+    pub connect: crate::phone_connect::Connect,
+    pub push: crate::phone_push::Push,
 }
 
 /// Open a session full screen above the Sessions tab.
 pub fn open(s: &mut State, id: String) {
     s.phone.files.open = false;
     s.phone.send_choice = false;
+    crate::phone_device::impact(crate::phone_device::Impact::Light);
     crate::app::open_session(s, id);
     s.phone.page = Page::Conversation;
 }
@@ -531,6 +535,7 @@ pub fn new_session(s: &mut State, tx: &mut rune::Tx) {
 
 /// A tab press; leaves the Files surface and the keyboard behind.
 pub fn goto(s: &mut State, page: Page) {
+    if s.phone.page != page { crate::phone_device::selection(); }
     s.phone.page = page;
     s.phone.settings_page = None;
     if page == Page::Manager { load_manager_status(s); }

@@ -26,8 +26,27 @@ const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(23.0);
 const TAB: TextStyle = TextStyle::new(11.0, 500.0).lh(13.0);
 const TARGET: f32 = 44.0;
 
-fn wt(mut s: TextStyle, weight: f32) -> TextStyle { s.weight = weight; s }
-fn sz(mut s: TextStyle, size: f32) -> TextStyle { s.size = size; s }
+/// Dynamic Type: scale a phone text style by the system's preferred body size (1.0 off iOS). Layout
+/// spacing is unchanged; the type and its line height grow together, as the system font does.
+fn scaled(mut s: TextStyle) -> TextStyle {
+    let k = crate::phone_device::text_scale();
+    if (k - 1.0).abs() < 0.001 { return s; }
+    s.size = (s.size * k * 2.0).round() / 2.0;
+    if s.line_height > 0.0 { s.line_height = (s.line_height * k * 2.0).round() / 2.0; }
+    s
+}
+fn s_display() -> TextStyle { scaled(DISPLAY) }
+fn s_title() -> TextStyle { scaled(TITLE) }
+fn s_body() -> TextStyle { scaled(BODY) }
+fn s_label() -> TextStyle { scaled(LABEL) }
+fn s_secondary() -> TextStyle { scaled(SECONDARY) }
+fn s_section() -> TextStyle { scaled(SECTION) }
+fn s_note() -> TextStyle { scaled(NOTE) }
+fn s_prose() -> TextStyle { scaled(PROSE) }
+fn s_tab() -> TextStyle { scaled(TAB) }
+
+fn wt(mut s: TextStyle, weight: f32) -> TextStyle { s.weight = weight; scaled(s) }
+fn sz(mut s: TextStyle, size: f32) -> TextStyle { s.size = size; scaled(s) }
 
 pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     let k = kit(dark);
@@ -35,6 +54,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     let keyboard = cx.keyboard_inset();
     let (w, _) = cx.window_size();
+    if s.phone.connect.open {
+        let connect = crate::phone_connect::view(s, t, top, bottom + keyboard);
+        let base = col().key("phone").w_full().h_full().fill(t.canvas).pl(left).pr(right).child(connect);
+        return rune_kit::root(base, Vec::new());
+    }
     let page = s.phone.page;
     let body = match page {
         Page::Sessions => sessions_page(s, k, t, top),
@@ -101,7 +125,7 @@ fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32) -> El {
         let name = if page == Page::Sessions && waiting > 0 { format!("{label}, {waiting} waiting on you") } else { label.to_owned() };
         bar = bar.child(col().key(label.to_owned()).grow(1.0).min_h(56.0).items_center().justify_center().gap(2.0).radius(6.0)
             .role("tab").label(name).focus_selected(on).hover_fill(t.hover)
-            .child(icons).child(text(label).font(TAB).color(c))
+            .child(icons).child(text(label).font(s_tab()).color(c))
             .on_press(move |s: &mut State| phone::goto(s, page)));
     }
     bar
@@ -111,7 +135,7 @@ fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32) -> El {
 
 fn title_row(title: &str, top: f32, t: &Tokens, trailing: Option<El>) -> El {
     let mut r = row().key("title").w_full().pt(top + 6.0).pl(20.0).pr(8.0).min_h(52.0 + top).center_y()
-        .child(text(title.to_owned()).font(DISPLAY).color(t.text).grow(1.0).truncate());
+        .child(text(title.to_owned()).font(s_display()).color(t.text).grow(1.0).truncate());
     if let Some(x) = trailing { r = r.child(x); }
     r
 }
@@ -126,7 +150,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     let chip = row().key("project").h(36.0).px(8.0).gap(8.0).center_y().radius(6.0).hover_fill(t.hover).role("button")
         .label(format!("Project: {proj_name}. Switch project"))
         .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
-        .child(text(proj_name).font(SECONDARY).color(t.secondary).truncate().shrink().min_w(0.0))
+        .child(text(proj_name).font(s_secondary()).color(t.secondary).truncate().shrink().min_w(0.0))
         .child(glyph(&ic::CHEVRON_DOWN, 13.0, t.secondary))
         .on_press(|s: &mut State| s.phone.project_menu = !s.phone.project_menu);
     let search = row().key("search").w_full().h(40.0).px(12.0).gap(8.0).center_y().radius(10.0).fill(t.raised)
@@ -138,8 +162,8 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         let mut menu = col().key("project-menu").w_full().radius(10.0).fill(t.panel).border(1.0, t.border).py(4.0);
         let mut opt = |key: String, label: String, on: bool, all: bool, pid: Option<String>| {
             menu = std::mem::replace(&mut menu, col()).child(row().key(key).w_full().min_h(TARGET).px(14.0).gap(10.0).center_y().role("button").label(label.clone())
-                .child(text(if on { "✓" } else { " " }).font(BODY).color(t.accent).w(16.0))
-                .child(text(label).font(BODY).color(t.text).truncate().shrink().min_w(0.0))
+                .child(text(if on { "✓" } else { " " }).font(s_body()).color(t.accent).w(16.0))
+                .child(text(label).font(s_body()).color(t.text).truncate().shrink().min_w(0.0))
                 .hover_fill(t.hover)
                 .on_press(move |s: &mut State| {
                     s.phone.all_projects = all;
@@ -161,12 +185,12 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
             else if !s.phone.query.text.trim().is_empty() { ("No matching sessions", "Try another search.") }
             else { ("No sessions yet", "Start one with the + button.") };
         list = list.child(col().key("empty").w_full().pt(64.0).px(24.0).gap(6.0).items_center()
-            .child(text(title).font(TITLE).color(t.text)).child(text(body).font(SECONDARY).color(t.muted).wrap()));
+            .child(text(title).font(s_title()).color(t.text)).child(text(body).font(s_secondary()).color(t.muted).wrap()));
     }
     for g in &groups {
         list = list.child(row().key(format!("h-{}", g.id)).w_full().px(20.0).pt(24.0).pb(8.0).gap(8.0).center_y()
             .label(format!("{}, {}", g.title, g.items.len()))
-            .child(text(g.title.to_uppercase()).font(SECTION).color(t.muted))
+            .child(text(g.title.to_uppercase()).font(s_section()).color(t.muted))
             .child(text(g.items.len().to_string()).font(wt(NOTE, 500.0)).color(t.muted)));
         let mut card = col().key(format!("c-{}", g.id)).w_full().radius(10.0).clip_rounded(10.0).fill(t.panel);
         for (i, id) in g.items.iter().enumerate() {
@@ -177,7 +201,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     let mut body = col().w_full().grow(1.0).min_h(0.0);
     if s.now < s.phone.refreshing_until {
         body = body.child(row().key("refreshing").w_full().h(24.0).items_center().justify_center()
-            .child(text("Refreshing…").font(NOTE).color(t.muted)));
+            .child(text("Refreshing…").font(s_note()).color(t.muted)));
     }
     body = body.child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list));
     // A pull that starts on the list's top edge; the scroll viewport otherwise claims vertical drags.
@@ -215,11 +239,11 @@ fn session_row(s: &State, id: &str, divider: bool, k: &Kit, t: &Tokens) -> El {
     let state_color = if waiting { t.warning } else if busy { t.info } else { t.secondary };
     let (state_line_empty, sub_empty) = (state_line.is_empty(), sub.is_empty());
     let mut line2 = row().w_full().gap(6.0).center_y();
-    if !state_line.is_empty() { line2 = line2.child(text(state_line).font(SECONDARY).color(state_color).truncate().shrink().min_w(0.0)); }
+    if !state_line.is_empty() { line2 = line2.child(text(state_line).font(s_secondary()).color(state_color).truncate().shrink().min_w(0.0)); }
     if !sub.is_empty() {
-        line2 = line2.child(text(if waiting || busy { format!("· {sub}") } else { sub }).font(SECONDARY).color(t.secondary).truncate().shrink().min_w(0.0).key("subagents"));
+        line2 = line2.child(text(if waiting || busy { format!("· {sub}") } else { sub }).font(s_secondary()).color(t.secondary).truncate().shrink().min_w(0.0).key("subagents"));
     }
-    let lead = if waiting { text("◆").font(BODY).color(t.warning) }
+    let lead = if waiting { text("◆").font(s_body()).color(t.warning) }
         else if busy { Spinner::new().size(12.0).color(t.info).build(k) }
         else { el().size(8.0, 8.0).radius(4.0).fill(project_dot(t, &ses.project_id)) };
     let oid = id.to_owned();
@@ -228,8 +252,8 @@ fn session_row(s: &State, id: &str, divider: bool, k: &Kit, t: &Tokens) -> El {
         .child(el().w(16.0).h(22.0).center().child(lead))
         .child(col().grow(1.0).shrink().min_w(0.0)
             .child(row().w_full().min_h(22.0).gap(8.0).center_y()
-                .child(text(title.clone()).font(if waiting || busy { wt(LABEL, 600.0) } else { LABEL }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
-                .child(text(fmt::rel_time(ses.updated, s.now)).font(NOTE).color(t.muted)))
+                .child(text(title.clone()).font(if waiting || busy { wt(LABEL, 600.0) } else { s_label() }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+                .child(text(fmt::rel_time(ses.updated, s.now)).font(s_note()).color(t.muted)))
             .child(if state_line_empty && sub_empty { el() } else { line2.min_h(20.0) }))
         .on_press(move |s: &mut State| phone::open(s, oid.clone()))
         .on_secondary_press({ let mid = id.to_owned(); move |s: &mut State, _, _: &mut Tx| crate::row_menu::open_session(s, mid.clone(), (0.0, 0.0)) });
@@ -240,7 +264,7 @@ fn session_row(s: &State, id: &str, divider: bool, k: &Kit, t: &Tokens) -> El {
         r = r.child(text(phone::compact_approval(a)).font(sz(MONO, 13.0)).color(t.secondary).truncate().pl(28.0).pt(2.0).key("ask"))
             .child(row().w_full().gap(8.0).pt(10.0).pb(2.0).pl(28.0)
                 .child(el().key("open-btn").grow(1.0).h(TARGET).radius(10.0).center().fill(t.raised).role("button").label(format!("Open {title}"))
-                    .child(text("Open").font(LABEL).color(t.text))
+                    .child(text("Open").font(s_label()).color(t.text))
                     .on_press(move |s: &mut State| phone::open(s, open_id.clone())))
                 .child(el().key("allow-btn").grow(1.0).h(TARGET).radius(10.0).center().fill(t.text).role("button")
                     .label(format!("Allow once: {}", phone::compact_approval(a)))
@@ -257,9 +281,13 @@ fn settings_page(s: &State, t: &Tokens, top: f32) -> El {
     if let Some(id) = &s.phone.settings_page {
         let head = row().key("head").w_full().pt(top + 2.0).pl(4.0).pr(16.0).pb(6.0).gap(4.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .child(icon_target(&ic::CHEVRON_LEFT, "Back to Settings", 28.0, t).key("back").on_press(|s: &mut State| s.phone.settings_page = None))
-            .child(text(crate::settings::section_label(id)).font(TITLE).color(t.text).truncate().grow(1.0));
-        return col().w_full().h_full().child(head)
-            .child(col().key("body").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).pt(12.0).child(crate::settings::phone_section(s, id, t)));
+            .child(text(crate::settings::section_label(id)).font(s_title()).color(t.text).truncate().grow(1.0));
+        let mut body = col().key("body").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).pt(12.0)
+            .child(crate::settings::phone_section(s, id, t));
+        if id == "notifications" {
+            body = body.child(col().w_full().px(16.0).pb(24.0).gap(10.0).child(crate::phone_push::view(s, t)));
+        }
+        return col().w_full().h_full().child(head).child(body);
     }
     let mut card = col().w_full().radius(10.0).clip_rounded(10.0).fill(t.panel);
     let ids = phone::mobile_sections();
@@ -267,14 +295,27 @@ fn settings_page(s: &State, t: &Tokens, top: f32) -> El {
         let sid = id.clone();
         let label = crate::settings::section_label(id);
         let mut r = row().key(id.clone()).w_full().min_h(52.0).px(16.0).gap(10.0).center_y().role("button").label(label.clone()).hover_fill(t.hover)
-            .child(text(label).font(BODY).color(t.text).grow(1.0))
+            .child(text(label).font(s_body()).color(t.text).grow(1.0))
             .child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted))
             .on_press(move |s: &mut State| s.phone.settings_page = Some(sid.clone()));
         if i + 1 < ids.len() { r = r.border_sides([0.0, 0.0, 1.0, 0.0], t.border); }
         card = card.child(r);
     }
+    let core = crate::net::current_core_url().unwrap_or_else(|| "No address configured".into());
+    let core_name = crate::phone_connect::host_label(&core);
+    let transport = crate::phone_connect::transport_of(&core).label();
+    let connection = row().key("core-connect").w_full().min_h(60.0).px(16.0).gap(10.0).center_y().role("button")
+        .label("Change Core address").hover_fill(t.hover)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(col().grow(1.0).shrink().min_w(0.0)
+            .child(text("Core connection").font(s_body()).color(t.text))
+            .child(text(format!("{core_name} · {transport}")).font(s_note()).color(t.muted).truncate()))
+        .child(text("Change").font(s_secondary()).color(t.info))
+        .on_press(|s: &mut State| crate::phone_connect::open(s, true));
+    let connected = col().w_full().radius(10.0).clip_rounded(10.0).fill(t.panel).child(connection);
     col().w_full().h_full().child(title_row("Settings", top, t, None))
-        .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).px(16.0).pt(8.0).pb(16.0).child(card))
+        .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).px(16.0).pt(8.0).pb(16.0).gap(14.0)
+            .child(connected).child(card))
 }
 
 // --------------------------------------------------------------------------------------------- Manager
@@ -282,48 +323,48 @@ fn settings_page(s: &State, t: &Tokens, top: f32) -> El {
 fn manager_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     let m = &s.phone.manager;
     let end = m.call.as_ref().map(|_| el().key("end").h(TARGET).px(12.0).center().radius(10.0).role("button").label("End the Manager call").hover_fill(t.hover)
-        .child(text("End").font(BODY).color(t.secondary)).on_press(|s: &mut State| phone::manager_stop(s)));
+        .child(text("End").font(s_body()).color(t.secondary)).on_press(|s: &mut State| phone::manager_stop(s)));
     let mut log = col().w_full().px(16.0).pt(8.0).pb(16.0).gap(10.0);
     if let Some(why) = phone::manager_blocker(s.manager.as_ref()) {
         log = log.child(callout(t, t.warning, why.to_owned()).key("blocked"));
     } else if m.lines.is_empty() && m.consent.is_none() && !m.live && !m.voice_connecting && !m.audio_requested && m.call.is_none() {
         // The intro is only the resting state: once a call or the voice is open, the live caption/state takes over.
         log = log.child(col().key("hint").w_full().pt(48.0).px(8.0).gap(6.0).items_center()
-            .child(text("Talk to the Manager").font(TITLE).color(t.text))
-            .child(text("Type a message. It can tell you what is going on and ask sessions to show you things. Nothing starts until you send.").font(SECONDARY).color(t.muted).wrap()));
+            .child(text("Talk to the Manager").font(s_title()).color(t.text))
+            .child(text("Type a message. It can tell you what is going on and ask sessions to show you things. Nothing starts until you send.").font(s_secondary()).color(t.muted).wrap()));
     }
     if m.live || m.voice_connecting {
         let word = if m.voice_connecting { "Connecting…" } else if m.muted { "Muted" } else if m.speaking { "Speaking" } else { "Listening" };
         log = log.child(row().key("manager-voice-state").w_full().gap(8.0).center_y()
             .child(el().size(6.0, 6.0).radius(3.0).fill(if m.muted { t.muted } else { t.info }))
-            .child(text(word).font(SECONDARY).color(if m.muted { t.muted } else { t.info })));
+            .child(text(word).font(s_secondary()).color(if m.muted { t.muted } else { t.info })));
     }
     for (i, (user, line)) in m.lines.iter().enumerate() {
         log = log.child(if *user {
             row().key(format!("l{i}")).w_full().justify_end()
-                .child(col().max_w(320.0).px(14.0).py(10.0).radius(16.0).fill(t.raised).child(text(line.clone()).font(PROSE).color(t.text).wrap().selectable(true)))
+                .child(col().max_w(320.0).px(14.0).py(10.0).radius(16.0).fill(t.raised).child(text(line.clone()).font(s_prose()).color(t.text).wrap().selectable(true)))
         } else {
-            row().key(format!("l{i}")).w_full().child(text(line.clone()).font(PROSE).color(t.text).wrap().selectable(true).shrink().min_w(0.0))
+            row().key(format!("l{i}")).w_full().child(text(line.clone()).font(s_prose()).color(t.text).wrap().selectable(true).shrink().min_w(0.0))
         });
     }
     if !m.card.is_empty() {
         let mut c = col().key("card").w_full().padding(12.0).gap(4.0).radius(10.0).fill(t.panel).border(1.0, t.border);
-        for (i, l) in m.card.iter().enumerate() { c = c.child(text(l.clone()).font(SECONDARY).color(t.secondary).wrap().key(format!("cl{i}"))); }
+        for (i, l) in m.card.iter().enumerate() { c = c.child(text(l.clone()).font(s_secondary()).color(t.secondary).wrap().key(format!("cl{i}"))); }
         log = log.child(c);
     }
     if let Some(c) = &m.consent {
         log = log.child(col().key("consent").w_full().padding(14.0).gap(10.0).radius(10.0).fill(t.panel).border(1.0, t.border)
-            .child(text("Before the Manager starts").font(LABEL).color(t.text))
-            .child(text(c.notice.clone()).font(SECONDARY).color(t.secondary).wrap())
+            .child(text("Before the Manager starts").font(s_label()).color(t.text))
+            .child(text(c.notice.clone()).font(s_secondary()).color(t.secondary).wrap())
             .child(row().w_full().gap(8.0)
                 .child(el().key("decline").grow(1.0).h(TARGET).radius(10.0).center().fill(t.raised).role("button").label("Not now")
-                    .child(text("Not now").font(LABEL).color(t.text)).on_press(|s: &mut State| phone::manager_consent_answer(s, false)))
+                    .child(text("Not now").font(s_label()).color(t.text)).on_press(|s: &mut State| phone::manager_consent_answer(s, false)))
                 .child(el().key("accept").grow(1.0).h(TARGET).radius(10.0).center().fill(t.text).role("button").label("Accept and continue")
                     .child(text("Accept").font(wt(LABEL, 600.0)).color(t.canvas)).on_press(|s: &mut State| phone::manager_consent_answer(s, true)))));
     }
     if matches!(m.phase.as_str(), "thinking" | "replying") {
         log = log.child(row().key("phase").gap(8.0).center_y().child(Spinner::new().size(12.0).color(t.info).build(k))
-            .child(text(if m.phase == "thinking" { "Thinking…" } else { "Replying…" }).font(SECONDARY).color(t.info)));
+            .child(text(if m.phase == "thinking" { "Thinking…" } else { "Replying…" }).font(s_secondary()).color(t.info)));
     }
     if let Some(e) = &m.error { log = log.child(callout(t, t.error, e.clone()).key("error")); }
     let working = matches!(m.phase.as_str(), "thinking" | "replying");
@@ -367,7 +408,7 @@ fn manager_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
 fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {
     row().w_full().gap(10.0).padding(12.0).radius(10.0).fill(t.panel).border(1.0, color.alpha(0.5))
         .child(el().w(3.0).h(16.0).radius(2.0).fill(color))
-        .child(text(msg).font(SECONDARY).color(t.text).wrap().shrink().min_w(0.0))
+        .child(text(msg).font(s_secondary()).color(t.text).wrap().shrink().min_w(0.0))
 }
 
 // ---------------------------------------------------------------------------------------- conversation
@@ -394,17 +435,17 @@ fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         (None, None) => s.project.as_ref().and_then(|p| m.projects.get(p)).map(|p| p.name.clone()).unwrap_or_default(),
     };
     let mut sub = row().w_full().h(18.0).gap(6.0).center_y();
-    if !proj.is_empty() { sub = sub.child(text(proj).font(NOTE).color(t.muted).truncate().shrink().min_w(0.0).key("project")).child(text("·").font(NOTE).color(t.muted)); }
+    if !proj.is_empty() { sub = sub.child(text(proj).font(s_note()).color(t.muted).truncate().shrink().min_w(0.0).key("project")).child(text("·").font(s_note()).color(t.muted)); }
     if ses.is_some() {
         match tone {
-            Tone::Warning => sub = sub.child(text("◆").font(NOTE).color(t.warning)),
+            Tone::Warning => sub = sub.child(text("◆").font(s_note()).color(t.warning)),
             Tone::Info => sub = sub.child(Spinner::new().size(10.0).color(t.info).build(k)),
             Tone::Muted => {}
         }
-        sub = sub.child(text(word).font(if tone == Tone::Muted { NOTE } else { wt(NOTE, 600.0) }).color(tone_color(t, tone)).key("status"));
+        sub = sub.child(text(word).font(if tone == Tone::Muted { s_note() } else { wt(NOTE, 600.0) }).color(tone_color(t, tone)).key("status"));
         if tone == Tone::Info {
             let since = m.view.as_ref().and_then(|v| v.messages.iter().rev().find(|x| x.role == "user").map(|x| x.created));
-            if let Some(at) = since { sub = sub.child(text("·").font(NOTE).color(t.muted)).child(text(fmt::duration((s.now - at).max(0.0))).font(wt(NOTE, 600.0)).color(t.info).key("timer")); }
+            if let Some(at) = since { sub = sub.child(text("·").font(s_note()).color(t.muted)).child(text(fmt::duration((s.now - at).max(0.0))).font(wt(NOTE, 600.0)).color(t.info).key("timer")); }
         }
     }
     let back_label = match parent { Some(p) => format!("Back to {}", if p.title.is_empty() { "parent session" } else { &p.title }), None => "Back to Sessions".to_owned() };
@@ -417,7 +458,7 @@ fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     row().key("header").w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(2.0).center_y().fill(t.canvas).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
         .child(icon_target(&ic::CHEVRON_LEFT, &back_label, 28.0, t).key("back").on_press(|s: &mut State| phone::back(s)))
         .child(col().grow(1.0).shrink().min_w(0.0).px(4.0)
-            .child(text(title).font(TITLE).color(t.text).truncate().key("title"))
+            .child(text(title).font(s_title()).color(t.text).truncate().key("title"))
             .child(sub))
         .child(files)
         .child(menu)
@@ -443,7 +484,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
                 c = c.child(memo(format!("prow:{}", r.key()), (base, live), || row_view(s, r, waiting, k, t, dark, w)).key(r.key().to_owned()));
             }
             if !any && v.error.is_none() {
-                c = c.child(text("No messages yet. Say what you want done.").font(PROSE).color(t.muted).key("empty").pt(8.0));
+                c = c.child(text("No messages yet. Say what you want done.").font(s_prose()).color(t.muted).key("empty").pt(8.0));
             }
             c
         }
@@ -460,7 +501,7 @@ fn empty_state(s: &State, t: &Tokens) -> El {
         (crate::model::Conn::Connecting, _) => ("Connecting…".to_owned(), "Waiting for Nexus Core.".to_owned()),
         (crate::model::Conn::Offline(_), _) => ("Nexus Core is not reachable".to_owned(), "Check that Core is running and reachable.".to_owned()),
     };
-    col().w_full().pt(80.0).gap(6.0).child(text(title).font(TITLE).color(t.text).wrap()).child(text(hint).font(SECONDARY).color(t.muted).wrap())
+    col().w_full().pt(80.0).gap(6.0).child(text(title).font(s_title()).color(t.text).wrap()).child(text(hint).font(s_secondary()).color(t.muted).wrap())
 }
 
 fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
@@ -475,7 +516,7 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
                 }
                 content = content.child(chips);
             }
-            if !body.is_empty() { content = content.child(text(body.clone()).font(PROSE).color(t.text).wrap().selectable(true)); }
+            if !body.is_empty() { content = content.child(text(body.clone()).font(s_prose()).color(t.text).wrap().selectable(true)); }
             row().w_full().pt(10.0).justify_end().child(el().px(14.0).py(10.0).radius(16.0).fill(t.raised).child(content))
         }
         Row::Text { text: body, live, .. } => {
@@ -486,14 +527,14 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
             let c = match (g.word, g.tone) { ("Done", _) => t.success, (_, tone) => tone_color(t, tone) };
             let mark = match g.word {
                 "Working" => Spinner::new().size(11.0).color(c).build(k),
-                "Waiting" => text("◆").font(NOTE).color(c),
-                _ => text("✓").font(NOTE).color(c),
+                "Waiting" => text("◆").font(s_note()).color(c),
+                _ => text("✓").font(s_note()).color(c),
             };
             let mut line = row().w_full().min_h(32.0).gap(10.0).center_y().role("group").label(format!("Tool activity: {}. {}.", g.counts, g.word))
                 .child(badge(mark, c))
-                .child(text(g.counts.clone()).font(SECONDARY).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("counts"));
+                .child(text(g.counts.clone()).font(s_secondary()).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("counts"));
             if g.add + g.del > 0 {
-                line = line.child(text(format!("+{}", g.add)).font(NOTE).color(t.success)).child(text(format!("−{}", g.del)).font(NOTE).color(t.error));
+                line = line.child(text(format!("+{}", g.add)).font(s_note()).color(t.success)).child(text(format!("−{}", g.del)).font(s_note()).color(t.error));
             }
             line.child(text(g.word).font(wt(NOTE, 600.0)).color(c).key("word"))
         }
@@ -502,10 +543,10 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
             let c = if *state == ChildState::Done { t.success } else if *state == ChildState::Failed { t.error } else { tone_color(t, tone) };
             let mark = match state {
                 ChildState::Running => Spinner::new().size(11.0).color(c).build(k),
-                ChildState::Waiting => text("◆").font(NOTE).color(c),
-                ChildState::Done => text("✓").font(NOTE).color(c),
+                ChildState::Waiting => text("◆").font(s_note()).color(c),
+                ChildState::Done => text("✓").font(s_note()).color(c),
                 ChildState::Failed => text("!").font(wt(NOTE, 700.0)).color(c),
-                ChildState::Idle => text("•").font(NOTE).color(c),
+                ChildState::Idle => text("•").font(s_note()).color(c),
             };
             let name = rows::capitalise(agent);
             let task = if title.is_empty() { "Subagent".to_owned() } else { title.clone() };
@@ -515,11 +556,11 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
                 .child(el().pt(1.0).child(badge(mark, c)))
                 .child(col().grow(1.0).shrink().min_w(0.0)
                     .child(row().w_full().gap(8.0).center_y()
-                        .child(text(name.to_uppercase()).font(SECTION).color(agent_color(t, agent)))
+                        .child(text(name.to_uppercase()).font(s_section()).color(agent_color(t, agent)))
                         .child(el().grow(1.0))
                         .child(text(word).font(wt(NOTE, 600.0)).color(c)))
-                    .child(text(task).font(LABEL).color(t.text).truncate())
-                    .child(text(meta.clone()).font(NOTE).color(t.muted).truncate()));
+                    .child(text(task).font(s_label()).color(t.text).truncate())
+                    .child(text(meta.clone()).font(s_note()).color(t.muted).truncate()));
             if let Some(id) = child.clone() {
                 card = card.child(el().h(40.0).items_center().justify_center().child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted)))
                     .on_press(move |s: &mut State| phone::open(s, id.clone()));
@@ -529,11 +570,11 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
         }
         Row::Diag { text: d, .. } => row().w_full().py(4.0).gap(8.0).items_start()
             .child(text("Error").font(wt(NOTE, 600.0)).color(t.error))
-            .child(text(d.clone()).font(SECONDARY).color(t.secondary).wrap().shrink().min_w(0.0).selectable(true)),
+            .child(text(d.clone()).font(s_secondary()).color(t.secondary).wrap().shrink().min_w(0.0).selectable(true)),
         Row::Older { loading, .. } => row().w_full().pb(8.0).justify_center()
-            .child(if *loading { text("Loading older messages…").font(NOTE).color(t.muted) } else {
+            .child(if *loading { text("Loading older messages…").font(s_note()).color(t.muted) } else {
                 el().key("load-older").h(TARGET).px(16.0).center().radius(10.0).border(1.0, t.border).role("button").label("Load older messages")
-                    .child(text("Load older messages").font(SECONDARY).color(t.secondary))
+                    .child(text("Load older messages").font(s_secondary()).color(t.secondary))
                     .on_press(|s: &mut State| app::load_older(s))
             }),
         Row::Notice { .. } | Row::Thought(_) | Row::Footer { .. } => el(),
@@ -551,8 +592,8 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         let more = if n > 1 { format!(" +{}", n - 1) } else { String::new() };
         c = c.child(row().key("other-waiting").w_full().min_h(40.0).px(14.0).gap(8.0).center_y().radius(20.0).fill(t.warning.alpha(0.14))
             .role("button").label(format!("Open {title}, which needs you"))
-            .child(text("◆").font(NOTE).color(t.warning))
-            .child(text(format!("{title} needs you{more}")).font(SECONDARY).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text("◆").font(s_note()).color(t.warning))
+            .child(text(format!("{title} needs you{more}")).font(s_secondary()).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
             .child(glyph(&ic::CHEVRON_RIGHT, 14.0, t.muted))
             .on_press(move |s: &mut State| phone::open(s, oid.clone())));
     }
@@ -581,21 +622,28 @@ fn approval_card(a: &Approval, _k: &Kit, t: &Tokens) -> El {
             .on_press(move |s: &mut State| {
                 // The composer's text is "what to do instead": Deny sends it as the note.
                 let note = std::mem::take(&mut s.draft.text);
+                crate::phone_device::outcome(crate::phone_device::Outcome::Warning);
                 if note.trim().is_empty() { app::reply_approval(s, &a1, "deny", None); } else { s.draft.clear(); app::reply_approval_note(s, &a1, &note); }
             }));
     if a.grantable {
         buttons = buttons.child(pill(&format!("grant-{}", a.id), "Always allow", t.raised, t.text, 500.0)
-            .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", Some("session"))));
+            .on_press(move |s: &mut State| {
+                crate::phone_device::outcome(crate::phone_device::Outcome::Success);
+                app::reply_approval(s, &a2, "allow", Some("session"));
+            }));
     }
     buttons = buttons.child(pill(&format!("allow-{}", a.id), "Allow once", t.text, t.canvas, 600.0)
-        .on_press(move |s: &mut State| app::reply_approval(s, &a3, "allow", None)));
+        .on_press(move |s: &mut State| {
+            crate::phone_device::outcome(crate::phone_device::Outcome::Success);
+            app::reply_approval(s, &a3, "allow", None);
+        }));
     let mut card = col().key(format!("approval-{}", a.id)).w_full().gap(10.0).padding(12.0).radius(16.0).fill(t.panel).border(1.0, t.border)
-        .child(row().gap(8.0).center_y().child(text("◆").font(NOTE).color(t.warning)).child(text(title).font(wt(SECONDARY, 600.0)).color(t.text).truncate()))
+        .child(row().gap(8.0).center_y().child(text("◆").font(s_note()).color(t.warning)).child(text(title).font(wt(SECONDARY, 600.0)).color(t.text).truncate()))
         .child(el().w_full().px(12.0).py(10.0).radius(10.0).fill(t.canvas)
             .child(text(phone::compact_approval(a)).font(sz(MONO, 14.0)).color(t.text).wrap().selectable(true).w_full()));
     card = card.child(buttons);
-    if a.grantable { card = card.child(text("Always allow covers this session only.").font(NOTE).color(t.muted).wrap().key("note")); }
-    card.child(text("Or tell it what to do instead in the message box, then Deny.").font(NOTE).color(t.muted).wrap().key("instead"))
+    if a.grantable { card = card.child(text("Always allow covers this session only.").font(s_note()).color(t.muted).wrap().key("note")); }
+    card.child(text("Or tell it what to do instead in the message box, then Deny.").font(s_note()).color(t.muted).wrap().key("instead"))
 }
 
 fn question_card(s: &State, q: &Question, k: &Kit, t: &Tokens) -> El {
@@ -609,15 +657,15 @@ fn question_card(s: &State, q: &Question, k: &Kit, t: &Tokens) -> El {
             let (key, oid, multiple) = (key.clone(), o.id.clone(), item.multiple);
             opts = opts.child(row().key(format!("opt-{}-{}-{}", q.id, item.id, o.id)).w_full().min_h(TARGET).gap(12.0).center_y().px(10.0).py(6.0).radius(10.0)
                 .fill(if on { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover).role(if multiple { "checkbox" } else { "radio" }).checked(on)
-                .child(text(if on { "◉" } else { "○" }).font(BODY).color(if on { t.accent } else { t.faint }))
-                .child(text(o.label.clone()).font(BODY).color(t.text).wrap().shrink().min_w(0.0))
+                .child(text(if on { "◉" } else { "○" }).font(s_body()).color(if on { t.accent } else { t.faint }))
+                .child(text(o.label.clone()).font(s_body()).color(t.text).wrap().shrink().min_w(0.0))
                 .on_press(move |s: &mut State| {
                     let e = s.picks.entry(key.clone()).or_default();
                     if multiple { if let Some(i) = e.iter().position(|x| *x == oid) { e.remove(i); } else { e.push(oid.clone()); } }
                     else { *e = vec![oid.clone()]; }
                 }));
         }
-        card = card.child(text(item.question.clone()).font(LABEL).color(t.text).wrap()).child(opts);
+        card = card.child(text(item.question.clone()).font(s_label()).color(t.text).wrap()).child(opts);
     }
     let q2 = q.clone();
     card.child(TextArea::new(&s.answer).placeholder("Add context, or type your own answer").auto_grow(1, 4).on_edit(|s: &mut State| &mut s.answer).build(k).key(format!("answer-{}", q.id)).w_full())
@@ -626,7 +674,7 @@ fn question_card(s: &State, q: &Question, k: &Kit, t: &Tokens) -> El {
 
 fn send_choice(t: &Tokens) -> El {
     col().key("send-choice").w_full().gap(8.0).padding(12.0).radius(16.0).fill(t.raised).border(1.0, t.border)
-        .child(text("The agent is working. Send this message:").font(SECONDARY).color(t.secondary).wrap())
+        .child(text("The agent is working. Send this message:").font(s_secondary()).color(t.secondary).wrap())
         .child(row().w_full().gap(8.0)
             .child(pill("queue", "Queue", t.panel, t.text, 500.0).on_press_tx(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "queue", tx); }))
             .child(pill("interrupt", "Interrupt and send", t.text, t.canvas, 600.0).on_press_tx(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "interrupt", tx); })))
@@ -653,10 +701,10 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::pickers::open(s, kind, tx));
     let model_name = if model_ref.is_empty() { "Choose model".to_owned() } else { s.model_name(&model_ref) };
     let agent_pill = pick(crate::pickers::Kind::Agent, &format!("Agent: {agent}"), text(phone::agent_label(&agent)).font(wt(SECONDARY, 500.0)).color(agent_color(t, &agent))).key("agent");
-    let model_pill = pick(crate::pickers::Kind::Model, &format!("Model: {model_name}"), text(model_name).font(SECONDARY)
+    let model_pill = pick(crate::pickers::Kind::Model, &format!("Model: {model_name}"), text(model_name).font(s_secondary())
         .color(if model_ref.is_empty() { t.accent } else { t.text }).truncate_middle().shrink().min_w(0.0)).key("model").grow(1.0);
     let effort_pill = pick(crate::pickers::Kind::Effort, &format!("Reasoning effort: {}", if effort.is_empty() { "default" } else { &effort }),
-        text(phone::effort_short(&effort)).font(SECONDARY).color(t.text)).key("effort");
+        text(phone::effort_short(&effort)).font(s_secondary()).color(t.text)).key("effort");
 
     let send = if busy && empty {
         el().key("stop").size(TARGET, TARGET).center().role("button").label("Interrupt")
@@ -680,8 +728,8 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
 // ------------------------------------------------------------------------------------------------ Files
 
 fn header_bar(title: String, sub: Option<String>, back_label: &str, action: Option<El>, top: f32, t: &Tokens) -> El {
-    let mut mid = col().grow(1.0).shrink().min_w(0.0).px(4.0).child(text(title).font(TITLE).color(t.text).truncate_middle().key("title"));
-    if let Some(sub) = sub { mid = mid.child(text(sub).font(NOTE).color(t.muted).truncate()); }
+    let mut mid = col().grow(1.0).shrink().min_w(0.0).px(4.0).child(text(title).font(s_title()).color(t.text).truncate_middle().key("title"));
+    if let Some(sub) = sub { mid = mid.child(text(sub).font(s_note()).color(t.muted).truncate()); }
     let mut r = row().key("files-header").w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(2.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
         .child(icon_target(&ic::CHEVRON_LEFT, back_label, 28.0, t).key("back").on_press(|s: &mut State| phone::back(s)))
         .child(mid);
@@ -706,9 +754,9 @@ fn files_page(s: &State, k: &Kit, t: &Tokens, top: f32, bottom: f32) -> El {
             .hover_fill(t.hover).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .child(glyph(if dir { &ic::FILES } else { &ic::READ }, 18.0, t.secondary))
             .child(match sub {
-                Some(sub) => col().grow(1.0).shrink().min_w(0.0).child(text(name).font(BODY).color(t.text).truncate_middle())
-                    .child(text(sub).font(NOTE).color(t.muted).truncate_middle()),
-                None => col().grow(1.0).shrink().min_w(0.0).child(text(name).font(BODY).color(t.text).truncate_middle()),
+                Some(sub) => col().grow(1.0).shrink().min_w(0.0).child(text(name).font(s_body()).color(t.text).truncate_middle())
+                    .child(text(sub).font(s_note()).color(t.muted).truncate_middle()),
+                None => col().grow(1.0).shrink().min_w(0.0).child(text(name).font(s_body()).color(t.text).truncate_middle()),
             });
         if mark { r = r.child(el().key("dot").size(8.0, 8.0).radius(4.0).fill(t.accent)); }
         if dir { r = r.child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted)); }
@@ -719,16 +767,16 @@ fn files_page(s: &State, k: &Kit, t: &Tokens, top: f32, bottom: f32) -> El {
     let mut list = col().w_full().pb(bottom + 16.0);
     if q.is_empty() {
         match f.listing.get(&(sid.clone(), f.dir.clone())) {
-            None => list = list.child(text("Loading…").font(NOTE).color(t.muted).px(20.0).pt(24.0).key("loading")),
-            Some(Err(e)) => list = list.child(text(e.clone()).font(SECONDARY).color(t.error).wrap().px(20.0).pt(24.0).key("error")),
-            Some(Ok(entries)) if entries.is_empty() => list = list.child(text("This folder is empty.").font(NOTE).color(t.muted).px(20.0).pt(24.0).key("empty")),
+            None => list = list.child(text("Loading…").font(s_note()).color(t.muted).px(20.0).pt(24.0).key("loading")),
+            Some(Err(e)) => list = list.child(text(e.clone()).font(s_secondary()).color(t.error).wrap().px(20.0).pt(24.0).key("error")),
+            Some(Ok(entries)) if entries.is_empty() => list = list.child(text("This folder is empty.").font(s_note()).color(t.muted).px(20.0).pt(24.0).key("empty")),
             Some(Ok(entries)) => for e in entries { list = list.child(row_for(e.name.clone(), phone::join(&f.dir, &e.name), e.dir, None)); },
         }
     } else {
         match f.found.get(&(sid.clone(), q.clone())) {
-            None => list = list.child(text("Searching…").font(NOTE).color(t.muted).px(20.0).pt(24.0).key("loading")),
-            Some(Err(e)) => list = list.child(text(e.clone()).font(SECONDARY).color(t.error).wrap().px(20.0).pt(24.0).key("error")),
-            Some(Ok(paths)) if paths.is_empty() => list = list.child(text("No files match.").font(NOTE).color(t.muted).px(20.0).pt(24.0).key("empty")),
+            None => list = list.child(text("Searching…").font(s_note()).color(t.muted).px(20.0).pt(24.0).key("loading")),
+            Some(Err(e)) => list = list.child(text(e.clone()).font(s_secondary()).color(t.error).wrap().px(20.0).pt(24.0).key("error")),
+            Some(Ok(paths)) if paths.is_empty() => list = list.child(text("No files match.").font(s_note()).color(t.muted).px(20.0).pt(24.0).key("empty")),
             Some(Ok(paths)) => for p in paths {
                 let name = p.rsplit('/').next().unwrap_or(p).to_owned();
                 let parent = phone::parent_of(p);
@@ -755,22 +803,22 @@ fn file_viewer(s: &State, sid: &str, path: &str, t: &Tokens, top: f32, bottom: f
         Some(Ok(text_)) => {
             let (p, c) = (path.to_owned(), text_.clone());
             Some(el().key("share").h(TARGET).px(12.0).center().radius(10.0).role("button").label("Share").hover_fill(t.hover)
-                .child(text("Share").font(LABEL).color(t.info)).on_press_tx(move |s: &mut State, tx: &mut Tx| phone::share_file(s, tx, &p, &c)))
+                .child(text("Share").font(s_label()).color(t.info)).on_press_tx(move |s: &mut State, tx: &mut Tx| phone::share_file(s, tx, &p, &c)))
         }
         _ => None,
     };
     let mut body = col().w_full().px(16.0).pt(12.0).pb(bottom + 24.0).gap(8.0);
     match content {
-        None => body = body.child(text("Loading…").font(NOTE).color(t.muted).key("loading")),
-        Some(Err(e)) => body = body.child(text(e.clone()).font(SECONDARY).color(t.error).wrap().key("error")),
-        Some(Ok(c)) if c.is_empty() => body = body.child(text("This file is empty.").font(NOTE).color(t.muted).key("empty")),
+        None => body = body.child(text("Loading…").font(s_note()).color(t.muted).key("loading")),
+        Some(Err(e)) => body = body.child(text(e.clone()).font(s_secondary()).color(t.error).wrap().key("error")),
+        Some(Ok(c)) if c.is_empty() => body = body.child(text("This file is empty.").font(s_note()).color(t.muted).key("empty")),
         Some(Ok(c)) => {
             let lines: Vec<&str> = c.lines().collect();
             let shown = (f.pages.max(1) * phone::VIEW_PAGE_LINES).min(lines.len());
             body = body.child(text(lines[..shown].join("\n")).font(MONO).color(t.text).selectable(true).key("text"));
             if shown < lines.len() {
                 body = body.child(el().key("more").h(TARGET).px(12.0).center().radius(10.0).border(1.0, t.border).role("button").label("Show more")
-                    .child(text(format!("Show more ({} lines left)", lines.len() - shown)).font(SECONDARY).color(t.info))
+                    .child(text(format!("Show more ({} lines left)", lines.len() - shown)).font(s_secondary()).color(t.info))
                     .on_press(|s: &mut State| s.phone.files.pages += 1));
             }
         }

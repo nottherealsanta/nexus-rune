@@ -283,6 +283,8 @@ impl State {
             stream_id: None,
         };
         crate::settings::restore_prefs(&mut state);
+        // iOS with no bundled or saved address opens the phone Connect screen first.
+        if crate::net::needs_connect() { state.phone.connect.open = true; }
         state
     }
 
@@ -322,6 +324,8 @@ impl State {
 // --------------------------------------------------------------------------------------- sync glue
 
 pub fn start(s: &mut State) {
+    net::init_target();
+    crate::phone_push::install(s);
     net::start_sync(s.handle.clone(), s.resync.clone(), on_sync);
     crate::recorder::recover_at_launch(s);
 }
@@ -369,6 +373,12 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 load_config(s);
                 load_manager(s);
                 if s.model.selected().is_none() { pick_initial(s); }
+                // A push notification's `?session=` deep link opens that session once sessions are known.
+                if s.is_phone() {
+                    if let Some(id) = crate::phone_push::deep_link_session().filter(|id| s.model.sessions.contains_key(id)) {
+                        crate::phone::open(s, id);
+                    }
+                }
             }
             crate::layout::prune(s);
             if s.project.as_ref().is_none_or(|p| !s.model.projects.contains_key(p)) {

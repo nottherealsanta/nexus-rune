@@ -49,7 +49,7 @@ fs.writeFileSync(path.join(appDir, "manifest.webmanifest"), JSON.stringify(manif
 
 const sw = `// Nexus phone PWA service worker for the Rune client (plans/64 step 8b).
 // /api/* is the Core event stream and every Core request: never intercepted, never cached.
-const SHELL = "nexus-rune-pwa-v1";
+const SHELL = "nexus-rune-pwa-v2";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(SHELL).then((cache) => cache.addAll(["./", "./manifest.webmanifest"])).catch(() => {}).then(() => self.skipWaiting()));
@@ -80,6 +80,36 @@ self.addEventListener("fetch", (event) => {
       .catch(() => caches.match(request).then((cached) => cached ?? caches.match("./"))),
   );
 });
+
+// Web Push (Core's /api/push/*): the payload is the same JSON NSH's worker uses.
+self.addEventListener("push", (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch { data = { body: event.data ? event.data.text() : "" }; }
+  const title = data.title || "Nexus";
+  const body = data.body || "";
+  event.waitUntil(self.registration.showNotification(title, {
+    body,
+    tag: data.tag || undefined,
+    data: { sessionId: data.sessionId ?? null, kind: data.kind ?? null },
+    icon: "icons/pwa-192.png",
+    badge: "icons/pwa-192.png",
+  }));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const sessionId = event.notification.data?.sessionId ?? null;
+  const target = sessionId ? "/?session=" + encodeURIComponent(sessionId) : "/";
+  event.waitUntil((async () => {
+    const clientList = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of clientList) {
+      await client.focus();
+      if (client.navigate) await client.navigate(target);
+      return;
+    }
+    await self.clients.openWindow(target);
+  })());
+});
 `;
 fs.writeFileSync(path.join(appDir, "sw.js"), sw);
 
@@ -94,7 +124,7 @@ const head = [
   `<meta name="mobile-web-app-capable" content="yes">`,
   `<meta name="apple-mobile-web-app-status-bar-style" content="default">`,
   `<meta name="apple-mobile-web-app-title" content="Nexus">`,
-  `<script>if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js",{scope:"/"}).catch(()=>{})</script>`,
+  `<script>window.__NEXUS_PWA__=true;if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js",{scope:"/"}).catch(()=>{})</script>`,
 ].join("\n");
 html = html.replace(/<title>[^<]*<\/title>/, `<title>Nexus</title>\n${head}`);
 fs.writeFileSync(path.join(appDir, "index.html"), html);

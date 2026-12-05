@@ -51,6 +51,159 @@ type DetailedDone<S> = Box<dyn FnOnce(&mut S, Result<Value, ApiError>, &mut Tx) 
 /// The same steps the TUI and NSH back off with, in seconds.
 const BACKOFF: [f64; 7] = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 30.0];
 
+/// The address the user entered on the phone Connect screen (`phone_connect`), used before the target's
+/// own discovery. Persisted to `Documents/nexus-core.json` on iOS and to browser storage on the web, so the
+/// next launch starts from the same Core.
+#[cfg(not(target_arch = "wasm32"))]
+static OVERRIDE: std::sync::Mutex<Option<(String, Option<String>)>> = std::sync::Mutex::new(None);
+#[cfg(target_arch = "wasm32")]
+static WEB_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Set when a Connect changes the address, so the event stream drops and reconnects to the new Core.
+static RECONNECT: AtomicBool = AtomicBool::new(false);
+
+fn trimmed(url: &str) -> String { url.trim().trim_end_matches('/').to_owned() }
+
+/// Use `url` (and an optional pairing token) for every Core request from now on.
+pub fn set_core_override(url: &str, token: Option<String>) {
+    let url = trimmed(url);
+    if url.is_empty() { return; }
+    #[cfg(target_arch = "wasm32")]
+    let _ = &token;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Ok(mut o) = OVERRIDE.lock() { *o = Some((url.clone(), token.clone())); }
+        #[cfg(target_os = "ios")]
+        { save_ios_core(&url, token.as_deref()); }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Ok(mut b) = WEB_BASE.lock() { *b = Some(url.clone()); }
+        web_store(&url);
+    }
+    RECONNECT.store(true, Ordering::SeqCst);
+}
+
+/// The Core address in use, for the Connect screen and its recent list.
+pub fn current_core_url() -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Ok(o) = OVERRIDE.lock() { if let Some((url, _)) = o.as_ref() { return Some(url.clone()); } }
+        return imp::daemon().ok().map(|d| d.url);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Ok(b) = WEB_BASE.lock() { if let Some(url) = b.as_ref() { return Some(url.clone()); } }
+        return web_origin();
+    }
+}
+
+/// Whether this target still needs a Core address before the client can connect (iOS first run).
+pub fn needs_connect() -> bool {
+    #[cfg(target_os = "ios")]
+    { imp::daemon().is_err() }
+    #[cfg(not(target_os = "ios"))]
+    { false }
+}
+
+/// Prepare the target's saved address. The web reads its stored address; native targets discover per request.
+pub fn init_target() {
+    #[cfg(target_arch = "wasm32")]
+    web_load();
+}
+
+/// Ask the sync loop to drop its stream and reconnect (a Connect changed the address).
+pub fn restart_sync() { RECONNECT.store(true, Ordering::SeqCst); }
+
+/// Probe a candidate Core address (`GET /api/info`) and, when it answers, make it the current Core.
+pub fn connect_candidate<S: 'static>(h: &AppHandle<S>, url: String, token: Option<String>, done: impl FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send + 'static) {
+    let url = trimmed(&url);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let h = h.clone();
+        std::thread::spawn(move || {
+            let r = probe(&url, token.as_deref());
+            if r.is_ok() { set_core_override(&url, token.clone()); }
+            h.update(move |s, tx| done(s, r, tx));
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let h = h.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let r = wasm_probe(&url).await;
+            if r.is_ok() { set_core_override(&url, token.clone()); }
+            h.update(move |s, tx| done(s, r, tx));
+        });
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn probe(url: &str, token: Option<&str>) -> Result<Value, String> {
+    let mut req = ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(3)).build()
+        .get(&format!("{url}/api/info")).set("accept", "application/json");
+    if let Some(t) = token.filter(|t| !t.is_empty()) { req = req.set("authorization", &format!("Bearer {t}")); }
+    match req.call() {
+        Ok(r) => { let text = r.into_string().map_err(|e| e.to_string())?; serde_json::from_str(&text).map_err(|e| e.to_string()) }
+        Err(ureq::Error::Status(c, r)) => Err(error_text(c, &r.into_string().unwrap_or_default())),
+        Err(e) => Err(format!("Core unreachable: {e}")),
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn save_ios_core(url: &str, token: Option<&str>) {
+    let Some(home) = std::env::var_os("HOME") else { return };
+    let dir = std::path::PathBuf::from(home).join("Documents");
+    let _ = std::fs::create_dir_all(&dir);
+    let mut d = serde_json::Map::new();
+    d.insert("url".into(), Value::String(url.to_owned()));
+    if let Some(t) = token.filter(|t| !t.is_empty()) { d.insert("token".into(), Value::String(t.to_owned())); }
+    let _ = std::fs::write(dir.join("nexus-core.json"), serde_json::to_string_pretty(&Value::Object(d)).unwrap_or_default() + "\n");
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_origin() -> Option<String> {
+    let w = web_sys::window()?;
+    let loc = w.location();
+    let origin = loc.origin().ok()?;
+    (origin.starts_with("http://") || origin.starts_with("https://")).then_some(origin)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_store(url: &str) {
+    use wasm_bindgen::{JsCast, JsValue};
+    let Some(w) = web_sys::window() else { return };
+    let Ok(storage) = js_sys::Reflect::get(&JsValue::from(w), &JsValue::from_str("localStorage")) else { return };
+    let Ok(set) = js_sys::Reflect::get(&storage, &JsValue::from_str("setItem")) else { return };
+    let Some(set) = set.dyn_ref::<js_sys::Function>() else { return };
+    let _ = set.call2(&storage, &JsValue::from_str("nexus.core"), &JsValue::from_str(url));
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_load() {
+    use wasm_bindgen::{JsCast, JsValue};
+    let Some(w) = web_sys::window() else { return };
+    let Ok(storage) = js_sys::Reflect::get(&JsValue::from(w), &JsValue::from_str("localStorage")) else { return };
+    let Ok(get) = js_sys::Reflect::get(&storage, &JsValue::from_str("getItem")) else { return };
+    let Some(get) = get.dyn_ref::<js_sys::Function>() else { return };
+    let Ok(v) = get.call1(&storage, &JsValue::from_str("nexus.core")) else { return };
+    if let Some(url) = v.as_string().filter(|u| !u.trim().is_empty()) {
+        if let Ok(mut b) = WEB_BASE.lock() { *b = Some(trimmed(&url)); }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn wasm_probe(url: &str) -> Result<Value, String> {
+    use wasm_bindgen::JsCast;
+    let w = web_sys::window().ok_or("no window")?;
+    let resp = wasm_bindgen_futures::JsFuture::from(w.fetch_with_str(&format!("{url}/api/info")))
+        .await.map_err(|e| format!("network error: {e:?}"))?;
+    let resp: web_sys::Response = resp.dyn_into().map_err(|_| "unexpected fetch response")?;
+    let t = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(|e| format!("{e:?}"))?)
+        .await.ok().and_then(|v| v.as_string()).unwrap_or_default();
+    if !resp.ok() { return Err(error_text(resp.status(), &t)); }
+    serde_json::from_str(&t).map_err(|e| e.to_string())
+}
+
 fn deliver<S: 'static>(h: &AppHandle<S>, done: Done<S>, r: Result<Value, String>) {
     h.update(move |s, tx| done(s, r, tx));
 }
@@ -101,10 +254,11 @@ mod imp {
     #[cfg(target_os = "ios")]
     fn saved_core() -> Option<Daemon> {
         let mut paths = Vec::new();
+        // A Connect screen's saved address wins over the one bundled at build time.
+        if let Some(home) = std::env::var_os("HOME") { paths.push(PathBuf::from(home).join("Documents").join("nexus-core.json")); }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() { paths.push(dir.join("nexus-core.json")); }
         }
-        if let Some(home) = std::env::var_os("HOME") { paths.push(PathBuf::from(home).join("Documents").join("nexus-core.json")); }
         for path in paths {
             let Ok(raw) = std::fs::read_to_string(&path) else { continue };
             let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
@@ -117,6 +271,10 @@ mod imp {
 
     /// `NEXUS_URL` points at a Core elsewhere (served without a token); otherwise `daemon.json`.
     pub fn daemon() -> Result<Daemon, String> {
+        // A phone Connect screen's address is the current choice for every request, before discovery.
+        if let Ok(o) = OVERRIDE.lock() {
+            if let Some((url, token)) = o.clone() { return Ok(at(&url, token)); }
+        }
         if let Some(d) = env_core() { return Ok(d); }
         #[cfg(target_os = "ios")]
         {
@@ -316,6 +474,7 @@ mod imp {
             send(SyncMsg::Connecting);
             loop {
                 let r = (|| -> Result<(), String> {
+                    if RECONNECT.swap(false, Ordering::SeqCst) { cursor = None; }
                     let info = blocking("GET", "/api/info", None)?;
                     let now = info.get("pid").and_then(Value::as_i64);
                     if pid.is_some() && now != pid { cursor = None; }
@@ -343,6 +502,7 @@ mod imp {
                     let mut data = String::new();
                     for line in BufReader::new(res.into_reader()).lines() {
                         let line = line.map_err(|e| format!("stream broke: {e}"))?;
+                        if RECONNECT.load(Ordering::SeqCst) { cursor = None; return Ok(()); }
                         if line.is_empty() {
                             if !data.is_empty() {
                                 match ev.as_str() {
@@ -402,8 +562,18 @@ mod imp {
 
     async fn fetch(method: &str, path: &str, body: Option<&Value>, accept: &str) -> Result<web_sys::Response, String> { fetch_keyed(method, path, body, accept, None).await }
 
+    /// A path on the current Core: same-origin normally, the address a PWA Connect screen saved otherwise.
+    fn base_url(path: &str) -> String {
+        let base = WEB_BASE.lock().ok().and_then(|b| b.clone());
+        match base {
+            Some(base) if path.starts_with('/') => format!("{base}{path}"),
+            _ => path.to_owned(),
+        }
+    }
+
     async fn fetch_keyed(method: &str, path: &str, body: Option<&Value>, accept: &str, key: Option<&str>) -> Result<web_sys::Response, String> {
         let w = web_sys::window().ok_or("no window")?;
+        let path = base_url(path);
         let headers = web_sys::Headers::new().map_err(js_err)?;
         if let Some(k) = key { headers.set("idempotency-key", k).map_err(js_err)?; }
         headers.set("accept", accept).map_err(js_err)?;
@@ -414,7 +584,7 @@ mod imp {
             init.set_body(&JsValue::from_str(&b.to_string()));
         }
         init.set_headers(&headers);
-        let resp = JsFuture::from(w.fetch_with_str_and_init(path, &init)).await.map_err(|e| format!("network error: {}", js_err(e)))?;
+        let resp = JsFuture::from(w.fetch_with_str_and_init(&path, &init)).await.map_err(|e| format!("network error: {}", js_err(e)))?;
         resp.dyn_into::<web_sys::Response>().map_err(|_| "unexpected fetch response".to_owned())
     }
 
@@ -447,12 +617,18 @@ mod imp {
         });
     }
 
-    /// The page's own WebSocket URL; the PWA host proxies `/api/*` and adds Core's token.
+    /// The page's own WebSocket URL (or the PWA Connect address); the host proxies `/api/*` and adds Core's token.
     pub fn socket_url(path: &str) -> Result<String, String> {
         let win = web_sys::window().ok_or("no window")?;
         let loc = win.location();
         let scheme = if loc.protocol().map_err(|_| "no location protocol")? == "https:" { "wss" } else { "ws" };
         let host = loc.host().map_err(|_| "no location host")?;
+        let base = WEB_BASE.lock().ok().and_then(|b| b.clone());
+        if let Some(base) = base {
+            let secure = base.starts_with("https://");
+            let rest = base.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
+            return Ok(format!("{}://{rest}{path}", if secure { "wss" } else { "ws" }));
+        }
         Ok(format!("{scheme}://{host}{path}"))
     }
 
@@ -486,7 +662,8 @@ mod imp {
         init.set_headers(&hdrs);
         if let Some(b) = body { let arr = js_sys::Uint8Array::from(&b[..]); init.set_body(&arr.buffer()); hdrs.set("content-type", content_type).ok(); }
         let w = web_sys::window().ok_or("no window")?;
-        let resp = wasm_bindgen_futures::JsFuture::from(w.fetch_with_str_and_init(path, &init)).await.map_err(|e| format!("{e:?}"))?;
+        let path = base_url(path);
+        let resp = wasm_bindgen_futures::JsFuture::from(w.fetch_with_str_and_init(&path, &init)).await.map_err(|e| format!("{e:?}"))?;
         let resp: web_sys::Response = resp.dyn_into().map_err(|_| "unexpected fetch response")?;
         let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(|e| format!("{e:?}"))?).await.map_err(|e| format!("{e:?}"))?;
         let text = text.as_string().unwrap_or_default();
@@ -506,6 +683,7 @@ mod imp {
                 let body = Uint8Array::from(bytes.as_slice());
                 init.set_body(body.as_ref());
                 init.set_headers(&headers);
+                let path = base_url(&path);
                 let resp = JsFuture::from(w.fetch_with_str_and_init(&path, &init)).await.map_err(|e| format!("network error: {}", js_err(e)))?;
                 let resp = resp.dyn_into::<web_sys::Response>().map_err(|_| "unexpected fetch response".to_owned())?;
                 let t = text(&resp).await;
@@ -575,6 +753,7 @@ mod imp {
             send(SyncMsg::Connecting);
             loop {
                 let r: Result<(), String> = async {
+                    if RECONNECT.swap(false, Ordering::SeqCst) { cursor = None; }
                     let info = request("GET", "/api/info", None).await?;
                     let now = info.get("pid").and_then(Value::as_i64);
                     if pid.is_some() && now != pid { cursor = None; }
@@ -597,6 +776,7 @@ mod imp {
                     let mut buf: Vec<u8> = Vec::new();
                     let (mut ev, mut data) = (String::new(), String::new());
                     loop {
+                        if RECONNECT.load(Ordering::SeqCst) { cursor = None; let _ = reader.cancel(); return Ok(()); }
                         let chunk = JsFuture::from(reader.read()).await.map_err(|e| format!("stream broke: {}", js_err(e)))?;
                         if Reflect::get(&chunk, &"done".into()).ok().and_then(|v| v.as_bool()).unwrap_or(true) { return Ok(()); }
                         let value: Uint8Array = Reflect::get(&chunk, &"value".into()).map_err(js_err)?.unchecked_into();

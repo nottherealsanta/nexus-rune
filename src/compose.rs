@@ -162,6 +162,7 @@ pub fn drop_handles(s: &mut State, files: &[rune::FileHandle]) {
 pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
     let raw = s.draft.text.trim().to_owned();
     if raw.is_empty() && s.images.is_empty() || s.sending { return; }
+    if s.is_phone() { crate::phone_device::impact(crate::phone_device::Impact::Medium); }
     if raw.starts_with('/') && s.images.is_empty() && run_slash(s, &raw, tx) { return; }
     // On a phone with an approval waiting, the composer's text is "what to do instead": sending denies with it.
     if s.is_phone() && !raw.is_empty() && s.images.is_empty() && crate::phone::deny_with_note(s, &raw) { s.draft.clear(); return; }
@@ -771,15 +772,24 @@ fn input_action(s: &mut State, id: &str, action: &str) {
 pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
     let sid = s.model.selected()?;
     let (items, held) = s.inputs.by_session.get(sid).filter(|(v, _)| !v.is_empty())?;
+    // On a phone every row and its actions are 44 pt targets, matching NSH's touch sizes; the desktop keeps
+    // its compact 24/30 px stack.
+    let phone = s.is_phone();
+    let target = if phone { 44.0 } else { 24.0 };
+    let row_h = if phone { 44.0 } else { 30.0 };
+    let label_style = if phone {
+        let k = crate::phone_device::text_scale();
+        rune::TextStyle::new((16.0 * k * 2.0).round() / 2.0, 400.0).lh((22.0 * k * 2.0).round() / 2.0)
+    } else { BASE };
     let mut c = col().w_full().radius(4.0).border(1.0, t.border).fill(t.panel).px(8.0).py(4.0);
     if *held {
-        c = c.child(row().key("held").w_full().justify_end().child(el().key("send-next").h(24.0).px(8.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Send next")
-            .child(text("Send next").font(BASE).color(t.text)).on_press(|s: &mut State| input_action(s, "", "next"))));
+        c = c.child(row().key("held").w_full().justify_end().child(el().key("send-next").h(target).px(if phone { 12.0 } else { 8.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label("Send next")
+            .child(text("Send next").font(label_style).color(t.text)).on_press(|s: &mut State| input_action(s, "", "next"))));
     }
     let act = |i: &'static rune::Icon, label: &'static str, id: &str, action: &'static str| {
         let id = id.to_owned();
-        el().key(label).size(24.0, 24.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label).help(label)
-            .child(icon(i, 14.0).color(t.secondary))
+        el().key(label).size(target, target).center().radius(3.0).hover_fill(t.hover).role("button").label(label).help(label)
+            .child(icon(i, if phone { 18.0 } else { 14.0 }).color(t.secondary))
             .on_press(move |s: &mut State| input_action(s, &id, action))
     };
     for i in items {
@@ -793,15 +803,15 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
             else { "enter edit · backspace remove · shift+↑/↓ move" };
             format!("  {actions}")
         } else { String::new() };
-        let mut r = row().key(i.id.clone()).w_full().min_h(30.0).gap(8.0).center_y()
-            .child(text(if queue { "Q" } else { "S" }).font(BASE).color(t.text).w(16.0))
+        let mut r = row().key(i.id.clone()).w_full().min_h(row_h).gap(8.0).center_y()
+            .child(text(if queue { "Q" } else { "S" }).font(label_style).color(t.text).w(if phone { 20.0 } else { 16.0 }))
             .child(text(format!("{}{}{hint}", i.label, if *held { " held" } else { "" }))
-                .font(BASE).color(if selected { t.text } else { t.secondary }).truncate().grow(1.0).shrink().min_w(0.0));
+                .font(label_style).color(if selected { t.text } else { t.secondary }).truncate().grow(1.0).shrink().min_w(0.0));
         if queue {
             r = r.child(act(&ic::EDIT, "Edit", &i.id, "edit")).child(act(&ic::ARROW_UP, "Move up", &i.id, "up"))
                 .child(act(&ic::ARROW_DOWN, "Move down", &i.id, "down"))
-                .child(el().key("steer").h(24.0).px(6.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Steer now")
-                    .child(text("steer").font(META).color(t.secondary)).on_press({ let id = i.id.clone(); move |s: &mut State| input_action(s, &id, "steer") }));
+                .child(el().key("steer").h(target).px(if phone { 10.0 } else { 6.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label("Steer now")
+                    .child(text("steer").font(label_style).color(t.secondary)).on_press({ let id = i.id.clone(); move |s: &mut State| input_action(s, &id, "steer") }));
         }
         r = r.child(act(&ic::X, "Remove", &i.id, "remove"));
         c = c.child(if selected { r.fill(t.row_selected) } else { r });
