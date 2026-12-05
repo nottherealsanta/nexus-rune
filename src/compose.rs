@@ -60,6 +60,15 @@ pub struct HistorySearch { pub query: TextEdit, pub idx: usize }
 
 pub fn paste_label(text: &str) -> String { format!("[Pasted ~{} tokens]", (text.chars().count() / 4).max(1)) }
 
+/// Append text to the draft as its own block (NSH's attach-to-draft), leaving existing text in place.
+pub fn append_draft(s: &mut State, text: &str) {
+    let mut next = s.draft.text.clone();
+    if !next.is_empty() { next.push_str(if next.ends_with('\n') { "\n" } else { "\n\n" }); }
+    next.push_str(text);
+    s.draft.replace_text(&next);
+    s.draft.set_caret(next.len());
+}
+
 fn normalise(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ")
         .chars().filter(|c| !c.is_control() || *c == '\n').collect()

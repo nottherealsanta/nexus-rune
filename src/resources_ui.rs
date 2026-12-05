@@ -26,6 +26,14 @@ pub fn indicators(s: &State, t: &Tokens) -> El {
     if kernels > 0 { line = line.child(chip("kernel".into(), "location-resources", t, Kind::Kernels)); }
     if shells > 0 { line = line.child(chip(format!("{shells} shell"), "location-background-shell", t, Kind::Shells)); }
     if tabs > 0 { line = line.child(chip(format!("{tabs} {}", if tabs == 1 { "tab" } else { "tabs" }), "location-browser-tabs", t, Kind::Browser)); }
+    let terminals = s.resources.terminal_shells;
+    if terminals > 0 {
+        let label = format!("{terminals} terminal shell");
+        line = line.child(el().key("location-shell").h(24.0).px(8.0).radius(3.0).center().fill(t.raised).hover_fill(t.hover)
+            .role("button").label(label.clone())
+            .child(text(label).font(MONO).color(t.secondary))
+            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::terminal::open(s, tx)));
+    }
     line
 }
 

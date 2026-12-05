@@ -67,6 +67,8 @@ pub struct Resources {
     pub kernels: Vec<Value>,
     pub jobs: Vec<Value>,
     pub tabs: Vec<BrowserTab>,
+    /// The project's terminal shells (NSH's `terminalItems`, open or not), for the location chip.
+    pub terminal_shells: usize,
     pub loaded: bool,
     pub error: Option<String>,
     /// The list is open, which section it shows, and the selected entry across kernels, jobs and tabs.
@@ -149,6 +151,15 @@ pub fn total(s: &State) -> usize { let (k, j, t) = lenses(s); k + j + t }
 
 pub fn load(s: &mut State) {
     s.resources.last_load = Some(s.now);
+    if let Some(project) = s.project.clone() {
+        net::send(&s.handle, "GET", format!("/api/terminal?project_id={}", crate::panes::encode(&project)), None, |s: &mut State, r, _| {
+            if let Ok(v) = r {
+                s.resources.terminal_shells = v.as_array().into_iter().flatten()
+                    .filter(|t| t.get("status").and_then(Value::as_str) != Some("closed")).count();
+                s.model.bump();
+            }
+        });
+    }
     net::send(&s.handle, "GET", "/api/kernel?summary=1", None, |s: &mut State, r, _| {
         match r {
             Ok(v) => { s.resources.kernels = v.as_array().cloned().unwrap_or_default(); s.resources.loaded = true; s.resources.error = None; }

@@ -356,7 +356,6 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             let first = s.model.generation.is_none();
             s.model.apply_snapshot(&v);
             crate::inspector::invalidate_snapshot(s);
-            crate::resources::load(s);
             if first {
                 load_catalog(s);
                 load_config(s);
@@ -368,6 +367,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 s.project = s.model.ordered_projects().first().map(|p| p.id.clone());
             }
             if let Some(p) = s.project.clone() { load_worktrees(s, &p); }
+            crate::resources::load(s);
             load_selected(s);
         }
         SyncMsg::Event(v) => {
@@ -389,6 +389,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             if matches!(ty, "code.cell" | "kernel.deleted" | "bash.started" | "bash.finished" | "browser.tabs" | "browser.control") {
                 crate::resources::load(s);
             }
+            if ty == "files.changed" { crate::editor::files_changed(s, &v); }
             if ty == "provider.login" { crate::settings::provider_event(s, &v); }
             if ty.starts_with("mcp.") { crate::settings::mcp_event(s, &v); }
             if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); }
