@@ -65,8 +65,20 @@ type Log = Arc<Mutex<Vec<String>>>;
 
 fn answer(mut stream: TcpStream, serve: Body, log: Log) {
     let mut buf = [0u8; 8192];
-    let n = stream.read(&mut buf).unwrap_or(0);
-    let request = String::from_utf8_lossy(&buf[..n]).to_owned();
+    let mut data = Vec::new();
+    loop {
+        if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..at]).to_ascii_lowercase();
+            let length = head.lines().find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+            if data.len() >= at + 4 + length { break; }
+        }
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => data.extend_from_slice(&buf[..n]),
+        }
+    }
+    let request = String::from_utf8_lossy(&data).to_owned();
     let path = request
         .lines()
         .next()
@@ -114,6 +126,26 @@ fn fake_core(serve: Body) -> (String, Log) {
         }
     });
     (url, log)
+}
+
+#[test]
+fn fake_core_waits_for_fragmented_request_headers_and_body() {
+    use std::time::Duration;
+
+    let (url, log) = fake_core(body);
+    let mut stream = TcpStream::connect(url.strip_prefix("http://").unwrap()).unwrap();
+    stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    stream.write_all(b"POST /api/project/p1/pro").unwrap();
+    let mut byte = [0u8; 1];
+    assert!(stream.read(&mut byte).is_err(), "responded before the request line arrived");
+    stream.write_all(b"mpts HTTP/1.1\r\nContent-Length: 4\r\n\r\nab").unwrap();
+    assert!(stream.read(&mut byte).is_err(), "responded before the request body arrived");
+    stream.write_all(b"cd").unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.contains("older prompt"), "{response}");
+    assert_eq!(*log.lock().unwrap(), ["POST /api/project/p1/prompts"]);
 }
 
 #[test]
@@ -176,10 +208,10 @@ fn composer_offers_file_mentions() {
 
 #[test]
 fn composer_history_search_opens_with_the_projects_prompts() {
-    let script = r#"[{"t":1.0,"type":"tap","key":"composer"},{"t":1.2,"type":"key","name":"r","ctrl":true}]"#;
-    let r = run_client("history", "1200x800", Some("s1"), Some(script), "2.5");
+    let script = r#"[{"t":3.0,"type":"tap","key":"composer"},{"t":3.5,"type":"key","name":"r","ctrl":true}]"#;
+    let r = run_client("history", "1200x800", Some("s1"), Some(script), "6");
     assert!(r.keyed("history-input"), "the history dialog is missing");
-    assert!(r.texts().contains(&"older prompt"), "the prompt history is missing: {:?}", r.texts());
+    assert!(r.texts().contains(&"older prompt"), "the prompt history is missing: {:?}; requests: {:?}", r.texts(), r.log);
 }
 
 // --------------------------------------------------------------------------------------------- phone
