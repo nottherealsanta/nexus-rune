@@ -15,6 +15,7 @@ use crate::ui::{BASE, BASE_MED, MONO};
 
 #[derive(Default)]
 pub struct DraftCtx {
+    pub worktree: bool,
     /// `disabled_tools` of the draft: tool names, `skill:<name>`, `mcp:<server>`.
     pub disabled: Vec<String>,
     /// Core's last answer (kept while a changed draft is asked again, so rows do not blink).
@@ -32,6 +33,7 @@ pub fn body(s: &State) -> Option<Value> {
     let project = s.project.as_ref()?;
     let d = &s.draft_choice;
     let mut b = json!({"project": project, "disabled_tools": s.draft_ctx.disabled});
+    if s.draft_ctx.worktree { b["worktree"] = json!(true); }
     if !d.agent.is_empty() { b["agent"] = json!(d.agent); }
     if !d.model.is_empty() { b["model"] = json!(d.model); }
     if !d.effort.is_empty() { b["effort"] = json!(d.effort); }
@@ -165,6 +167,24 @@ pub fn card(s: &State, t: &Tokens) -> El {
             }));
         }
         c = c.child(list);
+    }
+    if a["worktree"]["available"] == true {
+        let on = dc.worktree;
+        let mut r = row().key("context-worktree-toggle").w_full().min_h(24.0).gap(8.0).center_y().radius(3.0)
+            .hover_fill(t.hover).role("switch").label(format!("Worktree {}", if on { "on" } else { "off" }))
+            .child(switch(on, false, t)).child(text("Worktree").font(BASE_MED).color(t.secondary));
+        if on {
+            if let Some(n) = a["parts"]["worktree"].as_u64() { r = r.child(text(format!("~{}", ctx_tokens(n))).font(BASE).color(t.secondary)); }
+        }
+        c = c.child(r.on_press(|s: &mut State| { s.draft_ctx.worktree = !s.draft_ctx.worktree; s.model.bump(); ensure(s); }));
+        if let Some(notice) = a["worktree"]["notice"].as_str() {
+            let notice = notice.to_owned();
+            let open = s.is_open("draft:worktree-info", false);
+            c = c.child(row().key("context-worktree-info").role("button").label("Worktree details").hover_fill(t.hover)
+                .child(text("Worktree details").font(BASE).color(t.muted))
+                .on_press(|s: &mut State| s.toggle("draft:worktree-info")));
+            if open { c = c.child(text(format!("Turning this on asks the agent to start in a new worktree. Nexus adds this notice to the context before your first message:\n\n{notice}")).font(BASE).color(t.secondary).wrap()); }
+        }
     }
     let used = a.get("used").and_then(Value::as_u64).unwrap_or(0);
     let window = a.get("window").and_then(Value::as_u64).unwrap_or(0);

@@ -31,6 +31,23 @@ pub fn stream_id(data: &str) -> Option<String> {
 
 pub type Done<S> = Box<dyn FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send>;
 
+#[derive(Debug)]
+pub struct ApiError { pub status: Option<u16>, pub code: Option<String>, pub message: String }
+
+impl ApiError {
+    fn http(status: u16, body: &str) -> Self {
+        let code = serde_json::from_str::<Value>(body).ok().and_then(|v| v["code"].as_str().map(str::to_owned));
+        Self { status: Some(status), code, message: error_text(status, body) }
+    }
+}
+impl From<String> for ApiError {
+    fn from(message: String) -> Self { Self { status: None, code: None, message } }
+}
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.message.fmt(f) }
+}
+type DetailedDone<S> = Box<dyn FnOnce(&mut S, Result<Value, ApiError>, &mut Tx) + Send>;
+
 /// The same steps the TUI and NSH back off with, in seconds.
 const BACKOFF: [f64; 7] = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 30.0];
 
@@ -136,6 +153,10 @@ mod imp {
     pub fn blocking(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> { blocking_keyed(method, path, body, None) }
 
     pub fn blocking_keyed(method: &str, path: &str, body: Option<&Value>, key: Option<&str>) -> Result<Value, String> {
+        blocking_detailed(method, path, body, key).map_err(|e| e.message)
+    }
+
+    fn blocking_detailed(method: &str, path: &str, body: Option<&Value>, key: Option<&str>) -> Result<Value, ApiError> {
         let d = daemon()?;
         let mut req = agent().request(method, &format!("{}{}", d.url, path)).set("accept", "application/json");
         if let Some(k) = key { req = req.set("idempotency-key", k); }
@@ -147,11 +168,19 @@ mod imp {
         match res {
             Ok(r) => {
                 let text = r.into_string().map_err(|e| e.to_string())?;
-                if text.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&text).map_err(|e| e.to_string()) }
+                if text.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&text).map_err(|e| e.to_string().into()) }
             }
-            Err(ureq::Error::Status(code, r)) => Err(error_text(code, &r.into_string().unwrap_or_default())),
-            Err(e) => Err(format!("Core unreachable: {e}")),
+            Err(ureq::Error::Status(code, r)) => Err(ApiError::http(code, &r.into_string().unwrap_or_default())),
+            Err(e) => Err(format!("Core unreachable: {e}").into()),
         }
+    }
+
+    pub fn call_detailed<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, key: String, done: DetailedDone<S>) {
+        let h = h.clone();
+        std::thread::spawn(move || {
+            let r = blocking_detailed(method, &path, body.as_ref(), Some(&key));
+            h.update(move |s, tx| done(s, r, tx));
+        });
     }
 
     pub fn call<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, done: Done<S>) {
@@ -405,6 +434,19 @@ mod imp {
         if t.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&t).map_err(|e| e.to_string()) }
     }
 
+    pub fn call_detailed<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, key: String, done: DetailedDone<S>) {
+        let h = h.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let r: Result<Value, ApiError> = async {
+                let response = fetch_keyed(method, &path, body.as_ref(), "application/json", Some(&key)).await?;
+                let t = text(&response).await;
+                if !response.ok() { return Err(ApiError::http(response.status(), &t)); }
+                if t.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&t).map_err(|e| ApiError::from(e.to_string())) }
+            }.await;
+            h.update(move |s, tx| done(s, r, tx));
+        });
+    }
+
     /// The page's own WebSocket URL; the PWA host proxies `/api/*` and adds Core's token.
     pub fn socket_url(path: &str) -> Result<String, String> {
         let win = web_sys::window().ok_or("no window")?;
@@ -641,8 +683,15 @@ pub fn send_keyed<S: 'static>(
     body: Option<Value>,
     done: impl FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send + 'static,
 ) {
+    call_keyed(h, method, path.into(), body, Some(new_key()), Box::new(done));
+}
+
+fn new_key() -> String {
     use std::sync::atomic::AtomicU64;
     static N: AtomicU64 = AtomicU64::new(0);
-    let key = format!("rune-{:x}-{}", (crate::fmt::now() * 1000.0) as u64, N.fetch_add(1, Ordering::Relaxed));
-    call_keyed(h, method, path.into(), body, Some(key), Box::new(done));
+    format!("rune-{:x}-{}", (crate::fmt::now() * 1000.0) as u64, N.fetch_add(1, Ordering::Relaxed))
+}
+
+pub fn send_keyed_detailed<S: 'static>(h: &AppHandle<S>, method: &'static str, path: impl Into<String>, body: Option<Value>, done: impl FnOnce(&mut S, Result<Value, ApiError>, &mut Tx) + Send + 'static) {
+    imp::call_detailed(h, method, path.into(), body, new_key(), Box::new(done));
 }
