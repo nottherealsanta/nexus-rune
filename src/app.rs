@@ -30,6 +30,11 @@ pub struct Worktree {
 pub struct CatalogModel {
     pub name: String,
     pub provider: String,
+    /// Context window in tokens (0 unknown) and the reasoning efforts it takes.
+    pub context: u64,
+    pub efforts: Vec<String>,
+    /// An external worker's model: subagents only.
+    pub zmx: bool,
 }
 
 pub struct State {
@@ -61,6 +66,12 @@ pub struct State {
     pub worktrees: HashMap<String, Vec<Worktree>>,
     /// Model catalog: ref (`provider/id`) to display name and provider.
     pub catalog: HashMap<String, CatalogModel>,
+    /// Catalog refs in Core's order (the model picker's order).
+    pub catalog_order: Vec<String>,
+    /// The new-session view's choices, sent with the session it creates.
+    pub draft_choice: crate::pickers::DraftChoice,
+    /// The composer's inline picker (model, agent or effort), while open.
+    pub picker: Option<crate::pickers::Picker>,
     /// Context use per session: (used, window).
     pub context: HashMap<String, (u64, u64)>,
     pub home: String,
@@ -95,6 +106,9 @@ impl State {
             dark: None,
             worktrees: HashMap::new(),
             catalog: HashMap::new(),
+            catalog_order: Vec::new(),
+            draft_choice: Default::default(),
+            picker: None,
             context: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             home: std::env::var("HOME").unwrap_or_default(),
@@ -197,12 +211,18 @@ fn pick_initial(s: &mut State) {
 fn load_catalog(s: &mut State) {
     net::send(&s.handle, "GET", "/api/model", None, |s: &mut State, r, _| {
         let Ok(v) = r else { return };
+        s.catalog_order.clear();
         for m in v["models"].as_array().into_iter().flatten() {
             let r = m.get("ref").and_then(Value::as_str).unwrap_or_default();
             if r.is_empty() { continue; }
-            let name = m.get("name").and_then(Value::as_str).unwrap_or(r).to_owned();
-            let provider = m.get("provider").and_then(Value::as_str).unwrap_or_default().to_owned();
-            s.catalog.insert(r.to_owned(), CatalogModel { name, provider });
+            let name = m.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty())
+                .map_or_else(|| r.rsplit('/').next().unwrap_or(r).to_owned(), str::to_owned);
+            let provider = r.split('/').next().unwrap_or_default().to_owned();
+            let context = m.get("context").and_then(Value::as_u64).unwrap_or(0);
+            let efforts = m["efforts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+            let zmx = m.get("zmx").is_some_and(|z| !z.is_null() && z != &Value::Bool(false));
+            s.catalog.insert(r.to_owned(), CatalogModel { name, provider, context, efforts, zmx });
+            s.catalog_order.push(r.to_owned());
         }
         s.model.bump();
     });
@@ -267,6 +287,7 @@ pub fn open_session(s: &mut State, id: String) {
         load_worktrees(s, &p);
     }
     s.model.select(Some(id));
+    s.picker = None;
     s.open_tools.clear();
     s.notice = None;
     load_selected(s);
@@ -350,7 +371,12 @@ pub fn interrupt(s: &mut State) {
 
 pub fn new_session(s: &mut State, project: String, first: Option<String>) {
     if first.is_some() { s.sending = true; s.draft.clear(); }
-    net::send(&s.handle, "POST", "/api/session", Some(json!({"project": project})), move |s: &mut State, r, tx| match r {
+    let mut body = json!({"project": project});
+    let d = &s.draft_choice;
+    if !d.agent.is_empty() { body["agent"] = json!(d.agent); }
+    if !d.model.is_empty() { body["model"] = json!(d.model); }
+    if !d.effort.is_empty() { body["effort"] = json!(d.effort); }
+    net::send(&s.handle, "POST", "/api/session", Some(body), move |s: &mut State, r, tx| match r {
         Ok(v) => {
             let ses = crate::model::session_of(&v);
             let id = ses.id.clone();
@@ -368,6 +394,8 @@ pub fn new_session(s: &mut State, project: String, first: Option<String>) {
 pub fn start_new(s: &mut State, tx: &mut Tx) {
     s.model.select(None);
     s.notice = None;
+    s.picker = None;
+    crate::pickers::reset_draft(s);
     tx.focus("composer", false);
 }
 

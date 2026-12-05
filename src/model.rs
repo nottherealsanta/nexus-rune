@@ -108,6 +108,8 @@ pub struct View {
     pub calls: HashMap<String, (String, String)>,
     /// Turn summaries (`turns` in the open bundle, then `turn.summary` events), oldest first.
     pub turns: Vec<Turn>,
+    /// The starting context Core recorded for the session (`starting` in the open bundle), raw.
+    pub starting: Option<Value>,
 }
 
 /// Token usage of one request; `None` on a request is unknown, never zero.
@@ -361,6 +363,7 @@ impl Model {
         v.index_calls();
         v.turns = bundle["turns"].as_array().map(|a| a.iter().map(turn_of).collect()).unwrap_or_default();
         v.turns.sort_by_key(|t| t.start_seq);
+        v.starting = bundle.get("starting").filter(|x| x.is_object()).cloned();
         if let Some(row) = bundle.get("session") {
             let ses = session_of(row);
             if !ses.id.is_empty() { self.sessions.insert(ses.id.clone(), ses); }

@@ -17,6 +17,7 @@ use serde_json::Value;
 use crate::app::{self, LeftTab, State};
 use crate::fmt;
 use crate::icons as ic;
+use crate::pickers;
 use crate::model::{Approval, Conn, Question, Session};
 use crate::rows::{self, Item, Row, Thought, ToolItem, ToolState};
 use crate::theme::{Tokens, agent_color, composer_kit, kit, prose, tokens};
@@ -31,7 +32,7 @@ pub const BASE: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
 pub const BASE_MED: TextStyle = TextStyle::new(14.0, 500.0).lh(20.0);
 pub const META: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).features("'tnum' 1");
 const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
-const MONO: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0).mono();
+pub const MONO: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0).mono();
 const ARG: TextStyle = TextStyle::new(12.0, 400.0).lh(20.0).mono();
 const RAIL_COUNT: TextStyle = TextStyle::new(10.0, 400.0).lh(12.0).mono().features("'tnum' 1");
 
@@ -288,6 +289,11 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             let rows = rows::build(m, v, &name);
             let mut c = col().w_full();
             if v.more { c = c.child(text("Older messages are not shown here.").font(META).color(t.faint).key("more").px(16.0).pb(8.0)); }
+            // The starting context opens the session, before its first turn.
+            if let Some(st) = v.starting.as_ref().filter(|_| !v.more) {
+                let window = m.sessions.get(&v.session_id).and_then(|x| s.catalog.get(&x.model)).map_or(0, |c| c.context);
+                c = c.child(memo("starting", (m.version, s.ui_version, window, dark), || pickers::starting_card(s, st, window, t)).key("starting"));
+            }
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             if rows.is_empty() && v.error.is_none() {
                 c = c.child(text("No messages yet. Say what you want done.").font(PROSE).color(t.muted).key("empty").px(16.0));
@@ -472,6 +478,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         for q in m.questions.values().filter(|q| &q.session_id == id) { c = c.child(question_card(s, q, k, t)); }
     }
     if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
+    if let Some(p) = crate::pickers::picker_view(s, k, t) { c = c.child(p.key("picker")); }
     c = c.child(composer(s, id.as_deref(), t, dark).key("composer-card"));
     col().w_full().items_center().px(32.0).pb(10.0).pt(4.0).child(c)
 }
@@ -539,31 +546,31 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let area = TextArea::new(&s.draft).plain().placeholder(hint).auto_grow(1, 9).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)
         .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-            // Enter sends, Shift+Enter is a new line (as in the TUI and NSH).
+            // Enter sends, Shift+Enter is a new line (as in the TUI and NSH); Shift+Tab cycles the agent.
             if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.alt { app::send_prompt(s, tx); return true; }
-            false
+            pickers::composer_key(s, ev, tx)
         })
         .build(composer_kit(dark)).key("composer").w_full();
 
-    // Agent · model provider · effort, then context use, mic and send/stop.
-    let (agent, model_ref, effort) = match ses {
-        Some(x) => (x.agent.clone(), x.model.clone(), x.effort.clone()),
-        None => ("build".to_owned(), String::new(), String::new()),
-    };
+    // Agent · model provider · effort (each opens its picker), then context use, mic and send/stop.
+    let (agent, model_ref, effort) = pickers::current(s);
     let dot = || text("·").font(META).color(t.muted.alpha(0.6));
-    let pick = |label: El| row().h(28.0).px(6.0).gap(6.0).center_y().radius(3.0).hover_fill(t.hover).child(label);
+    let pick = |kind: pickers::Kind, label: &str, body: El| row().h(28.0).px(6.0).gap(6.0).center_y().radius(3.0).role("button").label(label.to_owned())
+        .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT })
+        .hover_fill(t.hover).child(body)
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
     let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y()
-        .child(pick(text(rows::capitalise(if agent.is_empty() { "build" } else { &agent })).font(BASE).color(agent_color(t, &agent))).key("agent"));
-    if !model_ref.is_empty() {
-        let name = s.model_name(&model_ref);
+        .child(pick(pickers::Kind::Agent, "Change agent", text(rows::capitalise(&agent)).font(BASE).color(agent_color(t, &agent))).key("agent"));
+    let model_label = if model_ref.is_empty() {
+        text("Choose model").font(BASE).color(t.accent)
+    } else {
         let provider = s.catalog.get(&model_ref).map(|c| c.provider.clone()).unwrap_or_else(|| model_ref.split('/').next().unwrap_or_default().to_owned());
-        selectors = selectors.child(dot().key("d1")).child(pick(row().gap(6.0).center_y()
-            .child(text(name).font(BASE).color(t.text))
-            .child(text(provider).font(BASE).color(t.muted))).key("model"));
-    }
-    if !effort.is_empty() {
-        selectors = selectors.child(dot().key("d2")).child(pick(text(effort).font(BASE).color(t.text)).key("effort"));
-    }
+        row().gap(6.0).center_y().child(text(s.model_name(&model_ref)).font(BASE).color(t.text)).child(text(provider).font(BASE).color(t.muted))
+    };
+    selectors = selectors.child(dot().key("d1")).child(pick(pickers::Kind::Model, "Change model", model_label).key("model"))
+        .child(dot().key("d2"))
+        .child(pick(pickers::Kind::Effort, "Reasoning effort", text(if effort.is_empty() { "default".to_owned() } else { effort })
+            .font(BASE).color(t.text)).key("effort"));
     let mut controls = row().w_full().h(28.0).center_y().gap(4.0).child(selectors.key("selectors"));
     if let Some((used, window)) = id.and_then(|id| s.context.get(id)).filter(|c| c.0 > 0) {
         let pct = if window > &0 { format!(" · {}%", (100.0 * *used as f64 / *window as f64).round()) } else { String::new() };

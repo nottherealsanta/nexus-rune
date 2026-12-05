@@ -7,6 +7,7 @@ pub mod icons;
 pub mod model;
 pub mod net;
 pub mod panes;
+pub mod pickers;
 pub mod rows;
 pub mod theme;
 pub mod ui;
