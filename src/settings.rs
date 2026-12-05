@@ -403,13 +403,12 @@ pub fn provider_event(s: &mut State, event: &Value) {
 
 fn provider_login(s: &mut State, id: &str, method: &str, key: Option<String>) {
     let id = id.to_owned();
+    let key_login = method == "api_key";
     let mut body = json!({"method": method});
     if let Some(key) = key { body["api_key"] = json!(key); }
-    s.provider_key = rune::TextEdit::new("");
-    s.provider_keying = false;
     net::send(&s.handle, "POST", format!("/api/provider/{id}/login"), Some(body), move |s: &mut State, r, _| {
         match r {
-            Ok(v) => { s.provider_logins.insert(id.clone(), v); reload_providers(s); }
+            Ok(v) => { if key_login { s.provider_key = rune::TextEdit::new(""); s.provider_keying = false; } s.provider_logins.insert(id.clone(), v); reload_providers(s); }
             Err(e) => { s.provider_logins.insert(id.clone(), json!({"status":"failed", "message":e})); }
         }
     });
@@ -484,7 +483,13 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         for method in p["methods"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let method = method.to_owned();
             let id = id.to_owned();
-            let label = if method == "api_key" { "Add API key".to_owned() } else { format!("Sign in ({method})") };
+            let label = match method.as_str() {
+                "api_key" => "Add API key".to_owned(), "browser" => "Sign in with browser".to_owned(),
+                "browser-long" => "Sign in with browser (1-year token)".to_owned(),
+                "device" => "Sign in with a device code".to_owned(), "cli" => "Sign in with Claude Code".to_owned(),
+                "cli-profile" => "Use signed-in Claude Code profile (read-only)".to_owned(),
+                "local" => "Use the local server".to_owned(), _ => format!("Sign in ({method})"),
+            };
             c = c.child(provider_button(label, format!("provider-method-{method}"), t, move |s| {
                 if method == "api_key" { s.provider_keying = true; s.provider_key = rune::TextEdit::new(""); }
                 else { provider_login(s, &id, &method, None); }
