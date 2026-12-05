@@ -542,7 +542,11 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens) -> El {
     let Some(g) = s.layout.group(gid) else { return row(); };
     let focused = s.layout.is_focused(gid);
     let mut tabs = row().gap(4.0).center_y().grow(1.0).shrink().min_w(0.0);
+    let marker = |gid: u32, at: usize, t: &Tokens| {
+        if s.strip_hint == Some((gid, at)) { el().key("drop-marker").w(2.0).h(24.0).radius(1.0).fill(t.accent) } else { el().w(0.0).h(0.0) }
+    };
     for (ti, tab) in g.tabs.iter().enumerate() {
+        tabs = tabs.child(marker(gid, ti, t));
         let active = g.active == Some(ti);
         let (title, status) = match tab {
             Tab::Session(id) => {
@@ -576,13 +580,24 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens) -> El {
             .child(el().w(24.0).h_full().center().role("button").label("Close tab")
                 .child(glyph(&ic::X, 14.0, t.muted))
                 .on_press(move |s: &mut State| crate::layout::close(s, gid, ti)))
+            // The insertion marker follows the half of a tab the drag is over, as NSH's strip does.
+            .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, tx: &mut Tx| {
+                let hint = match (h.phase(), h.point()) {
+                    (rune::PayloadHoverPhase::Leave, _) | (_, None) => None,
+                    (_, Some(p)) => Some((gid, if p.x > p.w / 2.0 { ti + 1 } else { ti })),
+                };
+                if hint == s.strip_hint { tx.live_only(); return; }
+                s.strip_hint = hint;
+            })
             // Dragging a tab (Rune's in-app drag) and dropping one on it: before or after, by the half it lands on.
             .on_payload_drop_as(move |s: &mut State, d: &crate::layout::TabDrag, p: rune::PointerEvent, tx: &mut Tx| {
+                s.strip_hint = None;
                 let at = if p.x > p.w / 2.0 { ti + 1 } else { ti };
                 crate::layout::drop_tab(s, d, drop_gid, Ok(at), tx.mods().alt);
             });
         tabs = tabs.child(tab_el);
     }
+    tabs = tabs.child(marker(gid, g.tabs.len(), t));
     if g.tabs.is_empty() || (focused && m.selected().is_none() && g.active.is_none()) {
         tabs = tabs.child(row().key("new-tab").w(220.0).h(STRIP_H).px(10.0).center_y().fill(t.canvas)
             .child(text("New session").font(BASE_MED).color(t.text)));
@@ -592,7 +607,11 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens) -> El {
         .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.layout.focus(gid); app::start_new(s, tx); }));
     let (end_gid, end_at) = (gid, g.tabs.len());
     row().w_full().h(STRIP_H + 1.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, _: &mut Tx| {
+            if h.phase() == rune::PayloadHoverPhase::Leave && s.strip_hint.is_some_and(|(g, _)| g == end_gid) { s.strip_hint = None; }
+        })
         .on_payload_drop_as(move |s: &mut State, d: &crate::layout::TabDrag, _: rune::PointerEvent, tx: &mut Tx| {
+            s.strip_hint = None;
             crate::layout::drop_tab(s, d, end_gid, Ok(end_at), tx.mods().alt);
         })
         .child(tabs.key("tabs"))

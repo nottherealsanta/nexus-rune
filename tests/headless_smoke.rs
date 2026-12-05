@@ -987,6 +987,7 @@ fn dragging_a_tab_to_a_body_edge_splits_it_into_its_own_group() {
     let r = run_client("menu-drag", "1200x800", Some("s1"), Some(script), "4");
     let groups: Vec<&str> = r.elements.iter().filter_map(|e| e.get("key").and_then(|k| k.as_str())).filter(|k| k.starts_with("group-")).collect();
     assert_eq!(groups.len(), 2, "the tab split into a second group: {groups:?}");
+    assert!(!r.keyed("drop-marker"), "the insertion marker clears after the drop");
 }
 
 #[test]
@@ -1058,6 +1059,32 @@ fn a_dirty_file_carries_its_original_worktree_root_across_a_layout_switch() {
     let put = r.log.iter().find(|l| l.starts_with("PUT /api/project/p1/file")).unwrap_or_else(|| panic!("saved: {:?}", r.log));
     assert!(put.ends_with(&format!("?{query}")), "the buffer saves through the workspace it was read from: {read} → {put}");
     assert!(!put.contains("session=s3"), "not the newly selected linked worktree: {put}");
+}
+
+#[test]
+fn dragging_over_a_tab_strip_shows_an_insertion_marker() {
+    use nexus_rune::layout::{Layout, Tab};
+    let dir = std::env::temp_dir().join(format!("nexus-rune-layout-marker-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut layout = Layout::default();
+    layout.groups[0].tabs = vec![Tab::Session("s1".into()), Tab::Session("s3".into())];
+    layout.groups[0].active = Some(0);
+    let key = serde_json::to_string(&("p1", "main")).unwrap();
+    std::fs::write(dir.join("rune-layouts.json"), serde_json::to_string(&std::collections::HashMap::from([(key, serde_json::to_string(&layout).unwrap())])).unwrap()).unwrap();
+    let script = dir.join("script.json");
+    // Press the first tab, then move into its right half: the marker goes between the two tabs.
+    std::fs::write(&script, r#"[{"t":1.2,"type":"down","x":400,"y":64},{"t":1.8,"type":"move","x":460,"y":64},{"t":2.2,"type":"move","x":500,"y":64}]"#).unwrap();
+    let (url, _) = fake_core(layout_worktree_body);
+    let tree = dir.join("tree.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
+        .args(["--realtime","--at","3","--size","1200x800","--tree"]).arg(&tree).arg("--script").arg(script)
+        .env("NEXUS_URL", url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(tree).unwrap()).unwrap();
+    let keyed = |k: &str| value["elements"].as_array().unwrap().iter().any(|e| e["key"].as_str() == Some(k));
+    assert!(keyed("drop-marker"), "the strip shows where the tab will land: {value}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
