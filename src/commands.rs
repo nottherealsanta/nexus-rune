@@ -177,7 +177,8 @@ const IMPLEMENTED: &[&str] = &[
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
     "notifications.mark_all_read", "manager.header", "manager.open_session", "app.usage", "voice.dictate",
     "project.add", "project.remove", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
-    "terminal.acquire", "terminal.release", "terminal.copy", "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
+    "terminal.acquire", "terminal.release", "terminal.copy", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push",
+    "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
 ];
 
 pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
@@ -289,6 +290,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             s.ui_version += 1;
         }
         "git.refresh" => crate::panes::load_git(s),
+        "git.commit" | "git.switch" | "git.branch_create" | "git.branch_delete" | "git.branch_delete_force" | "git.fetch" | "git.pull" | "git.push" => crate::git_actions::command(s, id, tx),
         "project.status.current" | "project.status.passive" | "project.status.inactive" => if let Some(p) = s.project.clone() {
             let status = id.rsplit('.').next().unwrap_or("current");
             net::send(&s.handle, "PATCH", format!("/api/project/{p}"), Some(json!({"status": status})), report);
@@ -435,7 +437,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // -------------------------------------------------------------------------------- rename / confirm
 
-pub enum ConfirmRun { DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String) }
+pub enum ConfirmRun { Git(crate::git_actions::Job), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String) }
 
 pub struct Confirm {
     pub title: String,
@@ -483,6 +485,7 @@ fn commit_confirm(s: &mut State) {
         ConfirmRun::RemoveProject(id) => net::send(&s.handle, "DELETE", format!("/api/project/{id}"), None, report),
         ConfirmRun::CloseTerminal(id) => crate::terminal::terminate(s, &id),
         ConfirmRun::Switch(kind, value) => pickers::apply_now(s, kind, value),
+        ConfirmRun::Git(job) => crate::git_actions::run(s, job),
         ConfirmRun::DiscardFile(path) => crate::layout::close_file(s, &path),
     }
 }

@@ -8,6 +8,7 @@ pub mod draft_context;
 pub mod editor;
 pub mod settings;
 pub mod fmt;
+pub mod git_actions;
 pub mod icons;
 #[cfg(target_os = "ios")]
 mod ios_scene;

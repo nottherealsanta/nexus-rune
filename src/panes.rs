@@ -270,6 +270,9 @@ pub struct Git {
     pub project: Option<String>,
     pub data: Option<Result<(String, String, Vec<GitChange>), String>>,
     pub open: HashSet<String>,
+    /// The checkout's branches and the remote a first push would set as upstream (`GET …/git`).
+    pub branches: Vec<crate::git_actions::Branch>,
+    pub push_upstream: Option<(String, String)>,
 }
 
 const GROUPS: [&str; 3] = ["Staged", "Unstaged", "Untracked"];
@@ -286,7 +289,7 @@ fn in_group(c: &GitChange, g: &str) -> bool {
 pub fn git_action(s: &mut State, action: &'static str, path: String) {
     let Some(project) = s.project.clone() else { return };
     let body = serde_json::json!({"action": action, "paths": [path]});
-    net::send(&s.handle, "POST", format!("/api/project/{project}/git/action"), Some(body), |s: &mut State, r, _| {
+    net::send_keyed(&s.handle, "POST", format!("/api/project/{project}/git/action"), Some(body), |s: &mut State, r, _| {
         if let Err(e) = r { s.notice = Some(format!("Git failed: {e}")); }
         load_git(s);
     });
@@ -297,6 +300,11 @@ pub fn load_git(s: &mut State) {
     if s.git.project.as_deref() != Some(project.as_str()) { s.git = Git { project: Some(project.clone()), ..Git::default() }; }
     net::send(&s.handle, "GET", format!("/api/project/{project}/git"), None, move |s: &mut State, r, _| {
         if s.git.project.as_deref() != Some(project.as_str()) { return; }
+        if let Ok(v) = &r {
+            s.git.branches = v["branches"].as_array().into_iter().flatten().filter_map(|b| Some(crate::git_actions::Branch {
+                name: b["name"].as_str()?.to_owned(), local: b["local"].as_bool().unwrap_or(false), current: b["current"].as_bool().unwrap_or(false) })).collect();
+            s.git.push_upstream = v["push_upstream"]["remote"].as_str().zip(v["push_upstream"]["branch"].as_str()).map(|(r, b)| (r.to_owned(), b.to_owned()));
+        }
         s.git.data = Some(r.map(|v| {
             let s_ = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
             let changes = v["changes"].as_array().into_iter().flatten().map(|c| GitChange {
@@ -318,7 +326,16 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
         Some(Err(e)) => c = c.child(text(e.clone()).font(BASE).color(t.secondary).px(8.0).wrap().key("error")),
         Some(Ok((worktree, branch, changes))) => {
             let folder = worktree.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
-            c = c.child(text(format!("{folder} · {branch}")).font(BASE).color(t.text).px(8.0).pb(8.0).key("branch"));
+            let act = |label: &'static str, id: &'static str| el().key(id).h(24.0).px(8.0).radius(3.0).center().hover_fill(t.hover).role("button").label(label).help(label)
+                .child(text(label).font(META).color(t.secondary))
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, id, tx));
+            c = c.child(row().key("branch").w_full().px(8.0).pb(4.0).gap(6.0).center_y()
+                    .child(row().key("branch-name").grow(1.0).shrink().min_w(0.0).h(24.0).center_y().radius(3.0).hover_fill(t.hover).role("button").label("Switch branch")
+                        .child(text(format!("{folder} · {branch}")).font(BASE).color(t.text).truncate())
+                        .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx))))
+                .child(row().key("git-actions").w_full().px(8.0).pb(8.0).gap(2.0).flex_wrap()
+                    .child(act("Commit", "git.commit")).child(act("New branch", "git.branch_create"))
+                    .child(act("Fetch", "git.fetch")).child(act("Pull", "git.pull")).child(act("Push", "git.push")));
             if changes.is_empty() {
                 c = c.child(text(ui_text("git.empty", &[])).font(META).color(t.muted).px(8.0).key("empty"));
             } else {

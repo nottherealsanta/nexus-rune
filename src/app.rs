@@ -148,6 +148,7 @@ pub struct State {
     pub draft_ctx: crate::draft_context::DraftCtx,
     /// Open files' editable buffers and the find bar.
     pub editor: crate::editor::Editor,
+    pub git_ui: crate::git_actions::GitUi,
     /// Where a dragged tab would drop on a group's body (group id, zone), while it hovers.
     pub drop_hint: Option<(u32, crate::layout::Zone)>,
     pub scrollbar_on: bool,
@@ -239,6 +240,7 @@ impl State {
             row_menu: None,
             draft_ctx: Default::default(),
             editor: Default::default(),
+            git_ui: Default::default(),
             drop_hint: None,
             scrollbar_on: true,
             phone: Default::default(),
@@ -698,6 +700,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; return true; }
         if s.row_menu.take().is_some() { return true; }
         if s.editor.find.take().is_some() { return true; }
+        if s.git_ui.input.take().is_some() || std::mem::take(&mut s.git_ui.picker) { return true; }
         if s.palette.is_some() || s.switcher.is_some() || s.picker.is_some() || s.rename.is_some() || s.confirm.is_some() {
             s.palette = None; s.switcher = None; s.picker = None; s.rename = None; s.confirm = None;
             return true;

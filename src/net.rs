@@ -122,9 +122,12 @@ mod imp {
         ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).build()
     }
 
-    pub fn blocking(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    pub fn blocking(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> { blocking_keyed(method, path, body, None) }
+
+    pub fn blocking_keyed(method: &str, path: &str, body: Option<&Value>, key: Option<&str>) -> Result<Value, String> {
         let d = daemon()?;
         let mut req = agent().request(method, &format!("{}{}", d.url, path)).set("accept", "application/json");
+        if let Some(k) = key { req = req.set("idempotency-key", k); }
         if let Some(t) = &d.token { req = req.set("authorization", &format!("Bearer {t}")); }
         let res = match body {
             Some(b) => req.send_json(b.clone()),
@@ -141,9 +144,13 @@ mod imp {
     }
 
     pub fn call<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, done: Done<S>) {
+        call_keyed(h, method, path, body, None, done)
+    }
+
+    pub fn call_keyed<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, key: Option<String>, done: Done<S>) {
         let h = h.clone();
         std::thread::spawn(move || {
-            let r = blocking(method, &path, body.as_ref());
+            let r = blocking_keyed(method, &path, body.as_ref(), key.as_deref());
             deliver(&h, done, r);
         });
     }
@@ -296,9 +303,12 @@ mod imp {
         let _ = JsFuture::from(p).await;
     }
 
-    async fn fetch(method: &str, path: &str, body: Option<&Value>, accept: &str) -> Result<web_sys::Response, String> {
+    async fn fetch(method: &str, path: &str, body: Option<&Value>, accept: &str) -> Result<web_sys::Response, String> { fetch_keyed(method, path, body, accept, None).await }
+
+    async fn fetch_keyed(method: &str, path: &str, body: Option<&Value>, accept: &str, key: Option<&str>) -> Result<web_sys::Response, String> {
         let w = web_sys::window().ok_or("no window")?;
         let headers = web_sys::Headers::new().map_err(js_err)?;
+        if let Some(k) = key { headers.set("idempotency-key", k).map_err(js_err)?; }
         headers.set("accept", accept).map_err(js_err)?;
         let init = web_sys::RequestInit::new();
         init.set_method(method);
@@ -318,17 +328,23 @@ mod imp {
         }
     }
 
-    pub async fn request(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
-        let r = fetch(method, path, body, "application/json").await?;
+    pub async fn request(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> { request_keyed(method, path, body, None).await }
+
+    pub async fn request_keyed(method: &str, path: &str, body: Option<&Value>, key: Option<&str>) -> Result<Value, String> {
+        let r = fetch_keyed(method, path, body, "application/json", key).await?;
         let t = text(&r).await;
         if !r.ok() { return Err(error_text(r.status(), &t)); }
         if t.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&t).map_err(|e| e.to_string()) }
     }
 
     pub fn call<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, done: Done<S>) {
+        call_keyed(h, method, path, body, None, done)
+    }
+
+    pub fn call_keyed<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, key: Option<String>, done: Done<S>) {
         let h = h.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let r = request(method, &path, body.as_ref()).await;
+            let r = request_keyed(method, &path, body.as_ref(), key.as_deref()).await;
             deliver(&h, done, r);
         });
     }
@@ -440,7 +456,7 @@ mod imp {
     }
 }
 
-pub use imp::{after, call, call_bytes, open_stream, start_sync};
+pub use imp::{after, call, call_bytes, call_keyed, open_stream, start_sync};
 
 /// What a long-lived GET (a terminal's SSE stream) reports: opened, a chunk of its body, ended (with why).
 pub enum StreamMsg {
@@ -472,4 +488,18 @@ pub fn send_bytes<S: 'static>(
     done: impl FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send + 'static,
 ) {
     call_bytes(h, method, path, content_type, bytes, Box::new(done));
+}
+
+/// A mutation that needs an `Idempotency-Key` (Git actions): one fresh key per call, so a retry is a new request.
+pub fn send_keyed<S: 'static>(
+    h: &AppHandle<S>,
+    method: &'static str,
+    path: impl Into<String>,
+    body: Option<Value>,
+    done: impl FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send + 'static,
+) {
+    use std::sync::atomic::AtomicU64;
+    static N: AtomicU64 = AtomicU64::new(0);
+    let key = format!("rune-{:x}-{}", (crate::fmt::now() * 1000.0) as u64, N.fetch_add(1, Ordering::Relaxed));
+    call_keyed(h, method, path.into(), body, Some(key), Box::new(done));
 }

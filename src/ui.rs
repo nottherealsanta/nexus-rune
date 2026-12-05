@@ -61,6 +61,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::commands::palette(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, h), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
+    crate::git_actions::dialogs(s, k, t, &mut layer);
     crate::compose::history_dialog(s, k, t, &mut layer);
     crate::timeline_images::dialog(s, k, &mut layer);
     notifications(s, k, t, &mut layer);
