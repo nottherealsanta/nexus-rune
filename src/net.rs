@@ -370,6 +370,10 @@ mod imp {
 
     /// A JSON or byte request with extra headers (the recorder's lease/recovery/chunk headers).
     pub fn blocking_raw(method: &str, path: &str, headers: &[(String, String)], body: Option<Vec<u8>>, content_type: &str) -> Result<Value, String> {
+        blocking_raw_detailed(method, path, headers, body, content_type).map_err(|e| e.message)
+    }
+
+    fn blocking_raw_detailed(method: &str, path: &str, headers: &[(String, String)], body: Option<Vec<u8>>, content_type: &str) -> Result<Value, ApiError> {
         let d = daemon()?;
         let mut req = agent().request(method, &format!("{}{}", d.url, path)).set("accept", "application/json");
         if let Some(t) = &d.token { req = req.set("authorization", &format!("Bearer {t}")); }
@@ -380,11 +384,11 @@ mod imp {
         };
         match res {
             Ok(r) => {
-                let text = r.into_string().map_err(|e| e.to_string())?;
-                if text.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&text).map_err(|e| e.to_string()) }
+                let text = r.into_string().map_err(|e| ApiError::from(e.to_string()))?;
+                if text.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&text).map_err(|e| ApiError::from(e.to_string())) }
             }
-            Err(ureq::Error::Status(code, r)) => Err(error_text(code, &r.into_string().unwrap_or_default())),
-            Err(e) => Err(format!("Core unreachable: {e}")),
+            Err(ureq::Error::Status(code, r)) => Err(ApiError::http(code, &r.into_string().unwrap_or_default())),
+            Err(e) => Err(ApiError::from(format!("Core unreachable: {e}"))),
         }
     }
 
@@ -393,6 +397,15 @@ mod imp {
         std::thread::spawn(move || {
             let r = blocking_raw(method, &path, &headers, body, content_type);
             deliver(&h, done, r);
+        });
+    }
+
+    /// Like `call_raw`, but keeps the API status/code so the recorder can classify lease loss.
+    pub fn call_raw_detailed<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, headers: Vec<(String, String)>, body: Option<Vec<u8>>, content_type: &'static str, done: DetailedDone<S>) {
+        let h = h.clone();
+        std::thread::spawn(move || {
+            let r = blocking_raw_detailed(method, &path, &headers, body, content_type);
+            h.update(move |s, tx| done(s, r, tx));
         });
     }
 
@@ -648,26 +661,36 @@ mod imp {
     pub fn call_raw<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, headers: Vec<(String, String)>, body: Option<Vec<u8>>, content_type: &'static str, done: Done<S>) {
         let h = h.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let r = raw(method, &path, &headers, body, content_type).await;
+            let r = raw(method, &path, &headers, body, content_type).await.map_err(|e| e.message);
             deliver(&h, done, r);
         });
     }
 
-    async fn raw(method: &str, path: &str, headers: &[(String, String)], body: Option<Vec<u8>>, content_type: &str) -> Result<Value, String> {
+    /// Like `call_raw`, but keeps the API status/code so the recorder can classify lease loss.
+    pub fn call_raw_detailed<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, headers: Vec<(String, String)>, body: Option<Vec<u8>>, content_type: &'static str, done: DetailedDone<S>) {
+        let h = h.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let r = raw(method, &path, &headers, body, content_type).await;
+            h.update(move |s, tx| done(s, r, tx));
+        });
+    }
+
+    async fn raw(method: &str, path: &str, headers: &[(String, String)], body: Option<Vec<u8>>, content_type: &str) -> Result<Value, ApiError> {
         use wasm_bindgen::JsCast;
         let init = web_sys::RequestInit::new();
         init.set_method(method);
-        let hdrs = web_sys::Headers::new().map_err(|e| format!("{e:?}"))?;
-        for (k, v) in headers { hdrs.set(k, v).map_err(|e| format!("{e:?}"))?; }
+        let hdrs = web_sys::Headers::new().map_err(|e| ApiError::from(format!("{e:?}")))?;
+        for (k, v) in headers { hdrs.set(k, v).map_err(|e| ApiError::from(format!("{e:?}")))?; }
         init.set_headers(&hdrs);
         if let Some(b) = body { let arr = js_sys::Uint8Array::from(&b[..]); init.set_body(&arr.buffer()); hdrs.set("content-type", content_type).ok(); }
-        let w = web_sys::window().ok_or("no window")?;
+        let w = web_sys::window().ok_or_else(|| ApiError::from("no window".to_string()))?;
         let path = base_url(path);
-        let resp = wasm_bindgen_futures::JsFuture::from(w.fetch_with_str_and_init(&path, &init)).await.map_err(|e| format!("{e:?}"))?;
-        let resp: web_sys::Response = resp.dyn_into().map_err(|_| "unexpected fetch response")?;
-        let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(|e| format!("{e:?}"))?).await.map_err(|e| format!("{e:?}"))?;
+        let resp = wasm_bindgen_futures::JsFuture::from(w.fetch_with_str_and_init(&path, &init)).await.map_err(|e| ApiError::from(format!("{e:?}")))?;
+        let resp: web_sys::Response = resp.dyn_into().map_err(|_| ApiError::from("unexpected fetch response".to_string()))?;
+        let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(|e| ApiError::from(format!("{e:?}")))?).await.map_err(|e| ApiError::from(format!("{e:?}")))?;
         let text = text.as_string().unwrap_or_default();
-        if text.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&text).map_err(|e| e.to_string()) }
+        if !resp.ok() { return Err(ApiError::http(resp.status(), &text)); }
+        if text.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&text).map_err(|e| ApiError::from(e.to_string())) }
     }
 
     pub fn call_bytes<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, content_type: &'static str, bytes: Vec<u8>, done: Done<S>) {
@@ -821,7 +844,7 @@ mod imp {
     }
 }
 
-pub use imp::{after, call, call_bytes, call_keyed, call_raw, open_post_stream, open_stream, socket_url, start_sync};
+pub use imp::{after, call, call_bytes, call_keyed, call_raw, call_raw_detailed, open_post_stream, open_stream, socket_url, start_sync};
 
 /// What a long-lived GET (a terminal's SSE stream) reports: opened, a chunk of its body, ended (with why).
 pub enum StreamMsg {

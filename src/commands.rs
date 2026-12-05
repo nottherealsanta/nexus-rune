@@ -196,7 +196,7 @@ const IMPLEMENTED: &[&str] = &[
     "notifications.mark_all_read", "manager.header", "manager.open_session", "manager.card_dismiss",
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel",
     "manager.details_up", "manager.details_down", "manager.field_send", "manager.card_mic",
-    "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "app.usage", "voice.dictate",
+    "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "app.usage", "voice.dictate",
     "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
@@ -293,7 +293,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "manager.talk" => crate::manager::talk(s),
         "manager.speech_stop" => crate::manager::stop_speech(s),
         "manager.turn_cancel" => crate::manager::cancel_turn(s),
-        "recorder.open" | "recorder.start" | "recorder.stop" | "recorder.minimize" | "recorder.copy_transcript" | "recorder.recent" | "recorder.recover" => { crate::recorder::command(s, id); }
+        "recorder.open" | "recorder.start" | "recorder.stop" | "recorder.minimize" | "recorder.copy_transcript" | "recorder.recent" | "recorder.recover" | "recorder.retry" | "recorder.delete" => { crate::recorder::command(s, id, tx); }
         "session.rename" => if let Some(id) = sel {
             let title = s.model.sessions.get(&id).map(|x| x.title.clone()).unwrap_or_default();
             s.rename = Some((id, TextEdit::new(title)));

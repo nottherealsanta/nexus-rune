@@ -358,6 +358,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
         SyncMsg::Connecting => s.conn = Conn::Connecting,
         SyncMsg::Live(stream) => {
             s.stream_id = stream;
+            crate::recorder::report_view(s);
             let was = s.conn.clone();
             s.conn = Conn::Live;
             crate::onboarding::maybe_offer(s);

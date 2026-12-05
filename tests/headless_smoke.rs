@@ -432,12 +432,47 @@ fn manager_live_body(path: &str, d: &Deleted) -> Option<String> {
 
 /// A Core recorder that grants one recording and acknowledges chunks and stop.
 fn recorder_body(path: &str, d: &Deleted) -> Option<String> {
+    let full = path;
+    if full.starts_with("/api/recordings?") { return Some(r#"{"recordings":[]}"#.into()); }
     let path = path.split('?').next().unwrap_or(path);
+    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     if path == "/api/recordings" { return Some(r#"{"recording":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","capture_state":"capturing","active":true},"lease_token":"lease1","generation":1}"#.into()); }
     if path.starts_with("/api/recordings/") && path.contains("/chunks/") { return Some(r#"{"recording":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"chunk":{"sequence":0}}"#.into()); }
-    if path.ends_with("/stop") { return Some(r#"{"recording":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","capture_state":"stopping","active":false}}"#.into()); }
+    if path == format!("/api/recordings/{id}/heartbeat") { return Some(r#"{"recording":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","capture_state":"capturing","active":true}}"#.into()); }
+    if path == format!("/api/recordings/{id}/recover") { return Some(r#"{"recording":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","capture_state":"stopped","active":false,"sealed":true,"final_sample_count":32000,"durable_offset":32000}}"#.into()); }
+    if path.starts_with(&format!("/api/recordings/{id}/recover/chunks/")) {
+        let seq = path.rsplit('/').next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        return Some(format!(r#"{{"recording":{{"id":"{id}"}},"chunk":{{"sequence":{seq},"durable_offset":{},"next_sequence":{}}}}}"#, (seq + 1) * 16000, seq + 1));
+    }
+    if path.ends_with("/stop") { return Some(r#"{"recording":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","capture_state":"stopping","active":false,"sealed":true,"final_sample_count":0,"durable_offset":0}}"#.into()); }
+    if path.ends_with("/transcript/retry") { return Some(r#"{"retry":{"scope":"failed"}}"#.into()); }
+    if path.ends_with("/transcript") { return Some(r#"{"segments":[{"segment_id":1,"revision":2,"start":0,"end":8000,"status":"final","text":"hello from core"}],"provisional":null}"#.into()); }
+    if path == format!("/api/recordings/{id}") {
+        return Some(r#"{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","capture_state":"stopped","active":false,"sealed":false,"durable_offset":0,"chunks":0,"final_sample_count":null,"holes":0,"transcription_state":"complete","missing_samples":0}"#.into());
+    }
     if path == "/api/recordings" || path.starts_with("/api/recordings?") { return Some(r#"{"recordings":[]}"#.into()); }
     body(path, d)
+}
+
+fn recorder_event_body(path: &str, d: &Deleted) -> Option<String> {
+    recorder_body(path, d)
+}
+
+/// Seed an interrupted Rune spool in the scratch home before launching the client.
+fn seed_recorder_spool(home: &std::path::Path) {
+    let store = nexus_recorder_spool::SpoolStore::new(home).expect("spool store");
+    let id = "a".repeat(32);
+    let mut spool = store.create(nexus_recorder_spool::SpoolMeta::new(
+        id, "rune-recovery-test", 1, "x".repeat(43), Some("stream-smoke".into()))
+        .with_app(nexus_recorder_spool::SpoolApp::Rune)).expect("spool");
+    for seq in 0..2u64 {
+        let samples: Vec<f32> = (0..16_000).map(|i| ((i + seq as usize) as f32 / 97.0).sin() * 0.2).collect();
+        let mut body = Vec::with_capacity(samples.len() * 2);
+        for x in samples { body.extend_from_slice(&((x * 32767.0) as i16).to_le_bytes()); }
+        let hash = nexus_recorder_spool::sha256_hex(&body);
+        spool.append_chunk(seq, seq * 16_000, 16_000, &body, &hash).expect("append");
+    }
+    spool.mark_interrupted(Some(32_000), Some(32_000)).expect("interrupt");
 }
 
 /// A two-second mono 16 kHz PCM16 WAV for the speaking path.
@@ -489,6 +524,14 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
         .unwrap_or("/");
     let method = request.split_whitespace().next().unwrap_or("GET");
     log.lock().unwrap().push(format!("{method} {path}"));
+    if path.starts_with("/api/recordings") {
+        for line in request.lines().skip(1) {
+            let lower = line.to_ascii_lowercase();
+            if lower.starts_with("x-sample-start:") || lower.starts_with("x-recorder-lease:") || lower.starts_with("x-recorder-recovery:") {
+                log.lock().unwrap().push(format!("HDR {}", line.trim()));
+            }
+        }
+    }
     if path.starts_with("/api/project/p1/mcp") && method != "GET" {
         let body = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
         log.lock().unwrap().push(format!("MCP_BODY {method} {path} {body}"));
@@ -740,7 +783,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -760,6 +803,10 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
         cmd.env("NEXUS10_HOME", dir.join("home"));
+    }
+    if name.starts_with("recorder-recover") { seed_recorder_spool(&dir.join("home")); }
+    if name.starts_with("recorder-long") {
+        cmd.env("NEXUS_RUNE_RECORDER_SYNTH_SECONDS", "120");
     }
     // `rail-no-*` runs have the message rail turned off in the client preferences.
     if name.starts_with("rail-no-") {
@@ -1939,6 +1986,7 @@ fn the_recorder_modal_starts_captures_and_stops() {
     let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":3.2,"type":"tap","key":"recorder-stop"}]"#;
     let r = run_client("recorder-flow", "1200x800", Some("s1"), Some(script), "4.2");
     assert!(r.keyed("recorder-title") && r.keyed("recorder-capture"), "the modal did not open: {:?}", r.texts());
+    assert!(r.log.iter().any(|l| l == "POST /api/client/view"), "the stream's client label was not reported: {:?}", r.log);
     assert!(r.log.iter().any(|l| l == "POST /api/recordings"), "{:?}", r.log);
     assert!(r.log.iter().any(|l| l.starts_with("PUT /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/chunks/")), "{:?}", r.log);
     assert!(r.log.iter().any(|l| l.ends_with("/stop") && l.starts_with("POST /api/recordings/")), "{:?}", r.log);
@@ -1960,6 +2008,41 @@ fn the_recorder_modal_shows_the_idle_transcript_and_recent_list() {
     assert!(r.texts().iter().any(|t| t.contains("The transcript appears here as you speak.")), "{:?}", r.texts());
     assert!(r.keyed("recorder-start"), "Start recording is offered");
     assert!(r.log.iter().any(|l| l.starts_with("GET /api/recordings")), "{:?}", r.log);
+}
+
+#[test]
+fn the_recorder_renews_the_capture_lease_while_recording() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":8.2,"type":"tap","key":"recorder-stop"}]"#;
+    let r = run_client("recorder-heartbeat", "1200x800", Some("s1"), Some(script), "9.2");
+    assert!(r.log.iter().any(|l| l == "POST /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/heartbeat"), "no heartbeat: {:?}", r.log);
+    assert!(r.log.iter().any(|l| l.starts_with("HDR X-Recorder-Lease:") || l.starts_with("HDR x-recorder-lease:")), "lease header missing: {:?}", r.log);
+}
+
+#[test]
+fn the_recorder_streams_a_long_synthetic_capture_through_the_chunk_path() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":5.0,"type":"tap","key":"recorder-stop"}]"#;
+    let r = run_client("recorder-long", "1200x800", Some("s1"), Some(script), "8.2");
+    let chunks = r.log.iter().filter(|l| l.starts_with("PUT /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/chunks/")).count();
+    assert!(chunks >= 10, "only {chunks} chunks were uploaded: {:?}", r.log.iter().filter(|l| l.starts_with("PUT")).collect::<Vec<_>>());
+    assert!(r.texts().iter().any(|t| t.contains("Stopped") || t.contains("Complete") || t.contains("Audio saved")), "{:?}", r.texts());
+}
+
+#[test]
+fn the_recorder_recovers_an_interrupted_spool_after_restart() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":2.2,"type":"tap","key":"recorder-recover"}]"#;
+    let r = run_client("recorder-recover", "1200x800", Some("s1"), Some(script), "8.2");
+    assert!(r.log.iter().any(|l| l == "POST /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/recover"), "{:?}\n{:?}", r.log, r.texts());
+    assert!(r.log.iter().any(|l| l == "PUT /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/recover/chunks/0"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "PUT /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/recover/chunks/1"), "{:?}", r.log);
+    assert!(r.texts().iter().any(|t| t.contains("Stopped") || t.contains("Audio saved")), "{:?}", r.texts());
+}
+
+#[test]
+fn the_recorder_loads_the_durable_transcript_from_core() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":3.0,"type":"tap","key":"recorder-stop"}]"#;
+    let r = run_client("recorder-events-live", "1200x800", Some("s1"), Some(script), "5.2");
+    assert!(r.texts().iter().any(|t| t.contains("hello from core")), "{:?}", r.texts());
+    assert!(r.log.iter().any(|l| l.contains("/transcript?limit=200")), "{:?}", r.log);
 }
 
 // -------------------------------------------------------------------------------------------- speak

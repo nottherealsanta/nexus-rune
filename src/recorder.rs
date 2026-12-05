@@ -1,28 +1,69 @@
-//! The standalone recorder (plan 54): continuous 16 kHz capture, durable client spool, lease/chunk
-//! transport to Core and the modal's state. Opening never opens the microphone.
+//! The standalone recorder (plan 54): continuous 16 kHz capture, a durable client spool, the
+//! lease/chunk/heartbeat/stop transport to Core, recovery and the modal's state.
+//!
+//! Opening the modal never opens the microphone. A recording is created first (persisting the
+//! idempotency key and client recovery capability before the POST); capture starts only after Core
+//! grants a lease and the durable spool exists. Every chunk is written to the spool before it is
+//! uploaded, uploads are strictly sequential and retried with the same sequence/offset/hash, and the
+//! lease is renewed every five seconds. A lost lease stops capture and keeps the spool recoverable.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::app::State;
 use crate::net;
+
+pub const SAMPLE_RATE: u64 = 16_000;
+pub const CHUNK_SAMPLES: u64 = SAMPLE_RATE;
+pub const SPOOL_SAMPLES: u64 = SAMPLE_RATE * 30;
+const HEARTBEAT_SECONDS: f64 = 5.0;
+const STARVATION_SECONDS: f64 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase { Idle, Starting, Recording, Stopping, Stopped, Interrupted, Failed }
 
 impl Phase {
-    pub fn word(self) -> &'static str { match self { Self::Idle => "Not recording", Self::Starting => "Starting…", Self::Recording => "Recording", Self::Stopping => "Stopping", Self::Stopped => "Stopped", Self::Interrupted => "Interrupted", Self::Failed => "Failed" } }
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Idle => "Not recording",
+            Self::Starting => "Starting…",
+            Self::Recording => "Recording",
+            Self::Stopping => "Stopping",
+            Self::Stopped => "Stopped",
+            Self::Interrupted => "Interrupted",
+            Self::Failed => "Failed",
+        }
+    }
     pub fn active(self) -> bool { matches!(self, Self::Starting | Self::Recording | Self::Stopping) }
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Segment { pub id: i64, pub revision: i64, pub start: u64, pub end: u64, pub text: String, pub provisional: bool }
+pub struct Segment {
+    pub id: i64,
+    pub revision: i64,
+    pub start: u64,
+    pub end: u64,
+    pub text: String,
+    pub provisional: bool,
+}
+
+#[derive(Clone)]
+struct Chunk {
+    seq: u64,
+    start: u64,
+    samples: u64,
+    bytes: Vec<u8>,
+    sha256: String,
+    attempts: u32,
+}
 
 pub struct Capture { pub stop: Arc<AtomicBool> }
 
 pub struct Recorder {
+    // View and capture state.
     pub open: bool,
     pub minimized: bool,
     pub phase: Phase,
@@ -36,58 +77,177 @@ pub struct Recorder {
     pub client_id: String,
     pub transcript: Vec<Segment>,
     pub transcription: String,
+    pub transcription_lag: u64,
+    pub transcription_failed: u64,
+    pub transcription_reason: Option<String>,
     pub durable: u64,
     pub received: u64,
     pub next_seq: u64,
+    pub accepted: u64,
+    pub final_samples: Option<u64>,
+    pub holes: u64,
+    pub missing: Option<u64>,
     pub recent: Vec<Value>,
     pub selected_recent: Option<String>,
+    pub confirm_delete: Option<String>,
     pub capture: Option<Capture>,
     #[cfg(not(target_arch = "wasm32"))]
     pub spool: Option<nexus_recorder_spool::SpoolSession>,
+    /// Partial chunk not yet committed to the spool.
     pub pending: Vec<f32>,
+    // Transport state.
+    pub generation: u64,
+    /// The event stream this capture is bound to; a reconnect rebinds before uploading again.
+    stream: Option<String>,
+    queue: VecDeque<Chunk>,
+    in_flight: Option<u64>,
+    retry_at: f64,
+    heartbeat_at: f64,
+    heartbeat_in_flight: bool,
+    heartbeat_attempts: u32,
+    last_audio_at: f64,
+    stop_requested: bool,
+    tail_flushed: bool,
+    stop_in_flight: bool,
+    stop_finished: bool,
+    abandoned: bool,
+    failed: bool,
+    interrupted: bool,
+    uploads_enabled: bool,
+    pub rebind_needed: bool,
+    pub recoverable: bool,
+    remote_active: Option<String>,
+    // Create intent and recovery.
+    start_key: Option<String>,
+    start_attempts: u32,
+    #[cfg(not(target_arch = "wasm32"))]
+    start_guard: Option<nexus_recorder_spool::PendingStartGuard>,
+    pending_starts: VecDeque<String>,
+    pending_start_in_flight: bool,
+    pub recovering: bool,
+    recovery_planned: bool,
+    recovery_in_flight: bool,
+    recovery_actions: VecDeque<nexus_recorder_spool::RecoveryAction>,
 }
 
 impl Default for Recorder {
     fn default() -> Self {
-        Self { open: false, minimized: false, phase: Phase::Idle, started: 0.0, stopped_at: 0.0, level: 0.0,
-            error: None, recording: None, lease: None, recovery: None, client_id: String::new(), transcript: Vec::new(),
-            transcription: String::new(), durable: 0, received: 0, next_seq: 0, recent: Vec::new(), selected_recent: None,
-            capture: None, #[cfg(not(target_arch = "wasm32"))] spool: None, pending: Vec::new() }
+        Self {
+            open: false, minimized: false, phase: Phase::Idle, started: 0.0, stopped_at: 0.0, level: 0.0,
+            error: None, recording: None, lease: None, recovery: None, client_id: String::new(),
+            transcript: Vec::new(), transcription: String::new(), transcription_lag: 0,
+            transcription_failed: 0, transcription_reason: None, durable: 0, received: 0, next_seq: 0,
+            accepted: 0, final_samples: None, holes: 0, missing: None, recent: Vec::new(),
+            selected_recent: None, confirm_delete: None, capture: None,
+            #[cfg(not(target_arch = "wasm32"))] spool: None,
+            pending: Vec::new(), generation: 0, stream: None, queue: VecDeque::new(), in_flight: None, retry_at: 0.0,
+            heartbeat_at: 0.0, heartbeat_in_flight: false, heartbeat_attempts: 0, last_audio_at: 0.0,
+            stop_requested: false, tail_flushed: false, stop_in_flight: false, stop_finished: false,
+            abandoned: false, failed: false, interrupted: false, uploads_enabled: false,
+            rebind_needed: false, recoverable: false, remote_active: None, start_key: None,
+            start_attempts: 0,
+            #[cfg(not(target_arch = "wasm32"))] start_guard: None,
+            pending_starts: VecDeque::new(), pending_start_in_flight: false, recovering: false, recovery_planned: false,
+            recovery_in_flight: false, recovery_actions: VecDeque::new(),
+        }
     }
 }
 
 impl Recorder {
     pub fn elapsed(&self, now: f64) -> f64 {
+        let samples = self.final_samples.unwrap_or(0).max(self.received);
+        if samples > 0 { return samples as f64 / SAMPLE_RATE as f64; }
         if self.started <= 0.0 { return 0.0; }
-        let end = if self.phase.active() || self.phase == Phase::Idle { now } else { self.stopped_at };
+        let end = if self.phase.active() { now } else { self.stopped_at };
         (end - self.started).max(0.0)
     }
     pub fn header(&self, now: f64) -> String {
         match self.phase {
-            Phase::Idle => "Record".into(), Phase::Starting => "● Starting…".into(),
+            Phase::Idle => if self.remote_active.is_some() { "REC elsewhere".into() } else { "Record".into() },
+            Phase::Starting => "● Starting…".into(),
             Phase::Recording => format!("● REC {}", clock(self.elapsed(now))),
-            Phase::Stopping => "Saving audio…".into(), Phase::Stopped => "Record".into(),
-            Phase::Interrupted => "! Recording interrupted".into(), Phase::Failed => "! REC".into(),
+            Phase::Stopping => "Saving audio…".into(),
+            Phase::Stopped => if self.finishing() { "Finishing transcript".into() } else { "Record".into() },
+            Phase::Interrupted => "! Recording interrupted".into(),
+            Phase::Failed => "! REC".into(),
+        }
+    }
+    pub fn finishing(&self) -> bool {
+        self.phase == Phase::Stopped && matches!(self.transcription.as_str(), "preparing" | "catching_up")
+    }
+    pub fn pending_samples(&self) -> u64 { self.accepted.saturating_sub(self.durable) }
+    pub fn capture_line(&self, now: f64) -> String {
+        let t = clock(self.elapsed(now));
+        match self.phase {
+            Phase::Idle => if self.remote_active.is_some() {
+                format!("Recording on another client · {t}. This client's microphone is off.")
+            } else { "Not recording".into() },
+            Phase::Starting => "Starting…".into(),
+            Phase::Recording => format!("Recording · {t}"),
+            Phase::Stopping => format!("Stopping · {t}"),
+            Phase::Stopped => format!("Stopped · {t}"),
+            Phase::Interrupted => {
+                let reason = self.error.as_deref().unwrap_or("");
+                if reason.is_empty() { format!("Interrupted at {t}") } else { format!("Interrupted at {t}: {reason}") }
+            }
+            Phase::Failed => format!("Failed: {}", self.error.as_deref().unwrap_or("")),
+        }
+    }
+    pub fn audio_line(&self) -> String {
+        if self.phase == Phase::Interrupted && self.recoverable {
+            return format!("{}s not saved to Core", self.pending_samples() / SAMPLE_RATE);
+        }
+        if self.holes > 0 {
+            return match self.missing {
+                Some(missing) => format!("{} gaps · {}s missing", self.holes, missing / SAMPLE_RATE),
+                None => format!("{} gaps · missing time unknown", self.holes),
+            };
+        }
+        if self.phase == Phase::Stopped {
+            if self.final_samples.is_some() && self.missing == Some(0) {
+                return if self.finishing() { "Audio saved · Finishing transcript".into() } else { "Audio saved".into() };
+            }
+        }
+        if matches!(self.phase, Phase::Recording | Phase::Stopping | Phase::Starting | Phase::Interrupted | Phase::Failed) {
+            return format!("Saved to Core through {} · {}s pending", clock(self.durable as f64 / SAMPLE_RATE as f64), self.pending_samples() / SAMPLE_RATE);
+        }
+        "Audio saved".into()
+    }
+    pub fn transcript_status(&self) -> (Option<String>, Option<String>) {
+        match self.transcription.as_str() {
+            "preparing" => (Some("Preparing transcription…".into()), None),
+            "live" => (Some("Live".into()), None),
+            "catching_up" => (Some(format!("Catching up · {}s behind", self.transcription_lag / SAMPLE_RATE)), None),
+            "complete" => (Some("Complete".into()), None),
+            "unavailable" => (Some("Recording audio · Transcription unavailable".into()), self.transcription_reason.clone()),
+            "failed" => (Some(format!("{} parts could not be transcribed", self.transcription_failed.max(1))), None),
+            _ if self.phase.active() => (Some("Preparing transcription…".into()), None),
+            _ => (Some("The transcript appears here as you speak.".into()), None),
         }
     }
 }
 
 pub fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
-    format!("{:02}:{:02}", s / 60, s % 60)
+    let hours = s / 3600;
+    let minutes = (s % 3600) / 60;
+    let rest = s % 60;
+    if hours > 0 { format!("{hours}:{minutes:02}:{rest:02}") } else { format!("{minutes:02}:{rest:02}") }
 }
 
-pub fn enabled(s: &State) -> bool { s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).is_some() || true }
+pub fn enabled(_s: &State) -> bool { true }
 
 pub fn open(s: &mut State) {
     s.recorder.open = true;
     s.recorder.minimized = false;
     load_recent(s);
+    if s.recorder.recording.is_some() { refresh_state(s); load_transcript(s); }
 }
 
 pub fn close(s: &mut State) {
     // Before capture this closes; during capture it minimizes without stopping.
     if s.recorder.phase.active() { s.recorder.minimized = true; s.recorder.open = false; }
+    else if s.recorder.confirm_delete.is_some() { s.recorder.confirm_delete = None; }
     else { s.recorder.open = false; }
 }
 
@@ -95,60 +255,51 @@ pub fn toggle(s: &mut State) { if s.recorder.open { close(s); } else { open(s); 
 
 pub fn minimize(s: &mut State) { s.recorder.open = false; s.recorder.minimized = s.recorder.phase.active(); }
 
+fn fill_random(bytes: &mut [u8]) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    { getrandom::fill(bytes).is_ok() }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(crypto) = web_sys::window().and_then(|w| w.crypto().ok()) else { return false };
+        crypto.get_random_values_with_u8_array(bytes).is_ok()
+    }
+}
+
 fn client_id(s: &mut State) -> String {
     if s.recorder.client_id.is_empty() {
-        s.recorder.client_id = format!("rune-{:x}", (crate::fmt::now() * 1000.0) as u64);
+        let mut bytes = [0u8; 8];
+        let _ = fill_random(&mut bytes);
+        s.recorder.client_id = format!("rune-{}", hex(&bytes));
     }
     s.recorder.client_id.clone()
 }
 
-fn token() -> String {
-    let n = crate::fmt::now();
-    format!("rune-{:x}-{:x}-{:x}-{:x}", (n * 1e6) as u64, std::process::id(), (n * 1e3) as u64, (n * 1e9) as u64)
+/// Report this client's ephemeral identity to Core. The recorder's create binds the capture to
+/// this client label, and Core rejects a stream that never reported one (`stream_unbound`).
+pub fn report_view(s: &mut State) {
+    let Some(stream) = s.stream_id.clone() else { return };
+    let cid = client_id(s);
+    let project = s.project.clone();
+    let session = s.model.selected().map(str::to_owned);
+    let body = json!({"stream_id": stream, "client_id": cid, "project": project, "session": session, "panel": "timeline"});
+    net::send::<State>(&s.handle, "POST", String::from("/api/client/view"), Some(body), |_s: &mut State, _r: Result<Value, String>, _: &mut rune::Tx| {});
 }
 
-pub fn start(s: &mut State) {
-    if s.recorder.phase.active() { return; }
-    let Some(stream) = s.stream_id.clone() else { s.recorder.error = Some("Core is not connected: the recorder is unavailable.".into()); return; };
-    let recovery = token();
-    let key = format!("rk-{:x}", (crate::fmt::now() * 1e6) as u64);
-    s.recorder.phase = Phase::Starting;
-    s.recorder.error = None;
-    s.recorder.started = crate::fmt::now();
-    s.recorder.transcript.clear();
-    s.recorder.transcription = "preparing".into();
-    s.recorder.recovery = Some(recovery.clone());
-    let cid = client_id(s);
-    let body = json!({"mode": "create", "stream_id": stream, "client_id": cid});
-    let headers = vec![("Idempotency-Key".into(), key), ("X-Recorder-Recovery".into(), recovery.clone())];
-    net::call_raw(&s.handle, "POST", "/api/recordings".into(), headers, Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json", Box::new(move |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
-        match r {
-            Ok(v) => {
-                let id = v["recording"]["id"].as_str().or_else(|| v["id"].as_str()).unwrap_or_default().to_owned();
-                let lease = v["lease_token"].as_str().or_else(|| v.pointer("/lease/token").and_then(Value::as_str)).unwrap_or_default().to_owned();
-                let generation = v["generation"].as_u64().unwrap_or(1);
-                let _ = generation;
-                if id.is_empty() { s.recorder.phase = Phase::Failed; s.recorder.error = Some("Core did not return a recording id".into()); return; }
-                s.recorder.recording = Some(id.clone());
-                s.recorder.lease = Some(lease.clone());
-                s.recorder.next_seq = 0; s.recorder.durable = 0; s.recorder.received = 0; s.recorder.pending.clear();
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    if let Some(home) = recorder_home() {
-                        if let Ok(store) = nexus_recorder_spool::SpoolStore::new(home) {
-                            let meta = nexus_recorder_spool::SpoolMeta::new(id.clone(), s.recorder.client_id.clone(), generation, recovery.clone(), s.stream_id.clone()).with_app(nexus_recorder_spool::SpoolApp::Rune);
-                            if let Ok(spool) = store.create(meta) { s.recorder.spool = Some(spool); }
-                        }
-                    }
-                }
-                s.recorder.phase = Phase::Recording;
-                s.recorder.started = crate::fmt::now();
-                start_capture(s);
-            }
-            Err(e) => { s.recorder.phase = Phase::Failed; s.recorder.error = Some(e); }
-        }
-        s.model.bump();
-    }));
+fn token() -> String {
+    let mut bytes = [0u8; 32];
+    if !fill_random(&mut bytes) {
+        // Never silently continue with a weak capability: the caller checks the marker.
+        return String::new();
+    }
+    base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, bytes)
+}
+
+fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
+
+fn key() -> String {
+    let mut bytes = [0u8; 16];
+    let _ = fill_random(&mut bytes);
+    format!("rk-{}", hex(&bytes))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -157,6 +308,210 @@ fn recorder_home() -> Option<std::path::PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".nexus")))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn store() -> Option<nexus_recorder_spool::SpoolStore> {
+    recorder_home().and_then(|home| nexus_recorder_spool::SpoolStore::new(home).ok())
+}
+
+fn state_object(v: &Value) -> &Value { v.get("recording").unwrap_or(v) }
+
+fn int(v: &Value, key: &str) -> Option<u64> { v.get(key).and_then(Value::as_u64) }
+
+// --------------------------------------------------------------------------------------------- start
+
+pub fn start(s: &mut State) {
+    if s.recorder.phase.active() { return; }
+    if !s.recorder.queue.is_empty() || s.recorder.recoverable {
+        s.recorder.error = Some("Recover the interrupted recording before starting a new one.".into());
+        return;
+    }
+    if s.recorder.recovering || s.recorder.pending_start_in_flight || !s.recorder.pending_starts.is_empty() {
+        s.recorder.error = Some("Finishing recovery before starting a new recording.".into());
+        return;
+    }
+    let Some(stream) = s.stream_id.clone() else {
+        s.recorder.error = Some("Core is not connected: the recorder is unavailable.".into());
+        return;
+    };
+    let recovery = token();
+    if recovery.is_empty() {
+        s.recorder.error = Some("The OS random source is unavailable; refusing to start a recording.".into());
+        return;
+    }
+    let key = key();
+    let cid = client_id(s);
+    #[cfg(target_arch = "wasm32")]
+    let _ = &cid;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(store) = store() else {
+            s.recorder.error = Some("The recorder storage is unavailable.".into());
+            return;
+        };
+        match store.begin_pending_start_as(nexus_recorder_spool::SpoolApp::Rune, &key, nexus_recorder_spool::Secret::new(recovery.clone()), &cid, None) {
+            Ok(guard) => s.recorder.start_guard = Some(guard),
+            Err(e) => {
+                s.recorder.error = Some(format!("Could not persist the recorder start: {e}"));
+                return;
+            }
+        }
+    }
+    s.recorder.generation += 1;
+    s.recorder.phase = Phase::Starting;
+    s.recorder.error = None;
+    s.recorder.started = crate::fmt::now();
+    s.recorder.stopped_at = 0.0;
+    s.recorder.transcript.clear();
+    s.recorder.transcription = "preparing".into();
+    s.recorder.transcription_lag = 0;
+    s.recorder.transcription_failed = 0;
+    s.recorder.transcription_reason = None;
+    s.recorder.recovery = Some(recovery);
+    s.recorder.start_key = Some(key);
+    s.recorder.start_attempts = 0;
+    s.recorder.recording = None;
+    s.recorder.lease = None;
+    s.recorder.durable = 0;
+    s.recorder.received = 0;
+    s.recorder.accepted = 0;
+    s.recorder.next_seq = 0;
+    s.recorder.final_samples = None;
+    s.recorder.holes = 0;
+    s.recorder.missing = None;
+    s.recorder.queue.clear();
+    s.recorder.in_flight = None;
+    s.recorder.pending.clear();
+    s.recorder.retry_at = 0.0;
+    s.recorder.heartbeat_at = 0.0;
+    s.recorder.heartbeat_in_flight = false;
+    s.recorder.heartbeat_attempts = 0;
+    s.recorder.last_audio_at = s.now;
+    s.recorder.stop_requested = false;
+    s.recorder.tail_flushed = false;
+    s.recorder.stop_in_flight = false;
+    s.recorder.stop_finished = false;
+    s.recorder.abandoned = false;
+    s.recorder.failed = false;
+    s.recorder.interrupted = false;
+    s.recorder.uploads_enabled = false;
+    s.recorder.rebind_needed = false;
+    s.recorder.recoverable = false;
+    s.recorder.remote_active = None;
+    s.recorder.stream = Some(stream);
+    report_view(s);
+    send_create(s);
+}
+
+fn send_create(s: &mut State) {
+    let (Some(key), Some(recovery)) = (s.recorder.start_key.clone(), s.recorder.recovery.clone()) else { return };
+    let Some(stream) = s.stream_id.clone() else { return };
+    let cid = client_id(s);
+    let generation = s.recorder.generation;
+    let body = json!({"mode": "create", "stream_id": stream, "client_id": cid});
+    let headers = vec![("Idempotency-Key".into(), key), ("X-Recorder-Recovery".into(), recovery)];
+    net::call_raw_detailed(&s.handle, "POST", "/api/recordings".into(), headers,
+        Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json",
+        Box::new(move |s: &mut State, r: Result<Value, net::ApiError>, _: &mut rune::Tx| {
+            if s.recorder.generation != generation || s.recorder.phase != Phase::Starting { return; }
+            match r {
+                Ok(v) => on_created(s, &v),
+                Err(e) => {
+                    let transient = e.status.is_none() || e.status.is_some_and(|c| c >= 500 || c == 408 || c == 425 || c == 429);
+                    if transient && s.recorder.start_attempts < 3 {
+                        s.recorder.start_attempts += 1;
+                        s.recorder.retry_at = s.now + retry_delay(s.recorder.start_attempts);
+                        s.recorder.error = Some(format!("Starting the recording: {}", e.message));
+                    } else {
+                        finish_start_intent(s);
+                        s.recorder.phase = Phase::Failed;
+                        s.recorder.error = Some(e.message);
+                    }
+                }
+            }
+            s.model.bump();
+        }));
+}
+
+fn on_created(s: &mut State, v: &Value) {
+    let state = state_object(v);
+    let id = state.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+    if id.is_empty() {
+        finish_start_intent(s);
+        s.recorder.phase = Phase::Failed;
+        s.recorder.error = Some("Core did not return a recording id".into());
+        return;
+    }
+    let lease = v.get("lease_token").and_then(Value::as_str)
+        .or_else(|| v.get("lease").and_then(Value::as_str))
+        .or_else(|| state.get("lease_token").and_then(Value::as_str))
+        .unwrap_or_default().to_owned();
+    let generation = state.get("generation").and_then(Value::as_u64).unwrap_or(1);
+    #[cfg(target_arch = "wasm32")]
+    let _ = generation;
+    let durable = int(state, "durable_offset").unwrap_or(0);
+    let chunks = int(state, "chunks").unwrap_or(0);
+    let sealed = state.get("sealed").and_then(Value::as_bool).unwrap_or(false)
+        || state.get("complete").and_then(Value::as_bool).unwrap_or(false);
+    s.recorder.recording = Some(id.clone());
+    s.recorder.lease = if lease.is_empty() { None } else { Some(lease) };
+    s.recorder.durable = durable;
+    s.recorder.accepted = durable;
+    s.recorder.received = durable;
+    s.recorder.next_seq = chunks;
+    s.recorder.final_samples = int(state, "final_sample_count");
+    s.recorder.holes = int(state, "holes").unwrap_or(0);
+    s.recorder.missing = int(state, "missing_samples");
+    if let Some(t) = state.get("transcription_state").and_then(Value::as_str) { s.recorder.transcription = t.to_owned(); }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(store) = store() {
+            let meta = nexus_recorder_spool::SpoolMeta::new(id.clone(), client_id(s), generation,
+                s.recorder.recovery.clone().unwrap_or_default(), s.stream_id.clone())
+                .with_app(nexus_recorder_spool::SpoolApp::Rune);
+            match store.create(meta) {
+                Ok(spool) => s.recorder.spool = Some(spool),
+                Err(e) => {
+                    // The recovery capability is persisted in the pending start; stop the lease so
+                    // the stranded recording has no active microphone and can be sealed later.
+                    s.recorder.error = Some(format!("Could not create the durable recorder spool: {e}"));
+                    s.recorder.phase = Phase::Failed;
+                    return;
+                }
+            }
+        }
+    }
+    finish_start_intent(s);
+    s.recorder.error = None;
+    if s.recorder.lease.is_none() || sealed {
+        // An idempotent replay with no live lease; only recovery is possible. Never open the mic.
+        s.recorder.phase = Phase::Interrupted;
+        s.recorder.recoverable = true;
+        s.recorder.uploads_enabled = false;
+        s.recorder.error = Some("The recording has no active lease; recover its saved audio.".into());
+        return;
+    }
+    if s.recorder.stop_requested {
+        s.recorder.phase = Phase::Stopping;
+        s.recorder.tail_flushed = true;
+        s.recorder.uploads_enabled = true;
+        maybe_stop(s);
+        return;
+    }
+    s.recorder.phase = Phase::Recording;
+    s.recorder.uploads_enabled = true;
+    s.recorder.heartbeat_at = s.now + HEARTBEAT_SECONDS;
+    s.recorder.last_audio_at = s.now;
+    start_capture(s);
+}
+
+fn finish_start_intent(s: &mut State) {
+    s.recorder.start_key = None;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(guard) = s.recorder.start_guard.take() { let _ = guard.finish(); }
+}
+
+// ------------------------------------------------------------------------------------------- capture
+
 fn start_capture(s: &mut State) {
     let stop = Arc::new(AtomicBool::new(false));
     s.recorder.capture = Some(Capture { stop: stop.clone() });
@@ -164,16 +519,25 @@ fn start_capture(s: &mut State) {
     {
         let handle = s.handle.clone();
         let test = std::env::var_os("NEXUS_RUNE_RECORDER_TEST").is_some();
+        let synth: Option<u64> = std::env::var("NEXUS_RUNE_RECORDER_SYNTH_SECONDS").ok().and_then(|v| v.parse().ok());
         std::thread::spawn(move || {
-            if test {
+            if test || synth.is_some() {
+                let mut index = 0u64;
                 while !stop.load(Ordering::SeqCst) {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    let samples = vec![0.0f32; 1_600];
-                    handle.update(move |s: &mut State, _| capture_samples(s, samples.clone()));
+                    let fast = synth.is_some();
+                    std::thread::sleep(std::time::Duration::from_millis(if fast { 200 } else { 100 }));
+                    let count = if fast { 16_000usize } else { 1_600usize };
+                    let mut samples = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        samples.push((index as f32 / SAMPLE_RATE as f32 * 440.0 * std::f32::consts::TAU).sin() * 0.25);
+                        index += 1;
+                    }
+                    let h = handle.clone();
+                    h.update(move |s: &mut State, _| capture_samples(s, samples.clone()));
                 }
                 return;
             }
-            let resampler = std::sync::Arc::new(std::sync::Mutex::new(match crate::recorder::Resampler::new(48_000, 1) { Some(r) => r, None => return }));
+            let resampler = Arc::new(std::sync::Mutex::new(match Resampler::new(48_000, 1) { Some(r) => r, None => return }));
             let handle2 = handle.clone();
             let stop2 = stop.clone();
             let config = rune_media::AudioInputConfig::new(48_000, 1)
@@ -187,7 +551,11 @@ fn start_capture(s: &mut State) {
                     }
                 });
             let Ok(stream) = rune_media::AudioInputStream::open(config) else {
-                handle.update(|s: &mut State, _| { s.recorder.phase = Phase::Failed; s.recorder.error = Some("The microphone could not be opened".into()); s.model.bump(); });
+                handle.update(|s: &mut State, _| {
+                    s.recorder.error = Some("The microphone could not be opened".into());
+                    interrupt(s);
+                    s.model.bump();
+                });
                 return;
             };
             while !stop.load(Ordering::SeqCst) { std::thread::sleep(std::time::Duration::from_millis(50)); }
@@ -197,134 +565,502 @@ fn start_capture(s: &mut State) {
     #[cfg(target_arch = "wasm32")]
     { let _ = s; start_web_capture(s, stop); }
     #[cfg(target_os = "ios")]
-    { s.recorder.phase = Phase::Failed; s.recorder.error = Some("Recording is not available on iOS yet".into()); }
+    { let _ = s; s.recorder.error = Some("Recording is not available on iOS yet".into()); s.recorder.phase = Phase::Failed; }
 }
 
 fn capture_samples(s: &mut State, samples: Vec<f32>) {
-    if s.recorder.phase != Phase::Recording { return; }
+    if !(s.recorder.phase == Phase::Recording || (s.recorder.phase == Phase::Stopping && !s.recorder.tail_flushed)) { return; }
+    if samples.is_empty() { return; }
     let mut sum = 0.0f32;
     for x in &samples { sum += x * x; }
-    s.recorder.level = (sum / samples.len().max(1) as f32).sqrt().min(1.0);
+    if let Some(c) = &s.recorder.capture { let _ = c; }
+    s.recorder.level = (sum / samples.len() as f32).sqrt().min(1.0);
     s.recorder.received += samples.len() as u64;
+    s.recorder.last_audio_at = s.now;
     s.recorder.pending.extend(samples);
-    while s.recorder.pending.len() >= 16_000 {
-        let chunk: Vec<f32> = s.recorder.pending.drain(..16_000).collect();
-        upload_chunk(s, &chunk);
+    while s.recorder.pending.len() >= CHUNK_SAMPLES as usize {
+        let chunk: Vec<f32> = s.recorder.pending.drain(..CHUNK_SAMPLES as usize).collect();
+        if !form_chunk(s, &chunk) { return; }
+    }
+    maybe_upload(s);
+}
+
+/// Encode mono f32 samples as little-endian PCM16, matching NSH's rounding.
+pub fn pcm16(samples: &[f32]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(samples.len() * 2);
+    for &x in samples {
+        let v = if !x.is_finite() { 0.0 } else { x.clamp(-1.0, 1.0) };
+        let pcm = if v < 0.0 { (v * 32768.0).round() as i16 } else { (v * 32767.0).round() as i16 };
+        body.extend_from_slice(&pcm.to_le_bytes());
+    }
+    body
+}
+
+fn form_chunk(s: &mut State, samples: &[f32]) -> bool {
+    let start = s.recorder.accepted;
+    let bytes = pcm16(samples);
+    let sha256 = nexus_recorder_spool::sha256_hex(&bytes);
+    let seq = s.recorder.next_seq;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let err = match s.recorder.spool.as_mut() {
+            Some(spool) => spool.append_chunk(seq, start, samples.len() as u64, &bytes, &sha256).err(),
+            None => Some(nexus_recorder_spool::SpoolError::InvalidMeta("no spool".into())),
+        };
+        if let Some(e) = err {
+            match e {
+                nexus_recorder_spool::SpoolError::SpoolFull { .. } => {
+                    s.recorder.error = Some("The pending recorder spool is full; capture stopped.".into());
+                    interrupt(s);
+                }
+                other => {
+                    s.recorder.error = Some(format!("The recorder spool failed: {other}"));
+                    fail(s);
+                }
+            }
+            return false;
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let pending = s.recorder.accepted.saturating_sub(s.recorder.durable) + samples.len() as u64;
+        if pending > SPOOL_SAMPLES {
+            s.recorder.error = Some("The pending recorder spool is full; capture stopped.".into());
+            interrupt(s);
+            return false;
+        }
+    }
+    s.recorder.queue.push_back(Chunk { seq, start, samples: samples.len() as u64, bytes, sha256, attempts: 0 });
+    s.recorder.accepted = start + samples.len() as u64;
+    s.recorder.next_seq += 1;
+    true
+}
+
+fn maybe_upload(s: &mut State) {
+    if !s.recorder.uploads_enabled || s.recorder.abandoned || s.recorder.stop_finished
+        || s.recorder.rebind_needed || s.recorder.in_flight.is_some() || s.now < s.recorder.retry_at {
+        return;
+    }
+    if !matches!(s.recorder.phase, Phase::Recording | Phase::Stopping | Phase::Interrupted | Phase::Failed) { return; }
+    let (Some(id), Some(lease), Some(stream)) = (s.recorder.recording.clone(), s.recorder.lease.clone(), s.recorder.stream.clone()) else { return };
+    let Some(chunk) = s.recorder.queue.front().cloned() else { return };
+    let generation = s.recorder.generation;
+    s.recorder.in_flight = Some(chunk.seq);
+    let end = chunk.start + chunk.samples;
+    let headers = vec![
+        ("X-Recorder-Lease".into(), lease), ("X-Recorder-Stream".into(), stream),
+        ("X-Sample-Start".into(), chunk.start.to_string()), ("X-Content-SHA256".into(), chunk.sha256.clone()),
+    ];
+    let seq = chunk.seq;
+    net::call_raw_detailed(&s.handle, "PUT", format!("/api/recordings/{id}/chunks/{seq}"), headers,
+        Some(chunk.bytes), "application/octet-stream",
+        Box::new(move |s: &mut State, r: Result<Value, net::ApiError>, _: &mut rune::Tx| {
+            if s.recorder.generation != generation { return; }
+            s.recorder.in_flight = None;
+            match r {
+                Ok(v) => {
+                    let durable = v.pointer("/chunk/durable_offset").and_then(Value::as_u64)
+                        .or_else(|| v.pointer("/recording/durable_offset").and_then(Value::as_u64))
+                        .or_else(|| int(&v, "durable_offset")).unwrap_or(end);
+                    let next = v.pointer("/chunk/next_sequence").and_then(Value::as_u64).unwrap_or(seq + 1);
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = next;
+                    s.recorder.durable = s.recorder.durable.max(durable);
+                    if let Some(front) = s.recorder.queue.front() {
+                        if front.seq == seq { s.recorder.queue.pop_front(); }
+                    }
+                    while s.recorder.queue.front().is_some_and(|c| c.start + c.samples <= s.recorder.durable) {
+                        s.recorder.queue.pop_front();
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(spool) = s.recorder.spool.as_mut() { let _ = spool.acknowledge(s.recorder.durable, next); }
+                    s.recorder.retry_at = s.now;
+                    if s.recorder.error.as_deref().is_some_and(|e| e.starts_with("Upload")) { s.recorder.error = None; }
+                }
+                Err(e) => on_transport_error(s, e, ErrorSite::Upload),
+            }
+            s.model.bump();
+        }));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ErrorSite { Upload, Heartbeat, Stop, Rebind }
+
+fn on_transport_error(s: &mut State, e: net::ApiError, site: ErrorSite) {
+    let code = e.code.as_deref().unwrap_or_default();
+    if matches!(code, "lease_expired" | "invalid_lease" | "not_owner" | "not_active" | "recording_not_found") {
+        s.recorder.error = Some("The recorder lost its connection to Core.".into());
+        abandon(s);
+        return;
+    }
+    if code == "stream_detached" {
+        s.recorder.rebind_needed = true;
+        s.recorder.error = Some("Reconnecting the recorder to Core…".into());
+        return;
+    }
+    if matches!(code, "recording_sealed" | "final_count_conflict") {
+        let durable = e.message.parse::<u64>().ok();
+        let _ = durable;
+        s.recorder.stop_finished = true;
+        s.recorder.tail_flushed = true;
+        s.recorder.uploads_enabled = false;
+        s.recorder.phase = if s.recorder.interrupted { Phase::Interrupted } else { Phase::Stopped };
+        s.recorder.lease = None;
+        s.recorder.final_samples = Some(s.recorder.final_samples.unwrap_or(s.recorder.durable));
+        return;
+    }
+    let transient = e.status.is_none() || e.status.is_some_and(|c| c >= 500 || c == 408 || c == 425 || c == 429);
+    if transient {
+        match site {
+            ErrorSite::Upload => {
+                if let Some(front) = s.recorder.queue.front_mut() { front.attempts = front.attempts.saturating_add(1); }
+                let attempt = s.recorder.queue.front().map(|c| c.attempts).unwrap_or(1);
+                s.recorder.retry_at = s.now + retry_delay(attempt);
+                s.recorder.error = Some(format!("Upload retry: {}", e.message));
+            }
+            ErrorSite::Heartbeat => {
+                s.recorder.heartbeat_attempts = s.recorder.heartbeat_attempts.saturating_add(1);
+                s.recorder.heartbeat_at = s.now + retry_delay(s.recorder.heartbeat_attempts);
+                s.recorder.error = Some(format!("Heartbeat retry: {}", e.message));
+            }
+            ErrorSite::Stop => {
+                s.recorder.stop_in_flight = false;
+                s.recorder.retry_at = s.now + retry_delay(1);
+                s.recorder.error = Some(format!("Stop retry: {}", e.message));
+            }
+            ErrorSite::Rebind => {
+                s.recorder.retry_at = s.now + retry_delay(1);
+                s.recorder.error = Some(format!("Rebind retry: {}", e.message));
+            }
+        }
+    } else {
+        s.recorder.error = Some(e.message);
+        fail(s);
     }
 }
 
-fn upload_chunk(s: &mut State, samples: &[f32]) {
-    let Some(id) = s.recorder.recording.clone() else { return };
-    let Some(lease) = s.recorder.lease.clone() else { return };
-    let Some(stream) = s.stream_id.clone() else { return };
-    let seq = s.recorder.next_seq;
-    let start = s.recorder.durable;
-    let mut body = Vec::with_capacity(samples.len() * 2);
-    for x in samples { let v = (x.clamp(-1.0, 1.0) * 32767.0) as i16; body.extend_from_slice(&v.to_le_bytes()); }
-    let hash = nexus_recorder_spool::sha256_hex(&body);
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(spool) = s.recorder.spool.as_mut() { let _ = spool.append_chunk(seq, start, samples.len() as u64, &body, &hash); }
-    s.recorder.next_seq += 1;
-    let headers = vec![
-        ("X-Recorder-Lease".into(), lease), ("X-Recorder-Stream".into(), stream),
-        ("X-Sample-Start".into(), start.to_string()), ("X-Content-SHA256".into(), hash),
-    ];
-    let end = start + samples.len() as u64;
-    net::call_raw(&s.handle, "PUT", format!("/api/recordings/{id}/chunks/{seq}"), headers, Some(body), "application/octet-stream", Box::new(move |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
-        if r.is_ok() {
-            s.recorder.durable = end;
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(spool) = s.recorder.spool.as_mut() { let _ = spool.acknowledge(end, seq + 1); }
-        } else if let Err(e) = r { s.recorder.error = Some(e); }
-        s.model.bump();
-    }));
+fn retry_delay(attempt: u32) -> f64 {
+    const DELAYS: [f64; 6] = [1.0, 2.0, 4.0, 8.0, 16.0, 30.0];
+    DELAYS[(attempt.saturating_sub(1) as usize).min(DELAYS.len() - 1)]
+}
+
+// ------------------------------------------------------------------------------------ heartbeat/stop
+
+fn maybe_heartbeat(s: &mut State) {
+    if s.recorder.abandoned || s.recorder.stop_finished || s.recorder.rebind_needed
+        || s.recorder.heartbeat_in_flight || s.now < s.recorder.heartbeat_at { return; }
+    if !matches!(s.recorder.phase, Phase::Recording | Phase::Stopping | Phase::Interrupted) { return; }
+    let (Some(id), Some(lease), Some(stream)) = (s.recorder.recording.clone(), s.recorder.lease.clone(), s.recorder.stream.clone()) else { return };
+    let generation = s.recorder.generation;
+    s.recorder.heartbeat_in_flight = true;
+    let headers = vec![("X-Recorder-Lease".into(), lease)];
+    let body = json!({"stream_id": stream});
+    net::call_raw_detailed(&s.handle, "POST", format!("/api/recordings/{id}/heartbeat"), headers,
+        Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json",
+        Box::new(move |s: &mut State, r: Result<Value, net::ApiError>, _: &mut rune::Tx| {
+            if s.recorder.generation != generation { return; }
+            s.recorder.heartbeat_in_flight = false;
+            match r {
+                Ok(_) => {
+                    s.recorder.heartbeat_attempts = 0;
+                    s.recorder.heartbeat_at = s.now + HEARTBEAT_SECONDS;
+                    if s.recorder.error.as_deref().is_some_and(|e| e.starts_with("Heartbeat")) { s.recorder.error = None; }
+                }
+                Err(e) => on_transport_error(s, e, ErrorSite::Heartbeat),
+            }
+            s.model.bump();
+        }));
+}
+
+fn maybe_rebind(s: &mut State) {
+    if !s.recorder.rebind_needed || s.recorder.in_flight.is_some() { return; }
+    let (Some(id), Some(lease), Some(stream)) = (s.recorder.recording.clone(), s.recorder.lease.clone(), s.stream_id.clone()) else { return };
+    let generation = s.recorder.generation;
+    let client = client_id(s);
+    s.recorder.rebind_needed = false;
+    let headers = vec![("X-Recorder-Lease".into(), lease)];
+    let body = json!({"stream_id": stream, "client_id": client});
+    net::call_raw_detailed(&s.handle, "POST", format!("/api/recordings/{id}/rebind"), headers,
+        Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json",
+        Box::new(move |s: &mut State, r: Result<Value, net::ApiError>, _: &mut rune::Tx| {
+            if s.recorder.generation != generation { return; }
+            match r {
+                Ok(_) => {
+                    s.recorder.stream = s.stream_id.clone();
+                    if s.recorder.error.as_deref().is_some_and(|e| e.starts_with("Reconnecting") || e.starts_with("Rebind")) {
+                        s.recorder.error = None;
+                    }
+                }
+                Err(e) => {
+                    s.recorder.rebind_needed = !matches!(e.code.as_deref(), Some("lease_expired" | "invalid_lease" | "not_owner"));
+                    on_transport_error(s, e, ErrorSite::Rebind);
+                }
+            }
+            s.model.bump();
+        }));
 }
 
 pub fn stop(s: &mut State) {
     if !s.recorder.phase.active() { return; }
-    s.recorder.phase = Phase::Stopping;
+    if s.recorder.phase == Phase::Starting {
+        // Core may still answer Create. Do not open the microphone when it does; the zero-length
+        // recording is published instead.
+        s.recorder.stop_requested = true;
+        return;
+    }
     s.recorder.stopped_at = crate::fmt::now();
+    s.recorder.stop_requested = true;
     if let Some(c) = s.recorder.capture.take() { c.stop.store(true, Ordering::SeqCst); }
     if !s.recorder.pending.is_empty() {
         let rest = std::mem::take(&mut s.recorder.pending);
-        upload_chunk(s, &rest);
+        if !form_chunk(s, &rest) { return; }
     }
-    let (Some(id), Some(lease), Some(stream)) = (s.recorder.recording.clone(), s.recorder.lease.clone(), s.stream_id.clone()) else { s.recorder.phase = Phase::Stopped; return };
-    let final_samples = s.recorder.received;
+    s.recorder.tail_flushed = true;
+    if s.recorder.failed || s.recorder.abandoned {
+        if s.recorder.phase != Phase::Failed && s.recorder.phase != Phase::Interrupted { s.recorder.phase = Phase::Interrupted; }
+    } else if s.recorder.phase != Phase::Interrupted {
+        s.recorder.phase = Phase::Stopping;
+    }
+    maybe_stop(s);
+}
+
+fn maybe_stop(s: &mut State) {
+    if !s.recorder.stop_requested || s.recorder.stop_finished || s.recorder.stop_in_flight
+        || s.recorder.abandoned || s.recorder.rebind_needed || !s.recorder.tail_flushed
+        || s.recorder.in_flight.is_some() || !s.recorder.queue.is_empty()
+        || s.now < s.recorder.retry_at { return; }
+    let (Some(id), Some(lease), Some(stream)) = (s.recorder.recording.clone(), s.recorder.lease.clone(), s.recorder.stream.clone()) else {
+        s.recorder.phase = if s.recorder.interrupted { Phase::Interrupted } else { Phase::Stopped };
+        return;
+    };
+    let generation = s.recorder.generation;
+    let final_samples = s.recorder.accepted.max(s.recorder.durable);
+    s.recorder.stop_in_flight = true;
     let headers = vec![("X-Recorder-Lease".into(), lease)];
     let body = json!({"stream_id": stream, "final_sample_count": final_samples});
-    net::call_raw(&s.handle, "POST", format!("/api/recordings/{id}/stop"), headers, Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json", Box::new(move |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
-        match r {
-            Ok(_) => { s.recorder.phase = Phase::Stopped; s.recorder.transcription = "complete".into(); s.recorder.lease = None; }
-            Err(e) => { s.recorder.phase = Phase::Interrupted; s.recorder.error = Some(e); }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(mut spool) = s.recorder.spool.take() { let _ = spool.mark_stopped(final_samples); }
-        s.model.bump();
-    }));
-}
-
-pub fn copy_transcript(s: &mut State) {
-    let text = s.recorder.transcript.iter().map(|x| x.text.clone()).collect::<Vec<_>>().join(" ");
-    if text.is_empty() { s.notice = Some("The transcript is empty".into()); } else { s.notice = Some("Transcript copied".into()); }
-}
-
-pub fn event(s: &mut State, ev: &Value) {
-    let ty = ev.get("type").and_then(Value::as_str).unwrap_or_default();
-    if !ty.starts_with("recorder.") { return; }
-    let d = ev.get("data").cloned().unwrap_or(Value::Null);
-    if let Some(id) = d["id"].as_str() {
-        if s.recorder.recording.as_deref().is_some_and(|mine| mine != id) { return; }
-    }
-    match ty {
-        "recorder.state" => {
-            if let Some(state) = d["transcription_state"].as_str() { s.recorder.transcription = state.to_owned(); }
-            if let Some(off) = d["durable_offset"].as_u64() { s.recorder.durable = off; }
-            if d["active"].as_bool() == Some(false) && s.recorder.phase == Phase::Recording { s.recorder.phase = Phase::Stopped; }
-        }
-        "recorder.segment" => {
-            let id = d["segment_id"].as_i64().unwrap_or(0);
-            let rev = d["revision"].as_i64().unwrap_or(0);
-            let text = d["text"].as_str().unwrap_or_default().to_owned();
-            let status = d["status"].as_str().unwrap_or("final");
-            if let Some(seg) = s.recorder.transcript.iter_mut().find(|x| x.id == id) {
-                if rev >= seg.revision { seg.revision = rev; seg.text = text; seg.provisional = status == "provisional"; }
-            } else {
-                s.recorder.transcript.push(Segment { id, revision: rev, start: d["start"].as_u64().unwrap_or(0), end: d["end"].as_u64().unwrap_or(0), text, provisional: status == "provisional" });
+    net::call_raw_detailed(&s.handle, "POST", format!("/api/recordings/{id}/stop"), headers,
+        Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json",
+        Box::new(move |s: &mut State, r: Result<Value, net::ApiError>, _: &mut rune::Tx| {
+            if s.recorder.generation != generation { return; }
+            s.recorder.stop_in_flight = false;
+            match r {
+                Ok(v) => {
+                    let state = state_object(&v);
+                    let final_count = int(state, "final_sample_count").unwrap_or(final_samples);
+                    s.recorder.durable = s.recorder.durable.max(int(state, "durable_offset").unwrap_or(s.recorder.durable));
+                    s.recorder.final_samples = Some(final_count);
+                    s.recorder.holes = int(state, "holes").unwrap_or(0);
+                    s.recorder.missing = int(state, "missing_samples");
+                    if let Some(t) = state.get("transcription_state").and_then(Value::as_str) { s.recorder.transcription = t.to_owned(); }
+                    s.recorder.stop_finished = true;
+                    s.recorder.uploads_enabled = false;
+                    s.recorder.lease = None;
+                    s.recorder.phase = if s.recorder.failed { Phase::Failed } else if s.recorder.interrupted { Phase::Interrupted } else { Phase::Stopped };
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(spool) = s.recorder.spool.as_mut() { let _ = spool.mark_stopped(final_count); }
+                    s.recorder.recoverable = s.recorder.phase == Phase::Interrupted && s.recorder.pending_samples() > 0;
+                    load_transcript(s);
+                }
+                Err(e) => on_transport_error(s, e, ErrorSite::Stop),
             }
+            s.model.bump();
+        }));
+}
+
+fn interrupt(s: &mut State) {
+    if s.recorder.failed || s.recorder.abandoned { return; }
+    if let Some(c) = s.recorder.capture.take() { c.stop.store(true, Ordering::SeqCst); }
+    s.recorder.interrupted = true;
+    s.recorder.phase = Phase::Interrupted;
+    if !s.recorder.stop_requested {
+        s.recorder.stop_requested = true;
+        s.recorder.tail_flushed = true;
+    }
+    mark_spool_interrupted(s);
+    s.recorder.recoverable = s.recorder.pending_samples() > 0;
+    maybe_stop(s);
+}
+
+fn abandon(s: &mut State) {
+    if let Some(c) = s.recorder.capture.take() { c.stop.store(true, Ordering::SeqCst); }
+    s.recorder.pending.clear();
+    s.recorder.abandoned = true;
+    s.recorder.interrupted = true;
+    s.recorder.phase = Phase::Interrupted;
+    s.recorder.uploads_enabled = false;
+    s.recorder.stop_requested = false;
+    s.recorder.heartbeat_in_flight = false;
+    s.recorder.in_flight = None;
+    mark_spool_interrupted(s);
+    s.recorder.recoverable = s.recorder.pending_samples() > 0;
+}
+
+fn fail(s: &mut State) {
+    if let Some(c) = s.recorder.capture.take() { c.stop.store(true, Ordering::SeqCst); }
+    s.recorder.pending.clear();
+    s.recorder.failed = true;
+    s.recorder.phase = Phase::Failed;
+    s.recorder.uploads_enabled = false;
+    s.recorder.heartbeat_in_flight = false;
+    mark_spool_interrupted(s);
+    s.recorder.recoverable = s.recorder.pending_samples() > 0;
+}
+
+fn mark_spool_interrupted(s: &mut State) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = s;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(spool) = s.recorder.spool.as_mut() {
+        if !matches!(spool.meta().state, nexus_recorder_spool::SpoolState::Stopped | nexus_recorder_spool::SpoolState::Recovered) {
+            let _ = spool.mark_interrupted(Some(s.recorder.accepted), Some(s.recorder.received));
         }
-        "recorder.deleted" => { s.recorder.recording = None; s.recorder.phase = Phase::Idle; }
-        _ => {}
-    }
-    s.model.bump();
-}
-
-pub fn load_recent(s: &mut State) {
-    let path: String = "/api/recordings?limit=20".to_owned();
-    net::send::<State>(&s.handle, "GET", path, None, |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
-        if let Ok(v) = r { s.recorder.recent = v["recordings"].as_array().cloned().unwrap_or_default(); s.model.bump(); }
-    });
-}
-
-pub fn poll(s: &mut State) {
-    if s.recorder.phase == Phase::Recording {
-        let _ = s.recorder.elapsed(s.now);
     }
 }
 
-/// Recover a Rune spool at launch without opening the microphone. The user explicitly chooses Recover.
+// --------------------------------------------------------------------------------------------- recovery
+
+pub fn copy_transcript(s: &mut State, tx: &mut rune::Tx) {
+    let text = s.recorder.transcript.iter().filter(|x| !x.provisional).map(|x| x.text.clone()).collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        s.notice = Some("The transcript is empty".into());
+    } else {
+        tx.copy(text);
+        let incomplete = s.recorder.transcription != "complete";
+        s.notice = Some(if incomplete { "Transcript copied · incomplete".into() } else { "Transcript copied".into() });
+    }
+}
+
+fn load_transcript(s: &mut State) {
+    let Some(id) = s.recorder.recording.clone() else { return };
+    net::send::<State>(&s.handle, "GET", format!("/api/recordings/{id}/transcript?limit=200"), None,
+        |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
+            let Ok(v) = r else { return };
+            let mut rows = Vec::new();
+            if let Some(items) = v.get("segments").and_then(Value::as_array) {
+                for d in items {
+                    rows.push(Segment {
+                        id: d.get("segment_id").or_else(|| d.get("id")).and_then(Value::as_i64).unwrap_or(0),
+                        revision: d.get("revision").and_then(Value::as_i64).unwrap_or(0),
+                        start: d.get("start").and_then(Value::as_u64).unwrap_or(0),
+                        end: d.get("end").and_then(Value::as_u64).unwrap_or(0),
+                        text: d.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                        provisional: d.get("status").and_then(Value::as_str) == Some("provisional"),
+                    });
+                }
+            }
+            if let Some(p) = v.get("provisional").filter(|p| p.is_object()) {
+                rows.push(Segment {
+                    id: p.get("segment_id").or_else(|| p.get("id")).and_then(Value::as_i64).unwrap_or(-1),
+                    revision: p.get("revision").and_then(Value::as_i64).unwrap_or(0),
+                    start: p.get("start").and_then(Value::as_u64).unwrap_or(0),
+                    end: p.get("end").and_then(Value::as_u64).unwrap_or(0),
+                    text: p.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                    provisional: true,
+                });
+            }
+            if !rows.is_empty() { s.recorder.transcript = rows; }
+            s.model.bump();
+        });
+}
+
+fn refresh_state(s: &mut State) {
+    let Some(id) = s.recorder.recording.clone() else { return };
+    net::send::<State>(&s.handle, "GET", format!("/api/recordings/{id}"), None,
+        |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
+            if let Ok(v) = r { apply_state(s, &v); }
+            s.model.bump();
+        });
+}
+
+fn apply_state(s: &mut State, v: &Value) {
+    let state = state_object(v);
+    if let Some(d) = int(state, "durable_offset") { s.recorder.durable = s.recorder.durable.max(d); }
+    if let Some(f) = int(state, "final_sample_count") { s.recorder.final_samples = Some(f); }
+    if let Some(h) = int(state, "holes") { s.recorder.holes = h; }
+    if let Some(m) = int(state, "missing_samples") { s.recorder.missing = Some(m); }
+    if let Some(t) = state.get("transcription_state").and_then(Value::as_str) { s.recorder.transcription = t.to_owned(); }
+    apply_transcription_progress(s, state);
+    if let Some(c) = state.get("capture_state").and_then(Value::as_str) {
+        match c {
+            "interrupted" | "failed" => {
+                if s.recorder.phase == Phase::Stopped || s.recorder.phase == Phase::Idle {
+                    s.recorder.phase = Phase::Interrupted;
+                    s.recorder.recoverable = s.recorder.pending_samples() > 0;
+                }
+            }
+            _ => {}
+        }
+    }
+    if state.get("active").and_then(Value::as_bool) == Some(false) && s.recorder.phase == Phase::Recording {
+        s.recorder.phase = Phase::Stopped;
+    }
+}
+
+fn apply_segment(r: &mut Recorder, d: &Value) {
+    let seg_id = d.get("segment_id").and_then(Value::as_i64).unwrap_or(0);
+    let rev = d.get("revision").and_then(Value::as_i64).unwrap_or(0);
+    let text = d.get("text").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let status = d.get("status").and_then(Value::as_str).unwrap_or("final");
+    if let Some(seg) = r.transcript.iter_mut().find(|x| x.id == seg_id) {
+        if rev >= seg.revision {
+            seg.revision = rev;
+            seg.text = text;
+            seg.provisional = status == "provisional";
+            seg.start = d.get("start").and_then(Value::as_u64).unwrap_or(seg.start);
+            seg.end = d.get("end").and_then(Value::as_u64).unwrap_or(seg.end);
+        }
+    } else {
+        r.transcript.push(Segment {
+            id: seg_id, revision: rev,
+            start: d.get("start").and_then(Value::as_u64).unwrap_or(0),
+            end: d.get("end").and_then(Value::as_u64).unwrap_or(0),
+            text, provisional: status == "provisional",
+        });
+    }
+    r.transcript.sort_by_key(|x| (x.start, x.id));
+}
+
+fn apply_transcription_progress(s: &mut State, d: &Value) {
+    let progress = d.get("transcription_progress").or_else(|| d.pointer("/transcription/progress"));
+    if let Some(p) = progress {
+        if let Some(lag) = p.get("lag_samples").and_then(Value::as_u64) { s.recorder.transcription_lag = lag; }
+        if let Some(f) = p.get("failed").and_then(Value::as_u64) { s.recorder.transcription_failed = f; }
+        if let Some(r) = p.get("reason").and_then(Value::as_str) { s.recorder.transcription_reason = Some(r.to_owned()); }
+    }
+}
+
 pub fn recover_at_launch(s: &mut State) {
     #[cfg(target_arch = "wasm32")]
     let _ = s;
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(home) = recorder_home() {
-        if let Ok(store) = nexus_recorder_spool::SpoolStore::new(home) {
-            if let Ok(items) = store.list() {
-                if let Some(item) = items.into_iter().find(|x| x.app == Some(nexus_recorder_spool::SpoolApp::Rune) && x.final_sample_count.is_none()) {
+    if let Some(store) = store() {
+        if let Ok(items) = store.list() {
+            if let Some(item) = items.into_iter().find(|x| x.app == Some(nexus_recorder_spool::SpoolApp::Rune)
+                && matches!(x.state, Some(nexus_recorder_spool::SpoolState::Capturing | nexus_recorder_spool::SpoolState::Interrupted))) {
+                if let Ok(spool) = store.open(&item.id) {
                     s.recorder.phase = Phase::Interrupted;
                     s.recorder.recording = Some(item.id);
-                    s.recorder.durable = item.durable_offset;
-                    s.recorder.error = Some("A previous recording was interrupted. Open the recorder to recover its saved audio.".into());
+                    s.recorder.durable = spool.meta().durable_offset;
+                    s.recorder.accepted = spool.meta().accepted_samples;
+                    s.recorder.received = spool.meta().received_samples;
+                    s.recorder.final_samples = spool.meta().final_sample_count;
+                    s.recorder.recovery = Some(spool.meta().recovery_token.expose().to_owned());
+                    s.recorder.client_id = spool.meta().client_id.clone();
+                    s.recorder.spool = Some(spool);
+                    s.recorder.recoverable = true;
+                    s.recorder.error = Some("A previous recording was interrupted. Recover its saved audio.".into());
+                }
+            }
+        }
+        if let Ok(keys) = store.pending_start_ids() {
+            for key in keys {
+                if let Ok(Some(pending)) = store.open_pending_start(&key) {
+                    if pending.record().app == nexus_recorder_spool::SpoolApp::Rune {
+                        s.recorder.pending_starts.push_back(key.clone());
+                    }
+                    // Leave the guard here so a live capture elsewhere is not disturbed; it drops
+                    // the lock and the record stays for a later pass or launch.
+                    drop(pending);
                 }
             }
         }
@@ -332,26 +1068,358 @@ pub fn recover_at_launch(s: &mut State) {
 }
 
 pub fn recover(s: &mut State) {
+    if s.recorder.phase.active() || s.recorder.recovering { return; }
     let Some(id) = s.recorder.recording.clone() else { return };
-    let Some(recovery) = s.recorder.recovery.clone() else { s.recorder.error = Some("No recovery capability is stored for this recording.".into()); return; };
-    let cid = client_id(s);
-    let body = json!({"client_id": cid, "final_sample_count": s.recorder.received});
-    let headers = vec![("X-Recorder-Recovery".into(), recovery)];
-    net::call_raw(&s.handle, "POST", format!("/api/recordings/{id}/recover"), headers, Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json", Box::new(|s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
-        match r { Ok(_) => { s.recorder.phase = Phase::Stopped; s.recorder.error = None; } Err(e) => s.recorder.error = Some(e) }
-        s.model.bump();
-    }));
+    s.recorder.recovering = true;
+    s.recorder.recovery_planned = false;
+    s.recorder.error = None;
+    net::send::<State>(&s.handle, "GET", format!("/api/recordings/{id}"), None,
+        move |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
+            match r {
+                Ok(v) => plan_recovery(s, &v),
+                Err(e) => { s.recorder.recovering = false; s.recorder.error = Some(e); }
+            }
+            s.model.bump();
+        });
 }
 
-pub fn command(s: &mut State, id: &str) -> bool {
+fn plan_recovery(s: &mut State, v: &Value) {
+    s.recorder.recovery_planned = true;
+    let state = state_object(v);
+    let durable = int(state, "durable_offset").unwrap_or(0);
+    let chunks = int(state, "chunks").unwrap_or(0);
+    let final_count = int(state, "final_sample_count");
+    #[cfg(target_arch = "wasm32")]
+    let _ = (chunks, final_count);
+    let sealed = state.get("sealed").and_then(Value::as_bool).unwrap_or(false)
+        || state.get("complete").and_then(Value::as_bool).unwrap_or(false);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if s.recorder.spool.is_none() {
+            if let Some(store) = store() {
+                if let Some(id) = s.recorder.recording.as_deref() {
+                    s.recorder.spool = store.open(id).ok();
+                }
+            }
+        }
+        if let Some(spool) = s.recorder.spool.as_mut() {
+            if s.recorder.recovery.is_none() { s.recorder.recovery = Some(spool.meta().recovery_token.expose().to_owned()); }
+            s.recorder.client_id = spool.meta().client_id.clone();
+            let baseline = nexus_recorder_spool::ServerBaseline { durable_offset: durable, next_sequence: chunks, final_sample_count: final_count, sealed };
+            match spool.reconcile(Some(baseline)) {
+                Ok(plan) => {
+                    if !plan.conflicts.is_empty() {
+                        s.recorder.recovering = false;
+                        s.recorder.error = Some(plan.conflicts.iter().map(|c| c.detail.clone()).collect::<Vec<_>>().join("; "));
+                        return;
+                    }
+                    if !plan.gaps.is_empty() {
+                        s.recorder.recovering = false;
+                        s.recorder.error = Some(plan.gaps.iter().map(|g| format!("gap at {} ({} samples)", g.start, g.samples)).collect::<Vec<_>>().join("; "));
+                        return;
+                    }
+                    s.recorder.recovery_actions = plan.actions().into();
+                    if s.recorder.recovery_actions.is_empty() {
+                        finish_recovery(s);
+                    }
+                    return;
+                }
+                Err(e) => { s.recorder.recovering = false; s.recorder.error = Some(format!("Could not reconcile the recorder spool: {e}")); return; }
+            }
+        }
+    }
+    // No local spool (web or a lost spool): seal at Core's durable offset, which recovers nothing
+    // that was not already durable.
+    if sealed {
+        finish_recovery(s);
+        return;
+    }
+    let Some(id) = s.recorder.recording.clone() else { s.recorder.recovering = false; return };
+    let Some(token) = s.recorder.recovery.clone() else { s.recorder.recovering = false; s.recorder.error = Some("No recovery capability is stored for this recording.".into()); return };
+    let cid = client_id(s);
+    s.recorder.recovery_actions.push_back(nexus_recorder_spool::RecoveryAction::Seal { recording_id: id, client_id: cid, recovery_token: nexus_recorder_spool::Secret::new(token), final_sample_count: durable });
+}
+
+fn run_recovery_action(s: &mut State) {
+    if !s.recorder.recovering || !s.recorder.recovery_planned || s.recorder.recovery_in_flight { return; }
+    let Some(action) = s.recorder.recovery_actions.pop_front() else { finish_recovery(s); return };
+    s.recorder.recovery_in_flight = true;
+    let generation = s.recorder.generation;
+    match action {
+        nexus_recorder_spool::RecoveryAction::Seal { recording_id, client_id, recovery_token, final_sample_count } => {
+            let headers = vec![("X-Recorder-Recovery".into(), recovery_token.expose().to_owned())];
+            let body = json!({"client_id": client_id, "final_sample_count": final_sample_count});
+            net::call_raw_detailed(&s.handle, "POST", format!("/api/recordings/{recording_id}/recover"), headers,
+                Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json",
+                Box::new(move |s: &mut State, r: Result<Value, net::ApiError>, _: &mut rune::Tx| {
+                    if s.recorder.generation != generation { return; }
+                    s.recorder.recovery_in_flight = false;
+                    if let Err(e) = r { s.recorder.recovering = false; s.recorder.recovery_actions.clear(); s.recorder.error = Some(e.message); }
+                    s.model.bump();
+                }));
+        }
+        nexus_recorder_spool::RecoveryAction::Upload { recording_id, client_id, recovery_token, sequence, start, sha256, bytes, .. } => {
+            let headers = vec![
+                ("X-Recorder-Recovery".into(), recovery_token.expose().to_owned()),
+                ("X-Recorder-Client".into(), client_id),
+                ("X-Sample-Start".into(), start.to_string()),
+                ("X-Content-SHA256".into(), sha256),
+            ];
+            net::call_raw_detailed(&s.handle, "PUT", format!("/api/recordings/{recording_id}/recover/chunks/{sequence}"), headers,
+                Some(bytes), "application/octet-stream",
+                Box::new(move |s: &mut State, r: Result<Value, net::ApiError>, _: &mut rune::Tx| {
+                    if s.recorder.generation != generation { return; }
+                    s.recorder.recovery_in_flight = false;
+                    if let Err(e) = r { s.recorder.recovering = false; s.recorder.recovery_actions.clear(); s.recorder.error = Some(e.message); }
+                    s.model.bump();
+                }));
+        }
+    }
+}
+
+fn finish_recovery(s: &mut State) {
+    s.recorder.recovering = false;
+    s.recorder.recovery_planned = false;
+    s.recorder.recovery_in_flight = false;
+    s.recorder.recovery_actions.clear();
+    s.recorder.recoverable = false;
+    s.recorder.interrupted = false;
+    s.recorder.abandoned = false;
+    s.recorder.phase = Phase::Stopped;
+    s.recorder.error = None;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(spool) = s.recorder.spool.as_mut() {
+        let final_count = spool.meta().final_sample_count.unwrap_or(spool.meta().accepted_samples);
+        let _ = spool.mark_recovered();
+        s.recorder.final_samples = Some(final_count);
+    }
+    refresh_state(s);
+    load_transcript(s);
+}
+
+fn maybe_recover_pending_start(s: &mut State) {
+    if s.recorder.pending_start_in_flight || s.recorder.pending_starts.is_empty() || s.recorder.phase.active() { return; }
+    if s.stream_id.is_none() { return; }
+    let Some(key) = s.recorder.pending_starts.pop_front() else { return };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(store) = store() else { return };
+        let guard = match store.open_pending_start(&key) {
+            Ok(Some(g)) => g,
+            _ => return,
+        };
+        let record = guard.record().clone();
+        if record.app != nexus_recorder_spool::SpoolApp::Rune {
+            drop(guard);
+            return;
+        }
+        let body = json!({"mode": "resume", "client_id": record.client_id});
+        let headers = vec![("Idempotency-Key".into(), record.key.clone()), ("X-Recorder-Recovery".into(), record.recovery.expose().to_owned())];
+        s.recorder.pending_start_in_flight = true;
+        s.recorder.start_guard = Some(guard);
+        net::call_raw_detailed(&s.handle, "POST", "/api/recordings".into(), headers,
+            Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json",
+            Box::new(move |s: &mut State, r: Result<Value, net::ApiError>, _: &mut rune::Tx| {
+                s.recorder.pending_start_in_flight = false;
+                match r {
+                    Ok(v) => {
+                        let state = state_object(&v);
+                        let id = state.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+                        let lease = v.get("lease_token").and_then(Value::as_str).unwrap_or_default().to_owned();
+                        let durable = int(state, "durable_offset").unwrap_or(0);
+                        if !id.is_empty() && !lease.is_empty() {
+                            // The microphone never opened for this create intent: seal it at its
+                            // durable offset so it cannot stay active as a ghost.
+                            let headers = vec![("X-Recorder-Lease".into(), lease)];
+                            let body = json!({"final_sample_count": durable});
+                            net::call_raw_detailed(&s.handle, "POST", format!("/api/recordings/{id}/stop"), headers,
+                                Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json",
+                                Box::new(|s: &mut State, _: Result<Value, net::ApiError>, _: &mut rune::Tx| {
+                                    if let Some(guard) = s.recorder.start_guard.take() { let _ = guard.finish(); }
+                                    s.model.bump();
+                                }));
+                            s.model.bump();
+                            return;
+                        }
+                        if let Some(guard) = s.recorder.start_guard.take() { let _ = guard.finish(); }
+                    }
+                    Err(e) => {
+                        let code = e.code.as_deref().unwrap_or_default();
+                        if matches!(code, "create_not_found" | "create_withdrawn") {
+                            if let Some(guard) = s.recorder.start_guard.take() { let _ = guard.finish(); }
+                        } else if code == "create_guard_full" {
+                            s.recorder.error = Some("Core's recorder create guard is full; restart Core before recording again.".into());
+                            if let Some(guard) = s.recorder.start_guard.take() { drop(guard); }
+                        } else {
+                            // Keep the intent for the next launch; release the lock.
+                            s.recorder.start_guard = None;
+                        }
+                    }
+                }
+                s.model.bump();
+            }));
+    }
+    #[cfg(target_arch = "wasm32")]
+    { let _ = key; }
+}
+
+// --------------------------------------------------------------------------------------------- events
+
+pub fn event(s: &mut State, ev: &Value) {
+    let ty = ev.get("type").and_then(Value::as_str).unwrap_or_default();
+    if !ty.starts_with("recorder.") { return; }
+    let d = ev.get("data").cloned().unwrap_or(Value::Null);
+    let id = d.get("id").and_then(Value::as_str);
+    if let Some(id) = id {
+        if s.recorder.recording.as_deref().is_some_and(|mine| mine != id) {
+            if ty == "recorder.state" {
+                if d.get("active").and_then(Value::as_bool) == Some(true) {
+                    s.recorder.remote_active = Some(id.to_owned());
+                } else if s.recorder.remote_active.as_deref() == Some(id) {
+                    s.recorder.remote_active = None;
+                }
+                s.model.bump();
+            }
+            return;
+        }
+    }
+    match ty {
+        "recorder.state" => {
+            if let Some(state) = d.get("transcription_state").and_then(Value::as_str) { s.recorder.transcription = state.to_owned(); }
+            if let Some(off) = d.get("durable_offset").and_then(Value::as_u64) { s.recorder.durable = s.recorder.durable.max(off); }
+            if let Some(f) = d.get("final_sample_count").and_then(Value::as_u64) { s.recorder.final_samples = Some(f); }
+            if let Some(h) = d.get("holes").and_then(Value::as_u64) { s.recorder.holes = h; }
+            if let Some(m) = d.get("missing_samples").and_then(Value::as_u64) { s.recorder.missing = Some(m); }
+            apply_transcription_progress(s, &d);
+            if d.get("active").and_then(Value::as_bool) == Some(false) && s.recorder.phase == Phase::Recording {
+                s.recorder.phase = Phase::Stopped;
+                s.recorder.lease = None;
+            }
+            if let Some(reason) = d.get("reason").and_then(Value::as_str) {
+                if matches!(reason, "lease_expired" | "stream_detached") && s.recorder.phase.active() {
+                    s.recorder.error = Some(match reason { "stream_detached" => "The connection to Core was lost".into(), _ => "The recorder lost its connection to Core".into() });
+                    if s.recorder.phase == Phase::Recording { abandon(s); }
+                }
+            }
+        }
+        "recorder.segment" => apply_segment(&mut s.recorder, &d),
+        "recorder.deleted" => {
+            if let Some(id) = id {
+                if s.recorder.recording.as_deref() == Some(id) {
+                    if let Some(c) = s.recorder.capture.take() { c.stop.store(true, Ordering::SeqCst); }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(spool) = s.recorder.spool.take() { let _ = spool.discard(); }
+                    s.recorder.recording = None;
+                    s.recorder.phase = Phase::Idle;
+                    s.recorder.transcript.clear();
+                    s.recorder.error = Some("The recording was deleted.".into());
+                }
+                s.recorder.recent.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
+            }
+        }
+        _ => {}
+    }
+    s.model.bump();
+}
+
+// ----------------------------------------------------------------------------------------------- loops
+
+pub fn poll(s: &mut State) {
+    maybe_recover_pending_start(s);
+    if s.recorder.phase == Phase::Starting && s.recorder.start_key.is_some()
+        && s.recorder.retry_at > 0.0 && s.now >= s.recorder.retry_at {
+        s.recorder.retry_at = 0.0;
+        send_create(s);
+    }
+    if s.recorder.phase.active() {
+        if let (Some(current), Some(bound)) = (s.stream_id.as_deref(), s.recorder.stream.as_deref()) {
+            if current != bound { s.recorder.rebind_needed = true; }
+        }
+    }
+    if s.recorder.phase == Phase::Recording && !s.recorder.stop_requested {
+        if s.now - s.recorder.last_audio_at >= STARVATION_SECONDS && s.recorder.last_audio_at > 0.0 {
+            s.recorder.error = Some("The microphone stopped delivering audio.".into());
+            interrupt(s);
+        }
+    }
+    maybe_rebind(s);
+    maybe_heartbeat(s);
+    maybe_upload(s);
+    maybe_stop(s);
+    run_recovery_action(s);
+}
+
+pub fn load_recent(s: &mut State) {
+    net::send::<State>(&s.handle, "GET", "/api/recordings?limit=50".to_owned(), None,
+        |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
+            if let Ok(v) = r {
+                s.recorder.recent = v["recordings"].as_array().cloned().unwrap_or_default();
+                s.model.bump();
+            }
+        });
+}
+
+pub fn select_recent(s: &mut State, id: &str) {
+    s.recorder.selected_recent = Some(id.to_owned());
+    s.recorder.recording = Some(id.to_owned());
+    s.recorder.phase = Phase::Stopped;
+    s.recorder.transcript.clear();
+    refresh_state(s);
+    load_transcript(s);
+}
+
+pub fn retry_transcript(s: &mut State) {
+    let Some(id) = s.recorder.recording.clone() else { return };
+    let body = json!({"scope": "failed"});
+    net::send::<State>(&s.handle, "POST", format!("/api/recordings/{id}/transcript/retry"), Some(body),
+        |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
+            match r {
+                Ok(_) => { s.notice = Some("Retrying transcription".into()); }
+                Err(e) => { s.recorder.error = Some(e); }
+            }
+            s.model.bump();
+        });
+}
+
+pub fn request_delete(s: &mut State) {
+    let id = s.recorder.selected_recent.clone().or_else(|| s.recorder.recording.clone());
+    if let Some(id) = id { s.recorder.confirm_delete = Some(id); }
+}
+
+pub fn cancel_delete(s: &mut State) { s.recorder.confirm_delete = None; }
+
+pub fn confirm_delete(s: &mut State) {
+    let Some(id) = s.recorder.confirm_delete.take() else { return };
+    net::send::<State>(&s.handle, "DELETE", format!("/api/recordings/{id}"), None,
+        move |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
+            match r {
+                Ok(_) => {
+                    if s.recorder.recording.as_deref() == Some(id.as_str()) { s.recorder.recording = None; s.recorder.phase = Phase::Idle; }
+                    if s.recorder.selected_recent.as_deref() == Some(id.as_str()) { s.recorder.selected_recent = None; }
+                    s.recorder.recent.retain(|r| r.get("id").and_then(Value::as_str) != Some(id.as_str()));
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(store) = store() { let _ = store.remove(&id); }
+                    s.notice = Some("Recording deleted".into());
+                }
+                Err(e) => s.recorder.error = Some(e),
+            }
+            s.model.bump();
+        });
+}
+
+pub fn command(s: &mut State, id: &str, tx: &mut rune::Tx) -> bool {
     match id {
         "recorder.open" => { toggle(s); true }
         "recorder.start" => { start(s); true }
         "recorder.stop" => { stop(s); true }
         "recorder.minimize" => { minimize(s); true }
-        "recorder.copy_transcript" => { copy_transcript(s); true }
+        "recorder.copy_transcript" => { copy_transcript(s, tx); true }
         "recorder.recent" => { load_recent(s); true }
         "recorder.recover" => { recover(s); true }
+        "recorder.retry" => { retry_transcript(s); true }
+        "recorder.delete" => { request_delete(s); true }
+        "recorder.delete_confirm" => { confirm_delete(s); true }
+        "recorder.delete_cancel" => { cancel_delete(s); true }
         _ => false,
     }
 }
@@ -387,7 +1455,7 @@ fn start_web_capture(s: &mut State, stop: Arc<AtomicBool>) {
             let _ = processor.connect_with_audio_node(&context.destination());
             Ok(())
         }.await;
-        if let Err(e) = run { handle_run.update(move |s: &mut State, _| { s.recorder.phase = Phase::Failed; s.recorder.error = Some(e); s.model.bump(); }); }
+        if let Err(e) = run { handle_run.update(move |s: &mut State, _| { s.recorder.error = Some(e); interrupt(s); s.model.bump(); }); }
     });
 }
 
@@ -437,6 +1505,14 @@ impl Resampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rune-recorder-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn arbitrary_blocks_match_one_continuous_stream() {
         for rate in [8_000, 44_100, 48_000] {
@@ -448,6 +1524,7 @@ mod tests {
             assert!((actual.len() as i64 - 32_000).abs() <= 2);
         }
     }
+
     #[test]
     fn downmix_and_reject_partial_frames_without_advancing() {
         assert!(Resampler::new(48_000, 0).is_none());
@@ -455,11 +1532,99 @@ mod tests {
         assert!(converter.push(&[1.0]).is_err());
         assert_eq!(converter.push(&[1.0, -1.0, 0.5, 0.5]).unwrap(), vec![0.0, 0.5]);
     }
+
     #[test]
-    fn capture_splits_at_one_second_and_spool_owner_is_rune() {
+    fn clock_and_phase_words() {
         assert_eq!(clock(65.0), "01:05");
+        assert_eq!(clock(3_665.0), "1:01:05");
         assert!(Phase::Recording.active());
         assert_eq!(Phase::Idle.word(), "Not recording");
         assert_eq!(nexus_recorder_spool::SpoolApp::Rune.as_str(), "rune");
+    }
+
+    #[test]
+    fn pcm16_rounds_like_nsh() {
+        assert_eq!(pcm16(&[1.0, -1.0, 0.0]), vec![0xff, 0x7f, 0x00, 0x80, 0x00, 0x00]);
+        assert_eq!(pcm16(&[f32::NAN]), vec![0x00, 0x00]);
+    }
+
+    #[test]
+    fn one_hour_of_synthetic_audio_streams_through_the_durable_spool() {
+        let home = scratch("hour");
+        let store = nexus_recorder_spool::SpoolStore::new(&home).unwrap();
+        let mut spool = store.create(nexus_recorder_spool::SpoolMeta::new(
+            "b".repeat(32), "rune-test", 1, "x".repeat(43), Some("s".into()))
+            .with_app(nexus_recorder_spool::SpoolApp::Rune)).unwrap();
+        let mut accepted = 0u64;
+        let mut acked = 0u64;
+        let chunks = 3_600u64;
+        for seq in 0..chunks {
+            // One second of a generated tone, encoded and committed exactly as capture does.
+            let samples: Vec<f32> = (0..CHUNK_SAMPLES).map(|i| ((i + seq) as f32 / 97.0).sin() * 0.2).collect();
+            let body = pcm16(&samples);
+            let hash = nexus_recorder_spool::sha256_hex(&body);
+            spool.append_chunk(seq, accepted, CHUNK_SAMPLES, &body, &hash).unwrap();
+            accepted += CHUNK_SAMPLES;
+            acked = accepted;
+            spool.acknowledge(acked, seq + 1).unwrap();
+        }
+        assert_eq!(accepted, 57_600_000);
+        assert_eq!(spool.meta().durable_offset, accepted);
+        assert_eq!(spool.meta().accepted_samples, accepted);
+        assert_eq!(spool.chunks().unwrap().len(), 0);
+        drop(spool);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn interrupted_spool_reconciles_contiguous_prefix_and_reports_the_tail() {
+        let home = scratch("recover");
+        let store = nexus_recorder_spool::SpoolStore::new(&home).unwrap();
+        let id = "a".repeat(32);
+        let mut spool = store.create(nexus_recorder_spool::SpoolMeta::new(
+            id.clone(), "rune-test", 1, "x".repeat(43), Some("s".into()))
+            .with_app(nexus_recorder_spool::SpoolApp::Rune)).unwrap();
+        let first = pcm16(&vec![0.1; 16_000]);
+        let second = pcm16(&vec![-0.1; 16_000]);
+        spool.append_chunk(0, 0, 16_000, &first, &nexus_recorder_spool::sha256_hex(&first)).unwrap();
+        spool.append_chunk(1, 16_000, 16_000, &second, &nexus_recorder_spool::sha256_hex(&second)).unwrap();
+        spool.mark_interrupted(Some(40_000), Some(40_000)).unwrap();
+        drop(spool);
+        let mut reopened = store.open(&id).unwrap();
+        assert_eq!(reopened.meta().state, nexus_recorder_spool::SpoolState::Interrupted);
+        let plan = reopened.reconcile(Some(nexus_recorder_spool::ServerBaseline {
+            durable_offset: 0, next_sequence: 0, final_sample_count: None, sealed: false,
+        })).unwrap();
+        assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+        assert_eq!(plan.uploads.len(), 2);
+        assert!(plan.needs_seal);
+        assert_eq!(plan.actions().len(), 3);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn segment_revisions_replace_only_the_same_segment_and_ignore_stale_updates() {
+        let mut r = Recorder::default();
+        apply_segment(&mut r, &serde_json::json!({"segment_id": 2, "revision": 1, "start": 8000, "end": 16000, "status": "provisional", "text": "hello"}));
+        apply_segment(&mut r, &serde_json::json!({"segment_id": 1, "revision": 1, "start": 0, "end": 8000, "status": "final", "text": "first"}));
+        assert_eq!(r.transcript.len(), 2);
+        assert_eq!(r.transcript[0].text, "first", "rows are ordered by sample position");
+        apply_segment(&mut r, &serde_json::json!({"segment_id": 2, "revision": 2, "start": 8000, "end": 16000, "status": "final", "text": "hello world"}));
+        assert_eq!(r.transcript[1].text, "hello world");
+        assert!(!r.transcript[1].provisional);
+        apply_segment(&mut r, &serde_json::json!({"segment_id": 2, "revision": 1, "start": 8000, "end": 16000, "status": "provisional", "text": "old"}));
+        assert_eq!(r.transcript[1].text, "hello world", "a stale revision cannot replace newer text");
+    }
+
+    #[test]
+    fn pending_start_is_persisted_before_create_and_recovered_by_key() {
+        let home = scratch("pending");
+        let store = nexus_recorder_spool::SpoolStore::new(&home).unwrap();
+        let guard = store.begin_pending_start_as(nexus_recorder_spool::SpoolApp::Rune, "rk-abc",
+            nexus_recorder_spool::Secret::new("x".repeat(43)), "rune-test", None).unwrap();
+        assert_eq!(store.pending_start_ids().unwrap(), vec!["rk-abc".to_owned()]);
+        guard.finish().unwrap();
+        assert!(store.pending_start_ids().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(home);
     }
 }
