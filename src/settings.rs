@@ -146,11 +146,38 @@ fn save_text(s: &mut State, id: &str) {
 pub fn load(s: &mut State) {
     s.settings_text.clear();
     app::load_config(s);
-    for (key, path) in [("provider", "/api/provider"), ("services", "/api/services"), ("voice", "/api/voice"), ("info", "/api/info")] {
+    for (key, path) in [("provider", "/api/provider"), ("services", "/api/services"), ("voice", "/api/voice"), ("browser", "/api/browser"), ("info", "/api/info")] {
         net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert(key, v); } });
     }
     let project = s.project.clone().unwrap_or_default();
     net::send(&s.handle, "GET", format!("/api/agent?project={project}"), None, |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert("agents", v); } });
+}
+
+pub fn refresh_status(s: &mut State, event: &str) {
+    let (key, path) = if event == "voice.progress" { ("voice", "/api/voice") } else { ("browser", "/api/browser") };
+    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert(key, v); } });
+}
+
+fn action_request(id: &str) -> Option<(&'static str, &'static str)> {
+    Some(match id {
+        "browser.download" => ("POST", "/api/browser/install"),
+        "browser.clear" => ("POST", "/api/browser/clear"),
+        "dictation.stt_download" => ("POST", "/api/voice/stt/download"),
+        "dictation.stt_remove" => ("DELETE", "/api/voice/stt"),
+        "dictation.tts_download" => ("POST", "/api/voice/tts/download"),
+        "dictation.tts_remove" => ("DELETE", "/api/voice/tts"),
+        _ => return None,
+    })
+}
+
+fn perform_action(s: &mut State, id: &str) {
+    let Some((method, path)) = action_request(id) else { return };
+    let event = if id.starts_with("browser.") { "browser.install" } else { "voice.progress" };
+    s.settings_confirm = None;
+    net::send(&s.handle, method, path, (method == "POST").then(|| json!({})), move |s: &mut State, result, _| {
+        match result { Ok(_) => s.notice = Some("Settings action started.".into()), Err(e) => s.notice = Some(e) }
+        refresh_status(s, event);
+    });
 }
 
 /// The value a choice or toggle row shows, as one of its options.
@@ -205,7 +232,8 @@ fn wired(id: &str) -> bool {
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list"
         | "tools.search_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon"
-        | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start")
+        | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
+        | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
 }
 
 fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
@@ -251,6 +279,8 @@ fn info(s: &State, id: &str) -> String {
             d("voice").map(|v| format!("{} · {} · {}", v[k]["repo"].as_str().unwrap_or("?"), v[k]["state"].as_str().unwrap_or("?"),
                 crate::fmt::count(v[k]["size"].as_u64().unwrap_or(0)) + "B")).unwrap_or_else(|| "reading…".into())
         }
+        "browser.chromium" => d("browser").map(|v| format!("{} {}", v["install"]["state"].as_str().unwrap_or("unknown"), v["install"]["version"].as_str().unwrap_or(""))).unwrap_or_else(|| "reading…".into()),
+        "browser.status" => d("browser").map(|v| if v["ok"] == true { "ready".to_owned() } else { format!("not ready · {}", v["problems"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" · ")) }).unwrap_or_else(|| "reading…".into()),
         "about.versions" => format!("Rune client {} · Core {}", env!("CARGO_PKG_VERSION"),
             d("info").and_then(|v| v["version"].as_str().map(str::to_owned)).unwrap_or_else(|| "?".into())),
         "about.daemon" => d("info").map(|v| format!("{} · pid {} · {}", v["url"].as_str().unwrap_or("?"), v["pid"], v["home"].as_str().unwrap_or("?")))
@@ -287,6 +317,19 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens) -> El {
         }
         ("keybindings.list", _) => keymap_table(t),
         (_, "action") => {
+            if action_request(id).is_some() {
+                let rid = id.to_owned();
+                if s.settings_confirm.as_deref() == Some(id) {
+                    let confirm_id = rid.clone();
+                    let label = if id == "browser.clear" { "Delete the Nexus browser's sign-ins, cookies and history?" } else if id == "browser.download" { "Download about 200 MB to Core's machine?" } else if id.ends_with("remove") { "Remove this model from Core's Hugging Face cache?" } else { "Download this model to Core's Hugging Face cache?" };
+                    return col().gap(6.0).child(text(label).font(META).color(t.secondary).wrap())
+                        .child(row().gap(6.0).child(el().h(28.0).px(8.0).center().role("button").label("Cancel").hover_fill(t.hover).child(text("Cancel").font(BASE).color(t.text)).on_press(|s: &mut State| s.settings_confirm = None))
+                            .child(el().h(28.0).px(8.0).center().role("button").label("Confirm").hover_fill(t.hover).child(text("Confirm").font(BASE).color(t.text)).on_press(move |s: &mut State| perform_action(s, &confirm_id))));
+                }
+                return el().h(28.0).px(12.0).center().radius(3.0).border(1.0, t.border).hover_fill(t.hover).role("button")
+                    .label(r["label"].as_str().unwrap_or_default().to_owned()).child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE).color(t.text))
+                    .on_press(move |s: &mut State| s.settings_confirm = Some(rid.clone()));
+            }
             let cmd = r["command"].as_str().unwrap_or_default().to_owned();
             let ok = commands::implemented(&cmd);
             el().h(28.0).px(12.0).center().radius(3.0).border(1.0, t.border).role("button").label(r["label"].as_str().unwrap_or_default().to_owned())
@@ -470,5 +513,12 @@ mod tests {
     fn editable_text_maps_to_core_types() {
         assert_eq!(text_value("context.title_models", "a/b, c/d, ,"), json!(["a/b", "c/d"]));
         assert_eq!(text_value("manager.model", " a/b "), json!("a/b"));
+    }
+
+    #[test]
+    fn settings_actions_use_core_endpoints() {
+        assert_eq!(action_request("browser.clear"), Some(("POST", "/api/browser/clear")));
+        assert_eq!(action_request("dictation.tts_remove"), Some(("DELETE", "/api/voice/tts")));
+        assert_eq!(action_request("unknown"), None);
     }
 }

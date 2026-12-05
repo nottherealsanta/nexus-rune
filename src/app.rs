@@ -104,6 +104,7 @@ pub struct State {
     pub config: Option<Value>,
     pub settings_data: HashMap<&'static str, Value>,
     pub settings_text: HashMap<String, TextEdit>,
+    pub settings_confirm: Option<String>,
     pub saved_prefs: String,
     pub palette: Option<crate::commands::Palette>,
     pub rename: Option<(String, TextEdit)>,
@@ -173,6 +174,7 @@ impl State {
             config: None,
             settings_data: HashMap::new(),
             settings_text: HashMap::new(),
+            settings_confirm: None,
             saved_prefs: String::new(),
             palette: None,
             rename: None,
@@ -265,6 +267,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             let stuck = sel.clone().filter(|id| s.model.busy(id));
             if let Applied::Resync(_) = s.model.apply(&v) { s.resync.store(true, Ordering::SeqCst); }
             let ty = v.get("type").and_then(Value::as_str).unwrap_or("");
+            if ty == "voice.progress" || ty == "browser.install" { crate::settings::refresh_status(s, ty); }
             let owner = v.get("session_id").and_then(Value::as_str);
             if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); }
             // Sessions shown in other groups follow their messages too.
