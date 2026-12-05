@@ -63,6 +63,8 @@ pub struct State {
     pub inspector: Option<crate::inspector::Inspector>,
     /// The first-run tour.
     pub onboarding: crate::onboarding::Onboarding,
+    /// The Manager's desktop dropdown, its typed call and card.
+    pub manager_ui: crate::manager::ManagerUi,
     pub inspector_q: TextEdit,
     pub inspector_types: TextEdit,
     /// The right sidebar (session info), the notifications list and the group menu.
@@ -188,6 +190,7 @@ impl State {
             resources: Default::default(),
             inspector: None,
             onboarding: Default::default(),
+            manager_ui: Default::default(),
             inspector_q: TextEdit::new(""),
             inspector_types: TextEdit::new(""),
             usage: None,
@@ -375,6 +378,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 }
             }
             crate::phone::manager_event(s, &v);
+            crate::manager::event(s, &v);
             if ty.starts_with("input.") { if let Some(o) = owner.map(str::to_owned) { crate::compose::load_inputs(s, &o); } }
             // Follow the end of the timeline while the open session works.
             if stuck.is_some() { tx.scroll_to_bottom("timeline"); }
@@ -563,7 +567,9 @@ pub fn toggle_settings(s: &mut State, section: Option<&str>) {
 }
 
 pub fn load_manager(s: &mut State) {
-    net::send(&s.handle, "GET", "/api/manager", None, |s: &mut State, r, _| { if let Ok(v) = r { s.manager = Some(v); } });
+    net::send(&s.handle, "GET", "/api/manager", None, |s: &mut State, r, _| {
+        if let Ok(v) = r { s.manager = Some(v); crate::manager::sync_status(s); }
+    });
 }
 
 pub fn load_config(s: &mut State) {
@@ -719,6 +725,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ptt_key_down(s, ev, tx) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
+        if s.manager_ui.consent.is_some() { crate::manager::consent_answer(s, false); return true; }
+        if s.manager_ui.open { crate::manager::close(s); return true; }
         if s.onboarding.open && s.provider_detail.is_none() {
             if s.onboarding.pick.take().is_some() { return true; }
             crate::onboarding::back(s);

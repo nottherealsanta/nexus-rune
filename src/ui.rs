@@ -62,6 +62,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::commands::palette(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
     crate::inspector_ui::dialog(s, k, t, &mut layer);
+    crate::manager_ui::stage(s, k, t, (w, h), &mut layer);
     crate::row_menu::view(s, t, (w, h), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     crate::git_actions::dialogs(s, k, t, &mut layer);
@@ -120,9 +121,12 @@ fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
     let unread = s.model.unread.len();
     if unread > 0 { right = right.child(text_button("notifications", format!("● {unread}"), t.info, "notifications.open")); }
     let manager_on = s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false);
-    right = right.child(text_button("manager", "Manager".into(), if manager_on { t.info } else { t.muted }, "manager.header"))
-        .child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, s.right_open, t).key("right")
-            .on_press(|s: &mut State| s.right_open = !s.right_open));
+    if manager_on {
+        let active = s.manager_ui.open || s.manager_ui.call.is_some();
+        right = right.child(text_button("manager", if active { "Manager ●".into() } else { "Manager".into() }, if active { t.info } else { t.muted }, "manager.header"));
+    }
+    right = right.child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, s.right_open, t).key("right")
+        .on_press(|s: &mut State| s.right_open = !s.right_open));
     row().w_full().h(TOP_H).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border).window_drag()
         .pl(if inset > 0.0 { inset + 8.0 } else { 0.0 })
         .child(left.key("left"))

@@ -208,6 +208,22 @@ fn onboarding_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// A Manager with an active call, an approval card, a debug session and a typed start.
+fn manager_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/manager") => Some(r#"{"enabled":true,"session_id":"mgr1","consent":{"provider":"copilot","version":"v2","required":false,"accepted_at":1.0,"notice":""},
+            "call":{"call_id":"call1","holder":"tui","phase":"idle","error":null,
+                    "card":{"id":"card1","type":"approval","focused":true,"handle":"auth","summary":"Run the tests","detail":"+ npm test\n- old test","clipped":false}}}"#.into()),
+        Some("/api/manager/start") => Some(r#"{"call_id":"call1"}"#.into()),
+        Some("/api/manager/say") => Some(r#"{}"#.into()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages":[{"id":"m1","seq":1,"role":"user","origin":"manager","created":2.0,"parts":[{"type":"text","text":"the manager sent this"}]},
+                        {"id":"m2","seq":2,"role":"assistant","created":3.0,"parts":[{"type":"text","text":"reply"}]}],
+            "messages_more":false,"turns":[],"starting":null}).to_string()),
+        _ => body(path, d),
+    }
+}
+
 type Deleted = Arc<Mutex<HashSet<String>>>;
 type Body = fn(&str, &Deleted) -> Option<String>;
 type Log = Arc<Mutex<Vec<String>>>;
@@ -260,8 +276,12 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
         let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
         return;
     }
+    if method == "POST" && path.starts_with("/api/manager/") && path != "/api/manager/start" && path != "/api/manager/say" {
+        let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+        return;
+    }
     if path.starts_with("/api/event") {
-        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {}\n\n");
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"stream-smoke\"}\n\n");
         return;
     }
     match serve(path, &deleted) {
@@ -443,7 +463,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("manager-") { manager_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -935,4 +955,36 @@ fn the_browser_step_shows_core_status_and_retry() {
     assert!(r.keyed("onboarding-browser-retry"), "{:?}", r.texts());
     assert!(r.texts().contains(&"ready"), "{:?}", r.texts());
     assert!(r.texts().iter().any(|x| x.contains("Nexus Chromium")), "{:?}", r.texts());
+}
+
+// ------------------------------------------------------------------------------------------- manager
+
+#[test]
+fn the_manager_dropdown_shows_the_caption_card_and_via_manager() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"}]"#;
+    let r = run_client("manager-dropdown", "1200x800", Some("s1"), Some(script), "3.5");
+    for key in ["manager-dropdown", "manager-caption", "manager-field", "manager-open-session", "manager-card", "manager-card-dismiss"] {
+        assert!(r.keyed(key), "missing {key}");
+    }
+    let t = r.texts();
+    assert!(t.contains(&"Run the tests") && t.iter().any(|x| x.contains("npm test")), "{t:?}");
+    assert!(t.iter().any(|x| x.contains("via Manager")), "the manager message is not labelled: {t:?}");
+}
+
+#[test]
+fn typing_to_the_manager_starts_the_typed_call_and_says_the_line() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"tap","key":"manager-field"},
+        {"t":3.5,"type":"type","text":"hello manager"},{"t":4.1,"type":"key","name":"Enter"}]"#;
+    let r = run_client("manager-say", "1200x800", Some("s1"), Some(script), "5");
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/say"), "{:?}", r.log);
+    assert!(r.texts().iter().any(|x| x.contains("hello manager")), "{:?}", r.texts());
+}
+
+#[test]
+fn a_card_can_be_dismissed_from_the_dropdown() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.2,"type":"tap","key":"manager-card-dismiss"}]"#;
+    let r = run_client("manager-dismiss", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/card/dismiss"), "{:?}", r.log);
+    assert!(!r.keyed("manager-card"), "the card is still shown");
 }

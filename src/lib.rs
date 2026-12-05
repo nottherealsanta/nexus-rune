@@ -15,6 +15,8 @@ pub mod inspector_ui;
 #[cfg(target_os = "ios")]
 mod ios_scene;
 pub mod layout;
+pub mod manager;
+pub mod manager_ui;
 pub mod model;
 pub mod net;
 pub mod onboarding;

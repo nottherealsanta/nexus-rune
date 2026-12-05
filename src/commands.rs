@@ -176,7 +176,7 @@ const IMPLEMENTED: &[&str] = &[
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
-    "notifications.mark_all_read", "manager.header", "manager.open_session", "app.usage", "voice.dictate",
+    "notifications.mark_all_read", "manager.header", "manager.open_session", "manager.card_dismiss", "app.usage", "voice.dictate",
     "project.add", "project.remove", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
@@ -260,11 +260,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             s.model.unread.clear();
             s.model.bump();
         }
-        "manager.header" => app::toggle_settings(s, Some("manager")),
-        "manager.open_session" => {
-            let mid = s.manager.as_ref().and_then(|m| m.get("session_id").or_else(|| m.pointer("/call/session_id")).and_then(Value::as_str).map(str::to_owned));
-            match mid { Some(m) => app::open_session(s, m), None => s.notice = Some("The Manager has no session yet.".into()) }
-        }
+        "manager.header" | "manager.open_session" | "manager.card_dismiss" => { crate::manager::command(s, id, tx); }
         "session.rename" => if let Some(id) = sel {
             let title = s.model.sessions.get(&id).map(|x| x.title.clone()).unwrap_or_default();
             s.rename = Some((id, TextEdit::new(title)));
