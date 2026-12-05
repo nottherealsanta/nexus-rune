@@ -85,6 +85,15 @@ fn ctx_body(path: &str) -> Option<String> {
     }
 }
 
+/// A Markdown file Core can read and write, for the Files editor.
+fn edit_body(path: &str) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/project/p1/files") => Some(r#"{"entries":[{"name":"src","kind":"directory"},{"name":"README.md","kind":"file"}]}"#.into()),
+        Some("/api/project/p1/file") => Some(r##"{"content":"# Title\nhello world\nhello again\n","revision":"rev1"}"##.into()),
+        _ => body(path),
+    }
+}
+
 fn image_timeline_body(path: &str) -> Option<String> {
     if path.split('?').next() == Some("/api/session/s1/open") {
         return Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(), "messages":[
@@ -308,7 +317,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("image-") { image_timeline_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -578,4 +587,38 @@ fn changing_the_agent_of_an_open_session_confirms_a_cold_cache_first() {
     assert!(t.contains(&"Switch agent"), "{t:?}");
     assert!(t.iter().any(|x| x.contains("The next request starts cold: about 4321 cached tokens")), "{t:?}");
     assert!(!r.log.iter().any(|l| l == "POST /api/session/s1/agent"), "nothing is switched before the user confirms");
+}
+
+const OPEN_README: &str = r#"{"t":1.0,"type":"tap","key":"Files"},{"t":1.6,"type":"tap","key":"README.md"},{"t":2.2,"type":"tap","key":"preview"}"#;
+
+#[test]
+fn editing_a_file_marks_it_modified_and_save_writes_it_back_with_the_revision() {
+    let script = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"editor:README.md"}},{{"t":3.2,"type":"type","text":"XY"}},{{"t":4.0,"type":"tap","key":"save"}}]"#);
+    let r = run_client("edit-save", "1200x800", Some("s1"), Some(&script), "5.5");
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/project/p1/file?path=README.md")), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l.starts_with("PUT /api/project/p1/file?path=README.md")), "saved: {:?}", r.log);
+    // After the save the buffer is clean again: no modified marker.
+    let t = r.texts();
+    assert!(!t.iter().any(|x| x.contains("● modified")), "{t:?}");
+    assert!(t.contains(&"README.md"), "{t:?}");
+}
+
+#[test]
+fn a_dirty_editor_shows_the_marker_and_the_find_bar_counts_matches() {
+    let script = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"editor:README.md"}},{{"t":3.2,"type":"type","text":"Z"}},{{"t":3.8,"type":"key","name":"f","cmd":true}},{{"t":4.3,"type":"type","text":"hello"}}]"#);
+    let r = run_client("edit-find", "1200x800", Some("s1"), Some(&script), "6");
+    let t = r.texts();
+    assert!(t.contains(&"● modified"), "{t:?}");
+    assert!(t.contains(&"● README.md"), "the tab carries the dirty marker: {t:?}");
+    assert!(r.keyed("file-find"), "the find bar is open");
+    assert!(t.contains(&"1 of 2"), "{t:?}");
+}
+
+#[test]
+fn closing_a_file_with_unsaved_text_asks_first() {
+    let script = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"editor:README.md"}},{{"t":3.2,"type":"type","text":"Z"}},{{"t":3.8,"type":"key","name":"p","cmd":true}},{{"t":4.3,"type":"type","text":"Close editor"}},{{"t":4.9,"type":"key","name":"Enter"}}]"#);
+    let r = run_client("edit-close", "1200x800", Some("s1"), Some(&script), "6.5");
+    let t = r.texts();
+    assert!(t.contains(&"Unsaved changes"), "{t:?}");
+    assert!(t.iter().any(|x| x.contains("has changes that are not saved")), "{t:?}");
 }

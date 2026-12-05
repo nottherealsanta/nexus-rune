@@ -27,7 +27,7 @@ const TOP_H: f32 = 48.0;
 const RAIL_W: f32 = 40.0;
 const LEFT_W: f32 = 272.0;
 const STRIP_H: f32 = 32.0;
-const COLUMN: f32 = 946.0;
+pub const COLUMN: f32 = 946.0;
 
 pub const BASE: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
 pub const BASE_MED: TextStyle = TextStyle::new(14.0, 500.0).lh(20.0);
@@ -334,40 +334,12 @@ fn group_body(s: &State, gi: usize, k: &Kit, t: &Tokens, dark: bool) -> El {
             Some(_) => col().grow(1.0).w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)),
             None => col().grow(1.0).w_full().items_center().padding(24.0).child(text("Shown in the focused group.").font(BASE).color(t.muted)),
         },
-        Some(Tab::File(path)) => file_view(s, path, k, t, dark),
+        Some(Tab::File(path)) => crate::editor::view(s, path, k, t, dark),
         Some(Tab::Diff(path)) => diff_tab(s, path, t),
         Some(Tab::Terminal(id)) => crate::terminal_ui::view(s, id, k, t, dark),
         None if focused => col().grow(1.0).min_h(0.0).w_full().child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
         None => col().grow(1.0).w_full().items_center().justify_center().child(text("No open tabs").font(META).color(t.muted)),
     }
-}
-
-fn file_view(s: &State, path: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
-    let head = row().key("head").w_full().h(32.0).px(16.0).gap(8.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .child(text(path.to_owned()).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0))
-        .child(text("read only").font(META).color(t.faint));
-    let body = match s.docs.files.get(path) {
-        None => text("Loading…").font(BASE).color(t.muted).padding(16.0),
-        Some(Err(e)) => text(e.clone()).font(BASE).color(t.error).padding(16.0).wrap(),
-        Some(Ok(content)) if path.ends_with(".md") && !s.toggled.contains(&format!("source:{path}")) => {
-            col().w_full().items_center().px(32.0).py(20.0).child(col().w_full().max_w(COLUMN)
-                .child(Markdown::new(content.clone()).style(prose(dark).clone()).selectable(true).wrap_code(true).build(k).w_full()))
-        }
-        Some(Ok(content)) => {
-            let lines: Vec<&str> = content.lines().collect();
-            let width = lines.len().to_string().len();
-            let numbered: String = lines.iter().take(20_000).enumerate().map(|(i, l)| format!("{:>width$}  {l}\n", i + 1)).collect();
-            col().w_full().padding(16.0).child(text(numbered).font(MONO).color(t.text).selectable(true))
-        }
-    };
-    let mut head = head;
-    if path.ends_with(".md") {
-        let key = format!("source:{path}");
-        let on = s.toggled.contains(&key);
-        head = head.child(el().key("preview").h(24.0).px(8.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Toggle Markdown preview")
-            .child(text(if on { "preview" } else { "source" }).font(META).color(t.secondary)).on_press(move |s: &mut State| s.toggle(&key)));
-    }
-    col().grow(1.0).min_h(0.0).w_full().child(head).child(col().key(format!("file:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
 }
 
 fn diff_tab(s: &State, path: &str, t: &Tokens) -> El {
@@ -430,7 +402,10 @@ fn tab_strip(s: &State, gi: usize, k: &Kit, t: &Tokens) -> El {
                     else { text("·").font(BASE).color(t.muted) };
                 (title, st)
             }
-            Tab::File(p) => (p.rsplit('/').next().unwrap_or(p).to_owned(), glyph(&ic::FILES, 12.0, t.muted)),
+            Tab::File(p) => {
+                let dirty = s.editor.bufs.get(p).is_some_and(|b| b.dirty());
+                (format!("{}{}", if dirty { "● " } else { "" }, p.rsplit('/').next().unwrap_or(p)), glyph(&ic::FILES, 12.0, t.muted))
+            }
             Tab::Diff(p) => (format!("{} (diff)", p.rsplit('/').next().unwrap_or(p)), glyph(&ic::BRANCH, 12.0, t.muted)),
             Tab::Terminal(id) => (m_term_title(s, id), terminal_status(s, id, focused && active, t)),
         };

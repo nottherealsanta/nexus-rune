@@ -245,6 +245,7 @@ fn follow(s: &mut State) {
     }
     s.peers.retain(|id, _| s.layout.groups.iter().any(|g| g.active_tab() == Some(&Tab::Session(id.clone()))));
     crate::terminal::sync(s);
+    crate::editor::forget_unused(s);
 }
 
 /// Close a tab; an emptied group closes too unless it is the last. A terminal tab ends its terminal (asking
@@ -254,7 +255,21 @@ pub fn close(s: &mut State, group: usize, tab: usize) {
         crate::terminal::request_close(s, &id);
         return;
     }
+    if let Some(Tab::File(path)) = s.layout.groups.get(group).and_then(|g| g.tabs.get(tab)).cloned() {
+        // Another group showing the same file keeps its buffer; the last tab asks first when there is unsaved text.
+        let shown_elsewhere = s.layout.groups.iter().enumerate().any(|(gi, g)| g.tabs.iter().enumerate().any(|(ti, t)| *t == Tab::File(path.clone()) && (gi, ti) != (group, tab)));
+        if !shown_elsewhere && !crate::editor::may_close(s, &path) { return; }
+    }
     close_tab(s, group, tab);
+}
+
+/// Close every tab of a file once the user agreed to discard its unsaved text.
+pub fn close_file(s: &mut State, path: &str) {
+    let tab = Tab::File(path.to_owned());
+    while let Some((gi, ti)) = s.layout.groups.iter().enumerate().find_map(|(gi, g)| g.tabs.iter().position(|t| *t == tab).map(|ti| (gi, ti))) {
+        close_tab(s, gi, ti);
+    }
+    s.editor.bufs.remove(path);
 }
 
 fn close_tab(s: &mut State, group: usize, tab: usize) {
@@ -324,6 +339,8 @@ pub fn split(s: &mut State, column: bool) {
 
 /// Close the focused group; its tabs go away with it (sessions keep running).
 pub fn close_group(s: &mut State) {
+    let dirty = s.layout.focused().tabs.iter().find_map(|t| match t { Tab::File(p) if s.editor.bufs.get(p).is_some_and(|b| b.dirty()) => Some(p.clone()), _ => None });
+    if let Some(p) = dirty { s.notice = Some(format!("“{p}” has unsaved changes: save or close it first.")); return; }
     if s.layout.close_focused_group() { follow(s); }
 }
 
@@ -359,6 +376,7 @@ pub fn load_file(s: &mut State, path: String) {
     let mut q = format!("/api/project/{project}/file?path={}", crate::panes::encode(&path));
     if let Some(sid) = s.model.selected() { q.push_str(&format!("&session={sid}")); }
     net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
+        crate::editor::loaded(s, path.clone(), &r);
         s.docs.files.insert(path, r.map(|v| v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned()));
         s.model.bump();
     });

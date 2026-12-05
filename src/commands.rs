@@ -133,6 +133,9 @@ fn term(s: &State, t: &str) -> bool {
         "project.can_move_down" => s.project.as_ref().is_some_and(|p| m.ordered_projects().last().is_some_and(|f| &f.id != p)),
         "layout.has_left" | "layout.has_up" => s.layout.focused > 0,
         "layout.has_right" | "layout.has_down" => s.layout.focused + 1 < s.layout.groups.len(),
+        "panel.file" => crate::editor::active_path(s).is_some(),
+        "editor.dirty" => crate::editor::active_path(s).and_then(|p| s.editor.bufs.get(&p).map(|b| b.dirty())).unwrap_or(false),
+        "editor.markdown" => crate::editor::active_path(s).is_some_and(|p| crate::editor::is_markdown(&p)),
         "terminal.open" => crate::terminal::any_open(s),
         "terminal.selected" => crate::terminal::active_id(s).is_some(),
         "terminal.controlled" => crate::terminal::active_id(s).is_some_and(|id| s.terms.items.get(&id).is_some_and(|t| t.controlled)),
@@ -174,7 +177,7 @@ const IMPLEMENTED: &[&str] = &[
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
     "notifications.mark_all_read", "manager.header", "manager.open_session", "app.usage", "voice.dictate",
     "project.add", "project.remove", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
-    "terminal.acquire", "terminal.release", "terminal.copy",
+    "terminal.acquire", "terminal.release", "terminal.copy", "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
 ];
 
 pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
@@ -220,6 +223,11 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
                 crate::layout::activate(s, g, next);
             }
         }
+        "editor.save" => if let Some(p) = crate::editor::active_path(s) { crate::editor::save(s, &p) },
+        "editor.find" => crate::editor::open_find(s, tx),
+        "editor.reload" => if let Some(p) = crate::editor::active_path(s) { crate::editor::reload(s, &p) },
+        "editor.preview" => if let Some(p) = crate::editor::active_path(s) { s.toggle(&format!("source:{p}")); s.editor.find = None; },
+        "editor.close" => { let g = s.layout.focused; if let Some(t) = s.layout.focused().active { crate::layout::close(s, g, t); } }
         "terminal.open" => crate::terminal::open(s, tx),
         "terminal.new" => crate::terminal::new_tab(s, tx),
         "terminal.rename" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::begin_rename(s, &t, tx) },
@@ -344,7 +352,9 @@ pub fn reserved_in_terminal(ev: &KeyEvent) -> bool {
 
 /// A global key from the manifest's `nsh` column, when no overlay or field took it first.
 pub fn dispatch_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let hit = all().iter().find(|c| c.context == "global" && c.key.iter().chain(&c.aliases).any(|k| chord_matches(k, ev)));
+    // The editor's keys (save, find, preview) act while a file tab is the focused group's.
+    let in_file = crate::editor::active_path(s).is_some();
+    let hit = all().iter().find(|c| (c.context == "global" || (in_file && c.context == "editor")) && c.key.iter().chain(&c.aliases).any(|k| chord_matches(k, ev)));
     match hit {
         Some(c) if implemented(&c.id) => { let id = c.id.clone(); run(s, &id, tx); true }
         _ => false,
@@ -425,7 +435,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // -------------------------------------------------------------------------------- rename / confirm
 
-pub enum ConfirmRun { DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String) }
+pub enum ConfirmRun { DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String) }
 
 pub struct Confirm {
     pub title: String,
@@ -473,6 +483,7 @@ fn commit_confirm(s: &mut State) {
         ConfirmRun::RemoveProject(id) => net::send(&s.handle, "DELETE", format!("/api/project/{id}"), None, report),
         ConfirmRun::CloseTerminal(id) => crate::terminal::terminate(s, &id),
         ConfirmRun::Switch(kind, value) => pickers::apply_now(s, kind, value),
+        ConfirmRun::DiscardFile(path) => crate::layout::close_file(s, &path),
     }
 }
 
