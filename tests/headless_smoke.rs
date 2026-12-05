@@ -157,6 +157,18 @@ fn edit_scroll_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// Queued and steering pending inputs, plus the held state, for the phone's pending stack.
+fn pending_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/session/s1/input") => Some(r#"{"inputs":[
+            {"id":"p1","mode":"queue","origin":"user","parts":[{"type":"text","text":"first queued message"}]},
+            {"id":"p2","mode":"queue","parts":[{"type":"text","text":"a second queued message"}]}
+        ],"held":true}"#.into()),
+        Some("/api/session/s3/input") => Some(r#"{"inputs":[],"held":false}"#.into()),
+        _ => phone_body(path, d),
+    }
+}
+
 fn layout_file_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/project/p1/files") | Some("/api/project/p1/file") => edit_body(path, d),
@@ -728,7 +740,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -738,7 +750,8 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     cmd.args(["--realtime", "--at", at, "--size", size, "--snap"]).arg(&snap).arg("--tree").arg(&tree);
     if let Some(s) = script {
         let file = dir.join("script.json");
-        std::fs::write(&file, s).unwrap();
+        // `__CORE__` is this run's fake Core address (the Connect screen's success path).
+        std::fs::write(&file, s.replace("__CORE_HOST__", url.strip_prefix("http://").unwrap_or(&url)).replace("__CORE__", &url)).unwrap();
         cmd.arg("--script").arg(file);
     }
     cmd.env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir);
@@ -860,6 +873,51 @@ fn a_multiline_phone_composer_keeps_nsh_24px_between_lines() {
     let input = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("input")).expect("composer input");
     let h = input["rect"][3].as_f64().unwrap_or_default();
     assert!((h - 72.0).abs() < 1.0, "three lines are {h} high, expected 72 (3 × 24)");
+}
+
+#[test]
+fn the_phone_pending_stack_uses_44pt_rows_and_actions() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"composer"}]"#;
+    let r = run_client("pending-phone", "390x844", Some("s1"), Some(script), "2");
+    assert!(r.texts().iter().any(|t| t.contains("first queued message")), "{:?}", r.texts());
+    let row = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("p1")).expect("pending row");
+    assert!(row["rect"][3].as_f64().unwrap_or_default() >= 43.5, "pending row is too short: {row}");
+    let remove = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("Remove")).expect("Remove action");
+    assert!(remove["rect"][2].as_f64().unwrap_or_default() >= 43.5 && remove["rect"][3].as_f64().unwrap_or_default() >= 43.5,
+        "pending action is not a 44 pt target: {remove}");
+    let next = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("send-next")).expect("Send next");
+    assert!(next["rect"][3].as_f64().unwrap_or_default() >= 43.5, "Send next is not a 44 pt target: {next}");
+}
+
+#[test]
+fn the_phone_settings_offer_the_connect_pairing_screen() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"core-connect"}]"#;
+    let r = run_client("phone-connect-open", "390x844", None, Some(script), "2.6");
+    for key in ["phone-connect", "connect-steps", "connect-paste", "connect-link", "connect-submit", "connect-manual-toggle", "connect-cancel"] {
+        assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
+    }
+    let t = r.texts();
+    assert!(t.contains(&"Connect to Nexus") && t.contains(&"nexus pair"), "{t:?}");
+    assert!(!r.keyed("tabs"), "the Connect screen replaces the tabs");
+}
+
+#[test]
+fn a_typed_core_address_is_checked_saved_and_used() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.6,"type":"tap","key":"core-connect"},{"t":2.2,"type":"tap","key":"connect-link"},{"t":2.7,"type":"type","text":"__CORE_HOST__"},{"t":4.0,"type":"key","name":"Enter"}]"#;
+    let r = run_client("phone-connect-core", "390x844", None, Some(script), "10");
+    // The probe went to the entered address; the Connect screen closed and the tabs are back.
+    assert!(r.log.iter().filter(|l| l.as_str() == "GET /api/info").count() >= 2, "the entered Core was not checked: {:?}", r.log);
+    let submit = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("connect-submit"));
+    assert!(!r.keyed("phone-connect"), "the Connect screen stayed open: {:?} submit={submit:?}", r.texts());
+    assert!(r.keyed("tabs"), "the phone did not return to its tabs");
+}
+
+#[test]
+fn a_bad_core_address_shows_the_connect_problem_and_retry() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.6,"type":"tap","key":"core-connect"},{"t":2.2,"type":"tap","key":"connect-link"},{"t":2.7,"type":"type","text":"127.0.0.1:9"},{"t":4.0,"type":"key","name":"Enter"}]"#;
+    let r = run_client("phone-connect-bad", "390x844", None, Some(script), "8");
+    assert!(r.keyed("connect-error") && r.keyed("connect-retry"), "no problem card: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("Cannot reach this Core")), "{:?}", r.texts());
 }
 
 #[test]
