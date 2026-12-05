@@ -241,7 +241,8 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
         .font(META).color(t.muted).key("manager-hints"));
     let field = TextInput::new(&s.manager_ui.field).plain().placeholder("Tell the Manager…").label("Tell the Manager").text_style(BASE)
         .on_edit(|s: &mut State| &mut s.manager_ui.field)
-        .on_submit(|s: &mut State, _| manager::say(s))
+        .on_focus_change(|s: &mut State, focused, _| s.manager_ui.field_focused = focused)
+        .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "manager.field", ev, tx))
         .build(k).key("manager-field").autofocus().w_full();
     let connected = manager::voice_connected(s) || s.manager_ui.voice_connecting;
     let mut voice = row().w_full().gap(6.0).center_y()
@@ -259,9 +260,16 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
     }
     buttons = buttons.child(el().grow(1.0))
         .child(action("Open Manager session", "manager-open-session", t).on_press_tx(|s: &mut State, tx: &mut Tx| { crate::manager::command(s, "manager.open_session", tx); }));
+    let scroll = s.manager_ui.details_scroll.clone();
     let panel = col().key("manager-dropdown").w(width).absolute(win.0 - width - 12.0, top).max_h(max_h)
         .padding(14.0).gap(8.0).radius(6.0).fill(t.raised).border(1.0, t.border_strong)
-        .child(col().w_full().max_h((max_h - 190.0).max(80.0)).scroll(ScrollSpec::default()).child(body))
+        .focusable(true).on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
+            crate::commands::dispatch_context_key(s, "manager.focused", ev, tx)
+                || crate::commands::dispatch_context_key(s, "manager.card", ev, tx)
+                || crate::commands::dispatch_context_key(s, "manager.listening", ev, tx)
+        })
+        .child(col().key("manager-details").w_full().max_h((max_h - 190.0).max(80.0)).scroll(ScrollSpec::default())
+            .on_scroll_offset(move |p| scroll.set((p.offset[1], p.max[1]))).child(body))
         .child(field)
         .child(voice)
         .child(buttons);

@@ -62,6 +62,7 @@ pub struct State {
     pub resources: crate::resources::Resources,
     /// The read-only session inspector and its inline search and event-type filters.
     pub inspector: Option<crate::inspector::Inspector>,
+    pub projects_overview: Option<crate::projects_overview::Overview>,
     /// The first-run tour.
     pub onboarding: crate::onboarding::Onboarding,
     /// The Manager's desktop dropdown, its typed call and card.
@@ -172,6 +173,8 @@ pub struct State {
     pub git_ui: crate::git_actions::GitUi,
     /// Where a dragged tab would drop on a group's body (group id, zone), while it hovers.
     pub drop_hint: Option<(u32, crate::layout::Zone)>,
+    /// Where a dragged tab would be inserted in a group's strip (group id, index), while it hovers.
+    pub strip_hint: Option<(u32, usize)>,
     pub scrollbar_on: bool,
     /// The phone client's state, and whether the last frame was phone-width (set by the view).
     pub phone: crate::phone::Phone,
@@ -201,6 +204,7 @@ impl State {
             manager: None,
             resources: Default::default(),
             inspector: None,
+            projects_overview: None,
             onboarding: Default::default(),
             manager_ui: Default::default(),
             recorder: Default::default(),
@@ -275,12 +279,15 @@ impl State {
             editor: Default::default(),
             git_ui: Default::default(),
             drop_hint: None,
+            strip_hint: None,
             scrollbar_on: true,
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),
             stream_id: None,
         };
         crate::settings::restore_prefs(&mut state);
+        // iOS with no bundled or saved address opens the phone Connect screen first.
+        if crate::net::needs_connect() { state.phone.connect.open = true; }
         state
     }
 
@@ -320,6 +327,8 @@ impl State {
 // --------------------------------------------------------------------------------------- sync glue
 
 pub fn start(s: &mut State) {
+    net::init_target();
+    crate::phone_push::install(s);
     net::start_sync(s.handle.clone(), s.resync.clone(), on_sync);
     crate::recorder::recover_at_launch(s);
 }
@@ -368,6 +377,12 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 load_config(s);
                 load_manager(s);
                 if s.model.selected().is_none() { pick_initial(s); }
+                // A push notification's `?session=` deep link opens that session once sessions are known.
+                if s.is_phone() {
+                    if let Some(id) = crate::phone_push::deep_link_session().filter(|id| s.model.sessions.contains_key(id)) {
+                        crate::phone::open(s, id);
+                    }
+                }
             }
             crate::layout::prune(s);
             if s.project.as_ref().is_none_or(|p| !s.model.projects.contains_key(p)) {
@@ -793,6 +808,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ptt_key_down(s, ev, tx) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
+        if s.projects_overview.take().is_some() { return true; }
         if s.manager_ui.consent.is_some() { crate::manager::consent_answer(s, false); return true; }
         if s.manager_ui.open { crate::manager::close(s); return true; }
         if s.onboarding.open && s.provider_detail.is_none() {

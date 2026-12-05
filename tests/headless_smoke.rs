@@ -39,6 +39,14 @@ fn body(path: &str, _: &Deleted) -> Option<String> {
     })
 }
 
+fn overview_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(format!(r#"{{"watermark":{{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0}},"projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}},{{"id":"p2","name":"Hidden project","path":"/tmp/hidden","position":1,"status":"inactive","created":2.0}}],"sessions":[{SESSION}],"running":[],"approvals":[],"questions":[]}}"#)),
+        Some("/api/project/p2") => Some("{}".into()),
+        _ => body(path, d),
+    }
+}
+
 fn long_timeline_body(path: &str, d: &Deleted) -> Option<String> {
     if path.split('?').next() == Some("/api/session/s1/open") {
         let mut messages = vec![serde_json::json!({"id":"u1", "seq":1, "role":"user", "created":2.0, "parts":[{"type":"text","text":"Find the current turn"}]})];
@@ -105,6 +113,11 @@ fn keys_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+fn keys_tab_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/config") { Some(r#"{"values":{"ui":{"detail":"high","onboarded":true}},"revision":"rev1"}"#.into()) }
+    else { keys_body(path, d) }
+}
+
 /// Core's draft context and switch-cost answers for the new-session preview and the switch confirmation.
 fn ctx_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -132,6 +145,30 @@ fn edit_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// A long Markdown file whose only match sits below a very long wrapped line, for exact find scrolling.
+fn edit_scroll_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/project/p1/files") => Some(r#"{"entries":[{"name":"README.md","kind":"file"}]}"#.into()),
+        Some("/api/project/p1/file") => {
+            let content = format!("# Title\n\n{}\n\nneedle here\n", "word ".repeat(1000));
+            Some(serde_json::json!({"content": content, "revision": "rev1"}).to_string())
+        }
+        _ => body(path, d),
+    }
+}
+
+/// Queued and steering pending inputs, plus the held state, for the phone's pending stack.
+fn pending_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/session/s1/input") => Some(r#"{"inputs":[
+            {"id":"p1","mode":"queue","origin":"user","parts":[{"type":"text","text":"first queued message"}]},
+            {"id":"p2","mode":"queue","parts":[{"type":"text","text":"a second queued message"}]}
+        ],"held":true}"#.into()),
+        Some("/api/session/s3/input") => Some(r#"{"inputs":[],"held":false}"#.into()),
+        _ => phone_body(path, d),
+    }
+}
+
 fn layout_file_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/project/p1/files") | Some("/api/project/p1/file") => edit_body(path, d),
@@ -154,6 +191,8 @@ fn layout_terminal_body(path: &str, d: &Deleted) -> Option<String> {
 
 fn layout_worktree_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
+        Some("/api/project/p1/files") => Some(r#"{"entries":[{"name":"README.md","kind":"file"}]}"#.into()),
+        Some("/api/project/p1/file") => Some(r#"{"content":"hello world","revision":"rev1"}"#.into()),
         Some("/api/project/p1/worktrees") => Some(r#"{"worktrees":[{"path":"/tmp/nexus-rune-smoke","main":true},{"path":"/tmp/linked-worktree","main":false}]}"#.into()),
         Some("/api/snapshot") => {
             let mut value: serde_json::Value = serde_json::from_str(&phone_body(path, d)?).ok()?;
@@ -264,6 +303,17 @@ fn inspector_body(path: &str, d: &Deleted) -> Option<String> {
     Some(data.to_string())
 }
 
+fn inspector_scroll_body(path: &str, d: &Deleted) -> Option<String> {
+    let body = inspector_body(path, d)?;
+    if path.split('?').next() != Some("/api/session/s1/inspect") { return Some(body); }
+    let mut data: serde_json::Value = serde_json::from_str(&body).ok()?;
+    data["lanes"] = serde_json::Value::Array((0..35).map(|n| serde_json::json!({
+        "id":format!("lane{n}"), "session":"Smoke session", "session_id":"s1", "kind":"model",
+        "label":format!("request {n}"), "start":n as f64, "end":n as f64 + 0.5, "status":"completed"
+    })).collect());
+    Some(data.to_string())
+}
+
 /// A first-run Core: `ui.onboarded` is false, with a provider, models, a stopped search service and a browser.
 fn onboarding_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -291,6 +341,40 @@ fn settings_body(path: &str, d: &Deleted) -> Option<String> {
             {"ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":1050000,"efforts":["low","medium","high"]}
         ]}).to_string()),
         _ => body(path, d),
+    }
+}
+
+fn agent_settings_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","effort":"high","builtin":true}]}"#.into()),
+        Some("/api/agent/scout/customize") => Some(r#"{"custom_path":"/tmp/agents/scout.md"}"#.into()),
+        Some("/api/config") => Some(r#"{"values":{"agents":{"models":{"scout":["copilot/gpt-6-luna"]}}},"revision":"rev1"}"#.into()),
+        _ => settings_body(path, d),
+    }
+}
+
+fn auth_settings_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/provider") => Some(r#"[{"id":"flow","label":"Flow","connected":false,"verified":true,"methods":["api_key","device","browser"]}]"#.into()),
+        Some("/api/provider/flow/login") => {
+            let state = d.lock().unwrap();
+            Some(if state.contains("auth-device") { r#"{"status":"pending","verification_uri":"https://example.com/device","user_code":"CODE-123"}"# }
+                else if state.contains("auth-browser") { r#"{"status":"pending","verification_uri":"https://example.com/browser"}"# }
+                else { r#"{"status":"signed_out"}"# }.into())
+        },
+        _ => settings_body(path, d),
+    }
+}
+
+fn mcp_settings_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/mcp") => Some(r#"{"servers":[]}"#.into()),
+        Some("/api/project/p1/mcp") => {
+            let state = d.lock().unwrap();
+            if state.contains("mcp-removed") { Some(r#"{"servers":[]}"#.into()) }
+            else { Some(serde_json::json!({"servers":[{"server":"example","state":"ready","enabled":!state.contains("mcp-disabled"),"transport":"http","oauth":true,"url":"https://example.com/mcp"}]}).to_string()) }
+        }
+        _ => settings_body(path, d),
     }
 }
 
@@ -447,6 +531,32 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
                 log.lock().unwrap().push(format!("HDR {}", line.trim()));
             }
         }
+    }
+    if path.starts_with("/api/project/p1/mcp") && method != "GET" {
+        let body = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        log.lock().unwrap().push(format!("MCP_BODY {method} {path} {body}"));
+        let response = if path.ends_with("/login") { r#"{"server":"example","status":"pending","verification_uri":"https://example.com/auth"}"# }
+        else if method == "POST" { r#"{"server":"example"}"# }
+        else if method == "PATCH" { deleted.lock().unwrap().insert("mcp-disabled".into()); r#"{}"# }
+        else { deleted.lock().unwrap().insert("mcp-removed".into()); r#"{}"# };
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", response.len(), response);
+        return;
+    }
+    if path == "/api/provider/flow/login" && method == "POST" {
+        let body = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        log.lock().unwrap().push(format!("AUTH_BODY {body}"));
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        if let Some(method) = value["method"].as_str() { deleted.lock().unwrap().insert(format!("auth-{method}")); }
+        let response = match value["method"].as_str() {
+            Some("device") => r#"{"status":"pending","verification_uri":"https://example.com/device","user_code":"CODE-123"}"#,
+            Some("browser") => r#"{"status":"pending","verification_uri":"https://example.com/browser"}"#,
+            _ => r#"{"status":"connected"}"#,
+        };
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", response.len(), response);
+        return;
+    }
+    if method == "PATCH" && path.starts_with("/api/project/") {
+        log.lock().unwrap().push(format!("PROJECT_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
     }
     if method == "POST" && path == "/api/session" {
         log.lock().unwrap().push(format!("SESSION_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
@@ -673,7 +783,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -683,11 +793,13 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     cmd.args(["--realtime", "--at", at, "--size", size, "--snap"]).arg(&snap).arg("--tree").arg(&tree);
     if let Some(s) = script {
         let file = dir.join("script.json");
-        std::fs::write(&file, s).unwrap();
+        // `__CORE__` is this run's fake Core address (the Connect screen's success path).
+        std::fs::write(&file, s.replace("__CORE_HOST__", url.strip_prefix("http://").unwrap_or(&url)).replace("__CORE__", &url)).unwrap();
         cmd.arg("--script").arg(file);
     }
     cmd.env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir);
     if name.starts_with("manager-live") { cmd.env("NEXUS_RUNE_LIVE_MOCK", "1"); }
+    if name.starts_with("keys-dictation") { cmd.env("NEXUS_RUNE_DICTATION_TEST", "1"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
         cmd.env("NEXUS10_HOME", dir.join("home"));
@@ -811,6 +923,51 @@ fn a_multiline_phone_composer_keeps_nsh_24px_between_lines() {
 }
 
 #[test]
+fn the_phone_pending_stack_uses_44pt_rows_and_actions() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"composer"}]"#;
+    let r = run_client("pending-phone", "390x844", Some("s1"), Some(script), "2");
+    assert!(r.texts().iter().any(|t| t.contains("first queued message")), "{:?}", r.texts());
+    let row = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("p1")).expect("pending row");
+    assert!(row["rect"][3].as_f64().unwrap_or_default() >= 43.5, "pending row is too short: {row}");
+    let remove = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("Remove")).expect("Remove action");
+    assert!(remove["rect"][2].as_f64().unwrap_or_default() >= 43.5 && remove["rect"][3].as_f64().unwrap_or_default() >= 43.5,
+        "pending action is not a 44 pt target: {remove}");
+    let next = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("send-next")).expect("Send next");
+    assert!(next["rect"][3].as_f64().unwrap_or_default() >= 43.5, "Send next is not a 44 pt target: {next}");
+}
+
+#[test]
+fn the_phone_settings_offer_the_connect_pairing_screen() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"core-connect"}]"#;
+    let r = run_client("phone-connect-open", "390x844", None, Some(script), "2.6");
+    for key in ["phone-connect", "connect-steps", "connect-paste", "connect-link", "connect-submit", "connect-manual-toggle", "connect-cancel"] {
+        assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
+    }
+    let t = r.texts();
+    assert!(t.contains(&"Connect to Nexus") && t.contains(&"nexus pair"), "{t:?}");
+    assert!(!r.keyed("tabs"), "the Connect screen replaces the tabs");
+}
+
+#[test]
+fn a_typed_core_address_is_checked_saved_and_used() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.6,"type":"tap","key":"core-connect"},{"t":2.2,"type":"tap","key":"connect-link"},{"t":2.7,"type":"type","text":"__CORE_HOST__"},{"t":4.0,"type":"key","name":"Enter"}]"#;
+    let r = run_client("phone-connect-core", "390x844", None, Some(script), "10");
+    // The probe went to the entered address; the Connect screen closed and the tabs are back.
+    assert!(r.log.iter().filter(|l| l.as_str() == "GET /api/info").count() >= 2, "the entered Core was not checked: {:?}", r.log);
+    let submit = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("connect-submit"));
+    assert!(!r.keyed("phone-connect"), "the Connect screen stayed open: {:?} submit={submit:?}", r.texts());
+    assert!(r.keyed("tabs"), "the phone did not return to its tabs");
+}
+
+#[test]
+fn a_bad_core_address_shows_the_connect_problem_and_retry() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.6,"type":"tap","key":"core-connect"},{"t":2.2,"type":"tap","key":"connect-link"},{"t":2.7,"type":"type","text":"127.0.0.1:9"},{"t":4.0,"type":"key","name":"Enter"}]"#;
+    let r = run_client("phone-connect-bad", "390x844", None, Some(script), "8");
+    assert!(r.keyed("connect-error") && r.keyed("connect-retry"), "no problem card: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("Cannot reach this Core")), "{:?}", r.texts());
+}
+
+#[test]
 fn opening_the_phone_manager_tab_only_reads_and_never_starts_the_manager() {
     let script = r#"[{"t":1.0,"type":"tap","key":"Manager"}]"#;
     let r = run_client("phone-manager", "390x844", None, Some(script), "3");
@@ -884,6 +1041,22 @@ fn clicking_a_rail_mark_jumps_to_its_message() {
 }
 
 #[test]
+fn command_down_in_timeline_jumps_to_latest() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"rail-mark:u0"},{"t":2.1,"type":"tap","key":"timeline"},{"t":2.5,"type":"key","name":"Down","cmd":true}]"#;
+    let r = run_client("rail-jump-latest", "1200x800", Some("s1"), Some(script), "3.5");
+    let vp = el_with_key(&r, "timeline").expect("timeline")["rect"].as_array().unwrap().clone();
+    let last = el_with_key(&r, "u7").expect("last user turn")["rect"].as_array().unwrap().clone();
+    assert!(last[1].as_f64().unwrap() < vp[1].as_f64().unwrap() + vp[3].as_f64().unwrap(), "last turn below timeline: {last:?}; focus {:?}; text {:?}", r.elements.iter().filter(|e| e["focused"] == true).collect::<Vec<_>>(), r.texts());
+}
+
+#[test]
+fn dictation_manifest_key_reaches_microphone_without_opening_a_device() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"composer"},{"t":2.2,"type":"key","name":"d","cmd":true,"shift":true}]"#;
+    let r = run_client("keys-dictation", "1200x800", Some("s1"), Some(script), "3.0");
+    assert!(r.texts().iter().any(|x| x.contains("test microphone unavailable")), "{:?}", r.texts());
+}
+
+#[test]
 fn turn_keys_step_previous_and_next_through_the_message_rail() {
     let script = r#"[{"t":1.4,"type":"tap","key":"turn-rail-track"},{"t":2.0,"type":"key","name":"]","cmd":true},{"t":2.5,"type":"key","name":"]","cmd":true}]"#;
     let r = run_client("rail-turn-nav", "1200x800", Some("s1"), Some(script), "3.1");
@@ -914,6 +1087,18 @@ fn a_focused_tool_row_opens_the_inspector_with_i() {
     let script = r#"[{"t":1.4,"type":"tap","key":"group:tool:call1:toggle"},{"t":2.2,"type":"tap","key":"tool:call1:toggle"},{"t":2.8,"type":"key","name":"i"}]"#;
     let r = run_client("keys-tool", "1200x800", Some("s1"), Some(script), "3.6");
     assert!(r.keyed("inspector"), "i on the focused tool row opens the inspector: {:?}", r.texts());
+}
+
+#[test]
+fn tab_reaches_project_tiles_and_tool_rows_without_clicking() {
+    let mut reached = HashSet::new();
+    for count in 1..=25 {
+        let steps: Vec<_> = (0..count).map(|i| serde_json::json!({"t":1.2+i as f64*0.05,"type":"key","name":"Tab"})).collect();
+        let r = run_client(&format!("keys-tab-{count}"), "1200x800", Some("s1"), Some(&serde_json::to_string(&steps).unwrap()), "3.0");
+        if let Some(key) = r.elements.iter().find(|e| e["focused"] == true).and_then(|e| e["key"].as_str()) { reached.insert(key.to_owned()); }
+        if reached.contains("p1") && reached.contains("tool:call1:toggle") { break; }
+    }
+    assert!(reached.contains("p1") && reached.contains("tool:call1:toggle"), "Tab reached: {reached:?}");
 }
 
 #[test]
@@ -1020,6 +1205,7 @@ fn dragging_a_tab_to_a_body_edge_splits_it_into_its_own_group() {
     let r = run_client("menu-drag", "1200x800", Some("s1"), Some(script), "4");
     let groups: Vec<&str> = r.elements.iter().filter_map(|e| e.get("key").and_then(|k| k.as_str())).filter(|k| k.starts_with("group-")).collect();
     assert_eq!(groups.len(), 2, "the tab split into a second group: {groups:?}");
+    assert!(!r.keyed("drop-marker"), "the insertion marker clears after the drop");
 }
 
 #[test]
@@ -1077,6 +1263,45 @@ fn restored_terminals_attach_and_missing_terminals_are_removed() {
     let requests = log.lock().unwrap();
     assert!(requests.iter().any(|r| r.starts_with("GET /api/terminal?project_id=p1")), "{requests:?}");
     assert!(requests.iter().any(|r| r == "POST /api/terminal/live/attach"), "{requests:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_dirty_file_carries_its_original_worktree_root_across_a_layout_switch() {
+    let tab = "f:p1\\u001f/tmp/nexus-rune-smoke\\u001fREADME.md";
+    let script = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"editor:README.md"}},{{"t":3.3,"type":"type","text":"X"}},{{"t":4.6,"type":"tap","key":"Sessions"}},{{"t":5.2,"type":"tap","key":"s3"}},{{"t":6.4,"type":"tap","key":"{tab}"}},{{"t":7.0,"type":"key","name":"s","cmd":true}}]"#);
+    let r = run_client("layout-worktree-carry", "1200x800", Some("s1"), Some(&script), "8");
+    assert!(r.texts().iter().any(|t| t.contains("hello worldX")), "the carried buffer keeps its text: {:?}", r.texts());
+    let read = r.log.iter().find(|l| l.starts_with("GET /api/project/p1/file?")).unwrap_or_else(|| panic!("read: {:?}", r.log));
+    let query = read.split('?').nth(1).unwrap();
+    let put = r.log.iter().find(|l| l.starts_with("PUT /api/project/p1/file")).unwrap_or_else(|| panic!("saved: {:?}", r.log));
+    assert!(put.ends_with(&format!("?{query}")), "the buffer saves through the workspace it was read from: {read} → {put}");
+    assert!(!put.contains("session=s3"), "not the newly selected linked worktree: {put}");
+}
+
+#[test]
+fn dragging_over_a_tab_strip_shows_an_insertion_marker() {
+    use nexus_rune::layout::{Layout, Tab};
+    let dir = std::env::temp_dir().join(format!("nexus-rune-layout-marker-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut layout = Layout::default();
+    layout.groups[0].tabs = vec![Tab::Session("s1".into()), Tab::Session("s3".into())];
+    layout.groups[0].active = Some(0);
+    let key = serde_json::to_string(&("p1", "main")).unwrap();
+    std::fs::write(dir.join("rune-layouts.json"), serde_json::to_string(&std::collections::HashMap::from([(key, serde_json::to_string(&layout).unwrap())])).unwrap()).unwrap();
+    let script = dir.join("script.json");
+    // Press the first tab, then move into its right half: the marker goes between the two tabs.
+    std::fs::write(&script, r#"[{"t":1.2,"type":"down","x":400,"y":64},{"t":1.8,"type":"move","x":460,"y":64},{"t":2.2,"type":"move","x":500,"y":64}]"#).unwrap();
+    let (url, _) = fake_core(layout_worktree_body);
+    let tree = dir.join("tree.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
+        .args(["--realtime","--at","3","--size","1200x800","--tree"]).arg(&tree).arg("--script").arg(script)
+        .env("NEXUS_URL", url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(tree).unwrap()).unwrap();
+    let keyed = |k: &str| value["elements"].as_array().unwrap().iter().any(|e| e["key"].as_str() == Some(k));
+    assert!(keyed("drop-marker"), "the strip shows where the tab will land: {value}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1288,6 +1513,20 @@ fn a_dirty_editor_shows_the_marker_and_the_find_bar_counts_matches() {
 }
 
 #[test]
+fn find_scrolls_exactly_to_a_match_below_a_long_wrapped_line() {
+    let script = format!(r#"[{OPEN_README},{{"t":2.9,"type":"key","name":"f","cmd":true}},{{"t":3.6,"type":"type","text":"needle"}},{{"t":4.4,"type":"key","name":"Enter"}}]"#);
+    let r = run_client("edit-find-scroll", "1200x800", Some("s1"), Some(&script), "5.5");
+    let rect = |key: &str| r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key))
+        .and_then(|e| e.get("rect")).and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|n| n.as_f64()).collect::<Vec<_>>())
+        .unwrap_or_else(|| panic!("{key} is laid out: {:?}", r.texts()));
+    let vp = rect("editor-scroll:README.md");
+    let line = rect("active-line");
+    assert!(line[1] >= vp[1] - 0.5 && line[1] + line[3] <= vp[1] + vp[3] + 0.5,
+        "the active-line at {line:?} is not inside the editor viewport {vp:?}");
+    assert!(line[1] > vp[1] + 100.0, "the find scrolled down to the wrapped match: line {line:?}, viewport {vp:?}");
+}
+
+#[test]
 fn closing_a_file_with_unsaved_text_asks_first() {
     let script = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"editor:README.md"}},{{"t":3.2,"type":"type","text":"Z"}},{{"t":3.8,"type":"key","name":"p","cmd":true}},{{"t":4.3,"type":"type","text":"Close editor"}},{{"t":4.9,"type":"key","name":"Enter"}}]"#);
     let r = run_client("edit-close", "1200x800", Some("s1"), Some(&script), "6.5");
@@ -1384,6 +1623,73 @@ fn providers_page_shows_the_model_catalog_and_refreshes_it() {
 }
 
 #[test]
+fn provider_api_key_sends_key_to_core() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"providers"},{"t":2.7,"type":"tap","key":"flow"},{"t":3.2,"type":"tap","key":"provider-method-api_key"},{"t":3.6,"type":"tap","key":"provider-key"},{"t":3.8,"type":"type","text":"test-key"},{"t":4.1,"type":"tap","key":"provider-key-save"}]"#;
+    let r = run_client("auth-key", "1440x900", Some("s1"), Some(script), "4.8");
+    assert!(r.log.iter().any(|l| l.contains("AUTH_BODY") && l.contains("test-key") && l.contains("api_key")), "{:?}", r.log);
+}
+
+#[test]
+fn provider_device_code_shows_link_and_code() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"providers"},{"t":2.7,"type":"tap","key":"flow"},{"t":3.2,"type":"tap","key":"provider-method-device"}]"#;
+    let r = run_client("auth-device", "1440x900", Some("s1"), Some(script), "3.8");
+    assert!(r.log.iter().any(|l| l.contains("AUTH_BODY") && l.contains("device")), "{:?}", r.log);
+    assert!(r.texts().iter().any(|x| x.contains("CODE-123")), "{:?}", r.texts());
+    assert!(r.texts().contains(&"https://example.com/device"), "{:?}", r.texts());
+}
+
+#[test]
+fn provider_browser_sign_in_shows_link() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"providers"},{"t":2.7,"type":"tap","key":"flow"},{"t":3.2,"type":"tap","key":"provider-method-browser"}]"#;
+    let r = run_client("auth-browser", "1440x900", Some("s1"), Some(script), "3.8");
+    assert!(r.log.iter().any(|l| l.contains("AUTH_BODY") && l.contains("browser")), "{:?}", r.log);
+    assert!(r.texts().contains(&"https://example.com/browser"), "{:?}", r.texts());
+}
+
+#[test]
+fn mcp_project_add_toggle_and_remove_call_project_endpoints() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"mcp"},{"t":2.4,"type":"tap","key":"mcp-add-p1"},{"t":2.8,"type":"tap","key":"mcp-address"},{"t":3.0,"type":"type","text":"https://example.com/mcp"},{"t":4.6,"type":"tap","key":"mcp-add-confirm"},{"t":5.3,"type":"tap","key":"mcp-toggle-example"},{"t":6.0,"type":"tap","key":"mcp-remove-example"},{"t":6.4,"type":"tap","key":"mcp-confirm-remove-example"}]"#;
+    let r = run_client("mcp-project", "1440x900", Some("s1"), Some(script), "7.1");
+    for expected in ["POST /api/project/p1/mcp", "PATCH /api/project/p1/mcp/example", "DELETE /api/project/p1/mcp/example"] {
+        assert!(r.log.iter().any(|l| l == expected), "missing {expected}: {:?}", r.log);
+    }
+    assert!(r.log.iter().any(|l| l.contains("MCP_BODY POST") && l.contains("https://example.com/mcp")), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l.contains("MCP_BODY PATCH") && l.contains("false")), "{:?}", r.log);
+}
+
+#[test]
+fn mcp_project_oauth_displays_the_sign_in_link() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"mcp"},{"t":2.5,"type":"tap","key":"mcp-open-p1-example"},{"t":3.1,"type":"tap","key":"mcp-login-example"}]"#;
+    let r = run_client("mcp-oauth", "1440x900", Some("s1"), Some(script), "3.8");
+    assert!(r.log.iter().any(|l| l == "POST /api/project/p1/mcp/example/login"), "{:?}", r.log);
+    assert!(r.texts().contains(&"https://example.com/auth"), "{:?}", r.texts());
+}
+
+#[test]
+fn agent_effort_picker_shows_the_agent_default() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":2.8,"type":"tap","key":"agent-row-scout"},{"t":3.2,"type":"tap","key":"agent-effort-scout-copilot/gpt-6-luna"}]"#;
+    let r = run_client("agents-effort", "1440x900", Some("s1"), Some(script), "4.2");
+    assert!(r.keyed("agent-effort-pick-default"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Agent default: high"), "{:?}", r.texts());
+    assert!(r.keyed("agent-effort-pick-medium"), "{:?}", r.texts());
+}
+
+#[test]
+fn agent_effort_step_writes_the_override() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":2.8,"type":"tap","key":"agent-row-scout"},{"t":3.2,"type":"tap","key":"agent-effort-up-scout-copilot/gpt-6-luna"}]"#;
+    let r = run_client("agents-step", "1440x900", Some("s1"), Some(script), "4.2");
+    assert!(r.log.iter().any(|l| l == "PATCH /api/config"), "{:?}", r.log);
+}
+
+#[test]
+fn agent_builtin_customize_calls_core() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":3.2,"type":"tap","key":"agent-customize-scout"}]"#;
+    let r = run_client("agents-builtin", "1440x900", Some("s1"), Some(script), "4.2");
+    assert!(r.log.iter().any(|l| l == "POST /api/agent/scout/customize"), "{:?}", r.log);
+}
+
+
+#[test]
 fn the_phone_providers_page_has_the_catalog_and_refresh_too() {
     let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":2.0,"type":"tap","key":"providers"}]"#;
     let r = run_client("settings-providers-phone", "390x844", None, Some(script), "3.5");
@@ -1417,7 +1723,7 @@ fn the_session_row_menu_opens_the_inspector_on_that_session() {
     let script = r#"[{"t":1.5,"type":"secondary-click","key":"s1"},{"t":2.3,"type":"tap","key":"session.open_inspector"}]"#;
     let r = run_client("inspect-row", "1440x900", Some("s1"), Some(script), "4");
     for key in ["inspector", "inspect-session", "inspect-timing", "inspect-conversation", "inspect-steps", "inspect-questions",
-                "inspect-status", "inspect-filters", "inspect-q", "inspect-tree", "inspect-session-s2", "lane-s1:turn:t1", "inspect-refresh"] {
+                "inspect-status", "inspect-filters", "inspect-q", "inspect-tree", "inspect-session-s2", "lane-s1:turn:t1", "ttfb-s1:tool:call1", "inspect-refresh"] {
         assert!(r.keyed(key), "missing {key}");
     }
     let t = r.texts();
@@ -1455,6 +1761,27 @@ fn inspector_timing_keys_come_from_the_manifest_bindings() {
     let r = run_client("inspect-keys", "1440x900", Some("s1"), Some(script), "4.8");
     assert!(r.texts().iter().any(|x| x.contains("4×")), "the manifest's = key did not zoom: {:?}", r.texts());
     assert!(r.keyed("inspect-axis"), "the Timing axis is missing");
+}
+
+#[test]
+fn inspector_selection_is_revealed_and_scroll_restored_after_switching_views() {
+    let mut steps = vec![serde_json::json!({"t":1.4,"type":"key","name":"p","cmd":true}),
+        serde_json::json!({"t":1.9,"type":"type","text":"Open inspector"}),
+        serde_json::json!({"t":2.6,"type":"key","name":"Enter"})];
+    for n in 0..22 { steps.push(serde_json::json!({"t":3.0+n as f64*0.08,"type":"key","name":"j"})); }
+    let before = run_client("inspect-scroll-before", "1440x900", Some("s1"), Some(&serde_json::to_string(&steps).unwrap()), "5.3");
+    steps.push(serde_json::json!({"t":5.4,"type":"key","name":"2"}));
+    steps.push(serde_json::json!({"t":6.1,"type":"key","name":"1"}));
+    let after = run_client("inspect-scroll-after", "1440x900", Some("s1"), Some(&serde_json::to_string(&steps).unwrap()), "7.5");
+    let pos = |r: &Run| {
+        let viewport = el_with_key(r, "inspector-body").expect("viewport")["rect"].as_array().unwrap().clone();
+        let row = el_with_key(r, "lane-lane22").expect("selected row")["rect"].as_array().unwrap().clone();
+        let y = row[1].as_f64().unwrap() - viewport[1].as_f64().unwrap();
+        assert!(y >= 0.0 && y < viewport[3].as_f64().unwrap(), "selected row is outside viewport: {y}");
+        y
+    };
+    let (a, b) = (pos(&before), pos(&after));
+    assert!((a-b).abs() < 5.0, "scroll position changed across views: {a} -> {b}");
 }
 
 #[test]
@@ -1544,6 +1871,17 @@ fn the_browser_step_shows_core_status_and_retry() {
 }
 
 // ------------------------------------------------------------------------------------------- manager
+
+#[test]
+fn projects_overview_reaches_and_restores_a_hidden_project() {
+    let before = run_client("overview-before", "1200x800", Some("s1"), None, "2.0");
+    assert!(!before.keyed("p2"), "inactive project must not appear on the rail");
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Projects overview"},{"t":2.6,"type":"key","name":"Enter"},{"t":3.3,"type":"key","name":"ArrowDown"},{"t":3.7,"type":"key","name":"ArrowDown"},{"t":4.1,"type":"key","name":"r"}]"#;
+    let r = run_client("overview-restore", "1200x800", Some("s1"), Some(script), "5.0");
+    assert!(r.texts().iter().any(|x| x.contains("Hidden project")), "{:?}", r.texts());
+    assert!(r.log.iter().any(|x| x == "PATCH /api/project/p2"), "{:?}", r.log);
+    assert!(r.log.iter().any(|x| x.contains("PROJECT_BODY") && x.contains("current")), "{:?}", r.log);
+}
 
 #[test]
 fn the_manager_dropdown_shows_the_caption_card_and_via_manager() {

@@ -25,6 +25,7 @@ icons! {
     EDIT = "edit",
     FILES = "files",
     GAUGE = "gauge",
+    LOCK = "lock",
     MANAGER = "manager",
     MIC = "mic",
     MORE = "more",
@@ -37,6 +38,7 @@ icons! {
     SESSIONS = "sessions",
     SETTINGS = "settings",
     SHELL = "shell",
+    UNLOCK = "unlock",
     WEB = "web",
     X = "x",
 }

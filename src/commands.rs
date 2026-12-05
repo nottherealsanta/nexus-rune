@@ -117,7 +117,7 @@ fn term(s: &State, t: &str) -> bool {
         "session.archived" => ses.is_some_and(|x| x.archived),
         "session.child" => ses.is_some_and(|x| x.parent_id.is_some()),
         "timeline.has_older" => m.view.as_ref().is_some_and(|v| v.more),
-        "timeline.scrolled_up" => s.rail.get("timeline").is_some_and(|x| x.offset() > 0.5),
+        "timeline.scrolled_up" => s.rail.get("timeline").is_some_and(|x| x.offset() + x.view_h < x.content_h - 0.5),
         "composer.has_text" => !s.draft.text.trim().is_empty(),
         "composer.empty" => s.draft.text.trim().is_empty(),
         "has_waiting" => ses.is_some_and(|x| m.attention(&x.id)),
@@ -147,10 +147,11 @@ fn term(s: &State, t: &str) -> bool {
         "manager.listening" => s.manager_ui.listening,
         "manager.focused" => s.manager_ui.open,
         "manager.engaged" => s.manager_ui.open,
-        "manager.field" => false,
-        "panel.file" => crate::editor::active_path(s).is_some(),
-        "editor.dirty" => crate::editor::active_path(s).and_then(|p| s.editor.bufs.get(&p).map(|b| b.dirty())).unwrap_or(false),
-        "editor.markdown" => crate::editor::active_path(s).is_some_and(|p| crate::editor::is_markdown(&p)),
+        "manager.field" => s.manager_ui.open && s.manager_ui.field_focused,
+        "manager.card_focused" => s.manager_ui.open && s.manager_ui.card.is_some() && !s.manager_ui.field_focused,
+        "panel.file" => crate::editor::active_file(s).is_some(),
+        "editor.dirty" => crate::editor::active_file(s).is_some_and(|f| s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty())),
+        "editor.markdown" => crate::editor::active_file(s).is_some_and(|f| crate::editor::is_markdown(&f.path)),
         "terminal.open" => crate::terminal::any_open(s),
         "terminal.selected" => crate::terminal::active_id(s).is_some(),
         "terminal.controlled" => crate::terminal::active_id(s).is_some_and(|id| s.terms.items.get(&id).is_some_and(|t| t.controlled)),
@@ -194,8 +195,9 @@ const IMPLEMENTED: &[&str] = &[
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
     "notifications.mark_all_read", "manager.header", "manager.open_session", "manager.card_dismiss",
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel",
+    "manager.details_up", "manager.details_down", "manager.field_send", "manager.card_mic",
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "app.usage", "voice.dictate",
-    "project.add", "project.remove", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
+    "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
     "app.open_inspector", "session.open_inspector", "tool.open_inspector", "app.onboarding", "onboarding.back",
@@ -251,10 +253,10 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
                 crate::layout::activate(s, g, next);
             }
         }
-        "editor.save" => if let Some(p) = crate::editor::active_path(s) { crate::editor::save(s, &p) },
+        "editor.save" => if let Some(f) = crate::editor::active_file(s) { crate::editor::save(s, &f.id()) },
         "editor.find" => crate::editor::open_find(s, tx),
-        "editor.reload" => if let Some(p) = crate::editor::active_path(s) { crate::editor::reload(s, &p) },
-        "editor.preview" => if let Some(p) = crate::editor::active_path(s) { s.toggle(&format!("source:{p}")); s.editor.find = None; },
+        "editor.reload" => if let Some(f) = crate::editor::active_file(s) { crate::editor::reload(s, &f.id()) },
+        "editor.preview" => if let Some(f) = crate::editor::active_file(s) { s.toggle(&format!("source:{}", f.id())); s.editor.find = None; },
         "editor.close" => { let g = s.layout.focus_id(); if let Some(t) = s.layout.focused().active { crate::layout::close(s, g, t); } }
         "terminal.open" => crate::terminal::open(s, tx),
         "terminal.new" => crate::terminal::new_tab(s, tx),
@@ -285,7 +287,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             s.model.unread.clear();
             s.model.bump();
         }
-        "manager.header" | "manager.open_session" | "manager.card_dismiss" => { crate::manager::command(s, id, tx); }
+        "manager.header" | "manager.open_session" | "manager.card_dismiss" | "manager.details_up" | "manager.details_down" | "manager.field_send" | "manager.card_mic" => { crate::manager::command(s, id, tx); }
         "manager.audio_toggle" => crate::manager::toggle_audio(s),
         "manager.mute_toggle" => crate::manager::toggle_mute(s),
         "manager.talk" => crate::manager::talk(s),
@@ -355,6 +357,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
                 Err(e) => s.notice = Some(format!("Could not pick a folder: {e}")),
             });
         }
+        "project.overview" => crate::projects_overview::open(s),
         "project.remove" => if let Some(p) = s.project.clone() {
             let name = s.model.projects.get(&p).map(|x| x.name.clone()).unwrap_or_default();
             s.confirm = Some(Confirm { title: "Remove project".into(), body: format!("Remove “{name}” from Nexus? Its sessions stay on disk; the folder is not deleted."),
@@ -415,7 +418,7 @@ pub fn reserved_in_terminal(ev: &KeyEvent) -> bool {
 /// A global key from the manifest's `nsh` column, when no overlay or field took it first.
 pub fn dispatch_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // The editor's keys (save, find, preview) act while a file tab is the focused group's.
-    let in_file = crate::editor::active_path(s).is_some();
+    let in_file = crate::editor::active_file(s).is_some();
     let hit = all().iter().find(|c| (c.context == "global" || (in_file && c.context == "editor")) && c.key.iter().chain(&c.aliases).any(|k| chord_matches(k, ev)));
     match hit {
         Some(c) if implemented(&c.id) => { let id = c.id.clone(); run(s, &id, tx); true }
@@ -497,7 +500,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // -------------------------------------------------------------------------------- rename / confirm
 
-pub enum ConfirmRun { Git(crate::git_actions::Job), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String) }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String) }
 
 pub struct Confirm {
     pub title: String,
@@ -546,6 +549,7 @@ fn commit_confirm(s: &mut State) {
         ConfirmRun::CloseTerminal(id) => crate::terminal::terminate(s, &id),
         ConfirmRun::Switch(kind, value) => pickers::apply_now(s, kind, value),
         ConfirmRun::Git(job) => crate::git_actions::run(s, job),
+        ConfirmRun::GitConfirm(action, value) => crate::git_actions::confirm_action(s, &action, value),
         ConfirmRun::DiscardFile(path) => crate::layout::close_file(s, &path),
         ConfirmRun::AttachTerminal(payload) => crate::compose::append_draft(s, &payload),
     }
@@ -608,6 +612,10 @@ mod tests {
         assert_eq!(binding_for("global", &cancel).map(|c| c.id.as_str()), Some("manager.turn_cancel"));
         let stop = KeyEvent { key: Key::Command('s'), mods: Mods { cmd: true, shift: true, ..Mods::default() } };
         assert_eq!(binding_for("global", &stop).map(|c| c.id.as_str()), Some("manager.speech_stop"));
+        assert_eq!(binding_for("manager.focused", &plain(Key::PageUp)).map(|c| c.id.as_str()), Some("manager.details_up"));
+        assert_eq!(binding_for("manager.focused", &plain(Key::PageDown)).map(|c| c.id.as_str()), Some("manager.details_down"));
+        assert_eq!(binding_for("manager.field", &plain(Key::Enter)).map(|c| c.id.as_str()), Some("manager.field_send"));
+        assert_eq!(binding_for("manager.card", &plain(Key::Text(" ".into()))).map(|c| c.id.as_str()), Some("manager.card_mic"));
         // Every inspector binding in the manifest is a command Rune implements.
         for c in all().iter().filter(|c| c.context == "inspector" && c.key.is_some()) {
             assert!(implemented(&c.id), "{} is bound in the inspector but not implemented", c.id);

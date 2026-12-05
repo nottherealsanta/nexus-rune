@@ -17,15 +17,6 @@ pub struct LayoutStore {
 
 pub fn generation(s: &State) -> u64 { s.layout_store.generation }
 
-fn park_buffers(s: &mut State) {
-    let dirty: HashMap<_, _> = std::mem::take(&mut s.editor.bufs).into_iter().filter(|(_, b)| b.dirty()).collect();
-    if !dirty.is_empty() {
-        if let Some(key) = &s.layout_store.key { s.layout_store.dirty.entry(key.clone()).or_default().extend(dirty); }
-    }
-    s.docs.files.clear();
-    s.docs.diffs.clear();
-}
-
 fn key(project: &str, worktree: &str) -> String {
     serde_json::to_string(&(project, worktree)).unwrap_or_default()
 }
@@ -96,7 +87,9 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     let Some(tree) = worktree(s, project, directory) else {
         if s.layout_store.project.as_deref().is_some_and(|p| p != project) {
             save(s);
-            park_buffers(s);
+            s.editor.bufs.clear();
+            s.docs.files.clear();
+            s.docs.diffs.clear();
             s.layout_store.key = None;
             s.layout_store.project = Some(project.to_owned());
             s.layout_store.generation += 1;
@@ -109,16 +102,29 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     save(s);
     let saved = entries().get(&next_key).and_then(|v| Layout::from_saved(v));
     let first = !s.layout_store.ever_loaded;
-    let pending = s.layout_store.key.is_none();
     let no_saved = saved.is_none();
+    let dirty_ids: std::collections::HashSet<String> = s.editor.bufs.iter().filter(|(_, b)| b.dirty()).map(|(id, _)| id.clone()).collect();
+    // As NSH: tabs opened before the first restore stay, and later a worktree swap carries the unsaved files.
     let carried: Vec<Tab> = s.layout.groups.iter().flat_map(|g| &g.tabs).filter(|t| match t {
-        Tab::File(p) => first || (pending && s.editor.bufs.get(p).is_some_and(|b| b.dirty())),
+        Tab::File(f) => first || dirty_ids.contains(&f.id()),
         Tab::Diff(..) => first,
         Tab::Session(id) if no_saved => s.model.sessions.get(id).is_some_and(|v| v.project_id == project && !v.archived),
         _ => false,
     }).cloned().collect();
-    if !first && !pending { park_buffers(s); }
+    // Dirty buffers travel with their own tabs; clean buffers are re-read from the new layout.
+    s.editor.bufs.retain(|id, _| dirty_ids.contains(id));
+    s.docs.files.clear();
+    s.docs.diffs.clear();
     s.layout = saved.unwrap_or_default();
+    // Layouts saved before file tabs carried their root get this layout's project and workspace.
+    for g in &mut s.layout.groups {
+        for t in &mut g.tabs {
+            if let Tab::File(f) = t {
+                if f.project.is_empty() { f.project = project.to_owned(); }
+                if f.root.is_empty() { f.root = directory.trim_end_matches('/').to_owned(); }
+            }
+        }
+    }
     s.layout.retain_tabs(|t| match t {
         Tab::Session(id) => s.model.sessions.get(id).is_some_and(|v| !v.archived),
         _ => true,
@@ -131,13 +137,14 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
         }
     }
     if let Some(dirty) = s.layout_store.dirty.remove(&next_key) {
-        for (path, buffer) in dirty {
-            if !s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::File(path.clone()))) {
+        for (id, buffer) in dirty {
+            let tab = Tab::File(buffer.file.clone());
+            if !s.layout.groups.iter().any(|g| g.tabs.contains(&tab)) {
                 let group = s.layout.focused_mut();
-                group.tabs.push(Tab::File(path.clone()));
+                group.tabs.push(tab);
                 if group.active.is_none() { group.active = Some(0); }
             }
-            s.editor.bufs.insert(path, buffer);
+            s.editor.bufs.insert(id, buffer);
         }
     }
     s.layout_store.key = Some(next_key);
@@ -146,29 +153,29 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     s.layout_store.saved.clear();
     s.layout_store.generation += 1;
     let generation = s.layout_store.generation;
-    let session = s.model.sessions.values().find(|v| v.project_id == project && v.directory == directory).map(|v| v.id.clone());
-    reconcile(s, project, session.as_deref(), generation);
+    reconcile(s, project, generation);
     true
 }
 
-fn reconcile(s: &mut State, project: &str, session: Option<&str>, generation: u64) {
-    let files: std::collections::HashSet<String> = s.layout.groups.iter().flat_map(|g| &g.tabs).filter_map(|t| match t { Tab::File(p) => Some(p.clone()), _ => None }).collect();
-    for path in files {
-        if s.editor.bufs.get(&path).is_some_and(|b| b.dirty()) { continue; }
-        let mut url = format!("/api/project/{}/file?path={}", crate::panes::encode(project), crate::panes::encode(&path));
-        if let Some(id) = session { url.push_str(&format!("&session={}", crate::panes::encode(id))); }
+fn reconcile(s: &mut State, project: &str, generation: u64) {
+    let files: std::collections::HashSet<crate::layout::FileRef> = s.layout.groups.iter().flat_map(|g| &g.tabs).filter_map(|t| match t { Tab::File(f) => Some(f.clone()), _ => None }).collect();
+    for file in files {
+        let key = file.id();
+        if s.editor.bufs.get(&key).is_some_and(|b| b.dirty()) { continue; }
+        let mut url = format!("/api/project/{}/file?path={}", crate::panes::encode(&file.project), crate::panes::encode(&file.path));
+        if let Some(id) = crate::editor::session_for_root(s, &file.project, &file.root) { url.push_str(&format!("&session={}", crate::panes::encode(&id))); }
         net::send(&s.handle, "GET", url, None, move |s: &mut State, result, _| {
             if s.layout_store.generation != generation { return; }
-            if s.editor.bufs.get(&path).is_some_and(|b| b.dirty()) { return; }
-            if !s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::File(path.clone()))) { return; }
+            if s.editor.bufs.get(&key).is_some_and(|b| b.dirty()) { return; }
+            if !s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::File(file.clone()))) { return; }
             if result.is_err() {
-                s.docs.files.remove(&path);
-                s.editor.bufs.remove(&path);
-                s.layout.retain_tabs(|t| t != &Tab::File(path.clone()));
+                s.docs.files.remove(&key);
+                s.editor.bufs.remove(&key);
+                s.layout.retain_tabs(|t| t != &Tab::File(file.clone()));
                 crate::layout::follow(s);
             } else {
-                crate::editor::loaded(s, path.clone(), &result);
-                s.docs.files.insert(path, result.map(|v| v.get("content").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()));
+                crate::editor::loaded(s, file.clone(), &result);
+                s.docs.files.insert(key, result.map(|v| v.get("content").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()));
             }
             s.model.bump();
         });

@@ -137,6 +137,22 @@ pub fn init_text(s: &mut State) {
         let value = info(s, id);
         s.settings_text.entry(id.to_owned()).or_insert_with(|| rune::TextEdit::new(value));
     }
+    let value = config_value(s, "mcp.max_listed_tools").and_then(Value::as_i64).unwrap_or(25).to_string();
+    s.settings_text.entry("mcp.max_listed_tools".into()).or_insert_with(|| rune::TextEdit::new(value));
+}
+
+fn mcp_limit(input: &str) -> Option<i64> {
+    let input = input.trim();
+    if input.is_empty() { return None; }
+    let n: f64 = input.parse().ok()?;
+    n.is_finite().then(|| n.round().clamp(1.0, 1000.0) as i64)
+}
+
+fn save_mcp_limit(s: &mut State) {
+    let value = s.settings_text.get("mcp.max_listed_tools").and_then(|edit| mcp_limit(&edit.text));
+    let Some(value) = value else { s.notice = Some("Enter a number from 1 to 1000.".into()); return; };
+    s.settings_text.insert("mcp.max_listed_tools".into(), rune::TextEdit::new(value.to_string()));
+    app::set_config(s, "mcp.max_listed_tools", json!(value));
 }
 
 fn text_value(id: &str, text: &str) -> Value {
@@ -387,13 +403,12 @@ pub fn provider_event(s: &mut State, event: &Value) {
 
 fn provider_login(s: &mut State, id: &str, method: &str, key: Option<String>) {
     let id = id.to_owned();
+    let key_login = method == "api_key";
     let mut body = json!({"method": method});
     if let Some(key) = key { body["api_key"] = json!(key); }
-    s.provider_key = rune::TextEdit::new("");
-    s.provider_keying = false;
     net::send(&s.handle, "POST", format!("/api/provider/{id}/login"), Some(body), move |s: &mut State, r, _| {
         match r {
-            Ok(v) => { s.provider_logins.insert(id.clone(), v); reload_providers(s); }
+            Ok(v) => { if key_login { s.provider_key = rune::TextEdit::new(""); s.provider_keying = false; } s.provider_logins.insert(id.clone(), v); reload_providers(s); }
             Err(e) => { s.provider_logins.insert(id.clone(), json!({"status":"failed", "message":e})); }
         }
     });
@@ -468,7 +483,13 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         for method in p["methods"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let method = method.to_owned();
             let id = id.to_owned();
-            let label = if method == "api_key" { "Add API key".to_owned() } else { format!("Sign in ({method})") };
+            let label = match method.as_str() {
+                "api_key" => "Add API key".to_owned(), "browser" => "Sign in with browser".to_owned(),
+                "browser-long" => "Sign in with browser (1-year token)".to_owned(),
+                "device" => "Sign in with a device code".to_owned(), "cli" => "Sign in with Claude Code".to_owned(),
+                "cli-profile" => "Use signed-in Claude Code profile (read-only)".to_owned(),
+                "local" => "Use the local server".to_owned(), _ => format!("Sign in ({method})"),
+            };
             c = c.child(provider_button(label, format!("provider-method-{method}"), t, move |s| {
                 if method == "api_key" { s.provider_keying = true; s.provider_key = rune::TextEdit::new(""); }
                 else { provider_login(s, &id, &method, None); }
@@ -507,19 +528,81 @@ fn save_agent_effort(s: &mut State, name: &str, model: &str, effort: Option<&str
     app::set_config(s, "agents.efforts", Value::Object(all));
 }
 
+fn agent_default_effort(s: &State, name: &str) -> String {
+    let effort = s.settings_data.get("agents").and_then(|v| v["agents"].as_array())
+        .and_then(|agents| agents.iter().find(|a| a["name"] == name))
+        .and_then(|a| a["effort"].as_str()).filter(|v| !v.is_empty());
+    effort.map(|v| format!("Agent default: {v}")).unwrap_or_else(|| "Model default".into())
+}
+
+fn agent_connected(s: &State, model: &str) -> bool {
+    let provider = model.split('/').next().unwrap_or_default();
+    s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten()
+        .any(|p| p["id"] == provider && p["connected"] == true)
+}
+
+fn step_agent_effort(s: &mut State, name: &str, model: &str, by: i32) {
+    let levels = s.catalog.get(model).map(|m| m.efforts.clone()).unwrap_or_default();
+    let current = config_value(s, "agents.efforts").and_then(|v| v.get(name)).and_then(|v| v.get(model)).and_then(Value::as_str);
+    if levels.is_empty() { if current.is_some() { save_agent_effort(s, name, model, None); } return; }
+    let at = current.and_then(|v| levels.iter().position(|x| x == v)).map_or(0, |i| i + 1);
+    let next = if by > 0 { (at + 1) % (levels.len() + 1) } else { at.saturating_sub(1) };
+    if next != at { save_agent_effort(s, name, model, next.checked_sub(1).map(|i| levels[i].as_str())); }
+}
+
+fn change_builtin_agent(s: &mut State, name: &str, action: &str) {
+    let path = format!("/api/agent/{name}/{action}");
+    let action = action.to_owned();
+    net::send(&s.handle, "POST", path, Some(json!({})), move |s: &mut State, r, _| match r {
+        Ok(v) => {
+            let (key, path) = if action == "customize" { ("agents.copied", v["custom_path"].as_str()) } else { ("agents.moved", v["backup"].as_str()) };
+            s.notice = Some(commands::ui_text(key, &[("path", path.unwrap_or_default().to_owned())]));
+            let project = s.project.clone().unwrap_or_default();
+            net::send(&s.handle, "GET", format!("/api/agent?project={project}"), None, |s: &mut State, r, _| {
+                if let Ok(v) = r { s.settings_data.insert("agents", v); }
+            });
+        }
+        Err(e) => s.notice = Some(e),
+    });
+}
+
 fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
     let refs = agent_refs(s, kind, name);
     let label = if kind == "models" { "Models · one picked at random" } else { "Fallbacks · tried in order on failure" };
     let mut c = col().w_full().gap(5.0).pt(6.0).child(text(label).font(META).color(t.secondary));
-    if refs.is_empty() { c = c.child(text("None").font(META).color(t.muted)); }
+    if refs.is_empty() && kind == "models" {
+        let agent = s.settings_data.get("agents").and_then(|v| v["agents"].as_array())
+            .and_then(|agents| agents.iter().find(|a| a["name"] == name));
+        let default = agent.filter(|a| a["subagent"]["effective"]["source"] == "agent")
+            .and_then(|a| a["subagent"]["effective"]["model"].as_str())
+            .map(|m| format!("{m} (agent file)")).unwrap_or_else(|| "the parent session's model".into());
+        c = c.child(text(format!("None: uses {default}.")).font(META).color(t.muted));
+    }
     for (i, model) in refs.iter().enumerate() {
         let mut line = row().w_full().min_w(0.0).gap(6.0).center_y().child(text(model.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
+        if !agent_connected(s, model) { line = line.child(text("not connected · skipped").font(META).color(t.muted)); }
+        else if kind == "models" {
+            let eligible = refs.iter().filter(|r| agent_connected(s, r)).count();
+            line = line.child(text(format!("{:.1}%", 100.0 / eligible as f64)).font(META).color(t.muted));
+        }
         let levels = s.catalog.get(model).map(|m| m.efforts.clone()).unwrap_or_default();
         let current = config_value(s, "agents.efforts").and_then(|v| v.get(name)).and_then(|v| v.get(model)).and_then(Value::as_str);
         if !levels.is_empty() || current.is_some() {
             let n = name.to_owned(); let m = model.clone();
-            line = line.child(provider_button(format!("Effort: {} ›", current.unwrap_or("default")), format!("agent-effort-{name}-{model}"), t,
-                move |s| { s.settings_data.insert("agent_picker", json!({"name":n, "kind":"effort", "model":m})); }));
+            let down_n = n.clone(); let down_m = m.clone();
+            line = line.child(provider_button("‹".into(), format!("agent-effort-down-{name}-{model}"), t,
+                move |s| step_agent_effort(s, &down_n, &down_m, -1)));
+            let value = current.map(str::to_owned).unwrap_or_else(|| agent_default_effort(s, name));
+            let key_n = n.clone(); let key_m = m.clone();
+            line = line.child(provider_button(format!("effort {value}"), format!("agent-effort-{name}-{model}"), t,
+                move |s| { s.settings_data.insert("agent_picker", json!({"name":n, "kind":"effort", "model":m})); })
+                .focusable(true).on_key(move |s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| {
+                    match ev.key { rune::Key::Right => step_agent_effort(s, &key_n, &key_m, 1), rune::Key::Left => step_agent_effort(s, &key_n, &key_m, -1), _ => return false }
+                    true
+                }));
+            let up_n = name.to_owned(); let up_m = model.clone();
+            line = line.child(provider_button("›".into(), format!("agent-effort-up-{name}-{model}"), t,
+                move |s| step_agent_effort(s, &up_n, &up_m, 1)));
         }
         if kind == "fallbacks" {
             for (mark, target) in [("↑", i.checked_sub(1)), ("↓", (i + 1 < refs.len()).then_some(i + 1))] {
@@ -549,7 +632,8 @@ fn agent_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         let levels = s.catalog.get(model).map(|m| m.efforts.clone()).unwrap_or_default();
         for effort in std::iter::once(None).chain(levels.iter().map(|v| Some(v.as_str()))) {
             let n = name.to_owned(); let m = model.to_owned(); let value = effort.map(str::to_owned);
-            list = list.child(provider_button(effort.unwrap_or("Default").to_owned(), format!("agent-effort-pick-{}", effort.unwrap_or("default")), t, move |s| {
+            let label = effort.map(str::to_owned).unwrap_or_else(|| agent_default_effort(s, name));
+            list = list.child(provider_button(label, format!("agent-effort-pick-{}", effort.unwrap_or("default")), t, move |s| {
                 s.settings_data.remove("agent_picker"); save_agent_effort(s, &n, &m, value.as_deref());
             }));
         }
@@ -742,6 +826,14 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens) -> El {
     let kind = r["kind"].as_str().unwrap_or_default();
     let mut options: Vec<String> = r["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     match (id, kind) {
+        ("mcp.max_listed_tools", _) => {
+            let Some(edit) = s.settings_text.get(id) else { return text("Reading…").font(BASE).color(t.muted) };
+            row().gap(6.0).center_y()
+                .child(TextInput::new(edit).label("Tools listed by name (limit)").placeholder("1–1000").text_style(BASE)
+                    .on_edit(|s: &mut State| s.settings_text.get_mut("mcp.max_listed_tools").expect("MCP limit initialized"))
+                    .on_submit(|s: &mut State, _| save_mcp_limit(s)).build(k).key("mcp-max-listed-tools").w(100.0))
+                .child(provider_button("Save".into(), "mcp-max-listed-tools-save".into(), t, save_mcp_limit))
+        }
         ("dictation.push_to_talk", _) => {
             let label = if s.settings_confirm.as_deref() == Some("capture-ptt") { "Press a shortcut · Esc cancels".into() }
                 else { commands::key_label(s.voice.push_to_talk.as_deref().unwrap_or("ctrl+space")) };
@@ -849,13 +941,42 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
             }
         }
         "agents" => {
+            let selected = s.settings_data.get("agent_detail").and_then(Value::as_str);
+            if selected.is_none() { c = c.child(text("Subagents").font(BASE_MED).color(t.text).px(12.0)); }
             for a in s.settings_data.get("agents").map(|v| v["agents"].as_array().cloned().unwrap_or_default()).unwrap_or_default() {
                 let name = a["name"].as_str().unwrap_or_default();
-                c = c.child(col().key(name.to_owned()).w_full().px(12.0).py(8.0).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-                    .child(row().gap(8.0).child(text(a["name"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text))
-                        .child(text(format!("{} · {}", a["source"].as_str().unwrap_or(""), a["mode"].as_str().unwrap_or(""))).font(META).color(t.muted)))
-                    .child(text(a["description"].as_str().unwrap_or_default().to_owned()).font(META).color(t.muted).wrap())
-                    .child(agent_pool(s, name, "models", t)).child(agent_pool(s, name, "fallbacks", t)));
+                if !matches!(a["mode"].as_str(), Some("all" | "subagent")) { continue; }
+                if selected == Some(name) {
+                    c = c.child(provider_button("Back to Agents".into(), "agent-back".into(), t, |s| { s.settings_data.remove("agent_detail"); }))
+                        .child(text(name.to_owned()).font(TITLE).color(t.text).px(12.0))
+                        .child(text(a["description"].as_str().unwrap_or_default().to_owned()).font(META).color(t.muted).wrap().px(12.0))
+                        .child(agent_pool(s, name, "models", t)).child(agent_pool(s, name, "fallbacks", t));
+                } else if selected.is_none() {
+                    let pool = agent_refs(s, "models", name); let fallbacks = agent_refs(s, "fallbacks", name);
+                    let skipped = pool.iter().chain(&fallbacks).filter(|m| !agent_connected(s, m)).count();
+                    let mut summary = match pool.len() { 0 => "parent's model".to_owned(), 1 => pool[0].clone(), n => format!("{n} models") };
+                    if !fallbacks.is_empty() { summary.push_str(&format!(" · {} fallback{}", fallbacks.len(), if fallbacks.len() == 1 { "" } else { "s" })); }
+                    if skipped > 0 { summary.push_str(&format!(" · {skipped} skipped")); }
+                    let n = name.to_owned();
+                    c = c.child(provider_button(format!("{name} · {summary}"), format!("agent-row-{name}"), t, move |s| { s.settings_data.insert("agent_detail", json!(n)); }));
+                }
+            }
+            if selected.is_none() {
+                c = c.child(text(commands::ui_text("agents.builtin_heading", &[])).font(BASE_MED).color(t.text).px(12.0))
+                    .child(text(commands::ui_text("agents.builtin_note", &[])).font(META).color(t.muted).wrap().px(12.0));
+                for a in s.settings_data.get("agents").and_then(|v| v["agents"].as_array()).into_iter().flatten().filter(|a| a["builtin"] == true) {
+                    let name = a["name"].as_str().unwrap_or_default();
+                    let customized = a["customized"] == true;
+                    let status = if !customized { commands::ui_text("agents.builtin_status", &[]) }
+                        else if a["outdated"] == true { commands::ui_text("agents.outdated_status", &[]) }
+                        else { commands::ui_text("agents.customized_status", &[("path", a["custom_path"].as_str().unwrap_or_default().to_owned())]) };
+                    let action = if customized { "reset" } else { "customize" };
+                    let label = commands::ui_text(if customized { "agents.reset" } else { "agents.customize" }, &[]);
+                    let n = name.to_owned();
+                    c = c.child(row().w_full().px(12.0).gap(8.0).center_y()
+                        .child(col().grow(1.0).child(text(name.to_owned()).font(BASE).color(t.text)).child(text(status).font(META).color(t.muted)))
+                        .child(provider_button(label, format!("agent-{action}-{name}"), t, move |s| change_builtin_agent(s, &n, action))));
+                }
             }
         }
         "mcp" => return mcp_page(s, k, t),
@@ -922,7 +1043,7 @@ pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {
         pane = pane.child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(TITLE).color(t.text).px(12.0).key("title"));
         if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().px(12.0).pt(6.0).pb(20.0).key("note")); }
         if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, &current_id, k, t).key("page")); }
-        let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui").collect();
+        let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && !(current_id == "agents" && s.settings_data.contains_key("agent_detail"))).collect();
         let n = rows.len();
         for (i, r) in rows.into_iter().enumerate() {
             let id = r["id"].as_str().unwrap_or_default();
@@ -955,6 +1076,15 @@ pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_limit_validates_rounds_and_bounds() {
+        assert_eq!(mcp_limit(""), None);
+        assert_eq!(mcp_limit("NaN"), None);
+        assert_eq!(mcp_limit("12.6"), Some(13));
+        assert_eq!(mcp_limit("-5"), Some(1));
+        assert_eq!(mcp_limit("1001"), Some(1000));
+    }
 
     #[test]
     fn core_rows_map_to_the_config_paths_they_read_and_write() {
