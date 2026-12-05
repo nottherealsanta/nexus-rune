@@ -66,6 +66,10 @@ pub struct State {
     pub home: String,
     /// Wall clock, refreshed every second by `poll` (relative times, the Working timer).
     pub now: f64,
+    /// The session switcher (⌘K), while open.
+    pub switcher: Option<crate::panes::Switcher>,
+    pub files: crate::panes::Files,
+    pub git: crate::panes::Git,
 }
 
 impl State {
@@ -97,6 +101,9 @@ impl State {
             #[cfg(target_arch = "wasm32")]
             home: String::new(),
             now: fmt::now(),
+            switcher: None,
+            files: Default::default(),
+            git: Default::default(),
         }
     }
 
@@ -293,6 +300,21 @@ pub fn press_project(s: &mut State, id: String) {
     }
 }
 
+/// Show a left sidebar tab, reading the Files or Git listing it needs.
+pub fn show_left(s: &mut State, tab: LeftTab) {
+    s.left_tab = tab;
+    s.left_open = true;
+    load_left(s);
+}
+
+fn load_left(s: &mut State) {
+    match s.left_tab {
+        LeftTab::Files => crate::panes::load_dir(s, String::new()),
+        LeftTab::Git => crate::panes::load_git(s),
+        LeftTab::Sessions => {}
+    }
+}
+
 // ------------------------------------------------------------------------------------------ actions
 
 pub fn send_prompt(s: &mut State, tx: &mut Tx) {
@@ -382,6 +404,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.is_command('n') { start_new(s, tx); return true; }
+    if ev.is_command('k') { crate::panes::open_switcher(s, tx); return true; }
     if ev.is_command('w') {
         if let Some(id) = s.model.selected().map(str::to_owned) { close_tab(s, &id); }
         return true;

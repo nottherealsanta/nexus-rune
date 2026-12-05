@@ -1,0 +1,361 @@
+//! The session switcher (⌘K) and the left sidebar's Files and Git panes, as NSH has them
+//! (`nexus-nsh/src/ui/switcher.tsx`, `FilesTab` and `GitTab` in `sidebar.tsx`).
+
+use std::collections::{HashMap, HashSet};
+
+use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune_kit::{Dialog, Kit, Spinner, TextInput};
+use serde_json::Value;
+
+use crate::app::{self, State};
+use crate::fmt;
+use crate::model::Model;
+use crate::net;
+use crate::theme::Tokens;
+use crate::ui::{BASE, BASE_MED, META};
+
+// ------------------------------------------------------------------------------------------ switcher
+
+pub struct Switcher {
+    pub query: TextEdit,
+    pub idx: usize,
+    /// Every project's sessions, not only the current project's (Tab).
+    pub all: bool,
+    /// Core's message matches for a query: (query, [(session, snippet)]).
+    pub hits: Option<(String, Vec<(String, String)>)>,
+    pub seq: u64,
+}
+
+pub struct SwitchRow {
+    pub id: String,
+    pub title: String,
+    pub hint: String,
+    pub message: bool,
+}
+
+/// The TUI's fuzzy filter: the query's characters appear in order.
+pub fn fuzzy(query: &str, text: &str) -> bool {
+    let q: Vec<char> = query.trim().to_lowercase().chars().collect();
+    let mut at = 0;
+    for ch in text.to_lowercase().chars() {
+        if at < q.len() && ch == q[at] { at += 1; }
+    }
+    at == q.len()
+}
+
+pub fn switcher_rows(m: &Model, project: Option<&str>, sw: &Switcher, now: f64) -> Vec<SwitchRow> {
+    let q = sw.query.text.trim();
+    let mut roots: Vec<_> = m.sessions.values()
+        .filter(|s| s.parent_id.is_none() && (sw.all || project.is_none_or(|p| s.project_id == p))).collect();
+    roots.sort_by(|a, b| b.updated.total_cmp(&a.updated).then(a.id.cmp(&b.id)));
+    let title = |t: &str| if t.is_empty() { "Untitled".to_owned() } else { t.to_owned() };
+    let mut out: Vec<SwitchRow> = roots.iter().filter(|s| fuzzy(q, &title(&s.title)))
+        .map(|s| SwitchRow { id: s.id.clone(), title: title(&s.title), hint: fmt::rel_time(s.updated, now), message: false }).collect();
+    if let Some((hq, hits)) = &sw.hits {
+        if hq == q {
+            let mut seen: HashSet<String> = out.iter().map(|r| r.id.clone()).collect();
+            for (id, snippet) in hits {
+                let Some(s) = m.sessions.get(id).filter(|s| s.parent_id.is_none()) else { continue };
+                if !seen.insert(id.clone()) { continue; }
+                out.push(SwitchRow { id: id.clone(), title: title(&s.title), hint: fmt::preview(&snippet.replace(['[', ']'], ""), 31), message: true });
+            }
+        }
+    }
+    out
+}
+
+pub fn open_switcher(s: &mut State, tx: &mut Tx) {
+    if s.project.is_none() { return; }
+    s.switcher = Some(Switcher { query: TextEdit::new(""), idx: 0, all: false, hits: None, seq: 0 });
+    tx.focus("switcher-input", false);
+}
+
+fn search(s: &mut State) {
+    let Some(sw) = s.switcher.as_mut() else { return };
+    sw.idx = 0;
+    sw.seq += 1;
+    let q = sw.query.text.trim().to_owned();
+    if q.chars().count() < 2 { sw.hits = None; return; }
+    let seq = sw.seq;
+    let mut path = format!("/api/search?q={}&limit=30", encode(&q));
+    if let (false, Some(p)) = (sw.all, s.project.as_ref()) { path.push_str(&format!("&project={}", encode(p))); }
+    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
+        let Some(sw) = s.switcher.as_mut().filter(|sw| sw.seq == seq) else { return };
+        let hits = r.ok().and_then(|v| v["hits"].as_array().cloned()).unwrap_or_default().iter().map(|h| (
+            h.get("session_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            h.get("snippet").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        )).collect();
+        sw.hits = Some((q, hits));
+    });
+}
+
+fn encode(s: &str) -> String {
+    s.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    }).collect()
+}
+
+fn choose(s: &mut State, id: Option<String>) {
+    let id = id.or_else(|| {
+        let sw = s.switcher.as_ref()?;
+        let rows = switcher_rows(&s.model, s.project.as_deref(), sw, s.now);
+        rows.get(sw.idx.min(rows.len().saturating_sub(1))).map(|r| r.id.clone())
+    });
+    s.switcher = None;
+    if let Some(id) = id { app::open_session(s, id); }
+}
+
+fn switcher_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    let n = s.switcher.as_ref().map_or(0, |sw| switcher_rows(&s.model, s.project.as_deref(), sw, s.now).len());
+    let Some(sw) = s.switcher.as_mut() else { return false };
+    match ev.key {
+        Key::Down => { sw.idx = (sw.idx + 1).min(n.saturating_sub(1)); true }
+        Key::Up => { sw.idx = sw.idx.saturating_sub(1); true }
+        Key::Tab => { sw.all = !sw.all; search(s); true }
+        Key::Enter => { choose(s, None); true }
+        Key::Escape => { s.switcher = None; true }
+        _ => false,
+    }
+}
+
+pub fn switcher(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(sw) = &s.switcher else { return };
+    let m = &s.model;
+    let rows = switcher_rows(m, s.project.as_deref(), sw, s.now);
+    let idx = sw.idx.min(rows.len().saturating_sub(1));
+    let input = TextInput::new(&sw.query).plain().placeholder("type to find a session").label("Search sessions").text_style(BASE)
+        .on_edit(|s: &mut State| &mut s.switcher.as_mut().expect("switcher open").query)
+        .on_change(|s: &mut State, _| search(s))
+        .on_key(switcher_key)
+        .build(k).key("switcher-input").w_full();
+    let mut list = col().w_full().gap(2.0);
+    if rows.is_empty() {
+        let q = sw.query.text.trim();
+        list = list.child(text(if q.is_empty() { "No sessions yet.".to_owned() } else { format!("No session matches “{q}”.") })
+            .font(BASE).color(t.secondary).py(12.0).key("none"));
+    }
+    for (i, r) in rows.iter().enumerate() {
+        let glyph = if m.attention(&r.id) { text("◆").font(BASE).color(t.accent) }
+            else if m.busy(&r.id) { Spinner::new().size(11.0).color(t.text).build(k) }
+            else if m.unread.contains(&r.id) { text("●").font(BASE).color(t.info) }
+            else { text("·").font(BASE).color(t.muted) };
+        let id = r.id.clone();
+        let mut line = row().key(r.id.clone()).w_full().min_h(32.0).px(12.0).gap(8.0).center_y().radius(3.0).role("button").label(r.title.clone())
+            .child(el().w(14.0).center().child(glyph))
+            .child(text(r.title.clone()).font(BASE).color(if r.message { t.muted } else { t.text }).truncate().grow(1.0).shrink().min_w(0.0));
+        if !r.hint.is_empty() { line = line.child(text(r.hint.clone()).font(META).color(t.muted).truncate().max_w(190.0)); }
+        line = line.on_press(move |s: &mut State| choose(s, Some(id.clone())));
+        list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
+    }
+    let footer = row().w_full().px(16.0).py(10.0).justify_between()
+        .child(text("tab scope · ↑↓ move · enter run · esc close").font(META).color(t.muted))
+        .child(text(if rows.is_empty() { String::new() } else { format!("{} of {}", idx + 1, rows.len()) }).font(META).color(t.muted));
+    let title = format!("Search sessions · {}", if sw.all { "Global" } else { "Project" });
+    Dialog::new("switcher", title).open(true).width(560.0).fit()
+        .on_close(|s: &mut State| s.switcher = None)
+        .child(col().w_full().px(16.0).gap(8.0)
+            .child(col().w_full().h(40.0).justify_center().border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(input))
+            .child(col().w_full().max_h(380.0).scroll(ScrollSpec::default()).child(list)))
+        .footer(footer)
+        .build(k, layer);
+}
+
+// --------------------------------------------------------------------------------------------- files
+
+#[derive(Clone, Debug)]
+pub struct FileEntry {
+    pub name: String,
+    pub dir: bool,
+    pub git_status: Option<String>,
+    pub ignored: bool,
+}
+
+#[derive(Default)]
+pub struct Files {
+    pub project: Option<String>,
+    pub dirs: HashMap<String, Result<Vec<FileEntry>, String>>,
+    pub expanded: HashSet<String>,
+    pub selected: Option<String>,
+}
+
+pub fn load_dir(s: &mut State, dir: String) {
+    let Some(project) = s.project.clone() else { return };
+    if s.files.project.as_deref() != Some(project.as_str()) {
+        s.files = Files { project: Some(project.clone()), ..Files::default() };
+    }
+    let mut path = format!("/api/project/{project}/files?path={}", encode(&dir));
+    if let Some(sid) = s.model.selected() { path.push_str(&format!("&session={sid}")); }
+    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
+        if s.files.project.as_deref() != Some(project.as_str()) { return; }
+        let listing = r.map(|v| v["entries"].as_array().into_iter().flatten().map(|e| FileEntry {
+            name: e.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            dir: e.get("kind").and_then(Value::as_str) == Some("directory"),
+            git_status: e.get("git_status").and_then(Value::as_str).map(str::to_owned),
+            ignored: e.get("ignored").and_then(Value::as_bool).unwrap_or(false),
+        }).filter(|e| e.name != ".git").collect());
+        s.files.dirs.insert(dir, listing);
+    });
+}
+
+fn press_file(s: &mut State, path: String, dir: bool) {
+    s.files.selected = Some(path.clone());
+    if !dir { return; }
+    if !s.files.expanded.remove(&path) {
+        s.files.expanded.insert(path.clone());
+        if !s.files.dirs.contains_key(&path) { load_dir(s, path); }
+    }
+}
+
+pub fn files_pane(s: &State, t: &Tokens) -> El {
+    let project = s.project.as_ref().and_then(|p| s.model.projects.get(p));
+    let mut head = row().key("files-head").w_full().px(8.0).pb(8.0).gap(8.0).center_y()
+        .child(text(project.map_or("Files".to_owned(), |p| p.name.clone())).font(BASE_MED).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
+    if let Some(b) = project.and_then(|p| s.branch_of(&p.id, &p.path)) { head = head.child(text(format!("⌥ {b}")).font(META).color(t.muted)); }
+    let mut list = col().w_full().padding(8.0).child(head);
+    let fresh = s.files.project == s.project;
+    match s.files.dirs.get("").filter(|_| fresh) {
+        None => list = list.child(text("Loading files…").font(BASE).color(t.secondary).px(8.0).key("loading")),
+        Some(Err(e)) => list = list.child(text(e.clone()).font(BASE).color(t.secondary).px(8.0).wrap().key("error")),
+        Some(Ok(entries)) if entries.is_empty() => list = list.child(text("This folder is empty.").font(BASE).color(t.secondary).px(8.0).key("empty")),
+        Some(Ok(_)) => {
+            let mut rows = Vec::new();
+            walk(&s.files, "", 0, &mut rows);
+            for (path, depth, entry) in rows {
+                let open = s.files.expanded.contains(&path);
+                let sel = s.files.selected.as_deref() == Some(path.as_str());
+                let fold = if entry.dir { if open { "▾" } else { "▸" } } else { "" };
+                let status = entry.git_status.as_deref().map(|g| g.trim().chars().last().unwrap_or(' ')).filter(|_| !entry.dir);
+                let tone = match status { Some('M') => t.warning, Some('A') => t.success, Some('D') => t.error, _ => t.muted };
+                let (p, d) = (path.clone(), entry.dir);
+                let r = row().key(path.clone()).w_full().h(28.0).pl(8.0 + depth as f32 * 16.0).pr(8.0).gap(6.0).center_y().radius(3.0).role("button").label(entry.name.clone())
+                    .child(el().w(14.0).center().child(text(fold).font(BASE).color(t.muted)))
+                    .child(text(entry.name.clone()).font(if entry.dir { BASE_MED } else { BASE })
+                        .color(if entry.ignored && !entry.dir { t.faint } else { t.text }).truncate().grow(1.0).shrink().min_w(0.0))
+                    .child(el().w(16.0).child(text(status.map(String::from).unwrap_or_default()).font(BASE_MED).color(tone)))
+                    .on_press(move |s: &mut State| press_file(s, p.clone(), d));
+                list = list.child(if sel { r.fill(t.row_selected) } else { r.hover_fill(t.hover) });
+            }
+        }
+    }
+    col().w_full().h_full().scroll(ScrollSpec::default()).child(list)
+}
+
+fn walk<'a>(f: &'a Files, dir: &str, depth: usize, out: &mut Vec<(String, usize, &'a FileEntry)>) {
+    let Some(listing) = f.dirs.get(dir) else { return };
+    let Ok(entries) = listing else { return };
+    for e in entries {
+        let path = if dir.is_empty() { e.name.clone() } else { format!("{dir}/{}", e.name) };
+        let open = e.dir && f.expanded.contains(&path);
+        out.push((path.clone(), depth, e));
+        if open { walk(f, &path, depth + 1, out); }
+    }
+}
+
+// ----------------------------------------------------------------------------------------------- git
+
+#[derive(Clone, Debug)]
+pub struct GitChange {
+    pub path: String,
+    pub status: String,
+    pub staged: bool,
+    pub unstaged: bool,
+    pub added: u64,
+    pub removed: u64,
+}
+
+#[derive(Default)]
+pub struct Git {
+    pub project: Option<String>,
+    pub data: Option<Result<(String, String, Vec<GitChange>), String>>,
+    pub open: HashSet<String>,
+}
+
+const GROUPS: [&str; 3] = ["Staged", "Unstaged", "Untracked"];
+
+fn in_group(c: &GitChange, g: &str) -> bool {
+    match g {
+        "Staged" => c.staged,
+        "Untracked" => c.status == "??",
+        _ => c.status != "??" && c.unstaged,
+    }
+}
+
+pub fn load_git(s: &mut State) {
+    let Some(project) = s.project.clone() else { return };
+    if s.git.project.as_deref() != Some(project.as_str()) { s.git = Git { project: Some(project.clone()), ..Git::default() }; }
+    net::send(&s.handle, "GET", format!("/api/project/{project}/git"), None, move |s: &mut State, r, _| {
+        if s.git.project.as_deref() != Some(project.as_str()) { return; }
+        s.git.data = Some(r.map(|v| {
+            let s_ = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+            let changes = v["changes"].as_array().into_iter().flatten().map(|c| GitChange {
+                path: s_(c, "path"), status: s_(c, "status"),
+                staged: c.get("staged").and_then(Value::as_bool).unwrap_or(false),
+                unstaged: c.get("unstaged").and_then(Value::as_bool).unwrap_or(false),
+                added: c.get("added").and_then(Value::as_u64).unwrap_or(0),
+                removed: c.get("removed").and_then(Value::as_u64).unwrap_or(0),
+            }).collect();
+            (s_(&v, "worktree"), s_(&v, "branch"), changes)
+        }));
+    });
+}
+
+pub fn git_pane(s: &State, t: &Tokens) -> El {
+    let mut c = col().w_full().padding(8.0).child(text("Git").font(BASE_MED).color(t.text).px(8.0).pb(8.0).key("title"));
+    match s.git.data.as_ref().filter(|_| s.git.project == s.project) {
+        None => c = c.child(text("Reading Git…").font(BASE).color(t.secondary).px(8.0).key("loading")),
+        Some(Err(e)) => c = c.child(text(e.clone()).font(BASE).color(t.secondary).px(8.0).wrap().key("error")),
+        Some(Ok((worktree, branch, changes))) => {
+            let folder = worktree.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+            c = c.child(text(format!("{folder} · {branch}")).font(BASE).color(t.text).px(8.0).pb(8.0).key("branch"));
+            if changes.is_empty() {
+                c = c.child(text("No changes").font(META).color(t.muted).px(8.0).key("empty"));
+            } else {
+                let (added, removed): (u64, u64) = changes.iter().fold((0, 0), |a, x| (a.0 + x.added, a.1 + x.removed));
+                let n = changes.len();
+                let count = |g: &str| changes.iter().filter(|x| in_group(x, g)).count();
+                c = c.child(text(format!("{n} file{} changed · +{added} −{removed}", if n == 1 { "" } else { "s" })).font(BASE).color(t.text).px(8.0).key("summary"))
+                    .child(text(format!("{} staged · {} unstaged · {} untracked", count("Staged"), count("Unstaged"), count("Untracked")))
+                        .font(META).color(t.muted).px(8.0).pb(8.0).key("groups"));
+                // Changes by top-level folder (`./` for root files), sorted by name.
+                let mut folders: Vec<(String, Vec<&GitChange>)> = Vec::new();
+                for ch in changes {
+                    let name = ch.path.find('/').map_or("./".to_owned(), |i| ch.path[..=i].to_owned());
+                    match folders.iter_mut().find(|f| f.0 == name) { Some(f) => f.1.push(ch), None => folders.push((name, vec![ch])) }
+                }
+                folders.sort_by(|a, b| a.0.cmp(&b.0));
+                for (name, files) in folders {
+                    let open = s.git.open.contains(&name);
+                    let key = name.clone();
+                    c = c.child(row().key(format!("folder-{name}")).w_full().h(28.0).px(8.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
+                        .child(text(if open { "▾" } else { "▸" }).font(META).color(t.muted))
+                        .child(text(name.clone()).font(BASE).color(t.secondary))
+                        .child(text(files.len().to_string()).font(META).color(t.muted))
+                        .on_press(move |s: &mut State| { if !s.git.open.remove(&key) { s.git.open.insert(key.clone()); } }));
+                    if !open { continue; }
+                    for g in GROUPS {
+                        for ch in files.iter().filter(|x| in_group(x, g)) {
+                            let mark = match g { "Staged" => ch.status.chars().next(), "Untracked" => Some('?'), _ => ch.status.chars().nth(1) }.unwrap_or(' ');
+                            c = c.child(row().key(format!("{g}-{}", ch.path)).w_full().h(28.0).pl(20.0).pr(8.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover)
+                                .child(el().w(12.0).center().child(text(mark.to_string()).font(META).color(t.muted)))
+                                .child(text(ch.path.clone()).font(BASE).color(t.secondary).truncate_middle().shrink().min_w(0.0)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    col().w_full().h_full().scroll(ScrollSpec::default()).child(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_matches_in_order() {
+        assert!(fuzzy("brv", "Build Nexus Rune Variants"));
+        assert!(!fuzzy("vrb", "Build Nexus Rune Variants"));
+        assert!(fuzzy("", "x"));
+    }
+}

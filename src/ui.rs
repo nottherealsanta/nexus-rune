@@ -27,9 +27,9 @@ const LEFT_W: f32 = 272.0;
 const STRIP_H: f32 = 32.0;
 const COLUMN: f32 = 946.0;
 
-const BASE: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
-const BASE_MED: TextStyle = TextStyle::new(14.0, 500.0).lh(20.0);
-const META: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).features("'tnum' 1");
+pub const BASE: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
+pub const BASE_MED: TextStyle = TextStyle::new(14.0, 500.0).lh(20.0);
+pub const META: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).features("'tnum' 1");
 const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
 const MONO: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0).mono();
 const ARG: TextStyle = TextStyle::new(12.0, 400.0).lh(20.0).mono();
@@ -43,9 +43,12 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark).key("rail"));
     if s.left_open { body = body.child(left_sidebar(s, k, t, dark).key("left")); }
     body = body.child(centre(s, k, t, dark).key("centre"));
-    col().w_full().h_full().fill(t.canvas)
+    let base = col().w_full().h_full().fill(t.canvas)
         .child(top_bar(s, t, inset).key("top"))
-        .child(body)
+        .child(body);
+    let mut layer = Vec::new();
+    crate::panes::switcher(s, k, t, &mut layer);
+    rune_kit::root(base, layer)
 }
 
 // ------------------------------------------------------------------------------------------ pieces
@@ -66,7 +69,7 @@ fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
     if s.left_open {
         let tab = |which: LeftTab, i: &'static Icon, label: &str| {
             icon_button(i, label, 32.0, s.left_tab == which, t).key(label.to_owned())
-                .on_press(move |s: &mut State| s.left_tab = which)
+                .on_press(move |s: &mut State| app::show_left(s, which))
         };
         left = left.w(LEFT_W + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).child(
             row().gap(2.0).padding(2.0).radius(3.0).fill(t.raised)
@@ -146,9 +149,8 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
 fn left_sidebar(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let pane = match s.left_tab {
         LeftTab::Sessions => sessions_pane(s, k, t, dark),
-        LeftTab::Files | LeftTab::Git => col().w_full().padding(16.0)
-            .child(text(if s.left_tab == LeftTab::Files { "Files" } else { "Git" }).font(BASE_MED).color(t.text))
-            .child(text("Not part of the Rune experiment yet.").font(BASE).color(t.muted).wrap()),
+        LeftTab::Files => crate::panes::files_pane(s, t),
+        LeftTab::Git => crate::panes::git_pane(s, t),
     };
     col().w(LEFT_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border).child(pane.key(format!("{:?}", s.left_tab as u8)))
 }
@@ -167,7 +169,8 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             .fill(t.panel).border(1.0, t.border.alpha(0.6)).hover_fill(t.hover).role("button").label("Search sessions")
             .child(glyph(&ic::SEARCH, 14.0, t.muted))
             .child(text("Search sessions").font(BASE).color(t.muted).grow(1.0).truncate())
-            .child(text("⌘K").font(META).color(t.muted));
+            .child(text("⌘K").font(META).color(t.muted))
+            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::open_switcher(s, tx));
         let head = col().key("head").w_full().px(12.0).py(8.0).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .child(new_row).child(search);
 
