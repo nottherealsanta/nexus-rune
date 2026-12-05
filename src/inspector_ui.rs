@@ -202,7 +202,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let mut inputs = row().w_full().gap(6.0).center_y();
     let search = TextInput::new(&s.inspector_q).plain().placeholder("search").label("Search").text_style(BASE)
         .on_edit(|s: &mut State| &mut s.inspector_q)
-        .on_submit(|s: &mut State, _| { let q = s.inspector_q.text.trim().to_owned(); crate::inspector::apply_filter(s, "q", &q); })
+        .on_submit(|s: &mut State, tx: &mut Tx| { let q = s.inspector_q.text.trim().to_owned(); crate::inspector::apply_filter(s, "q", &q); tx.focus("inspector", false); })
         .build(k).key("inspect-q").grow(1.0).min_w(0.0);
     inputs = inputs.child(col().w(180.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(search));
     if !crate::inspector::kind_options(i.view).is_empty() {
@@ -214,7 +214,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if crate::inspector::supports_type(i.view) {
         let types = TextInput::new(&s.inspector_types).plain().placeholder("event types").label("Event types").text_style(BASE)
             .on_edit(|s: &mut State| &mut s.inspector_types)
-            .on_submit(|s: &mut State, _| { let v = s.inspector_types.text.trim().to_owned(); crate::inspector::apply_filter(s, "types", &v); })
+            .on_submit(|s: &mut State, tx: &mut Tx| { let v = s.inspector_types.text.trim().to_owned(); crate::inspector::apply_filter(s, "types", &v); tx.focus("inspector", false); })
             .build(k).key("inspect-types").grow(1.0).min_w(0.0);
         inputs = inputs.child(col().w(150.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(types));
     }
