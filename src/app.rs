@@ -154,6 +154,8 @@ pub struct State {
     pub timeline_images: crate::timeline_images::Images,
     /// Folded turns of the open session (`turn:<n>`).
     pub folded: HashSet<String>,
+    /// The user row `turn.prev`/`turn.next` step from, by session id.
+    pub turn_cursor: HashMap<String, String>,
     pub sticky_viewport_tops: HashMap<String, f32>,
     pub sticky_pinned: HashSet<String>,
     /// Each timeline's measured layout for the message rail and scroll bar, by scroll key.
@@ -261,6 +263,7 @@ impl State {
             image_cache: None,
             timeline_images: Default::default(),
             folded: HashSet::new(),
+            turn_cursor: HashMap::new(),
             sticky_viewport_tops: HashMap::new(),
             sticky_pinned: HashSet::new(),
             rail: HashMap::new(),
@@ -787,6 +790,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.model.selected().is_some_and(|id| s.model.busy(id)) { interrupt(s); return true; }
         return false;
     }
+    // With no control focused, the timeline's keys act (NSH's `timelineKeysActive`).
+    if tx.focused().is_none() && !tx.text_focused() && crate::commands::dispatch_context_key(s, "timeline", ev, tx) { return true; }
     crate::commands::dispatch_key(s, ev, tx)
 }
 

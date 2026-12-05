@@ -82,6 +82,28 @@ pub fn label(n: u32, text: &str) -> String {
     if full.len() <= 48 { full.into_iter().collect() } else { full[..47].iter().collect::<String>() + "…" }
 }
 
+/// The previous or next user row from `current`; with no selection, next starts at the first (NSH's
+/// `adjacentUser`).
+pub fn adjacent_user(keys: &[String], current: Option<&str>, delta: i32) -> Option<String> {
+    if keys.is_empty() { return None; }
+    let index = current.and_then(|c| keys.iter().position(|k| k == c)).map_or(-1, |i| i as i32);
+    let target = index + delta;
+    (target >= 0).then(|| keys.get(target as usize)).flatten().cloned()
+}
+
+/// `turn.prev` / `turn.next`: select the adjacent user row and reveal it (NSH's `turnNav`).
+pub fn step_turn(s: &mut State, sid: &str, delta: i32, tx: &mut Tx) {
+    let keys = {
+        let Some(v) = s.model.view.as_ref().filter(|v| v.session_id == sid) else { return };
+        let name = |r: &str| s.model_name(r);
+        let rows = crate::rows::build(&s.model, v, &name, &s.folded, s.time_format());
+        rows.iter().filter_map(|r| match r { crate::rows::Row::User { key, .. } => Some((*key).to_owned()), _ => None }).collect::<Vec<_>>()
+    };
+    let Some(key) = adjacent_user(&keys, s.turn_cursor.get(sid).map(String::as_str), delta) else { return };
+    s.turn_cursor.insert(sid.to_owned(), key.clone());
+    tx.scroll_into_view_in("timeline", key);
+}
+
 /// The scroll bar thumb (top, height) and its opacity, while it shows: `None` when off, nothing to scroll, or
 /// not scrolled lately.
 pub fn scroll_bar(m: &Measure, now: f64) -> Option<(f32, f32, f32)> {
@@ -161,6 +183,18 @@ mod tests {
         let r = layout(&u, 100_000.0, 99_800.0, 200.0, 200.0).unwrap();
         assert_eq!(r.band_h, MIN_BAND);
         assert_eq!(r.band_top, 192.0);
+    }
+
+    #[test]
+    fn turn_stepping_walks_the_user_rows_and_starts_at_the_first() {
+        let keys: Vec<String> = ["u0", "u1", "u2"].iter().map(|k| k.to_string()).collect();
+        assert_eq!(adjacent_user(&keys, None, 1).as_deref(), Some("u0"));
+        assert_eq!(adjacent_user(&keys, None, -1), None);
+        assert_eq!(adjacent_user(&keys, Some("u1"), 1).as_deref(), Some("u2"));
+        assert_eq!(adjacent_user(&keys, Some("u1"), -1).as_deref(), Some("u0"));
+        assert_eq!(adjacent_user(&keys, Some("u2"), 1), None);
+        assert_eq!(adjacent_user(&keys, Some("u0"), -1), None);
+        assert_eq!(adjacent_user(&[], None, 1), None);
     }
 
     #[test]

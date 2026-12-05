@@ -70,6 +70,41 @@ fn rail_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// Two projects, a root session with a tool call and its child session, for the focus-target keys.
+fn keys_body(path: &str, d: &Deleted) -> Option<String> {
+    let session = |id: &str, title: &str, project: &str, parent: Option<&str>| {
+        serde_json::json!({"id":id,"project_id":project,"title":title,"agent":"build","model":"copilot/gpt-6-luna",
+            "status":"idle","revision":1,"created":1.0,"updated":1.0,"archived":false,"parent_id":parent})
+    };
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark":{"generation":"log_keys","head":1,"head_cursor":"log_keys:1","floor":0},
+            "projects":[
+                {"id":"p1","name":"one","path":"/tmp/nexus-rune-keys","position":0,"status":"current","created":1.0},
+                {"id":"p2","name":"two","path":"/tmp/nexus-rune-keys-two","position":1,"status":"passive","created":2.0}
+            ],
+            "sessions":[session("s1", "Root session", "p1", None), session("s2", "Child session", "p1", Some("s1"))],
+            "running":[],"approvals":[],"questions":[]}).to_string()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session": session("s1", "Root session", "p1", None),
+            "messages":[
+                {"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"Root question"}]},
+                {"id":"a1","seq":2,"role":"assistant","created":3.0,"parts":[{"type":"tool_call","id":"call1","name":"read","arguments":"{\"path\":\"README.md\"}"}]},
+                {"id":"t1","seq":3,"role":"tool","created":4.0,"parts":[{"type":"tool_result","call_id":"call1","output":"file text"}]}
+            ],"messages_more":false,"turns":[],"starting":null}).to_string()),
+        Some("/api/session/s2/open") => Some(serde_json::json!({
+            "session": session("s2", "Child session", "p1", Some("s1")),
+            "messages":[
+                {"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"Child question"}]},
+                {"id":"a1","seq":2,"role":"assistant","created":3.0,"parts":[{"type":"text","text":"Child reply"}]}
+            ],"messages_more":false,"turns":[],"starting":null}).to_string()),
+        Some("/api/session/s2/context") => Some(r#"{"used":0,"window":0}"#.into()),
+        Some("/api/session/s2/input") => Some(r#"{"inputs":[],"held":false}"#.into()),
+        Some("/api/session/s2/seen") => Some(String::new()),
+        _ => body(path, d),
+    }
+}
+
 /// Core's draft context and switch-cost answers for the new-session preview and the switch confirmation.
 fn ctx_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -555,7 +590,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -759,6 +794,60 @@ fn clicking_a_rail_mark_jumps_to_its_message() {
     let m = el_with_key(&r, "u2").expect("the turn's user message");
     let y = m["rect"][1].as_f64().unwrap();
     assert!((0.0..800.0).contains(&y), "turn 3's message is on screen after the jump: {m}");
+}
+
+#[test]
+fn turn_keys_step_previous_and_next_through_the_message_rail() {
+    let script = r#"[{"t":1.4,"type":"tap","key":"turn-rail-track"},{"t":2.0,"type":"key","name":"]","cmd":true},{"t":2.5,"type":"key","name":"]","cmd":true}]"#;
+    let r = run_client("rail-turn-nav", "1200x800", Some("s1"), Some(script), "3.1");
+    let visible = |key: &str| {
+        let vp = el_with_key(&r, "timeline").expect("timeline viewport")["rect"].as_array().unwrap().clone();
+        let row = el_with_key(&r, key).expect("user row")["rect"].as_array().unwrap().clone();
+        let (top, h) = (vp[1].as_f64().unwrap(), vp[3].as_f64().unwrap());
+        let y = row[1].as_f64().unwrap();
+        y >= top - 1.0 && y < top + h
+    };
+    // No cursor yet: Next starts at the first message, then steps to the second.
+    assert!(visible("u1"), "the second message is in view after two Next presses");
+
+    let script = r#"[{"t":1.4,"type":"tap","key":"u7"},{"t":2.0,"type":"key","name":"[","cmd":true}]"#;
+    let r = run_client("rail-turn-prev", "1200x800", Some("s1"), Some(script), "2.7");
+    let visible = |key: &str| {
+        let vp = el_with_key(&r, "timeline").expect("timeline viewport")["rect"].as_array().unwrap().clone();
+        let row = el_with_key(&r, key).expect("user row")["rect"].as_array().unwrap().clone();
+        let (top, h) = (vp[1].as_f64().unwrap(), vp[3].as_f64().unwrap());
+        let y = row[1].as_f64().unwrap();
+        y >= top - 1.0 && y < top + h
+    };
+    assert!(visible("u6"), "the seventh message is in view after Previous from the eighth");
+}
+
+#[test]
+fn a_focused_tool_row_opens_the_inspector_with_i() {
+    let script = r#"[{"t":1.4,"type":"tap","key":"group:tool:call1:toggle"},{"t":2.2,"type":"tap","key":"tool:call1:toggle"},{"t":2.8,"type":"key","name":"i"}]"#;
+    let r = run_client("keys-tool", "1200x800", Some("s1"), Some(script), "3.6");
+    assert!(r.keyed("inspector"), "i on the focused tool row opens the inspector: {:?}", r.texts());
+}
+
+#[test]
+fn left_in_a_child_timeline_returns_to_the_root_session() {
+    let script = r#"[{"t":1.4,"type":"tap","key":"u1"},{"t":2.2,"type":"key","name":"Left"}]"#;
+    let r = run_client("keys-child", "1200x800", Some("s2"), Some(script), "3");
+    assert!(r.log.iter().any(|l| l.contains("/api/session/s1/open")), "Left opens the root session: {:?}", r.log);
+}
+
+#[test]
+fn command_shift_f_in_the_session_sidebar_opens_the_switcher() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"s1"},{"t":2.2,"type":"key","name":"f","cmd":true,"shift":true}]"#;
+    let r = run_client("keys-search", "1200x800", Some("s1"), Some(script), "3");
+    assert!(r.keyed("switcher-input"), "⌘⇧F opens the sessions switcher");
+}
+
+#[test]
+fn alt_down_in_the_focused_project_rail_moves_the_project() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"p1"},{"t":2.2,"type":"key","name":"Down","alt":true}]"#;
+    let r = run_client("keys-project", "1200x800", Some("s1"), Some(script), "3");
+    assert!(r.log.iter().any(|l| l.contains("POST /api/project/p1/move")), "Alt+Down moves the focused project: {:?}", r.log);
 }
 
 #[test]
