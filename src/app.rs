@@ -136,6 +136,8 @@ pub struct State {
     pub timeline_images: crate::timeline_images::Images,
     /// Folded turns of the open session (`turn:<n>`).
     pub folded: HashSet<String>,
+    pub sticky_viewport_tops: HashMap<String, f32>,
+    pub sticky_pinned: HashSet<String>,
     /// The phone client's state, and whether the last frame was phone-width (set by the view).
     pub phone: crate::phone::Phone,
     pub phone_layout: std::cell::Cell<bool>,
@@ -217,6 +219,8 @@ impl State {
             image_cache: None,
             timeline_images: Default::default(),
             folded: HashSet::new(),
+            sticky_viewport_tops: HashMap::new(),
+            sticky_pinned: HashSet::new(),
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),
             stream_id: None,

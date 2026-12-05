@@ -303,6 +303,17 @@ fn tool_result_images_are_shown_when_the_tool_is_open() {
 }
 
 #[test]
+fn unpinned_header_does_not_cover_or_space_the_next_row() {
+    let r = run_client("image-unpinned", "1200x800", Some("s1"), None, "3.0");
+    assert!(!r.elements.iter().any(|e| e.get("label").and_then(|v| v.as_str()) == Some("Scroll to message: Inspect the image")));
+    let rect = |key: &str| r.elements.iter().find(|e| e.get("key").and_then(|v| v.as_str()) == Some(key)).unwrap()["rect"].as_array().unwrap();
+    let user = rect("u1");
+    let next = rect("group:tool:call1");
+    let gap = next[1].as_f64().unwrap() - user[1].as_f64().unwrap() - user[3].as_f64().unwrap();
+    assert!(gap.abs() < 1.0, "unexpected gap after user message: {gap}");
+}
+
+#[test]
 fn a_phone_width_window_shows_the_cut_down_phone_client_not_the_desktop_shell() {
     let r = run_client("phone-sessions", "390x844", None, None, "2");
     for key in ["phone", "tabs", "Sessions", "Manager", "Settings", "h-needs", "h-running", "h-recent", "allow-btn", "open-btn"] {

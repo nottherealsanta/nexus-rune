@@ -475,6 +475,8 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
                     if let Row::User { key, text: body, meta, .. } = r {
                         let target = (*key).to_owned();
                         let viewport = if peer.is_some() { scroll_key.clone() } else { "timeline-box".to_owned() };
+                        let pinned_key = format!("{scope}{}:{key}", v.session_id);
+                        let shown = s.sticky_pinned.contains(&pinned_key);
                         let label = fmt::first_line(body).to_owned();
                         let number = meta.split(" · ").find(|part| part.starts_with('#')).unwrap_or_default();
                         let bar = row().w_full().h(28.0).px(16.0).gap(12.0).center_y().fill(t.band).hover_fill(t.hover)
@@ -484,7 +486,15 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
                             .child(text(format!("↑ {number}")).font(META).color(t.muted))
                             .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone()))
                             .stuck_reveal(1.0);
-                        *current = std::mem::replace(current, col()).child(el().key(format!("sticky:{key}")).w_full().h(28.0).sticky_top(0.0).child(bar));
+                        let viewport_for_layout = scroll_key.clone();
+                        let sentinel = el().key(format!("sticky:{key}")).w_full().h(28.0).mb(-28.0).sticky_top(0.0)
+                            .on_layout_tx(move |s: &mut State, [_, y, _, _], tx: &mut Tx| {
+                                let Some(top) = s.sticky_viewport_tops.get(&viewport_for_layout) else { tx.live_only(); return };
+                                let pinned = y < *top - 0.5;
+                                let changed = if pinned { s.sticky_pinned.insert(pinned_key.clone()) } else { s.sticky_pinned.remove(&pinned_key) };
+                                if !changed { tx.live_only(); }
+                            });
+                        *current = std::mem::replace(current, col()).child(if shown { sentinel.child(bar) } else { sentinel });
                     }
                 } else { c = c.child(element); }
             }
@@ -492,8 +502,12 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
             c
         }
     };
+    let viewport_key = scroll_key.clone();
     col().key(scroll_key).w_full().grow(1.0).shrink().min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true }).scroll_edge_fade(12.0)
+        .on_layout_tx(move |s: &mut State, [_, y, _, _], tx: &mut Tx| {
+            if s.sticky_viewport_tops.insert(viewport_key.clone(), y) == Some(y) { tx.live_only(); }
+        })
         .child(col().w_full().items_center().px(32.0).pt(16.0).pb(24.0).child(col().w_full().max_w(COLUMN).child(body)))
 }
 
