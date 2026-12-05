@@ -57,6 +57,8 @@ pub struct State {
     pub peers: HashMap<String, crate::model::View>,
     /// Terminal tabs' attachments and screens (docs/terminals.md).
     pub terms: crate::terminal::Terms,
+    /// Kernels, background shells and browser tabs (the resources view) and browser screenshots.
+    pub resources: crate::resources::Resources,
     /// The right sidebar (session info), the notifications list and the group menu.
     pub right_open: bool,
     pub notifications_open: bool,
@@ -177,6 +179,7 @@ impl State {
             group_menu: None,
             manager: None,
             terms: crate::terminal::Terms::new(),
+            resources: Default::default(),
             usage: None,
             usage_open: false,
             voice: Default::default(),
@@ -291,6 +294,7 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     crate::compose::load_history(s);
     crate::compose::refresh_mention(s);
     crate::timeline_images::poll(s);
+    crate::resources::poll(s);
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     let n = fmt::now();
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
@@ -314,6 +318,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
         SyncMsg::Snapshot(v) => {
             let first = s.model.generation.is_none();
             s.model.apply_snapshot(&v);
+            crate::resources::load(s);
             if first {
                 load_catalog(s);
                 load_config(s);
@@ -342,6 +347,9 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 if let Some(cue) = crate::voice::event_cue(ty, owner.is_some(), was_busy, now_busy, s.is_phone()) { crate::voice::play_cue(cue); }
             }
             if ty == "voice.progress" || ty == "browser.install" { crate::settings::refresh_status(s, ty); }
+            if matches!(ty, "code.cell" | "kernel.deleted" | "bash.started" | "bash.finished" | "browser.tabs" | "browser.control") {
+                crate::resources::load(s);
+            }
             if ty == "provider.login" { crate::settings::provider_event(s, &v); }
             if ty.starts_with("mcp.") { crate::settings::mcp_event(s, &v); }
             if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); }
@@ -696,6 +704,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
         if s.timeline_images.preview.take().is_some() { return true; }
+        if s.resources.open { crate::resources::close(s); return true; }
         if s.settings_data.remove("mcp_ui").is_some() || s.settings_data.remove("agent_picker").is_some() { s.settings_confirm = None; return true; }
         if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; return true; }
         if s.row_menu.take().is_some() { return true; }

@@ -1,0 +1,358 @@
+//! The resources view NSH and the TUI share (docs/tools.md "Tabs in the resources view"): the viewed
+//! session tree's live kernels, background shells and agent browser tabs, reached from the location
+//! line's counts and `session.resources`/`/resources`. Core owns every resource; this module reads
+//! them, renders one browser tab as a refreshing screenshot (on its own CDP session), and forwards
+//! front, close and stop to Core.
+
+use std::collections::{HashMap, HashSet};
+
+use rune::Tx;
+use serde_json::Value;
+
+use crate::app::State;
+use crate::model::Model;
+use crate::net;
+
+/// A tab a session owns (`GET /api/browser/tabs`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BrowserTab {
+    pub id: String,
+    pub session: String,
+    pub browser: String,
+    pub title: String,
+    pub url: String,
+    pub mode: String,
+    /// `agent` or `user` for a Nexus tab (plan 62.6), empty when unknown.
+    pub controller: String,
+}
+
+impl BrowserTab {
+    pub fn label(&self) -> String {
+        let title = self.title.trim();
+        if !title.is_empty() { title.to_owned() } else if !self.url.trim().is_empty() { self.url.clone() } else { self.id.clone() }
+    }
+    /// Which browser the tab is in, as NSH's resources list says it.
+    pub fn browser_label(&self) -> &'static str {
+        if self.mode == "chrome" || self.browser == "chrome" { "your Chrome" } else { "Nexus browser" }
+    }
+    pub fn user_has_control(&self) -> bool { self.controller == "user" }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    All,
+    Kernels,
+    Shells,
+    Browser,
+}
+
+impl Kind {
+    pub fn title(self) -> &'static str {
+        match self { Kind::All => "Kernels, shells and browser tabs", Kind::Kernels => "Kernels", Kind::Shells => "Shells", Kind::Browser => "Browser tabs" }
+    }
+    pub fn kernels(self) -> bool { matches!(self, Kind::All | Kind::Kernels) }
+    pub fn jobs(self) -> bool { matches!(self, Kind::All | Kind::Shells) }
+    pub fn tabs(self) -> bool { matches!(self, Kind::All | Kind::Browser) }
+}
+
+/// How often a shown browser tab's screenshot is captured (NSH's `PREVIEW_MS`).
+pub const PREVIEW: f64 = 2.0;
+/// How often the list reloads while the session works or the list is open (NSH's timer).
+const RELOAD: f64 = 2.0;
+const LIMIT: usize = 16 * 1024 * 1024;
+
+#[derive(Default)]
+pub struct Resources {
+    pub kernels: Vec<Value>,
+    pub jobs: Vec<Value>,
+    pub tabs: Vec<BrowserTab>,
+    pub loaded: bool,
+    pub error: Option<String>,
+    /// The list is open, which section it shows, and the selected entry across kernels, jobs and tabs.
+    pub open: bool,
+    pub kind: Kind,
+    pub selected: usize,
+    pub expanded: Option<usize>,
+    shots: HashMap<String, rune::Image>,
+    shot_errors: HashMap<String, String>,
+    pending: HashMap<String, Vec<u8>>,
+    inflight: HashSet<String>,
+    shot_at: HashMap<String, f64>,
+    last_load: Option<f64>,
+}
+
+pub fn parse_tabs(v: &Value) -> Vec<BrowserTab> {
+    let text = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+    v["tabs"].as_array().into_iter().flatten().filter_map(|t| {
+        let id = text(t, "id");
+        if id.is_empty() { return None; }
+        Some(BrowserTab {
+            id,
+            session: text(t, "session"),
+            browser: text(t, "browser"),
+            title: text(t, "title"),
+            url: text(t, "url"),
+            mode: text(t, "mode"),
+            controller: t.pointer("/control/controller").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        })
+    }).collect()
+}
+
+/// The ids of the viewed session's tree.
+fn tree(m: &Model, selected: Option<&str>) -> HashSet<String> {
+    let Some(selected) = selected else { return HashSet::new() };
+    let root = m.root_of(selected);
+    m.sessions.keys().filter(|id| m.root_of(id) == root).cloned().collect()
+}
+
+fn in_tree(m: &Model, selected: Option<&str>, id: &str) -> bool {
+    let Some(selected) = selected else { return false };
+    m.sessions.contains_key(id) && m.root_of(id) == m.root_of(selected)
+}
+
+pub fn view_kernels(s: &State) -> Vec<&Value> {
+    let tree = tree(&s.model, s.model.selected());
+    s.resources.kernels.iter().filter(|k| {
+        k.get("created_by").and_then(Value::as_str).is_some_and(|id| tree.contains(id))
+            || k["users"].as_array().is_some_and(|users| users.iter().filter_map(Value::as_str).any(|id| tree.contains(id)))
+    }).collect()
+}
+
+pub fn view_jobs(s: &State) -> Vec<&Value> {
+    let tree = tree(&s.model, s.model.selected());
+    s.resources.jobs.iter().filter(|j| {
+        j.get("root").and_then(Value::as_str).is_some_and(|id| tree.contains(id))
+            || j.get("session_id").and_then(Value::as_str).is_some_and(|id| tree.contains(id))
+    }).collect()
+}
+
+pub fn view_tabs(s: &State) -> Vec<&BrowserTab> {
+    s.resources.tabs.iter().filter(|t| in_tree(&s.model, s.model.selected(), &t.session)).collect()
+}
+
+/// `(live kernels, running shells, browser tabs)` for the location line's counts.
+pub fn counts(s: &State) -> (usize, usize, usize) {
+    let running = view_jobs(s).iter().filter(|j| j.get("status").and_then(Value::as_str) == Some("running")).count();
+    (view_kernels(s).len(), running, view_tabs(s).len())
+}
+
+/// The entry counts of the open section: kernels, jobs, tabs.
+pub fn lenses(s: &State) -> (usize, usize, usize) {
+    let k = if s.resources.kind.kernels() { view_kernels(s).len() } else { 0 };
+    let j = if s.resources.kind.jobs() { view_jobs(s).len() } else { 0 };
+    let t = if s.resources.kind.tabs() { view_tabs(s).len() } else { 0 };
+    (k, j, t)
+}
+
+pub fn total(s: &State) -> usize { let (k, j, t) = lenses(s); k + j + t }
+
+pub fn load(s: &mut State) {
+    s.resources.last_load = Some(s.now);
+    net::send(&s.handle, "GET", "/api/kernel?summary=1", None, |s: &mut State, r, _| {
+        match r {
+            Ok(v) => { s.resources.kernels = v.as_array().cloned().unwrap_or_default(); s.resources.loaded = true; s.resources.error = None; }
+            Err(e) => s.resources.error = Some(e),
+        }
+        clamp(s);
+        s.model.bump();
+    });
+    net::send(&s.handle, "GET", "/api/bash", None, |s: &mut State, r, _| {
+        match r {
+            Ok(v) => { s.resources.jobs = v.as_array().cloned().unwrap_or_default(); s.resources.loaded = true; s.resources.error = None; }
+            Err(e) => s.resources.error = Some(e),
+        }
+        clamp(s);
+        s.model.bump();
+    });
+    net::send(&s.handle, "GET", "/api/browser/tabs", None, |s: &mut State, r, _| {
+        match r {
+            Ok(v) => { s.resources.tabs = parse_tabs(&v); s.resources.loaded = true; s.resources.error = None; }
+            Err(e) => s.resources.error = Some(e),
+        }
+        clamp(s);
+        s.model.bump();
+    });
+}
+
+fn clamp(s: &mut State) {
+    let n = total(s);
+    s.resources.selected = s.resources.selected.min(n.saturating_sub(1));
+    if s.resources.expanded.is_some_and(|i| i >= n) { s.resources.expanded = None; }
+}
+
+/// Open the list at one section (`session.resources` uses `All`).
+pub fn open(s: &mut State, kind: Kind) {
+    s.resources.open = true;
+    s.resources.kind = kind;
+    s.resources.selected = 0;
+    s.resources.expanded = None;
+    s.resources.error = None;
+    load(s);
+}
+
+pub fn close(s: &mut State) {
+    s.resources.open = false;
+    s.resources.expanded = None;
+}
+
+pub fn toggle_expanded(s: &mut State, index: usize) {
+    s.resources.expanded = if s.resources.expanded == Some(index) { None } else { Some(index) };
+    if let Some(id) = preview_id(s) { ensure_shot(s, &id); }
+}
+
+/// The browser tab under the expanded entry, when the expanded entry is a tab.
+pub fn preview_id(s: &State) -> Option<String> {
+    let (k, j, t) = lenses(s);
+    let index = s.resources.expanded?;
+    if index < k + j || index >= k + j + t { return None; }
+    view_tabs(s).get(index - k - j).map(|x| x.id.clone())
+}
+
+pub fn shot<'a>(s: &'a State, id: &str) -> Option<&'a rune::Image> { s.resources.shots.get(id) }
+pub fn shot_error<'a>(s: &'a State, id: &str) -> Option<&'a str> { s.resources.shot_errors.get(id).map(String::as_str) }
+
+/// The tab selected in the list, for `f`/`x`.
+pub fn selected_tab(s: &State) -> Option<String> {
+    let (k, j, t) = lenses(s);
+    let i = s.resources.selected;
+    if i < k + j || i >= k + j + t { return None; }
+    view_tabs(s).get(i - k - j).map(|x| x.id.clone())
+}
+
+/// The shell selected in the list, for `s`.
+pub fn selected_job(s: &State) -> Option<(String, bool)> {
+    let (k, j, _) = lenses(s);
+    let i = s.resources.selected;
+    if i < k || i >= k + j { return None; }
+    let jobs = view_jobs(s);
+    let job = jobs.get(i - k)?;
+    Some((job.get("id").and_then(Value::as_str)?.to_owned(), job.get("status").and_then(Value::as_str) == Some("running")))
+}
+
+/// Bring a tab to the front (`POST …/front`); Core refuses while its browser is hidden.
+pub fn front(s: &mut State, id: &str) {
+    net::send(&s.handle, "POST", format!("/api/browser/tabs/{}/front", crate::panes::encode(id)), Some(serde_json::json!({})), |s: &mut State, r, _| {
+        if let Err(e) = r { s.notice = Some(format!("Could not bring the browser tab to the front: {e}")); }
+    });
+}
+
+/// Close an agent tab (`DELETE …`); Core's `browser.tabs` event refreshes the list.
+pub fn close_tab(s: &mut State, id: &str) {
+    let id = id.to_owned();
+    net::send(&s.handle, "DELETE", format!("/api/browser/tabs/{}", crate::panes::encode(&id)), None, move |s: &mut State, r, _| {
+        match r {
+            Ok(_) => {
+                if preview_id(s).as_deref() == Some(id.as_str()) { s.resources.expanded = None; }
+                s.resources.tabs.retain(|t| t.id != id);
+                s.resources.shots.remove(&id);
+                s.resources.shot_errors.remove(&id);
+                s.resources.pending.remove(&id);
+                s.resources.inflight.remove(&id);
+                s.resources.shot_at.remove(&id);
+                clamp(s);
+                s.model.bump();
+            }
+            Err(e) => s.notice = Some(format!("Could not close the browser tab: {e}")),
+        }
+    });
+}
+
+/// Stop a background shell (`DELETE /api/bash/{id}`; a finished job is unchanged).
+pub fn stop_job(s: &mut State, id: &str) {
+    net::send(&s.handle, "DELETE", format!("/api/bash/{}", crate::panes::encode(id)), None, |s: &mut State, r, _| {
+        match r {
+            Ok(_) => load(s),
+            Err(e) => s.notice = Some(format!("Could not stop the shell: {e}")),
+        }
+    });
+}
+
+/// Reload while the session works or the list is open, and refresh an expanded tab's screenshot.
+pub fn poll(s: &mut State) {
+    let busy = s.model.selected().is_some_and(|id| s.model.busy(id));
+    if (busy || s.resources.open) && s.resources.last_load.is_none_or(|at| s.now - at >= RELOAD) { load(s); }
+    if s.resources.open {
+        if let Some(id) = preview_id(s) { refresh_shot(s, &id); }
+    }
+}
+
+fn ensure_shot(s: &mut State, id: &str) {
+    if !s.resources.shot_at.contains_key(id) && !s.resources.inflight.contains(id) { request_shot(s, id); }
+}
+
+fn refresh_shot(s: &mut State, id: &str) {
+    if s.resources.inflight.contains(id) { return; }
+    if s.resources.shot_at.get(id).is_some_and(|at| s.now - at < PREVIEW) { return; }
+    request_shot(s, id);
+}
+
+fn request_shot(s: &mut State, id: &str) {
+    if !s.resources.inflight.insert(id.to_owned()) { return; }
+    s.resources.shot_at.insert(id.to_owned(), s.now);
+    s.resources.pending.insert(id.to_owned(), Vec::new());
+    let (key, own) = (id.to_owned(), id.to_owned());
+    let path = format!("/api/browser/tabs/{}/screenshot?t={}", crate::panes::encode(id), (s.now * 1000.0) as u64);
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    net::open_stream(&s.handle, path, cancel, std::sync::Arc::new(move |s: &mut State, msg: net::StreamMsg, _: &mut Tx| match msg {
+        net::StreamMsg::Data(chunk) => {
+            if let Some(buf) = s.resources.pending.get_mut(&key) {
+                if buf.len().saturating_add(chunk.len()) <= LIMIT { buf.extend(chunk); } else { s.resources.pending.remove(&key); }
+            }
+        }
+        net::StreamMsg::End(error) => {
+            s.resources.inflight.remove(&own);
+            let bytes = s.resources.pending.remove(&own).unwrap_or_default();
+            match error {
+                Some(e) => { s.resources.shot_errors.insert(own.clone(), e); }
+                None if !bytes.is_empty() => {
+                    if let Some(cache) = &s.image_cache {
+                        s.resources.shots.insert(own.clone(), cache.load(bytes));
+                        s.resources.shot_errors.remove(&own);
+                    }
+                }
+                None => { s.resources.shot_errors.insert(own.clone(), "no screenshot returned".into()); }
+            }
+            s.model.bump();
+        }
+        net::StreamMsg::Open => {}
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tabs() -> Value {
+        json!({"tabs":[
+            {"id":"t1","session":"s1","browser":"nexus","mode":"own","title":"Example","url":"https://example.com","control":{"controller":"agent","since":null}},
+            {"id":"t2","session":"s2","browser":"chrome","mode":"chrome","title":"","url":"https://chrome.test/","control":null},
+            {"session":"s3","url":"https://no-id.test/"}
+        ]})
+    }
+
+    #[test]
+    fn tabs_parse_titles_urls_browsers_and_control() {
+        let t = parse_tabs(&tabs());
+        assert_eq!(t.len(), 2, "a tab without an id is skipped");
+        assert_eq!(t[0].label(), "Example");
+        assert_eq!(t[0].browser_label(), "Nexus browser");
+        assert!(!t[0].user_has_control());
+        assert_eq!(t[1].label(), "https://chrome.test/");
+        assert_eq!(t[1].browser_label(), "your Chrome");
+        assert_eq!(parse_tabs(&json!({})).len(), 0);
+    }
+
+    #[test]
+    fn a_session_tree_contains_its_children_but_not_another_root() {
+        let mut m = Model::default();
+        m.sessions.insert("s1".into(), crate::model::Session { id: "s1".into(), ..Default::default() });
+        m.sessions.insert("s2".into(), crate::model::Session { id: "s2".into(), parent_id: Some("s1".into()), ..Default::default() });
+        m.sessions.insert("s9".into(), crate::model::Session { id: "s9".into(), ..Default::default() });
+        assert!(in_tree(&m, Some("s2"), "s1") && in_tree(&m, Some("s2"), "s2"));
+        assert!(!in_tree(&m, Some("s2"), "s9"));
+        assert!(!in_tree(&m, None, "s1"));
+        assert_eq!(tree(&m, Some("s2")).len(), 2);
+    }
+}

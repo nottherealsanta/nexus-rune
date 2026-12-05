@@ -1,6 +1,7 @@
 //! A headless smoke run with no real Core: a tiny HTTP server answers the endpoints the client
 //! reads, and the built binary renders a session into `--tree`.
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
@@ -9,7 +10,7 @@ use std::thread;
 
 const SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"Smoke session","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":1.0,"archived":false}"#;
 
-fn body(path: &str) -> Option<String> {
+fn body(path: &str, _: &Deleted) -> Option<String> {
     let path = path.split('?').next().unwrap_or(path);
     Some(match path {
         "/api/info" => r#"{"pid":4242,"home":"/tmp/nexus-rune-smoke/home"}"#.into(),
@@ -38,7 +39,7 @@ fn body(path: &str) -> Option<String> {
     })
 }
 
-fn long_timeline_body(path: &str) -> Option<String> {
+fn long_timeline_body(path: &str, d: &Deleted) -> Option<String> {
     if path.split('?').next() == Some("/api/session/s1/open") {
         let mut messages = vec![serde_json::json!({"id":"u1", "seq":1, "role":"user", "created":2.0, "parts":[{"type":"text","text":"Find the current turn"}]})];
         for i in 0..45 {
@@ -46,11 +47,11 @@ fn long_timeline_body(path: &str) -> Option<String> {
         }
         return Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(), "messages":messages, "messages_more":false,"turns":[],"starting":null}).to_string());
     }
-    body(path)
+    body(path, d)
 }
 
 /// Eight user turns of long replies, and stored diagnostic events between them.
-fn rail_body(path: &str) -> Option<String> {
+fn rail_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/session/s1/open") => {
             let mut messages = Vec::new();
@@ -65,12 +66,12 @@ fn rail_body(path: &str) -> Option<String> {
             {"id":11, "type":"session.directory_changed", "time":127.0, "data":{"from":"/work/a", "to":"/work/b"}},
             {"id":12, "type":"session.notified", "time":137.0, "data":{"from":"ses_child1"}}
         ], "more":false}).to_string()),
-        _ => body(path),
+        _ => body(path, d),
     }
 }
 
 /// Core's draft context and switch-cost answers for the new-session preview and the switch confirmation.
-fn ctx_body(path: &str) -> Option<String> {
+fn ctx_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/draft/context") => Some(serde_json::json!({"used": 13425, "window": 1_000_000,
             "parts": {"instructions": 900, "instruction_file": 300, "tools": 4000, "skills": 120, "mcp": 80},
@@ -81,20 +82,20 @@ fn ctx_body(path: &str) -> Option<String> {
             "mcp": [{"server": "git", "state": "on", "locked": false, "tools": 3, "error": null}]}).to_string()),
         Some("/api/agent") => Some(r#"{"agents":[{"name":"build","mode":"primary"},{"name":"plan","mode":"primary"}]}"#.into()),
         Some("/api/session/s1/switch-cost") => Some(r#"{"cache_lost":true,"reasons":["a different agent replaces the system prompt and tool definitions"],"cached_tokens":4321,"input_tokens":5000}"#.into()),
-        _ => body(path),
+        _ => body(path, d),
     }
 }
 
 /// A Markdown file Core can read and write, for the Files editor.
-fn edit_body(path: &str) -> Option<String> {
+fn edit_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/project/p1/files") => Some(r#"{"entries":[{"name":"src","kind":"directory"},{"name":"README.md","kind":"file"}]}"#.into()),
         Some("/api/project/p1/file") => Some(r##"{"content":"# Title\nhello world\nhello again\n","revision":"rev1"}"##.into()),
-        _ => body(path),
+        _ => body(path, d),
     }
 }
 
-fn image_timeline_body(path: &str) -> Option<String> {
+fn image_timeline_body(path: &str, d: &Deleted) -> Option<String> {
     if path.split('?').next() == Some("/api/session/s1/open") {
         return Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(), "messages":[
             {"id":"u1", "seq":1, "role":"user", "created":2.0, "parts":[{"type":"text","text":"Inspect the image"},{"type":"image","name":"user.png","artifact":"art_user","mime":"image/png"}]},
@@ -102,13 +103,40 @@ fn image_timeline_body(path: &str) -> Option<String> {
             {"id":"t1", "seq":3, "role":"tool", "created":4.0, "parts":[{"type":"tool_result","call_id":"call1","output":"image","media":[{"artifact":"art_tool","mime":"image/png","name":"tool.png"}]}]}
         ], "messages_more":false,"turns":[],"starting":null}).to_string());
     }
-    body(path)
+    body(path, d)
 }
 
-type Body = fn(&str) -> Option<String>;
+/// Kernels, shells and browser tabs in the viewed session's tree, plus one of each from another tree.
+fn resources_body(path: &str, d: &Deleted) -> Option<String> {
+    let keep = |mut items: Vec<serde_json::Value>| {
+        items.retain(|item| !item["id"].as_str().is_some_and(|id| d.lock().unwrap().contains(id)));
+        items
+    };
+    match path.split('?').next() {
+        Some("/api/kernel") => Some(serde_json::json!(keep(vec![
+            serde_json::json!({"id":"k1","created_by":"s1","users":["s1"],"busy":false,"cell_count":2,"created":1.0,
+             "variables":[{"name":"x","type":"int","repr":"1"}]}),
+            serde_json::json!({"id":"k9","created_by":"s9","users":["s9"],"busy":false,"cell_count":1,"created":1.0,"variables":[]})
+        ])).to_string()),
+        Some("/api/bash") => Some(serde_json::json!(keep(vec![
+            serde_json::json!({"id":"j1","session_id":"s1","root":"s1","status":"running","command":"npm test","duration_s":12.0,"output_chars":100}),
+            serde_json::json!({"id":"j2","session_id":"s1","root":"s1","status":"done","command":"npm build","duration_s":3.0,"output_chars":20,"exit_code":0}),
+            serde_json::json!({"id":"j9","session_id":"s9","root":"s9","status":"running","command":"other","duration_s":1.0,"output_chars":1})
+        ])).to_string()),
+        Some("/api/browser/tabs") => Some(serde_json::json!({"tabs": keep(vec![
+            serde_json::json!({"id":"tab1","session":"s1","browser":"nexus","mode":"own","title":"Example page","url":"https://example.com/","control":{"controller":"agent","since":null}}),
+            serde_json::json!({"id":"tab2","session":"s1","browser":"chrome","mode":"chrome","title":"","url":"https://chrome.test/","control":null}),
+            serde_json::json!({"id":"tab9","session":"s9","browser":"nexus","mode":"own","title":"Other tree page","url":"https://other.test/","control":null})
+        ])}).to_string()),
+        _ => body(path, d),
+    }
+}
+
+type Deleted = Arc<Mutex<HashSet<String>>>;
+type Body = fn(&str, &Deleted) -> Option<String>;
 type Log = Arc<Mutex<Vec<String>>>;
 
-fn answer(mut stream: TcpStream, serve: Body, log: Log) {
+fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     let mut buf = [0u8; 8192];
     let mut data = Vec::new();
     loop {
@@ -131,17 +159,36 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log) {
         .unwrap_or("/");
     let method = request.split_whitespace().next().unwrap_or("GET");
     log.lock().unwrap().push(format!("{method} {path}"));
+    if method == "DELETE" && (path.starts_with("/api/browser/tabs/") || path.starts_with("/api/bash/")) {
+        if let Some(id) = path.trim_end_matches('/').rsplit('/').next() { deleted.lock().unwrap().insert(id.to_owned()); }
+    }
     if path.starts_with("/api/artifact/") {
         let bytes = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
         let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", bytes.len());
         let _ = stream.write_all(bytes);
         return;
     }
+    if path.contains("/api/browser/tabs/") {
+        if path.contains("/screenshot") {
+            let bytes = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", bytes.len());
+            let _ = stream.write_all(bytes);
+        } else if method == "DELETE" || path.ends_with("/front") {
+            let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+        } else {
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        }
+        return;
+    }
+    if method == "DELETE" && path.starts_with("/api/bash/") {
+        let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+        return;
+    }
     if path.starts_with("/api/event") {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {}\n\n");
         return;
     }
-    match serve(path) {
+    match serve(path, &deleted) {
         Some(json) => {
             let _ = write!(
                 stream,
@@ -163,11 +210,14 @@ fn fake_core(serve: Body) -> (String, Log) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a fake Core");
     let url = format!("http://{}", listener.local_addr().unwrap());
     let log: Log = Arc::default();
+    let deleted: Deleted = Arc::default();
     let seen = log.clone();
+    let gone = deleted.clone();
     thread::spawn(move || {
         for conn in listener.incoming().flatten() {
             let seen = seen.clone();
-            thread::spawn(move || answer(conn, serve, seen));
+            let gone = gone.clone();
+            thread::spawn(move || answer(conn, serve, seen, gone));
         }
     });
     (url, log)
@@ -268,7 +318,7 @@ const PHONE_SESSIONS: &str = r#"[
   {"id":"s4","project_id":"p1","title":"Still running","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":3.0,"updated":30.0,"last_user_message_at":30.0,"archived":false,"directory":"/tmp/nexus-rune-smoke"}
 ]"#;
 
-fn phone_body(path: &str) -> Option<String> {
+fn phone_body(path: &str, d: &Deleted) -> Option<String> {
     let path = path.split('?').next().unwrap_or(path);
     Some(match path {
         "/api/snapshot" => format!(
@@ -297,7 +347,7 @@ fn phone_body(path: &str) -> Option<String> {
         "/api/session/s3/context" | "/api/session/s1/context" => r#"{"used":0,"window":0}"#.into(),
         "/api/session/s1/input" | "/api/session/s3/input" => r#"{"inputs":[],"held":false}"#.into(),
         "/api/session/s1/seen" | "/api/session/s3/seen" => String::new(),
-        _ => return body(path),
+        _ => return body(path, d),
     })
 }
 
@@ -317,7 +367,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -621,4 +671,68 @@ fn closing_a_file_with_unsaved_text_asks_first() {
     let t = r.texts();
     assert!(t.contains(&"Unsaved changes"), "{t:?}");
     assert!(t.iter().any(|x| x.contains("has changes that are not saved")), "{t:?}");
+}
+
+// ----------------------------------------------------------------------------------------- resources
+
+#[test]
+fn the_location_line_counts_open_the_tree_s_resources() {
+    let r = run_client("resource-kernels", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-resources"}]"#), "3.5");
+    assert!(r.keyed("resources-list"), "the resources modal is not open");
+    assert!(r.keyed("resource-kernel-k1"), "the view's kernel is listed");
+    assert!(r.texts().iter().any(|x| x.starts_with("Kernels (1)")), "{:?}", r.texts());
+    assert!(!r.keyed("resource-kernel-k9"), "another tree's kernel leaked");
+    assert!(!r.keyed("resource-tab-tab1"), "only the kernels section opened");
+}
+
+#[test]
+fn the_resources_command_lists_kernels_shells_and_browser_tabs_together() {
+    let script = r#"[{"t":1.5,"type":"key","name":"p","cmd":true},{"t":2.0,"type":"type","text":"Kernels, shells"},{"t":2.8,"type":"key","name":"Enter"}]"#;
+    let r = run_client("resource-all", "1200x800", Some("s1"), Some(script), "3.5");
+    assert!(r.keyed("resources-list"), "the resources modal is not open");
+    for key in ["resource-kernel-k1", "resource-job-j1", "resource-tab-tab1"] { assert!(r.keyed(key), "missing {key}"); }
+    assert!(r.texts().iter().any(|x| x.starts_with("Kernels (1)")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.starts_with("Background shells (1 live, 2 kept)")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.starts_with("Browser tabs (2)")), "{:?}", r.texts());
+}
+
+#[test]
+fn the_shell_count_lists_running_and_finished_shells_and_can_stop_one() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"location-background-shell"},{"t":3.2,"type":"tap","key":"resource-job-stop-j1"}]"#;
+    let r = run_client("resource-shells", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "DELETE /api/bash/j1"), "{:?}", r.log);
+    assert!(r.keyed("resource-job-j2"), "the kept shell is missing: {:?}", r.texts());
+    assert!(!r.keyed("resource-job-j1"), "the stopped shell is still listed");
+    assert!(!r.keyed("resource-job-j9"), "another tree's shell leaked");
+    assert!(r.texts().iter().any(|x| x.starts_with("Background shells (0 live, 1 kept)")), "{:?}", r.texts());
+}
+
+#[test]
+fn the_browser_count_lists_the_viewed_trees_tabs() {
+    let r = run_client("resource-tabs", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-browser-tabs"}]"#), "3.5");
+    assert!(r.keyed("resource-tab-tab1") && r.keyed("resource-tab-tab2"));
+    assert!(!r.keyed("resource-tab-tab9"), "a tab from another session tree leaked");
+    let t = r.texts();
+    assert!(t.contains(&"Example page") && t.contains(&"https://chrome.test/"), "{t:?}");
+}
+
+#[test]
+fn an_expanded_browser_tab_shows_a_refreshing_screenshot() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"location-browser-tabs"},{"t":2.8,"type":"key","name":"Enter"}]"#;
+    let r = run_client("resource-preview", "1200x800", Some("s1"), Some(script), "6.5");
+    assert!(r.keyed("resource-tab-preview-tab1"), "the preview area is missing");
+    assert!(r.keyed("resource-tab-shot"), "the screenshot is not drawn");
+    assert!(r.texts().iter().any(|x| x.starts_with("URL: https://example.com/")), "{:?}", r.texts());
+    let shots = r.log.iter().filter(|l| l.starts_with("GET /api/browser/tabs/tab1/screenshot")).count();
+    assert!(shots >= 2, "the screenshot did not refresh: {shots} requests, {:?}", r.log);
+}
+
+#[test]
+fn front_and_close_in_the_resources_modal_call_core() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"location-browser-tabs"},{"t":2.7,"type":"tap","key":"resource-tab-front-tab1"},{"t":3.2,"type":"tap","key":"resource-tab-close-tab1"}]"#;
+    let r = run_client("resource-tab-actions", "1200x800", Some("s1"), Some(script), "3.9");
+    assert!(r.log.iter().any(|l| l == "POST /api/browser/tabs/tab1/front"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "DELETE /api/browser/tabs/tab1"), "{:?}", r.log);
+    assert!(!r.keyed("resource-tab-tab1"), "the closed tab is still listed");
+    assert!(r.keyed("resource-tab-tab2"));
 }

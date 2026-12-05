@@ -59,6 +59,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut layer = Vec::new();
     crate::panes::switcher(s, k, t, &mut layer);
     crate::commands::palette(s, k, t, &mut layer);
+    crate::resources_ui::dialog(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, h), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     crate::git_actions::dialogs(s, k, t, &mut layer);
@@ -974,7 +975,8 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         place = format!("{place} ⌥ {b}");
     }
     let mut line = row().w_full().h(28.0).px(21.0).center_y().child(text(place).font(MONO).color(t.muted).truncate().shrink().min_w(0.0).key("place"))
-        .child(el().grow(1.0).key("gap"));
+        .child(el().grow(1.0).key("gap"))
+        .child(crate::resources_ui::indicators(s, t));
     if busy {
         // The running turn's start, else the last user message (NSH's WorkingRow).
         let since = m.view.as_ref().and_then(|v| {

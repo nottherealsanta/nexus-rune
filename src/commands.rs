@@ -172,6 +172,7 @@ const IMPLEMENTED: &[&str] = &[
     "sessions.archived_filter", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
     "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
     "session.jump_latest", "copy.final_message", "overlay.close", "turn.unfold_all", "turn.load_older",
+    "session.resources",
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
@@ -272,6 +273,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
                 action: "Delete".into(), run: ConfirmRun::DeleteSession(id) });
         },
         "session.copy_id" => if let Some(id) = sel { tx.copy(id) },
+        "session.resources" => crate::resources::open(s, crate::resources::Kind::All),
         "session.interrupt" => app::interrupt(s),
         "session.continue" => if let Some(id) = sel {
             net::send(&s.handle, "POST", format!("/api/session/{id}/continue"), Some(json!({})), report);
