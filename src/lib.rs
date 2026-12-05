@@ -27,6 +27,7 @@ pub mod panes;
 pub mod phone;
 pub mod phone_ui;
 pub mod pickers;
+pub mod projects_overview;
 pub mod recorder;
 pub mod recorder_ui;
 pub mod row_menu;

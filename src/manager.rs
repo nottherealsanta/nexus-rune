@@ -11,6 +11,8 @@ use crate::net;
 pub struct ManagerUi {
     pub open: bool,
     pub field: TextEdit,
+    pub field_focused: bool,
+    pub details_scroll: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     pub busy: bool,
     pub call: Option<String>,
     pub phase: String,
@@ -42,7 +44,7 @@ pub struct ManagerUi {
 impl Default for ManagerUi {
     fn default() -> Self {
         ManagerUi {
-            open: false, field: TextEdit::new(""), busy: false, call: None, phase: String::new(),
+            open: false, field: TextEdit::new(""), field_focused: false, details_scroll: Default::default(), busy: false, call: None, phase: String::new(),
             caption: String::new(), caption_user: false, error: None, card: None, consent: None,
             waiting_text: None, notice: None, client: String::new(), voice_enabled: true,
             audio_requested: false, live: false, voice_connecting: false, muted: false, listening: false,
@@ -128,7 +130,7 @@ pub fn toggle(s: &mut State) {
     ensure_wave_tick(s);
 }
 
-pub fn close(s: &mut State) { s.manager_ui.open = false; }
+pub fn close(s: &mut State) { s.manager_ui.open = false; s.manager_ui.field_focused = false; }
 
 /// Start GPT-Live (or the pipeline voice) when the voice is enabled and no local socket is open.
 pub fn ensure_voice(s: &mut State) {
@@ -521,8 +523,17 @@ pub fn state_word(state: &str) -> String {
     }.to_owned()
 }
 
-pub fn command(s: &mut State, id: &str, _tx: &mut Tx) -> bool {
+pub fn command(s: &mut State, id: &str, tx: &mut Tx) -> bool {
     match id {
+        "manager.details_up" | "manager.details_down" => {
+            let (offset, max) = s.manager_ui.details_scroll.get();
+            let next = (offset + if id == "manager.details_up" { -200.0 } else { 200.0 }).clamp(0.0, max);
+            s.manager_ui.details_scroll.set((next, max));
+            tx.scroll_to_y("manager-details", next);
+            true
+        }
+        "manager.field_send" => { say(s); true }
+        "manager.card_mic" => { talk(s); true }
         "manager.header" => { toggle(s); true }
         "manager.card_dismiss" => { dismiss_card(s); true }
         "manager.open_session" => {
