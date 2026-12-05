@@ -46,6 +46,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let phone = crate::phone::phone_layout(w, h, crate::phone::iphone(), web_touch);
     s.phone_layout.set(phone);
     if phone { return crate::phone_ui::view(s, cx, dark); }
+    if s.onboarding.open { return crate::onboarding_ui::view(s, cx, dark); }
     let k = kit(dark);
     let t = tokens(dark);
     let inset = cx.titlebar_inset();

@@ -399,7 +399,7 @@ fn provider_disconnect(s: &mut State, id: &str) {
     });
 }
 
-fn open_provider(s: &mut State, id: String) {
+pub fn open_provider(s: &mut State, id: String) {
     s.provider_detail = Some(id.clone());
     s.provider_keying = false;
     s.provider_key = rune::TextEdit::new("");
@@ -471,7 +471,7 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
     c.child(provider_button("Close".into(), "provider-close".into(), t, |s| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); }))
 }
 
-fn provider_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+pub fn provider_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let Some(id) = &s.provider_detail else { return };
     let Some(p) = s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().find(|p| p["id"] == *id) else { return };
     let title = p["label"].as_str().unwrap_or(id).to_owned();
@@ -655,7 +655,7 @@ fn wired(id: &str) -> bool {
         | "workers.antigravity" | "browser.always_allow_chrome" | "browser.show_window" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list" | "dictation.push_to_talk" | "notifications.sound"
-        | "tools.search_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector"
+        | "tools.search_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
         | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
         | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
 }

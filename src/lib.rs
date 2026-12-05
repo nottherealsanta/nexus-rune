@@ -17,6 +17,8 @@ mod ios_scene;
 pub mod layout;
 pub mod model;
 pub mod net;
+pub mod onboarding;
+pub mod onboarding_ui;
 pub mod panes;
 pub mod phone;
 pub mod phone_ui;

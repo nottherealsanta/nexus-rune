@@ -180,7 +180,7 @@ const IMPLEMENTED: &[&str] = &[
     "project.add", "project.remove", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
-    "app.open_inspector", "session.open_inspector", "tool.open_inspector",
+    "app.open_inspector", "session.open_inspector", "tool.open_inspector", "app.onboarding", "onboarding.back",
     "inspector.view_timing", "inspector.view_conversation", "inspector.view_steps", "inspector.view_requests",
     "inspector.view_raw", "inspector.view_questions", "inspector.refresh", "inspector.live_toggle",
     "inspector.session_next", "inspector.session_prev", "inspector.search", "inspector.filter_kind",
@@ -314,6 +314,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         },
         "search.start" => net::send(&s.handle, "POST", "/api/services/search/start", Some(json!({})), report),
         "app.open_inspector" | "session.open_inspector" | "tool.open_inspector" => crate::inspector::open(s, sel, tx),
+        "app.onboarding" | "onboarding.back" => { crate::onboarding::command(s, id, tx); }
         "app.usage" => app::load_usage(s),
         "voice.dictate" => app::dictate(s),
         "project.add" => {

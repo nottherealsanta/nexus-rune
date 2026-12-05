@@ -192,6 +192,22 @@ fn inspector_body(path: &str, d: &Deleted) -> Option<String> {
     Some(data.to_string())
 }
 
+/// A first-run Core: `ui.onboarded` is false, with a provider, models, a stopped search service and a browser.
+fn onboarding_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/config") => Some(r#"{"values":{"ui":{"onboarded":false},"defaults":{"agent":"build"},"agents":{"models":{}}},"revision":"rev1"}"#.into()),
+        Some("/api/provider") => Some(r#"{"providers":[
+            {"id":"copilot","label":"GitHub Copilot","connected":false,"methods":["api_key","browser"],"verified":true,"key_env":"GITHUB_TOKEN"},
+            {"id":"mock","label":"Mock","connected":true,"methods":[],"verified":true}
+        ]}"#.into()),
+        Some("/api/services") => Some(r#"{"services":[{"id":"search","state":"stopped","url":"","detail":"not started","runtime":"docker"}]}"#.into()),
+        Some("/api/services/search/start") => Some(r#"{"ok":true}"#.into()),
+        Some("/api/browser") => Some(r#"{"ok":true,"mode":"own","browser":{"name":"Nexus Chromium","path":"/opt/chrome"},"chrome":null,"problems":[],"note":"Found on Core's machine."}"#.into()),
+        Some("/api/model/last") => Some(r#"{"model":"copilot/gpt-6-luna"}"#.into()),
+        _ => body(path, d),
+    }
+}
+
 type Deleted = Arc<Mutex<HashSet<String>>>;
 type Body = fn(&str, &Deleted) -> Option<String>;
 type Log = Arc<Mutex<Vec<String>>>;
@@ -427,7 +443,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -843,4 +859,62 @@ fn an_expanded_clipped_row_loads_its_full_record() {
     assert!(r.keyed("detail-m1"), "the row did not expand");
     assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s1/inspect/record?kind=message&id=m1")), "{:?}", r.log);
     assert!(r.texts().iter().any(|x| x.contains("FULL RECORD")), "{:?}", r.texts());
+}
+
+// ---------------------------------------------------------------------------------------- onboarding
+
+#[test]
+fn first_run_opens_the_welcome_step() {
+    let r = run_client("onboard-welcome", "1200x800", None, None, "2.5");
+    for key in ["onboarding", "onboarding-step-welcome", "onboarding-title", "onboarding-dots", "onboarding-count",
+                "onboarding-next", "onboarding-skip", "onboarding-back"] {
+        assert!(r.keyed(key), "missing {key}");
+    }
+    let t = r.texts();
+    assert!(t.contains(&"Welcome to Nexus"), "{t:?}");
+    assert!(t.iter().any(|x| x.starts_with("1 / ")), "{t:?}");
+}
+
+#[test]
+fn next_reaches_the_provider_and_agent_rows() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"onboarding-next"},{"t":2.8,"type":"tap","key":"onboarding-next"}]"#;
+    let r = run_client("onboard-agents", "1200x800", None, Some(script), "4");
+    assert!(r.keyed("onboarding-agent-session") && r.keyed("onboarding-model-session"), "the session row is missing");
+    assert!(r.keyed("onboarding-agent-default") && r.keyed("onboarding-root-agent"), "the root row is missing");
+    assert!(r.keyed("onboarding-agent-scout") && r.keyed("onboarding-agent-build"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Choose models for your agents"), "{:?}", r.texts());
+}
+
+#[test]
+fn choosing_a_session_model_remembers_it_and_offers_effort() {
+    let script = r#"[{"t":1.8,"type":"tap","key":"onboarding-next"},{"t":2.5,"type":"tap","key":"onboarding-next"},
+        {"t":3.1,"type":"tap","key":"onboarding-model-session"},{"t":3.8,"type":"tap","key":"onboarding-pick-copilot/gpt-6-luna"}]"#;
+    let r = run_client("onboard-model", "1200x800", None, Some(script), "5");
+    assert!(r.log.iter().any(|l| l == "POST /api/model/last"), "{:?}", r.log);
+    assert!(r.keyed("onboarding-pick-low"), "the effort picker did not open: {:?}", r.texts());
+}
+
+#[test]
+fn skip_records_completion_for_this_home() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"onboarding-skip"}]"#;
+    let r = run_client("onboard-skip", "1200x800", None, Some(script), "3");
+    assert!(!r.keyed("onboarding"), "the tour is still open");
+    assert!(r.log.iter().any(|l| l == "PATCH /api/config"), "{:?}", r.log);
+}
+
+#[test]
+fn settings_about_replays_the_tour() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"onboarding-skip"},{"t":2.4,"type":"tap","key":"Settings"},{"t":3.1,"type":"tap","key":"about"},{"t":3.8,"type":"tap","key":"about.onboarding-action"}]"#;
+    let r = run_client("onboard-about", "1200x800", None, Some(script), "5");
+    assert!(r.keyed("onboarding-step-welcome"), "{:?}", r.texts());
+}
+
+#[test]
+fn entering_search_starts_the_service_once() {
+    let script = r#"[{"t":1.8,"type":"tap","key":"onboarding-next"},{"t":2.4,"type":"tap","key":"onboarding-next"},
+        {"t":3.0,"type":"tap","key":"onboarding-next"}]"#;
+    let r = run_client("onboard-search", "1200x800", None, Some(script), "6.5");
+    assert!(r.keyed("onboarding-search-retry"), "{:?}", r.texts());
+    assert!(r.log.iter().any(|l| l == "POST /api/services/search/start"), "{:?}", r.log);
+    assert!(r.texts().iter().any(|x| x.contains("runtime docker")), "{:?}", r.texts());
 }

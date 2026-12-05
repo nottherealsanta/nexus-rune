@@ -61,6 +61,8 @@ pub struct State {
     pub resources: crate::resources::Resources,
     /// The read-only session inspector and its inline search and event-type filters.
     pub inspector: Option<crate::inspector::Inspector>,
+    /// The first-run tour.
+    pub onboarding: crate::onboarding::Onboarding,
     pub inspector_q: TextEdit,
     pub inspector_types: TextEdit,
     /// The right sidebar (session info), the notifications list and the group menu.
@@ -185,6 +187,7 @@ impl State {
             terms: crate::terminal::Terms::new(),
             resources: Default::default(),
             inspector: None,
+            onboarding: Default::default(),
             inspector_q: TextEdit::new(""),
             inspector_types: TextEdit::new(""),
             usage: None,
@@ -303,6 +306,7 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     crate::timeline_images::poll(s);
     crate::resources::poll(s);
     crate::inspector::poll(s);
+    crate::onboarding::poll(s);
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     let n = fmt::now();
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
@@ -317,6 +321,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             s.stream_id = stream;
             let was = s.conn.clone();
             s.conn = Conn::Live;
+            crate::onboarding::maybe_offer(s);
             // A connection that just came back may have missed a history read failure.
             s.history.requested = false;
             // A reconnect may have missed messages of the open session: read its history again.
@@ -567,6 +572,7 @@ pub fn load_config(s: &mut State) {
             if let Some(d) = v.pointer("/values/ui/detail").and_then(Value::as_str) { s.detail = d.to_owned(); }
             s.config = Some(v);
             crate::settings::init_text(s);
+            crate::onboarding::maybe_offer(s);
             s.model.bump();
         }
     });
@@ -713,6 +719,11 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ptt_key_down(s, ev, tx) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
+        if s.onboarding.open && s.provider_detail.is_none() {
+            if s.onboarding.pick.take().is_some() { return true; }
+            crate::onboarding::back(s);
+            return true;
+        }
         if s.timeline_images.preview.take().is_some() { return true; }
         if s.resources.open { crate::resources::close(s); return true; }
         if s.inspector.is_some() { crate::inspector::close(s); return true; }
