@@ -431,7 +431,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
         Some(v) => {
             let name = |r: &str| s.model_name(r);
             let none = std::collections::HashSet::new();
-            let rows = rows::build(m, v, &name, &none);
+            let rows = rows::build(m, v, &name, &none, s.time_format());
             let mut c = col().w_full().gap(4.0);
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             let waiting = m.waiting(&v.session_id);

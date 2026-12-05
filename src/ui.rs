@@ -230,7 +230,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let m = &s.model;
     let minute = (s.now / 60.0) as i64;
     let sel = m.selected().map(str::to_owned);
-    memo("sessions", (m.version, s.project.clone(), sel.clone(), s.show_archived, minute, s.worktrees.len(), dark), || {
+    memo("sessions", (m.version, s.project.clone(), sel.clone(), s.show_archived, s.phone.all_projects, minute, s.worktrees.len(), dark), || {
         let new_row = row().key("new").w_full().h(32.0).px(10.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover)
             .role("button").label("New session")
             .child(glyph(&ic::PLUS, 16.0, t.muted))
@@ -246,18 +246,35 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             .child(new_row).child(search);
 
         let mut list = col().w_full().pb(8.0);
-        let roots: Vec<_> = s.project.as_deref().map(|p| m.roots_of(p, s.show_archived)).unwrap_or_default().into_iter()
-            .filter(|session| m.automation_run_listed(session, s.show_automation_runs)).collect();
-        if roots.is_empty() {
+        // "Sessions shown · all projects" groups by project as NSH's sidebar does; one project is a flat list.
+        let scoped: Vec<(&str, String, Vec<&crate::model::Session>)> = if s.phone.all_projects {
+            m.ordered_projects().into_iter().map(|p| {
+                let roots = m.roots_of(&p.id, s.show_archived).into_iter()
+                    .filter(|session| m.automation_run_listed(session, s.show_automation_runs)).collect();
+                (p.id.as_str(), p.name.clone(), roots)
+            }).filter(|(_, _, roots): &(&str, String, Vec<&crate::model::Session>)| !roots.is_empty()).collect()
+        } else {
+            let roots: Vec<&crate::model::Session> = s.project.as_deref().map(|p| m.roots_of(p, s.show_archived)).unwrap_or_default().into_iter()
+                .filter(|session| m.automation_run_listed(session, s.show_automation_runs)).collect();
+            if roots.is_empty() { Vec::new() } else { vec![(s.project.as_deref().unwrap_or_default(), String::new(), roots)] }
+        };
+        if scoped.is_empty() {
             list = list.child(text(if s.show_archived { "No archived sessions" } else { "No sessions yet" }).font(BASE).color(t.muted).key("empty").padding(16.0));
         }
-        let mut was_archived = false;
-        for ses in roots {
-            if ses.archived && !was_archived {
-                list = list.child(el().key("archived-rule").w_full().h(1.0).my(4.0).fill(t.border));
+        for (pid, name, roots) in scoped {
+            if s.phone.all_projects {
+                list = list.child(row().key(format!("h-{pid}")).w_full().px(14.0).pt(10.0).pb(4.0).gap(6.0).center_y()
+                    .child(text(name).font(META).color(t.muted).truncate().grow(1.0))
+                    .child(text(roots.len().to_string()).font(META).color(t.faint)));
             }
-            was_archived = ses.archived;
-            list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), k, t));
+            let mut was_archived = false;
+            for ses in roots {
+                if ses.archived && !was_archived {
+                    list = list.child(el().key(format!("archived-rule-{pid}")).w_full().h(1.0).my(4.0).fill(t.border));
+                }
+                was_archived = ses.archived;
+                list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), k, t));
+            }
         }
         let foot = row().key("foot").w_full().px(12.0).py(8.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
             .child(row().h(32.0).px(10.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover).role("button").label("Show archived")
@@ -598,7 +615,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
         Some(v) if !v.loaded => col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)),
         Some(v) => {
             let name = |r: &str| s.model_name(r);
-            let rows = rows::build(m, v, &name, &s.folded);
+            let rows = rows::build(m, v, &name, &s.folded, s.time_format());
             let mut c = col().w_full();
             // A sub agent's timeline opens with the way back to its parent (nav.back).
             if let Some(parent) = m.sessions.get(&v.session_id).and_then(|x| x.parent_id.as_ref()).and_then(|p| m.sessions.get(p)) {
@@ -1152,7 +1169,7 @@ fn right_sidebar(s: &State, t: &Tokens) -> El {
                 }
             }
             tools.sort_by(|a, b| b.1.cmp(&a.1));
-            let date = |secs: f64| if secs > 0.0 { format!("{} · {}", fmt::clock(secs), fmt::rel_time(secs, s.now)) } else { "—".into() };
+            let date = |secs: f64| if secs > 0.0 { format!("{} · {}", fmt::clock_with(secs, s.time_format()), fmt::rel_time(secs, s.now)) } else { "—".into() };
             c = c.child(field("Title", if x.title.is_empty() { "Untitled".into() } else { x.title.clone() }))
                 .child(field("Id", x.id.clone()))
                 .child(field("Status", state.into()))

@@ -104,6 +104,8 @@ pub struct State {
     pub catalog: HashMap<String, CatalogModel>,
     /// Catalog refs in Core's order (the model picker's order).
     pub catalog_order: Vec<String>,
+    /// Where `GET /api/model` says the catalog came from (the Providers page's label).
+    pub catalog_source: String,
     /// The new-session view's choices, sent with the session it creates.
     pub draft_choice: crate::pickers::DraftChoice,
     /// The composer's inline picker (model, agent or effort), while open.
@@ -188,11 +190,11 @@ impl State {
             layout: Default::default(),
             docs: Default::default(),
             peers: HashMap::new(),
+            terms: crate::terminal::Terms::new(),
             right_open: false,
             notifications_open: false,
             group_menu: None,
             manager: None,
-            terms: crate::terminal::Terms::new(),
             resources: Default::default(),
             inspector: None,
             onboarding: Default::default(),
@@ -219,6 +221,7 @@ impl State {
             worktrees: HashMap::new(),
             catalog: HashMap::new(),
             catalog_order: Vec::new(),
+            catalog_source: String::new(),
             draft_choice: Default::default(),
             picker: None,
             context: HashMap::new(),
@@ -284,6 +287,12 @@ impl State {
         let bare = r.rsplit('/').next().unwrap_or(r);
         self.catalog.get(r).or_else(|| self.catalog.values().find(|m| m.name == bare))
             .map(|m| m.name.clone()).unwrap_or_else(|| bare.to_owned())
+    }
+
+    /// `ui.time_format`: `24h` (the default) unless Core says `12h` or `system`.
+    pub fn time_format(&self) -> &str {
+        self.config.as_ref().and_then(|c| c.pointer("/values/ui/time_format")).and_then(Value::as_str)
+            .filter(|v| matches!(*v, "12h" | "system")).unwrap_or("24h")
     }
 
     /// The branch (or linked checkout folder) a session works in.
@@ -411,10 +420,15 @@ fn pick_initial(s: &mut State) {
     if let Some(id) = first { open_session(s, id); }
 }
 
-fn load_catalog(s: &mut State) {
-    net::send(&s.handle, "GET", "/api/model", None, |s: &mut State, r, _| {
-        let Ok(v) = r else { return };
+/// Read `/api/model` and rebuild the catalog. `notice` reports the result (the Providers page's Refresh).
+fn fetch_catalog(s: &mut State, notice: bool) {
+    net::send(&s.handle, "GET", "/api/model", None, move |s: &mut State, r, _| {
+        let v = match r {
+            Ok(v) => v,
+            Err(e) => { if notice { s.notice = Some(format!("Model catalog: {e}")); } return; }
+        };
         s.catalog_order.clear();
+        s.catalog_source = v["source"].as_str().unwrap_or_default().to_owned();
         for m in v["models"].as_array().into_iter().flatten() {
             let r = m.get("ref").and_then(Value::as_str).unwrap_or_default();
             if r.is_empty() { continue; }
@@ -427,8 +441,13 @@ fn load_catalog(s: &mut State) {
             s.catalog.insert(r.to_owned(), CatalogModel { name, provider, context, efforts, zmx });
             s.catalog_order.push(r.to_owned());
         }
+        if notice { s.notice = Some("Model catalog refreshed.".into()); }
         s.model.bump();
     });
+}
+
+fn load_catalog(s: &mut State) {
+    fetch_catalog(s, false);
     #[cfg(target_arch = "wasm32")]
     net::send(&s.handle, "GET", "/api/info", None, |s: &mut State, r, _| {
         // Core's home is `~/.nexus` (or `$NEXUS10_HOME`); its parent is the user's home.
@@ -437,6 +456,9 @@ fn load_catalog(s: &mut State) {
         }
     });
 }
+
+/// Refresh the catalog from the Providers page.
+pub fn refresh_catalog(s: &mut State) { fetch_catalog(s, true); }
 
 fn load_worktrees(s: &mut State, project: &str) {
     let pid = project.to_owned();

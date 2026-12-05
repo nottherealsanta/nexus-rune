@@ -13,7 +13,7 @@ const SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"Smoke session","a
 fn body(path: &str, _: &Deleted) -> Option<String> {
     let path = path.split('?').next().unwrap_or(path);
     Some(match path {
-        "/api/info" => r#"{"pid":4242,"home":"/tmp/nexus-rune-smoke/home"}"#.into(),
+        "/api/info" => r#"{"pid":4242,"home":"/tmp/nexus-rune-smoke/home","version":"0.10.0","api_version":{"major":1,"minor":7}}"#.into(),
         "/api/snapshot" => format!(
             r#"{{"watermark":{{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0}},
                 "projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}}],
@@ -204,6 +204,39 @@ fn onboarding_body(path: &str, d: &Deleted) -> Option<String> {
         Some("/api/services/search/start") => Some(r#"{"ok":true}"#.into()),
         Some("/api/browser") => Some(r#"{"ok":true,"mode":"own","browser":{"name":"Nexus Chromium","path":"/opt/chrome"},"chrome":null,"problems":[],"note":"Found on Core's machine."}"#.into()),
         Some("/api/model/last") => Some(r#"{"model":"copilot/gpt-6-luna"}"#.into()),
+        _ => body(path, d),
+    }
+}
+
+/// Providers and a model catalog for the Providers page.
+fn settings_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/provider") => Some(r#"[
+            {"id":"copilot","label":"GitHub Copilot","connected":true,"methods":["api_key","browser"],"verified":true,"key_source":"stored","key_env":"GITHUB_TOKEN"},
+            {"id":"mock","label":"Mock","connected":true,"methods":[],"verified":true}
+        ]"#.into()),
+        Some("/api/model") => Some(serde_json::json!({"source":"models.dev","models":[
+            {"ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":1050000,"efforts":["low","medium","high"]}
+        ]}).to_string()),
+        _ => body(path, d),
+    }
+}
+
+/// Two projects with one session each, for the desktop "Sessions shown" scope.
+fn scope_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark":{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0},
+            "projects":[
+                {"id":"p1","name":"first","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0},
+                {"id":"p2","name":"second","path":"/tmp/nexus-rune-second","position":1,"status":"current","created":1.0}
+            ],
+            "sessions":[
+                {"id":"s1","project_id":"p1","title":"First project session","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":2.0,"archived":false},
+                {"id":"s2","project_id":"p2","title":"Second project session","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":1.0,"archived":false}
+            ],
+            "running":[],"approvals":[],"questions":[]
+        }).to_string()),
         _ => body(path, d),
     }
 }
@@ -522,7 +555,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -546,6 +579,8 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
         std::fs::write(dir.join("rune-prefs.json"), r#"{"turn_rail":false,"scrollbar":true}"#).unwrap();
         cmd.env("NEXUS10_HOME", &dir);
     }
+    // The scope run changes a client preference: keep it in the temporary home.
+    if name.starts_with("scope-") { cmd.env("NEXUS10_HOME", &dir); }
     match session { Some(s) => { cmd.env("NEXUS_RUNE_SESSION", s); } None => { cmd.env_remove("NEXUS_RUNE_SESSION"); } }
     let output = cmd.output().expect("run the Rune binary");
     assert!(output.status.success(), "client exited: {:?}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
@@ -1040,6 +1075,48 @@ fn front_and_close_in_the_resources_modal_call_core() {
 }
 
 // ----------------------------------------------------------------------------------------- inspector
+
+#[test]
+fn providers_page_shows_the_model_catalog_and_refreshes_it() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"providers"},
+        {"t":3.1,"type":"tap","key":"setting-model-refresh"}]"#;
+    let r = run_client("settings-providers", "1440x900", Some("s1"), Some(script), "4.2");
+    assert!(r.keyed("model-catalog-source") && r.keyed("setting-model-refresh"), "{:?}", r.texts());
+    assert!(r.keyed("copilot"), "the provider row is missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|x| *x == "Model catalog: models.dev"), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.contains("connected · 1 model")), "{:?}", r.texts());
+    let calls = r.log.iter().filter(|l| l.starts_with("GET /api/model")).count();
+    assert!(calls >= 2, "the refresh did not read /api/model again: {:?}", r.log);
+}
+
+#[test]
+fn the_phone_providers_page_has_the_catalog_and_refresh_too() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":2.0,"type":"tap","key":"providers"}]"#;
+    let r = run_client("settings-providers-phone", "390x844", None, Some(script), "3.5");
+    assert!(r.keyed("model-catalog-source") && r.keyed("setting-model-refresh"), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| *x == "Model catalog: models.dev"), "{:?}", r.texts());
+}
+
+#[test]
+fn session_scope_all_projects_drives_the_desktop_session_list() {
+    let off = run_client("scope-off", "1200x800", Some("s1"), None, "2.5");
+    assert!(off.keyed("s1"), "the first project's session is missing");
+    assert!(!off.keyed("s2"), "the other project's session shows by default: {:?}", off.texts());
+
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"all projects"}]"#;
+    let on = run_client("scope-on", "1200x1200", Some("s1"), Some(script), "3.5");
+    assert!(on.keyed("s2"), "all projects did not add the other session: {:?}", on.texts());
+    assert!(on.keyed("h-p2"), "the project group header is missing");
+}
+
+#[test]
+fn about_versions_show_the_client_and_core_api_versions() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"about"}]"#;
+    let r = run_client("settings-about", "1440x900", Some("s1"), Some(script), "3.2");
+    let t = r.texts();
+    assert!(t.iter().any(|x| x.contains("Core 0.10.0") && x.contains("API {\"major\":1,\"minor\":7}")), "{t:?}");
+    assert!(t.iter().any(|x| x.starts_with("Rune client ") && x.contains("(API 1.7)")), "{t:?}");
+}
 
 #[test]
 fn the_session_row_menu_opens_the_inspector_on_that_session() {

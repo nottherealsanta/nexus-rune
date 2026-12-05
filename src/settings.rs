@@ -14,6 +14,8 @@ use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META};
 
 const TITLE: rune::TextStyle = rune::TextStyle::new(16.0, 600.0).lh(22.0);
+/// The API version this client understands, shown in About (NSH reports its own the same way).
+const CLIENT_API: (u32, u32) = (1, 7);
 
 #[derive(Default, serde::Serialize, serde::Deserialize, PartialEq, Debug)]
 #[serde(default)]
@@ -22,6 +24,7 @@ struct ClientPrefs {
     left_open: Option<bool>,
     right_open: Option<bool>,
     show_archived: Option<bool>,
+    show_automation_runs: Option<bool>,
     all_projects: Option<bool>,
     push_to_talk: Option<String>,
     notification_sounds: Option<bool>,
@@ -73,6 +76,7 @@ pub fn restore_prefs(s: &mut State) {
         s.left_open = p.left_open.unwrap_or(s.left_open);
         s.right_open = p.right_open.unwrap_or(s.right_open);
         s.show_archived = p.show_archived.unwrap_or(s.show_archived);
+        s.show_automation_runs = p.show_automation_runs.unwrap_or(s.show_automation_runs);
         s.phone.all_projects = p.all_projects.unwrap_or(s.phone.all_projects);
         s.voice.push_to_talk = p.push_to_talk;
         s.voice.notification_sounds = p.notification_sounds;
@@ -83,7 +87,7 @@ pub fn restore_prefs(s: &mut State) {
 }
 
 fn prefs_json(s: &State) -> String {
-    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open), show_archived: Some(s.show_archived), all_projects: Some(s.phone.all_projects), push_to_talk: s.voice.push_to_talk.clone(), notification_sounds: s.voice.notification_sounds, turn_rail: Some(s.rail_on), scrollbar: Some(s.scrollbar_on) };
+    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open), show_archived: Some(s.show_archived), show_automation_runs: Some(s.show_automation_runs), all_projects: Some(s.phone.all_projects), push_to_talk: s.voice.push_to_talk.clone(), notification_sounds: s.voice.notification_sounds, turn_rail: Some(s.rail_on), scrollbar: Some(s.scrollbar_on) };
     serde_json::to_string(&p).unwrap_or_default()
 }
 
@@ -356,7 +360,10 @@ fn mcp_dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 fn reload_providers(s: &mut State) {
     net::send(&s.handle, "GET", "/api/provider", None, |s: &mut State, r, _| {
-        if let Ok(v) = r { s.settings_data.insert("provider", v); }
+        if let Ok(v) = r {
+            s.settings_data.insert("provider", v);
+            crate::app::refresh_catalog(s);
+        }
     });
 }
 
@@ -633,7 +640,7 @@ fn set(s: &mut State, id: &str, value: &str) {
         "notifications.sound" => { s.voice.notification_sounds = Some(value == "on"); }
         "appearance.turn_rail" => { s.rail_on = value == "on"; s.model.bump(); }
         "appearance.scrollbar" => { s.scrollbar_on = value == "on"; s.model.bump(); }
-        "appearance.session_scope" => { s.phone.all_projects = value == "all projects"; }
+        "appearance.session_scope" => { s.phone.all_projects = value == "all projects"; s.model.bump(); }
         "appearance.timeline_detail" => { s.detail = value.to_owned(); s.toggled.clear(); s.ui_version += 1; app::set_config(s, "ui.detail", json!(value)); }
         "appearance.animations" => app::set_config(s, "ui.reduced_motion", json!(value == "off")),
         "workers.antigravity" => app::set_config(s, "workers.antigravity", json!(value == "ACP")),
@@ -678,7 +685,7 @@ fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
 
 fn stepper(s: &State, id: &str, t: &Tokens) -> El {
     let n = config_path(id).and_then(|p| config_value(s, p)).and_then(Value::as_i64).unwrap_or(0);
-    let (lo, hi, step) = match id { "context.handoff_percent" => (50, 95, 5), "mcp.max_listed_tools" => (5, 200, 5), _ => (1, 120, 1) };
+    let (lo, hi, step) = number_bounds(id);
     let phone = s.is_phone();
     let btn = |label: &'static str, to: i64| {
         let rid = id.to_owned();
@@ -690,6 +697,12 @@ fn stepper(s: &State, id: &str, t: &Tokens) -> El {
         .child(btn("−", (n - step).max(lo)))
         .child(text(n.to_string()).font(BASE.features("'tnum' 1")).color(t.text).px(6.0).key("n"))
         .child(btn("+", (n + step).min(hi)))
+}
+
+/// Bounds and step for a `number` row. `mcp.max_listed_tools` is the manifest's 1–1000; NSH takes
+/// any whole number there, so the step is one (the smallest a button can offer).
+fn number_bounds(id: &str) -> (i64, i64, i64) {
+    match id { "context.handoff_percent" => (50, 95, 5), "mcp.max_listed_tools" => (1, 1000, 1), _ => (1, 120, 1) }
 }
 
 fn info(s: &State, id: &str) -> String {
@@ -705,8 +718,13 @@ fn info(s: &State, id: &str) -> String {
         }
         "browser.chromium" => d("browser").map(|v| format!("{} {}", v["install"]["state"].as_str().unwrap_or("unknown"), v["install"]["version"].as_str().unwrap_or(""))).unwrap_or_else(|| "reading…".into()),
         "browser.status" => d("browser").map(|v| if v["ok"] == true { "ready".to_owned() } else { format!("not ready · {}", v["problems"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" · ")) }).unwrap_or_else(|| "reading…".into()),
-        "about.versions" => format!("Rune client {} · Core {}", env!("CARGO_PKG_VERSION"),
-            d("info").and_then(|v| v["version"].as_str().map(str::to_owned)).unwrap_or_else(|| "?".into())),
+        "about.versions" => {
+            let core = d("info").and_then(|v| v["version"].as_str().map(str::to_owned)).unwrap_or_else(|| "?".into());
+            let api = d("info").and_then(|v| v.get("api_version")).filter(|v| !v.is_null())
+                .map(Value::to_string).unwrap_or_else(|| "not reported".into());
+            format!("Rune client {} (API {}.{}) · Core {core} · API {api}",
+                env!("CARGO_PKG_VERSION"), CLIENT_API.0, CLIENT_API.1)
+        }
         "about.daemon" => d("info").map(|v| format!("{} · pid {} · {}", v["url"].as_str().unwrap_or("?"), v["pid"], v["home"].as_str().unwrap_or("?")))
             .unwrap_or_else(|| "reading…".into()),
         "context.title_models" | "manager.model" => config_path(id).and_then(|p| config_value(s, p)).map(|v| match v {
@@ -810,14 +828,22 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     let mut c = col().w_full().gap(4.0);
     match id {
         "providers" => {
-            for p in s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten() {
+            let source = if s.catalog_source.is_empty() { "models.dev".to_owned() } else { s.catalog_source.clone() };
+            c = c.child(row().key("model-catalog").w_full().px(12.0).py(8.0).gap(10.0).center_y()
+                .child(text(format!("Model catalog: {source}")).font(META).color(t.muted).grow(1.0).key("model-catalog-source"))
+                .child(provider_button("Refresh models".into(), "setting-model-refresh".into(), t, crate::app::refresh_catalog)));
+            for p in s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().filter(|p| p["id"] != "mock") {
                 let on = p["connected"].as_bool().unwrap_or(false);
                 let id = p["id"].as_str().unwrap_or_default().to_owned();
+                let models = s.catalog_order.iter().filter(|r| r.starts_with(&format!("{id}/"))).count();
+                let status = if on {
+                    format!("connected · {models} model{}", if models == 1 { "" } else { "s" })
+                } else { "not connected".to_owned() };
                 c = c.child(row().key(id.clone()).w_full().px(12.0).py(10.0).gap(10.0).center_y().role("button").label(format!("{} connection", p["label"].as_str().unwrap_or_default()))
                     .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
                     .child(text(if on { "●" } else { "○" }).font(BASE).color(if on { t.success } else { t.faint }))
                     .child(text(p["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text).grow(1.0))
-                    .child(text(if on { "connected" } else { "not connected" }).font(META).color(t.muted))
+                    .child(text(status).font(META).color(t.muted))
                     .on_press(move |s: &mut State| open_provider(s, id.clone())));
             }
         }
@@ -942,9 +968,17 @@ mod tests {
 
     #[test]
     fn client_prefs_round_trip_and_accept_missing_fields() {
-        let p = ClientPrefs { dark: Some(true), left_open: Some(false), right_open: Some(true), show_archived: Some(true), all_projects: Some(true), push_to_talk: Some("ctrl+space".into()), notification_sounds: Some(false), turn_rail: Some(false), scrollbar: Some(true) };
+        let p = ClientPrefs { dark: Some(true), left_open: Some(false), right_open: Some(true), show_archived: Some(true), show_automation_runs: Some(true), all_projects: Some(true), push_to_talk: Some("ctrl+space".into()), notification_sounds: Some(false), turn_rail: Some(false), scrollbar: Some(true) };
         assert_eq!(serde_json::from_str::<ClientPrefs>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
         assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());
+        let restored: ClientPrefs = serde_json::from_str(r#"{"show_automation_runs":true}"#).unwrap();
+        assert_eq!(restored.show_automation_runs, Some(true));
+    }
+
+    #[test]
+    fn number_rows_use_the_manifest_bounds() {
+        assert_eq!(number_bounds("mcp.max_listed_tools"), (1, 1000, 1));
+        assert_eq!(number_bounds("context.handoff_percent"), (50, 95, 5));
     }
 
     #[test]

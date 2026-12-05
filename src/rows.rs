@@ -216,7 +216,7 @@ fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy:
     }
 }
 
-fn footer_text(m: &TurnMeta, fallback_model: &str) -> String {
+fn footer_text(m: &TurnMeta, fallback_model: &str, time_format: &str) -> String {
     let mut seg: Vec<String> = Vec::new();
     if !m.models.is_empty() { seg.push(m.models.join(" → ")); }
     else if !fallback_model.is_empty() && fallback_model != "default" { seg.push(fallback_model.to_owned()); }
@@ -230,13 +230,13 @@ fn footer_text(m: &TurnMeta, fallback_model: &str) -> String {
         seg.push("usage unknown".into());
     }
     seg.push(fmt::duration(m.duration));
-    if let Some(f) = m.finished { let c = fmt::clock(f); if !c.is_empty() { seg.push(c); } }
+    if let Some(f) = m.finished { let c = fmt::clock_with(f, time_format); if !c.is_empty() { seg.push(c); } }
     seg.join(" · ")
 }
 
 /// The timeline rows of the open session, live stream included. `name` gives a model ref's display name;
-/// `folded` holds the turn keys (`turn:<n>`) the user folded.
-pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, folded: &HashSet<String>) -> Vec<Row<'a>> {
+/// `folded` holds the turn keys (`turn:<n>`) the user folded; `time_format` is `ui.time_format`.
+pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, folded: &HashSet<String>, time_format: &str) -> Vec<Row<'a>> {
     let sid = v.session_id.as_str();
     let busy = model.busy(sid);
     let msgs = &v.messages;
@@ -300,7 +300,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, f
                     if let Some(d) = msg.delivery.as_deref().filter(|d| *d == "steer" || *d == "queued") { meta.push(d.to_owned()); }
                     if let Some(o) = msg.origin.as_deref().filter(|o| *o != "user") { meta.push(format!("via {}", capitalise(o))); }
                     meta.push(format!("#{}", n + 1));
-                    let c = fmt::clock(msg.created);
+                    let c = fmt::clock_with(msg.created, time_format);
                     if !c.is_empty() { meta.push(c); }
                     hide = !steer && folded.contains(&turn);
                     let summary = hide.then(|| metas.get(n).map(|m| {
@@ -346,7 +346,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, f
         if turn_at > 0 && next_starts && !hide {
             let meta = &metas[turn_at - 1];
             for (key, text, tone) in &meta.diags { flat.push(Row::Diag { key: key.clone(), text: text.clone(), tone: *tone }); }
-            if !meta.running { flat.push(Row::Footer { key: format!("footer:{sid}:{turn_at}"), text: footer_text(meta, &fallback) }); }
+            if !meta.running { flat.push(Row::Footer { key: format!("footer:{sid}:{turn_at}"), text: footer_text(meta, &fallback, time_format) }); }
         }
     }
     for d in diags {
@@ -511,7 +511,7 @@ mod tests {
         v.add_diag(&events[0]); // a repeat is ignored
         assert_eq!(v.diags.len(), 2);
         let v = m.view.as_ref().unwrap();
-        let rows = build(&m, v, &name, &HashSet::new());
+        let rows = build(&m, v, &name, &HashSet::new(), "24h");
         let diags: Vec<(usize, String)> = rows.iter().enumerate().filter_map(|(i, r)| match r { Row::Diag { text, .. } => Some((i, text.clone())), _ => None }).collect();
         assert_eq!(diags.iter().map(|d| d.1.as_str()).collect::<Vec<_>>(), ["directory changed: /a → /b", "child finished: ses_child"]);
         let user_two = rows.iter().position(|r| matches!(r, Row::User { key, .. } if *key == "u2")).unwrap();
@@ -539,7 +539,7 @@ mod tests {
             ..Turn::default() }];
         let v = m.view.as_ref().unwrap();
         let name = |r: &str| r.rsplit('/').next().unwrap().to_uppercase();
-        let rows = build(&m, v, &name, &HashSet::new());
+        let rows = build(&m, v, &name, &HashSet::new(), "24h");
         let kinds: Vec<&str> = rows.iter().map(|r| match r {
             Row::User { .. } => "user", Row::Activity { .. } => "activity", Row::Text { .. } => "text",
             Row::Footer { .. } => "footer", Row::Thought(_) => "thought", Row::Notice { .. } => "notice",
@@ -547,7 +547,7 @@ mod tests {
         }).collect();
         // Folding the turn leaves only its band, with the turn's summary.
         let folded: HashSet<String> = ["turn:0".to_owned()].into();
-        let rows_folded = build(&m, v, &name, &folded);
+        let rows_folded = build(&m, v, &name, &folded, "24h");
         assert_eq!(rows_folded.len(), 1);
         let Row::User { folded: Some(sum), .. } = &rows_folded[0] else { panic!() };
         assert_eq!(sum, "3 tools · 12s · ✓");
@@ -568,7 +568,7 @@ mod tests {
             {"id": "u1", "seq": 1, "role": "user", "created": 100.0, "parts": [{"type": "text", "text": "hi"}]},
             {"id": "a1", "seq": 2, "role": "assistant", "created": 101.0, "parts": [call("c1", "read", json!({"path": "x"}))]},
         ]), true);
-        let rows = build(&m, m.view.as_ref().unwrap(), &|r: &str| r.to_owned(), &HashSet::new());
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r: &str| r.to_owned(), &HashSet::new(), "24h");
         assert_eq!(rows.len(), 2);
         let Row::Activity { summary, running, .. } = &rows[1] else { panic!() };
         assert!(running);
