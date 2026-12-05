@@ -115,8 +115,12 @@ pub fn decode_wav(bytes: &[u8]) -> Result<(u32, u16, Vec<f32>), String> {
 
 /// Speak a session's latest answer (`POST /api/voice/speak` streams a WAV).
 pub fn speak_answer(s: &mut crate::app::State, session: &str) {
+    speak_request(s, json!({"session_id": session}));
+}
+
+/// Speak any `/api/voice/speak` body (`{session_id}` or a Manager sentence `{stream_id, text}`).
+pub fn speak_request(s: &mut crate::app::State, body: Value) {
     if s.voice.speaking { s.notice = Some("An answer is already speaking".into()); return; }
-    let id = session.to_owned();
     let bytes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let sink = bytes.clone();
     s.voice.speaking = true;
@@ -125,7 +129,7 @@ pub fn speak_answer(s: &mut crate::app::State, session: &str) {
     let token = s.voice.playback_gen;
     s.voice.playback_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    crate::net::open_post_stream(&s.handle, "/api/voice/speak".into(), json!({"session_id": id}), cancel,
+    crate::net::open_post_stream(&s.handle, "/api/voice/speak".into(), body, cancel,
         std::sync::Arc::new(move |s: &mut crate::app::State, msg: crate::net::StreamMsg, _: &mut rune::Tx| match msg {
             crate::net::StreamMsg::Data(chunk) => { if let Ok(mut b) = sink.lock() { b.extend_from_slice(&chunk); } }
             crate::net::StreamMsg::End(error) => {
