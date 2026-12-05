@@ -65,6 +65,8 @@ pub struct State {
     pub onboarding: crate::onboarding::Onboarding,
     /// The Manager's desktop dropdown, its typed call and card.
     pub manager_ui: crate::manager::ManagerUi,
+    /// The standalone recorder's modal, capture and spool state.
+    pub recorder: crate::recorder::Recorder,
     pub inspector_q: TextEdit,
     pub inspector_types: TextEdit,
     /// The right sidebar (session info), the notifications list and the group menu.
@@ -195,6 +197,7 @@ impl State {
             inspector: None,
             onboarding: Default::default(),
             manager_ui: Default::default(),
+            recorder: Default::default(),
             inspector_q: TextEdit::new(""),
             inspector_types: TextEdit::new(""),
             usage: None,
@@ -304,6 +307,7 @@ impl State {
 
 pub fn start(s: &mut State) {
     net::start_sync(s.handle.clone(), s.resync.clone(), on_sync);
+    crate::recorder::recover_at_launch(s);
 }
 
 /// Called every frame: keeps `now` current to the second.
@@ -317,6 +321,7 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     crate::inspector::poll(s);
     crate::onboarding::poll(s);
     crate::manager::poll(s);
+    crate::recorder::poll(s);
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     let n = fmt::now();
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
@@ -386,6 +391,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             }
             crate::phone::manager_event(s, &v);
             crate::manager::event(s, &v);
+            crate::recorder::event(s, &v);
             if ty.starts_with("input.") { if let Some(o) = owner.map(str::to_owned) { crate::compose::load_inputs(s, &o); } }
             // Follow the end of the timeline while the open session works.
             if stuck.is_some() { tx.scroll_to_bottom("timeline"); }

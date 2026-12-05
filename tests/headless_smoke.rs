@@ -241,6 +241,16 @@ fn manager_live_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// A Core recorder that grants one recording and acknowledges chunks and stop.
+fn recorder_body(path: &str, d: &Deleted) -> Option<String> {
+    let path = path.split('?').next().unwrap_or(path);
+    if path == "/api/recordings" { return Some(r#"{"recording":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","capture_state":"capturing","active":true},"lease_token":"lease1","generation":1}"#.into()); }
+    if path.starts_with("/api/recordings/") && path.contains("/chunks/") { return Some(r#"{"recording":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"chunk":{"sequence":0}}"#.into()); }
+    if path.ends_with("/stop") { return Some(r#"{"recording":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","capture_state":"stopping","active":false}}"#.into()); }
+    if path == "/api/recordings" || path.starts_with("/api/recordings?") { return Some(r#"{"recordings":[]}"#.into()); }
+    body(path, d)
+}
+
 /// A two-second mono 16 kHz PCM16 WAV for the speaking path.
 fn test_wav() -> Vec<u8> {
     let rate = 16_000u32;
@@ -512,7 +522,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -527,6 +537,10 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     }
     cmd.env("NEXUS_URL", &url).env_remove("NEXUS10_HOME");
     if name.starts_with("manager-live") { cmd.env("NEXUS_RUNE_LIVE_MOCK", "1"); }
+    if name.starts_with("recorder-") {
+        cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
+        cmd.env("NEXUS10_HOME", dir.join("home"));
+    }
     // `rail-no-*` runs have the message rail turned off in the client preferences.
     if name.starts_with("rail-no-") {
         std::fs::write(dir.join("rune-prefs.json"), r#"{"turn_rail":false,"scrollbar":true}"#).unwrap();
@@ -1239,6 +1253,34 @@ fn manager_live_disconnect_stops_only_the_voice() {
     assert!(r.log.iter().any(|l| l == "POST /api/manager/live/stop"), "{:?}", r.log);
     assert!(r.texts().iter().any(|t| t == &"Connect"), "the button flips back to Connect: {:?}", r.texts());
     assert!(r.keyed("manager-field"), "the typed field and control call stay open");
+}
+
+#[test]
+fn the_recorder_modal_starts_captures_and_stops() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":3.2,"type":"tap","key":"recorder-stop"}]"#;
+    let r = run_client("recorder-flow", "1200x800", Some("s1"), Some(script), "4.2");
+    assert!(r.keyed("recorder-title") && r.keyed("recorder-capture"), "the modal did not open: {:?}", r.texts());
+    assert!(r.log.iter().any(|l| l == "POST /api/recordings"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l.starts_with("PUT /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/chunks/")), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l.ends_with("/stop") && l.starts_with("POST /api/recordings/")), "{:?}", r.log);
+    assert!(r.texts().iter().any(|t| t.contains("Recording") || t.contains("Stopping") || t.contains("Stopped")), "{:?}", r.texts());
+}
+
+#[test]
+fn the_recorder_shows_a_live_capture_state() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"}]"#;
+    let r = run_client("recorder-recording", "1200x800", Some("s1"), Some(script), "2.7");
+    assert!(r.keyed("recorder-level"), "the level meter is drawn");
+    assert!(r.texts().iter().any(|t| t.contains("Recording · 00:0")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("REC")), "the header shows REC: {:?}", r.texts());
+}
+
+#[test]
+fn the_recorder_modal_shows_the_idle_transcript_and_recent_list() {
+    let r = run_client("recorder-idle", "1200x800", Some("s1"), Some(r#"[{"t":1.2,"type":"tap","key":"record"}]"#), "2.2");
+    assert!(r.texts().iter().any(|t| t.contains("The transcript appears here as you speak.")), "{:?}", r.texts());
+    assert!(r.keyed("recorder-start"), "Start recording is offered");
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/recordings")), "{:?}", r.log);
 }
 
 // -------------------------------------------------------------------------------------------- speak

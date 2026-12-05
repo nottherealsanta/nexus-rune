@@ -17,6 +17,7 @@ path = "src/main.rs"
 rune = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", default-features = true }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", features = ["markdown", "mermaid"] }
 serde = { version = "1", features = ["derive"] }
+nexus-recorder-spool = { path = "../nexus-recorder-spool" }
 serde_json = "1"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 # The terminal tab's VT emulator (the TUI pins 0.15.2, whose scrollback panics past one screen height) and its base64 stream/input data.

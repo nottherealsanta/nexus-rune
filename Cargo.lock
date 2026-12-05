@@ -1875,12 +1875,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-recorder-spool"
+version = "0.10.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "nexus-rune"
 version = "0.1.0"
 dependencies = [
  "base64",
  "js-sys",
  "libc",
+ "nexus-recorder-spool",
  "objc2 0.6.5",
  "rune",
  "rune-kit",

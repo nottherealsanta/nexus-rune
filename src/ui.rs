@@ -63,6 +63,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::resources_ui::dialog(s, k, t, &mut layer);
     crate::inspector_ui::dialog(s, k, t, &mut layer);
     crate::manager_ui::stage(s, k, t, (w, h), &mut layer);
+    crate::recorder_ui::stage(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, h), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     crate::git_actions::dialogs(s, k, t, &mut layer);
@@ -117,7 +118,9 @@ fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
             .child(text(label).font(BASE).color(color))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx))
     };
-    right = right.child(text_button("record", "Record".into(), t.muted, "recorder.open"));
+    let record = crate::recorder_ui::header_label(s);
+    let active = s.recorder.phase.active() || s.recorder.phase == crate::recorder::Phase::Interrupted;
+    right = right.child(text_button("record", record, if active { t.info } else { t.muted }, "recorder.open"));
     let unread = s.model.unread.len();
     if unread > 0 { right = right.child(text_button("notifications", format!("● {unread}"), t.info, "notifications.open")); }
     let manager_on = s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false);
