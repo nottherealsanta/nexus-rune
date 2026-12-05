@@ -1886,6 +1886,7 @@ name = "nexus-rune"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "getrandom 0.3.4",
  "js-sys",
  "libc",
  "nexus-recorder-spool",

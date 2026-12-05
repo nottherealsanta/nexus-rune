@@ -27,6 +27,8 @@ base64 = "0.22"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "2", default-features = false, features = ["json"] }
 libc = "0.2"
+# The recorder's client recovery capability: 32 OS-CSPRNG bytes (plan 54).
+getrandom = "0.3"
 # The Manager's GPT-Live audio socket (raw PCM16 both ways); Core owns WebRTC.
 tungstenite = { version = "=0.28.0", features = ["native-tls"] }
 # Microphone capture for dictation, native desktop only: Rune keeps its audio input private, and its iOS
@@ -43,7 +45,7 @@ objc2 = "0.6"
 js-sys = "=0.3.106"
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "=0.4.79"
-web-sys = { version = "=0.3.106", features = ["Headers", "RequestInit", "Response", "Window", "ReadableStream", "ReadableStreamDefaultReader", "AbortController", "AbortSignal", "Location", "TextDecoder", "AudioContext", "AudioNode", "AudioParam", "OscillatorNode", "GainNode", "AudioDestinationNode", "AudioBuffer", "AudioBufferSourceNode", "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamAudioSourceNode", "MediaStreamTrack", "ScriptProcessorNode", "AudioProcessingEvent", "WebSocket", "BinaryType", "MessageEvent", "CloseEvent", "Event", "EventTarget"] }
+web-sys = { version = "=0.3.106", features = ["Headers", "RequestInit", "Response", "Window", "ReadableStream", "ReadableStreamDefaultReader", "AbortController", "AbortSignal", "Location", "TextDecoder", "AudioContext", "AudioNode", "AudioParam", "OscillatorNode", "GainNode", "AudioDestinationNode", "AudioBuffer", "AudioBufferSourceNode", "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamAudioSourceNode", "MediaStreamTrack", "ScriptProcessorNode", "AudioProcessingEvent", "WebSocket", "BinaryType", "MessageEvent", "CloseEvent", "Event", "EventTarget", "Crypto"] }
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
