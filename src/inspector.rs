@@ -1257,8 +1257,8 @@ pub fn poll(s: &mut State) {
     let path = format!("/api/session/{}/inspect/head{query}", crate::panes::encode(&session));
     net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _: &mut Tx| {
         let refetch = if let Some(i) = s.inspector.as_mut() {
-            if i.generation != generation { return; }
             i.head_inflight = false;
+            if i.generation != generation { return; }
             match r {
                 Ok(head) => i.on_head(&head),
                 Err(_) => { i.connected = false; false }
@@ -1414,5 +1414,20 @@ mod invalidation_tests {
         assert_eq!(inspector.page().selected.as_deref(), Some("m1"));
         assert_eq!(inspector.page().stack, ["cursor-old"]);
         assert_eq!(inspector.set_filter_text("q", "hello"), Act::None);
+    }
+
+    #[test]
+    fn a_moved_head_marks_newer_only_while_an_older_page_is_shown() {
+        let mut inspector = Inspector::new("s1".into());
+        inspector.loading = false;
+        inspector.set_data(serde_json::json!({"head": 3, "generation": "g1", "floor": 0}), 1.0);
+        inspector.page_mut().stack.push("cursor-old".into());
+        assert!(!inspector.on_head(&serde_json::json!({"head": 4, "generation": "g1", "floor": 0})));
+        assert!(inspector.newer);
+        inspector.page_mut().stack.clear();
+        assert!(inspector.on_head(&serde_json::json!({"head": 4, "generation": "g1", "floor": 0})));
+        inspector.page_mut().stack.push("cursor-old".into());
+        assert!(inspector.on_head(&serde_json::json!({"head": 4, "generation": "g2", "floor": 0})));
+        assert!(inspector.page().stack.is_empty(), "a generation change drops held cursors");
     }
 }
