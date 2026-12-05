@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+// Make a Rune web build installable as the Nexus phone PWA (plans/64 step 8b, plans/63).
+//
+//   node scripts/pwa-assets.mjs [dist-pwa]
+//
+// Run after Rune's web-build.sh (which writes index.html). Adds the manifest, service worker, PWA icons and the
+// iOS standalone meta tags, reusing NSH's PWA assets. The service worker never intercepts /api/* (the event
+// stream) and only caches Rune's shell network-first.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const out = process.argv[2] ?? "dist-pwa";
+const appDir = path.resolve(root, out);
+const iconsDir = path.join(appDir, "icons");
+const brand = path.join(root, "..", "interface", "brand");
+const theme = JSON.parse(fs.readFileSync(path.join(root, "..", "nexus-nsh", "gen", "theme.json"), "utf8")).cssVars;
+const dark = theme.dark.background;
+const light = theme.light.background;
+
+if (!fs.existsSync(path.join(appDir, "index.html"))) {
+  console.error(`pwa-assets: ${appDir}/index.html is missing (run the Rune web build first)`);
+  process.exit(1);
+}
+
+fs.mkdirSync(iconsDir, { recursive: true });
+for (const [from, to] of [["nexus-192.png", "pwa-192.png"], ["nexus-512.png", "pwa-512.png"], ["nexus-180.png", "pwa-180.png"]]) {
+  fs.copyFileSync(path.join(brand, from), path.join(iconsDir, to));
+}
+
+const manifest = {
+  id: "./",
+  name: "Nexus",
+  short_name: "Nexus",
+  description: "Nexus on your phone.",
+  start_url: "./",
+  scope: "./",
+  display: "standalone",
+  background_color: dark,
+  theme_color: dark,
+  icons: [
+    { src: "icons/pwa-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+    { src: "icons/pwa-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+    { src: "icons/pwa-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+  ],
+};
+fs.writeFileSync(path.join(appDir, "manifest.webmanifest"), JSON.stringify(manifest, null, 2) + "\n");
+
+const sw = `// Nexus phone PWA service worker for the Rune client (plans/64 step 8b).
+// /api/* is the Core event stream and every Core request: never intercepted, never cached.
+const SHELL = "nexus-rune-pwa-v1";
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(caches.open(SHELL).then((cache) => cache.addAll(["./", "./manifest.webmanifest"])).catch(() => {}).then(() => self.skipWaiting()));
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((key) => key !== SHELL).map((key) => caches.delete(key))))
+      .then(() => self.clients.claim()),
+  );
+});
+
+// Network first, so a running Core and a new build are never served stale; the shell is the only fallback.
+self.addEventListener("fetch", (event) => {
+  const request = event.request;
+  const url = new URL(request.url);
+  if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (url.pathname === "/api" || url.pathname.startsWith("/api/") || url.pathname === "/inspector") return;
+  const shellAsset = /\\/(app_bg\\.wasm|app\\.js|[^/]+\\.(ttf|otf))$/.test(url.pathname);
+  if (request.mode !== "navigate" && !shellAsset) return;
+  event.respondWith(
+    fetch(request)
+      .then((response) => {
+        if (response.ok) caches.open(SHELL).then((cache) => cache.put(request, response.clone())).catch(() => {});
+        return response;
+      })
+      .catch(() => caches.match(request).then((cached) => cached ?? caches.match("./"))),
+  );
+});
+`;
+fs.writeFileSync(path.join(appDir, "sw.js"), sw);
+
+let html = fs.readFileSync(path.join(appDir, "index.html"), "utf8");
+const head = [
+  `<link rel="manifest" href="manifest.webmanifest">`,
+  `<link rel="apple-touch-icon" href="icons/pwa-180.png">`,
+  `<link rel="icon" href="icons/pwa-192.png">`,
+  `<meta name="theme-color" content="${light}" media="(prefers-color-scheme: light)">`,
+  `<meta name="theme-color" content="${dark}" media="(prefers-color-scheme: dark)">`,
+  `<meta name="apple-mobile-web-app-capable" content="yes">`,
+  `<meta name="mobile-web-app-capable" content="yes">`,
+  `<meta name="apple-mobile-web-app-status-bar-style" content="default">`,
+  `<meta name="apple-mobile-web-app-title" content="Nexus">`,
+  `<script>if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js",{scope:"/"}).catch(()=>{})</script>`,
+].join("\n");
+html = html.replace(/<title>[^<]*<\/title>/, `<title>Nexus</title>\n${head}`);
+fs.writeFileSync(path.join(appDir, "index.html"), html);
+
+console.log(`pwa-assets: manifest.webmanifest, sw.js and icons written to ${appDir}`);
