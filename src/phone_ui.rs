@@ -263,7 +263,8 @@ fn manager_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     let mut log = col().w_full().px(16.0).pt(8.0).pb(16.0).gap(10.0);
     if let Some(why) = phone::manager_blocker(s.manager.as_ref()) {
         log = log.child(callout(t, t.warning, why.to_owned()).key("blocked"));
-    } else if m.lines.is_empty() && m.consent.is_none() {
+    } else if m.lines.is_empty() && m.consent.is_none() && !m.live && !m.voice_connecting && !m.audio_requested && m.call.is_none() {
+        // The intro is only the resting state: once a call or the voice is open, the live caption/state takes over.
         log = log.child(col().key("hint").w_full().pt(48.0).px(8.0).gap(6.0).items_center()
             .child(text("Talk to the Manager").font(TITLE).color(t.text))
             .child(text("Type a message. It can tell you what is going on and ask sessions to show you things. Nothing starts until you send.").font(SECONDARY).color(t.muted).wrap()));

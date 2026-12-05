@@ -647,6 +647,8 @@ fn opening_the_phone_manager_tab_only_reads_and_never_starts_the_manager() {
     assert!(r.log.iter().any(|l| l.starts_with("GET /api/manager")), "{:?}", r.log);
     let posts: Vec<&String> = r.log.iter().filter(|l| l.starts_with("POST /api/manager")).collect();
     assert!(posts.is_empty(), "opening the tab started the Manager: {posts:?}");
+    assert!(!r.texts().iter().any(|x| matches!(*x, "Listening" | "Connecting…" | "Muted")), "opening the tab started the voice: {:?}", r.texts());
+    assert!(r.elements.iter().all(|e| e.get("label").and_then(|l| l.as_str()) != Some("Disconnect")), "the voice is not connected on open");
 }
 
 #[test]
