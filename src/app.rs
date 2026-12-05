@@ -19,6 +19,10 @@ pub use crate::ui::view;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LeftTab { Sessions, Files, Git }
 
+/// What the centre column shows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Centre { Session, Settings }
+
 #[derive(Clone, Debug)]
 pub struct Worktree {
     pub path: String,
@@ -81,6 +85,16 @@ pub struct State {
     pub switcher: Option<crate::panes::Switcher>,
     pub files: crate::panes::Files,
     pub git: crate::panes::Git,
+    pub centre: Centre,
+    pub settings_section: String,
+    /// `GET /api/config` (values, revision), and what Settings reads besides it.
+    pub config: Option<Value>,
+    pub settings_data: HashMap<&'static str, Value>,
+    pub palette: Option<crate::commands::Palette>,
+    pub rename: Option<(String, TextEdit)>,
+    pub confirm: Option<crate::commands::Confirm>,
+    /// Timeline detail (`ui.detail`): low, medium or high.
+    pub detail: String,
 }
 
 impl State {
@@ -118,6 +132,14 @@ impl State {
             switcher: None,
             files: Default::default(),
             git: Default::default(),
+            centre: Centre::Session,
+            settings_section: "appearance".into(),
+            config: None,
+            settings_data: HashMap::new(),
+            palette: None,
+            rename: None,
+            confirm: None,
+            detail: "medium".into(),
         }
     }
 
@@ -174,6 +196,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             s.model.apply_snapshot(&v);
             if first {
                 load_catalog(s);
+                load_config(s);
                 if s.model.selected().is_none() { pick_initial(s); }
             }
             s.tabs.retain(|id| s.model.sessions.contains_key(id));
@@ -275,6 +298,7 @@ fn load_selected(s: &mut State) {
 }
 
 pub fn open_session(s: &mut State, id: String) {
+    s.centre = Centre::Session;
     if !s.tabs.contains(&id) {
         // A new tab opens after the current one, as NSH's tab strip does.
         let at = s.model.selected().and_then(|cur| s.tabs.iter().position(|t| t == cur)).map_or(s.tabs.len(), |i| i + 1);
@@ -319,6 +343,34 @@ pub fn press_project(s: &mut State, id: String) {
     if !in_project {
         if let Some(first) = s.model.roots_of(&id, false).first().map(|x| x.id.clone()) { open_session(s, first); }
     }
+}
+
+/// Settings in the centre column (at a section), or back to the session.
+pub fn toggle_settings(s: &mut State, section: Option<&str>) {
+    if s.centre == Centre::Settings && section.is_none() { s.centre = Centre::Session; return; }
+    s.centre = Centre::Settings;
+    if let Some(sec) = section { s.settings_section = sec.to_owned(); }
+    crate::settings::load(s);
+}
+
+pub fn load_config(s: &mut State) {
+    net::send(&s.handle, "GET", "/api/config", None, |s: &mut State, r, _| {
+        if let Ok(v) = r {
+            if let Some(d) = v.pointer("/values/ui/detail").and_then(Value::as_str) { s.detail = d.to_owned(); }
+            s.config = Some(v);
+            s.model.bump();
+        }
+    });
+}
+
+/// Set one Core config value (`PATCH /api/config` at the revision read).
+pub fn set_config(s: &mut State, path: &str, value: Value) {
+    let rev = s.config.as_ref().and_then(|c| c.get("revision").cloned()).unwrap_or(Value::Null);
+    let body = json!({"expected_revision": rev, "set": {path: value}, "unset": []});
+    net::send(&s.handle, "PATCH", "/api/config", Some(body), |s: &mut State, r, _| match r {
+        Ok(v) => { s.config = Some(v); s.model.bump(); }
+        Err(e) => { s.notice = Some(e); load_config(s); }
+    });
 }
 
 /// Show a left sidebar tab, reading the Files or Git listing it needs.
@@ -423,20 +475,15 @@ pub fn answer_question(s: &mut State, q: &Question) {
 }
 
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if rune_kit::shell::is_sidebar_toggle(ev) || (ev.is_command('b') && !ev.mods.shift) {
-        s.left_open = !s.left_open;
-        return true;
+    // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
+    if ev.key == Key::Escape {
+        if s.palette.is_some() || s.switcher.is_some() || s.picker.is_some() || s.rename.is_some() || s.confirm.is_some() {
+            s.palette = None; s.switcher = None; s.picker = None; s.rename = None; s.confirm = None;
+            return true;
+        }
+        if s.centre == Centre::Settings { s.centre = Centre::Session; return true; }
+        if s.model.selected().is_some_and(|id| s.model.busy(id)) { interrupt(s); return true; }
+        return false;
     }
-    if ev.key == Key::Escape && s.model.selected().is_some_and(|id| s.model.busy(id)) {
-        interrupt(s);
-        return true;
-    }
-    if ev.is_command('n') { start_new(s, tx); return true; }
-    if ev.is_command('k') { crate::panes::open_switcher(s, tx); return true; }
-    if ev.is_command('w') {
-        if let Some(id) = s.model.selected().map(str::to_owned) { close_tab(s, &id); }
-        return true;
-    }
-    if ev.is_command('l') { tx.focus("composer", true); return true; }
-    false
+    crate::commands::dispatch_key(s, ev, tx)
 }

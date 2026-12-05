@@ -1,0 +1,301 @@
+//! Settings, drawn from the manifest's `[[settings.rail]]` and `[[settings.section]]` (the rows the TUI
+//! shows too). Core-scope rows read and write `GET/PATCH /api/config`; client rows are this window's.
+
+use std::collections::HashMap;
+
+use rune::{El, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::Kit;
+use serde_json::{Value, json};
+
+use crate::app::{self, State};
+use crate::commands::{self, all, key_label, manifest};
+use crate::net;
+use crate::theme::Tokens;
+use crate::ui::{BASE, BASE_MED, META};
+
+const TITLE: rune::TextStyle = rune::TextStyle::new(16.0, 600.0).lh(22.0);
+
+/// The Core config path behind a core-scope row.
+fn config_path(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "appearance.animations" => "ui.reduced_motion",
+        "appearance.timeline_detail" => "ui.detail",
+        "appearance.time_format" => "ui.time_format",
+        "tools.default_permission" => "defaults.permission",
+        "tools.defaults" => "tools.disabled",
+        "workers.antigravity" => "workers.antigravity",
+        "browser.always_allow_chrome" => "browser.always_allow_chrome",
+        "browser.show_window" => "browser.show_window",
+        "mcp.full_definitions" => "mcp.full_definitions",
+        "mcp.max_listed_tools" => "mcp.max_listed_tools",
+        "context.usage_refresh_minutes" => "usage.refresh_minutes",
+        "context.handoff_percent" => "context.handoff_percent",
+        "context.title_models" => "context.title_models",
+        "agents.default_root" => "defaults.agent",
+        "agents.default_effort" => "defaults.effort",
+        "manager.enabled" => "manager.enabled",
+        "manager.mode" => "manager.mode",
+        "manager.model" => "manager.model",
+        "manager.proactive" => "manager.proactive",
+        _ => return None,
+    })
+}
+
+fn config_value<'a>(s: &'a State, path: &str) -> Option<&'a Value> {
+    let c = s.config.as_ref()?;
+    path.split('.').try_fold(&c["values"], |v, k| v.get(k))
+}
+
+/// Read everything the Settings rows show.
+pub fn load(s: &mut State) {
+    app::load_config(s);
+    for (key, path) in [("provider", "/api/provider"), ("services", "/api/services"), ("voice", "/api/voice"), ("info", "/api/info")] {
+        net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert(key, v); } });
+    }
+    let project = s.project.clone().unwrap_or_default();
+    net::send(&s.handle, "GET", format!("/api/agent?project={project}"), None, |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert("agents", v); } });
+}
+
+/// The value a choice or toggle row shows, as one of its options.
+fn current(s: &State, id: &str, options: &[String]) -> Option<String> {
+    let v = match id {
+        "appearance.theme" => match s.dark { None => "system", Some(true) => "dark", Some(false) => "light" }.to_owned(),
+        "appearance.sidebar" => if s.left_open { "full" } else { "rail" }.to_owned(),
+        "appearance.show_archived" => on_off(s.show_archived),
+        "appearance.animations" => on_off(!config_value(s, "ui.reduced_motion").and_then(Value::as_bool).unwrap_or(false)),
+        "workers.antigravity" => if config_value(s, "workers.antigravity").and_then(Value::as_bool).unwrap_or(false) { "ACP" } else { "off" }.to_owned(),
+        "agents.default_root" | "agents.default_effort" => config_value(s, config_path(id)?).and_then(Value::as_str).filter(|x| !x.is_empty()).unwrap_or("automatic").to_owned(),
+        _ => match config_value(s, config_path(id)?)? {
+            Value::Bool(b) => on_off(*b),
+            Value::String(x) => x.clone(),
+            other => other.to_string(),
+        },
+    };
+    (options.is_empty() || options.contains(&v)).then_some(v)
+}
+
+fn on_off(b: bool) -> String { if b { "on" } else { "off" }.to_owned() }
+
+/// Apply an option to a row.
+fn set(s: &mut State, id: &str, value: &str) {
+    match id {
+        "appearance.theme" => s.dark = match value { "dark" => Some(true), "light" => Some(false), _ => None },
+        "appearance.sidebar" => s.left_open = value == "full",
+        "appearance.show_archived" => { s.show_archived = value == "on"; s.model.bump(); }
+        "appearance.timeline_detail" => { s.detail = value.to_owned(); s.toggled.clear(); s.ui_version += 1; app::set_config(s, "ui.detail", json!(value)); }
+        "appearance.animations" => app::set_config(s, "ui.reduced_motion", json!(value == "off")),
+        "workers.antigravity" => app::set_config(s, "workers.antigravity", json!(value == "ACP")),
+        "agents.default_root" | "agents.default_effort" => {
+            let v = if value == "automatic" { "" } else { value };
+            app::set_config(s, config_path(id).unwrap_or_default(), json!(v));
+        }
+        _ => if let Some(path) = config_path(id) {
+            let v = match value { "on" => json!(true), "off" => json!(false), x => json!(x) };
+            app::set_config(s, path, v);
+        },
+    }
+}
+
+/// Rows Rune can change; the rest show their state and note but say they are not wired.
+fn wired(id: &str) -> bool {
+    matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.show_archived" | "appearance.animations"
+        | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
+        | "workers.antigravity" | "browser.always_allow_chrome" | "browser.show_window" | "mcp.full_definitions"
+        | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
+        | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list"
+        | "tools.search_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon"
+        | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start")
+}
+
+fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
+    let cur = current(s, id, options);
+    let mut r = row().gap(2.0).padding(2.0).radius(3.0).fill(t.panel);
+    for o in options {
+        let on = cur.as_deref() == Some(o.as_str());
+        let (rid, val) = (id.to_owned(), o.clone());
+        let label = if id == "appearance.theme" { crate::rows::capitalise(o) } else { o.clone() };
+        r = r.child(el().key(o.clone()).h(26.0).px(10.0).center().radius(3.0).role("radio").checked(on).label(label.clone())
+            .fill(if on { t.raised } else { rune::Color::TRANSPARENT }).hover_fill(if on { t.raised } else { t.hover })
+            .child(text(label).font(if on { BASE_MED } else { BASE }).color(if on { t.text } else { t.muted }))
+            .on_press(move |s: &mut State| set(s, &rid, &val)));
+    }
+    r
+}
+
+fn stepper(s: &State, id: &str, t: &Tokens) -> El {
+    let n = config_path(id).and_then(|p| config_value(s, p)).and_then(Value::as_i64).unwrap_or(0);
+    let (lo, hi, step) = match id { "context.handoff_percent" => (50, 95, 5), "mcp.max_listed_tools" => (5, 200, 5), _ => (1, 120, 1) };
+    let btn = |label: &'static str, to: i64| {
+        let rid = id.to_owned();
+        el().key(label).size(26.0, 26.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label)
+            .child(text(label).font(BASE).color(t.muted))
+            .on_press(move |s: &mut State| { if let Some(p) = config_path(&rid) { app::set_config(s, p, json!(to)); } })
+    };
+    row().gap(4.0).center_y()
+        .child(btn("−", (n - step).max(lo)))
+        .child(text(n.to_string()).font(BASE.features("'tnum' 1")).color(t.text).px(6.0).key("n"))
+        .child(btn("+", (n + step).min(hi)))
+}
+
+fn info(s: &State, id: &str) -> String {
+    let d = |k: &str| s.settings_data.get(k);
+    match id {
+        "tools.search_status" => d("services").and_then(|v| v["services"].as_array()?.iter().find(|x| x["id"] == "search").cloned())
+            .map(|x| format!("{}{}", x["state"].as_str().unwrap_or("unknown"), x["detail"].as_str().map(|d| format!(" · {d}")).unwrap_or_default()))
+            .unwrap_or_else(|| "reading…".into()),
+        "dictation.stt_model" | "dictation.tts_model" => {
+            let k = if id.ends_with("stt_model") { "stt" } else { "tts" };
+            d("voice").map(|v| format!("{} · {} · {}", v[k]["repo"].as_str().unwrap_or("?"), v[k]["state"].as_str().unwrap_or("?"),
+                crate::fmt::count(v[k]["size"].as_u64().unwrap_or(0)) + "B")).unwrap_or_else(|| "reading…".into())
+        }
+        "about.versions" => format!("Rune client {} · Core {}", env!("CARGO_PKG_VERSION"),
+            d("info").and_then(|v| v["version"].as_str().map(str::to_owned)).unwrap_or_else(|| "?".into())),
+        "about.daemon" => d("info").map(|v| format!("{} · pid {} · {}", v["url"].as_str().unwrap_or("?"), v["pid"], v["home"].as_str().unwrap_or("?")))
+            .unwrap_or_else(|| "reading…".into()),
+        "context.title_models" | "manager.model" => config_path(id).and_then(|p| config_value(s, p)).map(|v| match v {
+            Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+            Value::String(x) => x.clone(),
+            other => other.to_string(),
+        }).unwrap_or_default(),
+        "manager.privacy" => "See the note.".into(),
+        _ => String::new(),
+    }
+}
+
+fn control(s: &State, r: &Value, t: &Tokens) -> El {
+    let id = r["id"].as_str().unwrap_or_default();
+    let kind = r["kind"].as_str().unwrap_or_default();
+    let mut options: Vec<String> = r["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    match (id, kind) {
+        ("tools.defaults", _) => {
+            let off: Vec<String> = config_value(s, "tools.disabled").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+            let mut wrap = row().gap(2.0).flex_wrap().justify_end();
+            for name in ["read", "grep", "glob", "ls", "bash", "edit", "patch", "write", "web_search", "web_fetch", "firecrawl", "ask", "code"] {
+                let is_off = off.iter().any(|x| x == name);
+                let list = off.clone();
+                wrap = wrap.child(el().key(name).h(26.0).px(8.0).center().radius(3.0).hover_fill(t.hover).role("switch").checked(!is_off).label(name)
+                    .child(text(name).font(BASE).color(if is_off { t.faint } else { t.secondary }))
+                    .on_press(move |s: &mut State| {
+                        let next: Vec<String> = if is_off { list.iter().filter(|x| *x != name).cloned().collect() } else { list.iter().cloned().chain([name.to_owned()]).collect() };
+                        app::set_config(s, "tools.disabled", json!(next));
+                    }));
+            }
+            wrap
+        }
+        ("keybindings.list", _) => keymap_table(t),
+        (_, "action") => {
+            let cmd = r["command"].as_str().unwrap_or_default().to_owned();
+            let ok = commands::implemented(&cmd);
+            el().h(28.0).px(12.0).center().radius(3.0).border(1.0, t.border).role("button").label(r["label"].as_str().unwrap_or_default().to_owned())
+                .hover_fill(t.hover).opacity(if ok { 1.0 } else { 0.5 })
+                .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE).color(t.text))
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| commands::run(s, &cmd, tx))
+        }
+        (_, "number") => stepper(s, id, t),
+        (_, "info" | "text") => text(info(s, id)).font(BASE).color(t.secondary).wrap().max_w(360.0),
+        (_, "toggle") => segmented(s, id, &["off".into(), "on".into()], t),
+        (_, "choice") => {
+            if id == "agents.default_root" {
+                options = std::iter::once("automatic".to_owned()).chain(s.settings_data.get("agents").map(|v| v["agents"].as_array().into_iter().flatten()
+                    .filter(|a| a["mode"] != "subagent").filter_map(|a| a["name"].as_str().map(str::to_owned)).collect::<Vec<_>>()).unwrap_or_default()).collect();
+            } else if id == "agents.default_effort" {
+                options = ["automatic", "low", "medium", "high", "xhigh"].map(str::to_owned).to_vec();
+            }
+            segmented(s, id, &options, t)
+        }
+        _ => el(),
+    }
+}
+
+fn keymap_table(t: &Tokens) -> El {
+    let mut c = col().w_full().gap(2.0);
+    for cmd in all().iter().filter(|c| c.key.is_some() && c.context != "inspector" && !c.context.starts_with("manager")) {
+        c = c.child(row().key(cmd.id.clone()).w_full().h(22.0).gap(12.0).center_y()
+            .child(text(cmd.title.clone()).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text(cmd.context.clone()).font(META).color(t.faint))
+            .child(el().w(110.0).child(text(key_label(cmd.key.as_deref().unwrap_or_default())).font(META).color(t.text))));
+    }
+    c
+}
+
+fn page(s: &State, id: &str, t: &Tokens) -> El {
+    let mut c = col().w_full().gap(4.0);
+    match id {
+        "providers" => {
+            for p in s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten() {
+                let on = p["connected"].as_bool().unwrap_or(false);
+                let methods = p["methods"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+                c = c.child(row().key(p["id"].as_str().unwrap_or_default().to_owned()).w_full().px(12.0).py(10.0).gap(10.0).center_y()
+                    .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+                    .child(text(if on { "●" } else { "○" }).font(BASE).color(if on { t.success } else { t.faint }))
+                    .child(text(p["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text).grow(1.0))
+                    .child(text(if on { "connected".to_owned() } else { format!("sign in: nexus login {} ({methods})", p["id"].as_str().unwrap_or("")) }).font(META).color(t.muted)));
+            }
+        }
+        "agents" => {
+            for a in s.settings_data.get("agents").map(|v| v["agents"].as_array().cloned().unwrap_or_default()).unwrap_or_default() {
+                c = c.child(col().key(a["name"].as_str().unwrap_or_default().to_owned()).w_full().px(12.0).py(8.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+                    .child(row().gap(8.0).child(text(a["name"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text))
+                        .child(text(format!("{} · {}", a["source"].as_str().unwrap_or(""), a["mode"].as_str().unwrap_or(""))).font(META).color(t.muted)))
+                    .child(text(a["description"].as_str().unwrap_or_default().to_owned()).font(META).color(t.muted).wrap()));
+            }
+        }
+        "mcp" => {
+            let n = config_value(s, "mcp.servers").and_then(Value::as_object).map_or(0, |o| o.len());
+            c = c.child(text(format!("{n} global server{} configured.", if n == 1 { "" } else { "s" })).font(BASE).color(t.secondary).px(12.0).py(6.0).key("count"));
+        }
+        _ => {}
+    }
+    c
+}
+
+pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {
+    let m = manifest();
+    let sections: HashMap<&str, &Value> = m["settings"]["section"].as_array().into_iter().flatten()
+        .filter_map(|x| Some((x["id"].as_str()?, x))).collect();
+    let current_id = s.settings_section.clone();
+    let mut rail = col().w(220.0).h_full().py(16.0).px(8.0).gap(2.0).border_sides([0.0, 1.0, 0.0, 0.0], t.border).scroll(ScrollSpec::default());
+    for (gi, g) in m["settings"]["rail"].as_array().into_iter().flatten().enumerate() {
+        let label = g["label"].as_str().unwrap_or_default();
+        if !label.is_empty() { rail = rail.child(text(label.to_owned()).font(META).color(t.muted).px(10.0).pt(if gi == 0 { 0.0 } else { 12.0 }).pb(4.0).key(format!("g{gi}"))); }
+        else { rail = rail.child(el().h(12.0).key(format!("g{gi}"))); }
+        for sid in g["sections"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let Some(sec) = sections.get(sid) else { continue };
+            let on = sid == current_id;
+            let id = sid.to_owned();
+            let r = row().key(sid.to_owned()).w_full().h(30.0).px(10.0).center_y().radius(3.0).role("tab").label(sec["label"].as_str().unwrap_or_default().to_owned())
+                .child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(if on { BASE_MED } else { BASE }).color(if on { t.text } else { t.secondary }))
+                .on_press(move |s: &mut State| s.settings_section = id.clone());
+            rail = rail.child(if on { r.fill(t.row_selected) } else { r.hover_fill(t.hover) });
+        }
+    }
+    let sec = sections.get(current_id.as_str()).copied();
+    let mut pane = col().w_full().max_w(820.0).px(24.0).py(20.0);
+    if let Some(sec) = sec {
+        pane = pane.child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(TITLE).color(t.text).px(12.0).key("title"));
+        if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().px(12.0).pt(6.0).pb(20.0).key("note")); }
+        if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, &current_id, t).key("page")); }
+        let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui").collect();
+        let n = rows.len();
+        for (i, r) in rows.into_iter().enumerate() {
+            let id = r["id"].as_str().unwrap_or_default();
+            let ok = wired(id);
+            let keymap = r["kind"] == "keymap" && id == "keybindings.list";
+            let mut left = col().gap(4.0).child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(if ok { t.text } else { t.muted }));
+            if let Some(note) = r["note"].as_str() { left = left.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
+            if !ok { left = left.child(text("Not editable in the Rune client yet.").font(META).color(t.faint)); }
+            let body = if keymap {
+                col().key(id.to_owned()).w_full().px(12.0).py(14.0).gap(10.0).child(left).child(control(s, r, t))
+            } else {
+                row().key(id.to_owned()).w_full().px(12.0).py(14.0).gap(24.0).items_start()
+                    .child(left.w_frac(0.52).shrink().min_w(0.0))
+                    .child(col().grow(1.0).min_w(0.0).items_end().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, t)))
+            };
+            pane = pane.child(if i + 1 < n { body.border_sides([0.0, 0.0, 1.0, 0.0], t.border) } else { body });
+        }
+    }
+    let _ = k;
+    row().w_full().grow(1.0).min_h(0.0).fill(t.canvas)
+        .child(rail.key("rail"))
+        .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default()).child(pane))
+}

@@ -8,6 +8,7 @@ use rune_kit::{Dialog, Kit, Spinner, TextInput};
 use serde_json::Value;
 
 use crate::app::{self, State};
+use crate::commands::ui_text;
 use crate::fmt;
 use crate::model::Model;
 use crate::net;
@@ -309,13 +310,15 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
             let folder = worktree.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
             c = c.child(text(format!("{folder} · {branch}")).font(BASE).color(t.text).px(8.0).pb(8.0).key("branch"));
             if changes.is_empty() {
-                c = c.child(text("No changes").font(META).color(t.muted).px(8.0).key("empty"));
+                c = c.child(text(ui_text("git.empty", &[])).font(META).color(t.muted).px(8.0).key("empty"));
             } else {
                 let (added, removed): (u64, u64) = changes.iter().fold((0, 0), |a, x| (a.0 + x.added, a.1 + x.removed));
                 let n = changes.len();
-                let count = |g: &str| changes.iter().filter(|x| in_group(x, g)).count();
-                c = c.child(text(format!("{n} file{} changed · +{added} −{removed}", if n == 1 { "" } else { "s" })).font(BASE).color(t.text).px(8.0).key("summary"))
-                    .child(text(format!("{} staged · {} unstaged · {} untracked", count("Staged"), count("Unstaged"), count("Untracked")))
+                let count = |g: &str| changes.iter().filter(|x| in_group(x, g)).count().to_string();
+                let summary = ui_text(if n == 1 { "git.summary.one" } else { "git.summary.many" },
+                    &[("files", n.to_string()), ("added", added.to_string()), ("removed", removed.to_string())]);
+                c = c.child(text(summary).font(BASE).color(t.text).px(8.0).key("summary"))
+                    .child(text(ui_text("git.groups", &[("staged", count("Staged")), ("unstaged", count("Unstaged")), ("untracked", count("Untracked"))]))
                         .font(META).color(t.muted).px(8.0).pb(8.0).key("groups"));
                 // Changes by top-level folder (`./` for root files), sorted by name.
                 let mut folders: Vec<(String, Vec<&GitChange>)> = Vec::new();

@@ -2,6 +2,8 @@
 //! (`nexus rune web`, wasm) and as a native macOS window (`nexus rune macos`).
 
 pub mod app;
+pub mod commands;
+pub mod settings;
 pub mod fmt;
 pub mod icons;
 pub mod model;

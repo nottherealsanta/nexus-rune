@@ -1,0 +1,386 @@
+//! Commands from `interface/manifest.toml` (the one source of truth the TUI shares): titles, `nsh` keys
+//! (the GUI clients' column), `when` availability and the palette. `run` implements the ids Rune has;
+//! the rest show in the palette as unavailable with a reason, never hidden.
+
+use std::sync::OnceLock;
+
+use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune_kit::{Dialog, Kit, TextInput};
+use serde_json::{Value, json};
+
+use crate::app::{self, Centre, LeftTab, State};
+use crate::net;
+use crate::panes::fuzzy;
+use crate::pickers::{self, Kind};
+use crate::theme::Tokens;
+use crate::ui::{BASE, META};
+
+pub const MANIFEST: &str = include_str!("../../interface/manifest.toml");
+
+#[derive(Clone, Debug)]
+pub struct Cmd {
+    pub id: String,
+    pub title: String,
+    pub key: Option<String>,
+    pub context: String,
+    pub placement: Vec<String>,
+    pub status: Option<String>,
+    pub when: Vec<String>,
+    pub reason: Option<String>,
+}
+
+pub fn manifest() -> &'static Value {
+    static M: OnceLock<Value> = OnceLock::new();
+    M.get_or_init(|| toml::from_str::<Value>(MANIFEST).expect("interface/manifest.toml parses"))
+}
+
+pub fn all() -> &'static [Cmd] {
+    static C: OnceLock<Vec<Cmd>> = OnceLock::new();
+    C.get_or_init(|| {
+        manifest()["command"].as_array().into_iter().flatten().map(|c| {
+            let st = |k: &str| c.get(k).and_then(Value::as_str).map(str::to_owned);
+            let list = |k: &str| c[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+            Cmd {
+                id: st("id").unwrap_or_default(),
+                title: st("title").unwrap_or_default(),
+                key: c.pointer("/keys/nsh").and_then(Value::as_str).map(str::to_owned),
+                context: st("key_context").unwrap_or_default(),
+                placement: list("placement"),
+                status: st("status"),
+                when: list("when"),
+                reason: st("unavailable_reason"),
+            }
+        }).collect()
+    })
+}
+
+pub fn by_id(id: &str) -> Option<&'static Cmd> { all().iter().find(|c| c.id == id) }
+
+/// A `[strings]` text with `{name}` placeholders filled.
+pub fn ui_text(key: &str, args: &[(&str, String)]) -> String {
+    let mut s = manifest()["strings"].get(key).and_then(Value::as_str).unwrap_or(key).to_owned();
+    for (k, v) in args { s = s.replace(&format!("{{{k}}}"), v); }
+    s
+}
+
+/// A key as the GUI clients print it: `⌘⇧K`.
+pub fn key_label(chord: &str) -> String {
+    let mut out = String::new();
+    for part in chord.split('+') {
+        let named = match part {
+            "cmd" => "⌘", "ctrl" => "⌃", "alt" => "⌥", "shift" => "⇧",
+            "enter" => "↩", "esc" => "Esc", "tab" => "⇥", "space" => "Space", "up" => "↑", "down" => "↓",
+            "left" => "←", "right" => "→", "backspace" => "⌫", "pageup" => "PgUp", "pagedown" => "PgDn",
+            _ => "",
+        };
+        if named.is_empty() { out.push_str(&part.to_uppercase()); } else { out.push_str(named); }
+    }
+    out
+}
+
+/// Whether a key event is this manifest chord (`cmd+shift+k`, `alt+]`, `ctrl+r`).
+pub fn chord_matches(chord: &str, ev: &KeyEvent) -> bool {
+    let parts: Vec<&str> = chord.split('+').collect();
+    let Some((key, mods)) = parts.split_last() else { return false };
+    let want = |m: &str| mods.contains(&m);
+    let m = ev.mods;
+    if want("cmd") != m.cmd || want("alt") != m.alt || want("shift") != m.shift { return false; }
+    if want("ctrl") && !m.ctrl { return false; }
+    if !want("ctrl") && m.ctrl && !m.cmd { return false; }
+    let name = match &ev.key {
+        Key::Command(c) => c.to_string(),
+        Key::Text(t) => t.to_lowercase(),
+        Key::Enter => "enter".into(), Key::Escape => "esc".into(), Key::Tab => "tab".into(),
+        Key::Up => "up".into(), Key::Down => "down".into(), Key::Left => "left".into(), Key::Right => "right".into(),
+        Key::Backspace => "backspace".into(), Key::PageUp => "pageup".into(), Key::PageDown => "pagedown".into(),
+        _ => return false,
+    };
+    name == *key || (*key == "space" && name == " ")
+}
+
+/// The `when` terms Rune can tell; a term it cannot is taken as true (the command still checks).
+fn term(s: &State, t: &str) -> bool {
+    let m = &s.model;
+    let ses = m.selected().and_then(|id| m.sessions.get(id));
+    let busy = ses.is_some_and(|x| m.busy(&x.id));
+    match t {
+        "always" => true,
+        "has_project" => s.project.is_some(),
+        "has_session" => ses.is_some(),
+        "has_turns" => m.view.as_ref().is_some_and(|v| v.messages.iter().any(|x| x.role == "user")),
+        "session.busy" => busy,
+        "session.idle" => ses.is_some() && !busy,
+        "session.archived" => ses.is_some_and(|x| x.archived),
+        "session.child" => ses.is_some_and(|x| x.parent_id.is_some()),
+        "composer.has_text" => !s.draft.text.trim().is_empty(),
+        "composer.empty" => s.draft.text.trim().is_empty(),
+        "has_waiting" => ses.is_some_and(|x| m.attention(&x.id)),
+        "waiting.approval" => ses.is_some_and(|x| m.approvals.values().any(|a| a.session_id == x.id)),
+        "waiting.question" => ses.is_some_and(|x| m.questions.values().any(|q| q.session_id == x.id)),
+        "connection.lost" => s.conn != crate::model::Conn::Live,
+        "view.settings" => s.centre == Centre::Settings,
+        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.picker.is_some(),
+        "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
+            .is_some_and(|p| p.status == t.trim_start_matches("project.")),
+        "layout.tab_active" => ses.is_some(),
+        _ => true,
+    }
+}
+
+/// `Ok` when the command can run now, else the reason the palette shows.
+pub fn availability(s: &State, c: &Cmd) -> Result<(), String> {
+    match c.status.as_deref() {
+        Some("blocked_core") => return Err(c.reason.clone().unwrap_or_else(|| "Not in Core yet.".into())),
+        Some("deferred") => return Err(format!("Deferred: {}", c.reason.clone().unwrap_or_else(|| "not built yet".into()))),
+        _ => {}
+    }
+    if !implemented(&c.id) { return Err("Not in the Rune client yet.".into()); }
+    let ok = c.when.iter().all(|w| match w.strip_prefix('!') { Some(t) => !term(s, t), None => term(s, w) });
+    if ok { Ok(()) } else { Err(c.reason.clone().unwrap_or_else(|| "Not available here.".into())) }
+}
+
+const IMPLEMENTED: &[&str] = &[
+    "palette.open", "app.settings", "app.theme", "app.help_keys", "app.reconnect", "app.reload_window",
+    "sidebar.left.toggle", "sidebar.tab.sessions", "sidebar.tab.files", "sidebar.tab.git", "composer.focus",
+    "session.new", "session.switch", "session.search", "session.tab_close", "layout.tab_close", "session.tab_next",
+    "session.tab_prev", "session.rename", "session.archive", "session.unarchive", "session.delete", "session.copy_id",
+    "session.interrupt", "session.continue", "model.change", "model.effort", "agent.change", "agent.cycle",
+    "sessions.archived_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
+    "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
+    "session.jump_latest", "copy.final_message", "overlay.close", "turn.unfold_all",
+];
+
+pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
+
+/// Run a command by id; an unavailable one only says why.
+pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
+    if let Some(c) = by_id(id) {
+        if let Err(why) = availability(s, c) { s.notice = Some(format!("{}: {why}", c.title)); return; }
+    }
+    let sel = s.model.selected().map(str::to_owned);
+    match id {
+        "palette.open" => open_palette(s, tx),
+        "app.settings" | "app.theme" => app::toggle_settings(s, None),
+        "app.help_keys" => app::toggle_settings(s, Some("keybindings")),
+        "app.reconnect" | "app.reload_window" => s.resync.store(true, std::sync::atomic::Ordering::SeqCst),
+        "sidebar.left.toggle" => s.left_open = !s.left_open,
+        "sidebar.tab.sessions" => app::show_left(s, LeftTab::Sessions),
+        "sidebar.tab.files" => app::show_left(s, LeftTab::Files),
+        "sidebar.tab.git" => app::show_left(s, LeftTab::Git),
+        "composer.focus" => tx.focus("composer", true),
+        "session.new" => app::start_new(s, tx),
+        "session.switch" | "session.search" => crate::panes::open_switcher(s, tx),
+        "session.tab_close" | "layout.tab_close" => if let Some(id) = sel { app::close_tab(s, &id) },
+        "session.tab_next" | "session.tab_prev" => {
+            let n = s.tabs.len();
+            if n > 0 {
+                let at = sel.and_then(|id| s.tabs.iter().position(|t| *t == id)).unwrap_or(0);
+                let next = if id == "session.tab_next" { (at + 1) % n } else { (at + n - 1) % n };
+                app::open_session(s, s.tabs[next].clone());
+            }
+        }
+        "session.rename" => if let Some(id) = sel {
+            let title = s.model.sessions.get(&id).map(|x| x.title.clone()).unwrap_or_default();
+            s.rename = Some((id, TextEdit::new(title)));
+            tx.focus("rename-input", false);
+        },
+        "session.archive" | "session.unarchive" => if let Some(ses) = sel {
+            let root = s.model.root_of(&ses).to_owned();
+            let verb = id.trim_start_matches("session.");
+            net::send(&s.handle, "POST", format!("/api/session/{root}/{verb}"), Some(json!({})), report);
+        },
+        "session.delete" => if let Some(id) = sel {
+            let title = s.model.sessions.get(&id).map(|x| x.title.clone()).unwrap_or_default();
+            s.confirm = Some(Confirm { title: "Delete session".into(), body: format!("Delete “{title}” and its sub agents? This cannot be undone."),
+                action: "Delete".into(), run: ConfirmRun::DeleteSession(id) });
+        },
+        "session.copy_id" => if let Some(id) = sel { tx.copy(id) },
+        "session.interrupt" => app::interrupt(s),
+        "session.continue" => if let Some(id) = sel {
+            net::send(&s.handle, "POST", format!("/api/session/{id}/continue"), Some(json!({})), report);
+        },
+        "model.change" => pickers::open(s, Kind::Model, tx),
+        "model.effort" => pickers::open(s, Kind::Effort, tx),
+        "agent.change" => pickers::open(s, Kind::Agent, tx),
+        "agent.cycle" => pickers::cycle_agent(s),
+        "sessions.archived_filter" => { s.show_archived = !s.show_archived; s.model.bump(); }
+        "timeline.detail_cycle" => {
+            let next = match s.detail.as_str() { "low" => "medium", "medium" => "high", _ => "low" };
+            app::set_config(s, "ui.timeline_detail", json!(next));
+            s.detail = next.into();
+            s.toggled.clear();
+            s.ui_version += 1;
+        }
+        "git.refresh" => crate::panes::load_git(s),
+        "project.status.current" | "project.status.passive" | "project.status.inactive" => if let Some(p) = s.project.clone() {
+            let status = id.rsplit('.').next().unwrap_or("current");
+            net::send(&s.handle, "PATCH", format!("/api/project/{p}"), Some(json!({"status": status})), report);
+        },
+        "project.move_up" | "project.move_down" => if let Some(p) = s.project.clone() {
+            let ids: Vec<String> = s.model.ordered_projects().iter().map(|x| x.id.clone()).collect();
+            if let Some(i) = ids.iter().position(|x| *x == p) {
+                let body = if id == "project.move_up" { i.checked_sub(1).map(|j| json!({"before": ids[j]})) } else { ids.get(i + 1).map(|n| json!({"after": n})) };
+                if let Some(body) = body { net::send(&s.handle, "POST", format!("/api/project/{p}/move"), Some(body), report); }
+            }
+        },
+        "search.start" => net::send(&s.handle, "POST", "/api/services/search/start", Some(json!({})), report),
+        "session.jump_latest" => tx.scroll_to_bottom("timeline"),
+        "copy.final_message" => {
+            let text = s.model.view.as_ref().and_then(|v| v.messages.iter().rev().find(|m| m.role == "assistant").and_then(|m| {
+                m.parts.iter().rev().find_map(|p| match p { crate::model::Part::Text { text, .. } if !text.trim().is_empty() => Some(text.clone()), _ => None })
+            }));
+            if let Some(t) = text { tx.copy(t); }
+        }
+        "overlay.close" => { s.palette = None; s.switcher = None; s.picker = None; }
+        "turn.unfold_all" => { s.toggled.clear(); s.ui_version += 1; }
+        _ => s.notice = Some(format!("{id}: not in the Rune client yet")),
+    }
+}
+
+fn report(s: &mut State, r: Result<Value, String>, _: &mut Tx) {
+    if let Err(e) = r { s.notice = Some(e); }
+}
+
+/// A global key from the manifest's `nsh` column, when no overlay or field took it first.
+pub fn dispatch_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let hit = all().iter().find(|c| c.context == "global" && c.key.as_deref().is_some_and(|k| chord_matches(k, ev)));
+    match hit {
+        Some(c) if implemented(&c.id) => { let id = c.id.clone(); run(s, &id, tx); true }
+        _ => false,
+    }
+}
+
+// ------------------------------------------------------------------------------------------- palette
+
+pub struct Palette {
+    pub query: TextEdit,
+    pub idx: usize,
+}
+
+pub fn open_palette(s: &mut State, tx: &mut Tx) {
+    s.palette = Some(Palette { query: TextEdit::new(""), idx: 0 });
+    tx.focus("palette-input", false);
+}
+
+fn palette_rows(s: &State) -> Vec<(&'static Cmd, Result<(), String>)> {
+    let q = s.palette.as_ref().map(|p| p.query.text.trim().to_owned()).unwrap_or_default();
+    let mut rows: Vec<_> = all().iter().filter(|c| c.placement.iter().any(|p| p == "palette") && fuzzy(&q, &c.title))
+        .map(|c| (c, availability(s, c))).collect();
+    // Runnable commands first, each group in manifest order.
+    rows.sort_by_key(|(_, a)| a.is_err());
+    rows
+}
+
+fn palette_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let n = palette_rows(s).len();
+    let Some(p) = s.palette.as_mut() else { return false };
+    match ev.key {
+        Key::Down => { p.idx = (p.idx + 1).min(n.saturating_sub(1)); true }
+        Key::Up => { p.idx = p.idx.saturating_sub(1); true }
+        Key::Escape => { s.palette = None; true }
+        Key::Enter => {
+            let idx = p.idx;
+            let id = palette_rows(s).get(idx).filter(|(_, a)| a.is_ok()).map(|(c, _)| c.id.clone());
+            s.palette = None;
+            if let Some(id) = id { run(s, &id, tx); }
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(p) = &s.palette else { return };
+    let rows = palette_rows(s);
+    let idx = p.idx.min(rows.len().saturating_sub(1));
+    let input = TextInput::new(&p.query).plain().placeholder("type a command").label("Command palette").text_style(BASE)
+        .on_edit(|s: &mut State| &mut s.palette.as_mut().expect("palette open").query)
+        .on_change(|s: &mut State, _| { if let Some(p) = s.palette.as_mut() { p.idx = 0; } })
+        .on_key(palette_key)
+        .build(k).key("palette-input").w_full();
+    let mut list = col().w_full().gap(1.0);
+    for (i, (c, avail)) in rows.iter().enumerate() {
+        let id = c.id.clone();
+        let mut line = row().key(c.id.clone()).w_full().min_h(30.0).px(12.0).gap(8.0).center_y().radius(3.0).role("button").label(c.title.clone())
+            .child(text(c.title.clone()).font(BASE).color(if avail.is_ok() { t.text } else { t.muted }).truncate().grow(1.0).shrink().min_w(0.0));
+        match avail {
+            Ok(()) => if let Some(kl) = &c.key { line = line.child(text(key_label(kl)).font(META).color(t.muted)); },
+            Err(why) => line = line.child(text(why.clone()).font(META).color(t.faint).truncate().max_w(260.0)),
+        }
+        if avail.is_ok() { line = line.on_press_tx(move |s: &mut State, tx: &mut Tx| { s.palette = None; run(s, &id, tx); }); }
+        list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
+    }
+    let footer = row().w_full().px(16.0).py(10.0).justify_between()
+        .child(text("↑↓ move · enter run · esc close").font(META).color(t.muted))
+        .child(text(format!("{} commands", rows.len())).font(META).color(t.muted));
+    Dialog::new("palette", "Command palette").open(true).width(620.0).fit()
+        .on_close(|s: &mut State| s.palette = None)
+        .child(col().w_full().px(16.0).gap(8.0)
+            .child(col().w_full().h(40.0).justify_center().border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(input))
+            .child(col().w_full().max_h(420.0).scroll(ScrollSpec::default()).child(list)))
+        .footer(footer)
+        .build(k, layer);
+}
+
+// -------------------------------------------------------------------------------- rename / confirm
+
+pub enum ConfirmRun { DeleteSession(String) }
+
+pub struct Confirm {
+    pub title: String,
+    pub body: String,
+    pub action: String,
+    pub run: ConfirmRun,
+}
+
+pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    if let Some((_, edit)) = &s.rename {
+        let input = TextInput::new(edit).label("Session title").text_style(BASE)
+            .on_edit(|s: &mut State| &mut s.rename.as_mut().expect("rename open").1)
+            .on_submit(|s: &mut State, _| commit_rename(s))
+            .build(k).key("rename-input").w_full();
+        let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
+            .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.rename = None).build(k).key("cancel"))
+            .child(rune_kit::Button::new("Rename").on_press(|s: &mut State| commit_rename(s)).build(k).key("ok"));
+        Dialog::new("rename", "Rename session").open(true).width(440.0).fit().on_close(|s: &mut State| s.rename = None)
+            .child(col().w_full().px(16.0).pb(8.0).child(input)).footer(buttons).build(k, layer);
+    }
+    if let Some(c) = &s.confirm {
+        let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
+            .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.confirm = None).build(k).key("cancel"))
+            .child(rune_kit::Button::new(c.action.clone()).variant(rune_kit::ButtonVariant::Danger).on_press(|s: &mut State| commit_confirm(s)).build(k).key("ok"));
+        Dialog::new("confirm", c.title.clone()).open(true).width(440.0).fit().on_close(|s: &mut State| s.confirm = None)
+            .child(col().w_full().px(16.0).pb(8.0).child(text(c.body.clone()).font(BASE).color(t.secondary).wrap())).footer(buttons).build(k, layer);
+    }
+    let _ = el;
+}
+
+fn commit_rename(s: &mut State) {
+    let Some((id, edit)) = s.rename.take() else { return };
+    let title = edit.text.trim().to_owned();
+    if title.is_empty() { return; }
+    net::send(&s.handle, "PATCH", format!("/api/session/{id}"), Some(json!({"title": title})), report);
+}
+
+fn commit_confirm(s: &mut State) {
+    let Some(c) = s.confirm.take() else { return };
+    match c.run {
+        ConfirmRun::DeleteSession(id) => {
+            app::close_tab(s, &id);
+            net::send(&s.handle, "DELETE", format!("/api/session/{id}"), None, report);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_manifest_parses_and_names_known_commands() {
+        assert!(all().len() > 200);
+        for id in IMPLEMENTED { assert!(by_id(id).is_some(), "{id} is not in the manifest"); }
+        assert_eq!(key_label("cmd+shift+k"), "⌘⇧K");
+        assert_eq!(ui_text("git.summary.one", &[("files", "1".into()), ("added", "2".into()), ("removed", "3".into())]), "1 file changed · +2 −3");
+    }
+}

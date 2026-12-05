@@ -49,6 +49,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         .child(body);
     let mut layer = Vec::new();
     crate::panes::switcher(s, k, t, &mut layer);
+    crate::commands::palette(s, k, t, &mut layer);
+    crate::commands::dialogs(s, k, t, &mut layer);
     rune_kit::root(base, layer)
 }
 
@@ -106,7 +108,7 @@ fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
 fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let m = &s.model;
     let minute = (s.now / 60.0) as i64;
-    memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark), || {
+    memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark, s.centre), || {
         let labels = m.project_labels();
         let mut tiles = col().w_full().pb(8.0);
         for p in m.ordered_projects() {
@@ -131,17 +133,19 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             tile = if current { tile.fill(t.row_selected) } else { tile.hover_fill(t.hover) };
             tiles = tiles.child(tile);
         }
-        let foot = |i: &'static Icon, label: &str| {
-            el().key(label.to_owned()).w_full().h(36.0).center().hover_fill(t.hover).role("button").label(label.to_owned()).help(label.to_owned())
-                .child(glyph(i, 16.0, t.muted))
+        let foot = |i: &'static Icon, label: &str, cmd: &'static str, on: bool| {
+            el().key(label.to_owned()).w_full().h(36.0).center().fill(if on { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+                .role("button").label(label.to_owned()).help(label.to_owned())
+                .child(glyph(i, 16.0, if on { t.text } else { t.muted }))
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx))
         };
         let _ = k;
         col().w(RAIL_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
             .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(tiles))
             .child(col().key("foot").w_full().pb(8.0)
-                .child(foot(&ic::GAUGE, "Provider usage"))
-                .child(foot(&ic::PLUS, "Add project"))
-                .child(foot(&ic::SETTINGS, "Settings")))
+                .child(foot(&ic::GAUGE, "Provider usage", "app.usage", false))
+                .child(foot(&ic::PLUS, "Add project", "project.add", false))
+                .child(foot(&ic::SETTINGS, "Settings", "app.settings", s.centre == app::Centre::Settings)))
     })
 }
 
@@ -235,6 +239,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) ->
 // ------------------------------------------------------------------------------------------- centre
 
 fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+    if s.centre == app::Centre::Settings { return crate::settings::view(s, k, t); }
     col().grow(1.0).min_w(0.0).h_full().fill(t.canvas)
         .child(tab_strip(s, k, t).key("strip"))
         .child(timeline(s, k, t, dark).key("timeline-box"))
@@ -380,7 +385,8 @@ fn thought_row(s: &State, th: &Thought, t: &Tokens) -> El {
 }
 
 fn activity(s: &State, key: &str, items: &[Item], running: bool, summary: &str, k: &Kit, t: &Tokens) -> El {
-    let open = s.is_open(key, running);
+    // NSH's default: open while running (unless detail is low), always at high detail.
+    let open = s.is_open(key, s.detail == "high" || (running && s.detail != "low"));
     let k2 = key.to_owned();
     let mut head = row().w_full().min_h(28.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("{summary}, {}", if open { "collapse" } else { "expand" }))
@@ -420,7 +426,7 @@ fn verb_icon(name: &str) -> &'static Icon {
 }
 
 fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
-    let open = s.open_tools.contains(&tool.key);
+    let open = s.open_tools.contains(&tool.key) != (s.detail == "high");
     let mark = match tool.state {
         ToolState::Running => Spinner::new().size(11.0).color(t.text).build(k),
         ToolState::Error => text("✕").font(BASE).color(t.muted),
