@@ -149,9 +149,9 @@ fn term(s: &State, t: &str) -> bool {
         "manager.engaged" => s.manager_ui.open,
         "manager.field" => s.manager_ui.open && s.manager_ui.field_focused,
         "manager.card_focused" => s.manager_ui.open && s.manager_ui.card.is_some() && !s.manager_ui.field_focused,
-        "panel.file" => crate::editor::active_path(s).is_some(),
-        "editor.dirty" => crate::editor::active_path(s).and_then(|p| s.editor.bufs.get(&p).map(|b| b.dirty())).unwrap_or(false),
-        "editor.markdown" => crate::editor::active_path(s).is_some_and(|p| crate::editor::is_markdown(&p)),
+        "panel.file" => crate::editor::active_file(s).is_some(),
+        "editor.dirty" => crate::editor::active_file(s).is_some_and(|f| s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty())),
+        "editor.markdown" => crate::editor::active_file(s).is_some_and(|f| crate::editor::is_markdown(&f.path)),
         "terminal.open" => crate::terminal::any_open(s),
         "terminal.selected" => crate::terminal::active_id(s).is_some(),
         "terminal.controlled" => crate::terminal::active_id(s).is_some_and(|id| s.terms.items.get(&id).is_some_and(|t| t.controlled)),
@@ -253,10 +253,10 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
                 crate::layout::activate(s, g, next);
             }
         }
-        "editor.save" => if let Some(p) = crate::editor::active_path(s) { crate::editor::save(s, &p) },
+        "editor.save" => if let Some(f) = crate::editor::active_file(s) { crate::editor::save(s, &f.id()) },
         "editor.find" => crate::editor::open_find(s, tx),
-        "editor.reload" => if let Some(p) = crate::editor::active_path(s) { crate::editor::reload(s, &p) },
-        "editor.preview" => if let Some(p) = crate::editor::active_path(s) { s.toggle(&format!("source:{p}")); s.editor.find = None; },
+        "editor.reload" => if let Some(f) = crate::editor::active_file(s) { crate::editor::reload(s, &f.id()) },
+        "editor.preview" => if let Some(f) = crate::editor::active_file(s) { s.toggle(&format!("source:{}", f.id())); s.editor.find = None; },
         "editor.close" => { let g = s.layout.focus_id(); if let Some(t) = s.layout.focused().active { crate::layout::close(s, g, t); } }
         "terminal.open" => crate::terminal::open(s, tx),
         "terminal.new" => crate::terminal::new_tab(s, tx),
@@ -418,7 +418,7 @@ pub fn reserved_in_terminal(ev: &KeyEvent) -> bool {
 /// A global key from the manifest's `nsh` column, when no overlay or field took it first.
 pub fn dispatch_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // The editor's keys (save, find, preview) act while a file tab is the focused group's.
-    let in_file = crate::editor::active_path(s).is_some();
+    let in_file = crate::editor::active_file(s).is_some();
     let hit = all().iter().find(|c| (c.context == "global" || (in_file && c.context == "editor")) && c.key.iter().chain(&c.aliases).any(|k| chord_matches(k, ev)));
     match hit {
         Some(c) if implemented(&c.id) => { let id = c.id.clone(); run(s, &id, tx); true }
@@ -500,7 +500,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // -------------------------------------------------------------------------------- rename / confirm
 
-pub enum ConfirmRun { Git(crate::git_actions::Job), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String) }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String) }
 
 pub struct Confirm {
     pub title: String,
@@ -549,6 +549,7 @@ fn commit_confirm(s: &mut State) {
         ConfirmRun::CloseTerminal(id) => crate::terminal::terminate(s, &id),
         ConfirmRun::Switch(kind, value) => pickers::apply_now(s, kind, value),
         ConfirmRun::Git(job) => crate::git_actions::run(s, job),
+        ConfirmRun::GitConfirm(action, value) => crate::git_actions::confirm_action(s, &action, value),
         ConfirmRun::DiscardFile(path) => crate::layout::close_file(s, &path),
         ConfirmRun::AttachTerminal(payload) => crate::compose::append_draft(s, &payload),
     }

@@ -173,6 +173,8 @@ pub struct State {
     pub git_ui: crate::git_actions::GitUi,
     /// Where a dragged tab would drop on a group's body (group id, zone), while it hovers.
     pub drop_hint: Option<(u32, crate::layout::Zone)>,
+    /// Where a dragged tab would be inserted in a group's strip (group id, index), while it hovers.
+    pub strip_hint: Option<(u32, usize)>,
     pub scrollbar_on: bool,
     /// The phone client's state, and whether the last frame was phone-width (set by the view).
     pub phone: crate::phone::Phone,
@@ -277,6 +279,7 @@ impl State {
             editor: Default::default(),
             git_ui: Default::default(),
             drop_hint: None,
+            strip_hint: None,
             scrollbar_on: true,
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),

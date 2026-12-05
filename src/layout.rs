@@ -10,11 +10,43 @@ use crate::app::{self, State};
 use crate::model::View;
 use crate::net;
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+pub struct FileRef {
+    /// The project Core serves the file from.
+    pub project: String,
+    /// The workspace root the path is relative to: the project checkout or a worktree.
+    pub root: String,
+    /// The path relative to `root`.
+    pub path: String,
+}
+
+impl FileRef {
+    /// The buffer and tab identity: the same relative path in two roots is two files.
+    pub fn id(&self) -> String { format!("{}\u{1f}{}\u{1f}{}", self.project, self.root, self.path) }
+}
+
+/// Saved layouts from before roots were carried store just `File("path")`; read them as a path whose
+/// project and root are filled in when that layout is restored.
+impl<'de> serde::Deserialize<'de> for FileRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Path(String),
+            Full { project: String, root: String, path: String },
+        }
+        Ok(match Repr::deserialize(d)? {
+            Repr::Path(path) => FileRef { project: String::new(), root: String::new(), path },
+            Repr::Full { project, root, path } => FileRef { project, root, path },
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Tab {
     Session(String),
-    /// A project file, by path relative to the project.
-    File(String),
+    /// A project file: its path plus the project and workspace root it belongs to.
+    File(FileRef),
     /// A Git change, by path.
     Diff(String, Option<String>),
     /// A Core terminal (docs/terminals.md), by id.
@@ -548,7 +580,10 @@ pub fn focus_group(s: &mut State, group: u32) {
 pub(crate) fn follow(s: &mut State) {
     match s.layout.focused().active_tab().cloned() {
         Some(Tab::Session(id)) => app::select_session(s, id),
-        Some(Tab::File(path)) => { if !s.docs.files.contains_key(&path) { load_file(s, path); } }
+        Some(Tab::File(file)) => {
+            let id = file.id();
+            if !s.docs.files.contains_key(&id) { load_file(s, file); }
+        }
         Some(Tab::Diff(path, worktree)) => load_diff(s, path, worktree),
         Some(Tab::Terminal(_)) => {}
         None => s.model.select(None),
@@ -569,21 +604,20 @@ pub fn close(s: &mut State, group: u32, tab: usize) {
         crate::terminal::request_close(s, &id);
         return;
     }
-    if let Some(Tab::File(path)) = s.layout.group(group).and_then(|g| g.tabs.get(tab)).cloned() {
+    if let Some(Tab::File(file)) = s.layout.group(group).and_then(|g| g.tabs.get(tab)).cloned() {
         // Another group showing the same file keeps its buffer; the last tab asks first when there is unsaved text.
-        let shown_elsewhere = s.layout.groups.iter().any(|g| g.id != group && g.tabs.contains(&Tab::File(path.clone())));
-        if !shown_elsewhere && !crate::editor::may_close(s, &path) { return; }
+        let shown_elsewhere = s.layout.groups.iter().any(|g| g.id != group && g.tabs.contains(&Tab::File(file.clone())));
+        if !shown_elsewhere && !crate::editor::may_close(s, &file.id()) { return; }
     }
     close_tab(s, group, tab);
 }
 
 /// Close every tab of a file once the user agreed to discard its unsaved text.
-pub fn close_file(s: &mut State, path: &str) {
-    let tab = Tab::File(path.to_owned());
-    while let Some((gid, ti)) = s.layout.groups.iter().find_map(|g| g.tabs.iter().position(|t| *t == tab).map(|ti| (g.id, ti))) {
+pub fn close_file(s: &mut State, id: &str) {
+    while let Some((gid, ti)) = s.layout.groups.iter().find_map(|g| g.tabs.iter().position(|t| matches!(t, Tab::File(f) if f.id() == id)).map(|ti| (g.id, ti))) {
         close_tab(s, gid, ti);
     }
-    s.editor.bufs.remove(path);
+    s.editor.bufs.remove(id);
 }
 
 fn close_tab(s: &mut State, group: u32, tab: usize) {
@@ -656,7 +690,7 @@ pub fn split(s: &mut State, column: bool) {
 
 /// Close the focused group; its tabs go away with it (sessions keep running).
 pub fn close_group(s: &mut State) {
-    let dirty = s.layout.focused().tabs.iter().find_map(|t| match t { Tab::File(p) if s.editor.bufs.get(p).is_some_and(|b| b.dirty()) => Some(p.clone()), _ => None });
+    let dirty = s.layout.focused().tabs.iter().find_map(|t| match t { Tab::File(f) if s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty()) => Some(f.path.clone()), _ => None });
     if let Some(p) = dirty { s.notice = Some(format!("“{p}” has unsaved changes: save or close it first.")); return; }
     if s.layout.close_focused_group() { follow(s); }
 }
@@ -692,17 +726,23 @@ fn load_peer(s: &mut State, id: String) {
     app::load_diags(s, &sid, true);
 }
 
-pub fn load_file(s: &mut State, path: String) {
-    let Some(project) = s.project.clone() else { return };
+pub fn load_file(s: &mut State, mut file: FileRef) {
+    if file.project.is_empty() { file.project = s.project.clone().unwrap_or_default(); }
+    if file.root.is_empty() {
+        file.root = s.model.selected().and_then(|id| s.model.sessions.get(id)).map(|v| v.directory.clone())
+            .or_else(|| s.model.projects.get(&file.project).map(|p| p.path.clone())).unwrap_or_default();
+    }
+    let project = file.project.clone();
     let generation = crate::layout_store::generation(s);
-    let mut q = format!("/api/project/{project}/file?path={}", crate::panes::encode(&path));
-    if let Some(sid) = s.model.selected() { q.push_str(&format!("&session={sid}")); }
+    let mut q = format!("/api/project/{}/file?path={}", crate::panes::encode(&project), crate::panes::encode(&file.path));
+    if let Some(sid) = crate::editor::session_for_root(s, &project, &file.root) { q.push_str(&format!("&session={sid}")); }
+    let key = file.id();
     net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
         if crate::layout_store::generation(s) != generation || s.project.as_ref() != Some(&project)
-            || !s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::File(path.clone())))
-            || s.editor.bufs.get(&path).is_some_and(|b| b.dirty()) { return; }
-        crate::editor::loaded(s, path.clone(), &r);
-        s.docs.files.insert(path, r.map(|v| v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned()));
+            || !s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::File(file.clone())))
+            || s.editor.bufs.get(&key).is_some_and(|b| b.dirty()) { return; }
+        crate::editor::loaded(s, file, &r);
+        s.docs.files.insert(key, r.map(|v| v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned()));
         s.model.bump();
     });
 }
@@ -738,7 +778,7 @@ mod tests {
     fn saved_layout_round_trip_and_prune() {
         let mut l = Layout::default();
         set_group(&mut l, 1, tabs(2), 1);
-        let second = l.split_with(1, Zone::Right, vec![Tab::File("a.txt".into())]).unwrap();
+        let second = l.split_with(1, Zone::Right, vec![Tab::File(FileRef { project: "p".into(), root: "/w".into(), path: "a.txt".into() })]).unwrap();
         l.split_with(second, Zone::Bottom, vec![Tab::Terminal("gone".into())]).unwrap();
         let text = serde_json::to_string(&l).unwrap();
         let mut restored = Layout::from_saved(&text).unwrap();
@@ -829,6 +869,19 @@ mod tests {
         assert!(l.take(b, &t));
         assert_eq!(group_ids(&l), vec![a]);
         assert_eq!(l.focus_id(), a);
+    }
+
+    #[test]
+    fn file_tabs_identify_their_project_and_root_and_read_legacy_paths() {
+        let a = FileRef { project: "p1".into(), root: "/main".into(), path: "README.md".into() };
+        let b = FileRef { root: "/worktree".into(), ..a.clone() };
+        assert_ne!(a.id(), b.id(), "the same path in two worktrees is two files");
+        assert_ne!(a.id(), FileRef { project: "p2".into(), ..a.clone() }.id());
+        let saved = serde_json::to_string(&Tab::File(a.clone())).unwrap();
+        assert_eq!(serde_json::from_str::<Tab>(&saved).unwrap(), Tab::File(a));
+        // A layout saved before roots were kept reads its path and leaves the root to the restore.
+        assert_eq!(serde_json::from_str::<Tab>(r#"{"File":"README.md"}"#).unwrap(),
+            Tab::File(FileRef { project: String::new(), root: String::new(), path: "README.md".into() }));
     }
 
     #[test]

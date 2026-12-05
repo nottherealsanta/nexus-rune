@@ -546,6 +546,8 @@ pub struct Terms {
     pub recent: Option<String>,
     /// A monospace cell's width in points, measured from the drawn font (`terminal_ui`).
     pub cell_w: f32,
+    /// The pane size last laid out, so a newly measured cell width can refit it.
+    pub pane: Option<(f32, f32)>,
 }
 
 impl Terms {

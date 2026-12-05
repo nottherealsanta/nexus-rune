@@ -135,6 +135,7 @@ fn a_terminal_tab_attaches_reconnects_after_a_dropped_stream_and_sends_typed_key
     assert!(texts.contains(&"hello terminal"), "first stream's output: {texts:?}");
     assert!(texts.contains(&"resumed after the drop"), "output after the reattach: {texts:?}");
     assert!(elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Release control")), "control was taken");
+    assert!(!texts.contains(&"Release control"), "the control is NSH's icon button, not a text button");
     assert!(elements.iter().any(|e| e.get("key").and_then(|k| k.as_str()) == Some("t:t1-attach") || e.get("label").and_then(|l| l.as_str()) == Some("Attach selected output")), "the attach-output button is in the toolbar");
 
     let seen = log.lock().unwrap();
