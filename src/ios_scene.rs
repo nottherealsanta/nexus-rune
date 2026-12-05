@@ -34,13 +34,34 @@ fn inner() -> Option<&'static AnyObject> {
     unsafe { cur.as_ref() }
 }
 
-extern "C" fn will_connect(_this: *mut AnyObject, _cmd: Sel, scene: *mut AnyObject, session: *mut AnyObject, options: *mut AnyObject) {
+extern "C" fn will_connect(this: *mut AnyObject, _cmd: Sel, scene: *mut AnyObject, session: *mut AnyObject, options: *mut AnyObject) {
     eprintln!("nexus: scene willConnect");
     if let Some(d) = inner() {
         // SAFETY: same selector and arguments UIKit passed us, on the main thread.
         let _: () = unsafe { msg_send![d, scene: scene, willConnectToSession: session, options: options] };
     }
     eprintln!("nexus: scene connected");
+    // SAFETY: `this` is our delegate instance; the selector is registered in `register`.
+    let _: () = unsafe { msg_send![this, performSelector: sel!(nexusDiag), withObject: std::ptr::null::<AnyObject>(), afterDelay: 2.0f64] };
+}
+
+/// Logs the window and Rune view state two seconds after connect (visible in the device console).
+extern "C" fn diag(_this: *mut AnyObject, _cmd: Sel) {
+    let Some(d) = inner() else { return };
+    // SAFETY: main-thread UIKit queries on objects Rune created; every pointer is checked for nil first.
+    unsafe {
+        let w: *mut AnyObject = msg_send![d, window];
+        if w.is_null() { eprintln!("nexus: diag: no window retained"); return; }
+        let key: bool = msg_send![w, isKeyWindow];
+        let hidden: bool = msg_send![w, isHidden];
+        let vc: *mut AnyObject = msg_send![w, rootViewController];
+        let v: *mut AnyObject = if vc.is_null() { std::ptr::null_mut() } else { msg_send![vc, view] };
+        let desc: *mut AnyObject = if v.is_null() { std::ptr::null_mut() } else { msg_send![v, description] };
+        let text: *const std::ffi::c_char = if desc.is_null() { std::ptr::null() } else { msg_send![desc, UTF8String] };
+        let frame = if text.is_null() { String::new() } else { std::ffi::CStr::from_ptr(text).to_string_lossy().into_owned() };
+        let layers: usize = if v.is_null() { 0 } else { let l: *mut AnyObject = msg_send![v, layer]; let s: *mut AnyObject = msg_send![l, sublayers]; if s.is_null() { 0 } else { msg_send![s, count] } };
+        eprintln!("nexus: diag: window key={key} hidden={hidden} root_view={} view={frame} sublayers={layers}", !v.is_null());
+    }
 }
 
 extern "C" fn open_urls(_this: *mut AnyObject, _cmd: Sel, scene: *mut AnyObject, contexts: *mut AnyObject) {
@@ -85,6 +106,7 @@ pub fn register() {
         builder.add_method(sel!(scene:willConnectToSession:options:), will_connect as extern "C" fn(P, Sel, P, P, P));
         builder.add_method(sel!(scene:openURLContexts:), open_urls as extern "C" fn(P, Sel, P, P));
         builder.add_method(sel!(scene:continueUserActivity:), continue_activity as extern "C" fn(P, Sel, P, P));
+        builder.add_method(sel!(nexusDiag), diag as extern "C" fn(P, Sel));
         builder.add_method(sel!(window), window as extern "C" fn(P, Sel) -> P);
         builder.add_method(sel!(setWindow:), set_window as extern "C" fn(P, Sel, P));
     }
