@@ -21,6 +21,8 @@ fn body(path: &str) -> Option<String> {
         "/api/model" => r#"{"models":[{"ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":1050000,"efforts":["low","medium","high"]}]}"#.into(),
         "/api/config" => r#"{"values":{},"revision":"rev1"}"#.into(),
         "/api/manager" => r#"{"enabled":false}"#.into(),
+        "/api/project/p1/prompts" => r#"{"prompts":[{"text":"older prompt","image_count":0},{"text":"older prompt","image_count":0}]}"#.into(),
+        "/api/project/p1/files/search" => r#"{"paths":["src/main.rs","README.md","docs/readme.md"]}"#.into(),
         "/api/project/p1/worktrees" => r#"{"worktrees":[{"path":"/tmp/nexus-rune-smoke","branch":"main","main":true}]}"#.into(),
         "/api/session/s1/open" => format!(
             r#"{{"session":{SESSION},
@@ -134,6 +136,22 @@ fn the_built_client_renders_a_snapshot_without_a_real_core() {
         "history is not rendered: {texts:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn composer_offers_file_mentions() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"see @REA"}]"#;
+    let r = run_client("mentions", "1200x800", Some("s1"), Some(script), "2.5");
+    assert!(r.keyed("mention-card") || r.keyed("mention"), "the mention popup is missing");
+    assert!(r.keyed("mention-README.md"), "README.md is not offered: {:?}", r.texts());
+}
+
+#[test]
+fn composer_history_search_opens_with_the_projects_prompts() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"composer"},{"t":1.2,"type":"key","name":"r","ctrl":true}]"#;
+    let r = run_client("history", "1200x800", Some("s1"), Some(script), "2.5");
+    assert!(r.keyed("history-input"), "the history dialog is missing");
+    assert!(r.texts().contains(&"older prompt"), "the prompt history is missing: {:?}", r.texts());
 }
 
 // --------------------------------------------------------------------------------------------- phone

@@ -160,6 +160,7 @@ fn when_ok(when: &[String], mut term: impl FnMut(&str) -> bool) -> bool {
 const IMPLEMENTED: &[&str] = &[
     "palette.open", "app.settings", "app.theme", "app.help_keys", "app.reconnect", "app.reload_window",
     "sidebar.left.toggle", "sidebar.tab.sessions", "sidebar.tab.files", "sidebar.tab.git", "composer.focus",
+    "composer.history_search",
     "session.new", "session.switch", "session.search", "session.tab_close", "layout.tab_close", "session.tab_next",
     "session.tab_prev", "session.rename", "session.archive", "session.unarchive", "session.delete", "session.copy_id",
     "session.interrupt", "session.continue", "model.change", "model.effort", "agent.change", "agent.cycle",
@@ -201,6 +202,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "sidebar.tab.files" => app::show_left(s, LeftTab::Files),
         "sidebar.tab.git" => app::show_left(s, LeftTab::Git),
         "composer.focus" => tx.focus("composer", true),
+        "composer.history_search" => crate::compose::open_history(s, tx),
         "session.new" => app::start_new(s, tx),
         "session.switch" | "session.search" => crate::panes::open_switcher(s, tx),
         "session.tab_close" | "layout.tab_close" => {

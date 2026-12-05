@@ -1,9 +1,10 @@
 //! The composer's sending (NSH's `sendPrompt` and the composer keys): send, steer, queue (Tab) and
-//! interrupt-and-send (Alt+Enter); collapsed pastes and images; the pending-input stack; slash commands.
+//! interrupt-and-send (Alt+Enter); collapsed pastes and images; the pending-input stack; slash commands,
+//! `@` file mentions and prompt history (↑ recall, Ctrl+R search).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use rune::{ClipboardContent, El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text};
+use rune::{ClipboardContent, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
 
 use crate::app::{self, State};
@@ -21,7 +22,7 @@ const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 pub struct Paste { pub marker: String, pub text: String }
 
 #[derive(Clone, Debug)]
-pub struct Image { pub id: String, pub name: String, pub data_url: String }
+pub struct Image { pub id: String, pub name: String, pub data_url: String, pub preview: Option<rune::Image> }
 
 #[derive(Clone, Debug)]
 pub struct Input { pub id: String, pub mode: String, pub label: String }
@@ -29,6 +30,33 @@ pub struct Input { pub id: String, pub mode: String, pub label: String }
 /// Queued and steering inputs per session, and whether the queue is held.
 #[derive(Default)]
 pub struct Inputs { pub by_session: HashMap<String, (Vec<Input>, bool)> }
+
+/// This project's earlier prompts, newest first (Core's `/prompts`).
+#[derive(Default)]
+pub struct History { pub project: Option<String>, pub entries: Vec<String>, pub requested: bool }
+
+/// ↑ recall: the history row shown and the draft it replaced.
+#[derive(Clone, Debug)]
+pub struct Recall { pub at: usize, pub scratch: String }
+
+/// The open `@` completion: the token at the caret, the project's file pool, per-prefix answers
+/// and the ranked rows shown.
+#[derive(Default)]
+pub struct Mention {
+    pub scope: String,
+    pub start: usize,
+    pub token: String,
+    pub prefix: String,
+    pub query: String,
+    pub dir: String,
+    pub pool: Option<Vec<String>>,
+    pub cache: Vec<(String, Vec<String>)>,
+    pub rows: Vec<String>,
+    pub idx: usize,
+    pub asking: HashSet<String>,
+}
+
+pub struct HistorySearch { pub query: TextEdit, pub idx: usize }
 
 pub fn paste_label(text: &str) -> String { format!("[Pasted ~{} tokens]", (text.chars().count() / 4).max(1)) }
 
@@ -52,7 +80,8 @@ pub fn base64(bytes: &[u8]) -> String {
 fn add_image(s: &mut State, name: String, mime: &str, bytes: &[u8]) {
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES { s.notice = Some("Images must be at most 8 MiB".into()); return; }
     let id = format!("img{}", s.images.len() + 1 + s.images.iter().map(|i| i.id.len()).sum::<usize>());
-    s.images.push(Image { id, name, data_url: format!("data:{mime};base64,{}", base64(bytes)) });
+    let preview = s.image_cache.as_ref().map(|cache| cache.load(bytes));
+    s.images.push(Image { id, name, data_url: format!("data:{mime};base64,{}", base64(bytes)), preview });
 }
 
 /// A paste into the composer: an image becomes an attachment, a long text a marker.
@@ -93,6 +122,33 @@ pub fn drop_files(s: &mut State, files: &[std::path::PathBuf]) {
     }
 }
 
+/// Files dropped on the composer in the browser: a `FileHandle` reads asynchronously, so an image
+/// attachment lands when its bytes arrive; other files insert `@name`.
+#[cfg(target_arch = "wasm32")]
+pub fn drop_handles(s: &mut State, files: &[rune::FileHandle]) {
+    let image_mime = |ext: &str| match ext {
+        "png" => Some("image/png"), "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"), "webp" => Some("image/webp"), _ => None,
+    };
+    for f in files {
+        let name = f.name().to_owned();
+        let ext = f.extension().unwrap_or_default().to_ascii_lowercase();
+        let Some(mime) = image_mime(&ext) else {
+            s.draft.insert(&format!("@{name} "));
+            continue;
+        };
+        let handle = f.clone();
+        let h = s.handle.clone();
+        let mime = mime.to_owned();
+        wasm_bindgen_futures::spawn_local(async move {
+            match handle.read().await {
+                Ok(bytes) => h.update(move |s: &mut State, _| add_image(s, name, &mime, &bytes)),
+                Err(e) => h.update(move |s: &mut State, _| s.notice = Some(format!("Could not read {name}: {e}"))),
+            }
+        });
+    }
+}
+
 /// Send the draft. `mode`: `send` (a steer while busy), `queue`, or `interrupt`.
 pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
     let raw = s.draft.text.trim().to_owned();
@@ -116,6 +172,9 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
     s.sending = true;
     s.notice = None;
     s.draft.clear();
+    s.recall = None;
+    s.pending_sel = None;
+    s.mention = None;
     tx.scroll_to_bottom("timeline");
     let body = json!({"text": raw, "images": images, "pastes": pastes, "mode": mode});
     net::send(&s.handle, "POST", format!("/api/session/{id}/prompt"), Some(body), move |s: &mut State, r, _| {
@@ -130,10 +189,62 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
     });
 }
 
+fn any_overlay(s: &State) -> bool {
+    s.palette.is_some() || s.switcher.is_some() || s.picker.is_some() || s.rename.is_some()
+        || s.confirm.is_some() || s.usage_open || s.notifications_open || s.history_search.is_some()
+}
+
+fn draft_empty(s: &State) -> bool { s.draft.text.is_empty() && s.images.is_empty() }
+
+fn on_first_line(s: &State) -> bool {
+    let at = s.draft.focus.min(s.draft.text.len());
+    s.draft.text.is_char_boundary(at) && !s.draft.text[..at].contains('\n')
+}
+
+fn on_last_line(s: &State) -> bool {
+    let at = s.draft.focus.min(s.draft.text.len());
+    s.draft.text.is_char_boundary(at) && !s.draft.text[at..].contains('\n')
+}
+
+/// ↑/↓ inside the pending stack: `None` leaves it; a step wraps to the last row from no selection.
+pub fn pending_step(items: &[Input], selected: Option<&str>, step: isize) -> Option<String> {
+    if items.is_empty() { return None; }
+    let at = selected.and_then(|id| items.iter().position(|i| i.id == id)).map_or(
+        if step < 0 { items.len() as isize } else { -1 }, |i| i as isize);
+    let next = (at + step).clamp(0, items.len() as isize - 1) as usize;
+    Some(items[next].id.clone())
+}
+
+/// ↑ recall and ↓ return toward the draft. The entries are newest first; editing a recalled prompt
+/// starts a new recall at the newest entry, and ↓ past the newest restores the original draft.
+pub fn recall_step(entries: &[String], current: &str, recall: &mut Option<Recall>, up: bool) -> Option<String> {
+    if entries.is_empty() { return None; }
+    if up {
+        let (at, scratch) = match recall.as_ref() {
+            Some(r) if entries.get(r.at).is_some_and(|e| e == current) => (r.at.saturating_add(1).min(entries.len() - 1), r.scratch.clone()),
+            _ => (0, current.to_owned()),
+        };
+        *recall = Some(Recall { at, scratch });
+        return Some(entries[at].clone());
+    }
+    let r = recall.as_ref()?;
+    if !entries.get(r.at).is_some_and(|e| e == current) { *recall = None; return None; }
+    let scratch = r.scratch.clone();
+    if r.at == 0 { *recall = None; Some(scratch) }
+    else {
+        let at = r.at - 1;
+        *recall = Some(Recall { at, scratch });
+        Some(entries[at].clone())
+    }
+}
+
 /// The composer's own keys, before its text area: Enter sends or steers, Tab queues and Alt+Enter
-/// interrupts while busy, Shift+Tab cycles the agent; ↑/↓ and Enter drive an open slash list.
+/// interrupts while busy, Shift+Tab cycles the agent; ↑/↓ and Enter drive an open completion list,
+/// the pending stack or prompt history.
 pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if commands::chord_matches("ctrl+r", ev) { open_history(s, tx); return true; }
     let busy = s.model.selected().is_some_and(|id| s.model.busy(id));
+    if mention_key(s, ev) { return true; }
     let slash = slash_items(s);
     if !slash.is_empty() {
         match ev.key {
@@ -148,6 +259,51 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             _ => {}
         }
     }
+    // An empty draft's ↑ selects the newest pending input; the stack's own row keys act on it.
+    let pending: Vec<Input> = s.model.selected()
+        .and_then(|id| s.inputs.by_session.get(id))
+        .map(|(v, _)| v.clone()).unwrap_or_default();
+    if pending.is_empty() || !draft_empty(s) || any_overlay(s) {
+        s.pending_sel = None;
+    } else if s.pending_sel.as_ref().is_some_and(|id| !pending.iter().any(|i| &i.id == id)) {
+        s.pending_sel = None;
+    } else if s.pending_sel.is_none() {
+        if ev.key == Key::Up && !ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd {
+            s.pending_sel = pending.last().map(|i| i.id.clone());
+            return true;
+        }
+    } else {
+        let sel = s.pending_sel.clone();
+        let at = sel.as_ref().and_then(|id| pending.iter().position(|i| &i.id == id));
+        let current = at.and_then(|i| pending.get(i)).map(|i| i.id.clone());
+        match &ev.key {
+            Key::Up if ev.mods.shift => { if let Some(id) = current { input_action(s, &id, "up"); } return true; }
+            Key::Down if ev.mods.shift => { if let Some(id) = current { input_action(s, &id, "down"); } return true; }
+            Key::Up => { s.pending_sel = pending_step(&pending, sel.as_deref(), -1); return true; }
+            Key::Down => { s.pending_sel = pending_step(&pending, sel.as_deref(), 1); return true; }
+            Key::Escape => { s.pending_sel = None; return true; }
+            Key::Enter => { s.pending_sel = None; if let Some(id) = current { input_action(s, &id, "edit"); } return true; }
+            Key::Backspace => { s.pending_sel = None; if let Some(id) = current { input_action(s, &id, "remove"); } return true; }
+            Key::Text(t) if t == "s" && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd => {
+                if let Some(id) = current { input_action(s, &id, "steer"); } return true;
+            }
+            Key::Text(t) if t == "n" && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd => {
+                input_action(s, "", "next"); return true;
+            }
+            _ => {}
+        }
+    }
+    // ↑ on the first line recalls this project's prompts; ↓ on the last line returns to the draft.
+    if !ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && s.draft.anchor == s.draft.focus {
+        let up = ev.key == Key::Up && on_first_line(s);
+        let down = ev.key == Key::Down && s.recall.is_some() && on_last_line(s);
+        if up || down {
+            if let Some(text) = recall_step(&s.history.entries, &s.draft.text, &mut s.recall, up) {
+                s.draft.replace_text(text);
+                return true;
+            }
+        }
+    }
     match ev.key {
         Key::Enter if ev.mods.alt => { send(s, "interrupt", tx); true }
         Key::Enter if !ev.mods.shift => { send(s, "send", tx); true }
@@ -155,6 +311,321 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Tab if busy && !s.draft.text.trim().is_empty() => { send(s, "queue", tx); true }
         _ => false,
     }
+}
+
+// ------------------------------------------------------------------------------------- mentions
+
+/// The `@` token the caret sits in: its byte start and the query after `@`.
+pub fn mention_token(text: &str, caret: usize) -> Option<(usize, String)> {
+    if text.starts_with('!') { return None; }
+    let caret = caret.min(text.len());
+    if !text.is_char_boundary(caret) { return None; }
+    let before = &text[..caret];
+    let start = before.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    let token = &before[start..];
+    let query = token.strip_prefix('@')?;
+    if query.contains(char::is_whitespace) { return None; }
+    Some((start, query.to_owned()))
+}
+
+fn menu_token(s: &str) -> &str { s.split(char::is_whitespace).last().unwrap_or("") }
+
+fn distance(a: &str, b: &str) -> usize {
+    let left: Vec<char> = a.chars().collect();
+    let right: Vec<char> = b.chars().collect();
+    let mut rows = vec![vec![0usize; right.len() + 1]; left.len() + 1];
+    for (i, row) in rows.iter_mut().enumerate() { row[0] = i; }
+    for j in 0..=right.len() { rows[0][j] = j; }
+    for i in 1..=left.len() {
+        for j in 1..=right.len() {
+            let mut cost = (rows[i - 1][j] + 1).min(rows[i][j - 1] + 1)
+                .min(rows[i - 1][j - 1] + usize::from(left[i - 1] != right[j - 1]));
+            if i > 1 && j > 1 && left[i - 1] == right[j - 2] && left[i - 2] == right[j - 1] {
+                cost = cost.min(rows[i - 2][j - 2] + 1);
+            }
+            rows[i][j] = cost;
+        }
+    }
+    rows[left.len()][right.len()]
+}
+
+fn tier(query: &str, path: &str) -> u8 {
+    let needle = query.to_lowercase();
+    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_lowercase();
+    if name.starts_with(&needle) { return 0; }
+    let wanted: Vec<char> = needle.chars().collect();
+    let mut at = 0;
+    for c in name.chars() {
+        if at < wanted.len() && c == wanted[at] { at += 1; }
+    }
+    if name.contains(&needle) || at == wanted.len() { return 1; }
+    let count = wanted.len();
+    let tolerance = if count < 5 { 1 } else { 2 };
+    let prefix: String = name.chars().take(count + 1).collect();
+    if count > 0 && (distance(&needle, &prefix) <= tolerance || distance(&needle, &name) <= tolerance) { return 2; }
+    3
+}
+
+/// NSH's `fileMenu`: the Core hits first, then the pool's rest by match tier, at most ten.
+pub fn file_menu(query: &str, hits: &[String], pool: Option<&[String]>) -> Vec<String> {
+    const LIMIT: usize = 10;
+    if pool.is_none() || hits.len() >= LIMIT {
+        return hits.iter().take(LIMIT).cloned().collect();
+    }
+    let mut rest: Vec<(u8, usize, &String)> = pool.into_iter().flatten().enumerate()
+        .filter(|(_, p)| !hits.contains(p))
+        .map(|(i, p)| (tier(query, p), i, p)).collect();
+    rest.sort_by_key(|(t, i, _)| (*t, *i));
+    let mut out: Vec<String> = hits.iter().take(LIMIT).cloned().collect();
+    out.extend(rest.into_iter().map(|(_, _, p)| p.clone()));
+    out.truncate(LIMIT);
+    out
+}
+
+/// NSH's `fileCandidates`: the newest cached answer for this word, widened to the token.
+fn file_candidates(cache: &[(String, Vec<String>)], prefix: &str) -> Option<Vec<String>> {
+    const LIMIT: usize = 10;
+    let token = menu_token(prefix);
+    let context = &prefix[..prefix.len() - token.len()];
+    let entry = cache.iter().rev().filter(|(p, _)| {
+        let old = menu_token(p);
+        &p[..p.len() - old.len()] == context && token.starts_with(old)
+    }).max_by_key(|(p, _)| menu_token(p).len())?;
+    if entry.0 == prefix { return Some(entry.1.clone()); }
+    let query = token.trim_start_matches('@').to_lowercase();
+    let paths: Vec<String> = entry.1.iter()
+        .filter(|p| !(p.ends_with('/') && p.to_lowercase() == query)).cloned().collect();
+    let (start, rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.to_lowercase().starts_with(&query));
+    Some(start.into_iter().chain(rest).take(LIMIT).collect())
+}
+
+fn recompute_mention(s: &mut State) {
+    let Some(m) = s.mention.as_mut() else { return };
+    let hits = file_candidates(&m.cache, &m.prefix).unwrap_or_default();
+    m.rows = file_menu(&m.query, &hits, m.pool.as_deref());
+    m.idx = if m.rows.is_empty() { 0 } else { m.idx.min(m.rows.len() - 1) };
+}
+
+fn mention_ask(s: &mut State, query: &str, limit: u32, prefix: Option<String>) {
+    let Some(project) = s.project.clone() else { return };
+    let Some(m) = s.mention.as_ref() else { return };
+    let (scope, sid) = (m.scope.clone(), s.model.selected().map(str::to_owned));
+    let key = prefix.clone().unwrap_or_default();
+    if let Some(m) = s.mention.as_mut() { if !m.asking.insert(key.clone()) { return; } }
+    let mut path = format!("/api/project/{}/files/search?q={}&limit={limit}&directories=1",
+        crate::panes::encode(&project), crate::panes::encode(query));
+    if let Some(sid) = sid { path.push_str(&format!("&session={}", crate::panes::encode(&sid))); }
+    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
+        let Some(m) = s.mention.as_mut().filter(|m| m.scope == scope) else { return };
+        m.asking.remove(&key);
+        if let Ok(v) = r {
+            let paths: Vec<String> = v["paths"].as_array().into_iter().flatten()
+                .filter_map(Value::as_str).map(str::to_owned).collect();
+            match &prefix {
+                Some(p) => {
+                    m.cache.retain(|(k, _)| k != p);
+                    m.cache.push((p.clone(), paths));
+                    if m.cache.len() > 64 { m.cache.remove(0); }
+                }
+                None => m.pool = Some(paths),
+            }
+        }
+        recompute_mention(s);
+    });
+}
+
+/// Called every frame: keep the `@` completion in step with the draft and the caret.
+pub fn refresh_mention(s: &mut State) {
+    if s.is_phone() || any_overlay(s) || !s.draft.focused || s.draft.anchor != s.draft.focus {
+        s.mention = None;
+        return;
+    }
+    let Some((start, query)) = mention_token(&s.draft.text, s.draft.focus) else {
+        s.mention = None;
+        return;
+    };
+    let token = s.draft.text[start..s.draft.focus].to_owned();
+    if s.mention_dismissed.as_deref() == Some(token.as_str()) { return; }
+    s.mention_dismissed = None;
+    let Some(project) = s.project.clone() else { s.mention = None; return };
+    let sid = s.model.selected().unwrap_or_default().to_owned();
+    let scope = format!("{project}|{sid}");
+    let prefix = s.draft.text[..s.draft.focus].to_owned();
+    let dir = query.rfind('/').map(|i| query[..=i].to_owned()).unwrap_or_default();
+    let mut m = s.mention.take().filter(|m| m.scope == scope)
+        .unwrap_or_else(|| Mention { scope, ..Mention::default() });
+    m.start = start;
+    m.token = token;
+    m.prefix = prefix.clone();
+    m.dir = dir;
+    m.query = query;
+    let need_pool = m.pool.is_none() && !m.asking.contains("");
+    let need_query = !m.cache.iter().any(|(p, _)| p == &m.prefix) && !m.asking.contains(&m.prefix);
+    let ask_query = m.query.clone();
+    s.mention = Some(m);
+    recompute_mention(s);
+    if need_pool { mention_ask(s, "", 100, None); }
+    if need_query { mention_ask(s, &ask_query, 30, Some(prefix)); }
+}
+
+fn mention_accept(s: &mut State, row: String) {
+    let Some(m) = s.mention.take() else { return };
+    let accept = if row.ends_with('/') { format!("@{row}") } else { format!("@{row} ") };
+    let start = m.start;
+    let end = start + m.token.len();
+    let next = (end <= s.draft.text.len() && s.draft.text.get(start..end) == Some(m.token.as_str()))
+        .then(|| format!("{}{}{}", &s.draft.text[..start], accept, &s.draft.text[end..]));
+    if let Some(next) = next {
+        s.draft.replace_text(next);
+        s.draft.set_caret(start + accept.len());
+    }
+    s.mention_dismissed = None;
+}
+
+fn mention_key(s: &mut State, ev: &KeyEvent) -> bool {
+    let Some(m) = s.mention.as_ref() else { return false };
+    let n = m.rows.len();
+    match &ev.key {
+        Key::Down if n > 0 => { if let Some(m) = s.mention.as_mut() { m.idx = (m.idx + 1).min(n - 1); } true }
+        Key::Up if n > 0 => { if let Some(m) = s.mention.as_mut() { m.idx = m.idx.saturating_sub(1); } true }
+        Key::Tab | Key::Enter if n > 0 && !ev.mods.shift => {
+            let row = s.mention.as_ref().and_then(|m| m.rows.get(m.idx.min(n - 1)).cloned());
+            if let Some(row) = row { mention_accept(s, row); }
+            true
+        }
+        Key::Escape => {
+            if let Some(m) = s.mention.take() { s.mention_dismissed = Some(m.token); }
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn mention_view(s: &State, t: &Tokens) -> Option<El> {
+    let m = s.mention.as_ref()?;
+    let idx = m.idx.min(m.rows.len().saturating_sub(1));
+    let first = idx.saturating_sub(7);
+    let mut list = col().key("mention").w_full().py(4.0).px(4.0).radius(4.0).fill(t.raised)
+        .border(1.0, t.border).max_h(280.0).scroll(ScrollSpec::default());
+    let dir = if m.dir.is_empty() { "./".to_owned() } else { m.dir.clone() };
+    list = list.child(row().key("mention-head").w_full().h(24.0).px(8.0).gap(8.0).center_y()
+        .child(text("Files").font(BASE).color(t.text))
+        .child(text(dir).font(MONO).color(t.muted).truncate().shrink().min_w(0.0))
+        .child(el().grow(1.0))
+        .child(text(format!("{} {}", m.rows.len(), if m.rows.len() == 1 { "match" } else { "matches" })).font(META).color(t.muted)));
+    for (i, path) in m.rows.iter().enumerate().skip(first).take(8) {
+        let is_dir = path.ends_with('/');
+        let trimmed = path.trim_end_matches('/');
+        let (name, dir) = trimmed.rsplit_once('/').map_or((trimmed, ""), |(d, n)| (n, d));
+        let shown = if is_dir { format!("{name}/") } else { name.to_owned() };
+        let row_path = path.clone();
+        let line = row().key(format!("mention-{path}")).w_full().h(if s.is_phone() { 44.0 } else { 28.0 })
+            .px(10.0).gap(10.0).center_y().radius(3.0).role("button").label(format!("Mention {path}"))
+            .child(icon(if is_dir { &ic::FILES } else { &ic::READ }, 14.0).color(t.secondary))
+            .child(text(shown).font(BASE).color(t.text).shrink().min_w(0.0))
+            .child(text(if dir.is_empty() { "./".to_owned() } else { format!("{dir}/") })
+                .font(MONO).color(t.muted).truncate().shrink().min_w(0.0))
+            .child(el().grow(1.0))
+            .child(text(if is_dir { "directory" } else { "file" }).font(META).color(t.muted))
+            .on_press(move |s: &mut State| mention_accept(s, row_path.clone()));
+        list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
+    }
+    Some(list)
+}
+
+// -------------------------------------------------------------------------------------- history
+
+/// Read this project's prompt history once whenever the project changes.
+pub fn load_history(s: &mut State) {
+    let Some(project) = s.project.clone() else { s.history = History::default(); return };
+    if s.history.project.as_deref() == Some(project.as_str()) && s.history.requested { return; }
+    s.history = History { project: Some(project.clone()), entries: Vec::new(), requested: true };
+    net::send(&s.handle, "GET", format!("/api/project/{}/prompts?limit=200", crate::panes::encode(&project)), None,
+        move |s: &mut State, r, _| {
+            if s.history.project.as_deref() != Some(project.as_str()) { return; }
+            if let Ok(v) = r {
+                s.history.entries = v["prompts"].as_array().into_iter().flatten().filter_map(|p| {
+                    let text = p.get("text").and_then(Value::as_str).unwrap_or_default();
+                    let images = p.get("image_count").and_then(Value::as_u64).unwrap_or(0);
+                    let entry = if images > 0 {
+                        format!("{text}{}[{images} image{}]", if text.is_empty() { "" } else { "\n" }, if images == 1 { "" } else { "s" })
+                    } else { text.to_owned() };
+                    (!entry.is_empty()).then_some(entry)
+                }).collect();
+            }
+        });
+}
+
+pub fn open_history(s: &mut State, tx: &mut Tx) {
+    if s.history.project != s.project {
+        s.history = History::default();
+        load_history(s);
+    }
+    s.history_search = Some(HistorySearch { query: TextEdit::new(""), idx: 0 });
+    tx.focus("history-input", false);
+}
+
+/// This project's earlier prompts, each once, matching the query in order.
+pub fn history_rows(entries: &[String], query: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    entries.iter()
+        .filter(|t| !t.trim().is_empty() && seen.insert((*t).clone()) && crate::panes::fuzzy(query, t))
+        .cloned().collect()
+}
+
+fn choose_history(s: &mut State, index: usize) {
+    let row = s.history_search.as_ref()
+        .and_then(|h| history_rows(&s.history.entries, h.query.text.trim()).get(index).cloned());
+    s.history_search = None;
+    if let Some(text) = row { s.draft.replace_text(text); }
+}
+
+fn history_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    let n = s.history_search.as_ref()
+        .map_or(0, |h| history_rows(&s.history.entries, h.query.text.trim()).len());
+    let Some(h) = s.history_search.as_mut() else { return false };
+    match &ev.key {
+        Key::Down => { h.idx = (h.idx + 1).min(n.saturating_sub(1)); true }
+        Key::Up => { h.idx = h.idx.saturating_sub(1); true }
+        Key::Escape => { s.history_search = None; true }
+        Key::Enter => { let i = h.idx; choose_history(s, i); true }
+        _ => false,
+    }
+}
+
+pub fn history_dialog(s: &State, k: &rune_kit::Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(h) = &s.history_search else { return };
+    let rows = history_rows(&s.history.entries, h.query.text.trim());
+    let idx = h.idx.min(rows.len().saturating_sub(1));
+    let input = rune_kit::TextInput::new(&h.query).plain().placeholder("search earlier prompts").label("Search prompt history").text_style(BASE)
+        .on_edit(|s: &mut State| &mut s.history_search.as_mut().expect("history open").query)
+        .on_change(|s: &mut State, _| { if let Some(h) = s.history_search.as_mut() { h.idx = 0; } })
+        .on_key(history_key)
+        .build(k).key("history-input").w_full();
+    let mut list = col().w_full().gap(1.0);
+    if rows.is_empty() {
+        list = list.child(text(if s.history.entries.is_empty() { "No earlier prompts in this project." } else { "Nothing matches." })
+            .font(BASE).color(t.secondary).py(12.0).key("history-none"));
+    }
+    for (i, text_) in rows.iter().enumerate().take(200) {
+        let lines = text_.lines().count();
+        let chosen = text_.clone();
+        let mut line = row().key(format!("history-{i}")).w_full().min_h(30.0).px(12.0).gap(8.0).center_y().radius(3.0)
+            .role("button").label(text_.split_whitespace().collect::<Vec<_>>().join(" "))
+            .child(text(text_.split_whitespace().collect::<Vec<_>>().join(" ")).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
+        if lines > 1 { line = line.child(text(format!("{lines} lines")).font(META).color(t.muted)); }
+        line = line.on_press(move |s: &mut State| { s.history_search = None; s.draft.replace_text(chosen.clone()); });
+        list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
+    }
+    let footer = row().w_full().px(16.0).py(10.0).justify_between()
+        .child(text("↑↓ move · enter insert · esc close").font(META).color(t.muted))
+        .child(text(format!("{} prompts", rows.len())).font(META).color(t.muted));
+    rune_kit::Dialog::new("history", "Prompt history").open(true).width(620.0).fit()
+        .on_close(|s: &mut State| s.history_search = None)
+        .child(col().w_full().px(16.0).gap(8.0)
+            .child(col().w_full().h(40.0).justify_center().border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(input))
+            .child(col().w_full().max_h(420.0).scroll(ScrollSpec::default()).child(list)))
+        .footer(footer).build(k, layer);
 }
 
 // ----------------------------------------------------------------------------------------- slash
@@ -303,9 +774,19 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
     };
     for i in items {
         let queue = i.mode == "queue";
+        let selected = s.pending_sel.as_deref() == Some(i.id.as_str());
+        let hint = if selected {
+            let actions = if queue {
+                if *held { "n send next · enter edit · backspace remove · s steer · shift+↑/↓ move" }
+                else { "enter edit · backspace remove · s steer · shift+↑/↓ move" }
+            } else if *held { "n send next · enter edit · backspace remove · shift+↑/↓ move" }
+            else { "enter edit · backspace remove · shift+↑/↓ move" };
+            format!("  {actions}")
+        } else { String::new() };
         let mut r = row().key(i.id.clone()).w_full().min_h(30.0).gap(8.0).center_y()
             .child(text(if queue { "Q" } else { "S" }).font(BASE).color(t.text).w(16.0))
-            .child(text(format!("{}{}", i.label, if *held { " held" } else { "" })).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0));
+            .child(text(format!("{}{}{hint}", i.label, if *held { " held" } else { "" }))
+                .font(BASE).color(if selected { t.text } else { t.secondary }).truncate().grow(1.0).shrink().min_w(0.0));
         if queue {
             r = r.child(act(&ic::EDIT, "Edit", &i.id, "edit")).child(act(&ic::ARROW_UP, "Move up", &i.id, "up"))
                 .child(act(&ic::ARROW_DOWN, "Move down", &i.id, "down"))
@@ -313,7 +794,7 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
                     .child(text("steer").font(META).color(t.secondary)).on_press({ let id = i.id.clone(); move |s: &mut State| input_action(s, &id, "steer") }));
         }
         r = r.child(act(&ic::X, "Remove", &i.id, "remove"));
-        c = c.child(r);
+        c = c.child(if selected { r.fill(t.row_selected) } else { r });
     }
     Some(c)
 }
@@ -325,10 +806,15 @@ pub fn attachments(s: &State, t: &Tokens) -> Option<El> {
     let mut r = row().w_full().gap(6.0).flex_wrap().pb(8.0);
     for img in &s.images {
         let id = img.id.clone();
-        r = r.child(row().key(img.id.clone()).h(26.0).pl(8.0).gap(4.0).center_y().radius(3.0).fill(t.raised).border(1.0, t.border)
-            .child(text(format!("▣ {}", img.name)).font(MONO).color(t.text))
-            .child(el().size(22.0, 22.0).center().role("button").label("Remove image").child(icon(&ic::X, 12.0).color(t.muted))
-                .on_press(move |s: &mut State| s.images.retain(|i| i.id != id))));
+        let tile = col().key(img.id.clone()).w(72.0).gap(3.0);
+        let mut thumb = el().w_full().h(56.0).radius(3.0).border(1.0, t.border).fill(t.panel);
+        if let Some(preview) = &img.preview { thumb = thumb.pixels_fit(preview.pixels(), rune::SurfaceFit::Fill); }
+        thumb = thumb.child(el().key("remove").size(20.0, 20.0).radius(3.0).center().role("button").label("Remove image")
+            .fill(t.raised).hover_fill(t.hover)
+            .child(icon(&ic::X, 11.0).color(t.muted))
+            .on_press({ let id = id.clone(); move |s: &mut State| s.images.retain(|i| i.id != id) }));
+        r = r.child(tile.child(thumb)
+            .child(text(img.name.clone()).font(META).color(t.secondary).truncate()));
     }
     for p in pastes {
         r = r.child(row().key(p.marker.clone()).h(26.0).px(8.0).center_y().radius(3.0).fill(t.raised)
@@ -360,5 +846,54 @@ mod tests {
         assert!(slash_items_in("/model claude", &names).is_empty());
         assert!(slash_items_in("hello", &names).is_empty());
         assert!(slash_names().iter().any(|(n, id, _)| n == "model" && *id == "model.change"));
+    }
+
+    #[test]
+    fn mentions_start_after_space_and_follow_the_caret() {
+        assert_eq!(mention_token("see @src/ma", 11), Some((4, "src/ma".into())));
+        assert_eq!(mention_token("@REA", 4), Some((0, "REA".into())));
+        assert_eq!(mention_token("mail me@host", 12), None);
+        assert_eq!(mention_token("@done rest", 10), None);
+        assert_eq!(mention_token("!@not", 6), None);
+    }
+
+    #[test]
+    fn mention_rows_rank_names_and_fall_back_to_the_pool() {
+        let pool: Vec<String> = ["src/main.rs", "src/model.rs", "README.md", "docs/readme.md"]
+            .iter().map(|s| (*s).to_owned()).collect();
+        let rows = file_menu("rea", &[], Some(&pool));
+        assert_eq!(rows[0], "README.md");
+        assert!(rows.contains(&"docs/readme.md".to_owned()));
+        let cache = vec![("see @".to_owned(), vec!["src/main.rs".to_owned(), "src/model.rs".to_owned()])];
+        let hits = file_candidates(&cache, "see @").unwrap();
+        assert_eq!(hits, ["src/main.rs", "src/model.rs"]);
+        let narrowed = vec![("see @mo".to_owned(), vec!["src/model.rs".to_owned()])];
+        assert_eq!(file_candidates(&narrowed, "see @mo").unwrap(), ["src/model.rs"]);
+        assert!(file_candidates(&cache, "other @m").is_none());
+        assert_eq!(file_menu("", &["a".to_owned()], None), ["a"]);
+    }
+
+    #[test]
+    fn pending_selection_steps_inside_the_stack() {
+        let input = |id: &str, mode: &str| Input { id: id.into(), mode: mode.into(), label: id.into() };
+        let items = vec![input("a", "queue"), input("b", "steer"), input("c", "queue")];
+        assert_eq!(pending_step(&items, None, -1).as_deref(), Some("c"));
+        assert_eq!(pending_step(&items, Some("c"), -1).as_deref(), Some("b"));
+        assert_eq!(pending_step(&items, Some("b"), 1).as_deref(), Some("c"));
+        assert_eq!(pending_step(&items, Some("c"), 1).as_deref(), Some("c"));
+        assert_eq!(pending_step(&[], None, -1), None);
+    }
+
+    #[test]
+    fn recall_walks_history_and_returns_to_the_draft() {
+        let entries = vec!["newer".to_owned(), "older".to_owned()];
+        let mut recall = None;
+        assert_eq!(recall_step(&entries, "draft", &mut recall, true).as_deref(), Some("newer"));
+        assert_eq!(recall_step(&entries, "newer", &mut recall, true).as_deref(), Some("older"));
+        assert_eq!(recall_step(&entries, "older", &mut recall, true).as_deref(), Some("older"));
+        assert_eq!(recall_step(&entries, "older", &mut recall, false).as_deref(), Some("newer"));
+        assert_eq!(recall_step(&entries, "newer", &mut recall, false).as_deref(), Some("draft"));
+        assert_eq!(recall_step(&entries, "draft", &mut recall, false), None);
+        assert_eq!(recall_step(&[], "draft", &mut recall, true), None);
     }
 }

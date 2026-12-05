@@ -60,6 +60,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::panes::switcher(s, k, t, &mut layer);
     crate::commands::palette(s, k, t, &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
+    crate::compose::history_dialog(s, k, t, &mut layer);
     notifications(s, k, t, &mut layer);
     usage_popup(s, k, t, &mut layer);
     rune_kit::root(base, layer)
@@ -737,6 +738,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     }
     if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
     if let Some(p) = crate::pickers::picker_view(s, k, t) { c = c.child(p.key("picker")); }
+    if let Some(p) = crate::compose::mention_view(s, t) { c = c.child(p.key("mention-card")); }
     if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(p.key("slash")); }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p.key("pending")); }
     c = c.child(composer(s, id.as_deref(), t, dark).key("composer-card"));
@@ -860,6 +862,8 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     card = card.child(area).child(el().h(10.0)).child(controls);
     #[cfg(not(target_arch = "wasm32"))]
     { card = card.on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _| crate::compose::drop_files(s, files)); }
+    #[cfg(target_arch = "wasm32")]
+    { card = card.on_drop_file_handles(|s: &mut State, files: &[rune::FileHandle], _| crate::compose::drop_handles(s, files)); }
 
     // The location line: folder and branch on the left, the running timer on the right.
     let project = s.project.as_ref().and_then(|p| m.projects.get(p));

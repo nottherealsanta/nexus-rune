@@ -31,6 +31,7 @@ pub fn start() {
         on_key: Some(app::on_key),
         poll: Some(poll),
         min_size: Some((360.0, 480.0)),
+        setup: Some(|s, waker| { s.image_cache = Some(rune::ImageCache::new(waker)); }),
         ..AppSpec::new("Nexus", (1440.0, 900.0), || unreachable!(), view)
     };
     let app = App::new(spec);

@@ -123,6 +123,16 @@ pub struct State {
     pub images: Vec<crate::compose::Image>,
     pub inputs: crate::compose::Inputs,
     pub slash_idx: usize,
+    /// This project's prompt history, ↑ recall, the `@` completion, the selected pending row and
+    /// the Ctrl+R search dialog.
+    pub history: crate::compose::History,
+    pub recall: Option<crate::compose::Recall>,
+    pub mention: Option<crate::compose::Mention>,
+    pub mention_dismissed: Option<String>,
+    pub pending_sel: Option<String>,
+    pub history_search: Option<crate::compose::HistorySearch>,
+    /// Decodes image attachments for the composer's previews (installed in `AppSpec::setup`).
+    pub image_cache: Option<rune::ImageCache>,
     /// Folded turns of the open session (`turn:<n>`).
     pub folded: HashSet<String>,
     /// The phone client's state, and whether the last frame was phone-width (set by the view).
@@ -197,6 +207,13 @@ impl State {
             images: Vec::new(),
             inputs: Default::default(),
             slash_idx: 0,
+            history: Default::default(),
+            recall: None,
+            mention: None,
+            mention_dismissed: None,
+            pending_sel: None,
+            history_search: None,
+            image_cache: None,
             folded: HashSet::new(),
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),
@@ -242,6 +259,9 @@ pub fn start(s: &mut State) {
 /// Called every frame: keeps `now` current to the second.
 pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     crate::settings::save_changed_prefs(s);
+    crate::compose::load_history(s);
+    crate::compose::refresh_mention(s);
+    if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     let n = fmt::now();
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     if n.floor() != s.now.floor() { s.now = n; crate::settings::poll_provider(s); return true; }
@@ -255,6 +275,8 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             s.stream_id = stream;
             let was = s.conn.clone();
             s.conn = Conn::Live;
+            // A connection that just came back may have missed a history read failure.
+            s.history.requested = false;
             // A reconnect may have missed messages of the open session: read its history again.
             if was != Conn::Live { load_selected(s); }
         }
@@ -391,6 +413,9 @@ pub fn select_session(s: &mut State, id: String) {
     }
     s.model.select(Some(id));
     s.picker = None;
+    s.recall = None;
+    s.pending_sel = None;
+    s.mention = None;
     s.folded.clear();
     s.open_tools.clear();
     s.notice = None;
@@ -560,6 +585,9 @@ pub fn start_new(s: &mut State, tx: &mut Tx) {
     s.model.select(None);
     s.notice = None;
     s.picker = None;
+    s.recall = None;
+    s.pending_sel = None;
+    s.mention = None;
     crate::pickers::reset_draft(s);
     tx.focus("composer", false);
 }
