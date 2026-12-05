@@ -7,6 +7,8 @@ pub mod compose;
 pub mod settings;
 pub mod fmt;
 pub mod icons;
+#[cfg(target_os = "ios")]
+mod ios_scene;
 pub mod layout;
 pub mod model;
 pub mod net;
@@ -37,5 +39,7 @@ pub fn start() {
     let app = app.chrome(Chrome { full_size_content: true, traffic_lights: Some((16.0, 17.0)), drag_regions: true });
     #[cfg(target_arch = "wasm32")]
     let _ = Chrome { full_size_content: false, traffic_lights: None, drag_regions: false };
+    #[cfg(target_os = "ios")]
+    ios_scene::register();
     app.run();
 }
