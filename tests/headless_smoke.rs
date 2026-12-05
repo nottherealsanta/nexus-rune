@@ -196,10 +196,10 @@ fn inspector_body(path: &str, d: &Deleted) -> Option<String> {
 fn onboarding_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/config") => Some(r#"{"values":{"ui":{"onboarded":false},"defaults":{"agent":"build"},"agents":{"models":{}}},"revision":"rev1"}"#.into()),
-        Some("/api/provider") => Some(r#"{"providers":[
-            {"id":"copilot","label":"GitHub Copilot","connected":false,"methods":["api_key","browser"],"verified":true,"key_env":"GITHUB_TOKEN"},
+        Some("/api/provider") => Some(r#"[
+            {"id":"copilot","label":"GitHub Copilot","connected":true,"methods":["api_key","browser"],"verified":true,"key_source":"stored","key_env":"GITHUB_TOKEN"},
             {"id":"mock","label":"Mock","connected":true,"methods":[],"verified":true}
-        ]}"#.into()),
+        ]"#.into()),
         Some("/api/services") => Some(r#"{"services":[{"id":"search","state":"stopped","url":"","detail":"not started","runtime":"docker"}]}"#.into()),
         Some("/api/services/search/start") => Some(r#"{"ok":true}"#.into()),
         Some("/api/browser") => Some(r#"{"ok":true,"mode":"own","browser":{"name":"Nexus Chromium","path":"/opt/chrome"},"chrome":null,"problems":[],"note":"Found on Core's machine."}"#.into()),
@@ -917,4 +917,22 @@ fn entering_search_starts_the_service_once() {
     assert!(r.keyed("onboarding-search-retry"), "{:?}", r.texts());
     assert!(r.log.iter().any(|l| l == "POST /api/services/search/start"), "{:?}", r.log);
     assert!(r.texts().iter().any(|x| x.contains("runtime docker")), "{:?}", r.texts());
+}
+
+#[test]
+fn the_provider_step_opens_the_existing_connection_modal() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"onboarding-next"},{"t":2.8,"type":"tap","key":"onboarding-connect-copilot"}]"#;
+    let r = run_client("onboard-provider", "1200x800", None, Some(script), "4");
+    assert!(r.keyed("onboarding-provider-copilot"), "{:?}", r.texts());
+    assert!(r.keyed("provider-disconnect"), "the provider detail modal is missing: {:?}", r.texts());
+}
+
+#[test]
+fn the_browser_step_shows_core_status_and_retry() {
+    let script = r#"[{"t":1.8,"type":"tap","key":"onboarding-next"},{"t":2.4,"type":"tap","key":"onboarding-next"},
+        {"t":3.0,"type":"tap","key":"onboarding-next"},{"t":3.6,"type":"tap","key":"onboarding-next"}]"#;
+    let r = run_client("onboard-browser", "1200x800", None, Some(script), "5");
+    assert!(r.keyed("onboarding-browser-retry"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"ready"), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.contains("Nexus Chromium")), "{:?}", r.texts());
 }

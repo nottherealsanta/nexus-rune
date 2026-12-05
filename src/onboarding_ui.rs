@@ -105,8 +105,10 @@ fn agents_step(s: &State, t: &Tokens) -> El {
             let shown = if kind == "session" { s.draft_choice.model.clone() } else { ob::agent_model_line(s, &name) };
             let shown = if shown.is_empty() { "Select a model".to_owned() } else { shown };
             let pick_name = name.clone();
-            controls = controls.child(button(shown, format!("onboarding-model-{name}"), false, true, t)
-                .on_press(move |s: &mut State| { s.onboarding.row = i; s.notice = None; crate::onboarding::open_model_pick(s, &pick_name); }));
+            let available = ob::connected(s);
+            let mut mb = button(shown, format!("onboarding-model-{name}"), false, available, t);
+            if available { mb = mb.on_press(move |s: &mut State| { s.onboarding.row = i; s.notice = None; crate::onboarding::open_model_pick(s, &pick_name); }); }
+            controls = controls.child(mb);
             if let Some(model) = model {
                 let effort = if kind == "session" { if s.draft_choice.effort.is_empty() { "default".into() } else { s.draft_choice.effort.clone() } } else { ob::effort_line(s, &name, &model) };
                 let editable = !ob::model_efforts(s, &model).is_empty() || (kind != "session" && ob::agent_effort(s, &name, &model).is_some()) || (kind == "session" && !s.draft_choice.effort.is_empty());
