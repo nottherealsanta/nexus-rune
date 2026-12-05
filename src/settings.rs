@@ -536,6 +536,15 @@ fn agent_connected(s: &State, model: &str) -> bool {
         .any(|p| p["id"] == provider && p["connected"] == true)
 }
 
+fn step_agent_effort(s: &mut State, name: &str, model: &str, by: i32) {
+    let levels = s.catalog.get(model).map(|m| m.efforts.clone()).unwrap_or_default();
+    let current = config_value(s, "agents.efforts").and_then(|v| v.get(name)).and_then(|v| v.get(model)).and_then(Value::as_str);
+    if levels.is_empty() { if current.is_some() { save_agent_effort(s, name, model, None); } return; }
+    let at = current.and_then(|v| levels.iter().position(|x| x == v)).map_or(0, |i| i + 1);
+    let next = if by > 0 { (at + 1) % (levels.len() + 1) } else { at.saturating_sub(1) };
+    if next != at { save_agent_effort(s, name, model, next.checked_sub(1).map(|i| levels[i].as_str())); }
+}
+
 fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
     let refs = agent_refs(s, kind, name);
     let label = if kind == "models" { "Models · one picked at random" } else { "Fallbacks · tried in order on failure" };
@@ -559,9 +568,15 @@ fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
         let current = config_value(s, "agents.efforts").and_then(|v| v.get(name)).and_then(|v| v.get(model)).and_then(Value::as_str);
         if !levels.is_empty() || current.is_some() {
             let n = name.to_owned(); let m = model.clone();
+            let down_n = n.clone(); let down_m = m.clone();
+            line = line.child(provider_button("‹".into(), format!("agent-effort-down-{name}-{model}"), t,
+                move |s| step_agent_effort(s, &down_n, &down_m, -1)));
             let value = current.map(str::to_owned).unwrap_or_else(|| agent_default_effort(s, name));
             line = line.child(provider_button(format!("effort {value}"), format!("agent-effort-{name}-{model}"), t,
                 move |s| { s.settings_data.insert("agent_picker", json!({"name":n, "kind":"effort", "model":m})); }));
+            let up_n = name.to_owned(); let up_m = model.clone();
+            line = line.child(provider_button("›".into(), format!("agent-effort-up-{name}-{model}"), t,
+                move |s| step_agent_effort(s, &up_n, &up_m, 1)));
         }
         if kind == "fallbacks" {
             for (mark, target) in [("↑", i.checked_sub(1)), ("↓", (i + 1 < refs.len()).then_some(i + 1))] {
@@ -900,13 +915,25 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
             }
         }
         "agents" => {
+            let selected = s.settings_data.get("agent_detail").and_then(Value::as_str);
+            if selected.is_none() { c = c.child(text("Subagents").font(BASE_MED).color(t.text).px(12.0)); }
             for a in s.settings_data.get("agents").map(|v| v["agents"].as_array().cloned().unwrap_or_default()).unwrap_or_default() {
                 let name = a["name"].as_str().unwrap_or_default();
-                c = c.child(col().key(name.to_owned()).w_full().px(12.0).py(8.0).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-                    .child(row().gap(8.0).child(text(a["name"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text))
-                        .child(text(format!("{} · {}", a["source"].as_str().unwrap_or(""), a["mode"].as_str().unwrap_or(""))).font(META).color(t.muted)))
-                    .child(text(a["description"].as_str().unwrap_or_default().to_owned()).font(META).color(t.muted).wrap())
-                    .child(agent_pool(s, name, "models", t)).child(agent_pool(s, name, "fallbacks", t)));
+                if !matches!(a["mode"].as_str(), Some("all" | "subagent")) { continue; }
+                if selected == Some(name) {
+                    c = c.child(provider_button("Back to Agents".into(), "agent-back".into(), t, |s| { s.settings_data.remove("agent_detail"); }))
+                        .child(text(name.to_owned()).font(TITLE).color(t.text).px(12.0))
+                        .child(text(a["description"].as_str().unwrap_or_default().to_owned()).font(META).color(t.muted).wrap().px(12.0))
+                        .child(agent_pool(s, name, "models", t)).child(agent_pool(s, name, "fallbacks", t));
+                } else if selected.is_none() {
+                    let pool = agent_refs(s, "models", name); let fallbacks = agent_refs(s, "fallbacks", name);
+                    let skipped = pool.iter().chain(&fallbacks).filter(|m| !agent_connected(s, m)).count();
+                    let mut summary = match pool.len() { 0 => "parent's model".to_owned(), 1 => pool[0].clone(), n => format!("{n} models") };
+                    if !fallbacks.is_empty() { summary.push_str(&format!(" · {} fallback{}", fallbacks.len(), if fallbacks.len() == 1 { "" } else { "s" })); }
+                    if skipped > 0 { summary.push_str(&format!(" · {skipped} skipped")); }
+                    let n = name.to_owned();
+                    c = c.child(provider_button(format!("{name} · {summary}"), format!("agent-row-{name}"), t, move |s| { s.settings_data.insert("agent_detail", json!(n)); }));
+                }
             }
         }
         "mcp" => return mcp_page(s, k, t),
@@ -973,7 +1000,7 @@ pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {
         pane = pane.child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(TITLE).color(t.text).px(12.0).key("title"));
         if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().px(12.0).pt(6.0).pb(20.0).key("note")); }
         if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, &current_id, k, t).key("page")); }
-        let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui").collect();
+        let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && !(current_id == "agents" && s.settings_data.contains_key("agent_detail"))).collect();
         let n = rows.len();
         for (i, r) in rows.into_iter().enumerate() {
             let id = r["id"].as_str().unwrap_or_default();

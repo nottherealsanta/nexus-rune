@@ -1357,11 +1357,18 @@ fn providers_page_shows_the_model_catalog_and_refreshes_it() {
 
 #[test]
 fn agent_effort_picker_shows_the_agent_default() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":3.2,"type":"tap","key":"agent-effort-scout-copilot/gpt-6-luna"}]"#;
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":2.8,"type":"tap","key":"agent-row-scout"},{"t":3.2,"type":"tap","key":"agent-effort-scout-copilot/gpt-6-luna"}]"#;
     let r = run_client("agents-effort", "1440x900", Some("s1"), Some(script), "4.2");
     assert!(r.keyed("agent-effort-pick-default"), "{:?}", r.texts());
     assert!(r.texts().contains(&"Agent default: high"), "{:?}", r.texts());
     assert!(r.keyed("agent-effort-pick-medium"), "{:?}", r.texts());
+}
+
+#[test]
+fn agent_effort_step_writes_the_override() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":2.8,"type":"tap","key":"agent-row-scout"},{"t":3.2,"type":"tap","key":"agent-effort-up-scout-copilot/gpt-6-luna"}]"#;
+    let r = run_client("agents-step", "1440x900", Some("s1"), Some(script), "4.2");
+    assert!(r.log.iter().any(|l| l == "PATCH /api/config"), "{:?}", r.log);
 }
 
 #[test]
