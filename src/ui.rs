@@ -60,6 +60,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut layer = Vec::new();
     crate::panes::switcher(s, k, t, &mut layer);
     crate::commands::palette(s, k, t, &mut layer);
+    crate::projects_overview::dialog(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
     crate::inspector_ui::dialog(s, k, t, &mut layer);
     crate::manager_ui::stage(s, k, t, (w, h), &mut layer);
@@ -208,7 +209,11 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         let _ = k;
         col().w(RAIL_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
             .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true)
-                .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "sidebar.projects", ev, tx)).child(tiles))
+                .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
+                    if ev.key == rune::Key::Left && !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift {
+                        crate::projects_overview::open(s); true
+                    } else { crate::commands::dispatch_context_key(s, "sidebar.projects", ev, tx) }
+                }).child(tiles))
             .child(col().key("foot").w_full().pb(8.0)
                 .child(foot(&ic::GAUGE, "Provider usage", "app.usage", false))
                 .child(foot(&ic::PLUS, "Add project", "project.add", false))

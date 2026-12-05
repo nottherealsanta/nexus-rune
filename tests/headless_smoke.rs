@@ -39,6 +39,14 @@ fn body(path: &str, _: &Deleted) -> Option<String> {
     })
 }
 
+fn overview_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(format!(r#"{{"watermark":{{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0}},"projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}},{{"id":"p2","name":"Hidden project","path":"/tmp/hidden","position":1,"status":"inactive","created":2.0}}],"sessions":[{SESSION}],"running":[],"approvals":[],"questions":[]}}"#)),
+        Some("/api/project/p2") => Some("{}".into()),
+        _ => body(path, d),
+    }
+}
+
 fn long_timeline_body(path: &str, d: &Deleted) -> Option<String> {
     if path.split('?').next() == Some("/api/session/s1/open") {
         let mut messages = vec![serde_json::json!({"id":"u1", "seq":1, "role":"user", "created":2.0, "parts":[{"type":"text","text":"Find the current turn"}]})];
@@ -405,6 +413,9 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
         .unwrap_or("/");
     let method = request.split_whitespace().next().unwrap_or("GET");
     log.lock().unwrap().push(format!("{method} {path}"));
+    if method == "PATCH" && path.starts_with("/api/project/") {
+        log.lock().unwrap().push(format!("PROJECT_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
+    }
     if method == "POST" && path == "/api/session" {
         log.lock().unwrap().push(format!("SESSION_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
     }
@@ -630,7 +641,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1497,6 +1508,17 @@ fn the_browser_step_shows_core_status_and_retry() {
 }
 
 // ------------------------------------------------------------------------------------------- manager
+
+#[test]
+fn projects_overview_reaches_and_restores_a_hidden_project() {
+    let before = run_client("overview-before", "1200x800", Some("s1"), None, "2.0");
+    assert!(!before.keyed("p2"), "inactive project must not appear on the rail");
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Projects overview"},{"t":2.6,"type":"key","name":"Enter"},{"t":3.3,"type":"key","name":"ArrowDown"},{"t":3.7,"type":"key","name":"ArrowDown"},{"t":4.1,"type":"key","name":"r"}]"#;
+    let r = run_client("overview-restore", "1200x800", Some("s1"), Some(script), "5.0");
+    assert!(r.texts().iter().any(|x| x.contains("Hidden project")), "{:?}", r.texts());
+    assert!(r.log.iter().any(|x| x == "PATCH /api/project/p2"), "{:?}", r.log);
+    assert!(r.log.iter().any(|x| x.contains("PROJECT_BODY") && x.contains("current")), "{:?}", r.log);
+}
 
 #[test]
 fn the_manager_dropdown_shows_the_caption_card_and_via_manager() {

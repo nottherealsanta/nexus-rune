@@ -62,6 +62,7 @@ pub struct State {
     pub resources: crate::resources::Resources,
     /// The read-only session inspector and its inline search and event-type filters.
     pub inspector: Option<crate::inspector::Inspector>,
+    pub projects_overview: Option<crate::projects_overview::Overview>,
     /// The first-run tour.
     pub onboarding: crate::onboarding::Onboarding,
     /// The Manager's desktop dropdown, its typed call and card.
@@ -201,6 +202,7 @@ impl State {
             manager: None,
             resources: Default::default(),
             inspector: None,
+            projects_overview: None,
             onboarding: Default::default(),
             manager_ui: Default::default(),
             recorder: Default::default(),
@@ -792,6 +794,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ptt_key_down(s, ev, tx) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
+        if s.projects_overview.take().is_some() { return true; }
         if s.manager_ui.consent.is_some() { crate::manager::consent_answer(s, false); return true; }
         if s.manager_ui.open { crate::manager::close(s); return true; }
         if s.onboarding.open && s.provider_detail.is_none() {

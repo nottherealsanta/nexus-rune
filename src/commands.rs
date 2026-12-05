@@ -197,7 +197,7 @@ const IMPLEMENTED: &[&str] = &[
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel",
     "manager.details_up", "manager.details_down", "manager.field_send", "manager.card_mic",
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "app.usage", "voice.dictate",
-    "project.add", "project.remove", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
+    "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
     "app.open_inspector", "session.open_inspector", "tool.open_inspector", "app.onboarding", "onboarding.back",
@@ -357,6 +357,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
                 Err(e) => s.notice = Some(format!("Could not pick a folder: {e}")),
             });
         }
+        "project.overview" => crate::projects_overview::open(s),
         "project.remove" => if let Some(p) = s.project.clone() {
             let name = s.model.projects.get(&p).map(|x| x.name.clone()).unwrap_or_default();
             s.confirm = Some(Confirm { title: "Remove project".into(), body: format!("Remove “{name}” from Nexus? Its sessions stay on disk; the folder is not deleted."),
