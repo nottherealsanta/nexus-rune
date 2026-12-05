@@ -728,7 +728,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1539,6 +1539,25 @@ fn provider_browser_sign_in_shows_link() {
     let r = run_client("auth-browser", "1440x900", Some("s1"), Some(script), "3.8");
     assert!(r.log.iter().any(|l| l.contains("AUTH_BODY") && l.contains("browser")), "{:?}", r.log);
     assert!(r.texts().contains(&"https://example.com/browser"), "{:?}", r.texts());
+}
+
+#[test]
+fn mcp_project_add_toggle_and_remove_call_project_endpoints() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"mcp"},{"t":2.4,"type":"tap","key":"mcp-add-p1"},{"t":2.8,"type":"tap","key":"mcp-address"},{"t":3.0,"type":"type","text":"https://example.com/mcp"},{"t":4.6,"type":"tap","key":"mcp-add-confirm"},{"t":5.3,"type":"tap","key":"mcp-toggle-example"},{"t":6.0,"type":"tap","key":"mcp-remove-example"},{"t":6.4,"type":"tap","key":"mcp-confirm-remove-example"}]"#;
+    let r = run_client("mcp-project", "1440x900", Some("s1"), Some(script), "7.1");
+    for expected in ["POST /api/project/p1/mcp", "PATCH /api/project/p1/mcp/example", "DELETE /api/project/p1/mcp/example"] {
+        assert!(r.log.iter().any(|l| l == expected), "missing {expected}: {:?}", r.log);
+    }
+    assert!(r.log.iter().any(|l| l.contains("MCP_BODY POST") && l.contains("https://example.com/mcp")), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l.contains("MCP_BODY PATCH") && l.contains("false")), "{:?}", r.log);
+}
+
+#[test]
+fn mcp_project_oauth_displays_the_sign_in_link() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"mcp"},{"t":2.5,"type":"tap","key":"mcp-open-p1-example"},{"t":3.1,"type":"tap","key":"mcp-login-example"}]"#;
+    let r = run_client("mcp-oauth", "1440x900", Some("s1"), Some(script), "3.8");
+    assert!(r.log.iter().any(|l| l == "POST /api/project/p1/mcp/example/login"), "{:?}", r.log);
+    assert!(r.texts().contains(&"https://example.com/auth"), "{:?}", r.texts());
 }
 
 #[test]
