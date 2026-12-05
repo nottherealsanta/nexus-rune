@@ -113,7 +113,7 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     let no_saved = saved.is_none();
     let carried: Vec<Tab> = s.layout.groups.iter().flat_map(|g| &g.tabs).filter(|t| match t {
         Tab::File(p) => first || (pending && s.editor.bufs.get(p).is_some_and(|b| b.dirty())),
-        Tab::Diff(_) => first,
+        Tab::Diff(..) => first,
         Tab::Session(id) if no_saved => s.model.sessions.get(id).is_some_and(|v| v.project_id == project && !v.archived),
         _ => false,
     }).cloned().collect();
