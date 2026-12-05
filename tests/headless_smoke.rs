@@ -82,6 +82,7 @@ fn ctx_body(path: &str, d: &Deleted) -> Option<String> {
             "skills": [{"name": "pdf", "state": "on", "locked": false, "description": "Make PDFs"}],
             "mcp": [{"server": "git", "state": "on", "locked": false, "tools": 3, "error": null}]}).to_string()),
         Some("/api/agent") => Some(r#"{"agents":[{"name":"build","mode":"primary"},{"name":"plan","mode":"primary"}]}"#.into()),
+        Some("/api/session") => Some(SESSION.into()),
         Some("/api/session/s1/switch-cost") => Some(r#"{"cache_lost":true,"reasons":["a different agent replaces the system prompt and tool definitions"],"cached_tokens":4321,"input_tokens":5000}"#.into()),
         _ => body(path, d),
     }
@@ -334,6 +335,9 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
         .unwrap_or("/");
     let method = request.split_whitespace().next().unwrap_or("GET");
     log.lock().unwrap().push(format!("{method} {path}"));
+    if method == "POST" && path == "/api/session" {
+        log.lock().unwrap().push(format!("SESSION_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
+    }
     if method == "DELETE" && (path.starts_with("/api/browser/tabs/") || path.starts_with("/api/bash/")) {
         if let Some(id) = path.trim_end_matches('/').rsplit('/').next() { deleted.lock().unwrap().insert(id.to_owned()); }
     }
@@ -972,6 +976,16 @@ fn draft_worktree_switch_replans_context() {
     let r = run_client("ctx-worktree", "1200x800", None, Some(script), "4.5");
     assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Worktree on")));
     assert!(r.log.iter().filter(|l| *l == "POST /api/draft/context").count() >= 2);
+}
+
+#[test]
+fn creating_a_session_sends_the_draft_worktree_choice() {
+    let script = r#"[{"t":1.2,"type":"key","name":"n","cmd":true},{"t":2.4,"type":"tap","key":"context-worktree-toggle"},{"t":3.2,"type":"tap","key":"composer"},{"t":3.7,"type":"type","text":"hello"},{"t":4.2,"type":"key","name":"Enter"},{"t":5.0,"type":"tap","key":"item-copilot/gpt-6-luna"},{"t":5.7,"type":"tap","key":"composer"},{"t":6.2,"type":"key","name":"Enter"}]"#;
+    let r = run_client("ctx-worktree-create", "1200x800", None, Some(script), "8");
+    let body = r.log.iter().find_map(|l| l.strip_prefix("SESSION_BODY ")).unwrap_or_else(|| panic!("session creation body: {:?}; {:?}", r.log, r.texts()));
+    let v: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(v["worktree"], true);
+    assert_eq!(v["project"], "p1");
 }
 
 #[test]
