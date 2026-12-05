@@ -664,7 +664,7 @@ pub fn ptt_key_down(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     if s.settings_confirm.as_deref() == Some("capture-ptt") {
         if ev.key == Key::Escape { s.settings_confirm = None; return true; }
         if let Some(chord) = crate::voice::chord(ev) {
-            if ev.mods.ctrl || ev.mods.alt || ev.mods.cmd || chord.starts_with('f') {
+            if ev.mods.ctrl || ev.mods.alt || ev.mods.cmd || matches!(ev.key, Key::Function(_)) {
                 s.voice.push_to_talk = Some(chord);
                 s.settings_confirm = None;
                 crate::settings::save_changed_prefs(s);
