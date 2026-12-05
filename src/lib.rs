@@ -29,9 +29,9 @@ use rune::{App, AppSpec, Chrome};
 pub fn start() {
     let spec = AppSpec {
         on_key: Some(app::on_key),
-        poll: Some(app::poll),
+        poll: Some(poll),
         min_size: Some((360.0, 480.0)),
-        ..AppSpec::new("Nexus", (1440.0, 900.0), || unreachable!(), app::view)
+        ..AppSpec::new("Nexus", (1440.0, 900.0), || unreachable!(), view)
     };
     let app = App::new(spec);
     let handle = app.handle();
@@ -45,3 +45,19 @@ pub fn start() {
     ios_scene::register();
     app.run();
 }
+
+#[cfg(target_os = "ios")]
+fn view(s: &app::State, cx: &mut rune::Cx<app::State>) -> rune::El {
+    ios_scene::VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    app::view(s, cx)
+}
+#[cfg(not(target_os = "ios"))]
+use app::view;
+
+#[cfg(target_os = "ios")]
+fn poll(s: &mut app::State, clock: f64, tx: &mut rune::Tx) -> bool {
+    ios_scene::POLLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    app::poll(s, clock, tx)
+}
+#[cfg(not(target_os = "ios"))]
+use app::poll;
