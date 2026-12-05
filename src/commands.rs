@@ -131,8 +131,12 @@ fn term(s: &State, t: &str) -> bool {
         "layout.split_multiple" => s.layout.groups.len() > 1,
         "project.can_move_up" => s.project.as_ref().is_some_and(|p| m.ordered_projects().first().is_some_and(|f| &f.id != p)),
         "project.can_move_down" => s.project.as_ref().is_some_and(|p| m.ordered_projects().last().is_some_and(|f| &f.id != p)),
-        "layout.has_left" | "layout.has_up" => s.layout.focused > 0,
-        "layout.has_right" | "layout.has_down" => s.layout.focused + 1 < s.layout.groups.len(),
+        "layout.has_left" => s.layout.has_neighbour(crate::layout::Dir::Left),
+        "layout.has_right" => s.layout.has_neighbour(crate::layout::Dir::Right),
+        "layout.has_up" => s.layout.has_neighbour(crate::layout::Dir::Up),
+        "layout.has_down" => s.layout.has_neighbour(crate::layout::Dir::Down),
+        "layout.can_join_right" => s.layout.has_neighbour(crate::layout::Dir::Right),
+        "layout.can_join_down" => s.layout.has_neighbour(crate::layout::Dir::Down),
         "panel.file" => crate::editor::active_path(s).is_some(),
         "editor.dirty" => crate::editor::active_path(s).and_then(|p| s.editor.bufs.get(&p).map(|b| b.dirty())).unwrap_or(false),
         "editor.markdown" => crate::editor::active_path(s).is_some_and(|p| crate::editor::is_markdown(&p)),
@@ -174,6 +178,7 @@ const IMPLEMENTED: &[&str] = &[
     "session.jump_latest", "copy.final_message", "overlay.close", "turn.unfold_all", "turn.load_older",
     "session.resources",
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
+    "layout.join_right", "layout.join_down",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
     "notifications.mark_all_read", "manager.header", "manager.open_session", "manager.card_dismiss", "app.usage", "voice.dictate",
@@ -221,11 +226,11 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "session.new" => app::start_new(s, tx),
         "session.switch" | "session.search" => crate::panes::open_switcher(s, tx),
         "session.tab_close" | "layout.tab_close" => {
-            let g = s.layout.focused;
+            let g = s.layout.focus_id();
             if let Some(t) = s.layout.focused().active { crate::layout::close(s, g, t); }
         }
         "session.tab_next" | "session.tab_prev" => {
-            let g = s.layout.focused;
+            let g = s.layout.focus_id();
             let n = s.layout.focused().tabs.len();
             if n > 0 {
                 let at = s.layout.focused().active.unwrap_or(0);
@@ -237,7 +242,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "editor.find" => crate::editor::open_find(s, tx),
         "editor.reload" => if let Some(p) = crate::editor::active_path(s) { crate::editor::reload(s, &p) },
         "editor.preview" => if let Some(p) = crate::editor::active_path(s) { s.toggle(&format!("source:{p}")); s.editor.find = None; },
-        "editor.close" => { let g = s.layout.focused; if let Some(t) = s.layout.focused().active { crate::layout::close(s, g, t); } }
+        "editor.close" => { let g = s.layout.focus_id(); if let Some(t) = s.layout.focused().active { crate::layout::close(s, g, t); } }
         "terminal.open" => crate::terminal::open(s, tx),
         "terminal.new" => crate::terminal::new_tab(s, tx),
         "terminal.rename" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::begin_rename(s, &t, tx) },
@@ -246,12 +251,18 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "terminal.copy" => if let Some(t) = crate::terminal::active_id(s).and_then(|t| s.terms.items.get(&t).map(|x| crate::terminal::plain(x.screen.vt()))) { tx.copy(t) },
         "layout.split_right" => crate::layout::split(s, false),
         "layout.split_down" => crate::layout::split(s, true),
+        "layout.join_right" => crate::layout::join(s, crate::layout::Dir::Right),
+        "layout.join_down" => crate::layout::join(s, crate::layout::Dir::Down),
         "layout.group_close" => crate::layout::close_group(s),
-        "layout.focus_left" | "layout.focus_up" => crate::layout::neighbour(s, -1, false),
-        "layout.focus_right" | "layout.focus_down" => crate::layout::neighbour(s, 1, false),
-        "layout.move_left" | "layout.move_up" => crate::layout::neighbour(s, -1, true),
-        "layout.move_right" | "layout.move_down" => crate::layout::neighbour(s, 1, true),
-        "layout.group_menu" => s.group_menu = Some(s.layout.focused),
+        "layout.focus_left" => crate::layout::focus_dir(s, crate::layout::Dir::Left),
+        "layout.focus_right" => crate::layout::focus_dir(s, crate::layout::Dir::Right),
+        "layout.focus_up" => crate::layout::focus_dir(s, crate::layout::Dir::Up),
+        "layout.focus_down" => crate::layout::focus_dir(s, crate::layout::Dir::Down),
+        "layout.move_left" => crate::layout::move_dir(s, crate::layout::Dir::Left),
+        "layout.move_right" => crate::layout::move_dir(s, crate::layout::Dir::Right),
+        "layout.move_up" => crate::layout::move_dir(s, crate::layout::Dir::Up),
+        "layout.move_down" => crate::layout::move_dir(s, crate::layout::Dir::Down),
+        "layout.group_menu" => s.group_menu = Some(s.layout.focus_id()),
         "sidebar.right.toggle" => s.right_open = !s.right_open,
         "notifications.open" => s.notifications_open = !s.notifications_open,
         "notifications.mark_all_read" => {

@@ -738,6 +738,27 @@ fn dragging_a_tab_to_a_body_edge_splits_it_into_its_own_group() {
 }
 
 #[test]
+fn dragging_a_tab_makes_a_nested_split() {
+    // Open two sessions in the first group, drag one to the right edge, open a third, then drag it to the
+    // right group's bottom edge: a column nested under a row (three groups in one tree).
+    let script = r#"[{"t":1.2,"type":"tap","key":"s3"},{"t":1.5,"type":"tap","key":"s4"},{"t":2.0,"type":"drag","x":650,"y":64,"dx":350,"dy":260,"dur":0.3},{"t":4.0,"type":"drag","x":650,"y":64,"dx":450,"dy":596,"dur":0.5}]"#;
+    let r = run_client("nested-split", "1200x800", Some("s1"), Some(script), "5.2");
+    let groups: Vec<&serde_json::Value> = r.elements.iter().filter(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("group-"))).collect();
+    assert_eq!(groups.len(), 3, "three groups in the nested layout: {groups:?}");
+    let rect = |e: &serde_json::Value| e["rect"].as_array().map(|r| (r[0].as_f64().unwrap_or_default(), r[1].as_f64().unwrap_or_default(), r[2].as_f64().unwrap_or_default(), r[3].as_f64().unwrap_or_default()));
+    let rects: Vec<_> = groups.iter().filter_map(|g| rect(g)).collect();
+    assert_eq!(rects.len(), 3, "every group reports a rectangle: {rects:?}");
+    // One group is a full-height left column; the other two sit above each other on the right.
+    let (left, right): (Vec<&(f64, f64, f64, f64)>, Vec<&(f64, f64, f64, f64)>) = rects.iter().partition(|r| r.0 < 500.0);
+    assert_eq!(left.len(), 1, "one full-height left group: {rects:?}");
+    assert_eq!(right.len(), 2, "two stacked right groups: {rects:?}");
+    assert!((right[0].0 - right[1].0).abs() < 1.0, "the nested groups share a left edge: {rects:?}");
+    assert!(right[0].1 < right[1].1, "one nested group is above the other: {rects:?}");
+    let dividers = r.elements.iter().filter(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("divider-"))).count();
+    assert_eq!(dividers, 2, "a row divider and a nested column divider");
+}
+
+#[test]
 fn the_new_session_view_previews_the_starting_context_core_planned() {
     let r = run_client("ctx-preview", "1200x800", None, Some(r#"[{"t":1.2,"type":"key","name":"n","cmd":true}]"#), "3.5");
     let t = r.texts();

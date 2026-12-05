@@ -70,7 +70,7 @@ pub struct State {
     /// The right sidebar (session info), the notifications list and the group menu.
     pub right_open: bool,
     pub notifications_open: bool,
-    pub group_menu: Option<usize>,
+    pub group_menu: Option<u32>,
     /// The Manager's state (`GET /api/manager`).
     pub manager: Option<Value>,
     /// Provider usage (`GET /api/usage`) while the popup is open, and dictation's microphone.
@@ -665,8 +665,7 @@ pub fn new_session(s: &mut State, project: String, first: Option<String>) {
 /// "New session": the current project's composer with no session open (NSH's new-session view).
 pub fn start_new(s: &mut State, tx: &mut Tx) {
     s.centre = Centre::Session;
-    let gi = s.layout.focused;
-    if let Some(g) = s.layout.groups.get_mut(gi) { g.active = None; }
+    s.layout.clear_active();
     s.model.select(None);
     s.notice = None;
     s.picker = None;

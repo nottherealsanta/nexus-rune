@@ -286,54 +286,75 @@ fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) ->
 
 fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     if s.centre == app::Centre::Settings { return crate::settings::view(s, k, t); }
-    let groups = &s.layout.groups;
-    let mut area = if s.layout.column { col() } else { row() }.grow(1.0).min_w(0.0).min_h(0.0).w_full();
-    for (gi, g) in groups.iter().enumerate() {
-        let focused = gi == s.layout.focused;
-        // A zero main size and an equal grow share the space evenly (flex-basis 0).
-        let base = if s.layout.column { col().h(0.0).w_full() } else { col().w(0.0).h_full() };
-        let mut c = base.key(format!("group-{}", g.id)).grow(1.0).min_w(0.0).min_h(0.0).fill(t.canvas)
-            .child(tab_strip(s, gi, k, t).key("strip"));
-        if s.group_menu == Some(gi) { c = c.child(group_menu(s, t).key("menu")); }
-        let gid = g.id;
-        let mut body = group_body(s, gi, k, t, dark).key("body")
-            .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, tx: &mut Tx| {
-                let hint = match (h.phase(), h.point()) {
-                    (rune::PayloadHoverPhase::Leave, _) | (_, None) => None,
-                    (_, Some(p)) => Some((gid, crate::layout::zone_at(p.x, p.y, p.w, p.h))),
-                };
-                if hint == s.drop_hint || (hint.is_none() && s.drop_hint.is_some_and(|(g, _)| g != gid)) { tx.live_only(); return; }
-                s.drop_hint = hint;
-            })
-            .on_payload_drop_as(move |s: &mut State, d: &crate::layout::TabDrag, p: rune::PointerEvent, tx: &mut Tx| {
-                s.drop_hint = None;
-                crate::layout::drop_tab(s, d, gid, Err(crate::layout::zone_at(p.x, p.y, p.w, p.h)), tx.mods().alt);
-            });
-        if let Some((hg, zone)) = s.drop_hint.filter(|(hg, _)| *hg == gid) {
-            let _ = hg;
-            let area = el().key("drop-zone").fill(t.accent.alpha(0.18)).border(1.0, t.accent);
-            body = body.child(match zone {
-                crate::layout::Zone::Left => area.pin(Some(0.0), Some(0.0), None, Some(0.0)).w_frac(0.5),
-                crate::layout::Zone::Right => area.pin(None, Some(0.0), Some(0.0), Some(0.0)).w_frac(0.5),
-                crate::layout::Zone::Top => area.pin(Some(0.0), Some(0.0), Some(0.0), None).h_frac(0.5),
-                crate::layout::Zone::Bottom => area.pin(Some(0.0), None, Some(0.0), Some(0.0)).h_frac(0.5),
-                crate::layout::Zone::Centre => area.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
-            });
-        }
-        c = c.child(body);
-        if groups.len() > 1 {
-            let side = if s.layout.column { [if gi > 0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0] } else { [0.0, 0.0, 0.0, if gi > 0 { 1.0 } else { 0.0 }] };
-            c = c.border_sides(side, t.border);
-            if !focused { c = c.on_any_press(move |s: &mut State, _, _, _| crate::layout::focus_group(s, gi)); }
-        }
-        area = area.child(c);
-    }
-    area
+    split_node(s, s.layout.root(), k, t, dark)
 }
 
-fn group_body(s: &State, gi: usize, k: &Kit, t: &Tokens, dark: bool) -> El {
-    let g = &s.layout.groups[gi];
-    let focused = gi == s.layout.focused;
+/// One tree node: a group box, or a split rendered as nestable two-pane dividers.
+fn split_node(s: &State, node: &crate::layout::Node, k: &Kit, t: &Tokens, dark: bool) -> El {
+    match node {
+        crate::layout::Node::Group(id) => group_box(s, *id, k, t, dark),
+        crate::layout::Node::Split { id, row, children, ratios } => build_split(s, *id, *row, children, ratios, 0, children.len(), k, t, dark),
+    }
+}
+
+fn build_split(s: &State, id: u32, row: bool, children: &[crate::layout::Node], ratios: &[f32], lo: usize, hi: usize, k: &Kit, t: &Tokens, dark: bool) -> El {
+    let first = split_node(s, &children[lo], k, t, dark);
+    if hi - lo == 1 { return first; }
+    let second = build_split(s, id, row, children, ratios, lo + 1, hi, k, t, dark);
+    let total: f32 = ratios[lo..hi].iter().sum();
+    let ratio = if total > 0.0 { ratios[lo] / total } else { 1.0 / (hi - lo) as f32 };
+    let min_first = crate::layout::needed(&children[lo], row);
+    let min_second: f32 = children[lo + 1..hi].iter().map(|c| crate::layout::needed(c, row)).sum();
+    let axis = if row { rune_kit::SplitAxis::Horizontal } else { rune_kit::SplitAxis::Vertical };
+    let index = lo;
+    rune_kit::SplitPane::new(axis, ratio, first, second)
+        .key(format!("split-{id}-{index}"))
+        .handle_key(format!("divider-{id}-{index}"))
+        .min_sizes(min_first, min_second)
+        .divider_color(t.border)
+        .active_color(t.accent)
+        .label("Resize groups")
+        .on_change(move |s: &mut State, r| s.layout.resize_split(id, index, r))
+        .build(k)
+}
+
+fn group_box(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
+    let focused = s.layout.is_focused(gid);
+    let mut c = col().key(format!("group-{gid}")).grow(1.0).w_full().h_full().min_w(0.0).min_h(0.0).fill(t.canvas)
+        .child(tab_strip(s, gid, k, t).key("strip"));
+    if s.group_menu == Some(gid) { c = c.child(group_menu(s, t).key("menu")); }
+    let mut body = group_body(s, gid, k, t, dark).key("body")
+        .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, tx: &mut Tx| {
+            let hint = match (h.phase(), h.point()) {
+                (rune::PayloadHoverPhase::Leave, _) | (_, None) => None,
+                (_, Some(p)) => Some((gid, crate::layout::zone_at(p.x, p.y, p.w, p.h))),
+            };
+            if hint == s.drop_hint || (hint.is_none() && s.drop_hint.is_some_and(|(g, _)| g != gid)) { tx.live_only(); return; }
+            s.drop_hint = hint;
+        })
+        .on_payload_drop_as(move |s: &mut State, d: &crate::layout::TabDrag, p: rune::PointerEvent, tx: &mut Tx| {
+            s.drop_hint = None;
+            crate::layout::drop_tab(s, d, gid, Err(crate::layout::zone_at(p.x, p.y, p.w, p.h)), tx.mods().alt);
+        });
+    if let Some((hg, zone)) = s.drop_hint.filter(|(hg, _)| *hg == gid) {
+        let _ = hg;
+        let area = el().key("drop-zone").fill(t.accent.alpha(0.18)).border(1.0, t.accent);
+        body = body.child(match zone {
+            crate::layout::Zone::Left => area.pin(Some(0.0), Some(0.0), None, Some(0.0)).w_frac(0.5),
+            crate::layout::Zone::Right => area.pin(None, Some(0.0), Some(0.0), Some(0.0)).w_frac(0.5),
+            crate::layout::Zone::Top => area.pin(Some(0.0), Some(0.0), Some(0.0), None).h_frac(0.5),
+            crate::layout::Zone::Bottom => area.pin(Some(0.0), None, Some(0.0), Some(0.0)).h_frac(0.5),
+            crate::layout::Zone::Centre => area.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+        });
+    }
+    c = c.child(body);
+    if !focused { c = c.on_any_press(move |s: &mut State, _, _, _| crate::layout::focus_group(s, gid)); }
+    c
+}
+
+fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
+    let Some(g) = s.layout.group(gid) else { return col(); };
+    let focused = s.layout.is_focused(gid);
     match g.active_tab() {
         Some(Tab::Session(id)) if focused || s.model.selected() == Some(id.as_str()) => col().grow(1.0).min_h(0.0).w_full()
             .child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
@@ -372,14 +393,17 @@ fn diff_tab(s: &State, path: &str, t: &Tokens) -> El {
 fn group_menu(s: &State, t: &Tokens) -> El {
     let item = |label: &'static str, cmd: &'static str| {
         let ok = crate::commands::by_id(cmd).map(|c| crate::commands::availability(s, c).is_ok()).unwrap_or(false);
-        el().key(label).h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label).opacity(if ok { 1.0 } else { 0.45 })
+        el().key(cmd).h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label).opacity(if ok { 1.0 } else { 0.45 })
             .child(text(label).font(BASE).color(t.text))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.group_menu = None; crate::commands::run(s, cmd, tx); })
     };
-    row().w_full().px(8.0).py(4.0).gap(4.0).fill(t.raised).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .child(item("Split right", "layout.split_right")).child(item("Split down", "layout.split_down"))
-        .child(item("Move left", "layout.move_left")).child(item("Move right", "layout.move_right"))
-        .child(item("Close tab", "layout.tab_close")).child(item("Close group", "layout.group_close"))
+    let mut menu = row().w_full().px(8.0).py(4.0).gap(4.0).fill(t.raised).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(item("Split right", "layout.split_right")).child(item("Split down", "layout.split_down"));
+    let can_join = |dir: crate::layout::Dir| s.layout.has_neighbour(dir);
+    if can_join(crate::layout::Dir::Right) { menu = menu.child(item("Join right", "layout.join_right")); }
+    if can_join(crate::layout::Dir::Down) { menu = menu.child(item("Join down", "layout.join_down")); }
+    menu.child(item("Close tab", "layout.tab_close"))
+        .child(item("Close group", "layout.group_close"))
 }
 
 fn m_term_title(s: &State, id: &str) -> String { s.terms.items.get(id).map_or_else(|| "Terminal".to_owned(), |t| t.name.clone()) }
@@ -395,10 +419,10 @@ fn terminal_status(s: &State, id: &str, looked_at: bool, t: &Tokens) -> El {
     }
 }
 
-fn tab_strip(s: &State, gi: usize, k: &Kit, t: &Tokens) -> El {
+fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens) -> El {
     let m = &s.model;
-    let g = &s.layout.groups[gi];
-    let focused = gi == s.layout.focused;
+    let Some(g) = s.layout.group(gid) else { return row(); };
+    let focused = s.layout.is_focused(gid);
     let mut tabs = row().gap(4.0).center_y().grow(1.0).shrink().min_w(0.0);
     for (ti, tab) in g.tabs.iter().enumerate() {
         let active = g.active == Some(ti);
@@ -419,7 +443,7 @@ fn tab_strip(s: &State, gi: usize, k: &Kit, t: &Tokens) -> El {
         };
         let key = match tab { Tab::Session(id) => id.clone(), Tab::File(p) => format!("f:{p}"), Tab::Diff(p) => format!("d:{p}"), Tab::Terminal(id) => format!("t:{id}") };
         let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };
-        let (drag_group, drag_tab, drop_gid) = (g.id, tab.clone(), g.id);
+        let (drag_group, drag_tab, drop_gid) = (gid, tab.clone(), gid);
         let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y()
             .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
             .border_sides([0.0, 0.0, if active && focused && s.layout.groups.len() > 1 { 2.0 } else { 0.0 }, 0.0], t.accent)
@@ -427,13 +451,13 @@ fn tab_strip(s: &State, gi: usize, k: &Kit, t: &Tokens) -> El {
                 .child(el().w(14.0).center().child(status))
                 .child(text(title).font(if active { BASE_MED } else { BASE }).color(if active { t.text } else { t.muted }).truncate().shrink().min_w(0.0))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                    crate::layout::activate(s, gi, ti);
+                    crate::layout::activate(s, gid, ti);
                     if let Some(k) = &focus_terminal { tx.focus(k.clone(), false); }
                 })
                 .drag_payload(crate::layout::TabDrag { group: drag_group, tab: drag_tab }))
             .child(el().w(24.0).h_full().center().role("button").label("Close tab")
                 .child(glyph(&ic::X, 14.0, t.muted))
-                .on_press(move |s: &mut State| crate::layout::close(s, gi, ti)))
+                .on_press(move |s: &mut State| crate::layout::close(s, gid, ti)))
             // Dragging a tab (Rune's in-app drag) and dropping one on it: before or after, by the half it lands on.
             .on_payload_drop_as(move |s: &mut State, d: &crate::layout::TabDrag, p: rune::PointerEvent, tx: &mut Tx| {
                 let at = if p.x > p.w / 2.0 { ti + 1 } else { ti };
@@ -447,17 +471,17 @@ fn tab_strip(s: &State, gi: usize, k: &Kit, t: &Tokens) -> El {
     }
     tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("New session")
         .child(glyph(&ic::PLUS, 14.0, t.muted))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.layout.focused = gi; app::start_new(s, tx); }));
-    let (end_gid, end_at) = (g.id, g.tabs.len());
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.layout.focus(gid); app::start_new(s, tx); }));
+    let (end_gid, end_at) = (gid, g.tabs.len());
     row().w_full().h(STRIP_H + 1.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
         .on_payload_drop_as(move |s: &mut State, d: &crate::layout::TabDrag, _: rune::PointerEvent, tx: &mut Tx| {
             crate::layout::drop_tab(s, d, end_gid, Ok(end_at), tx.mods().alt);
         })
         .child(tabs.key("tabs"))
         .child(el().key("more").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("Group menu")
-            .fill(if s.group_menu == Some(gi) { t.row_selected } else { rune::Color::TRANSPARENT })
+            .fill(if s.group_menu == Some(gid) { t.row_selected } else { rune::Color::TRANSPARENT })
             .child(text("⋯").font(BASE).color(t.muted))
-            .on_press(move |s: &mut State| { s.layout.focused = gi; s.group_menu = if s.group_menu == Some(gi) { None } else { Some(gi) }; }))
+            .on_press(move |s: &mut State| { s.layout.focus(gid); s.group_menu = if s.group_menu == Some(gid) { None } else { Some(gid) }; }))
 }
 
 // ----------------------------------------------------------------------------------------- timeline

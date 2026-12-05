@@ -1,6 +1,6 @@
 //! Tabs and groups (docs/layout.md, the manifest's `navigation.layout`): each group has its own tab
-//! strip and active tab; one group is focused and owns the composer. Rune keeps one split direction
-//! (side by side, or stacked) instead of NSH's nested tree.
+//! strip and active tab; one group is focused and owns the composer. The groups sit in a tree of
+//! row and column splits with draggable ratios, as NSH's `layout.ts` does.
 
 use std::collections::HashMap;
 
@@ -32,17 +32,402 @@ impl Group {
     pub fn active_tab(&self) -> Option<&Tab> { self.active.and_then(|i| self.tabs.get(i)) }
 }
 
+/// The layout tree: a leaf group or a row/column split with children and ratios (summing to 1).
+#[derive(Clone, Debug)]
+pub enum Node {
+    Group(u32),
+    Split { id: u32, row: bool, children: Vec<Node>, ratios: Vec<f32> },
+}
+
+/// A direction for focus and move commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir { Left, Right, Up, Down }
+
+impl Dir {
+    fn delta(self) -> (i8, i8) {
+        match self { Dir::Left => (-1, 0), Dir::Right => (1, 0), Dir::Up => (0, -1), Dir::Down => (0, 1) }
+    }
+}
+
+/// A rectangle in layout space, for geometric neighbour and drop calculations.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// The smallest a pane may be, in points (docs/layout.md; NSH's 200 x 120).
+pub const MIN_W: f32 = 200.0;
+pub const MIN_H: f32 = 120.0;
+
 #[derive(Clone, Debug)]
 pub struct Layout {
+    /// Every group, in tree order (pre-order), so existing tab code can walk them.
     pub groups: Vec<Group>,
-    pub focused: usize,
-    /// Groups stack top to bottom instead of side by side.
-    pub column: bool,
+    focus: u32,
+    root: Node,
     next_id: u32,
 }
 
 impl Default for Layout {
-    fn default() -> Self { Layout { groups: vec![Group { id: 1, ..Group::default() }], focused: 0, column: false, next_id: 2 } }
+    fn default() -> Self { Layout { groups: vec![Group { id: 1, ..Group::default() }], focus: 1, root: Node::Group(1), next_id: 2 } }
+}
+
+impl Layout {
+    pub fn root(&self) -> &Node { &self.root }
+    pub fn focus_id(&self) -> u32 { self.focus }
+    pub fn focused(&self) -> &Group { self.group(self.focus).unwrap_or(&self.groups[0]) }
+    pub fn group(&self, id: u32) -> Option<&Group> { self.groups.iter().find(|g| g.id == id) }
+    fn group_mut(&mut self, id: u32) -> Option<&mut Group> { self.groups.iter_mut().find(|g| g.id == id) }
+    pub fn is_focused(&self, id: u32) -> bool { self.focus == id }
+    pub fn focused_mut(&mut self) -> &mut Group {
+        let id = self.focus;
+        let i = self.groups.iter().position(|g| g.id == id).unwrap_or(0);
+        &mut self.groups[i]
+    }
+    pub fn sessions(&self) -> impl Iterator<Item = &str> {
+        self.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::Session(id) => Some(id.as_str()), _ => None })
+    }
+
+    /// Rebuild `groups` from the tree, drop stale groups and point `focus` at an existing group.
+    fn refresh(&mut self) {
+        let ids = groups_of(&self.root);
+        self.groups.retain(|g| ids.contains(&g.id));
+        for id in &ids {
+            if !self.groups.iter().any(|g| g.id == *id) { self.groups.push(Group { id: *id, ..Group::default() }); }
+        }
+        self.groups.sort_by_key(|g| ids.iter().position(|x| *x == g.id).unwrap_or(usize::MAX));
+        if !self.groups.iter().any(|g| g.id == self.focus) {
+            self.focus = self.groups.first().map_or(1, |g| g.id);
+        }
+    }
+
+    fn new_group(&mut self, tabs: Vec<Tab>, active: Option<usize>) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let active = if tabs.is_empty() { None } else { Some(active.unwrap_or(0).min(tabs.len() - 1)) };
+        self.groups.push(Group { id, tabs, active });
+        id
+    }
+
+    /// Focus a group by id; returns whether the focus changed.
+    pub fn focus(&mut self, id: u32) -> bool {
+        if self.group(id).is_none() { return false; }
+        let changed = self.focus != id;
+        self.focus = id;
+        changed
+    }
+
+    /// The focused group's active tab is cleared (the New session view).
+    pub fn clear_active(&mut self) { self.focused_mut().active = None; }
+
+    /// Add a group beside the focused one, showing its active tab. Returns the new group id.
+    pub fn split_group(&mut self, column: bool) -> Option<u32> {
+        let tab = self.focused().active_tab().cloned();
+        let side = if column { Zone::Bottom } else { Zone::Right };
+        self.split_with(self.focus, side, tab.into_iter().collect())
+    }
+
+    /// Add an empty group beside the focused one (a terminal opens in it).
+    pub fn split_empty(&mut self, column: bool) -> Option<u32> {
+        let side = if column { Zone::Bottom } else { Zone::Right };
+        self.split_with(self.focus, side, Vec::new())
+    }
+
+    /// Split `target` on `side`, putting `tabs` in the new group.
+    pub fn split_with(&mut self, target: u32, side: Zone, tabs: Vec<Tab>) -> Option<u32> {
+        let side = match side { Zone::Left | Zone::Right | Zone::Top | Zone::Bottom => side, Zone::Centre => Zone::Right };
+        let path = path_to(&self.root, target)?;
+        let id = self.new_group(tabs, Some(0));
+        let split_id = self.next_id;
+        self.next_id += 1;
+        let row = matches!(side, Zone::Left | Zone::Right);
+        let before = matches!(side, Zone::Left | Zone::Top);
+        let old = node_at(&self.root, &path).cloned()?;
+        let fresh = Node::Group(id);
+        let children = if before { vec![fresh, old] } else { vec![old, fresh] };
+        let next = Node::Split { id: split_id, row, children, ratios: vec![0.5, 0.5] };
+        self.root = normalize(replace_at(&self.root, &path, next));
+        self.focus = id;
+        self.refresh();
+        Some(id)
+    }
+
+    /// Take `tab` out of group `id`, dropping the group with its last tab (unless it is the last).
+    fn take(&mut self, id: u32, tab: &Tab) -> bool {
+        let Some(g) = self.group_mut(id) else { return false };
+        let Some(ti) = g.tabs.iter().position(|t| t == tab) else { return false };
+        g.tabs.remove(ti);
+        g.active = group_active(g, ti);
+        if g.tabs.is_empty() && self.groups.len() > 1 { self.remove_group(id); } else { self.refresh(); }
+        true
+    }
+
+    /// Drop a dragged tab on a strip at `index` (`copy` keeps the source, except a terminal).
+    pub fn drop_on_strip(&mut self, drag: &TabDrag, to: u32, index: usize, copy: bool) -> bool {
+        if self.group(to).is_none() { return false; }
+        let copy = copy && !matches!(drag.tab, Tab::Terminal(_)) && drag.group != to;
+        let mut index = index.min(self.group(to).map_or(0, |g| g.tabs.len()));
+        if let Some(at) = self.group(to).and_then(|g| g.tabs.iter().position(|t| *t == drag.tab)) {
+            let g = self.group_mut(to).unwrap();
+            let tab = g.tabs.remove(at);
+            if at < index { index -= 1; }
+            let index = index.min(g.tabs.len());
+            g.tabs.insert(index, tab);
+            g.active = Some(index);
+            if !copy && drag.group != to { self.take(drag.group, &drag.tab); }
+            if self.group(to).is_some() {
+                self.focus = to;
+                self.refresh();
+                return true;
+            }
+            return false;
+        }
+        if !copy && !self.take(drag.group, &drag.tab) { return false; }
+        let Some(g) = self.group_mut(to) else { return false };
+        index = index.min(g.tabs.len());
+        g.tabs.insert(index, drag.tab.clone());
+        g.active = Some(index);
+        self.focus = to;
+        self.refresh();
+        true
+    }
+
+    /// Drop a dragged tab on a group body: the middle moves it in; any edge splits that way.
+    pub fn drop_on_body(&mut self, drag: &TabDrag, to: u32, zone: Zone, copy: bool) -> bool {
+        if zone == Zone::Centre {
+            let end = self.group(to).map_or(0, |g| g.tabs.len());
+            return self.drop_on_strip(drag, to, end, copy);
+        }
+        let copy = copy && !matches!(drag.tab, Tab::Terminal(_));
+        let Some(fresh) = self.split_with(to, zone, vec![drag.tab.clone()]) else { return false };
+        if !copy { self.take(drag.group, &drag.tab); }
+        if self.group(fresh).is_some() {
+            self.focus = fresh;
+            self.refresh();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Close the focused group and its tabs; false for the last group.
+    pub fn close_focused_group(&mut self) -> bool {
+        if self.groups.len() < 2 { return false; }
+        self.remove_group(self.focus);
+        true
+    }
+
+    /// Remove a group, giving its space to the adjacent sibling; focus follows the space.
+    fn remove_group(&mut self, id: u32) {
+        let Some(path) = path_to(&self.root, id) else { return };
+        if path.is_empty() { return; }
+        let parent_path = &path[..path.len() - 1];
+        let idx = *path.last().unwrap();
+        let Some(Node::Split { id: parent_id, row, children, ratios }) = node_at(&self.root, parent_path).cloned() else { return };
+        if idx >= children.len() { return; }
+        let heir = if idx > 0 {
+            children.get(idx - 1).and_then(last_group)
+        } else {
+            children.get(idx + 1).and_then(first_group)
+        };
+        let mut kids = children;
+        let mut rs = ratios;
+        kids.remove(idx);
+        if idx < rs.len() { rs.remove(idx); }
+        let next = if kids.len() == 1 { kids.remove(0) } else { Node::Split { id: parent_id, row, children: kids, ratios: rs } };
+        self.root = normalize(replace_at(&self.root, parent_path, next));
+        if self.focus == id { self.focus = heir.unwrap_or_else(|| groups_of(&self.root).first().copied().unwrap_or(1)); }
+        self.refresh();
+    }
+
+    /// Move the focused group's active tab to its neighbour in `dir`; false when there is none.
+    pub fn move_toward(&mut self, dir: Dir) -> bool {
+        let Some(to) = self.neighbour(self.focus, dir) else { return false };
+        let Some(tab) = self.focused().active_tab().cloned() else { return false };
+        let from = self.focus;
+        let end = self.group(to).map_or(0, |g| g.tabs.len());
+        self.drop_on_strip(&TabDrag { group: from, tab }, to, end, false)
+    }
+
+    /// Join the focused group's tabs into its neighbour that way and close the split.
+    pub fn join(&mut self, dir: Dir) -> bool {
+        let Some(to) = self.neighbour(self.focus, dir) else { return false };
+        let from = self.focus;
+        let Some(src) = self.group(from).cloned() else { return false };
+        let active = src.active_tab().cloned();
+        let Some(dst) = self.group_mut(to) else { return false };
+        for t in src.tabs { if !dst.tabs.contains(&t) { dst.tabs.push(t); } }
+        if let Some(t) = active {
+            dst.active = dst.tabs.iter().position(|x| *x == t).or(dst.active);
+        }
+        self.remove_group(from);
+        if self.group(to).is_some() { self.focus = to; self.refresh(); true } else { false }
+    }
+
+    /// The nearest group in `dir`, by geometry: touching or past the edge, sharing some of its span.
+    pub fn neighbour(&self, id: u32, dir: Dir) -> Option<u32> {
+        let all = rects(&self.root, Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 });
+        let me = *all.get(&id)?;
+        let (dx, dy) = dir.delta();
+        let mut best: Option<(u32, f32, f32)> = None;
+        for (other, r) in all {
+            if other == id { continue; }
+            let (gap, shared) = match (dx, dy) {
+                (-1, 0) => (me.x - (r.x + r.w), overlap(me.y, me.y + me.h, r.y, r.y + r.h)),
+                (1, 0) => (r.x - (me.x + me.w), overlap(me.y, me.y + me.h, r.y, r.y + r.h)),
+                (0, -1) => (me.y - (r.y + r.h), overlap(me.x, me.x + me.w, r.x, r.x + r.w)),
+                _ => (r.y - (me.y + me.h), overlap(me.x, me.x + me.w, r.x, r.x + r.w)),
+            };
+            if gap < -0.001 || shared <= 0.001 { continue; }
+            if best.is_none_or(|(_, g, s)| gap < g - 0.001 || ((gap - g).abs() <= 0.001 && shared > s)) {
+                best = Some((other, gap, shared));
+            }
+        }
+        best.map(|(id, _, _)| id)
+    }
+
+    pub fn has_neighbour(&self, dir: Dir) -> bool { self.neighbour(self.focus, dir).is_some() }
+
+    /// A layout change from a divider drag: the ratio between child `index` and the rest of the split.
+    pub fn resize_split(&mut self, id: u32, index: usize, ratio: f32) {
+        let Some(split) = find_split_mut(&mut self.root, id) else { return };
+        let Node::Split { children, ratios, .. } = split else { return };
+        if index + 1 >= children.len() || !ratio.is_finite() { return; }
+        let pair: f32 = ratios[index..].iter().sum();
+        let after: f32 = ratios[index + 1..].iter().sum();
+        if pair <= 0.0 { return; }
+        let first = (ratio.clamp(0.01, 0.99) * pair).clamp(0.001, pair - 0.001);
+        let rest = pair - first;
+        ratios[index] = first;
+        if after > 0.0 {
+            let scale = rest / after;
+            for r in &mut ratios[index + 1..] { *r *= scale; }
+        }
+    }
+
+    /// The rectangle of every group in a `w` by `h` layout space.
+    pub fn rects(&self, w: f32, h: f32) -> HashMap<u32, Rect> {
+        rects(&self.root, Rect { x: 0.0, y: 0.0, w, h })
+    }
+}
+
+fn group_active(g: &Group, removed: usize) -> Option<usize> {
+    if g.tabs.is_empty() { None } else { Some(g.active.unwrap_or(0).min(removed.saturating_sub(1)).min(g.tabs.len() - 1)) }
+}
+
+fn overlap(a0: f32, a1: f32, b0: f32, b1: f32) -> f32 { (a1.min(b1) - a0.max(b0)).max(0.0) }
+
+fn groups_of(node: &Node) -> Vec<u32> {
+    match node {
+        Node::Group(id) => vec![*id],
+        Node::Split { children, .. } => children.iter().flat_map(groups_of).collect(),
+    }
+}
+
+fn first_group(node: &Node) -> Option<u32> { groups_of(node).first().copied() }
+fn last_group(node: &Node) -> Option<u32> { groups_of(node).last().copied() }
+
+fn path_to(node: &Node, id: u32) -> Option<Vec<usize>> {
+    match node {
+        Node::Group(g) => (*g == id).then(Vec::new),
+        Node::Split { children, .. } => {
+            for (i, c) in children.iter().enumerate() {
+                if let Some(mut p) = path_to(c, id) { p.insert(0, i); return Some(p); }
+            }
+            None
+        }
+    }
+}
+
+fn node_at<'a>(node: &'a Node, path: &[usize]) -> Option<&'a Node> {
+    let Some((&i, rest)) = path.split_first() else { return Some(node) };
+    match node { Node::Split { children, .. } => children.get(i).and_then(|c| node_at(c, rest)), Node::Group(_) => None }
+}
+
+fn replace_at(node: &Node, path: &[usize], next: Node) -> Node {
+    let Some((&i, rest)) = path.split_first() else { return next };
+    match node {
+        Node::Split { id, row, children, ratios } => {
+            let mut kids = children.clone();
+            if let Some(c) = kids.get(i) { kids[i] = replace_at(c, rest, next); }
+            Node::Split { id: *id, row: *row, children: kids, ratios: ratios.clone() }
+        }
+        Node::Group(_) => node.clone(),
+    }
+}
+
+fn find_split_mut<'a>(node: &'a mut Node, id: u32) -> Option<&'a mut Node> {
+    match node {
+        Node::Split { id: sid, .. } if *sid == id => Some(node),
+        Node::Split { children, .. } => children.iter_mut().find_map(|c| find_split_mut(c, id)),
+        Node::Group(_) => None,
+    }
+}
+
+/// Collapse one-child splits, merge a split into a parent of its direction, and repair ratios.
+fn normalize(node: Node) -> Node {
+    match node {
+        Node::Group(_) => node,
+        Node::Split { id, row, children, ratios } => {
+            let n = children.len();
+            let mut kids: Vec<Node> = Vec::new();
+            let mut rs: Vec<f32> = Vec::new();
+            for (i, c0) in children.into_iter().enumerate() {
+                let share = ratios.get(i).copied().unwrap_or(1.0 / n as f32);
+                let c = normalize(c0);
+                match c {
+                    Node::Split { row: r2, children: cc, ratios: rr, .. } if r2 == row => {
+                        for (j, g) in cc.into_iter().enumerate() { kids.push(g); rs.push(share * rr.get(j).copied().unwrap_or(0.0)); }
+                    }
+                    Node::Split { id: cid, row: r2, children: cc, ratios: rr } => {
+                        kids.push(Node::Split { id: cid, row: r2, children: cc, ratios: rr });
+                        rs.push(share);
+                    }
+                    g => { kids.push(g); rs.push(share); }
+                }
+            }
+            if kids.len() == 1 { return kids.remove(0); }
+            let total: f32 = rs.iter().copied().filter(|r| r.is_finite() && *r > 0.0).sum();
+            let ok = total > 0.0 && rs.iter().all(|r| r.is_finite() && *r > 0.0);
+            let rs = if ok { rs.into_iter().map(|r| r / total).collect() } else { kids.iter().map(|_| 1.0 / kids.len() as f32).collect() };
+            Node::Split { id, row, children: kids, ratios: rs }
+        }
+    }
+}
+
+fn rects(node: &Node, rect: Rect) -> HashMap<u32, Rect> {
+    fn walk(node: &Node, rect: Rect, out: &mut HashMap<u32, Rect>) {
+        match node {
+            Node::Group(id) => { out.insert(*id, rect); }
+            Node::Split { row, children, ratios, .. } => {
+                let total: f32 = ratios.iter().sum();
+                let total = if total > 0.0 { total } else { 1.0 };
+                let mut at = 0.0;
+                for (i, c) in children.iter().enumerate() {
+                    let share = ratios.get(i).copied().unwrap_or(0.0) / total;
+                    let r = if *row {
+                        Rect { x: rect.x + at * rect.w, y: rect.y, w: share * rect.w, h: rect.h }
+                    } else {
+                        Rect { x: rect.x, y: rect.y + at * rect.h, w: rect.w, h: share * rect.h }
+                    };
+                    at += share;
+                    walk(c, r, out);
+                }
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    walk(node, rect, &mut out);
+    out
+}
+
+/// What a node needs along an axis so that every group in it keeps the minimum.
+pub fn needed(node: &Node, horizontal: bool) -> f32 {
+    match node {
+        Node::Group(_) => if horizontal { MIN_W } else { MIN_H },
+        Node::Split { row, children, .. } => {
+            let parts = children.iter().map(|c| needed(c, horizontal));
+            if *row == horizontal { parts.sum() } else { parts.fold(0.0, f32::max) }
+        }
+    }
 }
 
 /// A tab being dragged: where it started and what it is (the payload of Rune's in-app drag).
@@ -56,10 +441,12 @@ pub struct TabDrag {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Zone { Centre, Left, Right, Top, Bottom }
 
-/// The zone under a point of a body `w` by `h`: the outer quarter of an edge splits, the rest moves in.
+/// The zone under a point of a body `w` by `h`: the nearest outer quarter of an edge splits, the rest moves in.
 pub fn zone_at(x: f32, y: f32, w: f32, h: f32) -> Zone {
     let (fx, fy) = (x / w.max(1.0), y / h.max(1.0));
-    if fx < 0.25 { Zone::Left } else if fx > 0.75 { Zone::Right } else if fy < 0.25 { Zone::Top } else if fy > 0.75 { Zone::Bottom } else { Zone::Centre }
+    let edges = [(Zone::Left, fx), (Zone::Right, 1.0 - fx), (Zone::Top, fy), (Zone::Bottom, 1.0 - fy)];
+    let (zone, d) = edges.into_iter().fold((Zone::Centre, f32::INFINITY), |a, b| if b.1 < a.1 { b } else { a });
+    if d < 0.25 { zone } else { Zone::Centre }
 }
 
 /// What files and diffs the open tabs show, read from Core.
@@ -67,127 +454,6 @@ pub fn zone_at(x: f32, y: f32, w: f32, h: f32) -> Zone {
 pub struct Docs {
     pub files: HashMap<String, Result<String, String>>,
     pub diffs: HashMap<String, Result<(String, String), String>>,
-}
-
-impl Layout {
-    pub fn focused(&self) -> &Group { &self.groups[self.focused.min(self.groups.len() - 1)] }
-    fn focused_mut(&mut self) -> &mut Group { let i = self.focused.min(self.groups.len() - 1); &mut self.groups[i] }
-    pub fn sessions(&self) -> impl Iterator<Item = &str> {
-        self.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::Session(id) => Some(id.as_str()), _ => None })
-    }
-
-    /// Add a group beside the focused one, showing its active tab; false at four groups.
-    pub fn split_group(&mut self, column: bool) -> bool {
-        if self.groups.len() >= 4 { return false; }
-        if self.groups.len() == 1 { self.column = column; }
-        let tab = self.focused().active_tab().cloned();
-        let id = self.next_id;
-        self.next_id += 1;
-        let at = self.focused + 1;
-        self.groups.insert(at, Group { id, tabs: tab.into_iter().collect(), active: Some(0) });
-        if self.groups[at].tabs.is_empty() { self.groups[at].active = None; }
-        self.focused = at;
-        true
-    }
-
-    /// Add an empty group after the focused one (a terminal opens in it); false at four groups.
-    pub fn split_empty(&mut self, column: bool) -> bool {
-        if !self.split_group(column) { return false; }
-        let g = &mut self.groups[self.focused];
-        g.tabs.clear();
-        g.active = None;
-        true
-    }
-
-    fn index_of(&self, id: u32) -> Option<usize> { self.groups.iter().position(|g| g.id == id) }
-
-    /// Take `tab` out of group `id`, dropping the group if that empties it (unless it is the last).
-    fn take(&mut self, id: u32, tab: &Tab) -> bool {
-        let Some(gi) = self.index_of(id) else { return false };
-        let g = &mut self.groups[gi];
-        let Some(ti) = g.tabs.iter().position(|t| t == tab) else { return false };
-        g.tabs.remove(ti);
-        g.active = if g.tabs.is_empty() { None } else { Some(g.active.unwrap_or(0).min(g.tabs.len() - 1).max(ti.saturating_sub(1)).min(g.tabs.len() - 1)) };
-        if g.tabs.is_empty() && self.groups.len() > 1 {
-            self.groups.remove(gi);
-            if self.focused >= gi { self.focused = self.focused.saturating_sub(1); }
-        }
-        true
-    }
-
-    /// Drop a dragged tab on a strip at `index` (a reorder inside its group, a move to another; `copy` leaves it
-    /// where it was, except a terminal, which one view serves). The tab becomes active in the target, which is focused.
-    pub fn drop_on_strip(&mut self, drag: &TabDrag, to: u32, index: usize, copy: bool) -> bool {
-        let Some(ti) = self.index_of(to) else { return false };
-        let copy = copy && !matches!(drag.tab, Tab::Terminal(_)) && drag.group != to;
-        let mut index = index.min(self.groups[ti].tabs.len());
-        // A tab the target already shows is moved within it, not duplicated.
-        if let Some(at) = self.groups[ti].tabs.iter().position(|t| *t == drag.tab) {
-            let g = &mut self.groups[ti];
-            let tab = g.tabs.remove(at);
-            if at < index { index -= 1; }
-            g.tabs.insert(index.min(g.tabs.len()), tab);
-            g.active = Some(index.min(g.tabs.len() - 1));
-            self.focused = ti;
-            if !copy && drag.group != to { self.take(drag.group, &drag.tab); self.focused = self.index_of(to).unwrap_or(0); }
-            return true;
-        }
-        if !copy && !self.take(drag.group, &drag.tab) { return false; }
-        let Some(ti) = self.index_of(to) else { return false };
-        let g = &mut self.groups[ti];
-        g.tabs.insert(index.min(g.tabs.len()), drag.tab.clone());
-        g.active = Some(index.min(g.tabs.len() - 1));
-        self.focused = ti;
-        true
-    }
-
-    /// Drop a dragged tab on a group's body: the middle moves it into the group; an edge splits a new group beside it
-    /// when the layout runs that way (one direction, up to four groups), else it moves in.
-    pub fn drop_on_body(&mut self, drag: &TabDrag, to: u32, zone: Zone, copy: bool) -> bool {
-        let (column, first) = match zone { Zone::Left => (false, true), Zone::Right => (false, false), Zone::Top => (true, true), Zone::Bottom => (true, false), Zone::Centre => (false, false) };
-        let can_split = zone != Zone::Centre && self.groups.len() < 4 && (self.groups.len() == 1 || self.column == column)
-            && !(self.groups.len() == 1 && self.groups[0].tabs.len() == 1 && drag.group == to && !copy);
-        if !can_split {
-            let end = self.index_of(to).map_or(0, |i| self.groups[i].tabs.len());
-            return self.drop_on_strip(drag, to, end, copy);
-        }
-        let copy = copy && !matches!(drag.tab, Tab::Terminal(_));
-        if !copy && !self.take(drag.group, &drag.tab) { return false; }
-        let Some(ti) = self.index_of(to) else { return false };
-        if self.groups.len() == 1 { self.column = column; }
-        let id = self.next_id;
-        self.next_id += 1;
-        let at = if first { ti } else { ti + 1 };
-        self.groups.insert(at, Group { id, tabs: vec![drag.tab.clone()], active: Some(0) });
-        self.focused = at;
-        true
-    }
-
-    /// Close the focused group and its tabs; false for the last group.
-    pub fn close_focused_group(&mut self) -> bool {
-        if self.groups.len() < 2 { return false; }
-        self.groups.remove(self.focused);
-        self.focused = self.focused.saturating_sub(1).min(self.groups.len() - 1);
-        true
-    }
-
-    /// Carry the focused tab into the neighbouring group; false when there is no neighbour.
-    pub fn move_active(&mut self, delta: isize) -> bool {
-        let to = self.focused as isize + delta;
-        if to < 0 || to as usize >= self.groups.len() { return false; }
-        let to = to as usize;
-        let from = self.focused;
-        let Some(ti) = self.groups[from].active else { return false };
-        let tab = self.groups[from].tabs.remove(ti);
-        let g = &mut self.groups[from];
-        g.active = if g.tabs.is_empty() { None } else { Some(ti.min(g.tabs.len() - 1)) };
-        let dest = &mut self.groups[to];
-        let at = dest.tabs.iter().position(|t| *t == tab).unwrap_or_else(|| { dest.tabs.push(tab); dest.tabs.len() - 1 });
-        dest.active = Some(at);
-        if self.groups[from].tabs.is_empty() { self.groups.remove(from); }
-        self.focused = if from < to && self.groups.len() < to + 1 { to - 1 } else { to.min(self.groups.len() - 1) };
-        true
-    }
 }
 
 /// Open a tab in the focused group (or show it where it already is there) and make it active.
@@ -216,18 +482,16 @@ pub fn drop_tab(s: &mut State, drag: &TabDrag, to: u32, at: Result<usize, Zone>,
 }
 
 /// Focus a group and one of its tabs.
-pub fn activate(s: &mut State, group: usize, tab: usize) {
-    if group >= s.layout.groups.len() { return; }
-    s.layout.focused = group;
-    if tab < s.layout.groups[group].tabs.len() { s.layout.groups[group].active = Some(tab); }
+pub fn activate(s: &mut State, group: u32, tab: usize) {
+    let Some(g) = s.layout.group_mut(group) else { return };
+    if tab < g.tabs.len() { g.active = Some(tab); }
+    s.layout.focus(group);
     s.centre = app::Centre::Session;
     follow(s);
 }
 
-pub fn focus_group(s: &mut State, group: usize) {
-    if group >= s.layout.groups.len() || s.layout.focused == group { return; }
-    s.layout.focused = group;
-    follow(s);
+pub fn focus_group(s: &mut State, group: u32) {
+    if s.layout.focus(group) { follow(s); }
 }
 
 /// The focused tab decides what is selected: a session tab selects its session (and loads it); a
@@ -250,14 +514,14 @@ fn follow(s: &mut State) {
 
 /// Close a tab; an emptied group closes too unless it is the last. A terminal tab ends its terminal (asking
 /// first while a command runs), and goes once Core has done it.
-pub fn close(s: &mut State, group: usize, tab: usize) {
-    if let Some(Tab::Terminal(id)) = s.layout.groups.get(group).and_then(|g| g.tabs.get(tab)).cloned() {
+pub fn close(s: &mut State, group: u32, tab: usize) {
+    if let Some(Tab::Terminal(id)) = s.layout.group(group).and_then(|g| g.tabs.get(tab)).cloned() {
         crate::terminal::request_close(s, &id);
         return;
     }
-    if let Some(Tab::File(path)) = s.layout.groups.get(group).and_then(|g| g.tabs.get(tab)).cloned() {
+    if let Some(Tab::File(path)) = s.layout.group(group).and_then(|g| g.tabs.get(tab)).cloned() {
         // Another group showing the same file keeps its buffer; the last tab asks first when there is unsaved text.
-        let shown_elsewhere = s.layout.groups.iter().enumerate().any(|(gi, g)| g.tabs.iter().enumerate().any(|(ti, t)| *t == Tab::File(path.clone()) && (gi, ti) != (group, tab)));
+        let shown_elsewhere = s.layout.groups.iter().any(|g| g.id != group && g.tabs.contains(&Tab::File(path.clone())));
         if !shown_elsewhere && !crate::editor::may_close(s, &path) { return; }
     }
     close_tab(s, group, tab);
@@ -266,27 +530,26 @@ pub fn close(s: &mut State, group: usize, tab: usize) {
 /// Close every tab of a file once the user agreed to discard its unsaved text.
 pub fn close_file(s: &mut State, path: &str) {
     let tab = Tab::File(path.to_owned());
-    while let Some((gi, ti)) = s.layout.groups.iter().enumerate().find_map(|(gi, g)| g.tabs.iter().position(|t| *t == tab).map(|ti| (gi, ti))) {
-        close_tab(s, gi, ti);
+    while let Some((gid, ti)) = s.layout.groups.iter().find_map(|g| g.tabs.iter().position(|t| *t == tab).map(|ti| (g.id, ti))) {
+        close_tab(s, gid, ti);
     }
     s.editor.bufs.remove(path);
 }
 
-fn close_tab(s: &mut State, group: usize, tab: usize) {
-    let Some(g) = s.layout.groups.get_mut(group) else { return };
+fn close_tab(s: &mut State, group: u32, tab: usize) {
+    let Some(g) = s.layout.group_mut(group) else { return };
     if tab >= g.tabs.len() { return; }
     g.tabs.remove(tab);
-    g.active = if g.tabs.is_empty() { None } else { Some(g.active.unwrap_or(0).min(g.tabs.len() - 1).max(tab.saturating_sub(1)).min(g.tabs.len() - 1)) };
+    g.active = group_active(g, tab);
     if g.tabs.is_empty() && s.layout.groups.len() > 1 {
-        s.layout.groups.remove(group);
-        s.layout.focused = s.layout.focused.min(s.layout.groups.len() - 1);
+        s.layout.remove_group(group);
     }
     follow(s);
 }
 
 /// Open a terminal tab; `below` puts it in a new group under the focused one.
 pub fn open_terminal(s: &mut State, id: &str, below: bool) {
-    if below && s.layout.groups.len() < 4 && !s.layout.focused().tabs.iter().any(|t| matches!(t, Tab::Terminal(_))) {
+    if below && !s.layout.focused().tabs.iter().any(|t| matches!(t, Tab::Terminal(_))) {
         s.layout.split_empty(true);
     }
     open(s, Tab::Terminal(id.to_owned()));
@@ -294,15 +557,16 @@ pub fn open_terminal(s: &mut State, id: &str, below: bool) {
 
 /// Focus the group that has `tab` and make it active there.
 pub fn show_tab(s: &mut State, tab: &Tab) {
-    let found = s.layout.groups.iter().enumerate().find_map(|(gi, g)| g.tabs.iter().position(|t| t == tab).map(|ti| (gi, ti)));
-    if let Some((gi, ti)) = found { activate(s, gi, ti); }
+    if let Some((gid, ti)) = s.layout.groups.iter().find_map(|g| g.tabs.iter().position(|t| t == tab).map(|ti| (g.id, ti))) {
+        activate(s, gid, ti);
+    }
 }
 
 /// A terminal ended: its tabs go, in every group.
 pub fn remove_terminal(s: &mut State, id: &str) {
     let tab = Tab::Terminal(id.to_owned());
-    while let Some((gi, ti)) = s.layout.groups.iter().enumerate().find_map(|(gi, g)| g.tabs.iter().position(|t| *t == tab).map(|ti| (gi, ti))) {
-        close_tab(s, gi, ti);
+    while let Some((gid, ti)) = s.layout.groups.iter().find_map(|g| g.tabs.iter().position(|t| *t == tab).map(|ti| (g.id, ti))) {
+        close_tab(s, gid, ti);
     }
     s.terms.items.remove(id);
     s.model.bump();
@@ -310,27 +574,30 @@ pub fn remove_terminal(s: &mut State, id: &str) {
 
 /// Close every tab of a session (it was deleted, or its tab's × was pressed in the focused group).
 pub fn close_session(s: &mut State, id: &str) {
-    let gi = s.layout.focused;
-    if let Some(ti) = s.layout.groups.get(gi).and_then(|g| g.tabs.iter().position(|t| *t == Tab::Session(id.to_owned()))) {
-        close(s, gi, ti);
+    let gid = s.layout.focus_id();
+    if let Some(ti) = s.layout.group(gid).and_then(|g| g.tabs.iter().position(|t| *t == Tab::Session(id.to_owned()))) {
+        close(s, gid, ti);
     }
 }
 
 /// Drop tabs whose session no longer exists.
 pub fn prune(s: &mut State) {
     let known = |t: &Tab| match t { Tab::Session(id) => s.model.sessions.contains_key(id), _ => true };
-    let mut groups = s.layout.groups.clone();
-    for g in &mut groups {
+    for g in &mut s.layout.groups {
         let active = g.active_tab().cloned();
         g.tabs.retain(known);
         g.active = active.and_then(|a| g.tabs.iter().position(|t| *t == a)).or(if g.tabs.is_empty() { None } else { Some(0) });
     }
-    s.layout.groups = groups;
+    let empty: Vec<u32> = s.layout.groups.iter().filter(|g| g.tabs.is_empty()).map(|g| g.id).collect();
+    for id in empty {
+        if s.layout.groups.len() > 1 { s.layout.remove_group(id); }
+    }
+    follow(s);
 }
 
 /// `layout.split_right` / `layout.split_down`: a new group beside the focused one, showing its tab.
 pub fn split(s: &mut State, column: bool) {
-    if !s.layout.split_group(column) {
+    if s.layout.split_group(column).is_none() {
         s.notice = Some("Too many groups for this window".into());
         return;
     }
@@ -344,17 +611,21 @@ pub fn close_group(s: &mut State) {
     if s.layout.close_focused_group() { follow(s); }
 }
 
-/// Move the focused tab to the neighbouring group (`layout.move_*`), or focus that group (`layout.focus_*`).
-pub fn neighbour(s: &mut State, delta: isize, carry: bool) {
-    let changed = if carry {
-        s.layout.move_active(delta)
-    } else {
-        let to = s.layout.focused as isize + delta;
-        let ok = to >= 0 && (to as usize) < s.layout.groups.len();
-        if ok { s.layout.focused = to as usize; }
-        ok
-    };
-    if changed { follow(s); }
+/// Move the focused tab toward a neighbour (`layout.move_*`), or focus that group (`layout.focus_*`).
+pub fn move_dir(s: &mut State, dir: Dir) {
+    if s.layout.move_toward(dir) { s.centre = app::Centre::Session; follow(s); }
+}
+
+pub fn focus_dir(s: &mut State, dir: Dir) {
+    if let Some(id) = s.layout.neighbour(s.layout.focus_id(), dir) {
+        s.layout.focus(id);
+        follow(s);
+    }
+}
+
+/// Join the focused group into its neighbour (`layout.join_*`).
+pub fn join(s: &mut State, dir: Dir) {
+    if s.layout.join(dir) { follow(s); }
 }
 
 fn load_peer(s: &mut State, id: String) {
@@ -398,84 +669,88 @@ mod tests {
 
     fn tabs(n: usize) -> Vec<Tab> { (0..n).map(|i| Tab::Session(format!("s{i}"))).collect() }
 
-    #[test]
-    fn split_move_and_close_keep_the_focused_group_in_bounds() {
-        let mut l = Layout::default();
-        l.groups[0].tabs = tabs(2);
-        l.groups[0].active = Some(1);
+    fn set_group(l: &mut Layout, id: u32, tabs: Vec<Tab>, active: usize) {
+        let g = l.group_mut(id).unwrap();
+        g.tabs = tabs;
+        g.active = Some(active);
+    }
 
-        assert!(l.split_group(false));
+    fn group_ids(l: &Layout) -> Vec<u32> { l.groups.iter().map(|g| g.id).collect() }
+
+    #[test]
+    fn split_nests_rows_and_columns_and_keeps_focus() {
+        let mut l = Layout::default();
+        set_group(&mut l, 1, tabs(2), 1);
+        let a = l.focus_id();
+        let b = l.split_group(false).expect("split right");
+        assert_eq!(l.focus_id(), b);
         assert_eq!(l.groups.len(), 2);
-        assert_eq!(l.focused, 1);
-        assert_eq!(l.groups[1].active_tab(), Some(&Tab::Session("s1".into())));
+        assert_eq!(l.group(b).unwrap().active_tab(), Some(&Tab::Session("s1".into())));
+        let c = l.split_group(true).expect("split down");
+        assert_eq!(l.focus_id(), c);
+        match &l.root {
+            Node::Split { row: true, children, .. } => assert!(matches!(children[1], Node::Split { row: false, .. }), "the right group split into a column"),
+            _ => panic!("the root is still the row split"),
+        }
+        assert_eq!(l.neighbour(c, Dir::Up), Some(b));
+        assert_eq!(l.neighbour(b, Dir::Down), Some(c));
+        assert_eq!(l.neighbour(b, Dir::Left), Some(a));
+        assert!(!l.has_neighbour(Dir::Right));
+    }
 
-        // A tab carried left into the group that already shows it leaves one group.
-        assert!(l.move_active(-1));
+    #[test]
+    fn moving_a_tab_up_and_down_the_tree_follows_the_target() {
+        let mut l = Layout::default();
+        set_group(&mut l, 1, tabs(3), 0);
+        let a = l.focus_id();
+        let b = l.split_group(false).unwrap();
+        set_group(&mut l, b, vec![Tab::Session("x".into())], 0);
+        l.focus(a);
+        l.group_mut(a).unwrap().active = Some(1);
+        assert!(l.move_toward(Dir::Right));
+        assert_eq!(l.focus_id(), b);
+        assert_eq!(l.group(b).unwrap().tabs, vec![Tab::Session("x".into()), Tab::Session("s1".into())]);
+        assert_eq!(l.group(a).unwrap().tabs, vec![Tab::Session("s0".into()), Tab::Session("s2".into())]);
+        l.focus(a);
+        l.group_mut(a).unwrap().active = Some(0);
+        assert!(l.move_toward(Dir::Right));
+        l.focus(a);
+        l.group_mut(a).unwrap().active = Some(0);
+        assert!(l.move_toward(Dir::Right));
         assert_eq!(l.groups.len(), 1);
-        assert_eq!(l.groups[0].tabs, tabs(2));
+        assert_eq!(l.groups[0].tabs.len(), 4);
+    }
 
-        assert!(l.split_group(true));
-        assert!(l.split_group(false));
-        assert_eq!(l.groups.len(), 3);
-        // A fourth group is allowed; a fifth is refused.
-        assert!(l.split_group(false));
-        assert!(!l.split_group(false));
-
+    #[test]
+    fn closing_a_group_collapses_the_split_and_focuses_the_heir() {
+        let mut l = Layout::default();
+        set_group(&mut l, 1, tabs(1), 0);
+        let a = l.focus_id();
+        let b = l.split_group(false).unwrap();
+        let c = l.split_group(true).unwrap();
+        assert_eq!(l.focus_id(), c);
         assert!(l.close_focused_group());
-        assert!(l.groups.len() < 4);
-        assert!(l.focused < l.groups.len());
+        assert_eq!(l.focus_id(), b, "focus follows the adjacent sibling");
+        assert_eq!(group_ids(&l), vec![a, b]);
+        assert!(l.close_focused_group());
+        assert_eq!(l.groups.len(), 1);
+        assert!(!l.close_focused_group());
     }
 
-    fn drag(group: u32, tab: &Tab) -> TabDrag { TabDrag { group, tab: tab.clone() } }
-    fn names(l: &Layout, g: usize) -> Vec<String> { l.groups[g].tabs.iter().map(|t| match t { Tab::Session(s) => s.clone(), _ => "?".into() }).collect() }
-
     #[test]
-    fn dragging_on_a_strip_reorders_within_and_moves_between_groups() {
+    fn closing_the_last_tab_of_a_group_removes_it_and_keeps_one_group() {
         let mut l = Layout::default();
-        l.groups[0].tabs = tabs(3);
-        l.groups[0].active = Some(0);
-        let t0 = Tab::Session("s0".into());
-        // s0 dropped at index 3 (the end) of its own strip.
-        assert!(l.drop_on_strip(&drag(1, &t0), 1, 3, false));
-        assert_eq!(names(&l, 0), ["s1", "s2", "s0"]);
-        assert_eq!(l.groups[0].active, Some(2));
-        // Into the middle: s0 before s2.
-        assert!(l.drop_on_strip(&drag(1, &t0), 1, 1, false));
-        assert_eq!(names(&l, 0), ["s1", "s0", "s2"]);
-
-        // Move s2 to a second group's strip; the source keeps the others.
-        l.split_group(false);
-        let (a, b) = (l.groups[0].id, l.groups[1].id);
-        l.groups[1].tabs = vec![Tab::Session("x".into())];
-        l.groups[1].active = Some(0);
-        let t2 = Tab::Session("s2".into());
-        assert!(l.drop_on_strip(&drag(a, &t2), b, 0, false));
-        assert_eq!(names(&l, 0), ["s1", "s0"]);
-        assert_eq!(names(&l, 1), ["s2", "x"]);
-        assert_eq!(l.focused, 1);
-        // Alt copies: the source keeps it, and a tab already there is only moved.
-        let t1 = Tab::Session("s1".into());
-        assert!(l.drop_on_strip(&drag(a, &t1), b, 2, true));
-        assert_eq!(names(&l, 0), ["s1", "s0"]);
-        assert_eq!(names(&l, 1), ["s2", "x", "s1"]);
+        set_group(&mut l, 1, tabs(1), 0);
+        let a = l.focus_id();
+        let b = l.split_group(false).unwrap();
+        let t = l.group(b).unwrap().tabs[0].clone();
+        assert!(l.take(b, &t));
+        assert_eq!(group_ids(&l), vec![a]);
+        assert_eq!(l.focus_id(), a);
     }
 
     #[test]
-    fn a_terminal_is_never_copied_and_an_emptied_group_goes() {
-        let mut l = Layout::default();
-        let term = Tab::Terminal("t1".into());
-        l.groups[0].tabs = vec![term.clone()];
-        l.groups[0].active = Some(0);
-        l.split_group(false);
-        l.groups[1].tabs = vec![Tab::Session("x".into())];
-        let (a, b) = (l.groups[0].id, l.groups[1].id);
-        assert!(l.drop_on_strip(&drag(a, &term), b, 0, true));
-        assert_eq!(l.groups.len(), 1, "the terminal moved (copy refused) and its group closed");
-        assert!(l.groups[0].tabs.contains(&term));
-    }
-
-    #[test]
-    fn body_zones_split_in_the_layouts_direction_and_the_middle_moves_in() {
+    fn body_zones_split_in_any_direction_and_the_middle_moves_in() {
         assert_eq!(zone_at(10.0, 50.0, 100.0, 100.0), Zone::Left);
         assert_eq!(zone_at(90.0, 50.0, 100.0, 100.0), Zone::Right);
         assert_eq!(zone_at(50.0, 10.0, 100.0, 100.0), Zone::Top);
@@ -483,17 +758,61 @@ mod tests {
         assert_eq!(zone_at(50.0, 50.0, 100.0, 100.0), Zone::Centre);
 
         let mut l = Layout::default();
-        l.groups[0].tabs = tabs(2);
-        l.groups[0].active = Some(0);
-        let a = l.groups[0].id;
-        // Dropping s1 on the right edge of its own group splits it off to the right.
-        assert!(l.drop_on_body(&drag(a, &Tab::Session("s1".into())), a, Zone::Right, false));
-        assert_eq!((names(&l, 0), names(&l, 1)), (vec!["s0".to_owned()], vec!["s1".to_owned()]));
-        assert!(!l.column);
-        // A top/bottom drop in a side-by-side layout is not a split Rune has: it moves in instead.
-        let (g0, g1) = (l.groups[0].id, l.groups[1].id);
-        assert!(l.drop_on_body(&drag(g1, &Tab::Session("s1".into())), g0, Zone::Bottom, false));
+        set_group(&mut l, 1, tabs(2), 0);
+        let a = l.focus_id();
+        let drag = TabDrag { group: a, tab: Tab::Session("s1".into()) };
+        assert!(l.drop_on_body(&drag, a, Zone::Bottom, false));
+        assert_eq!(l.groups.len(), 2);
+        let bottom = l.focus_id();
+        assert_eq!(l.group(a).unwrap().tabs, vec![Tab::Session("s0".into())]);
+        assert_eq!(l.group(bottom).unwrap().tabs, vec![Tab::Session("s1".into())]);
+        assert!(matches!(l.root, Node::Split { row: false, .. }));
+        // A left drop on the lower group nests a row split beside it.
+        set_group(&mut l, bottom, vec![Tab::Session("s1".into()), Tab::Session("s2".into())], 0);
+        let drag = TabDrag { group: bottom, tab: Tab::Session("s1".into()) };
+        let b = l.focus_id();
+        assert!(l.drop_on_body(&drag, b, Zone::Left, false));
+        assert_eq!(l.groups.len(), 3, "the source keeps its other tab");
+        assert_ne!(l.focus_id(), b, "the new split group takes the focus");
+        assert_eq!(l.group(b).unwrap().tabs, vec![Tab::Session("s2".into())]);
+        assert!(matches!(l.root, Node::Split { row: false, .. }));
+        match &l.root {
+            Node::Split { children, .. } => assert!(matches!(children[1], Node::Split { row: true, .. }), "nested row split under the column"),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_divider_drag_keeps_the_other_ratios_proportional() {
+        let mut l = Layout::default();
+        set_group(&mut l, 1, tabs(1), 0);
+        l.split_group(false).unwrap();
+        let split_id = match &l.root { Node::Split { id, .. } => *id, _ => panic!("split") };
+        l.resize_split(split_id, 0, 0.75);
+        match &l.root {
+            Node::Split { ratios, .. } => {
+                assert!((ratios[0] - 0.75).abs() < 1e-4, "{ratios:?}");
+                assert!((ratios[1] - 0.25).abs() < 1e-4, "{ratios:?}");
+            }
+            _ => panic!("split"),
+        }
+        let rects = l.rects(1000.0, 800.0);
+        let ids = group_ids(&l);
+        assert!((rects[&ids[0]].w - 750.0).abs() < 0.5);
+        assert!((rects[&ids[1]].x - 750.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn joining_moves_the_tabs_into_the_neighbour_and_closes_the_split() {
+        let mut l = Layout::default();
+        set_group(&mut l, 1, tabs(2), 0);
+        let a = l.focus_id();
+        let b = l.split_group(false).unwrap();
+        set_group(&mut l, b, vec![Tab::Session("x".into())], 0);
+        l.focus(a);
+        assert!(l.join(Dir::Right));
         assert_eq!(l.groups.len(), 1);
-        assert_eq!(names(&l, 0), ["s0", "s1"]);
+        assert_eq!(l.focus_id(), b);
+        assert_eq!(l.group(b).unwrap().tabs, vec![Tab::Session("x".into()), Tab::Session("s0".into()), Tab::Session("s1".into())]);
     }
 }
