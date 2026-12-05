@@ -59,23 +59,63 @@ mod imp {
         pub token: Option<String>,
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn home() -> PathBuf {
         if let Some(h) = std::env::var_os("NEXUS10_HOME") { return PathBuf::from(h); }
         let user = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         user.join(".nexus")
     }
 
+    fn at(url: &str, token: Option<String>) -> Daemon {
+        Daemon { url: url.trim().trim_end_matches('/').to_owned(), token: token.filter(|t| !t.is_empty()) }
+    }
+
+    /// `NEXUS_URL` (and optional `NEXUS_TOKEN`) points at a Core elsewhere: a simulator launch can pass them,
+    /// and so can a native app started from a script. No token is assumed.
+    fn env_core() -> Option<Daemon> {
+        let url = std::env::var("NEXUS_URL").ok().filter(|u| !u.trim().is_empty())?;
+        Some(at(&url, std::env::var("NEXUS_TOKEN").ok()))
+    }
+
+    /// iOS has no `daemon.json` to read: NSH asks for an address (or a pairing link) once and stores it. Rune
+    /// reads the same kind of saved address from a small `nexus-core.json` (`{url, token?}`): first beside the
+    /// executable (bundled by `nexus ios`), then the app's `Documents/nexus-core.json` (a Connect screen can
+    /// write this later). The token is optional because a phone normally reaches a Core bound off loopback.
+    #[cfg(target_os = "ios")]
+    fn saved_core() -> Option<Daemon> {
+        let mut paths = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() { paths.push(dir.join("nexus-core.json")); }
+        }
+        if let Some(home) = std::env::var_os("HOME") { paths.push(PathBuf::from(home).join("Documents").join("nexus-core.json")); }
+        for path in paths {
+            let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
+            let Some(url) = v.get("url").and_then(Value::as_str).filter(|u| !u.trim().is_empty()) else { continue };
+            let token = v.get("token").and_then(Value::as_str).map(str::to_owned);
+            return Some(at(url, token));
+        }
+        None
+    }
+
     /// `NEXUS_URL` points at a Core elsewhere (served without a token); otherwise `daemon.json`.
     pub fn daemon() -> Result<Daemon, String> {
-        if let Ok(url) = std::env::var("NEXUS_URL") {
-            return Ok(Daemon { url: url.trim_end_matches('/').to_owned(), token: None });
+        if let Some(d) = env_core() { return Ok(d); }
+        #[cfg(target_os = "ios")]
+        {
+            return saved_core().ok_or_else(|| {
+                "No Core address is configured. Bundle one with `nexus ios --core <address>`, or set NEXUS_URL.".to_owned()
+            });
         }
-        let path = home().join("daemon.json");
-        let raw = std::fs::read_to_string(&path).map_err(|_| format!("Core is not running (no {}); run `nexus daemon start`", path.display()))?;
-        let v: Value = serde_json::from_str(&raw).map_err(|e| format!("unreadable daemon.json: {e}"))?;
-        let url = v.get("url").and_then(Value::as_str).ok_or("daemon.json has no url")?.trim_end_matches('/').to_owned();
-        let token = v.get("token").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned);
-        Ok(Daemon { url, token })
+        #[cfg(not(target_os = "ios"))]
+        {
+            let path = home().join("daemon.json");
+            let raw = std::fs::read_to_string(&path).map_err(|_| format!("Core is not running (no {}); run `nexus daemon start`", path.display()))?;
+            let v: Value = serde_json::from_str(&raw).map_err(|e| format!("unreadable daemon.json: {e}"))?;
+            let url = v.get("url").and_then(Value::as_str).ok_or("daemon.json has no url")?;
+            let token = v.get("token").and_then(Value::as_str).map(str::to_owned);
+            Ok(at(url, token))
+        }
     }
 
     fn agent() -> ureq::Agent {

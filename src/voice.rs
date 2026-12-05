@@ -14,17 +14,17 @@ pub struct Voice {
     pub busy: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub struct Recorder {
     stream: rune_media::AudioInputStream,
     samples: std::sync::Arc<std::sync::Mutex<Vec<f32>>>,
     pub started: f64,
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
 pub struct Recorder { pub started: f64 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub fn start() -> Result<Recorder, String> {
     use std::sync::{Arc, Mutex};
     let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
@@ -39,12 +39,15 @@ pub fn start() -> Result<Recorder, String> {
 #[cfg(target_arch = "wasm32")]
 pub fn start() -> Result<Recorder, String> { Err("Dictation is not available in the browser build yet".into()) }
 
+#[cfg(target_os = "ios")]
+pub fn start() -> Result<Recorder, String> { Err("Dictation is not available on iOS yet".into()) }
+
 impl Recorder {
     /// The recorded samples and the device's rate.
     pub fn take(&self) -> (Vec<f32>, u32) {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         { (self.samples.lock().map(|v| v.clone()).unwrap_or_default(), self.stream.sample_rate()) }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         { (Vec::new(), 48_000) }
     }
 }

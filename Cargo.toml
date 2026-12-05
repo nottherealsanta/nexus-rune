@@ -23,7 +23,9 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "2", default-features = false, features = ["json"] }
 libc = "0.2"
-# Microphone capture for dictation, native only: Rune keeps its audio input private.
+# Microphone capture for dictation, native desktop only: Rune keeps its audio input private, and its iOS
+# audio input is not wired (dictation reports unavailable there).
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))'.dependencies]
 rune-media = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", default-features = false }
 
 # The iPad/iPhone idiom on iOS (Rune exposes no device-idiom API).
