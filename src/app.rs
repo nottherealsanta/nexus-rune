@@ -681,6 +681,7 @@ pub fn interrupt(s: &mut State) {
 pub fn new_session(s: &mut State, project: String, first: Option<String>) {
     if first.is_some() { s.sending = true; s.draft.clear(); }
     let mut body = json!({"project": project});
+    if s.draft_ctx.worktree { body["worktree"] = json!(true); }
     if !s.draft_ctx.disabled.is_empty() { body["disabled_tools"] = json!(s.draft_ctx.disabled); }
     let d = &s.draft_choice;
     if !d.agent.is_empty() { body["agent"] = json!(d.agent); }

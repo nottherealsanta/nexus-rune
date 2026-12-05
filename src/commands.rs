@@ -195,7 +195,7 @@ const IMPLEMENTED: &[&str] = &[
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel",
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "app.usage", "voice.dictate",
     "project.add", "project.remove", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
-    "terminal.acquire", "terminal.release", "terminal.copy", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push",
+    "terminal.acquire", "terminal.release", "terminal.copy", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
     "app.open_inspector", "session.open_inspector", "tool.open_inspector", "app.onboarding", "onboarding.back",
     "inspector.view_timing", "inspector.view_conversation", "inspector.view_steps", "inspector.view_requests",
@@ -327,7 +327,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             s.ui_version += 1;
         }
         "git.refresh" => crate::panes::load_git(s),
-        "git.commit" | "git.switch" | "git.branch_create" | "git.branch_delete" | "git.branch_delete_force" | "git.fetch" | "git.pull" | "git.push" => crate::git_actions::command(s, id, tx),
+        "git.commit" | "git.switch" | "git.branch_create" | "git.branch_delete" | "git.branch_delete_force" | "git.fetch" | "git.pull" | "git.push" | "git.discard" => crate::git_actions::command(s, id, tx),
         "project.status.current" | "project.status.passive" | "project.status.inactive" => if let Some(p) = s.project.clone() {
             let status = id.rsplit('.').next().unwrap_or("current");
             net::send(&s.handle, "PATCH", format!("/api/project/{p}"), Some(json!({"status": status})), report);

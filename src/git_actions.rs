@@ -39,7 +39,7 @@ pub fn title(action: &str) -> String {
 /// The request body of a confirmed action.
 pub fn body(job: &Job) -> Value {
     let mut b = json!({"action": job.action, "confirmed_live": job.live});
-    if let Some(v) = &job.value { b["value"] = json!(v); }
+    if let Some(v) = &job.value { if job.action == "discard" { b["paths"] = json!([v]); } else { b["value"] = json!(v); } }
     if job.action == "branch_delete_force" { b["force_confirmed"] = json!(true); }
     b
 }
@@ -50,6 +50,7 @@ pub fn confirm_text(action: &str, value: Option<&str>, upstream: Option<(&str, &
         ("push", Some((remote, branch)), _) => format!("Set upstream to {remote}/{branch}\n"),
         ("branch_delete_force", _, Some(v)) => format!("{v} (force delete; unmerged commits may be lost)\n"),
         ("commit", _, Some(v)) => format!("Commit staged changes: {v}\n"),
+        ("discard", _, Some(v)) => format!("Discard changes to {v}? This cannot be undone.\n"),
         (_, _, Some(v)) => format!("{v}\n"),
         _ => String::new(),
     };
@@ -106,6 +107,7 @@ pub fn command(s: &mut State, id: &str, tx: &mut Tx) {
             tx.focus("git-input", false);
         }
         "fetch" | "pull" | "push" => confirm_action(s, action, None),
+        "discard" => { if let Some(path) = s.git.selected.clone() { confirm_action(s, action, Some(path)); } }
         _ => {}
     }
 }
@@ -161,6 +163,8 @@ mod tests {
         let force = Job { action: "branch_delete_force".into(), value: Some("old".into()), live: vec![] };
         assert_eq!(body(&force)["force_confirmed"], true);
         assert!(body(&Job { action: "fetch".into(), value: None, live: vec![] }).get("value").is_none());
+        assert_eq!(body(&Job { action: "discard".into(), value: Some("a.txt".into()), live: vec![] }), json!({"action":"discard", "paths":["a.txt"], "confirmed_live":[]}));
+        assert!(confirm_text("discard", Some("a.txt"), None, &[], &[]).contains("This cannot be undone"));
     }
 
     #[test]

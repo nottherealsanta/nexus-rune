@@ -74,7 +74,8 @@ fn rail_body(path: &str, d: &Deleted) -> Option<String> {
 fn ctx_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/draft/context") => Some(serde_json::json!({"used": 13425, "window": 1_000_000,
-            "parts": {"instructions": 900, "instruction_file": 300, "tools": 4000, "skills": 120, "mcp": 80},
+            "parts": {"instructions": 900, "instruction_file": 300, "tools": 4000, "skills": 120, "mcp": 80, "worktree": 40},
+            "worktree": {"available": true, "notice": "Use a new worktree."},
             "details": {"system_prompt": "You are Nexus, the coding agent.", "instruction_file": {"path": "/tmp/nexus-rune-smoke/AGENTS.md", "status": "loaded", "content": "Project rules"}},
             "tool_info": {"read": {"description": "Read a file."}, "bash": {"description": "Run a shell command."}},
             "tools": ["read", "bash"],
@@ -963,6 +964,14 @@ fn switching_a_tool_in_the_draft_asks_core_again_and_shows_it_off() {
     assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("bash off")));
     let asked = r.log.iter().filter(|l| *l == "POST /api/draft/context").count();
     assert!(asked >= 2, "the changed draft is asked again: {asked}");
+}
+
+#[test]
+fn draft_worktree_switch_replans_context() {
+    let script = r#"[{"t":1.2,"type":"key","name":"n","cmd":true},{"t":2.4,"type":"tap","key":"context-worktree-toggle"}]"#;
+    let r = run_client("ctx-worktree", "1200x800", None, Some(script), "4.5");
+    assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Worktree on")));
+    assert!(r.log.iter().filter(|l| *l == "POST /api/draft/context").count() >= 2);
 }
 
 #[test]

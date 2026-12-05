@@ -268,6 +268,7 @@ pub struct GitChange {
 #[derive(Default)]
 pub struct Git {
     pub project: Option<String>,
+    pub selected: Option<String>,
     pub data: Option<Result<(String, String, Vec<GitChange>), String>>,
     pub open: HashSet<String>,
     /// The checkout's branches and the remote a first push would set as upstream (`GET …/git`).
@@ -335,7 +336,8 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
                         .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx))))
                 .child(row().key("git-actions").w_full().px(8.0).pb(8.0).gap(2.0).flex_wrap()
                     .child(act("Commit", "git.commit")).child(act("New branch", "git.branch_create"))
-                    .child(act("Fetch", "git.fetch")).child(act("Pull", "git.pull")).child(act("Push", "git.push")));
+                    .child(act("Fetch", "git.fetch")).child(act("Pull", "git.pull")).child(act("Push", "git.push"))
+                    .child(act("Discard", "git.discard")));
             if changes.is_empty() {
                 c = c.child(text(ui_text("git.empty", &[])).font(META).color(t.muted).px(8.0).key("empty"));
             } else {
@@ -368,14 +370,15 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
                             let mark = match g { "Staged" => ch.status.chars().next(), "Untracked" => Some('?'), _ => ch.status.chars().nth(1) }.unwrap_or(' ');
                             let (open_path, act_path) = (ch.path.clone(), ch.path.clone());
                             let action = if g == "Staged" { "unstage" } else { "stage" };
-                            c = c.child(row().key(format!("{g}-{}", ch.path)).w_full().h(28.0).pl(20.0).pr(4.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover)
+                            let selected = s.git.selected.as_deref() == Some(ch.path.as_str());
+                            c = c.child(row().key(format!("{g}-{}", ch.path)).w_full().h(28.0).pl(20.0).pr(4.0).gap(8.0).center_y().radius(3.0).fill(if selected { t.row_selected } else { t.panel }).hover_fill(t.hover)
                                 .role("button").label(format!("Open diff of {}", ch.path))
                                 .child(el().w(12.0).center().child(text(mark.to_string()).font(META).color(t.muted)))
                                 .child(text(ch.path.clone()).font(BASE).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0))
                                 .child(el().key("act").size(22.0, 22.0).center().radius(3.0).hover_fill(t.row_selected).role("button").label(crate::rows::capitalise(action)).help(crate::rows::capitalise(action))
                                     .child(text(if action == "stage" { "+" } else { "−" }).font(BASE).color(t.muted))
                                     .on_press(move |s: &mut State| git_action(s, action, act_path.clone())))
-                                .on_press(move |s: &mut State| crate::layout::open(s, crate::layout::Tab::Diff(open_path.clone()))));
+                                .on_press(move |s: &mut State| { s.git.selected = Some(open_path.clone()); crate::layout::open(s, crate::layout::Tab::Diff(open_path.clone())); }));
                         }
                     }
                 }

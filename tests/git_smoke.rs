@@ -115,3 +115,12 @@ fn the_commit_dialog_and_the_branch_picker_render() {
     let t = texts(&els);
     assert!(t.contains(&"feature") && t.contains(&"current") && !t.contains(&"origin/main"), "{t:?}");
 }
+
+#[test]
+fn discard_selected_file_asks_before_sending() {
+    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":4.0,"type":"tap","key":"folder-./"},{"t":5.0,"type":"tap","key":"Staged-a.txt"},{"t":6.0,"type":"tap","key":"git.discard"},{"t":7.0,"type":"tap","key":"ok"}]"#;
+    let (_, reqs) = run("git-discard", script, "9");
+    let post = reqs.iter().find(|r| r.0 == "POST /api/project/p1/git/action").expect("discard sent");
+    assert!(post.1.contains("idempotency-key: rune-"));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&post.2).unwrap(), serde_json::json!({"action":"discard","paths":["a.txt"],"confirmed_live":["s3"]}));
+}
