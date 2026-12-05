@@ -357,7 +357,7 @@ fn build_split(s: &State, id: u32, row: bool, children: &[crate::layout::Node], 
         .divider_color(t.border)
         .active_color(t.accent)
         .label("Resize groups")
-        .on_change(move |s: &mut State, r| s.layout.resize_split(id, index, r))
+        .on_change(move |s: &mut State, r| { s.layout.resize_split(id, index, r); crate::layout_store::save(s); })
         .build(k)
 }
 

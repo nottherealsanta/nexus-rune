@@ -500,6 +500,13 @@ pub struct Docs {
 
 /// Open a tab in the focused group (or show it where it already is there) and make it active.
 pub fn open(s: &mut State, tab: Tab) {
+    if let Tab::Session(id) = &tab {
+        if let Some(session) = s.model.sessions.get(id) {
+            let project = session.project_id.clone();
+            let directory = if session.directory.is_empty() { s.model.projects.get(&project).map(|p| p.path.clone()).unwrap_or_default() } else { session.directory.clone() };
+            crate::layout_store::switch(s, &project, &directory);
+        }
+    }
     s.centre = app::Centre::Session;
     let g = s.layout.focused_mut();
     let at = match g.tabs.iter().position(|t| *t == tab) {
@@ -538,7 +545,7 @@ pub fn focus_group(s: &mut State, group: u32) {
 
 /// The focused tab decides what is selected: a session tab selects its session (and loads it); a
 /// file or diff tab reads its text. A group without tabs is the new-session view.
-fn follow(s: &mut State) {
+pub(crate) fn follow(s: &mut State) {
     match s.layout.focused().active_tab().cloned() {
         Some(Tab::Session(id)) => app::select_session(s, id),
         Some(Tab::File(path)) => { if !s.docs.files.contains_key(&path) { load_file(s, path); } }
@@ -552,6 +559,7 @@ fn follow(s: &mut State) {
     s.peers.retain(|id, _| s.layout.groups.iter().any(|g| g.active_tab() == Some(&Tab::Session(id.clone()))));
     crate::terminal::sync(s);
     crate::editor::forget_unused(s);
+    crate::layout_store::save(s);
 }
 
 /// Close a tab; an emptied group closes too unless it is the last. A terminal tab ends its terminal (asking
@@ -686,9 +694,13 @@ fn load_peer(s: &mut State, id: String) {
 
 pub fn load_file(s: &mut State, path: String) {
     let Some(project) = s.project.clone() else { return };
+    let generation = crate::layout_store::generation(s);
     let mut q = format!("/api/project/{project}/file?path={}", crate::panes::encode(&path));
     if let Some(sid) = s.model.selected() { q.push_str(&format!("&session={sid}")); }
     net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
+        if crate::layout_store::generation(s) != generation || s.project.as_ref() != Some(&project)
+            || !s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::File(path.clone())))
+            || s.editor.bufs.get(&path).is_some_and(|b| b.dirty()) { return; }
         crate::editor::loaded(s, path.clone(), &r);
         s.docs.files.insert(path, r.map(|v| v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned()));
         s.model.bump();
