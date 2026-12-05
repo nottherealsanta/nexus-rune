@@ -20,25 +20,8 @@ fn cmd(label: impl Into<String>, key: impl Into<String>, active: bool, cmd: &'st
 }
 
 fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let id = match &ev.key {
-        Key::Escape => { crate::inspector::close(s); return true; }
-        Key::Enter => "inspector.expand",
-        Key::Text(c) if !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd => match c.as_str() {
-            "1" => "inspector.view_timing", "2" => "inspector.view_conversation", "3" => "inspector.view_steps",
-            "4" => "inspector.view_requests", "5" => "inspector.view_raw", "6" => "inspector.view_questions",
-            "r" => "inspector.refresh", "w" => "inspector.live_toggle", "[" => "inspector.session_prev",
-            "]" => "inspector.session_next", "/" => "inspector.search", "f" => "inspector.filter_kind",
-            "s" => "inspector.filter_status", "t" => "inspector.filter_type", "x" => "inspector.filter_clear",
-            "j" => "inspector.select_next", "k" => "inspector.select_prev", "e" => "inspector.load_full",
-            "n" => "inspector.older", "p" => "inspector.newer", "c" => "inspector.copy",
-            "i" => "inspector.cache_info", "=" | "+" => "inspector.zoom_in", "-" => "inspector.zoom_out",
-            "h" => "inspector.pan_left", "l" => "inspector.pan_right", "z" => "inspector.fit",
-            _ => return false,
-        },
-        _ => return false,
-    };
-    crate::inspector::command(s, id, tx);
-    true
+    if ev.key == Key::Escape { crate::inspector::close(s); return true; }
+    crate::commands::dispatch_context_key(s, "inspector", ev, tx)
 }
 
 fn session_label(i: &Inspector, id: &str) -> String {

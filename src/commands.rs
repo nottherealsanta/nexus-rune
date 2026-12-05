@@ -386,6 +386,21 @@ fn report(s: &mut State, r: Result<Value, String>, _: &mut Tx) {
     if let Err(e) = r { s.notice = Some(e); }
 }
 
+/// The manifest command bound to a key in one `key_context` (its `nsh` key or aliases).
+pub fn binding_for(context: &str, ev: &KeyEvent) -> Option<&'static Cmd> {
+    all().iter().find(|c| c.context == context && c.key.iter().chain(&c.aliases).any(|k| chord_matches(k, ev)))
+}
+
+/// Dispatch a key against one manifest context's `nsh` bindings. Used by overlays whose keys are
+/// scoped by the manifest (the inspector), so the manifest stays the one source of the key map.
+pub fn dispatch_context_key(s: &mut State, context: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(c) = binding_for(context, ev) else { return false; };
+    if !implemented(&c.id) { return false; }
+    let id = c.id.clone();
+    run(s, &id, tx);
+    true
+}
+
 /// A key the focused terminal screen leaves to the app: a global manifest chord that includes Ctrl
 /// (terminal.open's Ctrl+` and the layout chords), which never reach the shell.
 pub fn reserved_in_terminal(ev: &KeyEvent) -> bool {
@@ -561,5 +576,35 @@ mod tests {
         let alt_enter = KeyEvent { key: Key::Enter, mods: Mods { alt: true, ..Mods::default() } };
         assert!(chord_matches("alt+enter", &alt_enter));
         assert!(!chord_matches("enter", &alt_enter));
+    }
+
+    #[test]
+    fn context_bindings_come_from_the_manifest() {
+        use rune::{Key, KeyEvent, Mods};
+        let plain = |k: Key| KeyEvent { key: k, mods: Mods::default() };
+        let ident = |id: &str| binding_for("inspector", &plain(Key::Text(id.into()))).map(|c| c.id.as_str());
+        // The inspector's single-key map, all of it from `key_context = "inspector"`.
+        assert_eq!(ident("1"), Some("inspector.view_timing"));
+        assert_eq!(ident("2"), Some("inspector.view_conversation"));
+        assert_eq!(ident("5"), Some("inspector.view_raw"));
+        assert_eq!(ident("["), Some("inspector.session_prev"));
+        assert_eq!(ident("]"), Some("inspector.session_next"));
+        assert_eq!(ident("="), Some("inspector.zoom_in"));
+        assert_eq!(ident("z"), Some("inspector.fit"));
+        assert_eq!(binding_for("inspector", &plain(Key::Enter)).map(|c| c.id.as_str()), Some("inspector.expand"));
+        // A context does not answer another context's keys.
+        assert_eq!(ident("q"), None);
+        assert!(binding_for("global", &plain(Key::Text("2".into()))).is_none());
+        // Manager chords are global's, and reach the dispatcher by their manifest chord.
+        let talk = KeyEvent { key: Key::Command(' '), mods: Mods { cmd: true, shift: true, ..Mods::default() } };
+        assert_eq!(binding_for("global", &talk).map(|c| c.id.as_str()), Some("manager.talk"));
+        let cancel = KeyEvent { key: Key::Command('c'), mods: Mods { cmd: true, shift: true, ..Mods::default() } };
+        assert_eq!(binding_for("global", &cancel).map(|c| c.id.as_str()), Some("manager.turn_cancel"));
+        let stop = KeyEvent { key: Key::Command('s'), mods: Mods { cmd: true, shift: true, ..Mods::default() } };
+        assert_eq!(binding_for("global", &stop).map(|c| c.id.as_str()), Some("manager.speech_stop"));
+        // Every inspector binding in the manifest is a command Rune implements.
+        for c in all().iter().filter(|c| c.context == "inspector" && c.key.is_some()) {
+            assert!(implemented(&c.id), "{} is bound in the inspector but not implemented", c.id);
+        }
     }
 }

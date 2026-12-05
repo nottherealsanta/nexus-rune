@@ -1078,6 +1078,15 @@ fn inspector_views_search_and_older_pages_follow_the_manifest_keys() {
 }
 
 #[test]
+fn inspector_timing_keys_come_from_the_manifest_bindings() {
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Open inspector"},{"t":2.6,"type":"key","name":"Enter"},
+        {"t":3.2,"type":"key","name":"="},{"t":3.8,"type":"key","name":"="}]"#;
+    let r = run_client("inspect-keys", "1440x900", Some("s1"), Some(script), "4.8");
+    assert!(r.texts().iter().any(|x| x.contains("4×")), "the manifest's = key did not zoom: {:?}", r.texts());
+    assert!(r.keyed("inspect-axis"), "the Timing axis is missing");
+}
+
+#[test]
 fn an_expanded_clipped_row_loads_its_full_record() {
     let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Open inspector"},{"t":2.6,"type":"key","name":"Enter"},
         {"t":3.2,"type":"key","name":"2"},{"t":3.8,"type":"key","name":"Enter"},{"t":4.4,"type":"key","name":"e"}]"#;
@@ -1237,6 +1246,14 @@ fn manager_live_indicator_shows_stop_on_hover() {
     let r = run_client("manager-live-stop", "1200x800", Some("s1"), Some(&script), "4.2");
     assert!(r.keyed("manager-indicator-stop"), "hovering the live indicator shows Stop: {:?}", r.texts());
     assert!(r.texts().iter().any(|t| t == &"Stop"), "the Stop label is drawn");
+}
+
+#[test]
+fn manager_talk_key_opens_the_dropdown_from_the_manifest() {
+    let script = r#"[{"t":2.0,"type":"key","name":" ","cmd":true,"shift":true}]"#;
+    let r = run_client("manager-talk-key", "1200x800", Some("s1"), Some(script), "3.8");
+    assert!(r.keyed("manager-dropdown"), "cmd+shift+space did not open the Manager: {:?}", r.texts());
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/manager")), "{:?}", r.log);
 }
 
 #[test]
