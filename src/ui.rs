@@ -361,6 +361,17 @@ fn group_menu(s: &State, t: &Tokens) -> El {
 
 fn m_term_title(s: &State, id: &str) -> String { s.terms.items.get(id).map_or_else(|| "Terminal".to_owned(), |t| t.name.clone()) }
 
+/// A terminal tab's mark: a diamond for a bell rung while it was not looked at, red once its command failed,
+/// faint once it exited, else the shell icon.
+fn terminal_status(s: &State, id: &str, looked_at: bool, t: &Tokens) -> El {
+    match s.terms.items.get(id) {
+        Some(x) if x.attention() && !looked_at => text("◆").font(BASE).color(t.accent),
+        Some(x) if !x.running() && x.failed => glyph(&ic::SHELL, 12.0, t.error),
+        Some(x) if !x.running() => glyph(&ic::SHELL, 12.0, t.faint),
+        _ => glyph(&ic::SHELL, 12.0, t.muted),
+    }
+}
+
 fn tab_strip(s: &State, gi: usize, k: &Kit, t: &Tokens) -> El {
     let m = &s.model;
     let g = &s.layout.groups[gi];
@@ -378,7 +389,7 @@ fn tab_strip(s: &State, gi: usize, k: &Kit, t: &Tokens) -> El {
             }
             Tab::File(p) => (p.rsplit('/').next().unwrap_or(p).to_owned(), glyph(&ic::FILES, 12.0, t.muted)),
             Tab::Diff(p) => (format!("{} (diff)", p.rsplit('/').next().unwrap_or(p)), glyph(&ic::BRANCH, 12.0, t.muted)),
-            Tab::Terminal(id) => (m_term_title(s, id), glyph(&ic::SHELL, 12.0, t.muted)),
+            Tab::Terminal(id) => (m_term_title(s, id), terminal_status(s, id, focused && active, t)),
         };
         let key = match tab { Tab::Session(id) => id.clone(), Tab::File(p) => format!("f:{p}"), Tab::Diff(p) => format!("d:{p}"), Tab::Terminal(id) => format!("t:{id}") };
         let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };

@@ -62,7 +62,7 @@ impl SseBuf {
 #[derive(Debug, PartialEq)]
 pub enum Effect {
     None,
-    Exit(String),
+    Exit(String, bool),
     Control(Option<String>),
     Rename(String),
     Discard,
@@ -73,16 +73,26 @@ fn dimension(v: &Value, key: &str, max: u64) -> Result<u16, String> {
     v.get(key).and_then(Value::as_u64).filter(|n| (1..=max).contains(n)).map(|n| n as u16).ok_or_else(|| format!("invalid terminal {key}"))
 }
 
+/// Counts the bell characters a program rings (`^G`, `ESC g`).
+#[derive(Default)]
+struct Bells(usize);
+impl vt100::Callbacks for Bells {
+    fn audible_bell(&mut self, _: &mut vt100::Screen) { self.0 += 1; }
+    fn visual_bell(&mut self, _: &mut vt100::Screen) { self.0 += 1; }
+}
+
+fn nz(n: u16) -> std::num::NonZeroU16 { std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN) }
+
 /// The local VT state of one terminal.
 pub struct Screen {
-    parser: vt100::Parser,
+    parser: vt100::Parser<Bells>,
     pub seq: Option<u64>,
 }
 
 impl Screen {
-    pub fn new(rows: u16, cols: u16) -> Screen { Screen { parser: vt100::Parser::new(rows.max(1), cols.max(1), SCROLLBACK), seq: None } }
+    pub fn new(rows: u16, cols: u16) -> Screen { Screen { parser: vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Bells(0)), seq: None } }
 
-    pub fn size(&self) -> (u16, u16) { self.parser.screen().size() }
+    pub fn size(&self) -> (u16, u16) { let (r, c) = self.parser.screen().size(); (r.get(), c.get()) }
     pub fn vt(&self) -> &vt100::Screen { self.parser.screen() }
 
     /// Apply one stream frame (docs/terminals.md "Stream v1"); an error means the stream cannot be trusted.
@@ -92,7 +102,7 @@ impl Screen {
         let kind = frame.get("type").and_then(Value::as_str).ok_or("missing terminal frame type")?;
         if kind == "gap" {
             let (rows, cols) = (dimension(frame, "rows", 200)?, dimension(frame, "cols", 500)?);
-            self.parser = vt100::Parser::new(rows, cols, SCROLLBACK);
+            self.parser = vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Bells(0));
             self.seq = Some(seq);
             return Ok(Effect::Gap);
         }
@@ -104,8 +114,11 @@ impl Screen {
                 let data = frame.get("data").and_then(Value::as_str).ok_or("missing output data")?;
                 self.parser.process(&STANDARD.decode(data).map_err(|_| "invalid terminal output")?);
             }
-            "resize" => self.parser.set_size(dimension(frame, "rows", 200)?, dimension(frame, "cols", 500)?),
-            "exit" => effect = Effect::Exit(frame.get("status").and_then(Value::as_str).unwrap_or("exited").to_owned()),
+            "resize" => self.parser.set_size(nz(dimension(frame, "rows", 200)?), nz(dimension(frame, "cols", 500)?)),
+            "exit" => {
+                let failed = frame.get("exit_code").and_then(Value::as_i64).is_some_and(|c| c != 0) || frame.get("signal").is_some_and(|v| !v.is_null());
+                effect = Effect::Exit(frame.get("status").and_then(Value::as_str).unwrap_or("exited").to_owned(), failed);
+            }
             "control" => effect = Effect::Control(frame.get("controller").and_then(Value::as_str).map(str::to_owned)),
             "rename" => effect = Effect::Rename(frame.get("name").and_then(Value::as_str).unwrap_or_default().to_owned()),
             "discard" => effect = Effect::Discard,
@@ -121,9 +134,26 @@ impl Screen {
 
     pub fn scroll(&mut self, delta: isize) {
         let now = self.parser.screen().scrollback() as isize;
-        self.parser.set_scrollback((now + delta).max(0) as usize);
+        self.parser.screen_mut().set_scrollback((now + delta).max(0) as usize);
     }
     pub fn scrollback(&self) -> usize { self.parser.screen().scrollback() }
+    /// Bells rung so far (audible and visual): a hidden terminal's attention.
+    pub fn bells(&self) -> usize { self.parser.callbacks().0 }
+}
+
+/// A selection in screen cells: anchor and head, either way round.
+pub type Selection = ((u16, u16), (u16, u16));
+
+/// The selection's cells in reading order, end inclusive.
+fn ordered(sel: Selection) -> ((u16, u16), (u16, u16)) {
+    let (a, b) = sel;
+    if (a.0, a.1) <= (b.0, b.1) { (a, b) } else { (b, a) }
+}
+
+/// The text under a selection (rows trimmed, joined by newlines).
+pub fn selected_text(screen: &vt100::Screen, sel: Selection) -> String {
+    let ((r1, c1), (r2, c2)) = ordered(sel);
+    screen.contents_between(r1, c1, r2, c2.saturating_add(1)).trim_end().to_owned()
 }
 
 // ------------------------------------------------------------------------------------------ drawing
@@ -171,10 +201,11 @@ fn css(c: Color) -> String { let h = c.hex(); h[..7].to_owned() }
 
 /// The visible rows of a screen as text with colour spans. `text` and `canvas` are the default colours
 /// that inverse video and the cursor block swap; `cursor` draws the cursor.
-pub fn lines(screen: &vt100::Screen, dark: bool, text: Color, canvas: Color, cursor: bool) -> Vec<Line> {
-    let (rows, cols) = screen.size();
+pub fn lines(screen: &vt100::Screen, dark: bool, text: Color, canvas: Color, cursor: bool, sel: Option<(Selection, Color)>) -> Vec<Line> {
+    let (rows, cols) = (screen.size().0.get(), screen.size().1.get());
     let (cr, cc) = screen.cursor_position();
     let show_cursor = cursor && !screen.hide_cursor() && screen.scrollback() == 0;
+    let sel = sel.map(|(s, c)| (ordered(s), css(c)));
     let mut out = Vec::with_capacity(rows as usize);
     for y in 0..rows {
         let mut line = Line { text: String::new(), spans: Vec::new() };
@@ -206,6 +237,9 @@ pub fn lines(screen: &vt100::Screen, dark: bool, text: Color, canvas: Color, cur
                 fg = Some(css(canvas));
                 bg = Some(css(text));
             }
+            if let Some((((r1, c1), (r2, c2)), color)) = &sel {
+                if (y, x) >= (*r1, *c1) && (y, x) <= (*r2, *c2) { bg = Some(color.clone()); }
+            }
             let style = Style { fg, bg, bold: cell.bold(), italic: cell.italic(), underline: cell.underline() };
             if run.as_ref().is_none_or(|(_, s)| *s != style) {
                 flush(&mut line, &mut run);
@@ -226,7 +260,7 @@ pub fn lines(screen: &vt100::Screen, dark: bool, text: Color, canvas: Color, cur
 
 /// Plain text of the screen, rows trimmed (Copy output).
 pub fn plain(screen: &vt100::Screen) -> String {
-    let rows: Vec<String> = screen.rows(0, screen.size().1).map(|r| r.trim_end().to_owned()).collect();
+    let rows: Vec<String> = screen.rows(0, screen.size().1.get()).map(|r| r.trim_end().to_owned()).collect();
     rows.join("\n").trim_end().to_owned()
 }
 
@@ -304,6 +338,27 @@ pub fn key_bytes(ev: &KeyEvent, application_cursor: bool) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// A wheel report in the protocol the program asked for (`up` is toward older content); `None` when it
+/// asked for none.
+pub fn wheel_bytes(mode: vt100::MouseProtocolMode, encoding: vt100::MouseProtocolEncoding, up: bool, col: u16, row: u16) -> Option<Vec<u8>> {
+    use vt100::{MouseProtocolEncoding as E, MouseProtocolMode as M};
+    if mode == M::None { return None; }
+    let code = if up { 64 } else { 65 };
+    let (x, y) = (u32::from(col) + 1, u32::from(row) + 1);
+    if encoding == E::Sgr { return Some(format!("\x1b[<{code};{x};{y}M").into_bytes()); }
+    let mut out = b"\x1b[M".to_vec();
+    for n in [code + 32, x + 32, y + 32] {
+        if encoding == E::Default {
+            if n > 255 { return Some(Vec::new()); }
+            out.push(n as u8);
+        } else {
+            let mut buf = [0; 4];
+            out.extend_from_slice(char::from_u32(n)?.encode_utf8(&mut buf).as_bytes());
+        }
+    }
+    Some(out)
+}
+
 // ------------------------------------------------------------------------------------ request bodies
 
 pub fn create_body(project: &str, workspace: &str, session: Option<&str>, client: &str, rows: u16, cols: u16) -> Value {
@@ -349,6 +404,12 @@ pub struct Term {
     resize_busy: bool,
     pub rename: Option<TextEdit>,
     retries: usize,
+    /// The command ended badly (non-zero exit or a signal).
+    pub failed: bool,
+    /// Bells already acknowledged; more than this while hidden is attention.
+    pub bells_seen: usize,
+    pub selection: Option<Selection>,
+    wheel: f32,
 }
 
 impl Term {
@@ -358,9 +419,12 @@ impl Term {
             screen: Screen::new(24, 80), active: false, epoch: 0, attachment: None, cancel: Arc::new(AtomicBool::new(false)),
             live: false, controlled: false, control_busy: false, notice: None, error: None, sse: SseBuf::default(),
             next_input: 1, input_busy: false, queue: Vec::new(), fit: None, size_sent: None, resize_busy: false, rename: None, retries: 0,
+            failed: false, bells_seen: 0, selection: None, wheel: 0.0,
         }
     }
     pub fn running(&self) -> bool { self.status == "running" }
+    /// A bell rang since this terminal was last looked at.
+    pub fn attention(&self) -> bool { self.screen.bells() > self.bells_seen }
 }
 
 #[derive(Default)]
@@ -372,11 +436,13 @@ pub struct Terms {
     pub fit: Option<(u16, u16)>,
     /// The terminal tab last shown, for `terminal.open`.
     pub recent: Option<String>,
+    /// A monospace cell's width in points, measured from the drawn font (`terminal_ui`).
+    pub cell_w: f32,
 }
 
 impl Terms {
     pub fn new() -> Terms {
-        Terms { client_id: format!("rune-{:x}", (crate::fmt::now() * 1000.0) as u64), ..Terms::default() }
+        Terms { client_id: format!("rune-{:x}", (crate::fmt::now() * 1000.0) as u64), cell_w: 7.42, ..Terms::default() }
     }
 }
 
@@ -389,6 +455,7 @@ fn upsert(s: &mut State, meta: &Value) -> Option<String> {
     let t = s.terms.items.entry(id.clone()).or_insert_with(|| Term::new("Terminal"));
     if let Some(n) = meta.get("name").and_then(Value::as_str) { t.name = n.to_owned(); }
     if let Some(n) = meta.get("status").and_then(Value::as_str) { t.status = n.to_owned(); }
+    if let Some(c) = meta.get("exit_code").and_then(Value::as_i64) { t.failed = c != 0; }
     if let Some(n) = meta.get("workspace").and_then(Value::as_str) { t.workspace = n.to_owned(); }
     if let (Some(r), Some(c)) = (meta.get("rows").and_then(Value::as_u64), meta.get("cols").and_then(Value::as_u64)) { t.rows = r as u16; t.cols = c as u16; }
     Some(id)
@@ -407,7 +474,7 @@ pub fn sync(s: &mut State) {
     let stale: Vec<String> = s.terms.items.iter().filter(|(id, t)| t.active && !shown.contains(*id)).map(|(id, _)| id.clone()).collect();
     for id in stale { detach(s, &id); }
     s.terms.items.retain(|id, t| t.active || open.contains(id));
-    if let Some(Tab::Terminal(id)) = s.layout.focused().active_tab() { s.terms.recent = Some(id.clone()); }
+    if let Some(Tab::Terminal(id)) = s.layout.focused().active_tab().cloned() { acknowledge(s, &id); s.terms.recent = Some(id); }
     for id in shown {
         if !s.terms.items.get(&id).is_some_and(|t| t.active) {
             s.terms.items.entry(id.clone()).or_insert_with(|| Term::new("Terminal"));
@@ -522,7 +589,8 @@ fn on_data(s: &mut State, id: &str, epoch: u64, bytes: &[u8]) {
         let Some(t) = term_mut(s, id, epoch) else { return };
         match e {
             Effect::Gap | Effect::Discard => t.notice = Some(GAP_NOTICE.into()),
-            Effect::Exit(status) => {
+            Effect::Exit(status, failed) => {
+                t.failed = failed;
                 t.status = match status.as_str() { "closed" => "closed", "ended" => "ended", _ => "exited" }.into();
                 t.controlled = false;
             }
@@ -677,7 +745,9 @@ pub fn on_key(s: &mut State, id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
         });
         return true;
     }
+    acknowledge(s, id);
     if scroll_key(s, id, ev) { return true; }
+    if let Some(t) = s.terms.items.get_mut(id) { t.selection = None; t.notice = None; }
     let app_cursor = s.terms.items.get(id).is_some_and(|t| t.screen.vt().application_cursor());
     let Some(bytes) = key_bytes(ev, app_cursor) else { return false };
     if let Some(t) = s.terms.items.get_mut(id) {
@@ -687,6 +757,59 @@ pub fn on_key(s: &mut State, id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     send_input(s, id, bytes);
     true
+}
+
+/// The cell under a point of the pane (`x`, `y` in the pane's own points).
+fn cell_at(s: &State, id: &str, x: f32, y: f32, pad: (f32, f32), cell: (f32, f32)) -> Option<(u16, u16)> {
+    let (rows, cols) = s.terms.items.get(id)?.screen.size();
+    let col = (((x - pad.0) / cell.0).floor().max(0.0) as u16).min(cols - 1);
+    let row = (((y - pad.1) / cell.1).floor().max(0.0) as u16).min(rows - 1);
+    Some((row, col))
+}
+
+/// A drag over the screen selects text; letting go copies it (as NSH's screen does).
+pub fn on_drag(s: &mut State, id: &str, d: &rune::Drag, tx: &mut Tx, pad: (f32, f32), cell: (f32, f32)) {
+    let Some(at) = cell_at(s, id, d.x, d.y, pad, cell) else { return };
+    let Some(t) = s.terms.items.get_mut(id) else { return };
+    match d.phase {
+        rune::Phase::Down => t.selection = Some((at, at)),
+        rune::Phase::Move => if let Some((a, _)) = t.selection { t.selection = Some((a, at)); },
+        rune::Phase::Up => {
+            if let Some((a, _)) = t.selection { t.selection = Some((a, at)); }
+            match t.selection {
+                Some((a, b)) if a != b => {
+                    let text = selected_text(t.screen.vt(), (a, b));
+                    if !text.is_empty() { tx.copy(text); t.notice = Some("Copied selection".into()); }
+                }
+                _ => t.selection = None,
+            }
+        }
+    }
+}
+
+/// The wheel: scrollback on the shell's screen, wheel reports for a program that asked for the mouse.
+pub fn on_wheel(s: &mut State, id: &str, e: &rune::WheelEvent, cell: (f32, f32), pad: (f32, f32)) -> bool {
+    let at = cell_at(s, id, e.x, e.y, pad, cell).unwrap_or((0, 0));
+    let Some(t) = s.terms.items.get_mut(id) else { return false };
+    t.wheel += e.dy / cell.1;
+    let lines = t.wheel.trunc() as isize;
+    if lines == 0 { return true; }
+    t.wheel -= lines as f32;
+    let vt = t.screen.vt();
+    let (mode, enc) = (vt.mouse_protocol_mode(), vt.mouse_protocol_encoding());
+    if mode != vt100::MouseProtocolMode::None {
+        let one = wheel_bytes(mode, enc, lines > 0, at.1, at.0).unwrap_or_default();
+        let bytes: Vec<u8> = (0..lines.unsigned_abs().min(10)).flat_map(|_| one.clone()).collect();
+        send_input(s, id, bytes);
+    } else {
+        t.screen.scroll(lines * 3);
+    }
+    true
+}
+
+/// The terminal's bells are seen: it is looked at.
+pub fn acknowledge(s: &mut State, id: &str) {
+    if let Some(t) = s.terms.items.get_mut(id) { t.bells_seen = t.screen.bells(); }
 }
 
 pub fn paste_text(s: &mut State, id: &str, text: &str) {
@@ -803,6 +926,7 @@ mod tests {
     use rune::Mods;
 
     fn out(seq: u64, text: &str) -> Value { json!({"version": 1, "seq": seq, "type": "output", "data": STANDARD.encode(text)}) }
+    fn out_bytes(seq: u64, b: &[u8]) -> Value { json!({"version": 1, "seq": seq, "type": "output", "data": STANDARD.encode(b)}) }
     fn key(k: Key, mods: Mods) -> KeyEvent { KeyEvent { key: k, mods } }
     fn ctrl() -> Mods { Mods { ctrl: true, cmd: true, ..Mods::default() } }
 
@@ -830,7 +954,7 @@ mod tests {
         assert!(s.apply(&out(3, "x")).is_err());
         assert_eq!(s.apply(&json!({"version": 1, "seq": 2, "type": "resize", "rows": 5, "cols": 20})), Ok(Effect::None));
         assert_eq!(s.size(), (5, 20));
-        assert_eq!(s.apply(&json!({"version": 1, "seq": 3, "type": "exit", "status": "exited"})), Ok(Effect::Exit("exited".into())));
+        assert_eq!(s.apply(&json!({"version": 1, "seq": 3, "type": "exit", "status": "exited"})), Ok(Effect::Exit("exited".into(), false)));
         let gap = json!({"version": 1, "seq": 9, "type": "gap", "rows": 4, "cols": 30, "reset": "G2M="});
         assert_eq!(s.apply(&gap), Ok(Effect::Gap));
         assert_eq!((s.size(), s.seq), ((4, 30), Some(9)));
@@ -842,7 +966,7 @@ mod tests {
         let mut s = Screen::new(4, 20);
         s.apply(&out(1, "plain \x1b[1;32mgreen\x1b[0m \x1b[48;5;21mbg\x1b[0m")).unwrap();
         let (text, canvas) = (hex("#ffffff").unwrap(), hex("#000000").unwrap());
-        let l = lines(s.vt(), true, text, canvas, true);
+        let l = lines(s.vt(), true, text, canvas, true, None);
         assert_eq!(l[0].text, "plain green bg ");
         assert!(l[0].spans.iter().any(|sp| sp.color == hex("#0dbc79") && sp.weight.is_some()), "bold green run");
         assert!(l[0].spans.iter().any(|sp| sp.bg == hex("#0000ff")), "256-colour background");
@@ -850,9 +974,71 @@ mod tests {
         assert!(l[0].spans.last().is_some_and(|sp| sp.bg == Some(text)));
         // The alternate screen replaces the shell's rows and back.
         s.apply(&out(2, "\x1b[?1049h\x1b[2J\x1b[HVIM")).unwrap();
-        assert_eq!(lines(s.vt(), true, text, canvas, false)[0].text, "VIM");
+        assert_eq!(lines(s.vt(), true, text, canvas, false, None)[0].text, "VIM");
         s.apply(&out(3, "\x1b[?1049l")).unwrap();
-        assert_eq!(lines(s.vt(), true, text, canvas, false)[0].text, "plain green bg");
+        assert_eq!(lines(s.vt(), true, text, canvas, false, None)[0].text, "plain green bg");
+    }
+
+
+    /// Bytes captured from a real zsh in a 13x117 Core PTY while the script's Enter landed in the middle of
+    /// typing: the `ls` ran at once, and the characters typed after it are echoed by the tty while it ran
+    /// (the leading space of ` total 0`) and then redrawn by zsh at the next prompt (`e\x08`, PROMPT_SP's `%`
+    /// line). The screen must show exactly that, with no wrapping from a column mismatch.
+    #[test]
+    fn a_captured_zsh_session_renders_as_the_terminal_would() {
+        let raw = STANDARD.decode("G1sxbRtbN20lG1syN20bWzFtG1swbSAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgDSANDRtbMG0bWzI3bRtbMjRtG1tKG1szODs1OzI0MG0xNjoyNzoxMxtbMzltIBtbMW0bWzkybS9wcml2YXRlL3RtcC9ydW5lLXRlcm0tcHJvahtbMzltG1swbRtbMW0gG1sxbRtbMzdtPiAbWzM5bRtbMG0bW0sbWz8yMDA0aGUIZWNobyBoZWxsbyBmcm9tIHJ1bmU7IGxzIC1sYRtbPzIwMDRsDQ0KaGVsbG8gZnJvbSBydW5lDQogdG90YWwgMA0KZHJ3eHIteHIteEAgICAyIHNhbnRhICB3aGVlbCAgICAgNjQgRGVjICA1IDE2OjI3IC4NCmRyd3hyd3hyd3QgIDk0MiByb290ICAgd2hlZWwgIDMwMTQ0IERlYyAgNSAxNjoyNyAuLg0KG1sxbRtbN20lG1syN20bWzFtG1swbSAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgDSANDRtbMG0bWzI3bRtbMjRtG1tKG1szODs1OzI0MG0xNjoyNzoxNhtbMzltIBtbMW0bWzkybS9wcml2YXRlL3RtcC9ydW5lLXRlcm0tcHJvahtbMzltG1swbRtbMW0gG1sxbRtbMzdtPiAbWzM5bRtbMG0bW0sbWz8yMDA0aCAIIC0tY29sb3I9YXV0byAvdG1wIHwgaGVhZCAtNQ==").unwrap();
+        let mut s = Screen::new(13, 117);
+        let mut seq = 0;
+        for chunk in raw.chunks(97) {
+            seq += 1;
+            s.apply(&out_bytes(seq, chunk)).unwrap();
+        }
+        let rows: Vec<String> = plain(s.vt()).lines().map(str::to_owned).collect();
+        assert_eq!(rows[0], "16:27:13 /private/tmp/rune-term-proj > echo hello from rune; ls -la");
+        assert_eq!(rows[1], "hello from rune");
+        // The tty echoed the typed-ahead space while `ls` was running.
+        assert_eq!(rows[2], " total 0");
+        assert!(rows[3].starts_with("drwxr-xr-x@   2 santa  wheel     64 Dec  5 16:27 ."));
+        assert!(rows[4].starts_with("drwxrwxrwt  942 root   wheel  30144 Dec  5 16:27 .."));
+        assert_eq!(rows[5], "16:27:16 /private/tmp/rune-term-proj >  --color=auto /tmp | head -5");
+        assert_eq!(rows.len(), 6, "no stray `%` or wrapped rows: {rows:?}");
+        assert_eq!(s.vt().cursor_position(), (5, 67));
+    }
+
+    #[test]
+    fn selection_text_highlight_and_wheel_reports() {
+        let mut s = Screen::new(3, 12);
+        s.apply(&out(1, "alpha beta\r\ngamma delta")).unwrap();
+        // Either drag direction selects the same cells; the end cell is included.
+        assert_eq!(selected_text(s.vt(), ((0, 6), (1, 4))), "beta\ngamma");
+        assert_eq!(selected_text(s.vt(), ((1, 4), (0, 6))), "beta\ngamma");
+        assert_eq!(selected_text(s.vt(), ((0, 0), (0, 4))), "alpha");
+        let (text, canvas, sel) = (hex("#ffffff").unwrap(), hex("#000000").unwrap(), hex("#334455").unwrap());
+        let l = lines(s.vt(), true, text, canvas, false, Some((((0, 0), (0, 4)), sel)));
+        assert!(l[0].spans.iter().any(|sp| sp.bg == Some(sel) && (sp.start, sp.end) == (0, 5)));
+        assert!(l[1].spans.is_empty());
+        use vt100::{MouseProtocolEncoding as E, MouseProtocolMode as M};
+        assert_eq!(wheel_bytes(M::None, E::Sgr, true, 0, 0), None);
+        assert_eq!(wheel_bytes(M::PressRelease, E::Sgr, true, 4, 2).unwrap(), b"\x1b[<64;5;3M");
+        assert_eq!(wheel_bytes(M::PressRelease, E::Default, false, 0, 0).unwrap(), b"\x1b[Ma!!");
+    }
+
+    #[test]
+    fn history_scrolls_back_and_bells_and_failed_exits_are_noticed() {
+        let mut s = Screen::new(3, 10);
+        let all: String = (1..=10).map(|i| format!("line{i}\r\n")).collect();
+        s.apply(&out(1, &all)).unwrap();
+        assert_eq!(s.scrollback(), 0);
+        s.scroll(4);
+        assert_eq!(s.scrollback(), 4);
+        assert!(plain(s.vt()).contains("line5") || plain(s.vt()).contains("line6"));
+        s.scroll(-100);
+        assert_eq!(s.scrollback(), 0);
+        assert_eq!(s.bells(), 0);
+        s.apply(&out(2, "\x07")).unwrap();
+        assert_eq!(s.bells(), 1);
+        let exit = json!({"version": 1, "seq": 3, "type": "exit", "status": "exited", "exit_code": 2, "signal": null});
+        assert_eq!(s.apply(&exit), Ok(Effect::Exit("exited".into(), true)));
     }
 
     #[test]

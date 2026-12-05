@@ -10,9 +10,9 @@ use crate::terminal::{self, key_of};
 use crate::theme::Tokens;
 use crate::ui::{BASE, META, MONO};
 
-/// One cell in points: the 12 pt monospace face and its 18 pt line.
-pub const CELL_W: f32 = 7.42;
+/// One cell: the line is MONO's 18 pt; the width is measured from the drawn font (`Terms::cell_w`).
 pub const CELL_H: f32 = 18.0;
+const PROBE: usize = 100;
 const PAD: f32 = 8.0;
 
 fn button(label: &'static str, t: &Tokens) -> El {
@@ -44,6 +44,10 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
         }
         None => bar = bar.child(text(format!("{}{status}", term.name)).font(META).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("title")),
     }
+    // One line in the toolbar: a notice or error must not push the screen down (the pane's size is the PTY's).
+    let note = term.error.as_ref().map(|e| (e.clone(), t.error)).or_else(|| term.notice.as_ref().map(|n| (n.clone(), t.warning)))
+        .or_else(|| (term.running() && term.live && !term.controlled).then(|| ("Read-only. Take control to type.".to_owned(), t.warning)));
+    if let Some((msg, color)) = note { bar = bar.child(text(msg).font(META).color(color).truncate().shrink().min_w(0.0).max_w(520.0).key("note")); }
     let (rid, cid, yid) = (id.to_owned(), id.to_owned(), id.to_owned());
     bar = bar.child(icon_button(&ic::EDIT, "Rename terminal", t).key("rename").on_press_tx(move |s: &mut State, tx: &mut Tx| terminal::begin_rename(s, &rid, tx)));
     if term.running() {
@@ -57,31 +61,32 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
         }))
         .child(icon_button(&ic::PLUS, "New terminal", t).key("new").on_press_tx(|s: &mut State, tx: &mut Tx| terminal::new_tab(s, tx)));
 
-    let mut notes = col().w_full().px(12.0).gap(2.0);
-    let mut any = false;
-    if let Some(n) = &term.notice { notes = notes.child(text(n.clone()).font(META).color(t.warning).wrap().key("notice")); any = true; }
-    if let Some(e) = &term.error { notes = notes.child(text(e.clone()).font(META).color(t.error).wrap().key("error")); any = true; }
-    if term.running() && term.live && !term.controlled && term.notice.is_none() {
-        notes = notes.child(text("Read-only. Take control to type.").font(META).color(t.warning).key("readonly"));
-        any = true;
-    }
-
-    let rows = terminal::lines(term.screen.vt(), dark, t.text, t.canvas, focused);
+    let rows = terminal::lines(term.screen.vt(), dark, t.text, t.canvas, focused, term.selection.map(|x| (x, t.border_strong)));
     let mut screen = col().key("screen").w_full().px(PAD).py(PAD / 2.0);
     for (i, l) in rows.into_iter().enumerate() {
         screen = screen.child(text(l.text).font(MONO).color(t.text).spans(l.spans).h(CELL_H).w_full().key(format!("r{i}")));
     }
-    let (kid, lid) = (id.to_owned(), id.to_owned());
+    let (kid, lid, did, wid) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
+    let pad = (PAD, PAD / 2.0);
     let pane = el().key(key).grow(1.0).w_full().min_h(0.0).fill(t.canvas).focusable(true).clip_rounded(0.0).role("textbox").label("Terminal screen")
         .on_key(move |s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| terminal::on_key(s, &kid, ev, tx))
         .on_layout(move |s: &mut State, [_, _, w, h]: [f32; 4]| {
-            let cols = ((w - 2.0 * PAD) / CELL_W).floor().max(2.0) as u16;
+            let cols = ((w - 2.0 * PAD) / s.terms.cell_w).floor().max(2.0) as u16;
             let rows = ((h - PAD) / CELL_H).floor().max(2.0) as u16;
             terminal::set_fit(s, &lid, rows, cols);
         })
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, tx: &mut Tx| terminal::on_drag(s, &did, d, tx, pad, (s.terms.cell_w, CELL_H)))
+        .on_wheel(move |s: &mut State, e: rune::WheelEvent, _: &mut Tx| terminal::on_wheel(s, &wid, &e, (s.terms.cell_w, CELL_H), pad))
         .child(screen);
+    // An invisible row of PROBE glyphs: its laid-out width is the font's real advance, on every target.
+    let probe = el().key("probe").h(0.0).w_full().clip_rounded(0.0)
+        .child(text("M".repeat(PROBE)).font(MONO).color(t.text).opacity(0.0)
+            .on_layout(|s: &mut State, [_, _, w, _]: [f32; 4]| {
+                let cell = w / PROBE as f32;
+                if cell > 1.0 && (cell - s.terms.cell_w).abs() > 0.005 { s.terms.cell_w = cell; }
+            }));
 
-    let mut out = col().grow(1.0).min_h(0.0).w_full().child(bar);
-    if any { out = out.child(notes.py(4.0).fill(t.canvas)); }
-    out.child(pane)
+    let out = col().grow(1.0).min_h(0.0).w_full().child(bar);
+    out.child(probe).child(pane)
 }
+
