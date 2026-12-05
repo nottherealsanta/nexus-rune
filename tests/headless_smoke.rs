@@ -132,6 +132,18 @@ fn edit_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// A long Markdown file whose only match sits below a very long wrapped line, for exact find scrolling.
+fn edit_scroll_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/project/p1/files") => Some(r#"{"entries":[{"name":"README.md","kind":"file"}]}"#.into()),
+        Some("/api/project/p1/file") => {
+            let content = format!("# Title\n\n{}\n\nneedle here\n", "word ".repeat(1000));
+            Some(serde_json::json!({"content": content, "revision": "rev1"}).to_string())
+        }
+        _ => body(path, d),
+    }
+}
+
 fn layout_file_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/project/p1/files") | Some("/api/project/p1/file") => edit_body(path, d),
@@ -630,7 +642,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1238,6 +1250,20 @@ fn a_dirty_editor_shows_the_marker_and_the_find_bar_counts_matches() {
     assert!(t.contains(&"● README.md"), "the tab carries the dirty marker: {t:?}");
     assert!(r.keyed("file-find"), "the find bar is open");
     assert!(t.contains(&"1 of 2"), "{t:?}");
+}
+
+#[test]
+fn find_scrolls_exactly_to_a_match_below_a_long_wrapped_line() {
+    let script = format!(r#"[{OPEN_README},{{"t":2.9,"type":"key","name":"f","cmd":true}},{{"t":3.6,"type":"type","text":"needle"}},{{"t":4.4,"type":"key","name":"Enter"}}]"#);
+    let r = run_client("edit-find-scroll", "1200x800", Some("s1"), Some(&script), "5.5");
+    let rect = |key: &str| r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key))
+        .and_then(|e| e.get("rect")).and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|n| n.as_f64()).collect::<Vec<_>>())
+        .unwrap_or_else(|| panic!("{key} is laid out: {:?}", r.texts()));
+    let vp = rect("editor-scroll:README.md");
+    let line = rect("active-line");
+    assert!(line[1] >= vp[1] - 0.5 && line[1] + line[3] <= vp[1] + vp[3] + 0.5,
+        "the active-line at {line:?} is not inside the editor viewport {vp:?}");
+    assert!(line[1] > vp[1] + 100.0, "the find scrolled down to the wrapped match: line {line:?}, viewport {vp:?}");
 }
 
 #[test]

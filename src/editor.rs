@@ -128,8 +128,9 @@ pub fn step(s: &mut State, forward: bool, tx: &mut Tx) {
     let (a, b) = all[find.current];
     buf.edit.anchor = a;
     buf.edit.focus = b;
-    let line = buf.edit.text[..a].matches('\n').count() as f32;
-    tx.scroll_to_y(format!("editor:{path}"), (line * 18.0 - 120.0).max(0.0));
+    // The CodeEditor's active-line marker is laid out at the caret's visual row (wrapped lines included),
+    // so revealing it scrolls exactly to the match instead of estimating by logical line number.
+    tx.scroll_into_view_in(format!("editor-scroll:{path}"), "active-line");
 }
 
 fn replace_current(s: &mut State) {
@@ -395,7 +396,10 @@ pub fn view(s: &State, path: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
         let mut ed = CodeEditor::new(&buf.edit).language_opt(language(path)).style(MONO).wrap(true).label(format!("Editing {path}"))
             .on_edit(move |s: &mut State| &mut s.editor.bufs.get_mut(&p).expect("file open").edit);
         if !spans.is_empty() { ed = ed.spans(spans); }
-        ed.build(k).key(format!("editor:{path}")).w_full().grow(1.0).min_h(0.0)
+        // The editor's content is as tall as the file: a scroll viewport bounds it, and the find bar
+        // reveals the caret's active-line marker through it.
+        col().key(format!("editor-scroll:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+            .child(ed.build(k).key(format!("editor:{path}")).w_full())
     };
     out.child(body)
 }
