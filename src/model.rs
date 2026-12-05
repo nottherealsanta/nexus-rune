@@ -120,6 +120,29 @@ pub struct View {
     pub live_error: Option<(String, String)>,
     /// An older page is being read.
     pub loading_older: bool,
+    /// Stored `session.directory_changed` and `session.notified` events, by event id: diagnostic rows between messages.
+    pub diags: Vec<StoredDiag>,
+}
+
+/// A stored diagnostic event, worded once (NSH's `diag()`), placed in the timeline by its time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredDiag {
+    pub id: i64,
+    pub time: f64,
+    pub text: String,
+}
+
+/// The event types the timeline shows as diagnostic rows from the stored log.
+pub const DIAG_EVENTS: &str = "session.directory_changed,session.notified";
+
+/// A stored event's diagnostic wording (NSH `diag`): `directory changed: A → B`, `child finished: <id>`.
+pub fn diag_text(ty: &str, d: &Value) -> Option<String> {
+    let st = |k: &str, default: &str| d.get(k).and_then(Value::as_str).unwrap_or(default).to_owned();
+    match ty {
+        "session.directory_changed" => Some(format!("directory changed: {} → {}", st("from", ""), st("to", ""))),
+        "session.notified" => Some(format!("child finished: {}", st("from", "child"))),
+        _ => None,
+    }
 }
 
 /// Token usage of one request; `None` on a request is unknown, never zero.
@@ -314,6 +337,17 @@ fn question_of(v: &Value) -> Question {
 }
 
 impl View {
+    /// Add a stored diagnostic event (from `GET …/event` or live); a repeat of an id is ignored.
+    pub fn add_diag(&mut self, e: &Value) -> bool {
+        let (Some(id), Some(ty)) = (e.get("id").and_then(Value::as_i64), e.get("type").and_then(Value::as_str)) else { return false };
+        let Some(text) = diag_text(ty, e.get("data").unwrap_or(&Value::Null)) else { return false };
+        if self.diags.iter().any(|d| d.id == id) { return false; }
+        let time = e.get("time").and_then(Value::as_f64).unwrap_or(0.0);
+        self.diags.push(StoredDiag { id, time, text });
+        self.diags.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal).then(a.id.cmp(&b.id)));
+        true
+    }
+
     fn index_calls(&mut self) {
         for m in &self.messages {
             for p in &m.parts {
@@ -472,6 +506,9 @@ impl Model {
                     let finished = d.get("turn_finished").and_then(Value::as_bool).unwrap_or(false);
                     if st == "busy" && !finished { self.running.insert(sid.clone()); } else { self.running.remove(sid); self.streaming.remove(sid); }
                 }
+            }
+            "session.directory_changed" | "session.notified" => {
+                if let Some(v) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref()) { v.add_diag(e); }
             }
             "turn.recovered" => if let Some(sid) = &sid { self.running.remove(sid); self.streaming.remove(sid); },
             "message.added" => {

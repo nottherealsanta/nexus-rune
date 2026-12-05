@@ -273,7 +273,14 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, f
     if v.more { flat.push(Row::Older { key: format!("older:{sid}"), loading: v.loading_older }); }
     let mut turn_at = 0usize;
     let mut hide = false;
+    let mut diags = v.diags.iter().peekable();
+    // With older messages not loaded, an older diagnostic belongs to the page above.
+    if let (true, Some(first)) = (v.more, msgs.first()) { while diags.next_if(|d| d.time < first.created).is_some() {} }
     for (mi, msg) in msgs.iter().enumerate() {
+        // Stored diagnostics (a directory change, a finished child) sit where their time falls.
+        while let Some(d) = diags.next_if(|d| d.time < msg.created) {
+            if !hide { flat.push(Row::Diag { key: format!("ev-{}", d.id), text: d.text.clone(), tone: Tone::Info }); }
+        }
         match msg.role.as_str() {
             "user" => {
                 let (text, pasted) = user_text(msg);
@@ -341,6 +348,9 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, f
             for (key, text, tone) in &meta.diags { flat.push(Row::Diag { key: key.clone(), text: text.clone(), tone: *tone }); }
             if !meta.running { flat.push(Row::Footer { key: format!("footer:{sid}:{turn_at}"), text: footer_text(meta, &fallback) }); }
         }
+    }
+    for d in diags {
+        if !hide { flat.push(Row::Diag { key: format!("ev-{}", d.id), text: d.text.clone(), tone: Tone::Info }); }
     }
     if let Some(st) = model.streaming.get(sid) {
         if !st.reasoning.trim().is_empty() {
@@ -481,6 +491,31 @@ mod tests {
 
     fn call(id: &str, name: &str, args: Value) -> Value {
         json!({"type": "tool_call", "id": id, "name": name, "arguments": args.to_string()})
+    }
+
+    #[test]
+    fn stored_diagnostics_sit_between_messages_by_time_and_use_nsh_wording() {
+        let mut m = model_with(json!([
+            {"id": "u1", "seq": 1, "role": "user", "created": 100.0, "parts": [{"type": "text", "text": "one"}]},
+            {"id": "a1", "seq": 2, "role": "assistant", "created": 101.0, "parts": [{"type": "text", "text": "done"}]},
+            {"id": "u2", "seq": 3, "role": "user", "created": 200.0, "parts": [{"type": "text", "text": "two"}]}
+        ]), false);
+        let name = |r: &str| r.to_owned();
+        let events = [
+            json!({"id": 7, "type": "session.directory_changed", "time": 150.0, "data": {"from": "/a", "to": "/b"}}),
+            json!({"id": 9, "type": "session.notified", "time": 250.0, "data": {"from": "ses_child"}}),
+            json!({"id": 8, "type": "session.error", "time": 160.0, "data": {}}),
+        ];
+        let v = m.view.as_mut().unwrap();
+        for e in &events { v.add_diag(e); }
+        v.add_diag(&events[0]); // a repeat is ignored
+        assert_eq!(v.diags.len(), 2);
+        let v = m.view.as_ref().unwrap();
+        let rows = build(&m, v, &name, &HashSet::new());
+        let diags: Vec<(usize, String)> = rows.iter().enumerate().filter_map(|(i, r)| match r { Row::Diag { text, .. } => Some((i, text.clone())), _ => None }).collect();
+        assert_eq!(diags.iter().map(|d| d.1.as_str()).collect::<Vec<_>>(), ["directory changed: /a → /b", "child finished: ses_child"]);
+        let user_two = rows.iter().position(|r| matches!(r, Row::User { key, .. } if *key == "u2")).unwrap();
+        assert!(diags[0].0 < user_two && diags[1].0 > user_two, "placed by time: {diags:?} / u2 at {user_two}");
     }
 
     #[test]

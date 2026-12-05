@@ -251,6 +251,7 @@ pub fn neighbour(s: &mut State, delta: isize, carry: bool) {
 }
 
 fn load_peer(s: &mut State, id: String) {
+    let sid = id.clone();
     s.peers.insert(id.clone(), View { session_id: id.clone(), ..View::default() });
     net::send(&s.handle, "GET", format!("/api/session/{id}/open?limit=120"), None, move |s: &mut State, r, _| {
         let Some(v) = s.peers.get_mut(&id) else { return };
@@ -260,6 +261,7 @@ fn load_peer(s: &mut State, id: String) {
         }
         s.model.bump();
     });
+    app::load_diags(s, &sid, true);
 }
 
 pub fn load_file(s: &mut State, path: String) {

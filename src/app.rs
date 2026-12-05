@@ -138,6 +138,11 @@ pub struct State {
     pub folded: HashSet<String>,
     pub sticky_viewport_tops: HashMap<String, f32>,
     pub sticky_pinned: HashSet<String>,
+    /// Each timeline's measured layout for the message rail and scroll bar, by scroll key.
+    pub rail: HashMap<String, crate::timeline_rail::Measure>,
+    /// `appearance.turn_rail` and `appearance.scrollbar` (client preferences, on by default).
+    pub rail_on: bool,
+    pub scrollbar_on: bool,
     /// The phone client's state, and whether the last frame was phone-width (set by the view).
     pub phone: crate::phone::Phone,
     pub phone_layout: std::cell::Cell<bool>,
@@ -221,6 +226,9 @@ impl State {
             folded: HashSet::new(),
             sticky_viewport_tops: HashMap::new(),
             sticky_pinned: HashSet::new(),
+            rail: HashMap::new(),
+            rail_on: true,
+            scrollbar_on: true,
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),
             stream_id: None,
@@ -413,6 +421,20 @@ fn load_selected(s: &mut State) {
     net::send(&s.handle, "POST", format!("/api/session/{id}/seen"), Some(json!({})), |_: &mut State, _, _| {});
     load_context(s);
     crate::compose::load_inputs(s, &id);
+    load_diags(s, &id, false);
+}
+
+/// The stored diagnostic events of a session (`session.directory_changed`, `session.notified`) for its timeline.
+pub fn load_diags(s: &mut State, id: &str, peer: bool) {
+    let sid = id.to_owned();
+    let path = format!("/api/session/{id}/event?type={}&limit=500", crate::model::DIAG_EVENTS);
+    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
+        let Ok(b) = r else { return };
+        let events = b["events"].as_array().cloned().unwrap_or_default();
+        let view = if peer { s.peers.get_mut(&sid) } else { s.model.view.as_mut().filter(|v| v.session_id == sid) };
+        if let Some(v) = view { for e in &events { v.add_diag(e); } }
+        s.model.bump();
+    });
 }
 
 /// Open a session in a tab of the focused group (or show its tab there).

@@ -435,6 +435,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
         Some((gid, v)) => (Some(v), format!("g{gid}:"), format!("timeline-{gid}")),
         None => (m.view.as_ref(), String::new(), "timeline".to_owned()),
     };
+    let mut rail_users: Vec<(String, u32, String)> = Vec::new();
     let body = match view {
         None => empty_state(s, t),
         Some(v) if !v.loaded => col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)),
@@ -463,13 +464,25 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
             let base = (m.version, s.ui_version, s.open_tools.len(), dark, s.folded.len());
             let mut section = None;
             for (i, r) in rows.iter().enumerate() {
+                if let Row::User { key, text: body, meta, .. } = r {
+                    let n = meta.split(" · ").find_map(|p| p.strip_prefix('#')).and_then(|n| n.parse().ok()).unwrap_or(0);
+                    rail_users.push(((*key).to_owned(), n, body.clone()));
+                }
                 if matches!(r, Row::User { .. }) {
                     if let Some(previous) = section.take() { c = c.child(previous); }
                     section = Some(col().w_full().key(format!("section:{}", r.key())));
                 }
                 let live = if r.live() { m.stream_version } else { 0 };
                 let first = i == 0;
-                let element = memo(format!("{scope}row:{}", r.key()), (base, live, first), || row_view(s, r, first, k, t, dark)).key(r.key().to_owned());
+                let mut element = memo(format!("{scope}row:{}", r.key()), (base, live, first), || row_view(s, r, first, k, t, dark)).key(r.key().to_owned());
+                if let Row::User { key, .. } = r {
+                    let (rail_scope, user_key) = (scroll_key.clone(), (*key).to_owned());
+                    element = element.on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
+                        let m = s.rail.entry(rail_scope.clone()).or_default();
+                        if m.users.get(&user_key).is_some_and(|&(py, ph)| (py - y).abs() < 0.5 && (ph - h).abs() < 0.5) { tx.live_only(); return; }
+                        m.users.insert(user_key.clone(), (y, h));
+                    });
+                }
                 if let Some(ref mut current) = section {
                     *current = std::mem::replace(current, col()).child(element);
                     if let Row::User { key, text: body, meta, .. } = r {
@@ -503,12 +516,32 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
         }
     };
     let viewport_key = scroll_key.clone();
-    col().key(scroll_key).w_full().grow(1.0).shrink().min_h(0.0)
+    let content_key = scroll_key.clone();
+    let rail = crate::timeline_rail::view(s, &scroll_key, &scroll_key, &rail_users, t);
+    let bar = if rail.is_none() { crate::timeline_rail::bar(s, &scroll_key, t) } else { None };
+    let scroller = col().key(scroll_key).w_full().grow(1.0).shrink().min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true }).scroll_edge_fade(12.0)
-        .on_layout_tx(move |s: &mut State, [_, y, _, _], tx: &mut Tx| {
-            if s.sticky_viewport_tops.insert(viewport_key.clone(), y) == Some(y) { tx.live_only(); }
+        .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
+            let tops = s.sticky_viewport_tops.insert(viewport_key.clone(), y) == Some(y);
+            let m = s.rail.entry(viewport_key.clone()).or_default();
+            if tops && (m.view_h - h).abs() < 0.5 && (m.view_y - y).abs() < 0.5 { tx.live_only(); return; }
+            m.view_y = y;
+            m.view_h = h;
         })
-        .child(col().w_full().items_center().px(32.0).pt(16.0).pb(24.0).child(col().w_full().max_w(COLUMN).child(body)))
+        .child(col().w_full().items_center().px(32.0).pt(16.0).pb(24.0)
+            .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
+                let now = s.now;
+                let m = s.rail.entry(content_key.clone()).or_default();
+                if (m.content_y - y).abs() < 0.5 && (m.content_h - h).abs() < 0.5 { tx.live_only(); return; }
+                if (m.content_y - y).abs() >= 0.5 { m.scrolled_at = fmt::now().max(now); }
+                m.content_y = y;
+                m.content_h = h;
+            })
+            .child(col().w_full().max_w(COLUMN).child(body)));
+    let mut outer = col().w_full().grow(1.0).shrink().min_h(0.0).child(scroller);
+    if let Some(r) = rail { outer = outer.child(r); }
+    if let Some(b) = bar { outer = outer.child(b); }
+    outer
 }
 
 fn empty_state(s: &State, t: &Tokens) -> El {

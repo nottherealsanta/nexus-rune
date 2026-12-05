@@ -18,6 +18,7 @@ pub mod phone_ui;
 pub mod pickers;
 pub mod rows;
 pub mod terminal;
+pub mod timeline_rail;
 pub mod terminal_ui;
 pub mod theme;
 pub mod timeline_images;

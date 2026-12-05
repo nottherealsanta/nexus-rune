@@ -25,6 +25,8 @@ struct ClientPrefs {
     all_projects: Option<bool>,
     push_to_talk: Option<String>,
     notification_sounds: Option<bool>,
+    turn_rail: Option<bool>,
+    scrollbar: Option<bool>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -74,12 +76,14 @@ pub fn restore_prefs(s: &mut State) {
         s.phone.all_projects = p.all_projects.unwrap_or(s.phone.all_projects);
         s.voice.push_to_talk = p.push_to_talk;
         s.voice.notification_sounds = p.notification_sounds;
+        s.rail_on = p.turn_rail.unwrap_or(s.rail_on);
+        s.scrollbar_on = p.scrollbar.unwrap_or(s.scrollbar_on);
     }
     s.saved_prefs = prefs_json(s);
 }
 
 fn prefs_json(s: &State) -> String {
-    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open), show_archived: Some(s.show_archived), all_projects: Some(s.phone.all_projects), push_to_talk: s.voice.push_to_talk.clone(), notification_sounds: s.voice.notification_sounds };
+    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open), show_archived: Some(s.show_archived), all_projects: Some(s.phone.all_projects), push_to_talk: s.voice.push_to_talk.clone(), notification_sounds: s.voice.notification_sounds, turn_rail: Some(s.rail_on), scrollbar: Some(s.scrollbar_on) };
     serde_json::to_string(&p).unwrap_or_default()
 }
 
@@ -601,6 +605,8 @@ fn current(s: &State, id: &str, options: &[String]) -> Option<String> {
         "appearance.show_archived" => on_off(s.show_archived),
         "appearance.show_automation_runs" => on_off(s.show_automation_runs),
         "notifications.sound" => on_off(s.voice.notification_sounds.unwrap_or(true)),
+        "appearance.turn_rail" => on_off(s.rail_on),
+        "appearance.scrollbar" => on_off(s.scrollbar_on),
         "appearance.session_scope" => if s.phone.all_projects { "all projects" } else { "this project" }.to_owned(),
         "appearance.animations" => on_off(!config_value(s, "ui.reduced_motion").and_then(Value::as_bool).unwrap_or(false)),
         "workers.antigravity" => if config_value(s, "workers.antigravity").and_then(Value::as_bool).unwrap_or(false) { "ACP" } else { "off" }.to_owned(),
@@ -625,6 +631,8 @@ fn set(s: &mut State, id: &str, value: &str) {
         "appearance.show_archived" => { s.show_archived = value == "on"; s.model.bump(); }
         "appearance.show_automation_runs" => { s.show_automation_runs = value == "on"; s.model.bump(); }
         "notifications.sound" => { s.voice.notification_sounds = Some(value == "on"); }
+        "appearance.turn_rail" => { s.rail_on = value == "on"; s.model.bump(); }
+        "appearance.scrollbar" => { s.scrollbar_on = value == "on"; s.model.bump(); }
         "appearance.session_scope" => { s.phone.all_projects = value == "all projects"; }
         "appearance.timeline_detail" => { s.detail = value.to_owned(); s.toggled.clear(); s.ui_version += 1; app::set_config(s, "ui.detail", json!(value)); }
         "appearance.animations" => app::set_config(s, "ui.reduced_motion", json!(value == "off")),
@@ -643,7 +651,7 @@ fn set(s: &mut State, id: &str, value: &str) {
 /// Rows Rune can change; the rest show their state and note but say they are not wired.
 fn wired(id: &str) -> bool {
     matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.show_archived" | "appearance.show_automation_runs" | "appearance.animations"
-        | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
+        | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
         | "workers.antigravity" | "browser.always_allow_chrome" | "browser.show_window" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list" | "dictation.push_to_talk" | "notifications.sound"
@@ -934,7 +942,7 @@ mod tests {
 
     #[test]
     fn client_prefs_round_trip_and_accept_missing_fields() {
-        let p = ClientPrefs { dark: Some(true), left_open: Some(false), right_open: Some(true), show_archived: Some(true), all_projects: Some(true), push_to_talk: Some("ctrl+space".into()), notification_sounds: Some(false) };
+        let p = ClientPrefs { dark: Some(true), left_open: Some(false), right_open: Some(true), show_archived: Some(true), all_projects: Some(true), push_to_talk: Some("ctrl+space".into()), notification_sounds: Some(false), turn_rail: Some(false), scrollbar: Some(true) };
         assert_eq!(serde_json::from_str::<ClientPrefs>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
         assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());
     }

@@ -39,6 +39,8 @@ pub struct Tokens {
     /// NSH's `surface.band` (user messages) and `surface.phone_card` (the composer card), from nexus-nsh/theme-void.toml.
     pub band: Color,
     pub card: Color,
+    /// `scrollbar` (interface/theme.toml): the timeline's quiet scroll bar and rail band.
+    pub scrollbar: Color,
     /// Agent colour slots, in `interface/theme.toml` order: amber, blue, violet, green, teal, rose, sky, gold.
     pub agents: [Color; 8],
 }
@@ -57,7 +59,7 @@ pub fn tokens(dark: bool) -> &'static Tokens {
             active: c("#242424"), selection: c("#2c2824"),
             success: c("#8fc46a"), warning: c("#e0af68"), error: c("#f27d8f"), info: c("#7aa7f0"),
             add_bg: c("#1c2a1a"), del_bg: c("#2e1b20"), violet: c("#a78bfa"),
-            highlight: c("#ffffff"), band: c("#242424"), card: c("#1c1c1c"),
+            highlight: c("#ffffff"), band: c("#242424"), card: c("#1c1c1c"), scrollbar: c("#3c3c3c"),
             agents: ["#d18a38", "#5c9cf5", "#a78bfa", "#86b97a", "#55b9a5", "#dc8295", "#69b7d5", "#c9a94a"].map(c),
         })
     } else {
@@ -69,7 +71,7 @@ pub fn tokens(dark: bool) -> &'static Tokens {
             active: c("#ffffff"), selection: c("#e8d0b9"),
             success: c("#2f7a1f"), warning: c("#8a5d00"), error: c("#c0283f"), info: c("#2a5fc4"),
             add_bg: c("#e1f0dc"), del_bg: c("#f8e1e4"), violet: c("#6743ae"),
-            highlight: c("#111111"), band: c("#ffffff"), card: c("#ffffff"),
+            highlight: c("#111111"), band: c("#ffffff"), card: c("#ffffff"), scrollbar: c("#c4c4bf"),
             agents: ["#905200", "#2459ac", "#6743ae", "#396a30", "#126d5d", "#9a405a", "#23687f", "#735d0c"].map(c),
         })
     }

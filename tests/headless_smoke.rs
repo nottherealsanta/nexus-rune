@@ -49,6 +49,26 @@ fn long_timeline_body(path: &str) -> Option<String> {
     body(path)
 }
 
+/// Eight user turns of long replies, and stored diagnostic events between them.
+fn rail_body(path: &str) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/session/s1/open") => {
+            let mut messages = Vec::new();
+            for t in 0..8 {
+                messages.push(serde_json::json!({"id":format!("u{t}"), "seq":2*t+1, "role":"user", "created":100.0+t as f64*10.0, "parts":[{"type":"text","text":format!("Question number {t}")}]}));
+                let reply: Vec<String> = (0..6).map(|p| format!("Paragraph {p} of the reply to question {t}, with enough words to take a line or two of room.")).collect();
+                messages.push(serde_json::json!({"id":format!("a{t}"), "seq":2*t+2, "role":"assistant", "created":105.0+t as f64*10.0, "parts":[{"type":"text","text":reply.join("\n\n")}]}));
+            }
+            Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(), "messages":messages, "messages_more":false,"turns":[],"starting":null}).to_string())
+        }
+        Some("/api/session/s1/event") => Some(serde_json::json!({"events":[
+            {"id":11, "type":"session.directory_changed", "time":127.0, "data":{"from":"/work/a", "to":"/work/b"}},
+            {"id":12, "type":"session.notified", "time":137.0, "data":{"from":"ses_child1"}}
+        ], "more":false}).to_string()),
+        _ => body(path),
+    }
+}
+
 fn image_timeline_body(path: &str) -> Option<String> {
     if path.split('?').next() == Some("/api/session/s1/open") {
         return Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(), "messages":[
@@ -272,7 +292,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("image-") { image_timeline_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("image-") { image_timeline_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -286,6 +306,11 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
         cmd.arg("--script").arg(file);
     }
     cmd.env("NEXUS_URL", &url).env_remove("NEXUS10_HOME");
+    // `rail-no-*` runs have the message rail turned off in the client preferences.
+    if name.starts_with("rail-no-") {
+        std::fs::write(dir.join("rune-prefs.json"), r#"{"turn_rail":false,"scrollbar":true}"#).unwrap();
+        cmd.env("NEXUS10_HOME", &dir);
+    }
     match session { Some(s) => { cmd.env("NEXUS_RUNE_SESSION", s); } None => { cmd.env_remove("NEXUS_RUNE_SESSION"); } }
     let output = cmd.output().expect("run the Rune binary");
     assert!(output.status.success(), "client exited: {:?}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
@@ -424,4 +449,47 @@ fn the_desktop_shell_stays_at_desktop_width() {
     let r = run_client("desktop-width", "1200x800", Some("s1"), None, "2");
     for key in ["top", "rail", "centre"] { assert!(r.keyed(key), "missing {key}"); }
     assert!(!r.keyed("phone"), "the phone layout showed at desktop width");
+}
+
+fn el_with_key<'a>(r: &'a Run, key: &str) -> Option<&'a serde_json::Value> {
+    r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key))
+}
+
+#[test]
+fn a_long_timeline_has_a_message_rail_with_a_mark_per_turn_and_a_band() {
+    let script = r#"[{"t":1.5,"type":"scroll","x":700,"y":400,"dy":900,"dur":0.2}]"#;
+    let r = run_client("rail-marks", "1200x800", Some("s1"), Some(script), "3.5");
+    assert!(r.keyed("turn-rail") && r.keyed("turn-rail-band"));
+    for t in 0..8 { assert!(r.keyed(&format!("rail-mark:u{t}")), "mark for turn {t}"); }
+    // Marks run down the track in turn order; the band sits on it.
+    let tops: Vec<f64> = (0..8).map(|t| el_with_key(&r, &format!("rail-mark:u{t}")).unwrap()["rect"][1].as_f64().unwrap()).collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+    assert!(!r.keyed("timeline-scrollbar"), "the rail replaces the scroll bar");
+    assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("#3 · Question number 2")));
+}
+
+#[test]
+fn clicking_a_rail_mark_jumps_to_its_message() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"rail-mark:u2"}]"#;
+    let r = run_client("rail-jump", "1200x800", Some("s1"), Some(script), "3.5");
+    let m = el_with_key(&r, "u2").expect("the turn's user message");
+    let y = m["rect"][1].as_f64().unwrap();
+    assert!((0.0..800.0).contains(&y), "turn 3's message is on screen after the jump: {m}");
+}
+
+#[test]
+fn with_the_rail_off_a_scrolled_timeline_shows_the_quiet_scroll_bar() {
+    let script = r#"[{"t":1.5,"type":"scroll","x":700,"y":400,"dy":400,"dur":0.2}]"#;
+    let r = run_client("rail-no-bar", "1200x800", Some("s1"), Some(script), "2.4");
+    assert!(!r.keyed("turn-rail"), "the preference turns the rail off");
+    assert!(r.keyed("timeline-scrollbar"), "scroll bar after a scroll");
+}
+
+#[test]
+fn stored_directory_and_child_events_show_as_diagnostic_rows() {
+    let r = run_client("rail-diag", "1200x800", Some("s1"), None, "3");
+    let t = r.texts();
+    assert!(t.contains(&"directory changed: /work/a → /work/b"), "{t:?}");
+    assert!(t.contains(&"child finished: ses_child1"), "{t:?}");
+    assert!(r.log.iter().any(|l| l.contains("/api/session/s1/event?type=session.directory_changed,session.notified")), "{:?}", r.log);
 }
