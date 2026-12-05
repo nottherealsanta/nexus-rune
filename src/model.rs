@@ -36,6 +36,7 @@ pub struct Session {
     pub created: f64,
     /// The tool call in the parent that started this session (`session` or `fork`).
     pub parent_call_id: String,
+    pub launched_by: String,
 }
 
 #[derive(Clone, Debug)]
@@ -248,6 +249,7 @@ pub fn session_of(v: &Value) -> Session {
         directory: s(v, "directory"),
         created: f(v, "created"),
         parent_call_id: s(v, "parent_call_id"),
+        launched_by: s(v, "launched_by"),
     }
 }
 
@@ -552,6 +554,10 @@ impl Model {
         self.waiting(id) || self.sessions.values().any(|c| c.parent_id.as_deref() == Some(id) && self.attention(&c.id))
     }
 
+    pub fn automation_run_listed(&self, session: &Session, show_finished: bool) -> bool {
+        session.launched_by != "automation" || show_finished || self.busy(&session.id) || self.attention(&session.id)
+    }
+
     pub fn root_of<'a>(&'a self, id: &'a str) -> &'a str {
         let mut cur = id;
         for _ in 0..64 {
@@ -627,6 +633,22 @@ mod tests {
             "sessions": [{"id": "s1", "project_id": "p1", "title": "One", "archived": 0, "revision": 1, "status": "idle"}],
             "running": [], "approvals": [], "questions": []
         })
+    }
+
+    #[test]
+    fn automation_filter_keeps_busy_and_waiting_trees_visible() {
+        let mut m = Model::default();
+        let root = session_of(&json!({"id":"a", "launched_by":"automation"}));
+        assert!(!m.automation_run_listed(&root, false));
+        assert!(m.automation_run_listed(&root, true));
+        m.running.insert("a".into());
+        assert!(m.automation_run_listed(&root, false));
+        m.running.clear();
+        let child = session_of(&json!({"id":"child", "parent_id":"a"}));
+        m.sessions.insert(child.id.clone(), child);
+        m.questions.insert("q".into(), Question { id:"q".into(), session_id:"child".into(), items: vec![] });
+        assert!(m.automation_run_listed(&root, false));
+        assert!(m.automation_run_listed(&Session::default(), false));
     }
 
     #[test]

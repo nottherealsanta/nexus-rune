@@ -595,6 +595,7 @@ fn current(s: &State, id: &str, options: &[String]) -> Option<String> {
         "appearance.sidebar" => if s.left_open { "full" } else { "rail" }.to_owned(),
         "appearance.details" => on_off(s.right_open),
         "appearance.show_archived" => on_off(s.show_archived),
+        "appearance.show_automation_runs" => on_off(s.show_automation_runs),
         "appearance.session_scope" => if s.phone.all_projects { "all projects" } else { "this project" }.to_owned(),
         "appearance.animations" => on_off(!config_value(s, "ui.reduced_motion").and_then(Value::as_bool).unwrap_or(false)),
         "workers.antigravity" => if config_value(s, "workers.antigravity").and_then(Value::as_bool).unwrap_or(false) { "ACP" } else { "off" }.to_owned(),
@@ -617,6 +618,7 @@ fn set(s: &mut State, id: &str, value: &str) {
         "appearance.sidebar" => s.left_open = value == "full",
         "appearance.details" => s.right_open = value == "on",
         "appearance.show_archived" => { s.show_archived = value == "on"; s.model.bump(); }
+        "appearance.show_automation_runs" => { s.show_automation_runs = value == "on"; s.model.bump(); }
         "appearance.session_scope" => { s.phone.all_projects = value == "all projects"; }
         "appearance.timeline_detail" => { s.detail = value.to_owned(); s.toggled.clear(); s.ui_version += 1; app::set_config(s, "ui.detail", json!(value)); }
         "appearance.animations" => app::set_config(s, "ui.reduced_motion", json!(value == "off")),
@@ -634,7 +636,7 @@ fn set(s: &mut State, id: &str, value: &str) {
 
 /// Rows Rune can change; the rest show their state and note but say they are not wired.
 fn wired(id: &str) -> bool {
-    matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.show_archived" | "appearance.animations"
+    matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.show_archived" | "appearance.show_automation_runs" | "appearance.animations"
         | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
         | "workers.antigravity" | "browser.always_allow_chrome" | "browser.show_window" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"

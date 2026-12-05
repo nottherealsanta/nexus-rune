@@ -200,7 +200,8 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             .child(new_row).child(search);
 
         let mut list = col().w_full().pb(8.0);
-        let roots = s.project.as_deref().map(|p| m.roots_of(p, s.show_archived)).unwrap_or_default();
+        let roots: Vec<_> = s.project.as_deref().map(|p| m.roots_of(p, s.show_archived)).unwrap_or_default().into_iter()
+            .filter(|session| m.automation_run_listed(session, s.show_automation_runs)).collect();
         if roots.is_empty() {
             list = list.child(text(if s.show_archived { "No archived sessions" } else { "No sessions yet" }).font(BASE).color(t.muted).key("empty").padding(16.0));
         }
