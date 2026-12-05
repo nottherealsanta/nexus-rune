@@ -10,7 +10,7 @@
 //! └────┴──────────────────┴──────────────────────────────────────────────────────────────┘
 //! ```
 
-use rune::{El, Icon, KeyEvent, Key, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, text};
+use rune::{El, Icon, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, Spinner, TextArea};
 use serde_json::Value;
 
@@ -340,9 +340,12 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
     match r {
         Row::User { text: body, pasted, meta, .. } => {
             let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
-            if *pasted > 0 {
-                content = content.child(row().gap(6.0).child(el().px(8.0).py(2.0).radius(3.0).fill(t.raised)
-                    .child(text(if *pasted == 1 { "[Pasted text]".to_owned() } else { format!("[{pasted} pasted texts]") }).font(MONO).color(t.text))));
+            if !pasted.is_empty() {
+                let mut chips = row().gap(6.0).flex_wrap();
+                for (i, c) in pasted.iter().enumerate() {
+                    chips = chips.child(el().key(format!("chip{i}")).px(8.0).py(2.0).radius(3.0).fill(t.raised).child(text(c.clone()).font(MONO).color(t.text)));
+                }
+                content = content.child(chips);
             }
             if !body.is_empty() { content = content.child(text(body.clone()).font(PROSE).color(t.text).wrap().selectable(true)); }
             col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0)
@@ -485,6 +488,8 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     }
     if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
     if let Some(p) = crate::pickers::picker_view(s, k, t) { c = c.child(p.key("picker")); }
+    if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(p.key("slash")); }
+    if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p.key("pending")); }
     c = c.child(composer(s, id.as_deref(), t, dark).key("composer-card"));
     col().w_full().items_center().px(32.0).pb(10.0).pt(4.0).child(c)
 }
@@ -551,11 +556,9 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         else { "Type a message…" };
     let area = TextArea::new(&s.draft).plain().placeholder(hint).auto_grow(1, 9).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)
-        .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-            // Enter sends, Shift+Enter is a new line (as in the TUI and NSH); Shift+Tab cycles the agent.
-            if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.alt { app::send_prompt(s, tx); return true; }
-            pickers::composer_key(s, ev, tx)
-        })
+        .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| crate::compose::key(s, ev, tx))
+        .on_change(|s: &mut State, _| s.slash_idx = 0)
+        .on_input_paste(crate::compose::on_paste)
         .build(composer_kit(dark)).key("composer").w_full();
 
     // Agent · model provider · effort (each opens its picker), then context use, mic and send/stop.
@@ -595,8 +598,11 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     };
     controls = controls.child(send);
 
-    let card = col().w_full().px(20.0).pt(16.0).pb(10.0).radius(4.0).fill(t.card).border(1.0, t.border)
-        .child(area).child(el().h(10.0)).child(controls);
+    let mut card = col().w_full().px(20.0).pt(16.0).pb(10.0).radius(4.0).fill(t.card).border(1.0, t.border);
+    if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
+    card = card.child(area).child(el().h(10.0)).child(controls);
+    #[cfg(not(target_arch = "wasm32"))]
+    { card = card.on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _| crate::compose::drop_files(s, files)); }
 
     // The location line: folder and branch on the left, the running timer on the right.
     let project = s.project.as_ref().and_then(|p| m.projects.get(p));

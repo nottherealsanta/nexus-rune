@@ -335,11 +335,6 @@ pub fn starting_card(s: &State, st: &Value, window: u64, t: &Tokens) -> El {
     c.child(total_row)
 }
 
-/// Shift+Tab in the composer cycles the agent; the picker's own keys are in `picker_key`.
-pub fn composer_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
-    if ev.key == Key::Tab && ev.mods.shift { cycle_agent(s); return true; }
-    false
-}
 
 #[cfg(test)]
 mod tests {

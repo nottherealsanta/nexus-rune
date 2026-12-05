@@ -95,6 +95,11 @@ pub struct State {
     pub confirm: Option<crate::commands::Confirm>,
     /// Timeline detail (`ui.detail`): low, medium or high.
     pub detail: String,
+    /// The draft's collapsed pastes and images, the pending inputs, and the slash list's row.
+    pub pastes: Vec<crate::compose::Paste>,
+    pub images: Vec<crate::compose::Image>,
+    pub inputs: crate::compose::Inputs,
+    pub slash_idx: usize,
 }
 
 impl State {
@@ -140,6 +145,10 @@ impl State {
             rename: None,
             confirm: None,
             detail: "medium".into(),
+            pastes: Vec::new(),
+            images: Vec::new(),
+            inputs: Default::default(),
+            slash_idx: 0,
         }
     }
 
@@ -213,6 +222,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             let ty = v.get("type").and_then(Value::as_str).unwrap_or("");
             let owner = v.get("session_id").and_then(Value::as_str);
             if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); }
+            if ty.starts_with("input.") { if let Some(o) = owner.map(str::to_owned) { crate::compose::load_inputs(s, &o); } }
             // Follow the end of the timeline while the open session works.
             if stuck.is_some() { tx.scroll_to_bottom("timeline"); }
         }
@@ -295,6 +305,7 @@ fn load_selected(s: &mut State) {
     });
     net::send(&s.handle, "POST", format!("/api/session/{id}/seen"), Some(json!({})), |_: &mut State, _, _| {});
     load_context(s);
+    crate::compose::load_inputs(s, &id);
 }
 
 pub fn open_session(s: &mut State, id: String) {
@@ -390,29 +401,8 @@ fn load_left(s: &mut State) {
 
 // ------------------------------------------------------------------------------------------ actions
 
-pub fn send_prompt(s: &mut State, tx: &mut Tx) {
-    let text = s.draft.text.trim().to_owned();
-    if text.is_empty() || s.sending { return; }
-    let Some(id) = s.model.selected().map(str::to_owned) else {
-        // No session open: the message starts one in the current project.
-        if let Some(p) = s.project.clone() { new_session(s, p, Some(text)); }
-        return;
-    };
-    // A message typed while the session works is a steer, as in the TUI and NSH.
-    let mode = if s.model.busy(&id) { "steer" } else { "send" };
-    s.sending = true;
-    s.notice = None;
-    let draft = s.draft.text.clone();
-    s.draft.clear();
-    tx.scroll_to_bottom("timeline");
-    net::send(&s.handle, "POST", format!("/api/session/{id}/prompt"), Some(json!({"text": text, "mode": mode})), move |s: &mut State, r, _| {
-        s.sending = false;
-        if let Err(e) = r {
-            s.notice = Some(format!("Not sent: {e}"));
-            if s.draft.text.is_empty() { s.draft = TextEdit::new(draft); }
-        }
-    });
-}
+/// Send the draft (a steer while the session works); see `compose::send` for the other modes.
+pub fn send_prompt(s: &mut State, tx: &mut Tx) { crate::compose::send(s, "send", tx); }
 
 pub fn interrupt(s: &mut State) {
     let Some(id) = s.model.selected().map(str::to_owned) else { return };

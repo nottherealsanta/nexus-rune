@@ -45,7 +45,7 @@ impl Item<'_> {
 
 #[derive(Debug)]
 pub enum Row<'a> {
-    User { key: &'a str, text: String, pasted: usize, meta: String },
+    User { key: &'a str, text: String, pasted: Vec<String>, meta: String },
     Notice { key: &'a str, text: &'a str },
     Text { key: String, text: &'a str, live: bool },
     Thought(Thought<'a>),
@@ -75,17 +75,19 @@ fn is_notice(text: &str) -> bool {
     ["[Nexus notice", "[Nexus recovery", "[Notification", "→ Background Shell Done:"].iter().any(|p| text.starts_with(p))
 }
 
-fn user_text(m: &Message) -> (String, usize) {
+/// A user message's text, and its attachments as chips: paste markers and image names.
+fn user_text(m: &Message) -> (String, Vec<String>) {
     let mut text = String::new();
-    let mut pasted = 0;
+    let mut chips = Vec::new();
     for p in &m.parts {
         match p {
-            Part::Text { collapsed: true, .. } => pasted += 1,
+            Part::Text { text: t, collapsed: true } => chips.push(crate::compose::paste_label(t)),
             Part::Text { text: t, .. } => { if !text.is_empty() { text.push('\n'); } text.push_str(t); }
+            Part::Image { name } => chips.push(format!("▣ {}", if name.is_empty() { "image" } else { name })),
             _ => {}
         }
     }
-    (text, pasted)
+    (text, chips)
 }
 
 /// Count nouns in first-seen order; edits count the files they touch.
