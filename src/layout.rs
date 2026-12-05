@@ -45,6 +45,23 @@ impl Default for Layout {
     fn default() -> Self { Layout { groups: vec![Group { id: 1, ..Group::default() }], focused: 0, column: false, next_id: 2 } }
 }
 
+/// A tab being dragged: where it started and what it is (the payload of Rune's in-app drag).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabDrag {
+    pub group: u32,
+    pub tab: Tab,
+}
+
+/// Where in a group's body a drop lands: the middle moves the tab in; an edge splits a new group that way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Zone { Centre, Left, Right, Top, Bottom }
+
+/// The zone under a point of a body `w` by `h`: the outer quarter of an edge splits, the rest moves in.
+pub fn zone_at(x: f32, y: f32, w: f32, h: f32) -> Zone {
+    let (fx, fy) = (x / w.max(1.0), y / h.max(1.0));
+    if fx < 0.25 { Zone::Left } else if fx > 0.75 { Zone::Right } else if fy < 0.25 { Zone::Top } else if fy > 0.75 { Zone::Bottom } else { Zone::Centre }
+}
+
 /// What files and diffs the open tabs show, read from Core.
 #[derive(Default)]
 pub struct Docs {
@@ -79,6 +96,70 @@ impl Layout {
         let g = &mut self.groups[self.focused];
         g.tabs.clear();
         g.active = None;
+        true
+    }
+
+    fn index_of(&self, id: u32) -> Option<usize> { self.groups.iter().position(|g| g.id == id) }
+
+    /// Take `tab` out of group `id`, dropping the group if that empties it (unless it is the last).
+    fn take(&mut self, id: u32, tab: &Tab) -> bool {
+        let Some(gi) = self.index_of(id) else { return false };
+        let g = &mut self.groups[gi];
+        let Some(ti) = g.tabs.iter().position(|t| t == tab) else { return false };
+        g.tabs.remove(ti);
+        g.active = if g.tabs.is_empty() { None } else { Some(g.active.unwrap_or(0).min(g.tabs.len() - 1).max(ti.saturating_sub(1)).min(g.tabs.len() - 1)) };
+        if g.tabs.is_empty() && self.groups.len() > 1 {
+            self.groups.remove(gi);
+            if self.focused >= gi { self.focused = self.focused.saturating_sub(1); }
+        }
+        true
+    }
+
+    /// Drop a dragged tab on a strip at `index` (a reorder inside its group, a move to another; `copy` leaves it
+    /// where it was, except a terminal, which one view serves). The tab becomes active in the target, which is focused.
+    pub fn drop_on_strip(&mut self, drag: &TabDrag, to: u32, index: usize, copy: bool) -> bool {
+        let Some(ti) = self.index_of(to) else { return false };
+        let copy = copy && !matches!(drag.tab, Tab::Terminal(_)) && drag.group != to;
+        let mut index = index.min(self.groups[ti].tabs.len());
+        // A tab the target already shows is moved within it, not duplicated.
+        if let Some(at) = self.groups[ti].tabs.iter().position(|t| *t == drag.tab) {
+            let g = &mut self.groups[ti];
+            let tab = g.tabs.remove(at);
+            if at < index { index -= 1; }
+            g.tabs.insert(index.min(g.tabs.len()), tab);
+            g.active = Some(index.min(g.tabs.len() - 1));
+            self.focused = ti;
+            if !copy && drag.group != to { self.take(drag.group, &drag.tab); self.focused = self.index_of(to).unwrap_or(0); }
+            return true;
+        }
+        if !copy && !self.take(drag.group, &drag.tab) { return false; }
+        let Some(ti) = self.index_of(to) else { return false };
+        let g = &mut self.groups[ti];
+        g.tabs.insert(index.min(g.tabs.len()), drag.tab.clone());
+        g.active = Some(index.min(g.tabs.len() - 1));
+        self.focused = ti;
+        true
+    }
+
+    /// Drop a dragged tab on a group's body: the middle moves it into the group; an edge splits a new group beside it
+    /// when the layout runs that way (one direction, up to four groups), else it moves in.
+    pub fn drop_on_body(&mut self, drag: &TabDrag, to: u32, zone: Zone, copy: bool) -> bool {
+        let (column, first) = match zone { Zone::Left => (false, true), Zone::Right => (false, false), Zone::Top => (true, true), Zone::Bottom => (true, false), Zone::Centre => (false, false) };
+        let can_split = zone != Zone::Centre && self.groups.len() < 4 && (self.groups.len() == 1 || self.column == column)
+            && !(self.groups.len() == 1 && self.groups[0].tabs.len() == 1 && drag.group == to && !copy);
+        if !can_split {
+            let end = self.index_of(to).map_or(0, |i| self.groups[i].tabs.len());
+            return self.drop_on_strip(drag, to, end, copy);
+        }
+        let copy = copy && !matches!(drag.tab, Tab::Terminal(_));
+        if !copy && !self.take(drag.group, &drag.tab) { return false; }
+        let Some(ti) = self.index_of(to) else { return false };
+        if self.groups.len() == 1 { self.column = column; }
+        let id = self.next_id;
+        self.next_id += 1;
+        let at = if first { ti } else { ti + 1 };
+        self.groups.insert(at, Group { id, tabs: vec![drag.tab.clone()], active: Some(0) });
+        self.focused = at;
         true
     }
 
@@ -123,6 +204,15 @@ pub fn open(s: &mut State, tab: Tab) {
     };
     g.active = Some(at);
     follow(s);
+}
+
+/// A dragged tab dropped on a strip (`index`) or a body (`zone`); the layout then follows its new focus.
+pub fn drop_tab(s: &mut State, drag: &TabDrag, to: u32, at: Result<usize, Zone>, copy: bool) {
+    let done = match at {
+        Ok(index) => s.layout.drop_on_strip(drag, to, index, copy),
+        Err(zone) => s.layout.drop_on_body(drag, to, zone, copy),
+    };
+    if done { s.centre = app::Centre::Session; follow(s); }
 }
 
 /// Focus a group and one of its tabs.
@@ -316,5 +406,76 @@ mod tests {
         assert!(l.close_focused_group());
         assert!(l.groups.len() < 4);
         assert!(l.focused < l.groups.len());
+    }
+
+    fn drag(group: u32, tab: &Tab) -> TabDrag { TabDrag { group, tab: tab.clone() } }
+    fn names(l: &Layout, g: usize) -> Vec<String> { l.groups[g].tabs.iter().map(|t| match t { Tab::Session(s) => s.clone(), _ => "?".into() }).collect() }
+
+    #[test]
+    fn dragging_on_a_strip_reorders_within_and_moves_between_groups() {
+        let mut l = Layout::default();
+        l.groups[0].tabs = tabs(3);
+        l.groups[0].active = Some(0);
+        let t0 = Tab::Session("s0".into());
+        // s0 dropped at index 3 (the end) of its own strip.
+        assert!(l.drop_on_strip(&drag(1, &t0), 1, 3, false));
+        assert_eq!(names(&l, 0), ["s1", "s2", "s0"]);
+        assert_eq!(l.groups[0].active, Some(2));
+        // Into the middle: s0 before s2.
+        assert!(l.drop_on_strip(&drag(1, &t0), 1, 1, false));
+        assert_eq!(names(&l, 0), ["s1", "s0", "s2"]);
+
+        // Move s2 to a second group's strip; the source keeps the others.
+        l.split_group(false);
+        let (a, b) = (l.groups[0].id, l.groups[1].id);
+        l.groups[1].tabs = vec![Tab::Session("x".into())];
+        l.groups[1].active = Some(0);
+        let t2 = Tab::Session("s2".into());
+        assert!(l.drop_on_strip(&drag(a, &t2), b, 0, false));
+        assert_eq!(names(&l, 0), ["s1", "s0"]);
+        assert_eq!(names(&l, 1), ["s2", "x"]);
+        assert_eq!(l.focused, 1);
+        // Alt copies: the source keeps it, and a tab already there is only moved.
+        let t1 = Tab::Session("s1".into());
+        assert!(l.drop_on_strip(&drag(a, &t1), b, 2, true));
+        assert_eq!(names(&l, 0), ["s1", "s0"]);
+        assert_eq!(names(&l, 1), ["s2", "x", "s1"]);
+    }
+
+    #[test]
+    fn a_terminal_is_never_copied_and_an_emptied_group_goes() {
+        let mut l = Layout::default();
+        let term = Tab::Terminal("t1".into());
+        l.groups[0].tabs = vec![term.clone()];
+        l.groups[0].active = Some(0);
+        l.split_group(false);
+        l.groups[1].tabs = vec![Tab::Session("x".into())];
+        let (a, b) = (l.groups[0].id, l.groups[1].id);
+        assert!(l.drop_on_strip(&drag(a, &term), b, 0, true));
+        assert_eq!(l.groups.len(), 1, "the terminal moved (copy refused) and its group closed");
+        assert!(l.groups[0].tabs.contains(&term));
+    }
+
+    #[test]
+    fn body_zones_split_in_the_layouts_direction_and_the_middle_moves_in() {
+        assert_eq!(zone_at(10.0, 50.0, 100.0, 100.0), Zone::Left);
+        assert_eq!(zone_at(90.0, 50.0, 100.0, 100.0), Zone::Right);
+        assert_eq!(zone_at(50.0, 10.0, 100.0, 100.0), Zone::Top);
+        assert_eq!(zone_at(50.0, 90.0, 100.0, 100.0), Zone::Bottom);
+        assert_eq!(zone_at(50.0, 50.0, 100.0, 100.0), Zone::Centre);
+
+        let mut l = Layout::default();
+        l.groups[0].tabs = tabs(2);
+        l.groups[0].active = Some(0);
+        let a = l.groups[0].id;
+        // Dropping s1 on the right edge of its own group splits it off to the right.
+        assert!(l.drop_on_body(&drag(a, &Tab::Session("s1".into())), a, Zone::Right, false));
+        assert_eq!((names(&l, 0), names(&l, 1)), (vec!["s0".to_owned()], vec!["s1".to_owned()]));
+        assert!(!l.column);
+        // A top/bottom drop in a side-by-side layout is not a split Rune has: it moves in instead.
+        let (g0, g1) = (l.groups[0].id, l.groups[1].id);
+        assert!(l.drop_on_body(&drag(g1, &Tab::Session("s1".into())), g0, Zone::Bottom, false));
+        assert_eq!(l.groups.len(), 1);
+        assert_eq!(names(&l, 0), ["s0", "s1"]);
     }
 }

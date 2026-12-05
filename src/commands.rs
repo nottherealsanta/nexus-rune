@@ -129,6 +129,8 @@ fn term(s: &State, t: &str) -> bool {
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
         "layout.tab_active" => s.layout.focused().active.is_some(),
         "layout.split_multiple" => s.layout.groups.len() > 1,
+        "project.can_move_up" => s.project.as_ref().is_some_and(|p| m.ordered_projects().first().is_some_and(|f| &f.id != p)),
+        "project.can_move_down" => s.project.as_ref().is_some_and(|p| m.ordered_projects().last().is_some_and(|f| &f.id != p)),
         "layout.has_left" | "layout.has_up" => s.layout.focused > 0,
         "layout.has_right" | "layout.has_down" => s.layout.focused + 1 < s.layout.groups.len(),
         "terminal.open" => crate::terminal::any_open(s),

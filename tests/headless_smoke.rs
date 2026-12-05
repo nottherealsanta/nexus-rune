@@ -493,3 +493,43 @@ fn stored_directory_and_child_events_show_as_diagnostic_rows() {
     assert!(t.contains(&"child finished: ses_child1"), "{t:?}");
     assert!(r.log.iter().any(|l| l.contains("/api/session/s1/event?type=session.directory_changed,session.notified")), "{:?}", r.log);
 }
+
+#[test]
+fn right_click_on_a_session_row_and_a_project_tile_opens_the_manifest_row_menu() {
+    let r = run_client("menu-session", "1200x800", Some("s1"), Some(r#"[{"t":1.5,"type":"secondary-click","key":"s3"}]"#), "3");
+    assert!(r.keyed("row-menu"), "the session menu opens");
+    for id in ["session.rename", "session.archive", "session.delete", "session.copy_id"] { assert!(r.keyed(id), "{id}"); }
+    assert!(!r.keyed("project.remove"));
+    let t = r.texts();
+    assert!(t.contains(&"Rename session") && t.contains(&"Archive session") && t.contains(&"Copy session id"), "{t:?}");
+
+    let r = run_client("menu-project", "1200x800", Some("s1"), Some(r#"[{"t":1.5,"type":"secondary-click","key":"p1"}]"#), "3");
+    assert!(r.keyed("row-menu"));
+    for id in ["project.status.passive", "project.status.inactive", "project.remove"] { assert!(r.keyed(id), "{id}"); }
+    assert!(!r.keyed("session.rename"));
+}
+
+#[test]
+fn picking_rename_from_the_row_menu_opens_the_rename_dialog() {
+    let script = r#"[{"t":1.5,"type":"secondary-click","key":"s3"},{"t":2.3,"type":"tap","key":"session.rename"}]"#;
+    let r = run_client("menu-rename", "1200x800", Some("s1"), Some(script), "3.5");
+    assert!(!r.keyed("row-menu"), "the menu closes");
+    assert!(r.keyed("rename-input"), "the rename dialog is open for the right-clicked session");
+    assert!(r.texts().iter().any(|t| *t == "Needs approval"), "{:?}", r.texts());
+}
+
+#[test]
+fn a_phone_session_row_long_press_offers_rename_and_archive_only() {
+    let r = run_client("menu-phone", "390x844", None, Some(r#"[{"t":1.5,"type":"secondary-click","key":"s1"}]"#), "3");
+    assert!(r.keyed("row-menu"), "the long-press sheet opens");
+    for id in ["session.rename", "session.archive", "session.delete"] { assert!(r.keyed(id), "{id}"); }
+    for id in ["session.open_inspector", "session.export", "session.copy_id"] { assert!(!r.keyed(id), "{id} is desktop only"); }
+}
+
+#[test]
+fn dragging_a_tab_to_a_body_edge_splits_it_into_its_own_group() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"s3"},{"t":2.3,"type":"drag","x":600,"y":64,"dx":400,"dy":300,"dur":0.4}]"#;
+    let r = run_client("menu-drag", "1200x800", Some("s1"), Some(script), "4");
+    let groups: Vec<&str> = r.elements.iter().filter_map(|e| e.get("key").and_then(|k| k.as_str())).filter(|k| k.starts_with("group-")).collect();
+    assert_eq!(groups.len(), 2, "the tab split into a second group: {groups:?}");
+}

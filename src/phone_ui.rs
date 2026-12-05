@@ -53,6 +53,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     }
     let mut layer = Vec::new();
     crate::timeline_images::dialog(s, k, &mut layer);
+    crate::row_menu::view(s, t, (w, 0.0), &mut layer);
+    crate::commands::dialogs(s, k, t, &mut layer);
     rune_kit::root(base, layer)
 }
 
@@ -205,7 +207,8 @@ fn session_row(s: &State, id: &str, divider: bool, k: &Kit, t: &Tokens) -> El {
                 .child(text(title.clone()).font(if waiting || busy { wt(LABEL, 600.0) } else { LABEL }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
                 .child(text(fmt::rel_time(ses.updated, s.now)).font(NOTE).color(t.muted)))
             .child(if state_line_empty && sub_empty { el() } else { line2.min_h(20.0) }))
-        .on_press(move |s: &mut State| phone::open(s, oid.clone()));
+        .on_press(move |s: &mut State| phone::open(s, oid.clone()))
+        .on_secondary_press({ let mid = id.to_owned(); move |s: &mut State, _, _: &mut Tx| crate::row_menu::open_session(s, mid.clone(), (0.0, 0.0)) });
     let mut r = col().key(id.to_owned()).w_full().px(16.0).py(8.0).child(header);
     if let Some(a) = ask {
         let open_id = id.to_owned();

@@ -16,6 +16,7 @@ pub mod panes;
 pub mod phone;
 pub mod phone_ui;
 pub mod pickers;
+pub mod row_menu;
 pub mod rows;
 pub mod terminal;
 pub mod timeline_rail;

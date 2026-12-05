@@ -1,0 +1,115 @@
+//! The sidebar row menu (manifest `sidebar.row_menu`, placement `row_menu`): right-click (or Shift+F10 / the Menu
+//! key, which Rune turns into the same press) on a session row or a project-rail tile, and the phone's
+//! long-press on a session row. Sessions: rename, archive, delete, export, copy id, inspector. Projects: move,
+//! status, remove. The row is selected first, as NSH does, so the commands act on it.
+
+use rune::{El, Tx, col, el, text};
+
+use crate::app::{self, State};
+use crate::commands::{self, Cmd};
+use crate::theme::Tokens;
+use crate::ui::BASE;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Session(String),
+    Project(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowMenu {
+    pub target: Target,
+    /// The pointer in window points.
+    pub at: (f32, f32),
+}
+
+/// A project tile being dragged in the rail (the payload of Rune's in-app drag).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectDrag(pub String);
+
+/// The `POST /api/project/{id}/move` body after dragging `id` onto position `target` of `ids` (NSH `dropMove`):
+/// before that neighbour when moving up, after it when moving down; `None` when nothing moves.
+pub fn drop_move(ids: &[String], id: &str, target: usize) -> Option<serde_json::Value> {
+    let from = ids.iter().position(|x| x == id)?;
+    let to = target.min(ids.len().saturating_sub(1));
+    if to == from { return None; }
+    Some(if to < from { serde_json::json!({"before": ids[to]}) } else { serde_json::json!({"after": ids[to]}) })
+}
+
+const WIDTH: f32 = 220.0;
+const ITEM_H: f32 = 30.0;
+
+/// Open the menu on a session row: select it, then show its commands at `at`.
+pub fn open_session(s: &mut State, id: String, at: (f32, f32)) {
+    // The phone stays on its list (no tab); the desktop shows the session in a tab, as a click does.
+    if s.is_phone() { app::select_session(s, id.clone()); } else { app::open_session(s, id.clone()); }
+    s.row_menu = Some(RowMenu { target: Target::Session(id), at });
+}
+
+/// Open the menu on a project tile: make it the current project without toggling the sidebar.
+pub fn open_project(s: &mut State, id: String, at: (f32, f32)) {
+    if s.project.as_deref() != Some(id.as_str()) { app::press_project(s, id.clone()); }
+    s.row_menu = Some(RowMenu { target: Target::Project(id), at });
+}
+
+/// The commands the menu lists, in manifest order, each with whether it can run now.
+pub fn items(s: &State, target: &Target) -> Vec<(&'static Cmd, Result<(), String>)> {
+    let prefix = match target { Target::Session(_) => "session.", Target::Project(_) => "project." };
+    commands::all().iter()
+        .filter(|c| c.placement.iter().any(|p| p == "row_menu") && c.id.starts_with(prefix))
+        // The phone menu offers what the phone can do (rename, archive, delete).
+        .filter(|c| !(s.is_phone() && crate::phone::desktop_only(&c.id)))
+        .map(|c| (c, commands::availability(s, c)))
+        .collect()
+}
+
+/// The menu as an overlay: a click-away backdrop and the popup (a sheet from the bottom on the phone).
+pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
+    let Some(menu) = &s.row_menu else { return };
+    let rows = items(s, &menu.target);
+    if rows.is_empty() { return; }
+    let phone = s.is_phone();
+    let item_h = if phone { 48.0 } else { ITEM_H };
+    let mut list = col().key("row-menu").gap(1.0).padding(4.0).radius(4.0).fill(t.raised).border(1.0, t.border_strong);
+    for (c, avail) in &rows {
+        let id = c.id.clone();
+        let ok = avail.is_ok();
+        let mut item = el().key(c.id.clone()).w_full().h(item_h).px(10.0).center_y().radius(3.0).role("button").label(c.title.clone())
+            .opacity(if ok { 1.0 } else { 0.45 })
+            .child(text(c.title.clone()).font(BASE).color(if c.id.ends_with("delete") || c.id.ends_with("remove") { t.error } else { t.text }));
+        if ok { item = item.hover_fill(t.hover); } else if let Err(why) = avail { item = item.help(why.clone()); }
+        list = list.child(item.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            s.row_menu = None;
+            if ok { commands::run(s, &id, tx); }
+        }));
+    }
+    let popup = if phone {
+        list.w_full().pin(Some(0.0), None, Some(0.0), Some(0.0))
+    } else {
+        let height = rows.len() as f32 * (ITEM_H + 1.0) + 8.0;
+        let x = menu.at.0.min(window.0 - WIDTH - 8.0).max(8.0);
+        let y = menu.at.1.min(window.1 - height - 8.0).max(8.0);
+        list.w(WIDTH).absolute(x, y)
+    };
+    layer.push(el().key("row-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .on_press(|s: &mut State| s.row_menu = None)
+        .on_secondary_press(|s: &mut State, _, _| s.row_menu = None)
+        .child(popup));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ids() -> Vec<String> { ["a", "b", "c", "d"].map(str::to_owned).to_vec() }
+
+    #[test]
+    fn a_dropped_project_moves_before_or_after_the_tile_it_lands_on() {
+        assert_eq!(drop_move(&ids(), "d", 1), Some(json!({"before": "b"})));
+        assert_eq!(drop_move(&ids(), "a", 2), Some(json!({"after": "c"})));
+        assert_eq!(drop_move(&ids(), "b", 1), None);
+        assert_eq!(drop_move(&ids(), "a", 99), Some(json!({"after": "d"})));
+        assert_eq!(drop_move(&ids(), "zz", 0), None);
+    }
+}

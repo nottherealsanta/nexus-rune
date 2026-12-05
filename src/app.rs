@@ -142,6 +142,10 @@ pub struct State {
     pub rail: HashMap<String, crate::timeline_rail::Measure>,
     /// `appearance.turn_rail` and `appearance.scrollbar` (client preferences, on by default).
     pub rail_on: bool,
+    /// The sidebar row menu (right-click), while open.
+    pub row_menu: Option<crate::row_menu::RowMenu>,
+    /// Where a dragged tab would drop on a group's body (group id, zone), while it hovers.
+    pub drop_hint: Option<(u32, crate::layout::Zone)>,
     pub scrollbar_on: bool,
     /// The phone client's state, and whether the last frame was phone-width (set by the view).
     pub phone: crate::phone::Phone,
@@ -228,6 +232,8 @@ impl State {
             sticky_pinned: HashSet::new(),
             rail: HashMap::new(),
             rail_on: true,
+            row_menu: None,
+            drop_hint: None,
             scrollbar_on: true,
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),
@@ -679,6 +685,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.timeline_images.preview.take().is_some() { return true; }
         if s.settings_data.remove("mcp_ui").is_some() || s.settings_data.remove("agent_picker").is_some() { s.settings_confirm = None; return true; }
         if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; return true; }
+        if s.row_menu.take().is_some() { return true; }
         if s.palette.is_some() || s.switcher.is_some() || s.picker.is_some() || s.rename.is_some() || s.confirm.is_some() {
             s.palette = None; s.switcher = None; s.picker = None; s.rename = None; s.confirm = None;
             return true;

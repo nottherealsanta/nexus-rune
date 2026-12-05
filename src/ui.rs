@@ -59,6 +59,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut layer = Vec::new();
     crate::panes::switcher(s, k, t, &mut layer);
     crate::commands::palette(s, k, t, &mut layer);
+    crate::row_menu::view(s, t, (w, h), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     crate::compose::history_dialog(s, k, t, &mut layer);
     crate::timeline_images::dialog(s, k, &mut layer);
@@ -133,7 +134,8 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark, s.centre), || {
         let labels = m.project_labels();
         let mut tiles = col().w_full().pb(8.0);
-        for p in m.ordered_projects() {
+        let order: Vec<String> = m.ordered_projects().iter().map(|p| p.id.clone()).collect();
+        for (index, p) in m.ordered_projects().into_iter().enumerate() {
             let counts = m.project_counts(&p.id);
             let current = s.project.as_deref() == Some(p.id.as_str());
             let label_color = if current { t.highlight } else if m.project_active(&p.id, s.now) { t.text.alpha(0.7) } else { t.muted.alpha(0.6) };
@@ -145,12 +147,23 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             let names = ["attention", "unread", "running", "idle"];
             let detail = names.iter().enumerate().map(|(i, w)| format!("{} {w}", counts[i])).collect::<Vec<_>>().join(", ");
             let pid = p.id.clone();
+            let menu_pid = p.id.clone();
             let mut tile = col().key(p.id.clone()).w_full().items_center().py(8.0).role("button")
                 .label(format!("{} · {detail}", p.name)).help(format!("{}\n{detail}", p.name)).focus_selected(current)
                 .child(row().w_full().px(4.0).justify_between().child(corner(0)).child(corner(1)))
                 .child(text(labels.get(&p.id).cloned().unwrap_or_default()).font(BASE_MED).color(label_color))
                 .child(row().w_full().px(4.0).justify_between().child(corner(2)).child(corner(3)))
-                .on_press(move |s: &mut State| app::press_project(s, pid.clone()));
+                .on_press(move |s: &mut State| app::press_project(s, pid.clone()))
+                .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_project(s, menu_pid.clone(), (p.x, p.y)))
+                .drag_payload(crate::row_menu::ProjectDrag(p.id.clone()))
+                .on_payload_drop_as({
+                    let order = order.clone();
+                    move |s: &mut State, d: &crate::row_menu::ProjectDrag, _: rune::PointerEvent, _: &mut Tx| {
+                        if let Some(body) = crate::row_menu::drop_move(&order, &d.0, index) {
+                            crate::net::send(&s.handle, "POST", format!("/api/project/{}/move", d.0), Some(body), |s: &mut State, r, _: &mut Tx| if let Err(e) = r { s.notice = Some(e); });
+                        }
+                    }
+                });
             if counts.iter().all(|n| *n == 0) { tile = tile.child(el().w(12.0).h(1.0).fill(t.border.alpha(0.5))); }
             tile = if current { tile.fill(t.row_selected) } else { tile.hover_fill(t.hover) };
             tiles = tiles.child(tile);
@@ -249,13 +262,15 @@ fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) ->
     }
     let id = ses.id.clone();
     let state = if m.attention(&ses.id) { "needs your input" } else if m.busy(&ses.id) { "running" } else { "idle" };
+    let menu_id = ses.id.clone();
     let r = col().key(ses.id.clone()).w_full().min_h(44.0).px(14.0).py(6.0).role("button").label(format!("{title}, {state}")).focus_selected(selected)
         .child(row().w_full().h(20.0).gap(8.0).center_y()
             .child(el().w(16.0).center().child(status_slot(s, &ses.id, k, t)))
             .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if selected { t.highlight } else { t.text })
                 .truncate().grow(1.0).shrink().min_w(0.0)))
         .child(line2)
-        .on_press(move |s: &mut State| app::open_session(s, id.clone()));
+        .on_press(move |s: &mut State| app::open_session(s, id.clone()))
+        .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
     if selected { r.fill(t.row_selected) } else { r.hover_fill(t.hover) }
 }
 
@@ -272,7 +287,32 @@ fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         let mut c = base.key(format!("group-{}", g.id)).grow(1.0).min_w(0.0).min_h(0.0).fill(t.canvas)
             .child(tab_strip(s, gi, k, t).key("strip"));
         if s.group_menu == Some(gi) { c = c.child(group_menu(s, t).key("menu")); }
-        c = c.child(group_body(s, gi, k, t, dark).key("body"));
+        let gid = g.id;
+        let mut body = group_body(s, gi, k, t, dark).key("body")
+            .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, tx: &mut Tx| {
+                let hint = match (h.phase(), h.point()) {
+                    (rune::PayloadHoverPhase::Leave, _) | (_, None) => None,
+                    (_, Some(p)) => Some((gid, crate::layout::zone_at(p.x, p.y, p.w, p.h))),
+                };
+                if hint == s.drop_hint || (hint.is_none() && s.drop_hint.is_some_and(|(g, _)| g != gid)) { tx.live_only(); return; }
+                s.drop_hint = hint;
+            })
+            .on_payload_drop_as(move |s: &mut State, d: &crate::layout::TabDrag, p: rune::PointerEvent, tx: &mut Tx| {
+                s.drop_hint = None;
+                crate::layout::drop_tab(s, d, gid, Err(crate::layout::zone_at(p.x, p.y, p.w, p.h)), tx.mods().alt);
+            });
+        if let Some((hg, zone)) = s.drop_hint.filter(|(hg, _)| *hg == gid) {
+            let _ = hg;
+            let area = el().key("drop-zone").fill(t.accent.alpha(0.18)).border(1.0, t.accent);
+            body = body.child(match zone {
+                crate::layout::Zone::Left => area.pin(Some(0.0), Some(0.0), None, Some(0.0)).w_frac(0.5),
+                crate::layout::Zone::Right => area.pin(None, Some(0.0), Some(0.0), Some(0.0)).w_frac(0.5),
+                crate::layout::Zone::Top => area.pin(Some(0.0), Some(0.0), Some(0.0), None).h_frac(0.5),
+                crate::layout::Zone::Bottom => area.pin(Some(0.0), None, Some(0.0), Some(0.0)).h_frac(0.5),
+                crate::layout::Zone::Centre => area.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+            });
+        }
+        c = c.child(body);
         if groups.len() > 1 {
             let side = if s.layout.column { [if gi > 0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0] } else { [0.0, 0.0, 0.0, if gi > 0 { 1.0 } else { 0.0 }] };
             c = c.border_sides(side, t.border);
@@ -396,6 +436,7 @@ fn tab_strip(s: &State, gi: usize, k: &Kit, t: &Tokens) -> El {
         };
         let key = match tab { Tab::Session(id) => id.clone(), Tab::File(p) => format!("f:{p}"), Tab::Diff(p) => format!("d:{p}"), Tab::Terminal(id) => format!("t:{id}") };
         let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };
+        let (drag_group, drag_tab, drop_gid) = (g.id, tab.clone(), g.id);
         let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y()
             .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
             .border_sides([0.0, 0.0, if active && focused && s.layout.groups.len() > 1 { 2.0 } else { 0.0 }, 0.0], t.accent)
@@ -405,10 +446,16 @@ fn tab_strip(s: &State, gi: usize, k: &Kit, t: &Tokens) -> El {
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     crate::layout::activate(s, gi, ti);
                     if let Some(k) = &focus_terminal { tx.focus(k.clone(), false); }
-                }))
+                })
+                .drag_payload(crate::layout::TabDrag { group: drag_group, tab: drag_tab }))
             .child(el().w(24.0).h_full().center().role("button").label("Close tab")
                 .child(glyph(&ic::X, 14.0, t.muted))
-                .on_press(move |s: &mut State| crate::layout::close(s, gi, ti)));
+                .on_press(move |s: &mut State| crate::layout::close(s, gi, ti)))
+            // Dragging a tab (Rune's in-app drag) and dropping one on it: before or after, by the half it lands on.
+            .on_payload_drop_as(move |s: &mut State, d: &crate::layout::TabDrag, p: rune::PointerEvent, tx: &mut Tx| {
+                let at = if p.x > p.w / 2.0 { ti + 1 } else { ti };
+                crate::layout::drop_tab(s, d, drop_gid, Ok(at), tx.mods().alt);
+            });
         tabs = tabs.child(tab_el);
     }
     if g.tabs.is_empty() || (focused && m.selected().is_none() && g.active.is_none()) {
@@ -418,7 +465,11 @@ fn tab_strip(s: &State, gi: usize, k: &Kit, t: &Tokens) -> El {
     tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("New session")
         .child(glyph(&ic::PLUS, 14.0, t.muted))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.layout.focused = gi; app::start_new(s, tx); }));
+    let (end_gid, end_at) = (g.id, g.tabs.len());
     row().w_full().h(STRIP_H + 1.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .on_payload_drop_as(move |s: &mut State, d: &crate::layout::TabDrag, _: rune::PointerEvent, tx: &mut Tx| {
+            crate::layout::drop_tab(s, d, end_gid, Ok(end_at), tx.mods().alt);
+        })
         .child(tabs.key("tabs"))
         .child(el().key("more").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("Group menu")
             .fill(if s.group_menu == Some(gi) { t.row_selected } else { rune::Color::TRANSPARENT })
