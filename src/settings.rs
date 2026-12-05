@@ -545,6 +545,22 @@ fn step_agent_effort(s: &mut State, name: &str, model: &str, by: i32) {
     if next != at { save_agent_effort(s, name, model, next.checked_sub(1).map(|i| levels[i].as_str())); }
 }
 
+fn change_builtin_agent(s: &mut State, name: &str, action: &str) {
+    let path = format!("/api/agent/{name}/{action}");
+    let action = action.to_owned();
+    net::send(&s.handle, "POST", path, Some(json!({})), move |s: &mut State, r, _| match r {
+        Ok(v) => {
+            let (key, path) = if action == "customize" { ("agents.copied", v["custom_path"].as_str()) } else { ("agents.moved", v["backup"].as_str()) };
+            s.notice = Some(commands::ui_text(key, &[("path", path.unwrap_or_default().to_owned())]));
+            let project = s.project.clone().unwrap_or_default();
+            net::send(&s.handle, "GET", format!("/api/agent?project={project}"), None, |s: &mut State, r, _| {
+                if let Ok(v) = r { s.settings_data.insert("agents", v); }
+            });
+        }
+        Err(e) => s.notice = Some(e),
+    });
+}
+
 fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
     let refs = agent_refs(s, kind, name);
     let label = if kind == "models" { "Models · one picked at random" } else { "Fallbacks · tried in order on failure" };
@@ -572,8 +588,13 @@ fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
             line = line.child(provider_button("‹".into(), format!("agent-effort-down-{name}-{model}"), t,
                 move |s| step_agent_effort(s, &down_n, &down_m, -1)));
             let value = current.map(str::to_owned).unwrap_or_else(|| agent_default_effort(s, name));
+            let key_n = n.clone(); let key_m = m.clone();
             line = line.child(provider_button(format!("effort {value}"), format!("agent-effort-{name}-{model}"), t,
-                move |s| { s.settings_data.insert("agent_picker", json!({"name":n, "kind":"effort", "model":m})); }));
+                move |s| { s.settings_data.insert("agent_picker", json!({"name":n, "kind":"effort", "model":m})); })
+                .focusable(true).on_key(move |s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| {
+                    match ev.key { rune::Key::Right => step_agent_effort(s, &key_n, &key_m, 1), rune::Key::Left => step_agent_effort(s, &key_n, &key_m, -1), _ => return false }
+                    true
+                }));
             let up_n = name.to_owned(); let up_m = model.clone();
             line = line.child(provider_button("›".into(), format!("agent-effort-up-{name}-{model}"), t,
                 move |s| step_agent_effort(s, &up_n, &up_m, 1)));
@@ -933,6 +954,23 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     if skipped > 0 { summary.push_str(&format!(" · {skipped} skipped")); }
                     let n = name.to_owned();
                     c = c.child(provider_button(format!("{name} · {summary}"), format!("agent-row-{name}"), t, move |s| { s.settings_data.insert("agent_detail", json!(n)); }));
+                }
+            }
+            if selected.is_none() {
+                c = c.child(text(commands::ui_text("agents.builtin_heading", &[])).font(BASE_MED).color(t.text).px(12.0))
+                    .child(text(commands::ui_text("agents.builtin_note", &[])).font(META).color(t.muted).wrap().px(12.0));
+                for a in s.settings_data.get("agents").and_then(|v| v["agents"].as_array()).into_iter().flatten().filter(|a| a["builtin"] == true) {
+                    let name = a["name"].as_str().unwrap_or_default();
+                    let customized = a["customized"] == true;
+                    let status = if !customized { commands::ui_text("agents.builtin_status", &[]) }
+                        else if a["outdated"] == true { commands::ui_text("agents.outdated_status", &[]) }
+                        else { commands::ui_text("agents.customized_status", &[("path", a["custom_path"].as_str().unwrap_or_default().to_owned())]) };
+                    let action = if customized { "reset" } else { "customize" };
+                    let label = commands::ui_text(if customized { "agents.reset" } else { "agents.customize" }, &[]);
+                    let n = name.to_owned();
+                    c = c.child(row().w_full().px(12.0).gap(8.0).center_y()
+                        .child(col().grow(1.0).child(text(name.to_owned()).font(BASE).color(t.text)).child(text(status).font(META).color(t.muted)))
+                        .child(provider_button(label, format!("agent-{action}-{name}"), t, move |s| change_builtin_agent(s, &n, action))));
                 }
             }
         }
