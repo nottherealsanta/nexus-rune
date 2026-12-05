@@ -62,6 +62,7 @@ fn current(s: &State, id: &str, options: &[String]) -> Option<String> {
         "appearance.theme" => match s.dark { None => "system", Some(true) => "dark", Some(false) => "light" }.to_owned(),
         "appearance.sidebar" => if s.left_open { "full" } else { "rail" }.to_owned(),
         "appearance.show_archived" => on_off(s.show_archived),
+        "appearance.session_scope" => if s.phone.all_projects { "all projects" } else { "this project" }.to_owned(),
         "appearance.animations" => on_off(!config_value(s, "ui.reduced_motion").and_then(Value::as_bool).unwrap_or(false)),
         "workers.antigravity" => if config_value(s, "workers.antigravity").and_then(Value::as_bool).unwrap_or(false) { "ACP" } else { "off" }.to_owned(),
         "agents.default_root" | "agents.default_effort" => config_value(s, config_path(id)?).and_then(Value::as_str).filter(|x| !x.is_empty()).unwrap_or("automatic").to_owned(),
@@ -82,6 +83,7 @@ fn set(s: &mut State, id: &str, value: &str) {
         "appearance.theme" => s.dark = match value { "dark" => Some(true), "light" => Some(false), _ => None },
         "appearance.sidebar" => s.left_open = value == "full",
         "appearance.show_archived" => { s.show_archived = value == "on"; s.model.bump(); }
+        "appearance.session_scope" => { s.phone.all_projects = value == "all projects"; }
         "appearance.timeline_detail" => { s.detail = value.to_owned(); s.toggled.clear(); s.ui_version += 1; app::set_config(s, "ui.detail", json!(value)); }
         "appearance.animations" => app::set_config(s, "ui.reduced_motion", json!(value == "off")),
         "workers.antigravity" => app::set_config(s, "workers.antigravity", json!(value == "ACP")),
@@ -267,7 +269,8 @@ pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
     if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, id, t).key("page")); }
     for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && crate::phone::mobile_row(r["id"].as_str().unwrap_or_default())) {
         let rid = r["id"].as_str().unwrap_or_default();
-        let ok = wired(rid);
+        // The phone's session list is the one place the scope applies.
+        let ok = wired(rid) || rid == "appearance.session_scope";
         let mut b = col().key(rid.to_owned()).w_full().py(14.0).gap(8.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(if ok { t.text } else { t.muted }));
         if let Some(note) = r["note"].as_str() { b = b.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
