@@ -341,6 +341,31 @@ fn agent_settings_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+fn auth_settings_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/provider") => Some(r#"[{"id":"flow","label":"Flow","connected":false,"verified":true,"methods":["api_key","device","browser"]}]"#.into()),
+        Some("/api/provider/flow/login") => {
+            let state = d.lock().unwrap();
+            Some(if state.contains("auth-device") { r#"{"status":"pending","verification_uri":"https://example.com/device","user_code":"CODE-123"}"# }
+                else if state.contains("auth-browser") { r#"{"status":"pending","verification_uri":"https://example.com/browser"}"# }
+                else { r#"{"status":"signed_out"}"# }.into())
+        },
+        _ => settings_body(path, d),
+    }
+}
+
+fn mcp_settings_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/mcp") => Some(r#"{"servers":[]}"#.into()),
+        Some("/api/project/p1/mcp") => {
+            let state = d.lock().unwrap();
+            if state.contains("mcp-removed") { Some(r#"{"servers":[]}"#.into()) }
+            else { Some(serde_json::json!({"servers":[{"server":"example","state":"ready","enabled":!state.contains("mcp-disabled"),"transport":"http","oauth":true,"url":"https://example.com/mcp"}]}).to_string()) }
+        }
+        _ => settings_body(path, d),
+    }
+}
+
 /// Two projects with one session each, for the desktop "Sessions shown" scope.
 fn scope_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -452,6 +477,29 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
         .unwrap_or("/");
     let method = request.split_whitespace().next().unwrap_or("GET");
     log.lock().unwrap().push(format!("{method} {path}"));
+    if path.starts_with("/api/project/p1/mcp") && method != "GET" {
+        let body = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        log.lock().unwrap().push(format!("MCP_BODY {method} {path} {body}"));
+        let response = if path.ends_with("/login") { r#"{"server":"example","status":"pending","verification_uri":"https://example.com/auth"}"# }
+        else if method == "POST" { r#"{"server":"example"}"# }
+        else if method == "PATCH" { deleted.lock().unwrap().insert("mcp-disabled".into()); r#"{}"# }
+        else { deleted.lock().unwrap().insert("mcp-removed".into()); r#"{}"# };
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", response.len(), response);
+        return;
+    }
+    if path == "/api/provider/flow/login" && method == "POST" {
+        let body = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        log.lock().unwrap().push(format!("AUTH_BODY {body}"));
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        if let Some(method) = value["method"].as_str() { deleted.lock().unwrap().insert(format!("auth-{method}")); }
+        let response = match value["method"].as_str() {
+            Some("device") => r#"{"status":"pending","verification_uri":"https://example.com/device","user_code":"CODE-123"}"#,
+            Some("browser") => r#"{"status":"pending","verification_uri":"https://example.com/browser"}"#,
+            _ => r#"{"status":"connected"}"#,
+        };
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", response.len(), response);
+        return;
+    }
     if method == "PATCH" && path.starts_with("/api/project/") {
         log.lock().unwrap().push(format!("PROJECT_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
     }
@@ -680,7 +728,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1467,6 +1515,30 @@ fn providers_page_shows_the_model_catalog_and_refreshes_it() {
     assert!(r.texts().iter().any(|x| x.contains("connected · 1 model")), "{:?}", r.texts());
     let calls = r.log.iter().filter(|l| l.starts_with("GET /api/model")).count();
     assert!(calls >= 2, "the refresh did not read /api/model again: {:?}", r.log);
+}
+
+#[test]
+fn provider_api_key_sends_key_to_core() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"providers"},{"t":2.7,"type":"tap","key":"flow"},{"t":3.2,"type":"tap","key":"provider-method-api_key"},{"t":3.6,"type":"tap","key":"provider-key"},{"t":3.8,"type":"type","text":"test-key"},{"t":4.1,"type":"tap","key":"provider-key-save"}]"#;
+    let r = run_client("auth-key", "1440x900", Some("s1"), Some(script), "4.8");
+    assert!(r.log.iter().any(|l| l.contains("AUTH_BODY") && l.contains("test-key") && l.contains("api_key")), "{:?}", r.log);
+}
+
+#[test]
+fn provider_device_code_shows_link_and_code() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"providers"},{"t":2.7,"type":"tap","key":"flow"},{"t":3.2,"type":"tap","key":"provider-method-device"}]"#;
+    let r = run_client("auth-device", "1440x900", Some("s1"), Some(script), "3.8");
+    assert!(r.log.iter().any(|l| l.contains("AUTH_BODY") && l.contains("device")), "{:?}", r.log);
+    assert!(r.texts().iter().any(|x| x.contains("CODE-123")), "{:?}", r.texts());
+    assert!(r.texts().contains(&"https://example.com/device"), "{:?}", r.texts());
+}
+
+#[test]
+fn provider_browser_sign_in_shows_link() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"providers"},{"t":2.7,"type":"tap","key":"flow"},{"t":3.2,"type":"tap","key":"provider-method-browser"}]"#;
+    let r = run_client("auth-browser", "1440x900", Some("s1"), Some(script), "3.8");
+    assert!(r.log.iter().any(|l| l.contains("AUTH_BODY") && l.contains("browser")), "{:?}", r.log);
+    assert!(r.texts().contains(&"https://example.com/browser"), "{:?}", r.texts());
 }
 
 #[test]
