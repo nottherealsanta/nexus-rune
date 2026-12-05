@@ -553,8 +553,9 @@ pub fn dictate(s: &mut State) {
         });
         return;
     }
-    match crate::voice::start() {
-        Ok(rec) => { s.voice.recording = Some(rec); s.notice = Some("Listening… press the microphone again to insert the text.".into()); }
+    match crate::voice::start_capture(s) {
+        Ok(Some(rec)) => { s.voice.recording = Some(rec); s.notice = Some("Listening… press the microphone again to insert the text.".into()); }
+        Ok(None) => {}
         Err(e) => s.notice = Some(format!("Microphone: {e}")),
     }
 }

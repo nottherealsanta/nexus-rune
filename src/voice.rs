@@ -3,7 +3,7 @@
 //!
 //! Native only: the browser build would need `getUserMedia`, which Rune does not expose here yet.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Voice model state (`GET /api/voice`) and the microphone while recording.
 #[derive(Default)]
@@ -15,6 +15,12 @@ pub struct Voice {
     pub push_to_talk: Option<String>,
     pub holding: bool,
     pub notification_sounds: Option<bool>,
+    /// A `/api/voice/speak` answer is playing; `playback_gen` ignores a stop's late callbacks.
+    pub speaking: bool,
+    pub playback_gen: u64,
+    pub playback_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    pub playback: Option<std::sync::Arc<rune_media::AudioOutput>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +87,158 @@ pub fn play_cue(cue: Cue) {
 #[cfg(target_os = "ios")]
 pub fn play_cue(_: Cue) {}
 
+
+/// Decode a mono/stereo PCM16 WAV into interleaved f32 samples and its rate.
+pub fn decode_wav(bytes: &[u8]) -> Result<(u32, u16, Vec<f32>), String> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" { return Err("not a WAV".into()); }
+    let (mut rate, mut channels, mut bits) = (0u32, 0u16, 0u16);
+    let mut data: Option<&[u8]> = None;
+    let mut at = 12;
+    while at + 8 <= bytes.len() {
+        let id = &bytes[at..at + 4];
+        let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+        let body = bytes.get(at + 8..at + 8 + size).ok_or("truncated WAV chunk")?;
+        if id == b"fmt " && body.len() >= 16 {
+            let format = u16::from_le_bytes(body[0..2].try_into().unwrap());
+            if format != 1 { return Err("unsupported WAV encoding".into()); }
+            channels = u16::from_le_bytes(body[2..4].try_into().unwrap());
+            rate = u32::from_le_bytes(body[4..8].try_into().unwrap());
+            bits = u16::from_le_bytes(body[14..16].try_into().unwrap());
+        } else if id == b"data" { data = Some(body); }
+        at += 8 + size + (size & 1);
+    }
+    let data = data.ok_or("WAV has no data")?;
+    if bits != 16 || rate == 0 || channels == 0 { return Err("unsupported WAV format".into()); }
+    let samples = data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / i16::MAX as f32).collect();
+    Ok((rate, channels, samples))
+}
+
+/// Speak a session's latest answer (`POST /api/voice/speak` streams a WAV).
+pub fn speak_answer(s: &mut crate::app::State, session: &str) {
+    if s.voice.speaking { s.notice = Some("An answer is already speaking".into()); return; }
+    let id = session.to_owned();
+    let bytes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let sink = bytes.clone();
+    s.voice.speaking = true;
+    s.notice = Some("Speaking…".into());
+    s.voice.playback_gen += 1;
+    let token = s.voice.playback_gen;
+    s.voice.playback_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::net::open_post_stream(&s.handle, "/api/voice/speak".into(), json!({"session_id": id}), cancel,
+        std::sync::Arc::new(move |s: &mut crate::app::State, msg: crate::net::StreamMsg, _: &mut rune::Tx| match msg {
+            crate::net::StreamMsg::Data(chunk) => { if let Ok(mut b) = sink.lock() { b.extend_from_slice(&chunk); } }
+            crate::net::StreamMsg::End(error) => {
+                let data = sink.lock().map(|b| b.clone()).unwrap_or_default();
+                if s.voice.playback_gen != token { return; }
+                match (error, decode_wav(&data)) {
+                    (None, Ok((rate, channels, samples))) => play_samples(s, rate, channels, samples, &data, token),
+                    (None, Err(e)) => { s.voice.speaking = false; s.notice = Some(format!("Speaking failed: {e}")); }
+                    (Some(e), _) => { s.voice.speaking = false; s.notice = Some(format!("Speaking failed: {e}")); }
+                }
+            }
+            crate::net::StreamMsg::Open => {}
+        }));
+}
+
+pub fn stop_speaking(s: &mut crate::app::State) {
+    s.voice.playback_gen += 1;
+    s.voice.playback_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    s.voice.speaking = false;
+    s.notice = None;
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    if let Some(out) = s.voice.playback.take() { out.flush(); out.pause(); }
+    #[cfg(target_arch = "wasm32")]
+    stop_web();
+    crate::net::send(&s.handle, "POST", "/api/voice/speak/stop", Some(json!({})), |_: &mut crate::app::State, _, _| {});
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+fn play_samples(s: &mut crate::app::State, rate: u32, channels: u16, samples: Vec<f32>, _wav: &[u8], token: u64) {
+    let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, rate.max(8_000), channels.max(1))
+        .buffer_duration(std::time::Duration::from_millis(500));
+    let Ok(out) = rune_media::AudioOutput::open(spec) else { s.voice.speaking = false; s.notice = Some("No audio output".into()); return };
+    let out = std::sync::Arc::new(out);
+    let cancel = s.voice.playback_cancel.clone();
+    s.voice.playback = Some(out.clone());
+    let total = samples.len() as f64 / channels.max(1) as f64 / rate.max(1) as f64;
+    let frame = channels.max(1) as usize;
+    std::thread::spawn(move || {
+        let mut at = 0usize;
+        let mut started = false;
+        while at < samples.len() {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) { return; }
+            let free = out.free_frames() * frame;
+            if free == 0 { std::thread::sleep(std::time::Duration::from_millis(10)); continue; }
+            let end = (at + free).min(samples.len());
+            match out.push_f32(&samples[at..end]) {
+                Ok(n) if n > 0 => { at += n * frame; if !started { out.play(); started = true; } }
+                _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs_f64(total + 0.4));
+    });
+    crate::net::after(&s.handle, total + 0.5, move |s: &mut crate::app::State, _| {
+        if s.voice.playback_gen == token { s.voice.speaking = false; s.voice.playback = None; s.notice = None; }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static WEB_PLAYBACK: std::cell::RefCell<Option<(web_sys::AudioContext, web_sys::AudioBufferSourceNode)>> = std::cell::RefCell::new(None);
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(deprecated)]
+fn stop_web() {
+    WEB_PLAYBACK.with(|slot| {
+        if let Some((ctx, source)) = slot.borrow_mut().take() {
+            let _ = source.stop_with_when(0.0);
+            let _ = ctx.close();
+        }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn play_samples(s: &mut crate::app::State, _rate: u32, _channels: u16, _samples: Vec<f32>, wav: &[u8], token: u64) {
+    use wasm_bindgen::JsCast;
+    let Ok(ctx) = web_sys::AudioContext::new() else { s.voice.speaking = false; s.notice = Some("Web Audio is not available".into()); return };
+    let _ = ctx.resume();
+    let array = js_sys::Uint8Array::from(wav);
+    let data = array.buffer();
+    let Ok(promise) = ctx.decode_audio_data(&data) else { s.voice.speaking = false; s.notice = Some("Web Audio could not decode the answer".into()); return };
+    let handle = s.handle.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let decoded = wasm_bindgen_futures::JsFuture::from(promise).await;
+        match decoded {
+            Ok(buffer) => {
+                let Ok(buffer) = buffer.dyn_into::<web_sys::AudioBuffer>() else { return };
+                let duration = buffer.duration();
+                let (Ok(source), Ok(dest)) = (ctx.create_buffer_source(), Ok::<_, wasm_bindgen::JsValue>(ctx.destination())) else { return };
+                source.set_buffer(Some(&buffer));
+                let _ = source.connect_with_audio_node(&dest);
+                let _ = source.start();
+                WEB_PLAYBACK.with(|slot| *slot.borrow_mut() = Some((ctx, source)));
+                handle.update(move |s: &mut crate::app::State, tx: &mut rune::Tx| { s.voice.speaking = true; s.notice = Some("Speaking…".into()); s.model.bump(); tx.instant(); });
+                crate::net::after(&handle, duration + 0.5, move |s: &mut crate::app::State, _| {
+                    if s.voice.playback_gen == token {
+                        stop_web();
+                        s.voice.speaking = false;
+                        s.notice = None;
+                    }
+                });
+            }
+            Err(_) => { handle.update(|s: &mut crate::app::State, _| { s.voice.speaking = false; s.notice = Some("Web Audio could not decode the answer".into()); }); }
+        }
+    });
+}
+
+#[cfg(target_os = "ios")]
+fn play_samples(s: &mut crate::app::State, _rate: u32, _channels: u16, _samples: Vec<f32>, _wav: &[u8], _token: u64) {
+    s.voice.speaking = false;
+    s.notice = Some("Audio playback is not available on iOS yet".into());
+}
+
 pub fn chord(ev: &rune::KeyEvent) -> Option<String> {
     let key = match &ev.key {
         rune::Key::Text(s) if s == " " => "space".to_owned(),
@@ -106,7 +264,18 @@ pub struct Recorder {
     pub started: f64,
 }
 
-#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+#[cfg(target_arch = "wasm32")]
+pub struct Recorder {
+    context: web_sys::AudioContext,
+    source: web_sys::MediaStreamAudioSourceNode,
+    processor: web_sys::ScriptProcessorNode,
+    stream: web_sys::MediaStream,
+    samples: std::sync::Arc<std::sync::Mutex<Vec<f32>>>,
+    rate: u32,
+    pub started: f64,
+}
+
+#[cfg(target_os = "ios")]
 pub struct Recorder { pub started: f64 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
@@ -121,18 +290,80 @@ pub fn start() -> Result<Recorder, String> {
     Ok(Recorder { stream, samples, started: crate::fmt::now() })
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn start() -> Result<Recorder, String> { Err("Dictation is not available in the browser build yet".into()) }
+/// Start capture. Native opens the microphone immediately; the browser asks for permission first and
+/// installs the recorder when the user answers (`Ok(None)` means "pending").
+pub fn start_capture(s: &mut crate::app::State) -> Result<Option<Recorder>, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    { let _ = s; start().map(Some) }
+    #[cfg(target_arch = "wasm32")]
+    { start_browser(s); Ok(None) }
+}
 
 #[cfg(target_os = "ios")]
 pub fn start() -> Result<Recorder, String> { Err("Dictation is not available on iOS yet".into()) }
+
+#[cfg(target_arch = "wasm32")]
+fn start_browser(s: &mut crate::app::State) {
+    use wasm_bindgen::JsCast;
+    let handle = s.handle.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let run: Result<Recorder, String> = async {
+            let nav = web_sys::window().ok_or("no window")?.navigator();
+            let devices = nav.media_devices().map_err(|e| format!("{e:?}"))?;
+            let constraints = web_sys::MediaStreamConstraints::new();
+            constraints.set_audio_bool(true);
+            let answer = wasm_bindgen_futures::JsFuture::from(devices.get_user_media_with_constraints(&constraints).map_err(|e| format!("{e:?}"))?)
+                .await.map_err(|e| format!("microphone: {e:?}"))?;
+            let stream = answer.dyn_into::<web_sys::MediaStream>().map_err(|_| "not a media stream")?;
+            let context = web_sys::AudioContext::new().map_err(|e| format!("{e:?}"))?;
+            let _ = context.resume();
+            let source = context.create_media_stream_source(&stream).map_err(|e| format!("{e:?}"))?;
+            let processor = context.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(4096, 1, 1)
+                .map_err(|e| format!("{e:?}"))?;
+            let samples = std::sync::Arc::new(std::sync::Mutex::new(Vec::<f32>::new()));
+            let sink = samples.clone();
+            let callback = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::AudioProcessingEvent| {
+                if let Ok(buffer) = event.input_buffer() {
+                    if let Ok(data) = buffer.get_channel_data(0) {
+                        if let Ok(mut all) = sink.lock() { all.extend_from_slice(&data); }
+                    }
+                }
+            }) as Box<dyn FnMut(_)>);
+            processor.set_onaudioprocess(Some(callback.as_ref().unchecked_ref()));
+            callback.forget();
+            let _ = source.connect_with_audio_node(&processor);
+            let _ = processor.connect_with_audio_node(&context.destination());
+            let rate = context.sample_rate() as u32;
+            Ok(Recorder { context, source, processor, stream, samples, rate, started: crate::fmt::now() })
+        }.await;
+        handle.update(move |s: &mut crate::app::State, tx: &mut rune::Tx| {
+            match run {
+                Ok(rec) => { s.voice.recording = Some(rec); s.notice = Some("Listening… press the microphone again to insert the text.".into()); }
+                Err(e) => s.notice = Some(format!("Microphone: {e}")),
+            }
+            s.model.bump();
+            tx.instant();
+        });
+    });
+}
 
 impl Recorder {
     /// The recorded samples and the device's rate.
     pub fn take(&self) -> (Vec<f32>, u32) {
         #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         { (self.samples.lock().map(|v| v.clone()).unwrap_or_default(), self.stream.sample_rate()) }
-        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+        #[cfg(target_arch = "wasm32")]
+        {
+            use wasm_bindgen::JsCast;
+            self.processor.set_onaudioprocess(None);
+            let _ = self.source.disconnect();
+            for track in self.stream.get_tracks().iter() {
+                if let Ok(track) = track.dyn_into::<web_sys::MediaStreamTrack>() { track.stop(); }
+            }
+            let _ = self.context.close();
+            (self.samples.lock().map(|v| v.clone()).unwrap_or_default(), self.rate)
+        }
+        #[cfg(target_os = "ios")]
         { (Vec::new(), 48_000) }
     }
 }
@@ -181,6 +412,16 @@ mod tests {
         let one = wav_bytes(&[0.5, -0.5], 16_000);
         assert_eq!(one[44..46], ((0.5f32 * i16::MAX as f32) as i16).to_le_bytes());
         assert_eq!(one[46..48], ((-0.5f32 * i16::MAX as f32) as i16).to_le_bytes());
+    }
+
+    #[test]
+    fn a_pcm16_wav_decodes_to_samples() {
+        let bytes = wav_bytes(&[0.5, -0.5, 0.0, 0.25], 16_000);
+        let (rate, channels, samples) = decode_wav(&bytes).unwrap();
+        assert_eq!((rate, channels), (16_000, 1));
+        assert_eq!(samples.len(), 4);
+        assert!((samples[0] - 0.5).abs() < 0.001 && (samples[1] + 0.5).abs() < 0.001);
+        assert!(decode_wav(b"not a wav").is_err());
     }
 
     #[test]

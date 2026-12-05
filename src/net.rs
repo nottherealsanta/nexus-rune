@@ -205,6 +205,35 @@ mod imp {
         });
     }
 
+
+    /// A POST whose answer is read as a byte stream (a WAV): same callbacks as `open_stream`.
+    pub fn open_post_stream<S: 'static>(h: &AppHandle<S>, path: String, body: Value, cancel: Arc<AtomicBool>, on: StreamFn<S>) {
+        let h = h.clone();
+        std::thread::spawn(move || {
+            let end = |r: Option<String>| { let on = on.clone(); h.update(move |s, tx| on(s, StreamMsg::End(r), tx)) };
+            let d = match daemon() { Ok(d) => d, Err(e) => return end(Some(e)) };
+            let mut req = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).build()
+                .post(&format!("{}{}", d.url, path)).set("accept", "audio/wav");
+            if let Some(t) = &d.token { req = req.set("authorization", &format!("Bearer {t}")); }
+            let res = match req.send_json(body) {
+                Ok(r) => r,
+                Err(ureq::Error::Status(c, r)) => return end(Some(error_text(c, &r.into_string().unwrap_or_default()))),
+                Err(e) => return end(Some(format!("Core unreachable: {e}"))),
+            };
+            { let on = on.clone(); h.update(move |s, tx| on(s, StreamMsg::Open, tx)); }
+            let mut reader = res.into_reader();
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                if cancel.load(Ordering::SeqCst) { return end(None); }
+                match std::io::Read::read(&mut reader, &mut buf) {
+                    Ok(0) => return end(None),
+                    Ok(n) => { let chunk = buf[..n].to_vec(); let on = on.clone(); h.update(move |s, tx| on(s, StreamMsg::Data(chunk), tx)); }
+                    Err(e) => return end(Some(format!("stream broke: {e}"))),
+                }
+            }
+        });
+    }
+
     pub fn after<S: 'static>(h: &AppHandle<S>, secs: f64, f: impl FnOnce(&mut S, &mut Tx) + Send + 'static) {
         let h = h.clone();
         std::thread::spawn(move || { std::thread::sleep(Duration::from_secs_f64(secs)); h.update(f); });
@@ -350,8 +379,27 @@ mod imp {
     }
 
     /// Binary bodies are not wired for the browser yet (dictation is native only).
-    pub fn call_bytes<S: 'static>(h: &AppHandle<S>, _method: &'static str, _path: String, _content_type: &'static str, _bytes: Vec<u8>, done: Done<S>) {
-        deliver(&h, done, Err("Dictation is not available in the browser build yet".into()));
+    pub fn call_bytes<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, content_type: &'static str, bytes: Vec<u8>, done: Done<S>) {
+        let h = h.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let r: Result<Value, String> = async {
+                let w = web_sys::window().ok_or("no window")?;
+                let headers = web_sys::Headers::new().map_err(js_err)?;
+                headers.set("accept", "application/json").map_err(js_err)?;
+                headers.set("content-type", content_type).map_err(js_err)?;
+                let init = web_sys::RequestInit::new();
+                init.set_method(method);
+                let body = Uint8Array::from(bytes.as_slice());
+                init.set_body(body.as_ref());
+                init.set_headers(&headers);
+                let resp = JsFuture::from(w.fetch_with_str_and_init(&path, &init)).await.map_err(|e| format!("network error: {}", js_err(e)))?;
+                let resp = resp.dyn_into::<web_sys::Response>().map_err(|_| "unexpected fetch response".to_owned())?;
+                let t = text(&resp).await;
+                if !resp.ok() { return Err(error_text(resp.status(), &t)); }
+                if t.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&t).map_err(|e| e.to_string()) }
+            }.await;
+            deliver(&h, done, r);
+        });
     }
 
     pub fn open_stream<S: 'static>(h: &AppHandle<S>, path: String, cancel: Arc<AtomicBool>, on: StreamFn<S>) {
@@ -363,6 +411,29 @@ mod imp {
                 if !res.ok() { let status = res.status(); let t = text(&res).await; return Err(error_text(status, &t)); }
                 send(StreamMsg::Open);
                 let body = res.body().ok_or("no stream body")?;
+                let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().unchecked_into();
+                loop {
+                    if cancel.load(Ordering::SeqCst) { let _ = reader.cancel(); return Ok(()); }
+                    let chunk = JsFuture::from(reader.read()).await.map_err(|e| format!("stream broke: {}", js_err(e)))?;
+                    if Reflect::get(&chunk, &"done".into()).ok().and_then(|v| v.as_bool()).unwrap_or(true) { return Ok(()); }
+                    let value: Uint8Array = Reflect::get(&chunk, &"value".into()).map_err(js_err)?.unchecked_into();
+                    send(StreamMsg::Data(value.to_vec()));
+                }
+            }.await;
+            send(StreamMsg::End(r.err()));
+        });
+    }
+
+
+    pub fn open_post_stream<S: 'static>(h: &AppHandle<S>, path: String, body: Value, cancel: Arc<AtomicBool>, on: StreamFn<S>) {
+        let h = h.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let send = |m: StreamMsg| { let on = on.clone(); h.update(move |s, tx| on(s, m, tx)) };
+            let r: Result<(), String> = async {
+                let res = fetch("POST", &path, Some(&body), "audio/wav").await?;
+                if !res.ok() { let status = res.status(); let t = text(&res).await; return Err(error_text(status, &t)); }
+                send(StreamMsg::Open);
+                let body = res.body().ok_or("no audio body")?;
                 let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().unchecked_into();
                 loop {
                     if cancel.load(Ordering::SeqCst) { let _ = reader.cancel(); return Ok(()); }
@@ -456,7 +527,7 @@ mod imp {
     }
 }
 
-pub use imp::{after, call, call_bytes, call_keyed, open_stream, start_sync};
+pub use imp::{after, call, call_bytes, call_keyed, open_post_stream, open_stream, start_sync};
 
 /// What a long-lived GET (a terminal's SSE stream) reports: opened, a chunk of its body, ended (with why).
 pub enum StreamMsg {

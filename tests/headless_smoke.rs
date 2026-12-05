@@ -224,6 +224,28 @@ fn manager_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// A two-second mono 16 kHz PCM16 WAV for the speaking path.
+fn test_wav() -> Vec<u8> {
+    let rate = 16_000u32;
+    let n = rate as usize * 2;
+    let data_len = (n * 2) as u32;
+    let mut out = Vec::with_capacity(44 + n * 2);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for i in 0..n { out.extend_from_slice(&(((i as f32 / rate as f32 * 440.0 * std::f32::consts::TAU).sin() * 1000.0) as i16).to_le_bytes()); }
+    out
+}
+
 type Deleted = Arc<Mutex<HashSet<String>>>;
 type Body = fn(&str, &Deleted) -> Option<String>;
 type Log = Arc<Mutex<Vec<String>>>;
@@ -253,6 +275,16 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     log.lock().unwrap().push(format!("{method} {path}"));
     if method == "DELETE" && (path.starts_with("/api/browser/tabs/") || path.starts_with("/api/bash/")) {
         if let Some(id) = path.trim_end_matches('/').rsplit('/').next() { deleted.lock().unwrap().insert(id.to_owned()); }
+    }
+    if method == "POST" && path == "/api/voice/speak" {
+        let bytes = test_wav();
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: audio/wav\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", bytes.len());
+        let _ = stream.write_all(&bytes);
+        return;
+    }
+    if method == "POST" && path == "/api/voice/speak/stop" {
+        let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+        return;
     }
     if path.starts_with("/api/artifact/") {
         let bytes = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
@@ -987,4 +1019,23 @@ fn a_card_can_be_dismissed_from_the_dropdown() {
     let r = run_client("manager-dismiss", "1200x800", Some("s1"), Some(script), "4.5");
     assert!(r.log.iter().any(|l| l == "POST /api/manager/card/dismiss"), "{:?}", r.log);
     assert!(!r.keyed("manager-card"), "the card is still shown");
+}
+
+// -------------------------------------------------------------------------------------------- speak
+
+#[test]
+fn speaking_the_latest_answer_shows_the_speaking_notice() {
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Speak the latest answer"},{"t":2.6,"type":"key","name":"Enter"}]"#;
+    let r = run_client("speak-answer", "1200x800", Some("s1"), Some(script), "3.2");
+    assert!(r.log.iter().any(|l| l == "POST /api/voice/speak"), "{:?}", r.log);
+    assert!(r.texts().iter().any(|x| x.contains("Speaking")), "{:?}", r.texts());
+}
+
+#[test]
+fn stop_speaking_calls_core_and_clears_the_notice() {
+    let script = r#"[{"t":1.3,"type":"key","name":"p","cmd":true},{"t":1.8,"type":"type","text":"Speak the latest answer"},{"t":2.4,"type":"key","name":"Enter"},
+        {"t":3.2,"type":"key","name":"p","cmd":true},{"t":3.7,"type":"type","text":"Stop speaking"},{"t":4.3,"type":"key","name":"Enter"}]"#;
+    let r = run_client("speak-stop", "1200x800", Some("s1"), Some(script), "5");
+    assert!(r.log.iter().any(|l| l == "POST /api/voice/speak/stop"), "{:?}", r.log);
+    assert!(!r.texts().iter().any(|x| x.contains("Speaking…")), "{:?}", r.texts());
 }
