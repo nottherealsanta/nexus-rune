@@ -20,6 +20,7 @@ const TITLE: rune::TextStyle = rune::TextStyle::new(16.0, 600.0).lh(22.0);
 struct ClientPrefs {
     dark: Option<bool>,
     left_open: Option<bool>,
+    right_open: Option<bool>,
     show_archived: Option<bool>,
     all_projects: Option<bool>,
 }
@@ -62,12 +63,13 @@ pub fn restore_prefs(s: &mut State) {
     let Some(p) = read_prefs().and_then(|v| serde_json::from_str::<ClientPrefs>(&v).ok()) else { return };
     s.dark = p.dark;
     s.left_open = p.left_open.unwrap_or(s.left_open);
+    s.right_open = p.right_open.unwrap_or(s.right_open);
     s.show_archived = p.show_archived.unwrap_or(s.show_archived);
     s.phone.all_projects = p.all_projects.unwrap_or(s.phone.all_projects);
 }
 
 fn save_prefs(s: &mut State) {
-    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), show_archived: Some(s.show_archived), all_projects: Some(s.phone.all_projects) };
+    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open), show_archived: Some(s.show_archived), all_projects: Some(s.phone.all_projects) };
     if let Err(e) = serde_json::to_string(&p).map_err(|e| e.to_string()).and_then(|v| write_prefs(&v)) {
         s.notice = Some(format!("Could not save client preferences: {e}"));
     }
@@ -119,6 +121,7 @@ fn current(s: &State, id: &str, options: &[String]) -> Option<String> {
     let v = match id {
         "appearance.theme" => match s.dark { None => "system", Some(true) => "dark", Some(false) => "light" }.to_owned(),
         "appearance.sidebar" => if s.left_open { "full" } else { "rail" }.to_owned(),
+        "appearance.details" => on_off(s.right_open),
         "appearance.show_archived" => on_off(s.show_archived),
         "appearance.session_scope" => if s.phone.all_projects { "all projects" } else { "this project" }.to_owned(),
         "appearance.animations" => on_off(!config_value(s, "ui.reduced_motion").and_then(Value::as_bool).unwrap_or(false)),
@@ -140,6 +143,7 @@ fn set(s: &mut State, id: &str, value: &str) {
     match id {
         "appearance.theme" => s.dark = match value { "dark" => Some(true), "light" => Some(false), _ => None },
         "appearance.sidebar" => s.left_open = value == "full",
+        "appearance.details" => s.right_open = value == "on",
         "appearance.show_archived" => { s.show_archived = value == "on"; s.model.bump(); }
         "appearance.session_scope" => { s.phone.all_projects = value == "all projects"; }
         "appearance.timeline_detail" => { s.detail = value.to_owned(); s.toggled.clear(); s.ui_version += 1; app::set_config(s, "ui.detail", json!(value)); }
@@ -154,14 +158,14 @@ fn set(s: &mut State, id: &str, value: &str) {
             app::set_config(s, path, v);
         },
     }
-    if matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.show_archived" | "appearance.session_scope") {
+    if matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.show_archived" | "appearance.session_scope") {
         save_prefs(s);
     }
 }
 
 /// Rows Rune can change; the rest show their state and note but say they are not wired.
 fn wired(id: &str) -> bool {
-    matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.show_archived" | "appearance.animations"
+    matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.show_archived" | "appearance.animations"
         | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
         | "workers.antigravity" | "browser.always_allow_chrome" | "browser.show_window" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
@@ -409,7 +413,7 @@ mod tests {
 
     #[test]
     fn client_prefs_round_trip_and_accept_missing_fields() {
-        let p = ClientPrefs { dark: Some(true), left_open: Some(false), show_archived: Some(true), all_projects: Some(true) };
+        let p = ClientPrefs { dark: Some(true), left_open: Some(false), right_open: Some(true), show_archived: Some(true), all_projects: Some(true) };
         assert_eq!(serde_json::from_str::<ClientPrefs>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
         assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());
     }
