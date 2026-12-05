@@ -117,6 +117,7 @@ fn term(s: &State, t: &str) -> bool {
         "session.archived" => ses.is_some_and(|x| x.archived),
         "session.child" => ses.is_some_and(|x| x.parent_id.is_some()),
         "timeline.has_older" => m.view.as_ref().is_some_and(|v| v.more),
+        "timeline.scrolled_up" => s.rail.get("timeline").is_some_and(|x| x.offset() > 0.5),
         "composer.has_text" => !s.draft.text.trim().is_empty(),
         "composer.empty" => s.draft.text.trim().is_empty(),
         "has_waiting" => ses.is_some_and(|x| m.attention(&x.id)),
@@ -185,7 +186,7 @@ const IMPLEMENTED: &[&str] = &[
     "session.interrupt", "session.continue", "session.speak", "session.speak_stop", "model.change", "model.effort", "agent.change", "agent.cycle",
     "sessions.archived_filter", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
     "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
-    "session.jump_latest", "copy.final_message", "overlay.close", "turn.unfold_all", "turn.load_older",
+    "session.jump_latest", "copy.final_message", "overlay.close", "turn.prev", "turn.next", "turn.unfold_all", "turn.load_older",
     "session.resources",
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
     "layout.join_right", "layout.join_down",
@@ -359,6 +360,9 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
                 action: "Remove".into(), run: ConfirmRun::RemoveProject(p) });
         },
         "session.jump_latest" => tx.scroll_to_bottom("timeline"),
+        "turn.prev" | "turn.next" => if let Some(sid) = sel {
+            crate::timeline_rail::step_turn(s, &sid, if id == "turn.next" { 1 } else { -1 }, tx);
+        },
         "copy.final_message" => {
             let text = s.model.view.as_ref().and_then(|v| v.messages.iter().rev().find(|m| m.role == "assistant").and_then(|m| {
                 m.parts.iter().rev().find_map(|p| match p { crate::model::Part::Text { text, .. } if !text.trim().is_empty() => Some(text.clone()), _ => None })
@@ -395,7 +399,7 @@ pub fn binding_for(context: &str, ev: &KeyEvent) -> Option<&'static Cmd> {
 /// scoped by the manifest (the inspector), so the manifest stays the one source of the key map.
 pub fn dispatch_context_key(s: &mut State, context: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(c) = binding_for(context, ev) else { return false; };
-    if !implemented(&c.id) { return false; }
+    if !implemented(&c.id) || availability(s, c).is_err() { return false; }
     let id = c.id.clone();
     run(s, &id, tx);
     true
@@ -605,6 +609,19 @@ mod tests {
         // Every inspector binding in the manifest is a command Rune implements.
         for c in all().iter().filter(|c| c.context == "inspector" && c.key.is_some()) {
             assert!(implemented(&c.id), "{} is bound in the inspector but not implemented", c.id);
+        }
+        // The remaining `nsh` contexts Rune now dispatches by focus target.
+        let chord = |c: char, m: Mods| KeyEvent { key: Key::Command(c), mods: m };
+        assert_eq!(binding_for("timeline", &plain(Key::Left)).map(|c| c.id.as_str()), Some("nav.root"));
+        assert_eq!(binding_for("timeline", &chord(']', Mods { cmd: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("turn.next"));
+        assert_eq!(binding_for("timeline", &chord('[', Mods { cmd: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("turn.prev"));
+        assert_eq!(binding_for("timeline", &KeyEvent { key: Key::Down, mods: Mods { cmd: true, ..Mods::default() } }).map(|c| c.id.as_str()), Some("session.jump_latest"));
+        assert_eq!(binding_for("sidebar.sessions", &chord('f', Mods { cmd: true, shift: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("session.search"));
+        assert_eq!(binding_for("sidebar.projects", &KeyEvent { key: Key::Up, mods: Mods { alt: true, ..Mods::default() } }).map(|c| c.id.as_str()), Some("project.move_up"));
+        assert_eq!(binding_for("composer", &chord('d', Mods { cmd: true, shift: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("voice.dictate"));
+        assert_eq!(binding_for("tool", &plain(Key::Text("i".into()))).map(|c| c.id.as_str()), Some("tool.open_inspector"));
+        for id in ["nav.root", "session.search", "session.jump_latest", "project.move_up", "project.move_down", "voice.dictate", "tool.open_inspector", "turn.prev", "turn.next"] {
+            assert!(implemented(id), "{id} is bound by context but not implemented");
         }
     }
 }

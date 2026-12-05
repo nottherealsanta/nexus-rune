@@ -207,7 +207,8 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         };
         let _ = k;
         col().w(RAIL_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
-            .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(tiles))
+            .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true)
+                .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "sidebar.projects", ev, tx)).child(tiles))
             .child(col().key("foot").w_full().pb(8.0)
                 .child(foot(&ic::GAUGE, "Provider usage", "app.usage", false))
                 .child(foot(&ic::PLUS, "Add project", "project.add", false))
@@ -284,7 +285,8 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 .on_press(|s: &mut State| { s.show_archived = !s.show_archived; s.model.bump(); }));
         col().w_full().h_full()
             .child(head)
-            .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
+            .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true)
+                .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "sidebar.sessions", ev, tx)).child(list))
             .child(foot)
     })
 }
@@ -694,7 +696,8 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
     let rail = crate::timeline_rail::view(s, &scroll_key, &scroll_key, &rail_users, t);
     let bar = if rail.is_none() { crate::timeline_rail::bar(s, &scroll_key, t) } else { None };
     let scroller = col().key(scroll_key).w_full().grow(1.0).shrink().min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: true }).scroll_edge_fade(12.0)
+        .scroll(ScrollSpec { stick_bottom: true }).scroll_edge_fade(12.0).focusable(true)
+        .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "timeline", ev, tx))
         .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
             let tops = s.sticky_viewport_tops.insert(viewport_key.clone(), y) == Some(y);
             let m = s.rail.entry(viewport_key.clone()).or_default();
@@ -740,7 +743,7 @@ fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {
 
 fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) -> El {
     match r {
-        Row::User { text: body, pasted, images, meta, turn, folded, .. } => {
+        Row::User { key, text: body, pasted, images, meta, turn, folded, .. } => {
             let fold_key = turn.clone();
             let toggle_fold = move |s: &mut State| { if !s.folded.remove(&fold_key) { s.folded.insert(fold_key.clone()); } };
             if let Some(summary) = folded {
@@ -766,7 +769,11 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
             if !body.is_empty() { content = content.child(text(body.clone()).font(PROSE).color(t.text).wrap().selectable(true)); }
             let fold = el().size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Fold message").help("Fold message").key(format!("fold:{turn}"))
                 .child(glyph(&ic::CHEVRON_DOWN, 12.0, t.faint)).on_press(toggle_fold);
-            col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0)
+            let row_key = (*key).to_owned();
+            col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0).focusable(true)
+                .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| {
+                    if on { if let Some(id) = s.model.selected().map(str::to_owned) { s.turn_cursor.insert(id, row_key.clone()); } }
+                })
                 .child(row().w_full().px(16.0).py(10.0).gap(12.0).items_start().fill(t.band).border_sides([0.0, 0.0, 0.0, 2.0], t.border_strong)
                     .child(content)
                     .child(row().gap(4.0).center_y().child(text(meta.clone()).font(META).color(t.muted)).child(fold)))
@@ -920,7 +927,9 @@ fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
         .child(text(rows::verb(tool.name)).font(BASE).color(t.secondary));
     if !arg.is_empty() { head = head.child(el().w(8.0)).child(text(arg).font(ARG).color(t.secondary).truncate_middle().shrink().min_w(0.0)); }
     if tool.state == ToolState::Error { head = head.child(el().grow(1.0)).child(text("failed").font(MONO).color(t.muted).pr(8.0)); }
-    let head = head.on_press(move |s: &mut State| { if !s.open_tools.remove(&key) { s.open_tools.insert(key.clone()); } });
+    let head = head.on_press(move |s: &mut State| { if !s.open_tools.remove(&key) { s.open_tools.insert(key.clone()); } })
+        .focusable(true)
+        .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "tool", ev, tx));
     let mut c = col().w_full().child(head);
     if open {
         let mut detail = col().w_full().gap(6.0).pl(20.0).pr(16.0).pb(6.0);

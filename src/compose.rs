@@ -242,6 +242,7 @@ pub fn recall_step(entries: &[String], current: &str, recall: &mut Option<Recall
 /// interrupts while busy, Shift+Tab cycles the agent; ↑/↓ and Enter drive an open completion list,
 /// the pending stack or prompt history.
 pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if commands::dispatch_context_key(s, "composer", ev, tx) { return true; }
     if commands::chord_matches("ctrl+r", ev) { open_history(s, tx); return true; }
     let busy = s.model.selected().is_some_and(|id| s.model.busy(id));
     if mention_key(s, ev) { return true; }
