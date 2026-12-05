@@ -814,7 +814,7 @@ mod tests {
     }
 
     fn tool<'a>(name: &'a str, diff: Option<&'a str>) -> Item<'a> {
-        Item::Tool(ToolItem { key: "k".into(), id: "i", name, args: "{}", state: rows::ToolState::Done, output: None, diff, live: false })
+        Item::Tool(ToolItem { key: "k".into(), id: "i", name, args: "{}", state: rows::ToolState::Done, output: None, diff, media: &[], live: false })
     }
 
     #[test]
@@ -849,7 +849,7 @@ mod tests {
         Message { id: String::new(), seq: 0, role: role.into(), origin: None, delivery: None, created: 0.0, parts }
     }
     fn call(id: &str, name: &str, args: Value) -> Part { Part::ToolCall { id: id.into(), name: name.into(), arguments: args.to_string() } }
-    fn result(id: &str, err: bool) -> Part { Part::ToolResult { call_id: id.into(), output: String::new(), is_error: err, diff: None } }
+    fn result(id: &str, err: bool) -> Part { Part::ToolResult { call_id: id.into(), output: String::new(), is_error: err, diff: None, media: Vec::new() } }
 
     #[test]
     fn changed_files_come_from_successful_edits_writes_and_patches() {

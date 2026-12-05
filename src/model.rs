@@ -43,11 +43,14 @@ pub struct Session {
 pub enum Part {
     Text { text: String, collapsed: bool },
     Reasoning(String),
-    Image { name: String },
+    Image { name: String, data_url: Option<String>, artifact: Option<String>, mime: Option<String> },
     ToolCall { id: String, name: String, arguments: String },
-    ToolResult { call_id: String, output: String, is_error: bool, diff: Option<String> },
+    ToolResult { call_id: String, output: String, is_error: bool, diff: Option<String>, media: Vec<ImagePart> },
     Other(String),
 }
+
+#[derive(Clone, Debug)]
+pub struct ImagePart { pub name: String, pub data_url: Option<String>, pub artifact: Option<String>, pub mime: Option<String> }
 
 #[derive(Clone, Debug)]
 pub struct Message {
@@ -257,13 +260,16 @@ pub fn part_of(v: &Value) -> Part {
     match v.get("type").and_then(Value::as_str).unwrap_or("") {
         "text" => Part::Text { text: s(v, "text"), collapsed: v.get("collapsed").and_then(Value::as_bool).unwrap_or(false) },
         "reasoning" => Part::Reasoning(s(v, "summary")),
-        "image" => Part::Image { name: s(v, "name") },
+        "image" => Part::Image { name: s(v, "name"), data_url: opt(v, "data_url"), artifact: opt(v, "artifact"), mime: opt(v, "mime") },
         "tool_call" => Part::ToolCall { id: s(v, "id"), name: s(v, "name"), arguments: s(v, "arguments") },
         "tool_result" => Part::ToolResult {
             call_id: s(v, "call_id"),
             output: s(v, "output"),
             is_error: v.get("is_error").and_then(Value::as_bool).unwrap_or(false),
             diff: opt(v, "diff"),
+            media: v["media"].as_array().into_iter().flatten().filter(|m| m["mime"].as_str().is_some_and(|mime| mime.starts_with("image/"))).map(|m| ImagePart {
+                name: s(m, "name"), data_url: opt(m, "data_url"), artifact: opt(m, "artifact"), mime: opt(m, "mime"),
+            }).collect(),
         },
         other => Part::Other(other.to_owned()),
     }
@@ -625,6 +631,20 @@ impl Model {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn image_parts_keep_inline_and_artifact_sources() {
+        let p = part_of(&json!({"type":"image", "name":"diagram.png", "data_url":"data:image/png;base64,YQ==", "artifact":"a1", "mime":"image/png"}));
+        match p {
+            Part::Image { name, data_url, artifact, mime } => {
+                assert_eq!(name, "diagram.png");
+                assert_eq!(data_url.as_deref(), Some("data:image/png;base64,YQ=="));
+                assert_eq!(artifact.as_deref(), Some("a1"));
+                assert_eq!(mime.as_deref(), Some("image/png"));
+            }
+            _ => panic!("expected an image"),
+        }
+    }
 
     fn snap() -> Value {
         json!({

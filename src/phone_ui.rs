@@ -51,7 +51,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
             if d.phase == Phase::Up && !d.cancelled() && phone::swipe_back(d.dx, d.dy) { phone::back(s); }
         });
     }
-    rune_kit::root(base, Vec::new())
+    let mut layer = Vec::new();
+    crate::timeline_images::dialog(s, k, &mut layer);
+    rune_kit::root(base, layer)
 }
 
 fn glyph(i: &'static Icon, size: f32, c: rune::Color) -> El { icon(i, size).color(c) }
@@ -408,8 +410,9 @@ fn empty_state(s: &State, t: &Tokens) -> El {
 
 fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     match r {
-        Row::User { text: body, pasted, .. } => {
+        Row::User { text: body, pasted, images, .. } => {
             let mut content = col().gap(6.0).max_w((w * 0.84).max(200.0));
+            if !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
             if !pasted.is_empty() {
                 let mut chips = row().gap(6.0).flex_wrap();
                 for (i, c) in pasted.iter().enumerate() {

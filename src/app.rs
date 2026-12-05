@@ -133,6 +133,7 @@ pub struct State {
     pub history_search: Option<crate::compose::HistorySearch>,
     /// Decodes image attachments for the composer's previews (installed in `AppSpec::setup`).
     pub image_cache: Option<rune::ImageCache>,
+    pub timeline_images: crate::timeline_images::Images,
     /// Folded turns of the open session (`turn:<n>`).
     pub folded: HashSet<String>,
     /// The phone client's state, and whether the last frame was phone-width (set by the view).
@@ -214,6 +215,7 @@ impl State {
             pending_sel: None,
             history_search: None,
             image_cache: None,
+            timeline_images: Default::default(),
             folded: HashSet::new(),
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),
@@ -261,6 +263,7 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     crate::settings::save_changed_prefs(s);
     crate::compose::load_history(s);
     crate::compose::refresh_mention(s);
+    crate::timeline_images::poll(s);
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     let n = fmt::now();
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
@@ -647,6 +650,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ptt_key_down(s, ev, tx) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
+        if s.timeline_images.preview.take().is_some() { return true; }
         if s.settings_data.remove("mcp_ui").is_some() || s.settings_data.remove("agent_picker").is_some() { s.settings_confirm = None; return true; }
         if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; return true; }
         if s.palette.is_some() || s.switcher.is_some() || s.picker.is_some() || s.rename.is_some() || s.confirm.is_some() {

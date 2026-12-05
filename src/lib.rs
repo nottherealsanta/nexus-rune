@@ -20,6 +20,7 @@ pub mod rows;
 pub mod terminal;
 pub mod terminal_ui;
 pub mod theme;
+pub mod timeline_images;
 pub mod voice;
 pub mod ui;
 

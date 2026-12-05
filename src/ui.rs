@@ -61,6 +61,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::commands::palette(s, k, t, &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     crate::compose::history_dialog(s, k, t, &mut layer);
+    crate::timeline_images::dialog(s, k, &mut layer);
     notifications(s, k, t, &mut layer);
     usage_popup(s, k, t, &mut layer);
     rune_kit::root(base, layer).on_key_preview(app::ptt_key_down).on_key_up(app::ptt_key_up)
@@ -483,7 +484,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
                             .child(text(format!("↑ {number}")).font(META).color(t.muted))
                             .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone()))
                             .stuck_reveal(1.0);
-                        *current = std::mem::replace(current, col()).child(el().key(format!("sticky:{key}")).w_full().h(28.0).mb(-28.0).sticky_top(0.0).child(bar));
+                        *current = std::mem::replace(current, col()).child(el().key(format!("sticky:{key}")).w_full().h(28.0).sticky_top(0.0).child(bar));
                     }
                 } else { c = c.child(element); }
             }
@@ -517,7 +518,7 @@ fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {
 
 fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) -> El {
     match r {
-        Row::User { text: body, pasted, meta, turn, folded, .. } => {
+        Row::User { text: body, pasted, images, meta, turn, folded, .. } => {
             let fold_key = turn.clone();
             let toggle_fold = move |s: &mut State| { if !s.folded.remove(&fold_key) { s.folded.insert(fold_key.clone()); } };
             if let Some(summary) = folded {
@@ -532,6 +533,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                         .on_press(toggle_fold));
             }
             let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
+            if !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
             if !pasted.is_empty() {
                 let mut chips = row().gap(6.0).flex_wrap();
                 for (i, c) in pasted.iter().enumerate() {
@@ -644,7 +646,7 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, summary: &str, 
     // NSH's default: open while running (unless detail is low), always at high detail.
     let open = s.is_open(key, s.detail == "high" || (running && s.detail != "low"));
     let k2 = key.to_owned();
-    let mut head = row().w_full().min_h(28.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
+    let mut head = row().key(format!("{key}:toggle")).w_full().min_h(28.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("{summary}, {}", if open { "collapse" } else { "expand" }))
         .child(el().w(16.0).mr(4.0).center().child(text(if open { "⏷" } else { "⏵" }).font(META).color(t.muted)))
         .child(text(summary.to_owned()).font(BASE).color(if running { t.secondary } else { t.secondary }).truncate().shrink());
@@ -690,7 +692,7 @@ fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
     };
     let arg = rows::tool_arg(tool.name, tool.args);
     let key = tool.key.clone();
-    let mut head = row().w_full().min_h(24.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
+    let mut head = row().key(format!("{}:toggle", tool.key)).w_full().min_h(24.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("{} {}", tool.name, match tool.state { ToolState::Running => "running", ToolState::Error => "failed", ToolState::Done => "done" }))
         .child(el().w(16.0).mr(4.0).center().child(mark))
         .child(text(rows::verb(tool.name)).font(BASE).color(t.secondary));
@@ -718,6 +720,7 @@ fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
             detail = detail.child(text(clip(&pretty(tool.args), 4000)).font(MONO).color(t.secondary).wrap().selectable(true));
         }
         if let Some(d) = tool.diff { detail = detail.child(diff_view(d, t)); }
+        if !tool.media.is_empty() { detail = detail.child(crate::timeline_images::thumbnails(s, tool.media, t)); }
         if let Some(out) = tool.output.filter(|o| !o.is_empty() && tool.diff.is_none()) {
             // Output keeps its last lines; the rest is one press away, as NSH's show-all.
             const TAIL: usize = 30;

@@ -49,6 +49,17 @@ fn long_timeline_body(path: &str) -> Option<String> {
     body(path)
 }
 
+fn image_timeline_body(path: &str) -> Option<String> {
+    if path.split('?').next() == Some("/api/session/s1/open") {
+        return Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(), "messages":[
+            {"id":"u1", "seq":1, "role":"user", "created":2.0, "parts":[{"type":"text","text":"Inspect the image"},{"type":"image","name":"user.png","artifact":"art_user","mime":"image/png"}]},
+            {"id":"a1", "seq":2, "role":"assistant", "created":3.0, "parts":[{"type":"tool_call","id":"call1","name":"read","arguments":"{}"}]},
+            {"id":"t1", "seq":3, "role":"tool", "created":4.0, "parts":[{"type":"tool_result","call_id":"call1","output":"image","media":[{"artifact":"art_tool","mime":"image/png","name":"tool.png"}]}]}
+        ], "messages_more":false,"turns":[],"starting":null}).to_string());
+    }
+    body(path)
+}
+
 type Body = fn(&str) -> Option<String>;
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -63,6 +74,12 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log) {
         .unwrap_or("/");
     let method = request.split_whitespace().next().unwrap_or("GET");
     log.lock().unwrap().push(format!("{method} {path}"));
+    if path.starts_with("/api/artifact/") {
+        let bytes = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", bytes.len());
+        let _ = stream.write_all(bytes);
+        return;
+    }
     if path.starts_with("/api/event") {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {}\n\n");
         return;
@@ -223,7 +240,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("image-") { image_timeline_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -266,6 +283,23 @@ fn sticky_user_header_returns_to_the_message() {
     let r = run_client("sticky-return", "1200x800", Some("s1"), Some(script), "3");
     let message = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("u1")).expect("user message");
     assert!(message["rect"][1].as_f64().unwrap_or(-1.0) >= 0.0, "message is not visible: {message}");
+}
+
+#[test]
+fn timeline_images_fetch_and_open() {
+    let script = r#"[{"t":1.8,"type":"tap","key":"image-0"}]"#;
+    let r = run_client("image-preview", "1200x800", Some("s1"), Some(script), "3.0");
+    assert!(r.log.iter().any(|line| line == "GET /api/artifact/art_user"), "{:?}", r.log);
+    assert!(r.log.iter().any(|line| line == "GET /api/artifact/art_tool"), "{:?}", r.log);
+    assert!(r.texts().iter().filter(|text| **text == "user.png").count() >= 2, "image preview did not open");
+}
+
+#[test]
+fn tool_result_images_are_shown_when_the_tool_is_open() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"group:tool:call1:toggle"},{"t":1.8,"type":"tap","key":"tool:call1:toggle"}]"#;
+    let r = run_client("image-tool", "1200x800", Some("s1"), Some(script), "3.0");
+    assert!(r.texts().contains(&"tool.png"), "tool image missing: {:?}", r.texts());
+    assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Open tool.png")));
 }
 
 #[test]

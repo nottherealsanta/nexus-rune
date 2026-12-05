@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use crate::fmt;
-use crate::model::{Message, Model, Part, Turn, View};
+use crate::model::{ImagePart, Message, Model, Part, Turn, View};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToolState { Running, Done, Error }
@@ -21,6 +21,7 @@ pub struct ToolItem<'a> {
     pub state: ToolState,
     pub output: Option<&'a str>,
     pub diff: Option<&'a str>,
+    pub media: &'a [ImagePart],
     /// Still arriving on the stream (not a stored message yet).
     pub live: bool,
 }
@@ -52,7 +53,7 @@ pub enum ChildState { Running, Waiting, Done, Failed, Idle }
 #[derive(Debug)]
 pub enum Row<'a> {
     /// A user message. `turn` is its turn's fold key; `folded` carries the folded row's summary.
-    User { key: &'a str, text: String, pasted: Vec<String>, meta: String, turn: String, folded: Option<String> },
+    User { key: &'a str, text: String, pasted: Vec<String>, images: Vec<ImagePart>, meta: String, turn: String, folded: Option<String> },
     Notice { key: &'a str, text: &'a str },
     Text { key: String, text: &'a str, live: bool },
     Thought(Thought<'a>),
@@ -104,7 +105,7 @@ fn user_text(m: &Message) -> (String, Vec<String>) {
         match p {
             Part::Text { text: t, collapsed: true } => chips.push(crate::compose::paste_label(t)),
             Part::Text { text: t, .. } => { if !text.is_empty() { text.push('\n'); } text.push_str(t); }
-            Part::Image { name } => chips.push(format!("▣ {}", if name.is_empty() { "image" } else { name })),
+            Part::Image { .. } => {},
             _ => {}
         }
     }
@@ -239,10 +240,10 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, f
     let sid = v.session_id.as_str();
     let busy = model.busy(sid);
     let msgs = &v.messages;
-    let mut results: HashMap<&str, (&str, bool, Option<&str>)> = HashMap::new();
+    let mut results: HashMap<&str, (&str, bool, Option<&str>, &[ImagePart])> = HashMap::new();
     for m in msgs {
         for p in &m.parts {
-            if let Part::ToolResult { call_id, output, is_error, diff } = p { results.insert(call_id.as_str(), (output, *is_error, diff.as_deref())); }
+            if let Part::ToolResult { call_id, output, is_error, diff, media } = p { results.insert(call_id.as_str(), (output, *is_error, diff.as_deref(), media)); }
         }
     }
     // Turn starts: user messages that are not notices, handoffs or steers inside a turn.
@@ -301,7 +302,8 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, f
                         s.push(fmt::duration(m.duration));
                         format!("{} · {}", s.join(" · "), m.glyph)
                     }).unwrap_or_default());
-                    flat.push(Row::User { key: &msg.id, text, pasted, meta: meta.join(" · "), turn, folded: summary });
+                    let images = msg.parts.iter().filter_map(|p| match p { Part::Image { name, data_url, artifact, mime } => Some(ImagePart { name: name.clone(), data_url: data_url.clone(), artifact: artifact.clone(), mime: mime.clone() }), _ => None }).collect();
+                    flat.push(Row::User { key: &msg.id, text, pasted, images, meta: meta.join(" · "), turn, folded: summary });
                 }
             }
             "assistant" if !hide => {
@@ -311,19 +313,19 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, f
                         Part::Text { text, .. } if !text.trim().is_empty() => flat.push(Row::Text { key, text, live: false }),
                         Part::Reasoning(text) => flat.push(Row::Thought(Thought { key, text, running: false })),
                         Part::ToolCall { id, name, arguments } if name == "session" || name == "message_session" => {
-                            flat.push(child_row(model, sid, id, name, arguments, results.get(id.as_str()).copied(), &followups));
+                            flat.push(child_row(model, sid, id, name, arguments, results.get(id.as_str()).map(|r| (r.0, r.1, r.2)), &followups));
                         }
                         Part::ToolCall { id, name, arguments } => {
                             let res = results.get(id.as_str());
                             let state = match res {
-                                Some((_, true, _)) => ToolState::Error,
+                                Some((_, true, _, _)) => ToolState::Error,
                                 Some(_) => ToolState::Done,
                                 None if busy => ToolState::Running,
                                 None => ToolState::Done,
                             };
                             flat.push(Row::Activity { key: format!("tool:{id}"), items: vec![Item::Tool(ToolItem {
                                 key: format!("tool:{id}"), id, name, args: arguments, state,
-                                output: res.map(|r| r.0), diff: res.and_then(|r| r.2), live: false,
+                                output: res.map(|r| r.0), diff: res.and_then(|r| r.2), media: res.map_or(&[], |r| r.3), live: false,
                             })], running: false, live: false, summary: String::new() });
                         }
                         _ => {}
@@ -347,7 +349,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, f
         if !st.text.is_empty() { flat.push(Row::Text { key: format!("stream-t:{sid}"), text: &st.text, live: true }); }
         for (id, name, args) in &st.tools {
             flat.push(Row::Activity { key: format!("tool:{id}"), items: vec![Item::Tool(ToolItem {
-                key: format!("tool:{id}"), id, name, args, state: ToolState::Running, output: None, diff: None, live: true,
+                key: format!("tool:{id}"), id, name, args, state: ToolState::Running, output: None, diff: None, media: &[], live: true,
             })], running: true, live: true, summary: String::new() });
         }
     }
