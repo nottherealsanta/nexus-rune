@@ -414,7 +414,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
                     .child(col().grow(1.0).w_full().items_center().padding(24.0).child(text("Shown in the focused group.").font(BASE).color(t.muted))).child(withdrawn),
             }
         }
-        Some(Tab::File(path)) => crate::editor::view(s, path, k, t, dark),
+        Some(Tab::File(file)) => crate::editor::view(s, &file, k, t, dark),
         Some(Tab::Diff(path, worktree)) => diff_tab(s, path, worktree.as_deref(), t),
         Some(Tab::Terminal(id)) => crate::terminal_ui::view(s, id, k, t, dark),
         None if focused => col().grow(1.0).min_h(0.0).w_full().child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
@@ -552,14 +552,14 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens) -> El {
                     else { text("·").font(BASE).color(t.muted) };
                 (title, st)
             }
-            Tab::File(p) => {
-                let dirty = s.editor.bufs.get(p).is_some_and(|b| b.dirty());
-                (format!("{}{}", if dirty { "● " } else { "" }, p.rsplit('/').next().unwrap_or(p)), glyph(&ic::FILES, 12.0, t.muted))
+            Tab::File(f) => {
+                let dirty = s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty());
+                (format!("{}{}", if dirty { "● " } else { "" }, f.path.rsplit('/').next().unwrap_or(&f.path)), glyph(&ic::FILES, 12.0, t.muted))
             }
             Tab::Diff(p, _) => (format!("{} (diff)", p.rsplit('/').next().unwrap_or(p)), glyph(&ic::BRANCH, 12.0, t.muted)),
             Tab::Terminal(id) => (m_term_title(s, id), terminal_status(s, id, focused && active, t)),
         };
-        let key = match tab { Tab::Session(id) => id.clone(), Tab::File(p) => format!("f:{p}"), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::Terminal(id) => format!("t:{id}") };
+        let key = match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::Terminal(id) => format!("t:{id}") };
         let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };
         let (drag_group, drag_tab, drop_gid) = (gid, tab.clone(), gid);
         let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y()

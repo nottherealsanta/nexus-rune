@@ -201,7 +201,7 @@ pub fn load_dir(s: &mut State, dir: String) {
 
 fn press_file(s: &mut State, path: String, dir: bool) {
     s.files.selected = Some(path.clone());
-    if !dir { crate::layout::open(s, crate::layout::Tab::File(path)); return; }
+    if !dir { crate::layout::open(s, crate::layout::Tab::File(crate::editor::file_ref(s, &path))); return; }
     if !s.files.expanded.remove(&path) {
         s.files.expanded.insert(path.clone());
         if !s.files.dirs.contains_key(&path) { load_dir(s, path); }

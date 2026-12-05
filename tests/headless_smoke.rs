@@ -166,6 +166,8 @@ fn layout_terminal_body(path: &str, d: &Deleted) -> Option<String> {
 
 fn layout_worktree_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
+        Some("/api/project/p1/files") => Some(r#"{"entries":[{"name":"README.md","kind":"file"}]}"#.into()),
+        Some("/api/project/p1/file") => Some(r#"{"content":"hello world","revision":"rev1"}"#.into()),
         Some("/api/project/p1/worktrees") => Some(r#"{"worktrees":[{"path":"/tmp/nexus-rune-smoke","main":true},{"path":"/tmp/linked-worktree","main":false}]}"#.into()),
         Some("/api/snapshot") => {
             let mut value: serde_json::Value = serde_json::from_str(&phone_body(path, d)?).ok()?;
@@ -642,7 +644,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1043,6 +1045,19 @@ fn restored_terminals_attach_and_missing_terminals_are_removed() {
     assert!(requests.iter().any(|r| r.starts_with("GET /api/terminal?project_id=p1")), "{requests:?}");
     assert!(requests.iter().any(|r| r == "POST /api/terminal/live/attach"), "{requests:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_dirty_file_carries_its_original_worktree_root_across_a_layout_switch() {
+    let tab = "f:p1\\u001f/tmp/nexus-rune-smoke\\u001fREADME.md";
+    let script = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"editor:README.md"}},{{"t":3.3,"type":"type","text":"X"}},{{"t":4.6,"type":"tap","key":"Sessions"}},{{"t":5.2,"type":"tap","key":"s3"}},{{"t":6.4,"type":"tap","key":"{tab}"}},{{"t":7.0,"type":"key","name":"s","cmd":true}}]"#);
+    let r = run_client("layout-worktree-carry", "1200x800", Some("s1"), Some(&script), "8");
+    assert!(r.texts().iter().any(|t| t.contains("hello worldX")), "the carried buffer keeps its text: {:?}", r.texts());
+    let read = r.log.iter().find(|l| l.starts_with("GET /api/project/p1/file?")).unwrap_or_else(|| panic!("read: {:?}", r.log));
+    let query = read.split('?').nth(1).unwrap();
+    let put = r.log.iter().find(|l| l.starts_with("PUT /api/project/p1/file")).unwrap_or_else(|| panic!("saved: {:?}", r.log));
+    assert!(put.ends_with(&format!("?{query}")), "the buffer saves through the workspace it was read from: {read} → {put}");
+    assert!(!put.contains("session=s3"), "not the newly selected linked worktree: {put}");
 }
 
 #[test]

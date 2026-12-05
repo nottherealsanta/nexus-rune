@@ -10,7 +10,7 @@ use rune_kit::{CodeEditor, FindBar, Kit, Markdown};
 use serde_json::{Value, json};
 
 use crate::app::State;
-use crate::layout::Tab;
+use crate::layout::{FileRef, Tab};
 use crate::net;
 use crate::theme::Tokens;
 use crate::ui::{BASE, META, MONO};
@@ -21,10 +21,8 @@ pub struct FileBuf {
     /// The saved text (what Core last had), so dirty is a comparison.
     pub base: String,
     pub revision: String,
-    /// The project and workspace root the file was read from (a session's directory or the project).
-    pub project: String,
-    pub workspace: String,
-    /// The session whose directory the file was read in, if any (worktree sessions resolve there).
+    /// The project, workspace root and path this buffer belongs to, and the session that resolved it.
+    pub file: crate::layout::FileRef,
     pub session: Option<String>,
     pub saving: bool,
     /// The file changed on disk since it was read: reload, or the text stays unsaved.
@@ -79,6 +77,23 @@ fn language(path: &str) -> Option<String> {
 
 // ----------------------------------------------------------------------------------------------- find
 
+/// The file a pane action names: the focused session's workspace (a worktree) or the project root.
+pub fn file_ref(s: &State, path: &str) -> FileRef {
+    let project = s.project.clone().unwrap_or_default();
+    let root = s.model.selected().and_then(|id| s.model.sessions.get(id))
+        .map(|v| v.directory.clone()).filter(|d| !d.is_empty())
+        .or_else(|| s.model.projects.get(&project).map(|p| p.path.clone())).unwrap_or_default();
+    FileRef { project, root: root.trim_end_matches('/').to_owned(), path: path.to_owned() }
+}
+
+/// A session that reads `root` (the focused one when it matches), so a restored or carried tab reads its own worktree.
+pub fn session_for_root(s: &State, project: &str, root: &str) -> Option<String> {
+    let want = root.trim_end_matches('/');
+    let matches = |v: &&crate::model::Session| v.project_id == project && v.directory.trim_end_matches('/') == want;
+    s.model.selected().and_then(|id| s.model.sessions.get(id)).filter(|v| matches(v)).map(|v| v.id.clone())
+        .or_else(|| s.model.sessions.values().filter(|v| matches(v)).min_by_key(|v| v.id.clone()).map(|v| v.id.clone()))
+}
+
 /// Byte ranges of every match of `query` in `text` (at most 5,000).
 pub fn matches(text: &str, query: &str, case: bool) -> Vec<(usize, usize)> {
     if query.is_empty() { return Vec::new(); }
@@ -104,14 +119,15 @@ pub fn count_label(query: &str, total: usize, current: Option<usize>) -> String 
     match current { Some(c) if total > 0 => format!("{} of {total}", c + 1), _ => format!("{total} {}", if total == 1 { "match" } else { "matches" }) }
 }
 
-/// The path of the focused group's file tab.
-pub fn active_path(s: &State) -> Option<String> {
-    match s.layout.focused().active_tab() { Some(Tab::File(p)) => Some(p.clone()), _ => None }
+/// The file of the focused group's file tab.
+pub fn active_file(s: &State) -> Option<FileRef> {
+    match s.layout.focused().active_tab() { Some(Tab::File(f)) => Some(f.clone()), _ => None }
 }
 
 pub fn open_find(s: &mut State, tx: &mut Tx) {
-    let Some(path) = active_path(s) else { return };
-    if crate::editor::is_markdown(&path) && !s.toggled.contains(&format!("source:{path}")) { s.toggle(&format!("source:{path}")); }
+    let Some(file) = active_file(s) else { return };
+    let id = file.id();
+    if is_markdown(&file.path) && !s.toggled.contains(&format!("source:{id}")) { s.toggle(&format!("source:{id}")); }
     let seed = s.editor.find.as_ref().map(|f| f.query.text.clone()).unwrap_or_default();
     s.editor.find = Some(Find { query: TextEdit::new(seed), replace: TextEdit::new(""), case: false, current: 0 });
     tx.focus("file-find-input", true);
@@ -119,9 +135,10 @@ pub fn open_find(s: &mut State, tx: &mut Tx) {
 
 /// Move to the next or previous match: the buffer's caret goes there and the view follows.
 pub fn step(s: &mut State, forward: bool, tx: &mut Tx) {
-    let Some(path) = active_path(s) else { return };
+    let Some(file) = active_file(s) else { return };
+    let id = file.id();
     let Some(find) = s.editor.find.as_mut() else { return };
-    let Some(buf) = s.editor.bufs.get_mut(&path) else { return };
+    let Some(buf) = s.editor.bufs.get_mut(&id) else { return };
     let all = matches(&buf.edit.text, &find.query.text, find.case);
     if all.is_empty() { return; }
     find.current = if forward { (find.current + 1) % all.len() } else { (find.current + all.len() - 1) % all.len() };
@@ -130,12 +147,13 @@ pub fn step(s: &mut State, forward: bool, tx: &mut Tx) {
     buf.edit.focus = b;
     // The CodeEditor's active-line marker is laid out at the caret's visual row (wrapped lines included),
     // so revealing it scrolls exactly to the match instead of estimating by logical line number.
-    tx.scroll_into_view_in(format!("editor-scroll:{path}"), "active-line");
+    tx.scroll_into_view_in(format!("editor-scroll:{}", file.path), "active-line");
 }
 
 fn replace_current(s: &mut State) {
-    let Some(path) = active_path(s) else { return };
-    let (Some(find), Some(buf)) = (s.editor.find.as_mut(), s.editor.bufs.get_mut(&path)) else { return };
+    let Some(file) = active_file(s) else { return };
+    let id = file.id();
+    let (Some(find), Some(buf)) = (s.editor.find.as_mut(), s.editor.bufs.get_mut(&id)) else { return };
     let all = matches(&buf.edit.text, &find.query.text, find.case);
     let Some(&(a, b)) = all.get(find.current.min(all.len().saturating_sub(1))) else { return };
     let with = find.replace.text.clone();
@@ -145,8 +163,9 @@ fn replace_current(s: &mut State) {
 }
 
 fn replace_everything(s: &mut State) {
-    let Some(path) = active_path(s) else { return };
-    let (Some(find), Some(buf)) = (s.editor.find.as_ref(), s.editor.bufs.get_mut(&path)) else { return };
+    let Some(file) = active_file(s) else { return };
+    let id = file.id();
+    let (Some(find), Some(buf)) = (s.editor.find.as_ref(), s.editor.bufs.get_mut(&id)) else { return };
     let (t, n) = replace_all(&buf.edit.text, &find.query.text, &find.replace.text, find.case);
     if n > 0 { buf.edit.replace_text(&t); s.notice = Some(format!("Replaced {n}")); }
 }
@@ -154,25 +173,22 @@ fn replace_everything(s: &mut State) {
 // ------------------------------------------------------------------------------------ load, save, close
 
 /// Core read a file (`GET …/file`): its text and revision become the buffer (replacing an unedited or reloaded one).
-pub fn loaded(s: &mut State, path: String, r: &Result<Value, String>) {
+pub fn loaded(s: &mut State, file: FileRef, r: &Result<Value, String>) {
+    let id = file.id();
     match r {
         Ok(v) => {
             let content = v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
             let revision = v.get("revision").and_then(Value::as_str).unwrap_or_default().to_owned();
-            let project = s.project.clone().unwrap_or_default();
-            let workspace = s.model.selected().and_then(|id| s.model.sessions.get(id))
-                .map(|session| session.directory.clone()).filter(|d| !d.is_empty())
-                .or_else(|| s.model.projects.get(&project).map(|p| p.path.clone())).unwrap_or_default();
-            let session = s.model.selected().map(str::to_owned);
-            s.editor.bufs.insert(path, FileBuf { edit: TextEdit::new(content.clone()), base: content, revision, project, workspace, session, saving: false, stale: false, error: None });
+            let session = session_for_root(s, &file.project, &file.root);
+            s.editor.bufs.insert(id, FileBuf { edit: TextEdit::new(content.clone()), base: content, revision, file, session, saving: false, stale: false, error: None });
         }
-        Err(e) => { s.editor.bufs.remove(&path); let _ = e; }
+        Err(e) => { s.editor.bufs.remove(&id); let _ = e; }
     }
 }
 
-fn file_query(project: &str, session: Option<&str>, path: &str) -> String {
-    let mut q = format!("/api/project/{project}/file?path={}", crate::panes::encode(path));
-    if let Some(sid) = session { q.push_str(&format!("&session={sid}")); }
+fn file_query(buf: &FileBuf) -> String {
+    let mut q = format!("/api/project/{}/file?path={}", crate::panes::encode(&buf.file.project), crate::panes::encode(&buf.file.path));
+    if let Some(sid) = &buf.session { q.push_str(&format!("&session={sid}")); }
     q
 }
 
@@ -180,14 +196,14 @@ fn file_query(project: &str, session: Option<&str>, path: &str) -> String {
 /// buffer only turns stale, as NSH's `refreshChangedFile` does (the user's text stays and Reload is offered).
 pub fn files_changed(s: &mut State, ev: &Value) {
     let touched: Vec<String> = s.editor.bufs.iter()
-        .filter(|(path, buf)| !buf.saving && touches(&buf.project, &buf.workspace, path, &buf.revision, ev))
-        .map(|(path, _)| path.clone()).collect();
-    for path in touched { refresh(s, &path); }
+        .filter(|(_, buf)| !buf.saving && touches(&buf.file.project, &buf.file.root, &buf.file.path, &buf.revision, ev))
+        .map(|(id, _)| id.clone()).collect();
+    for id in touched { refresh(s, &id); }
 }
 
-fn refresh(s: &mut State, path: &str) {
-    let Some(q) = s.editor.bufs.get(path).map(|buf| file_query(&buf.project, buf.session.as_deref(), path)) else { return };
-    let p = path.to_owned();
+fn refresh(s: &mut State, id: &str) {
+    let Some(q) = s.editor.bufs.get(id).map(file_query) else { return };
+    let p = id.to_owned();
     net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
         let Some(buf) = s.editor.bufs.get_mut(&p) else { return };
         match r {
@@ -216,13 +232,13 @@ fn refresh(s: &mut State, path: &str) {
     });
 }
 
-pub fn save(s: &mut State, path: &str) {
-    let Some(q) = s.editor.bufs.get(path).filter(|buf| !buf.project.is_empty()).map(|buf| file_query(&buf.project, buf.session.as_deref(), path)) else { return };
-    let Some(buf) = s.editor.bufs.get_mut(path) else { return };
+pub fn save(s: &mut State, id: &str) {
+    let Some(q) = s.editor.bufs.get(id).filter(|buf| !buf.file.project.is_empty()).map(file_query) else { return };
+    let Some(buf) = s.editor.bufs.get_mut(id) else { return };
     if buf.saving || !buf.dirty() { return; }
     buf.saving = true;
     let (content, revision) = (buf.edit.text.clone(), buf.revision.clone());
-    let (p, pq) = (path.to_owned(), q.clone());
+    let (p, pq) = (id.to_owned(), q.clone());
     net::send(&s.handle, "PUT", q, Some(json!({"content": content.clone(), "expected_revision": revision})), move |s: &mut State, r, _| {
         let Some(buf) = s.editor.bufs.get_mut(&p) else { return };
         buf.saving = false;
@@ -250,28 +266,29 @@ pub fn save(s: &mut State, path: &str) {
 }
 
 /// Read the file again, dropping the buffer's text.
-pub fn reload(s: &mut State, path: &str) {
-    s.editor.bufs.remove(path);
-    s.docs.files.remove(path);
-    crate::layout::load_file(s, path.to_owned());
+pub fn reload(s: &mut State, id: &str) {
+    let Some(file) = s.editor.bufs.remove(id).map(|b| b.file) else { return };
+    s.docs.files.remove(id);
+    crate::layout::load_file(s, file);
 }
 
 /// A file tab closes straight away unless it has unsaved text, which asks first. True when the caller may close.
-pub fn may_close(s: &mut State, path: &str) -> bool {
-    if !s.editor.bufs.get(path).is_some_and(FileBuf::dirty) { return true; }
+pub fn may_close(s: &mut State, id: &str) -> bool {
+    if !s.editor.bufs.get(id).is_some_and(FileBuf::dirty) { return true; }
+    let path = s.editor.bufs.get(id).map(|b| b.file.path.clone()).unwrap_or_default();
     s.confirm = Some(crate::commands::Confirm {
         title: "Unsaved changes".into(),
         body: format!("“{path}” has changes that are not saved. Closing the tab discards them."),
         action: "Discard".into(),
-        run: crate::commands::ConfirmRun::DiscardFile(path.to_owned()),
+        run: crate::commands::ConfirmRun::DiscardFile(id.to_owned()),
     });
     false
 }
 
 /// A file tab is gone: forget its buffer (unless another group still shows it).
 pub fn forget_unused(s: &mut State) {
-    let open: std::collections::HashSet<&String> = s.layout.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::File(p) => Some(p), _ => None }).collect();
-    s.editor.bufs.retain(|p, _| open.contains(p));
+    let open: std::collections::HashSet<String> = s.layout.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::File(f) => Some(f.id()), _ => None }).collect();
+    s.editor.bufs.retain(|id, _| open.contains(id));
     if open.is_empty() { s.editor.find = None; }
 }
 
@@ -320,17 +337,19 @@ fn button(label: &'static str, enabled: bool, t: &Tokens) -> El {
         .hover_fill(if enabled { t.hover } else { rune::Color::TRANSPARENT }).child(text(label).font(META).color(t.secondary))
 }
 
-pub fn view(s: &State, path: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
-    let Some(buf) = s.editor.bufs.get(path) else {
-        return match s.docs.files.get(path) {
+pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool) -> El {
+    let path = &file.path;
+    let id = file.id();
+    let Some(buf) = s.editor.bufs.get(&id) else {
+        return match s.docs.files.get(&id) {
             Some(Err(e)) => col().grow(1.0).w_full().padding(16.0).child(text(e.clone()).font(BASE).color(t.error).wrap()),
             _ => col().grow(1.0).w_full().padding(16.0).child(text("Loading…").font(BASE).color(t.muted)),
         };
     };
     let md = is_markdown(path);
-    let source_key = format!("source:{path}");
+    let source_key = format!("source:{id}");
     let preview = md && !s.toggled.contains(&source_key);
-    let diff_key = format!("diff:{path}");
+    let diff_key = format!("diff:{id}");
     let show_diff = s.toggled.contains(&diff_key);
     let status = if buf.saving { "saving…" } else if buf.stale { "changed on disk · reload" } else if buf.dirty() { "● modified" } else { "" };
     let mut head = row().key("head").w_full().min_h(36.0).px(12.0).gap(8.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
@@ -342,7 +361,7 @@ pub fn view(s: &State, path: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     }
     let dk = diff_key.clone();
     head = head.child(button(if show_diff { "Text" } else { "Diff" }, true, t).key("diff").on_press(move |s: &mut State| { s.toggle(&dk); s.editor.find = None; }));
-    let (rp, sp) = (path.to_owned(), path.to_owned());
+    let (rp, sp) = (id.clone(), id.clone());
     head = head.child(button("Reload", true, t).key("reload").on_press(move |s: &mut State| reload(s, &rp)));
     let can_save = buf.dirty() && !buf.saving;
     head = head.child(button("Save", can_save, t).key("save").on_press(move |s: &mut State| if can_save { save(s, &sp) }));
@@ -392,7 +411,7 @@ pub fn view(s: &State, path: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
         }
         col().key(format!("file:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(lines)
     } else {
-        let p = path.to_owned();
+        let p = id.clone();
         let mut ed = CodeEditor::new(&buf.edit).language_opt(language(path)).style(MONO).wrap(true).label(format!("Editing {path}"))
             .on_edit(move |s: &mut State| &mut s.editor.bufs.get_mut(&p).expect("file open").edit);
         if !spans.is_empty() { ed = ed.spans(spans); }
@@ -430,7 +449,7 @@ mod tests {
 
     #[test]
     fn dirty_compares_with_the_saved_text() {
-        let mut b = FileBuf { edit: TextEdit::new("a"), base: "a".into(), revision: "r".into(), project: "p1".into(), workspace: "/w".into(), session: None, saving: false, stale: false, error: None };
+        let mut b = FileBuf { edit: TextEdit::new("a"), base: "a".into(), revision: "r".into(), file: FileRef { project: "p1".into(), root: "/w".into(), path: "a.txt".into() }, session: None, saving: false, stale: false, error: None };
         assert!(!b.dirty());
         b.edit.replace_text("ab");
         assert!(b.dirty());
