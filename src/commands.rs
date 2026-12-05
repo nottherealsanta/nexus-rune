@@ -22,6 +22,8 @@ pub struct Cmd {
     pub id: String,
     pub title: String,
     pub key: Option<String>,
+    /// Further chords for the same command (`key_aliases.nsh`).
+    pub aliases: Vec<String>,
     pub context: String,
     pub placement: Vec<String>,
     pub status: Option<String>,
@@ -44,6 +46,7 @@ pub fn all() -> &'static [Cmd] {
                 id: st("id").unwrap_or_default(),
                 title: st("title").unwrap_or_default(),
                 key: c.pointer("/keys/nsh").and_then(Value::as_str).map(str::to_owned),
+                aliases: c.pointer("/key_aliases/nsh").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
                 context: st("key_context").unwrap_or_default(),
                 placement: list("placement"),
                 status: st("status"),
@@ -89,7 +92,8 @@ pub fn chord_matches(chord: &str, ev: &KeyEvent) -> bool {
     if !want("ctrl") && m.ctrl && !m.cmd { return false; }
     let name = match &ev.key {
         Key::Command(c) => c.to_string(),
-        Key::Text(t) => t.to_lowercase(),
+        // The tilde is Shift+` (terminal.open's alias spells it that way).
+        Key::Text(t) => if t == "~" { "`".to_owned() } else { t.to_lowercase() },
         Key::Enter => "enter".into(), Key::Escape => "esc".into(), Key::Tab => "tab".into(),
         Key::Up => "up".into(), Key::Down => "down".into(), Key::Left => "left".into(), Key::Right => "right".into(),
         Key::Backspace => "backspace".into(), Key::PageUp => "pageup".into(), Key::PageDown => "pagedown".into(),
@@ -127,6 +131,9 @@ fn term(s: &State, t: &str) -> bool {
         "layout.split_multiple" => s.layout.groups.len() > 1,
         "layout.has_left" | "layout.has_up" => s.layout.focused > 0,
         "layout.has_right" | "layout.has_down" => s.layout.focused + 1 < s.layout.groups.len(),
+        "terminal.open" => crate::terminal::any_open(s),
+        "terminal.selected" => crate::terminal::active_id(s).is_some(),
+        "terminal.controlled" => crate::terminal::active_id(s).is_some_and(|id| s.terms.items.get(&id).is_some_and(|t| t.controlled)),
         "has_notifications" => !s.model.unread.is_empty(),
         _ => true,
     }
@@ -163,7 +170,8 @@ const IMPLEMENTED: &[&str] = &[
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
     "notifications.mark_all_read", "manager.header", "manager.open_session", "app.usage", "voice.dictate",
-    "project.add", "project.remove",
+    "project.add", "project.remove", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
+    "terminal.acquire", "terminal.release", "terminal.copy",
 ];
 
 pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
@@ -208,6 +216,12 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
                 crate::layout::activate(s, g, next);
             }
         }
+        "terminal.open" => crate::terminal::open(s, tx),
+        "terminal.new" => crate::terminal::new_tab(s, tx),
+        "terminal.rename" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::begin_rename(s, &t, tx) },
+        "terminal.close" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::request_close(s, &t) },
+        "terminal.acquire" | "terminal.release" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::control(s, &t, id == "terminal.acquire") },
+        "terminal.copy" => if let Some(t) = crate::terminal::active_id(s).and_then(|t| s.terms.items.get(&t).map(|x| crate::terminal::plain(x.screen.vt()))) { tx.copy(t) },
         "layout.split_right" => crate::layout::split(s, false),
         "layout.split_down" => crate::layout::split(s, true),
         "layout.group_close" => crate::layout::close_group(s),
@@ -317,9 +331,15 @@ fn report(s: &mut State, r: Result<Value, String>, _: &mut Tx) {
     if let Err(e) = r { s.notice = Some(e); }
 }
 
+/// A key the focused terminal screen leaves to the app: a global manifest chord that includes Ctrl
+/// (terminal.open's Ctrl+` and the layout chords), which never reach the shell.
+pub fn reserved_in_terminal(ev: &KeyEvent) -> bool {
+    ev.mods.ctrl && all().iter().any(|c| c.context == "global" && implemented(&c.id) && c.key.iter().chain(&c.aliases).any(|k| k.split('+').any(|p| p == "ctrl") && chord_matches(k, ev)))
+}
+
 /// A global key from the manifest's `nsh` column, when no overlay or field took it first.
 pub fn dispatch_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let hit = all().iter().find(|c| c.context == "global" && c.key.as_deref().is_some_and(|k| chord_matches(k, ev)));
+    let hit = all().iter().find(|c| c.context == "global" && c.key.iter().chain(&c.aliases).any(|k| chord_matches(k, ev)));
     match hit {
         Some(c) if implemented(&c.id) => { let id = c.id.clone(); run(s, &id, tx); true }
         _ => false,
@@ -400,7 +420,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // -------------------------------------------------------------------------------- rename / confirm
 
-pub enum ConfirmRun { DeleteSession(String), RemoveProject(String) }
+pub enum ConfirmRun { DeleteSession(String), RemoveProject(String), CloseTerminal(String) }
 
 pub struct Confirm {
     pub title: String,
@@ -446,6 +466,7 @@ fn commit_confirm(s: &mut State) {
             net::send(&s.handle, "DELETE", format!("/api/session/{id}"), None, report);
         }
         ConfirmRun::RemoveProject(id) => net::send(&s.handle, "DELETE", format!("/api/project/{id}"), None, report),
+        ConfirmRun::CloseTerminal(id) => crate::terminal::terminate(s, &id),
     }
 }
 

@@ -171,6 +171,38 @@ mod imp {
         });
     }
 
+    pub fn open_stream<S: 'static>(h: &AppHandle<S>, path: String, cancel: Arc<AtomicBool>, on: StreamFn<S>) {
+        let h = h.clone();
+        std::thread::spawn(move || {
+            let end = |r: Option<String>| { let on = on.clone(); h.update(move |s, tx| on(s, StreamMsg::End(r), tx)) };
+            let d = match daemon() { Ok(d) => d, Err(e) => return end(Some(e)) };
+            let mut req = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).build()
+                .get(&format!("{}{}", d.url, path)).set("accept", "text/event-stream");
+            if let Some(t) = &d.token { req = req.set("authorization", &format!("Bearer {t}")); }
+            let res = match req.call() {
+                Ok(r) => r,
+                Err(ureq::Error::Status(c, r)) => return end(Some(error_text(c, &r.into_string().unwrap_or_default()))),
+                Err(e) => return end(Some(format!("Core unreachable: {e}"))),
+            };
+            { let on = on.clone(); h.update(move |s, tx| on(s, StreamMsg::Open, tx)); }
+            let mut reader = res.into_reader();
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                if cancel.load(Ordering::SeqCst) { return end(None); }
+                match std::io::Read::read(&mut reader, &mut buf) {
+                    Ok(0) => return end(None),
+                    Ok(n) => { let chunk = buf[..n].to_vec(); let on = on.clone(); h.update(move |s, tx| on(s, StreamMsg::Data(chunk), tx)); }
+                    Err(e) => return end(Some(format!("stream broke: {e}"))),
+                }
+            }
+        });
+    }
+
+    pub fn after<S: 'static>(h: &AppHandle<S>, secs: f64, f: impl FnOnce(&mut S, &mut Tx) + Send + 'static) {
+        let h = h.clone();
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_secs_f64(secs)); h.update(f); });
+    }
+
     pub fn start_sync<S: 'static>(h: AppHandle<S>, resync: Arc<AtomicBool>, apply: fn(&mut S, SyncMsg, &mut Tx)) {
         std::thread::spawn(move || {
             let send = |m: SyncMsg| h.update(move |s, tx| apply(s, m, tx));
@@ -306,6 +338,33 @@ mod imp {
         deliver(&h, done, Err("Dictation is not available in the browser build yet".into()));
     }
 
+    pub fn open_stream<S: 'static>(h: &AppHandle<S>, path: String, cancel: Arc<AtomicBool>, on: StreamFn<S>) {
+        let h = h.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let send = |m: StreamMsg| { let on = on.clone(); h.update(move |s, tx| on(s, m, tx)) };
+            let r: Result<(), String> = async {
+                let res = fetch("GET", &path, None, "text/event-stream").await?;
+                if !res.ok() { let status = res.status(); let t = text(&res).await; return Err(error_text(status, &t)); }
+                send(StreamMsg::Open);
+                let body = res.body().ok_or("no stream body")?;
+                let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().unchecked_into();
+                loop {
+                    if cancel.load(Ordering::SeqCst) { let _ = reader.cancel(); return Ok(()); }
+                    let chunk = JsFuture::from(reader.read()).await.map_err(|e| format!("stream broke: {}", js_err(e)))?;
+                    if Reflect::get(&chunk, &"done".into()).ok().and_then(|v| v.as_bool()).unwrap_or(true) { return Ok(()); }
+                    let value: Uint8Array = Reflect::get(&chunk, &"value".into()).map_err(js_err)?.unchecked_into();
+                    send(StreamMsg::Data(value.to_vec()));
+                }
+            }.await;
+            send(StreamMsg::End(r.err()));
+        });
+    }
+
+    pub fn after<S: 'static>(h: &AppHandle<S>, secs: f64, f: impl FnOnce(&mut S, &mut Tx) + Send + 'static) {
+        let h = h.clone();
+        wasm_bindgen_futures::spawn_local(async move { sleep(secs).await; h.update(f); });
+    }
+
     pub fn start_sync<S: 'static>(h: AppHandle<S>, resync: Arc<AtomicBool>, apply: fn(&mut S, SyncMsg, &mut Tx)) {
         wasm_bindgen_futures::spawn_local(async move {
             let send = |m: SyncMsg| h.update(move |s, tx| apply(s, m, tx));
@@ -381,7 +440,16 @@ mod imp {
     }
 }
 
-pub use imp::{call, call_bytes, start_sync};
+pub use imp::{after, call, call_bytes, open_stream, start_sync};
+
+/// What a long-lived GET (a terminal's SSE stream) reports: opened, a chunk of its body, ended (with why).
+pub enum StreamMsg {
+    Open,
+    Data(Vec<u8>),
+    End(Option<String>),
+}
+
+pub type StreamFn<S> = Arc<dyn Fn(&mut S, StreamMsg, &mut Tx) + Send + Sync>;
 
 /// Fire a request and hand its result to `done` on the UI thread.
 pub fn send<S: 'static>(

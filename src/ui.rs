@@ -293,6 +293,7 @@ fn group_body(s: &State, gi: usize, k: &Kit, t: &Tokens, dark: bool) -> El {
         },
         Some(Tab::File(path)) => file_view(s, path, k, t, dark),
         Some(Tab::Diff(path)) => diff_tab(s, path, t),
+        Some(Tab::Terminal(id)) => crate::terminal_ui::view(s, id, k, t, dark),
         None if focused => col().grow(1.0).min_h(0.0).w_full().child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
         None => col().grow(1.0).w_full().items_center().justify_center().child(text("No open tabs").font(META).color(t.muted)),
     }
@@ -358,6 +359,8 @@ fn group_menu(s: &State, t: &Tokens) -> El {
         .child(item("Close tab", "layout.tab_close")).child(item("Close group", "layout.group_close"))
 }
 
+fn m_term_title(s: &State, id: &str) -> String { s.terms.items.get(id).map_or_else(|| "Terminal".to_owned(), |t| t.name.clone()) }
+
 fn tab_strip(s: &State, gi: usize, k: &Kit, t: &Tokens) -> El {
     let m = &s.model;
     let g = &s.layout.groups[gi];
@@ -375,15 +378,20 @@ fn tab_strip(s: &State, gi: usize, k: &Kit, t: &Tokens) -> El {
             }
             Tab::File(p) => (p.rsplit('/').next().unwrap_or(p).to_owned(), glyph(&ic::FILES, 12.0, t.muted)),
             Tab::Diff(p) => (format!("{} (diff)", p.rsplit('/').next().unwrap_or(p)), glyph(&ic::BRANCH, 12.0, t.muted)),
+            Tab::Terminal(id) => (m_term_title(s, id), glyph(&ic::SHELL, 12.0, t.muted)),
         };
-        let key = match tab { Tab::Session(id) => id.clone(), Tab::File(p) => format!("f:{p}"), Tab::Diff(p) => format!("d:{p}") };
+        let key = match tab { Tab::Session(id) => id.clone(), Tab::File(p) => format!("f:{p}"), Tab::Diff(p) => format!("d:{p}"), Tab::Terminal(id) => format!("t:{id}") };
+        let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };
         let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y()
             .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
             .border_sides([0.0, 0.0, if active && focused && s.layout.groups.len() > 1 { 2.0 } else { 0.0 }, 0.0], t.accent)
             .child(row().grow(1.0).min_w(0.0).h_full().px(10.0).gap(6.0).center_y().role("tab").label(title.clone()).focus_selected(active)
                 .child(el().w(14.0).center().child(status))
                 .child(text(title).font(if active { BASE_MED } else { BASE }).color(if active { t.text } else { t.muted }).truncate().shrink().min_w(0.0))
-                .on_press(move |s: &mut State| crate::layout::activate(s, gi, ti)))
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    crate::layout::activate(s, gi, ti);
+                    if let Some(k) = &focus_terminal { tx.focus(k.clone(), false); }
+                }))
             .child(el().w(24.0).h_full().center().role("button").label("Close tab")
                 .child(glyph(&ic::X, 14.0, t.muted))
                 .on_press(move |s: &mut State| crate::layout::close(s, gi, ti)));

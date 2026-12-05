@@ -17,6 +17,8 @@ pub enum Tab {
     File(String),
     /// A Git change, by path.
     Diff(String),
+    /// A Core terminal (docs/terminals.md), by id.
+    Terminal(String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -68,6 +70,15 @@ impl Layout {
         self.groups.insert(at, Group { id, tabs: tab.into_iter().collect(), active: Some(0) });
         if self.groups[at].tabs.is_empty() { self.groups[at].active = None; }
         self.focused = at;
+        true
+    }
+
+    /// Add an empty group after the focused one (a terminal opens in it); false at four groups.
+    pub fn split_empty(&mut self, column: bool) -> bool {
+        if !self.split_group(column) { return false; }
+        let g = &mut self.groups[self.focused];
+        g.tabs.clear();
+        g.active = None;
         true
     }
 
@@ -136,16 +147,27 @@ fn follow(s: &mut State) {
         Some(Tab::Session(id)) => app::select_session(s, id),
         Some(Tab::File(path)) => { if !s.docs.files.contains_key(&path) { load_file(s, path); } }
         Some(Tab::Diff(path)) => load_diff(s, path),
+        Some(Tab::Terminal(_)) => {}
         None => s.model.select(None),
     }
     for id in s.layout.sessions().map(str::to_owned).collect::<Vec<_>>() {
         if s.model.selected() != Some(id.as_str()) && !s.peers.contains_key(&id) { load_peer(s, id); }
     }
     s.peers.retain(|id, _| s.layout.groups.iter().any(|g| g.active_tab() == Some(&Tab::Session(id.clone()))));
+    crate::terminal::sync(s);
 }
 
-/// Close a tab; an emptied group closes too unless it is the last.
+/// Close a tab; an emptied group closes too unless it is the last. A terminal tab ends its terminal (asking
+/// first while a command runs), and goes once Core has done it.
 pub fn close(s: &mut State, group: usize, tab: usize) {
+    if let Some(Tab::Terminal(id)) = s.layout.groups.get(group).and_then(|g| g.tabs.get(tab)).cloned() {
+        crate::terminal::request_close(s, &id);
+        return;
+    }
+    close_tab(s, group, tab);
+}
+
+fn close_tab(s: &mut State, group: usize, tab: usize) {
     let Some(g) = s.layout.groups.get_mut(group) else { return };
     if tab >= g.tabs.len() { return; }
     g.tabs.remove(tab);
@@ -155,6 +177,30 @@ pub fn close(s: &mut State, group: usize, tab: usize) {
         s.layout.focused = s.layout.focused.min(s.layout.groups.len() - 1);
     }
     follow(s);
+}
+
+/// Open a terminal tab; `below` puts it in a new group under the focused one.
+pub fn open_terminal(s: &mut State, id: &str, below: bool) {
+    if below && s.layout.groups.len() < 4 && !s.layout.focused().tabs.iter().any(|t| matches!(t, Tab::Terminal(_))) {
+        s.layout.split_empty(true);
+    }
+    open(s, Tab::Terminal(id.to_owned()));
+}
+
+/// Focus the group that has `tab` and make it active there.
+pub fn show_tab(s: &mut State, tab: &Tab) {
+    let found = s.layout.groups.iter().enumerate().find_map(|(gi, g)| g.tabs.iter().position(|t| t == tab).map(|ti| (gi, ti)));
+    if let Some((gi, ti)) = found { activate(s, gi, ti); }
+}
+
+/// A terminal ended: its tabs go, in every group.
+pub fn remove_terminal(s: &mut State, id: &str) {
+    let tab = Tab::Terminal(id.to_owned());
+    while let Some((gi, ti)) = s.layout.groups.iter().enumerate().find_map(|(gi, g)| g.tabs.iter().position(|t| *t == tab).map(|ti| (gi, ti))) {
+        close_tab(s, gi, ti);
+    }
+    s.terms.items.remove(id);
+    s.model.bump();
 }
 
 /// Close every tab of a session (it was deleted, or its tab's × was pressed in the focused group).

@@ -55,6 +55,8 @@ pub struct State {
     /// Files and diffs the tabs show; sessions shown in groups that are not focused.
     pub docs: crate::layout::Docs,
     pub peers: HashMap<String, crate::model::View>,
+    /// Terminal tabs' attachments and screens (docs/terminals.md).
+    pub terms: crate::terminal::Terms,
     /// The right sidebar (session info), the notifications list and the group menu.
     pub right_open: bool,
     pub notifications_open: bool,
@@ -142,6 +144,7 @@ impl State {
             notifications_open: false,
             group_menu: None,
             manager: None,
+            terms: crate::terminal::Terms::new(),
             usage: None,
             usage_open: false,
             voice: Default::default(),
