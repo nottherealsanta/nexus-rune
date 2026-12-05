@@ -44,13 +44,23 @@ extern "C" fn will_connect(this: *mut AnyObject, _cmd: Sel, scene: *mut AnyObjec
     // SAFETY: `this` is our delegate instance and a main-thread object; the selectors are registered in `register`.
     unsafe {
         fix_scale();
-        // A probe link of our own: if it ticks while Rune's frame loop does not, Rune's link is what is stuck.
-        if let Some(cls) = AnyClass::get(c"CADisplayLink") {
-            let link: *mut AnyObject = msg_send![cls, displayLinkWithTarget: this, selector: sel!(nexusTick:)];
-            if let (false, Some(rl)) = (link.is_null(), AnyClass::get(c"NSRunLoop")) {
-                let run_loop: *mut AnyObject = msg_send![rl, mainRunLoop];
-                let mode: *mut AnyObject = msg_send![AnyClass::get(c"NSString").unwrap(), stringWithUTF8String: c"kCFRunLoopCommonModes".as_ptr()];
-                let _: () = msg_send![link, addToRunLoop: run_loop, forMode: mode];
+        // Probe links of our own, to learn which kind ticks: a plain link in common modes (A), the same on the
+        // window's screen (B) and a plain link in the default mode (C).
+        let (_, w) = rune_view();
+        let screen: *mut AnyObject = if w.is_null() { w } else { msg_send![w, screen] };
+        let plain: *mut AnyObject = AnyClass::get(c"CADisplayLink").map_or(std::ptr::null_mut(), |c| msg_send![c, displayLinkWithTarget: this, selector: sel!(nexusTick:)]);
+        let on_screen: *mut AnyObject = if screen.is_null() { screen } else { msg_send![screen, displayLinkWithTarget: this, selector: sel!(nexusTickB:)] };
+        let plain_default: *mut AnyObject = AnyClass::get(c"CADisplayLink").map_or(std::ptr::null_mut(), |c| msg_send![c, displayLinkWithTarget: this, selector: sel!(nexusTickC:)]);
+        let real_common: *mut AnyObject = kCFRunLoopCommonModes;
+        eprintln!("nexus: kCFRunLoopCommonModes = {}", describe(real_common, None));
+        let plain_real: *mut AnyObject = AnyClass::get(c"CADisplayLink").map_or(std::ptr::null_mut(), |c| msg_send![c, displayLinkWithTarget: this, selector: sel!(nexusTickD:)]);
+        eprintln!("nexus: probe links: plain={} screen={} default={}", !plain.is_null(), !on_screen.is_null(), !plain_default.is_null());
+        if let (Some(rl), Some(ns)) = (AnyClass::get(c"NSRunLoop"), AnyClass::get(c"NSString")) {
+            let run_loop: *mut AnyObject = msg_send![rl, mainRunLoop];
+            let common: *mut AnyObject = msg_send![ns, stringWithUTF8String: c"kCFRunLoopCommonModes".as_ptr()];
+            let default: *mut AnyObject = msg_send![ns, stringWithUTF8String: c"kCFRunLoopDefaultMode".as_ptr()];
+            for (link, mode) in [(plain_real, real_common), (plain, common), (on_screen, common), (plain_default, default)] {
+                if !link.is_null() { let _: () = msg_send![link, addToRunLoop: run_loop, forMode: mode]; }
             }
         }
         let _: () = msg_send![this, performSelector: sel!(nexusKick), withObject: std::ptr::null::<AnyObject>(), afterDelay: 0.5f64];
@@ -58,8 +68,30 @@ extern "C" fn will_connect(this: *mut AnyObject, _cmd: Sel, scene: *mut AnyObjec
     }
 }
 
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    static kCFRunLoopCommonModes: *mut AnyObject;
+}
+
 /// Our probe display link's ticks.
 static TICKS: AtomicUsize = AtomicUsize::new(0);
+
+static TICKS_D: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn tick_d(_this: *mut AnyObject, _cmd: Sel, _link: *mut AnyObject) {
+    TICKS_D.fetch_add(1, Ordering::Relaxed);
+}
+
+static TICKS_B: AtomicUsize = AtomicUsize::new(0);
+static TICKS_C: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn tick_b(_this: *mut AnyObject, _cmd: Sel, _link: *mut AnyObject) {
+    TICKS_B.fetch_add(1, Ordering::Relaxed);
+}
+
+extern "C" fn tick_c(_this: *mut AnyObject, _cmd: Sel, _link: *mut AnyObject) {
+    TICKS_C.fetch_add(1, Ordering::Relaxed);
+}
 
 extern "C" fn tick(_this: *mut AnyObject, _cmd: Sel, _link: *mut AnyObject) {
     TICKS.fetch_add(1, Ordering::Relaxed);
@@ -142,10 +174,10 @@ extern "C" fn diag(this: *mut AnyObject, _cmd: Sel) {
         let layer: *mut AnyObject = if v.is_null() { std::ptr::null_mut() } else { msg_send![v, layer] };
         let k = |key: &std::ffi::CStr| describe(layer, Some(key));
         eprintln!(
-            "nexus: diag: window key={key} hidden={hidden} view={} | layer drawableSize={} contentsScale={} pixelFormat={} device={} opaque={} framebufferOnly={} hidden={} opacity={} bounds={} | views={} polls={} probe_ticks={} scene_state={}",
+            "nexus: diag: window key={key} hidden={hidden} view={} | layer drawableSize={} contentsScale={} pixelFormat={} device={} opaque={} framebufferOnly={} hidden={} opacity={} bounds={} | views={} polls={} probe_ticks={}/{}/{}/real-common={} scene_state={}",
             describe(v, None), k(c"drawableSize"), k(c"contentsScale"), k(c"pixelFormat"), k(c"device"), k(c"opaque"),
             k(c"framebufferOnly"), k(c"hidden"), k(c"opacity"), k(c"bounds"),
-            VIEWS.load(Ordering::Relaxed), POLLS.load(Ordering::Relaxed), TICKS.load(Ordering::Relaxed),
+            VIEWS.load(Ordering::Relaxed), POLLS.load(Ordering::Relaxed), TICKS.load(Ordering::Relaxed), TICKS_B.load(Ordering::Relaxed), TICKS_C.load(Ordering::Relaxed), TICKS_D.load(Ordering::Relaxed),
             { let sc: *mut AnyObject = msg_send![w, windowScene]; if sc.is_null() { -1 } else { let st: isize = msg_send![sc, activationState]; st } },
         );
     }
@@ -205,6 +237,9 @@ pub fn register() {
         builder.add_method(sel!(scene:openURLContexts:), open_urls as extern "C" fn(P, Sel, P, P));
         builder.add_method(sel!(scene:continueUserActivity:), continue_activity as extern "C" fn(P, Sel, P, P));
         builder.add_method(sel!(nexusTick:), tick as extern "C" fn(P, Sel, P));
+        builder.add_method(sel!(nexusTickD:), tick_d as extern "C" fn(P, Sel, P));
+        builder.add_method(sel!(nexusTickB:), tick_b as extern "C" fn(P, Sel, P));
+        builder.add_method(sel!(nexusTickC:), tick_c as extern "C" fn(P, Sel, P));
         builder.add_method(sel!(nexusKick), kick as extern "C" fn(P, Sel));
         builder.add_method(sel!(nexusDiag), diag as extern "C" fn(P, Sel));
         builder.add_method(sel!(window), window as extern "C" fn(P, Sel) -> P);
