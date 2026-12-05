@@ -39,6 +39,10 @@ const RAIL_COUNT: TextStyle = TextStyle::new(10.0, 400.0).lh(12.0).mono().featur
 
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let dark = s.dark.unwrap_or_else(|| cx.system_dark());
+    // A phone-width window is the cut-down phone client, not a squeezed desktop (plans/05 "Mobile scope").
+    let phone = crate::phone::is_phone(cx.window_size().0);
+    s.phone_layout.set(phone);
+    if phone { return crate::phone_ui::view(s, cx, dark); }
     let k = kit(dark);
     let t = tokens(dark);
     let inset = cx.titlebar_inset();

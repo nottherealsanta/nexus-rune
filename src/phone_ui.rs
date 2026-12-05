@@ -1,0 +1,722 @@
+//! The phone client's view (plans/05 "Mobile scope"): three tabs, a conversation with a compact header, the
+//! cut-down timeline, a compact approval and question card, the phone composer, a read-only Files browser and
+//! a typed Manager chat. Shown instead of the desktop shell when the window is phone-width (`phone.rs`).
+
+use rune::{Cx, Drag, El, Icon, Phase, ScrollSpec, SwipeEdge, TextStyle, Tx, col, el, icon, memo, row, text};
+use rune_kit::{Kit, Markdown, Spinner, TextArea, TextInput};
+
+use crate::app::{self, State};
+use crate::fmt;
+use crate::icons as ic;
+use crate::model::{Approval, Question};
+use crate::phone::{self, Page, Tone};
+use crate::rows::{self, ChildState, Row};
+use crate::theme::{Tokens, agent_color, composer_kit, kit, prose, tokens};
+use crate::ui::MONO;
+
+const DISPLAY: TextStyle = TextStyle::new(28.0, 600.0).lh(34.0);
+const TITLE: TextStyle = TextStyle::new(17.0, 600.0).lh(22.0);
+const BODY: TextStyle = TextStyle::new(16.0, 400.0).lh(22.0);
+const LABEL: TextStyle = TextStyle::new(16.0, 500.0).lh(22.0);
+const SECONDARY: TextStyle = TextStyle::new(14.0, 400.0).lh(19.0);
+const SECTION: TextStyle = TextStyle::new(12.0, 600.0).lh(16.0);
+const NOTE: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0).features("'tnum' 1");
+const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(23.0);
+const TAB: TextStyle = TextStyle::new(11.0, 500.0).lh(13.0);
+const TARGET: f32 = 44.0;
+
+fn wt(mut s: TextStyle, weight: f32) -> TextStyle { s.weight = weight; s }
+fn sz(mut s: TextStyle, size: f32) -> TextStyle { s.size = size; s }
+
+pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
+    let k = kit(dark);
+    let t = tokens(dark);
+    let [top, right, bottom, left] = cx.safe_area();
+    let keyboard = cx.keyboard_inset();
+    let (w, _) = cx.window_size();
+    let page = s.phone.page;
+    let body = match page {
+        Page::Sessions => sessions_page(s, k, t, top),
+        Page::Manager => manager_page(s, k, t, top),
+        Page::Settings => settings_page(s, t, top),
+        Page::Conversation if s.phone.files.open => files_page(s, k, t, top, bottom),
+        Page::Conversation => conversation_page(s, k, t, dark, top, w),
+    };
+    let inset = if keyboard > 0.0 { keyboard } else { phone::shell_bottom_inset(page, keyboard, bottom) };
+    let mut base = col().key("phone").w_full().h_full().fill(t.canvas).pl(left).pr(right).pb(inset)
+        .child(body.grow(1.0).min_h(0.0).w_full());
+    if phone::tab_bar_visible(page) && keyboard <= 0.0 { base = base.child(tab_bar(s, t, bottom)); }
+    if page == Page::Conversation {
+        base = base.on_edge_drag(SwipeEdge::Left, 20.0, |s: &mut State, d: &mut Drag, _: &mut Tx| {
+            if d.phase == Phase::Up && !d.cancelled() && phone::swipe_back(d.dx, d.dy) { phone::back(s); }
+        });
+    }
+    rune_kit::root(base, Vec::new())
+}
+
+fn glyph(i: &'static Icon, size: f32, c: rune::Color) -> El { icon(i, size).color(c) }
+
+fn tone_color(t: &Tokens, tone: Tone) -> rune::Color {
+    match tone { Tone::Warning => t.warning, Tone::Info => t.info, Tone::Muted => t.muted }
+}
+
+/// A 44 pt button holding one icon.
+fn icon_target(i: &'static Icon, label: &str, size: f32, t: &Tokens) -> El {
+    el().size(TARGET, TARGET).radius(22.0).center().role("button").label(label.to_owned()).hover_fill(t.hover)
+        .child(glyph(i, size, t.text))
+}
+
+/// A round status badge: a tinted disc with a glyph (or a spinner while running).
+fn badge(c: El, tone: rune::Color) -> El { el().size(20.0, 20.0).radius(10.0).center().fill(tone.alpha(0.16)).child(c) }
+
+fn project_dot(t: &Tokens, id: &str) -> rune::Color {
+    let h = id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    [t.accent, t.info, t.success, t.warning, t.violet][(h % 5) as usize]
+}
+
+// -------------------------------------------------------------------------------------------- tab bar
+
+fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32) -> El {
+    let waiting = phone::waiting_count(s);
+    let mut bar = row().key("tabs").w_full().px(4.0).pt(6.0).pb(safe_bottom).fill(t.canvas).border_sides([1.0, 0.0, 0.0, 0.0], t.border);
+    for (page, label) in phone::TABS {
+        let on = s.phone.page == page;
+        let ic_ = match page { Page::Sessions => &ic::SESSIONS, Page::Manager => &ic::MANAGER, _ => &ic::SETTINGS };
+        let c = if on { t.text } else { t.muted };
+        let mut icons = row().gap(2.0).items_start().child(glyph(ic_, 24.0, c));
+        if page == Page::Sessions && waiting > 0 {
+            icons = icons.child(el().key("badge").min_w(18.0).h(18.0).px(5.0).radius(9.0).center().fill(t.warning)
+                .child(text(waiting.to_string()).font(wt(NOTE, 700.0)).color(t.canvas)));
+        }
+        let name = if page == Page::Sessions && waiting > 0 { format!("{label}, {waiting} waiting on you") } else { label.to_owned() };
+        bar = bar.child(col().key(label.to_owned()).grow(1.0).min_h(56.0).items_center().justify_center().gap(2.0).radius(6.0)
+            .role("tab").label(name).focus_selected(on).hover_fill(t.hover)
+            .child(icons).child(text(label).font(TAB).color(c))
+            .on_press(move |s: &mut State| phone::goto(s, page)));
+    }
+    bar
+}
+
+// ------------------------------------------------------------------------------------------- sessions
+
+fn title_row(title: &str, top: f32, t: &Tokens, trailing: Option<El>) -> El {
+    let mut r = row().key("title").w_full().pt(top + 6.0).pl(20.0).pr(8.0).min_h(52.0 + top).center_y()
+        .child(text(title.to_owned()).font(DISPLAY).color(t.text).grow(1.0).truncate());
+    if let Some(x) = trailing { r = r.child(x); }
+    r
+}
+
+fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
+    let m = &s.model;
+    let add = icon_target(&ic::PLUS, "New session", 22.0, t).key("new").on_press_tx(|s: &mut State, tx: &mut Tx| phone::new_session(s, tx));
+    let proj_name = if s.phone.all_projects { "All projects".to_owned() } else {
+        s.project.as_ref().and_then(|p| m.projects.get(p)).map_or("Projects".to_owned(), |p| p.name.clone())
+    };
+    let dot = if s.phone.all_projects { t.faint } else { s.project.as_deref().map_or(t.faint, |p| project_dot(t, p)) };
+    let chip = row().key("project").h(36.0).px(8.0).gap(8.0).center_y().radius(6.0).hover_fill(t.hover).role("button")
+        .label(format!("Project: {proj_name}. Switch project"))
+        .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
+        .child(text(proj_name).font(SECONDARY).color(t.secondary).truncate().shrink().min_w(0.0))
+        .child(glyph(&ic::CHEVRON_DOWN, 13.0, t.secondary))
+        .on_press(|s: &mut State| s.phone.project_menu = !s.phone.project_menu);
+    let search = row().key("search").w_full().h(40.0).px(12.0).gap(8.0).center_y().radius(10.0).fill(t.raised)
+        .child(glyph(&ic::SEARCH, 16.0, t.muted))
+        .child(TextInput::new(&s.phone.query).plain().placeholder("Search").label("Search sessions").text_style(BODY)
+            .on_edit(|s: &mut State| &mut s.phone.query).build(k).key("search-input").grow(1.0).shrink().min_w(0.0));
+    let mut head = col().w_full().px(16.0).gap(8.0).child(row().w_full().child(chip)).child(search);
+    if s.phone.project_menu {
+        let mut menu = col().key("project-menu").w_full().radius(10.0).fill(t.panel).border(1.0, t.border).py(4.0);
+        let mut opt = |key: String, label: String, on: bool, all: bool, pid: Option<String>| {
+            menu = std::mem::replace(&mut menu, col()).child(row().key(key).w_full().min_h(TARGET).px(14.0).gap(10.0).center_y().role("button").label(label.clone())
+                .child(text(if on { "✓" } else { " " }).font(BODY).color(t.accent).w(16.0))
+                .child(text(label).font(BODY).color(t.text).truncate().shrink().min_w(0.0))
+                .hover_fill(t.hover)
+                .on_press(move |s: &mut State| {
+                    s.phone.all_projects = all;
+                    if let Some(p) = &pid { s.project = Some(p.clone()); }
+                    s.phone.project_menu = false;
+                }));
+        };
+        opt("all".into(), "All projects".into(), s.phone.all_projects, true, None);
+        for p in m.ordered_projects() {
+            opt(p.id.clone(), p.name.clone(), !s.phone.all_projects && s.project.as_deref() == Some(p.id.as_str()), false, Some(p.id.clone()));
+        }
+        head = head.child(menu);
+    }
+    let ids = phone::listed(s, &s.phone.query.text);
+    let groups = phone::sections(ids, |id| m.attention(id), |id| m.busy(id));
+    let mut list = col().w_full().pb(16.0);
+    if groups.is_empty() {
+        let (title, body) = if m.projects.is_empty() { ("No projects yet", "Add a project on a computer, then it shows here.") }
+            else if !s.phone.query.text.trim().is_empty() { ("No matching sessions", "Try another search.") }
+            else { ("No sessions yet", "Start one with the + button.") };
+        list = list.child(col().key("empty").w_full().pt(64.0).px(24.0).gap(6.0).items_center()
+            .child(text(title).font(TITLE).color(t.text)).child(text(body).font(SECONDARY).color(t.muted).wrap()));
+    }
+    for g in &groups {
+        list = list.child(row().key(format!("h-{}", g.id)).w_full().px(20.0).pt(24.0).pb(8.0).gap(8.0).center_y()
+            .label(format!("{}, {}", g.title, g.items.len()))
+            .child(text(g.title.to_uppercase()).font(SECTION).color(t.muted))
+            .child(text(g.items.len().to_string()).font(wt(NOTE, 500.0)).color(t.muted)));
+        let mut card = col().key(format!("c-{}", g.id)).w_full().radius(10.0).clip_rounded(10.0).fill(t.panel);
+        for (i, id) in g.items.iter().enumerate() {
+            card = card.child(session_row(s, id, i + 1 < g.items.len(), k, t));
+        }
+        list = list.child(col().w_full().px(16.0).child(card));
+    }
+    col().w_full().h_full()
+        .child(title_row("Sessions", top, t, Some(add)))
+        .child(head.key("head"))
+        .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
+}
+
+fn session_row(s: &State, id: &str, divider: bool, k: &Kit, t: &Tokens) -> El {
+    let m = &s.model;
+    let Some(ses) = m.sessions.get(id) else { return el().key(id.to_owned()) };
+    let waiting = m.attention(id);
+    let busy = m.busy(id);
+    let ask = if waiting { phone::pending_approval(s, id) } else { None };
+    let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
+    let kids = phone::tree(s, id).len() - 1;
+    let running_kids = phone::tree(s, id).iter().skip(1).filter(|c| m.busy(c)).count();
+    let sub = phone::subagents_text(kids, running_kids);
+    let project = if s.phone.all_projects { m.projects.get(&ses.project_id).map(|p| p.name.clone()).unwrap_or_default() } else { String::new() };
+    let state_line = if waiting {
+        match ask { Some(a) => format!("Wants to run {}", a.tool), None => "Needs your input".to_owned() }
+    } else if busy { "Working".to_owned() } else { project };
+    let state_color = if waiting { t.warning } else if busy { t.info } else { t.secondary };
+    let (state_line_empty, sub_empty) = (state_line.is_empty(), sub.is_empty());
+    let mut line2 = row().w_full().gap(6.0).center_y();
+    if !state_line.is_empty() { line2 = line2.child(text(state_line).font(SECONDARY).color(state_color).truncate().shrink().min_w(0.0)); }
+    if !sub.is_empty() {
+        line2 = line2.child(text(if waiting || busy { format!("· {sub}") } else { sub }).font(SECONDARY).color(t.secondary).truncate().shrink().min_w(0.0).key("subagents"));
+    }
+    let lead = if waiting { text("◆").font(BODY).color(t.warning) }
+        else if busy { Spinner::new().size(12.0).color(t.info).build(k) }
+        else { el().size(8.0, 8.0).radius(4.0).fill(project_dot(t, &ses.project_id)) };
+    let oid = id.to_owned();
+    let state = if waiting { "needs your input" } else if busy { "running" } else { "idle" };
+    let header = row().key("open").w_full().min_h(TARGET).gap(12.0).items_start().role("button").label(format!("{title}, {state}"))
+        .child(el().w(16.0).h(22.0).center().child(lead))
+        .child(col().grow(1.0).shrink().min_w(0.0)
+            .child(row().w_full().min_h(22.0).gap(8.0).center_y()
+                .child(text(title.clone()).font(if waiting || busy { wt(LABEL, 600.0) } else { LABEL }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+                .child(text(fmt::rel_time(ses.updated, s.now)).font(NOTE).color(t.muted)))
+            .child(if state_line_empty && sub_empty { el() } else { line2.min_h(20.0) }))
+        .on_press(move |s: &mut State| phone::open(s, oid.clone()));
+    let mut r = col().key(id.to_owned()).w_full().px(16.0).py(8.0).child(header);
+    if let Some(a) = ask {
+        let open_id = id.to_owned();
+        let a2 = a.clone();
+        r = r.child(text(phone::compact_approval(a)).font(sz(MONO, 13.0)).color(t.secondary).truncate().pl(28.0).pt(2.0).key("ask"))
+            .child(row().w_full().gap(8.0).pt(10.0).pb(2.0).pl(28.0)
+                .child(el().key("open-btn").grow(1.0).h(TARGET).radius(10.0).center().fill(t.raised).role("button").label(format!("Open {title}"))
+                    .child(text("Open").font(LABEL).color(t.text))
+                    .on_press(move |s: &mut State| phone::open(s, open_id.clone())))
+                .child(el().key("allow-btn").grow(1.0).h(TARGET).radius(10.0).center().fill(t.text).role("button")
+                    .label(format!("Allow once: {}", phone::compact_approval(a)))
+                    .child(text("Allow once").font(wt(LABEL, 600.0)).color(t.canvas))
+                    .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", None))));
+    }
+    if divider { r = r.border_sides([0.0, 0.0, 1.0, 0.0], t.border); }
+    r
+}
+
+// -------------------------------------------------------------------------------------------- settings
+
+fn settings_page(s: &State, t: &Tokens, top: f32) -> El {
+    if let Some(id) = &s.phone.settings_page {
+        let head = row().key("head").w_full().pt(top + 2.0).pl(4.0).pr(16.0).pb(6.0).gap(4.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(icon_target(&ic::CHEVRON_LEFT, "Back to Settings", 28.0, t).key("back").on_press(|s: &mut State| s.phone.settings_page = None))
+            .child(text(crate::settings::section_label(id)).font(TITLE).color(t.text).truncate().grow(1.0));
+        return col().w_full().h_full().child(head)
+            .child(col().key("body").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).pt(12.0).child(crate::settings::phone_section(s, id, t)));
+    }
+    let mut card = col().w_full().radius(10.0).clip_rounded(10.0).fill(t.panel);
+    let ids = phone::mobile_sections();
+    for (i, id) in ids.iter().enumerate() {
+        let sid = id.clone();
+        let label = crate::settings::section_label(id);
+        let mut r = row().key(id.clone()).w_full().min_h(52.0).px(16.0).gap(10.0).center_y().role("button").label(label.clone()).hover_fill(t.hover)
+            .child(text(label).font(BODY).color(t.text).grow(1.0))
+            .child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted))
+            .on_press(move |s: &mut State| s.phone.settings_page = Some(sid.clone()));
+        if i + 1 < ids.len() { r = r.border_sides([0.0, 0.0, 1.0, 0.0], t.border); }
+        card = card.child(r);
+    }
+    col().w_full().h_full().child(title_row("Settings", top, t, None))
+        .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).px(16.0).pt(8.0).pb(16.0).child(card))
+}
+
+// --------------------------------------------------------------------------------------------- Manager
+
+fn manager_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
+    let m = &s.phone.manager;
+    let end = m.call.as_ref().map(|_| el().key("end").h(TARGET).px(12.0).center().radius(10.0).role("button").label("End the Manager call").hover_fill(t.hover)
+        .child(text("End").font(BODY).color(t.secondary)).on_press(|s: &mut State| phone::manager_stop(s)));
+    let mut log = col().w_full().px(16.0).pt(8.0).pb(16.0).gap(10.0);
+    if let Some(why) = phone::manager_blocker(s.manager.as_ref()) {
+        log = log.child(callout(t, t.warning, why.to_owned()).key("blocked"));
+    } else if m.lines.is_empty() && m.consent.is_none() {
+        log = log.child(col().key("hint").w_full().pt(48.0).px(8.0).gap(6.0).items_center()
+            .child(text("Talk to the Manager").font(TITLE).color(t.text))
+            .child(text("Type a message. It can tell you what is going on and ask sessions to show you things. Nothing starts until you send.").font(SECONDARY).color(t.muted).wrap()));
+    }
+    for (i, (user, line)) in m.lines.iter().enumerate() {
+        log = log.child(if *user {
+            row().key(format!("l{i}")).w_full().justify_end()
+                .child(col().max_w(320.0).px(14.0).py(10.0).radius(16.0).fill(t.raised).child(text(line.clone()).font(PROSE).color(t.text).wrap().selectable(true)))
+        } else {
+            row().key(format!("l{i}")).w_full().child(text(line.clone()).font(PROSE).color(t.text).wrap().selectable(true).shrink().min_w(0.0))
+        });
+    }
+    if !m.card.is_empty() {
+        let mut c = col().key("card").w_full().padding(12.0).gap(4.0).radius(10.0).fill(t.panel).border(1.0, t.border);
+        for (i, l) in m.card.iter().enumerate() { c = c.child(text(l.clone()).font(SECONDARY).color(t.secondary).wrap().key(format!("cl{i}"))); }
+        log = log.child(c);
+    }
+    if let Some(c) = &m.consent {
+        log = log.child(col().key("consent").w_full().padding(14.0).gap(10.0).radius(10.0).fill(t.panel).border(1.0, t.border)
+            .child(text("Before the Manager starts").font(LABEL).color(t.text))
+            .child(text(c.notice.clone()).font(SECONDARY).color(t.secondary).wrap())
+            .child(row().w_full().gap(8.0)
+                .child(el().key("decline").grow(1.0).h(TARGET).radius(10.0).center().fill(t.raised).role("button").label("Not now")
+                    .child(text("Not now").font(LABEL).color(t.text)).on_press(|s: &mut State| phone::manager_consent_answer(s, false)))
+                .child(el().key("accept").grow(1.0).h(TARGET).radius(10.0).center().fill(t.text).role("button").label("Accept and continue")
+                    .child(text("Accept").font(wt(LABEL, 600.0)).color(t.canvas)).on_press(|s: &mut State| phone::manager_consent_answer(s, true)))));
+    }
+    if matches!(m.phase.as_str(), "thinking" | "replying") {
+        log = log.child(row().key("phase").gap(8.0).center_y().child(Spinner::new().size(12.0).color(t.info).build(k))
+            .child(text(if m.phase == "thinking" { "Thinking…" } else { "Replying…" }).font(SECONDARY).color(t.info)));
+    }
+    if let Some(e) = &m.error { log = log.child(callout(t, t.error, e.clone()).key("error")); }
+    let working = matches!(m.phase.as_str(), "thinking" | "replying");
+    let can = !m.input.text.trim().is_empty() && !m.busy;
+    let send = if working && m.input.text.trim().is_empty() {
+        el().key("stop").size(TARGET, TARGET).center().role("button").label("Stop the Manager's turn")
+            .child(el().size(32.0, 32.0).radius(16.0).center().fill(t.text).child(el().size(11.0, 11.0).radius(3.0).fill(t.canvas)))
+            .on_press(|s: &mut State| phone::manager_cancel(s))
+    } else {
+        el().key("send").size(TARGET, TARGET).center().role("button").label("Send to the Manager").disabled(!can)
+            .child(el().size(32.0, 32.0).radius(16.0).center().fill(if can { t.text } else { t.raised })
+                .child(glyph(&ic::ARROW_UP, 18.0, if can { t.canvas } else { t.secondary })))
+            .on_press(|s: &mut State| phone::manager_say(s))
+    };
+    let input = row().key("input-row").w_full().px(16.0).pt(8.0).pb(8.0).gap(8.0).items_end().border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+        .child(col().grow(1.0).shrink().min_w(0.0).px(14.0).py(6.0).radius(20.0).fill(t.card).border(1.0, t.border)
+            .child(TextArea::new(&m.input).plain().placeholder("Message the Manager").auto_grow(1, 5).label("Message the Manager")
+                .on_edit(|s: &mut State| &mut s.phone.manager.input).build(composer_kit(s.dark.unwrap_or(false))).key("manager-field").w_full()))
+        .child(send);
+    col().w_full().h_full().child(title_row("Manager", top, t, end))
+        .child(col().key("manager-log").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(log))
+        .child(input)
+}
+
+fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {
+    row().w_full().gap(10.0).padding(12.0).radius(10.0).fill(t.panel).border(1.0, color.alpha(0.5))
+        .child(el().w(3.0).h(16.0).radius(2.0).fill(color))
+        .child(text(msg).font(SECONDARY).color(t.text).wrap().shrink().min_w(0.0))
+}
+
+// ---------------------------------------------------------------------------------------- conversation
+
+fn conversation_page(s: &State, k: &Kit, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
+    col().key("conversation").w_full().h_full()
+        .child(conversation_header(s, k, t, top))
+        .child(timeline(s, k, t, dark, w))
+        .child(dock(s, k, t, dark))
+}
+
+fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
+    let m = &s.model;
+    let id = m.selected().map(str::to_owned);
+    let ses = id.as_deref().and_then(|i| m.sessions.get(i));
+    let parent = ses.and_then(|x| x.parent_id.as_ref()).and_then(|p| m.sessions.get(p));
+    let waiting = id.as_deref().is_some_and(|i| m.attention(i));
+    let running = id.as_deref().is_some_and(|i| m.busy(i));
+    let (word, tone) = phone::status(waiting, running, ses.is_some_and(|x| x.archived));
+    let title = ses.map_or("New session".to_owned(), |x| if x.title.is_empty() { "Untitled".to_owned() } else { x.title.clone() });
+    let proj = match (parent, ses) {
+        (Some(p), _) => format!("Subagent of {}", if p.title.is_empty() { "the parent session" } else { &p.title }),
+        (None, Some(x)) => m.projects.get(&x.project_id).map(|p| p.name.clone()).unwrap_or_default(),
+        (None, None) => s.project.as_ref().and_then(|p| m.projects.get(p)).map(|p| p.name.clone()).unwrap_or_default(),
+    };
+    let mut sub = row().w_full().h(18.0).gap(6.0).center_y();
+    if !proj.is_empty() { sub = sub.child(text(proj).font(NOTE).color(t.muted).truncate().shrink().min_w(0.0).key("project")).child(text("·").font(NOTE).color(t.muted)); }
+    if ses.is_some() {
+        match tone {
+            Tone::Warning => sub = sub.child(text("◆").font(NOTE).color(t.warning)),
+            Tone::Info => sub = sub.child(Spinner::new().size(10.0).color(t.info).build(k)),
+            Tone::Muted => {}
+        }
+        sub = sub.child(text(word).font(if tone == Tone::Muted { NOTE } else { wt(NOTE, 600.0) }).color(tone_color(t, tone)).key("status"));
+        if tone == Tone::Info {
+            let since = m.view.as_ref().and_then(|v| v.messages.iter().rev().find(|x| x.role == "user").map(|x| x.created));
+            if let Some(at) = since { sub = sub.child(text("·").font(NOTE).color(t.muted)).child(text(fmt::duration((s.now - at).max(0.0))).font(wt(NOTE, 600.0)).color(t.info).key("timer")); }
+        }
+    }
+    let back_label = match parent { Some(p) => format!("Back to {}", if p.title.is_empty() { "parent session" } else { &p.title }), None => "Back to Sessions".to_owned() };
+    let files = icon_target(&ic::FILES, "Files", 22.0, t).key("files").opacity(if ses.is_some() { 1.0 } else { 0.4 })
+        .on_press(|s: &mut State| if s.model.selected().is_some() { phone::open_files(s) });
+    row().key("header").w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(2.0).center_y().fill(t.canvas).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(icon_target(&ic::CHEVRON_LEFT, &back_label, 28.0, t).key("back").on_press(|s: &mut State| phone::back(s)))
+        .child(col().grow(1.0).shrink().min_w(0.0).px(4.0)
+            .child(text(title).font(TITLE).color(t.text).truncate().key("title"))
+            .child(sub))
+        .child(files)
+}
+
+fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
+    let m = &s.model;
+    let body = match m.view.as_ref() {
+        None => empty_state(s, t),
+        Some(v) if !v.loaded => col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)),
+        Some(v) => {
+            let name = |r: &str| s.model_name(r);
+            let none = std::collections::HashSet::new();
+            let rows = rows::build(m, v, &name, &none);
+            let mut c = col().w_full().gap(4.0);
+            if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
+            let waiting = m.waiting(&v.session_id);
+            let mut any = false;
+            let base = (m.version, s.ui_version, dark, w as u32, waiting);
+            for r in rows.iter().filter(|r| phone::keeps(r)) {
+                any = true;
+                let live = if r.live() { m.stream_version } else { 0 };
+                c = c.child(memo(format!("prow:{}", r.key()), (base, live), || row_view(s, r, waiting, k, t, dark, w)).key(r.key().to_owned()));
+            }
+            if !any && v.error.is_none() {
+                c = c.child(text("No messages yet. Say what you want done.").font(PROSE).color(t.muted).key("empty").pt(8.0));
+            }
+            c
+        }
+    };
+    col().key("timeline").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: true })
+        .child(col().w_full().px(16.0).pt(12.0).pb(16.0).child(body))
+}
+
+fn empty_state(s: &State, t: &Tokens) -> El {
+    let project = s.project.as_ref().and_then(|p| s.model.projects.get(p));
+    let (title, hint) = match (&s.conn, project) {
+        (crate::model::Conn::Live, Some(p)) => (format!("New session in {}", p.name), "Type a message to start.".to_owned()),
+        (crate::model::Conn::Live, None) => ("No project".to_owned(), "Add a project on a computer.".to_owned()),
+        (crate::model::Conn::Connecting, _) => ("Connecting…".to_owned(), "Waiting for Nexus Core.".to_owned()),
+        (crate::model::Conn::Offline(_), _) => ("Nexus Core is not reachable".to_owned(), "Check that Core is running and reachable.".to_owned()),
+    };
+    col().w_full().pt(80.0).gap(6.0).child(text(title).font(TITLE).color(t.text).wrap()).child(text(hint).font(SECONDARY).color(t.muted).wrap())
+}
+
+fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
+    match r {
+        Row::User { text: body, pasted, .. } => {
+            let mut content = col().gap(6.0).max_w((w * 0.84).max(200.0));
+            if !pasted.is_empty() {
+                let mut chips = row().gap(6.0).flex_wrap();
+                for (i, c) in pasted.iter().enumerate() {
+                    chips = chips.child(el().key(format!("chip{i}")).px(8.0).py(2.0).radius(6.0).fill(t.panel).child(text(c.clone()).font(MONO).color(t.text)));
+                }
+                content = content.child(chips);
+            }
+            if !body.is_empty() { content = content.child(text(body.clone()).font(PROSE).color(t.text).wrap().selectable(true)); }
+            row().w_full().pt(10.0).justify_end().child(el().px(14.0).py(10.0).radius(16.0).fill(t.raised).child(content))
+        }
+        Row::Text { text: body, live, .. } => {
+            col().w_full().py(4.0).child(Markdown::new((*body).to_owned()).style(prose(dark).clone()).selectable(true).wrap_code(true).streaming(*live).build(k).w_full())
+        }
+        Row::Activity { items, running, .. } => {
+            let g = phone::group_summary(items, *running, waiting);
+            let c = match (g.word, g.tone) { ("Done", _) => t.success, (_, tone) => tone_color(t, tone) };
+            let mark = match g.word {
+                "Working" => Spinner::new().size(11.0).color(c).build(k),
+                "Waiting" => text("◆").font(NOTE).color(c),
+                _ => text("✓").font(NOTE).color(c),
+            };
+            let mut line = row().w_full().min_h(32.0).gap(10.0).center_y().role("group").label(format!("Tool activity: {}. {}.", g.counts, g.word))
+                .child(badge(mark, c))
+                .child(text(g.counts.clone()).font(SECONDARY).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("counts"));
+            if g.add + g.del > 0 {
+                line = line.child(text(format!("+{}", g.add)).font(NOTE).color(t.success)).child(text(format!("−{}", g.del)).font(NOTE).color(t.error));
+            }
+            line.child(text(g.word).font(wt(NOTE, 600.0)).color(c).key("word"))
+        }
+        Row::Child { child, agent, title, state, meta, .. } => {
+            let (word, tone) = phone::child_status(*state);
+            let c = if *state == ChildState::Done { t.success } else if *state == ChildState::Failed { t.error } else { tone_color(t, tone) };
+            let mark = match state {
+                ChildState::Running => Spinner::new().size(11.0).color(c).build(k),
+                ChildState::Waiting => text("◆").font(NOTE).color(c),
+                ChildState::Done => text("✓").font(NOTE).color(c),
+                ChildState::Failed => text("!").font(wt(NOTE, 700.0)).color(c),
+                ChildState::Idle => text("•").font(NOTE).color(c),
+            };
+            let name = rows::capitalise(agent);
+            let task = if title.is_empty() { "Subagent".to_owned() } else { title.clone() };
+            let mut card = row().w_full().min_h(56.0).px(12.0).py(8.0).gap(10.0).items_start().radius(10.0).fill(t.panel).border(1.0, t.border)
+                .role("button").label(format!("Subagent {name}: {task}. {word}{}", if meta.is_empty() { String::new() } else { format!(", {meta}") }))
+                .child(el().pt(1.0).child(badge(mark, c)))
+                .child(col().grow(1.0).shrink().min_w(0.0)
+                    .child(row().w_full().gap(8.0).center_y()
+                        .child(text(name.to_uppercase()).font(SECTION).color(agent_color(t, agent)))
+                        .child(el().grow(1.0))
+                        .child(text(word).font(wt(NOTE, 600.0)).color(c)))
+                    .child(text(task).font(LABEL).color(t.text).truncate())
+                    .child(text(meta.clone()).font(NOTE).color(t.muted).truncate()));
+            if let Some(id) = child.clone() {
+                card = card.child(el().h(40.0).items_center().justify_center().child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted)))
+                    .on_press(move |s: &mut State| phone::open(s, id.clone()));
+            }
+            let _ = s;
+            col().w_full().py(2.0).child(card)
+        }
+        Row::Diag { text: d, .. } => row().w_full().py(4.0).gap(8.0).items_start()
+            .child(text("Error").font(wt(NOTE, 600.0)).color(t.error))
+            .child(text(d.clone()).font(SECONDARY).color(t.secondary).wrap().shrink().min_w(0.0).selectable(true)),
+        Row::Older { loading, .. } => row().w_full().pb(8.0).justify_center()
+            .child(if *loading { text("Loading older messages…").font(NOTE).color(t.muted) } else {
+                el().key("load-older").h(TARGET).px(16.0).center().radius(10.0).border(1.0, t.border).role("button").label("Load older messages")
+                    .child(text("Load older messages").font(SECONDARY).color(t.secondary))
+                    .on_press(|s: &mut State| app::load_older(s))
+            }),
+        Row::Notice { .. } | Row::Thought(_) | Row::Footer { .. } => el(),
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ dock
+
+fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+    let m = &s.model;
+    let id = m.selected().map(str::to_owned);
+    let mut c = col().w_full().px(12.0).pb(8.0).pt(4.0).gap(8.0);
+    if let Some((oid, n)) = phone::other_waiting(s) {
+        let title = m.sessions.get(&oid).map(|x| if x.title.is_empty() { "Untitled".to_owned() } else { x.title.clone() }).unwrap_or_default();
+        let more = if n > 1 { format!(" +{}", n - 1) } else { String::new() };
+        c = c.child(row().key("other-waiting").w_full().min_h(40.0).px(14.0).gap(8.0).center_y().radius(20.0).fill(t.warning.alpha(0.14))
+            .role("button").label(format!("Open {title}, which needs you"))
+            .child(text("◆").font(NOTE).color(t.warning))
+            .child(text(format!("{title} needs you{more}")).font(SECONDARY).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(glyph(&ic::CHEVRON_RIGHT, 14.0, t.muted))
+            .on_press(move |s: &mut State| phone::open(s, oid.clone())));
+    }
+    if let Some(id) = &id {
+        for a in m.approvals.values().filter(|a| &a.session_id == id) { c = c.child(approval_card(a, k, t)); }
+        for q in m.questions.values().filter(|q| &q.session_id == id) { c = c.child(question_card(s, q, k, t)); }
+    }
+    if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
+    if let Some(p) = crate::pickers::picker_view(s, k, t) { c = c.child(p.key("picker")); }
+    if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(p.key("slash")); }
+    if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p.key("pending")); }
+    if s.phone.send_choice { c = c.child(send_choice(t)); }
+    c.child(composer(s, id.as_deref(), t, dark).key("composer-card"))
+}
+
+fn pill(key: &str, label: &str, fill: rune::Color, fg: rune::Color, weight: f32) -> El {
+    el().key(key.to_owned()).grow(1.0).min_h(48.0).px(6.0).radius(12.0).center().fill(fill).role("button").label(label.to_owned())
+        .child(text(label.to_owned()).font(wt(LABEL, weight)).color(fg).truncate())
+}
+
+fn approval_card(a: &Approval, _k: &Kit, t: &Tokens) -> El {
+    let title = a.title.clone().unwrap_or_else(|| format!("Allow {}?", a.tool));
+    let (a1, a2, a3) = (a.clone(), a.clone(), a.clone());
+    let mut buttons = row().w_full().gap(8.0)
+        .child(pill(&format!("deny-{}", a.id), "Deny", t.del_bg, t.error, 600.0)
+            .on_press(move |s: &mut State| {
+                // The composer's text is "what to do instead": Deny sends it as the note.
+                let note = std::mem::take(&mut s.draft.text);
+                if note.trim().is_empty() { app::reply_approval(s, &a1, "deny", None); } else { s.draft.clear(); app::reply_approval_note(s, &a1, &note); }
+            }));
+    if a.grantable {
+        buttons = buttons.child(pill(&format!("grant-{}", a.id), "Always allow", t.raised, t.text, 500.0)
+            .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", Some("session"))));
+    }
+    buttons = buttons.child(pill(&format!("allow-{}", a.id), "Allow once", t.text, t.canvas, 600.0)
+        .on_press(move |s: &mut State| app::reply_approval(s, &a3, "allow", None)));
+    let mut card = col().key(format!("approval-{}", a.id)).w_full().gap(10.0).padding(12.0).radius(16.0).fill(t.panel).border(1.0, t.border)
+        .child(row().gap(8.0).center_y().child(text("◆").font(NOTE).color(t.warning)).child(text(title).font(wt(SECONDARY, 600.0)).color(t.text).truncate()))
+        .child(el().w_full().px(12.0).py(10.0).radius(10.0).fill(t.canvas)
+            .child(text(phone::compact_approval(a)).font(sz(MONO, 14.0)).color(t.text).wrap().selectable(true).w_full()));
+    card = card.child(buttons);
+    if a.grantable { card = card.child(text("Always allow covers this session only.").font(NOTE).color(t.muted).wrap().key("note")); }
+    card.child(text("Or tell it what to do instead in the message box, then Deny.").font(NOTE).color(t.muted).wrap().key("instead"))
+}
+
+fn question_card(s: &State, q: &Question, k: &Kit, t: &Tokens) -> El {
+    let mut card = col().key(format!("question-{}", q.id)).w_full().gap(10.0).padding(12.0).radius(16.0).fill(t.panel).border(1.0, t.border);
+    for item in &q.items {
+        let key = (q.id.clone(), item.id.clone());
+        let picked = s.picks.get(&key).cloned().unwrap_or_default();
+        let mut opts = col().w_full().gap(2.0);
+        for o in &item.options {
+            let on = picked.contains(&o.id);
+            let (key, oid, multiple) = (key.clone(), o.id.clone(), item.multiple);
+            opts = opts.child(row().key(format!("opt-{}-{}-{}", q.id, item.id, o.id)).w_full().min_h(TARGET).gap(12.0).center_y().px(10.0).py(6.0).radius(10.0)
+                .fill(if on { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover).role(if multiple { "checkbox" } else { "radio" }).checked(on)
+                .child(text(if on { "◉" } else { "○" }).font(BODY).color(if on { t.accent } else { t.faint }))
+                .child(text(o.label.clone()).font(BODY).color(t.text).wrap().shrink().min_w(0.0))
+                .on_press(move |s: &mut State| {
+                    let e = s.picks.entry(key.clone()).or_default();
+                    if multiple { if let Some(i) = e.iter().position(|x| *x == oid) { e.remove(i); } else { e.push(oid.clone()); } }
+                    else { *e = vec![oid.clone()]; }
+                }));
+        }
+        card = card.child(text(item.question.clone()).font(LABEL).color(t.text).wrap()).child(opts);
+    }
+    let q2 = q.clone();
+    card.child(TextArea::new(&s.answer).placeholder("Add context, or type your own answer").auto_grow(1, 4).on_edit(|s: &mut State| &mut s.answer).build(k).key(format!("answer-{}", q.id)).w_full())
+        .child(row().w_full().child(pill(&format!("submit-{}", q.id), "Answer", t.text, t.canvas, 600.0).on_press(move |s: &mut State| app::answer_question(s, &q2))))
+}
+
+fn send_choice(t: &Tokens) -> El {
+    col().key("send-choice").w_full().gap(8.0).padding(12.0).radius(16.0).fill(t.raised).border(1.0, t.border)
+        .child(text("The agent is working. Send this message:").font(SECONDARY).color(t.secondary).wrap())
+        .child(row().w_full().gap(8.0)
+            .child(pill("queue", "Queue", t.panel, t.text, 500.0).on_press_tx(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "queue", tx); }))
+            .child(pill("interrupt", "Interrupt and send", t.text, t.canvas, 600.0).on_press_tx(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "interrupt", tx); })))
+        .child(pill("cancel", "Cancel", t.panel, t.secondary, 500.0).on_press(|s: &mut State| s.phone.send_choice = false))
+}
+
+fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
+    let m = &s.model;
+    let ses = id.and_then(|id| m.sessions.get(id));
+    let busy = id.is_some_and(|id| m.busy(id));
+    let empty = s.draft.text.trim().is_empty();
+    let asking = id.is_some_and(|id| m.approvals.values().any(|a| a.session_id == id));
+    let hint = if ses.is_none() { "Message to start a new session" } else if asking { "Or tell it what to do instead…" } else if busy { "Steer or queue…" } else { "Message" };
+    // Return inserts a newline: no key handler sends, only the Send button.
+    let area = TextArea::new(&s.draft).plain().placeholder(hint).auto_grow(1, 6).label("Message")
+        .on_edit(|s: &mut State| &mut s.draft)
+        .on_change(|s: &mut State, _| s.slash_idx = 0)
+        .on_input_paste(crate::compose::on_paste)
+        .build(composer_kit(dark)).key("composer").w_full();
+
+    let (agent, model_ref, effort) = crate::pickers::current(s);
+    let pick = |kind: crate::pickers::Kind, label: &str, body: El| row().min_h(TARGET).px(10.0).center_y().shrink().min_w(0.0).radius(10.0).role("button").label(label.to_owned())
+        .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { t.panel }).hover_fill(t.hover).child(body)
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::pickers::open(s, kind, tx));
+    let model_name = if model_ref.is_empty() { "Choose model".to_owned() } else { s.model_name(&model_ref) };
+    let agent_pill = pick(crate::pickers::Kind::Agent, &format!("Agent: {agent}"), text(phone::agent_label(&agent)).font(wt(SECONDARY, 500.0)).color(agent_color(t, &agent))).key("agent");
+    let model_pill = pick(crate::pickers::Kind::Model, &format!("Model: {model_name}"), text(model_name).font(SECONDARY)
+        .color(if model_ref.is_empty() { t.accent } else { t.text }).truncate_middle().shrink().min_w(0.0)).key("model").grow(1.0);
+    let effort_pill = pick(crate::pickers::Kind::Effort, &format!("Reasoning effort: {}", if effort.is_empty() { "default" } else { &effort }),
+        text(phone::effort_short(&effort)).font(SECONDARY).color(t.text)).key("effort");
+
+    let send = if busy && empty {
+        el().key("stop").size(TARGET, TARGET).center().role("button").label("Interrupt")
+            .child(el().size(32.0, 32.0).radius(16.0).center().fill(t.text).child(el().size(11.0, 11.0).radius(3.0).fill(t.canvas)))
+            .on_press(|s: &mut State| app::interrupt(s))
+    } else {
+        let can = !empty && !s.sending;
+        let b = el().key("send").size(TARGET, TARGET).center().role("button").label("Send message").disabled(!can)
+            .child(el().size(32.0, 32.0).radius(16.0).center().fill(if can { t.text } else { t.raised })
+                .child(glyph(&ic::ARROW_UP, 18.0, if can { t.canvas } else { t.secondary })))
+            .on_press_tx(app::send_prompt);
+        // A long press while the agent works offers Queue / Interrupt and send.
+        if busy && can { b.on_secondary_press(|s: &mut State, _, _| s.phone.send_choice = true) } else { b }
+    };
+    let controls = row().w_full().gap(6.0).center_y().child(agent_pill).child(model_pill).child(effort_pill).child(send);
+    let mut card = col().w_full().px(14.0).pt(10.0).pb(4.0).radius(20.0).fill(t.card).border(1.0, t.border);
+    if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
+    card.child(area).child(el().h(6.0)).child(controls)
+}
+
+// ------------------------------------------------------------------------------------------------ Files
+
+fn header_bar(title: String, sub: Option<String>, back_label: &str, action: Option<El>, top: f32, t: &Tokens) -> El {
+    let mut mid = col().grow(1.0).shrink().min_w(0.0).px(4.0).child(text(title).font(TITLE).color(t.text).truncate_middle().key("title"));
+    if let Some(sub) = sub { mid = mid.child(text(sub).font(NOTE).color(t.muted).truncate()); }
+    let mut r = row().key("files-header").w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(2.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(icon_target(&ic::CHEVRON_LEFT, back_label, 28.0, t).key("back").on_press(|s: &mut State| phone::back(s)))
+        .child(mid);
+    if let Some(a) = action { r = r.child(a); }
+    r
+}
+
+fn files_page(s: &State, k: &Kit, t: &Tokens, top: f32, bottom: f32) -> El {
+    let f = &s.phone.files;
+    let Some(sid) = s.model.selected().map(str::to_owned) else { return col() };
+    if let Some(path) = &f.path { return file_viewer(s, &sid, path, t, top, bottom); }
+    let changed: Vec<phone::Touched> = s.model.view.as_ref().filter(|v| v.session_id == sid).zip(s.model.sessions.get(&sid))
+        .map(|(v, x)| phone::touched_files(&v.messages, &x.directory)).unwrap_or_default()
+        .into_iter().filter(|x| !x.outside && x.kind != phone::Touch::Deleted).collect();
+    let marked = |path: &str| changed.iter().any(|c| c.path == path || c.path.starts_with(&format!("{path}/")));
+    let q = f.query.text.trim().to_owned();
+    let row_for = |name: String, path: String, dir: bool, sub: Option<String>| {
+        let mark = marked(&path);
+        let p = path.clone();
+        let mut r = row().key(format!("{}{path}", if dir { "d:" } else { "f:" })).w_full().min_h(56.0).px(16.0).gap(12.0).center_y().role("button")
+            .label(format!("{path}{}{}", if dir { ", folder" } else { "" }, if mark { ", changed in this session" } else { "" }))
+            .hover_fill(t.hover).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(glyph(if dir { &ic::FILES } else { &ic::READ }, 18.0, t.secondary))
+            .child(match sub {
+                Some(sub) => col().grow(1.0).shrink().min_w(0.0).child(text(name).font(BODY).color(t.text).truncate_middle())
+                    .child(text(sub).font(NOTE).color(t.muted).truncate_middle()),
+                None => col().grow(1.0).shrink().min_w(0.0).child(text(name).font(BODY).color(t.text).truncate_middle()),
+            });
+        if mark { r = r.child(el().key("dot").size(8.0, 8.0).radius(4.0).fill(t.accent)); }
+        if dir { r = r.child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted)); }
+        r.on_press(move |s: &mut State| {
+            if dir { s.phone.files.dir = p.clone(); s.phone.files.query.clear(); phone::load_dir(s, p.clone()); } else { phone::open_file(s, p.clone()); }
+        })
+    };
+    let mut list = col().w_full().pb(bottom + 16.0);
+    if q.is_empty() {
+        match f.listing.get(&(sid.clone(), f.dir.clone())) {
+            None => list = list.child(text("Loading…").font(NOTE).color(t.muted).px(20.0).pt(24.0).key("loading")),
+            Some(Err(e)) => list = list.child(text(e.clone()).font(SECONDARY).color(t.error).wrap().px(20.0).pt(24.0).key("error")),
+            Some(Ok(entries)) if entries.is_empty() => list = list.child(text("This folder is empty.").font(NOTE).color(t.muted).px(20.0).pt(24.0).key("empty")),
+            Some(Ok(entries)) => for e in entries { list = list.child(row_for(e.name.clone(), phone::join(&f.dir, &e.name), e.dir, None)); },
+        }
+    } else {
+        match f.found.get(&(sid.clone(), q.clone())) {
+            None => list = list.child(text("Searching…").font(NOTE).color(t.muted).px(20.0).pt(24.0).key("loading")),
+            Some(Err(e)) => list = list.child(text(e.clone()).font(SECONDARY).color(t.error).wrap().px(20.0).pt(24.0).key("error")),
+            Some(Ok(paths)) if paths.is_empty() => list = list.child(text("No files match.").font(NOTE).color(t.muted).px(20.0).pt(24.0).key("empty")),
+            Some(Ok(paths)) => for p in paths {
+                let name = p.rsplit('/').next().unwrap_or(p).to_owned();
+                let parent = phone::parent_of(p);
+                list = list.child(row_for(name, p.clone(), false, (!parent.is_empty()).then_some(parent)));
+            },
+        }
+    }
+    let search = row().key("files-search").w_full().h(40.0).px(12.0).gap(8.0).center_y().radius(10.0).fill(t.raised)
+        .child(glyph(&ic::SEARCH, 16.0, t.muted))
+        .child(TextInput::new(&f.query).plain().placeholder("Find a file by path").label("Find a file").text_style(BODY)
+            .on_edit(|s: &mut State| &mut s.phone.files.query).on_change(|s: &mut State, _| phone::search_files(s))
+            .build(k).key("files-search-input").grow(1.0).shrink().min_w(0.0));
+    let (title, sub) = if f.dir.is_empty() { ("Files".to_owned(), Some("Changed files are marked with a dot".to_owned())) } else { (f.dir.clone(), Some("Files".to_owned())) };
+    col().key("files").w_full().h_full().fill(t.canvas)
+        .child(header_bar(title, sub, if f.dir.is_empty() { "Back to session" } else { "Up one folder" }, None, top, t))
+        .child(col().w_full().px(16.0).py(8.0).child(search))
+        .child(col().key("files-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
+}
+
+fn file_viewer(s: &State, sid: &str, path: &str, t: &Tokens, top: f32, bottom: f32) -> El {
+    let f = &s.phone.files;
+    let content = f.content.get(&(sid.to_owned(), path.to_owned()));
+    let share = match content {
+        Some(Ok(text_)) => {
+            let (p, c) = (path.to_owned(), text_.clone());
+            Some(el().key("share").h(TARGET).px(12.0).center().radius(10.0).role("button").label("Share").hover_fill(t.hover)
+                .child(text("Share").font(LABEL).color(t.info)).on_press(move |s: &mut State| phone::share_file(s, &p, &c)))
+        }
+        _ => None,
+    };
+    let mut body = col().w_full().px(16.0).pt(12.0).pb(bottom + 24.0).gap(8.0);
+    match content {
+        None => body = body.child(text("Loading…").font(NOTE).color(t.muted).key("loading")),
+        Some(Err(e)) => body = body.child(text(e.clone()).font(SECONDARY).color(t.error).wrap().key("error")),
+        Some(Ok(c)) if c.is_empty() => body = body.child(text("This file is empty.").font(NOTE).color(t.muted).key("empty")),
+        Some(Ok(c)) => {
+            let lines: Vec<&str> = c.lines().collect();
+            let shown = (f.pages.max(1) * phone::VIEW_PAGE_LINES).min(lines.len());
+            body = body.child(text(lines[..shown].join("\n")).font(MONO).color(t.text).selectable(true).key("text"));
+            if shown < lines.len() {
+                body = body.child(el().key("more").h(TARGET).px(12.0).center().radius(10.0).border(1.0, t.border).role("button").label("Show more")
+                    .child(text(format!("Show more ({} lines left)", lines.len() - shown)).font(SECONDARY).color(t.info))
+                    .on_press(|s: &mut State| s.phone.files.pages += 1));
+            }
+        }
+    }
+    col().key("file-viewer").w_full().h_full().fill(t.canvas)
+        .child(header_bar(path.to_owned(), None, "Back to Files", share, top, t))
+        .child(col().key("file-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
+}

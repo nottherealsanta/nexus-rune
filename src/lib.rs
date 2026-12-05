@@ -11,6 +11,8 @@ pub mod layout;
 pub mod model;
 pub mod net;
 pub mod panes;
+pub mod phone;
+pub mod phone_ui;
 pub mod pickers;
 pub mod rows;
 pub mod theme;
@@ -24,7 +26,7 @@ pub fn start() {
     let spec = AppSpec {
         on_key: Some(app::on_key),
         poll: Some(app::poll),
-        min_size: Some((720.0, 480.0)),
+        min_size: Some((360.0, 480.0)),
         ..AppSpec::new("Nexus", (1440.0, 900.0), || unreachable!(), app::view)
     };
     let app = App::new(spec);

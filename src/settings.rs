@@ -110,11 +110,12 @@ fn wired(id: &str) -> bool {
 fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
     let cur = current(s, id, options);
     let mut r = row().gap(2.0).padding(2.0).radius(3.0).fill(t.panel);
+    if s.is_phone() { r = r.flex_wrap(); }
     for o in options {
         let on = cur.as_deref() == Some(o.as_str());
         let (rid, val) = (id.to_owned(), o.clone());
         let label = if id == "appearance.theme" { crate::rows::capitalise(o) } else { o.clone() };
-        r = r.child(el().key(o.clone()).h(26.0).px(10.0).center().radius(3.0).role("radio").checked(on).label(label.clone())
+        r = r.child(el().key(o.clone()).h(if s.is_phone() { 44.0 } else { 26.0 }).px(10.0).center().radius(3.0).role("radio").checked(on).label(label.clone())
             .fill(if on { t.raised } else { rune::Color::TRANSPARENT }).hover_fill(if on { t.raised } else { t.hover })
             .child(text(label).font(if on { BASE_MED } else { BASE }).color(if on { t.text } else { t.muted }))
             .on_press(move |s: &mut State| set(s, &rid, &val)));
@@ -125,9 +126,10 @@ fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
 fn stepper(s: &State, id: &str, t: &Tokens) -> El {
     let n = config_path(id).and_then(|p| config_value(s, p)).and_then(Value::as_i64).unwrap_or(0);
     let (lo, hi, step) = match id { "context.handoff_percent" => (50, 95, 5), "mcp.max_listed_tools" => (5, 200, 5), _ => (1, 120, 1) };
+    let phone = s.is_phone();
     let btn = |label: &'static str, to: i64| {
         let rid = id.to_owned();
-        el().key(label).size(26.0, 26.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label)
+        el().key(label).size(if phone { 44.0 } else { 26.0 }, if phone { 44.0 } else { 26.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label(label)
             .child(text(label).font(BASE).color(t.muted))
             .on_press(move |s: &mut State| { if let Some(p) = config_path(&rid) { app::set_config(s, p, json!(to)); } })
     };
@@ -247,6 +249,32 @@ fn page(s: &State, id: &str, t: &Tokens) -> El {
         _ => {}
     }
     c
+}
+
+/// A section's label, from the manifest.
+pub fn section_label(id: &str) -> String {
+    manifest()["settings"]["section"].as_array().into_iter().flatten().find(|x| x["id"] == id)
+        .and_then(|x| x["label"].as_str()).unwrap_or(id).to_owned()
+}
+
+/// One section as a phone's pushed page: a stacked list of the rows the manifest's mobile scope keeps (a page
+/// section such as Providers shows whole).
+pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
+    let sec = manifest()["settings"]["section"].as_array().into_iter().flatten().find(|x| x["id"] == id);
+    let mut pane = col().w_full().px(16.0).pb(24.0);
+    let Some(sec) = sec else { return pane };
+    if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().pb(12.0).key("note")); }
+    if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, id, t).key("page")); }
+    for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && crate::phone::mobile_row(r["id"].as_str().unwrap_or_default())) {
+        let rid = r["id"].as_str().unwrap_or_default();
+        let ok = wired(rid);
+        let mut b = col().key(rid.to_owned()).w_full().py(14.0).gap(8.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(if ok { t.text } else { t.muted }));
+        if let Some(note) = r["note"].as_str() { b = b.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
+        if !ok { b = b.child(text("Not editable in the Rune client yet.").font(META).color(t.faint)); }
+        pane = pane.child(b.child(row().w_full().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, t))));
+    }
+    pane
 }
 
 pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {

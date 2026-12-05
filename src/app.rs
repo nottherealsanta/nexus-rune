@@ -115,6 +115,11 @@ pub struct State {
     pub slash_idx: usize,
     /// Folded turns of the open session (`turn:<n>`).
     pub folded: HashSet<String>,
+    /// The phone client's state, and whether the last frame was phone-width (set by the view).
+    pub phone: crate::phone::Phone,
+    pub phone_layout: std::cell::Cell<bool>,
+    /// The id Core issued the open event stream; the Manager's call is held by it.
+    pub stream_id: Option<String>,
 }
 
 impl State {
@@ -174,8 +179,14 @@ impl State {
             inputs: Default::default(),
             slash_idx: 0,
             folded: HashSet::new(),
+            phone: Default::default(),
+            phone_layout: std::cell::Cell::new(false),
+            stream_id: None,
         }
     }
+
+    /// The phone client is showing (the window is phone-width): commands and keys stay off desktop surfaces.
+    pub fn is_phone(&self) -> bool { self.phone_layout.get() }
 
     /// A model ref's display name from the catalog, else its bare id.
     pub fn model_name(&self, r: &str) -> String {
@@ -218,7 +229,8 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
 fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
     match m {
         SyncMsg::Connecting => s.conn = Conn::Connecting,
-        SyncMsg::Live => {
+        SyncMsg::Live(stream) => {
+            s.stream_id = stream;
             let was = s.conn.clone();
             s.conn = Conn::Live;
             // A reconnect may have missed messages of the open session: read its history again.
@@ -254,6 +266,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                     if let Some(pv) = s.peers.get_mut(o) { pv.insert(crate::model::message_of(d)); s.model.bump(); }
                 }
             }
+            crate::phone::manager_event(s, &v);
             if ty.starts_with("input.") { if let Some(o) = owner.map(str::to_owned) { crate::compose::load_inputs(s, &o); } }
             // Follow the end of the timeline while the open session works.
             if stuck.is_some() { tx.scroll_to_bottom("timeline"); }
@@ -265,7 +278,7 @@ fn pick_initial(s: &mut State) {
     // `NEXUS_RUNE_SESSION=<id>` opens a given session first (headless snapshots of one timeline).
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(id) = std::env::var("NEXUS_RUNE_SESSION").ok().filter(|id| s.model.sessions.contains_key(id)) {
-        open_session(s, id);
+        if s.is_phone() { crate::phone::open(s, id); } else { open_session(s, id); }
         return;
     }
     let first = s.model.ordered_projects().into_iter()
@@ -533,6 +546,16 @@ fn approval_body(reply: &str, scope: Option<&str>) -> Value {
 
 pub fn reply_approval(s: &mut State, a: &Approval, reply: &'static str, scope: Option<&'static str>) {
     let body = approval_body(reply, scope);
+    let path = format!("/api/session/{}/permission/{}", a.session_id, a.id);
+    net::send(&s.handle, "POST", path, Some(body), |s: &mut State, r, _| {
+        if let Err(e) = r { s.notice = Some(format!("Reply failed: {e}")); }
+    });
+}
+
+/// Deny with the composer's text as the note (the phone's "what to do instead").
+pub fn reply_approval_note(s: &mut State, a: &Approval, note: &str) {
+    let mut body = approval_body("deny", None);
+    if !note.trim().is_empty() { body["note"] = json!(note.trim()); }
     let path = format!("/api/session/{}/permission/{}", a.session_id, a.id);
     net::send(&s.handle, "POST", path, Some(body), |s: &mut State, r, _| {
         if let Err(e) = r { s.notice = Some(format!("Reply failed: {e}")); }

@@ -1,0 +1,863 @@
+//! The phone client's rules and state (plans/05 "Mobile scope"; plans/64 step 8): three tabs, a conversation
+//! of messages and tool-group summaries, a read-only Files browser and a typed Manager chat. Pure rules live
+//! here and are tested; the views are in `phone_ui.rs`. Ported from nexus-nsh/src/mobile.ts and
+//! nexus-nsh/src/ui/mobile/*.
+
+use std::collections::{HashMap, HashSet};
+
+use rune::TextEdit;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::JsCast;
+use serde_json::{Value, json};
+
+use crate::app::State;
+use crate::model::{Approval, Message, Part};
+use crate::net;
+use crate::panes::encode;
+use crate::rows::{self, ChildState, Item, Row};
+
+/// The phone client replaces the desktop shell below this logical width. NSH decides by device idiom (an
+/// iPad runs the desktop client); Rune has only the window, so a narrow window or a phone in portrait is a
+/// phone and an iPad is not.
+pub const PHONE_MAX_WIDTH: f32 = 600.0;
+pub fn is_phone(width: f32) -> bool { width > 0.0 && width < PHONE_MAX_WIDTH }
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Page { #[default] Sessions, Manager, Settings, Conversation }
+
+/// The three tabs, in order.
+pub const TABS: [(Page, &str); 3] = [(Page::Sessions, "Sessions"), (Page::Manager, "Manager"), (Page::Settings, "Settings")];
+
+/// The root tabs belong to the three sections, not to a conversation.
+pub fn tab_bar_visible(page: Page) -> bool { page != Page::Conversation }
+
+/// The shell's bottom inset: the tab bar carries the home-indicator inset itself; a conversation has no bar, so the
+/// shell does, unless the software keyboard already covers that area.
+pub fn shell_bottom_inset(page: Page, keyboard: f32, safe_bottom: f32) -> f32 {
+    if page != Page::Conversation { return 0.0; }
+    if keyboard > 0.0 { keyboard } else { safe_bottom }
+}
+
+/// A rightward drag from the left edge goes back: far enough and mostly horizontal.
+pub fn swipe_back(dx: f32, dy: f32) -> bool { dx > 56.0 && dx > dy.abs() * 1.6 }
+
+// ------------------------------------------------------------------------------------------ sessions
+
+pub struct Section<T> { pub id: &'static str, pub title: &'static str, pub items: Vec<T> }
+
+/// Needs you / Running / Recent, each item once, in the order given; empty sections are left out.
+pub fn sections<T>(items: Vec<T>, waiting: impl Fn(&T) -> bool, running: impl Fn(&T) -> bool) -> Vec<Section<T>> {
+    let mut out = vec![
+        Section { id: "needs", title: "Needs you", items: Vec::new() },
+        Section { id: "running", title: "Running", items: Vec::new() },
+        Section { id: "recent", title: "Recent", items: Vec::new() },
+    ];
+    for it in items {
+        let at = if waiting(&it) { 0 } else if running(&it) { 1 } else { 2 };
+        out[at].items.push(it);
+    }
+    out.retain(|s| !s.items.is_empty());
+    out
+}
+
+/// `2 subagents · 1 running`, or "" for a session with none.
+pub fn subagents_text(total: usize, running: usize) -> String {
+    if total == 0 { return String::new(); }
+    format!("{total} subagent{}{}", if total == 1 { "" } else { "s" }, if running > 0 { format!(" · {running} running") } else { String::new() })
+}
+
+/// A session and everything below it.
+pub fn tree(s: &State, id: &str) -> Vec<String> {
+    let mut out = vec![id.to_owned()];
+    let mut i = 0;
+    while i < out.len() && out.len() < 512 {
+        let kids: Vec<String> = s.model.children_of(&out[i]).iter().map(|c| c.id.clone()).collect();
+        out.extend(kids);
+        i += 1;
+    }
+    out
+}
+
+/// The approval a waiting session (or one of its subagents) asks for.
+pub fn pending_approval<'a>(s: &'a State, id: &str) -> Option<&'a Approval> {
+    let ids: HashSet<String> = tree(s, id).into_iter().collect();
+    let mut found: Vec<&Approval> = s.model.approvals.values().filter(|a| ids.contains(&a.session_id)).collect();
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    found.into_iter().next()
+}
+
+/// Roots a phone lists: not archived, subagents only inside their parent, newest first, filtered by project and search.
+pub fn listed(s: &State, query: &str) -> Vec<String> {
+    let q = query.trim().to_lowercase();
+    let mut v: Vec<&crate::model::Session> = s.model.sessions.values().filter(|x| {
+        x.parent_id.is_none() && (s.show_archived || !x.archived)
+            && (s.phone.all_projects || s.project.as_ref().is_none_or(|p| *p == x.project_id))
+            && (q.is_empty() || x.title.to_lowercase().contains(&q))
+    }).collect();
+    let at = |x: &crate::model::Session| if x.last_user > 0.0 { x.last_user.max(x.updated) } else { x.updated };
+    v.sort_by(|a, b| at(b).total_cmp(&at(a)).then(a.id.cmp(&b.id)));
+    v.into_iter().map(|x| x.id.clone()).collect()
+}
+
+/// Sessions waiting on you (roots, not archived): the Sessions tab's badge.
+pub fn waiting_count(s: &State) -> usize {
+    s.model.sessions.values().filter(|x| x.parent_id.is_none() && !x.archived && s.model.attention(&x.id)).count()
+}
+
+/// The root session other than the open one's that waits on you, for the conversation's pill (and how many wait).
+pub fn other_waiting(s: &State) -> Option<(String, usize)> {
+    let open = s.model.selected().map(|id| s.model.root_of(id).to_owned());
+    let mut v: Vec<&crate::model::Session> = s.model.sessions.values()
+        .filter(|x| x.parent_id.is_none() && !x.archived && Some(&x.id) != open.as_ref() && s.model.attention(&x.id)).collect();
+    v.sort_by(|a, b| b.updated.total_cmp(&a.updated));
+    v.first().map(|x| (x.id.clone(), v.len()))
+}
+
+// --------------------------------------------------------------------------------------- conversation
+
+/// The session header's status word and whether it needs attention (`warning`), is live (`info`) or is quiet.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone { Warning, Info, Muted }
+
+pub fn status(waiting: bool, running: bool, archived: bool) -> (&'static str, Tone) {
+    if waiting { ("Waiting on you", Tone::Warning) }
+    else if running { ("Working", Tone::Info) }
+    else { (if archived { "Archived" } else { "Idle" }, Tone::Muted) }
+}
+
+/// The rows a phone timeline keeps: user messages, agent replies, older-history control, error diagnostics, tool
+/// groups (as one summary row, only when they hold a tool) and subagent cards. Thoughts, notices and footers stay
+/// on the desktop.
+pub fn keeps(row: &Row) -> bool {
+    match row {
+        Row::User { .. } | Row::Text { .. } | Row::Older { .. } | Row::Child { .. } => true,
+        Row::Activity { items, .. } => items.iter().any(|i| matches!(i, Item::Tool(_))),
+        Row::Diag { tone, .. } => *tone == rows::Tone::Error,
+        Row::Notice { .. } | Row::Thought(_) | Row::Footer { .. } => false,
+    }
+}
+
+/// The word and tone of a subagent card.
+pub fn child_status(state: ChildState) -> (&'static str, Tone) {
+    match state {
+        ChildState::Waiting => ("Needs you", Tone::Warning),
+        ChildState::Failed => ("Failed", Tone::Warning),
+        ChildState::Running => ("Working", Tone::Info),
+        ChildState::Done => ("Done", Tone::Muted),
+        ChildState::Idle => ("Idle", Tone::Muted),
+    }
+}
+
+/// A tool group's summary row: counts (`3 commands, 1 read`), its `+N −M` diff, and the status word, in the
+/// order the user acts on it: waiting outranks running.
+pub struct GroupSummary { pub counts: String, pub add: usize, pub del: usize, pub word: &'static str, pub tone: Tone }
+
+pub fn group_summary(items: &[Item], running: bool, waiting: bool) -> GroupSummary {
+    let (mut add, mut del) = (0, 0);
+    for it in items {
+        if let Item::Tool(t) = it {
+            for l in t.diff.unwrap_or_default().lines() {
+                if l.starts_with('+') && !l.starts_with("+++") { add += 1; } else if l.starts_with('-') && !l.starts_with("---") { del += 1; }
+            }
+        }
+    }
+    let (word, tone) = if waiting && running { ("Waiting", Tone::Warning) } else if running { ("Working", Tone::Info) } else { ("Done", Tone::Muted) };
+    GroupSummary { counts: rows::activity_summary(items), add, del, word, tone }
+}
+
+fn one_line(s: &str) -> String {
+    let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
+    match lines.len() { 0 => String::new(), 1 => lines[0].trim().to_owned(), _ => format!("{} …", lines[0].trim()) }
+}
+
+/// One line for the compact approval card: Core's reason, else the command, path or first argument the tool wants.
+pub fn compact_approval(a: &Approval) -> String {
+    let reason = a.reason.as_deref().unwrap_or_default().trim();
+    if !reason.is_empty() { return one_line(reason); }
+    let arg = |keys: &[&str]| keys.iter().find_map(|k| a.args.get(*k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned));
+    let line = match a.tool.as_str() {
+        "bash" => arg(&["command", "cmd"]),
+        "patch" => a.args.get("patch").and_then(Value::as_str).and_then(|p| p.lines().find_map(|l| {
+            ["*** Update File: ", "*** Add File: ", "*** Delete File: "].iter().find_map(|pre| l.strip_prefix(pre)).map(|f| f.trim().to_owned())
+        })).or_else(|| arg(&["path"])),
+        _ => arg(&["path", "file_path", "url", "query", "name"]),
+    };
+    let line = line.unwrap_or_else(|| match a.args.as_object().and_then(|o| o.values().next()) {
+        Some(Value::String(x)) => x.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(v) => v.to_string(),
+    });
+    one_line(&line)
+}
+
+/// The composer's agent: its first three letters (`Bui`).
+pub fn agent_label(agent: &str) -> String { rows::capitalise(agent).chars().take(3).collect() }
+
+/// The composer's effort in two or three characters.
+pub fn effort_short(effort: &str) -> String {
+    match effort {
+        "" | "default" => "def".into(),
+        "minimal" => "min".into(),
+        "low" => "low".into(),
+        "medium" => "med".into(),
+        "high" => "hi".into(),
+        "xhigh" => "xhi".into(),
+        "max" => "max".into(),
+        "none" => "off".into(),
+        e => e.chars().take(3).collect(),
+    }
+}
+
+// ---------------------------------------------------------------------------------------- commands
+
+/// Commands that reach a desktop surface; a phone neither lists nor runs them (also from the palette and keys).
+const DESKTOP_PREFIXES: &[&str] = &["terminal.", "inspector.", "editor.", "git.", "file.", "files.", "tool.", "copy.tool_", "layout.", "recorder."];
+const DESKTOP_IDS: &[&str] = &[
+    "app.open_inspector", "session.open_inspector", "app.usage", "app.help_keys", "palette.open",
+    "sidebar.left.toggle", "sidebar.right.toggle", "sidebar.tab.sessions", "sidebar.tab.files", "sidebar.tab.git", "sidebar.focus",
+    "session.worktrees", "session.worktree_info", "session.worktree.integrate", "session.resources", "session.change_directory", "session.wire_toggle",
+    "session.tab_close", "session.tab_next", "session.tab_prev", "session.export", "session.copy_id", "session.switch", "session.search",
+    "project.overview", "project.move_up", "project.move_down", "project.status.current", "project.status.passive",
+    "project.status.inactive", "project.remove", "project.add",
+    "timeline.detail_cycle", "turn.fold_toggle", "turn.fold_all_but_last", "turn.unfold_all", "composer.attach", "composer.mention",
+    "tools.configure", "skills.configure", "skills.learn", "mcp.configure", "manager.open_session", "manager.context", "search.start",
+    "browser.download", "browser.clear", "automations.open", "sessions.automation_filter", "notifications.open", "voice.dictate",
+];
+pub const UNAVAILABLE: &str = "Not available on a phone: use Nexus on a desktop or the web.";
+
+pub fn desktop_only(id: &str) -> bool { DESKTOP_IDS.contains(&id) || DESKTOP_PREFIXES.iter().any(|p| id.starts_with(p)) }
+
+/// The Settings sections a phone shows (manifest order) and, for a non-page section, the rows it keeps.
+pub fn mobile_sections() -> Vec<String> {
+    let m = &crate::commands::manifest()["settings"]["mobile"]["sections"];
+    let keep: Vec<&str> = m.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    crate::commands::manifest()["settings"]["section"].as_array().into_iter().flatten()
+        .filter_map(|x| x["id"].as_str()).filter(|id| keep.contains(id)).map(str::to_owned).collect()
+}
+
+pub fn mobile_row(id: &str) -> bool {
+    crate::commands::manifest()["settings"]["mobile"]["rows"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|r| r == id)
+}
+
+// ------------------------------------------------------------------------------------------ files
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Touch { Edited, Written, Added, Deleted, Moved }
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Touched { pub path: String, pub kind: Touch, pub order: usize, pub outside: bool }
+
+/// `/work/demo/src/a.rs` under `/work/demo` is `src/a.rs`; `./x` is `x`; a path elsewhere stays absolute.
+pub fn workspace_path(path: &str, directory: &str) -> (String, bool) {
+    let mut p = path.trim().replace('\\', "/");
+    let root = directory.replace('\\', "/");
+    let root = root.trim_end_matches('/');
+    if p.starts_with('/') {
+        match p.strip_prefix(&format!("{root}/")).filter(|_| !root.is_empty()) {
+            Some(rest) => p = rest.to_owned(),
+            None => return (p, true),
+        }
+    }
+    while let Some(rest) = p.strip_prefix("./") { p = rest.to_owned(); }
+    let outside = p == ".." || p.starts_with("../");
+    (p, outside)
+}
+
+fn patch_ops(text: &str) -> Vec<(Touch, String, Option<String>)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i];
+        if let Some(f) = l.strip_prefix("*** Add File: ") { out.push((Touch::Added, f.trim().to_owned(), None)); }
+        else if let Some(f) = l.strip_prefix("*** Delete File: ") { out.push((Touch::Deleted, f.trim().to_owned(), None)); }
+        else if let Some(f) = l.strip_prefix("*** Update File: ") {
+            if let Some(to) = lines.get(i + 1).and_then(|n| n.strip_prefix("*** Move to: ")) { out.push((Touch::Moved, to.trim().to_owned(), Some(f.trim().to_owned()))); i += 1; }
+            else { out.push((Touch::Edited, f.trim().to_owned(), None)); }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The files a session changed, latest change first, from its successful `edit`, `write` and `patch` calls.
+pub fn touched_files(messages: &[Message], directory: &str) -> Vec<Touched> {
+    let mut failed = HashSet::new();
+    let mut done = HashSet::new();
+    for m in messages {
+        for p in &m.parts {
+            if let Part::ToolResult { call_id, is_error, .. } = p {
+                done.insert(call_id.as_str());
+                if *is_error { failed.insert(call_id.as_str()); }
+            }
+        }
+    }
+    let mut by_path: Vec<Touched> = Vec::new();
+    let mut order = 0;
+    let mut touch = |raw: &str, kind: Touch| {
+        let (path, outside) = workspace_path(raw, directory);
+        if path.is_empty() { return; }
+        by_path.retain(|t| t.path != path);
+        by_path.push(Touched { path, kind, order, outside });
+        order += 1;
+    };
+    for m in messages.iter().filter(|m| m.role == "assistant") {
+        for p in &m.parts {
+            let Part::ToolCall { id, name, arguments } = p else { continue };
+            if id.is_empty() || !done.contains(id.as_str()) || failed.contains(id.as_str()) { continue; }
+            let Ok(args) = serde_json::from_str::<Value>(arguments) else { continue };
+            match name.as_str() {
+                "edit" | "write" => if let Some(path) = args.get("path").and_then(Value::as_str) {
+                    touch(path, if name == "edit" { Touch::Edited } else { Touch::Written });
+                },
+                "patch" => if let Some(patch) = args.get("patch").and_then(Value::as_str) {
+                    for (kind, path, from) in patch_ops(patch) {
+                        if let Some(f) = from { touch(&f, Touch::Deleted); }
+                        touch(&path, kind);
+                    }
+                },
+                _ => {}
+            }
+        }
+    }
+    by_path.sort_by(|a, b| b.order.cmp(&a.order));
+    by_path
+}
+
+pub fn parent_of(dir: &str) -> String {
+    match dir.rsplit_once('/') { Some((p, _)) => p.to_owned(), None => String::new() }
+}
+
+pub fn join(dir: &str, name: &str) -> String { if dir.is_empty() { name.to_owned() } else { format!("{dir}/{name}") } }
+
+/// Lines the viewer shows before "Show more".
+pub const VIEW_PAGE_LINES: usize = 400;
+
+#[derive(Clone, Debug)]
+pub struct Entry { pub name: String, pub dir: bool }
+
+/// What the Files surface shows: the list at `dir`, or the file `path`.
+#[derive(Default)]
+pub struct Files {
+    pub open: bool,
+    pub dir: String,
+    pub path: Option<String>,
+    pub query: TextEdit,
+    pub pages: usize,
+    pub listing: HashMap<(String, String), Result<Vec<Entry>, String>>,
+    pub found: HashMap<(String, String), Result<Vec<String>, String>>,
+    pub content: HashMap<(String, String), Result<String, String>>,
+}
+
+impl Files {
+    /// Back: viewer to list, a folder to its parent, the root (or a search) to the session. Returns false when closed.
+    pub fn back(&mut self) -> bool {
+        if self.path.is_some() { self.path = None; }
+        else if !self.dir.is_empty() && self.query.text.trim().is_empty() { self.dir = parent_of(&self.dir); }
+        else { self.open = false; return false; }
+        true
+    }
+}
+
+/// What the viewer says when a file cannot be shown.
+pub fn read_failure(error: &str) -> String {
+    let e = error.to_lowercase();
+    if e.contains("not_text") || e.contains("binary") || e.contains("utf-8") || e.contains("1 mib") || e.contains("415") {
+        "This file is binary, not UTF-8 text, or larger than 1 MiB, so it cannot be shown.".into()
+    } else if e.contains("404") || e.contains("not found") || e.contains("no such") {
+        "This file no longer exists in the session's workspace: it was deleted or moved.".into()
+    } else { error.to_owned() }
+}
+
+pub fn open_files(s: &mut State) {
+    s.phone.files = Files { open: true, pages: 1, ..Files::default() };
+    load_dir(s, String::new());
+}
+
+fn project_and_session(s: &State) -> Option<(String, String)> {
+    let id = s.model.selected()?.to_owned();
+    let project = s.model.sessions.get(&id)?.project_id.clone();
+    Some((project, id))
+}
+
+pub fn load_dir(s: &mut State, dir: String) {
+    let Some((project, sid)) = project_and_session(s) else { return };
+    let path = format!("/api/project/{project}/files?path={}&session={sid}", encode(&dir));
+    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
+        let listing = r.map(|v| {
+            let mut e: Vec<Entry> = v["entries"].as_array().into_iter().flatten()
+                .filter(|e| e.get("kind").and_then(Value::as_str) != Some("symlink"))
+                .map(|e| Entry { name: e.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(), dir: e.get("kind").and_then(Value::as_str) == Some("directory") })
+                .filter(|e| e.name != ".git").collect();
+            e.sort_by(|a, b| b.dir.cmp(&a.dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+            e
+        });
+        s.phone.files.listing.insert((sid, dir), listing);
+    });
+}
+
+pub fn search_files(s: &mut State) {
+    let q = s.phone.files.query.text.trim().to_owned();
+    let Some((project, sid)) = project_and_session(s) else { return };
+    if q.is_empty() { return; }
+    let path = format!("/api/project/{project}/files/search?q={}&limit=50&session={sid}", encode(&q));
+    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
+        s.phone.files.found.insert((sid, q), r.map(|v| v["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()));
+    });
+}
+
+pub fn open_file(s: &mut State, path: String) {
+    let Some((project, sid)) = project_and_session(s) else { return };
+    s.phone.files.path = Some(path.clone());
+    s.phone.files.pages = 1;
+    let q = format!("/api/project/{project}/file?path={}&session={sid}", encode(&path));
+    net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
+        let r = r.map(|v| v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned()).map_err(|e| read_failure(&e));
+        s.phone.files.content.insert((sid, path), r);
+    });
+}
+
+/// Share the open file: the browser's share sheet where it has one (text of the file), else a notice.
+pub fn share_file(s: &mut State, path: &str, text: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if !web_share(name, text) { s.notice = Some("Sharing is not available in this browser.".into()); }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = text;
+        s.notice = Some(format!("Share {path}: the system share sheet comes with the iOS host (not built yet)."));
+    }
+}
+
+/// `navigator.share({title, text})`, when the browser has it (called through `Reflect`, which needs no web-sys feature).
+#[cfg(target_arch = "wasm32")]
+fn web_share(title: &str, text: &str) -> bool {
+    use js_sys::{Function, Object, Reflect};
+    let Some(w) = web_sys::window() else { return false };
+    let Ok(nav) = Reflect::get(&w, &"navigator".into()) else { return false };
+    let Ok(share) = Reflect::get(&nav, &"share".into()) else { return false };
+    let Some(f) = share.dyn_ref::<Function>() else { return false };
+    let data = Object::new();
+    let _ = Reflect::set(&data, &"title".into(), &title.into());
+    let _ = Reflect::set(&data, &"text".into(), &text.into());
+    f.call1(&nav, &data).is_ok()
+}
+
+// -------------------------------------------------------------------------------------------- state
+
+#[derive(Default)]
+pub struct Phone {
+    pub page: Page,
+    /// Settings drilled into one section (a pushed page).
+    pub settings_page: Option<String>,
+    pub query: TextEdit,
+    pub all_projects: bool,
+    pub project_menu: bool,
+    pub files: Files,
+    /// The long-press Send choice (Queue / Interrupt and send) is showing.
+    pub send_choice: bool,
+    pub manager: ManagerChat,
+}
+
+/// Open a session full screen above the Sessions tab.
+pub fn open(s: &mut State, id: String) {
+    s.phone.files.open = false;
+    s.phone.send_choice = false;
+    crate::app::open_session(s, id);
+    s.phone.page = Page::Conversation;
+}
+
+/// Back from a conversation: Files first, then a subagent to its parent, a root session to Sessions.
+pub fn back(s: &mut State) {
+    s.phone.send_choice = false;
+    if s.phone.files.open { s.phone.files.back(); return; }
+    let parent = s.model.selected().and_then(|id| s.model.sessions.get(id)).and_then(|x| x.parent_id.clone()).filter(|p| s.model.sessions.contains_key(p));
+    match parent {
+        Some(p) => open(s, p),
+        None => s.phone.page = Page::Sessions,
+    }
+}
+
+pub fn new_session(s: &mut State, tx: &mut rune::Tx) {
+    crate::app::start_new(s, tx);
+    s.phone.page = Page::Conversation;
+}
+
+/// A tab press; leaves the Files surface and the keyboard behind.
+pub fn goto(s: &mut State, page: Page) {
+    s.phone.page = page;
+    s.phone.settings_page = None;
+    if page == Page::Manager { load_manager_status(s); }
+    if page == Page::Settings { crate::settings::load(s); }
+}
+
+// ------------------------------------------------------------------------------------------ Manager
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Consent { pub provider: String, pub version: Value, pub notice: String }
+
+/// The phone's typed conversation with the Manager. Opening the tab only reads `GET /api/manager`: the call
+/// starts with the first typed message, never by opening the tab (and never with voice).
+#[derive(Default)]
+pub struct ManagerChat {
+    pub input: TextEdit,
+    pub lines: Vec<(bool, String)>,
+    pub call: Option<String>,
+    pub phase: String,
+    pub error: Option<String>,
+    pub consent: Option<Consent>,
+    pub waiting_text: Option<String>,
+    pub card: Vec<String>,
+    pub busy: bool,
+    pub client: String,
+}
+
+/// What the Manager's status says the user must do before typing.
+pub fn manager_blocker(status: Option<&Value>) -> Option<&'static str> {
+    let st = status?;
+    if st.get("enabled").and_then(Value::as_bool) == Some(false) { Some("The Manager is off. Turn it on in Settings, then Manager.") } else { None }
+}
+
+pub fn manager_consent(status: Option<&Value>) -> Option<Consent> {
+    let c = status?.get("consent")?;
+    if c.get("required").and_then(Value::as_bool) != Some(true) || !c.get("accepted_at").is_none_or(Value::is_null) { return None; }
+    Some(Consent {
+        provider: c.get("provider").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        version: c.get("version").cloned().unwrap_or(Value::Null),
+        notice: c.get("notice").and_then(Value::as_str).unwrap_or_default().to_owned(),
+    })
+}
+
+/// A card's lines: its title and the titles of its rows (a sessions card) or board columns.
+pub fn card_lines(card: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(t) = card.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()) { out.push(t.to_owned()); }
+    let row = |r: &Value| r.get("title").and_then(Value::as_str).map(|t| format!("{}{}", r.get("n").and_then(Value::as_i64).map(|n| format!("{n}. ")).unwrap_or_default(), t));
+    if let Some(rows) = card.get("rows").and_then(Value::as_array) { out.extend(rows.iter().filter_map(row)); }
+    if let Some(cols) = card.get("columns").and_then(Value::as_object) {
+        let rank = |n: &str| ["needs_you", "running", "finished"].iter().position(|x| *x == n).unwrap_or(9);
+        let mut cols: Vec<_> = cols.iter().collect();
+        cols.sort_by_key(|(n, _)| rank(n));
+        for (name, rows) in cols {
+            out.push(name.replace('_', " ").to_uppercase());
+            out.extend(rows.as_array().into_iter().flatten().filter_map(row));
+        }
+    }
+    out
+}
+
+pub fn load_manager_status(s: &mut State) {
+    crate::app::load_manager(s);
+}
+
+fn client_id(s: &mut State) -> String {
+    if s.phone.manager.client.is_empty() { s.phone.manager.client = format!("rune-phone-{:x}", (crate::fmt::now() * 1000.0) as u64); }
+    s.phone.manager.client.clone()
+}
+
+/// Send the typed message; the first one starts the call (after the privacy notice, when Core requires it).
+pub fn manager_say(s: &mut State) {
+    let text = s.phone.manager.input.text.trim().to_owned();
+    if text.is_empty() || s.phone.manager.busy { return; }
+    if let Some(why) = manager_blocker(s.manager.as_ref()) { s.phone.manager.error = Some(why.into()); return; }
+    let Some(stream) = s.stream_id.clone() else { s.phone.manager.error = Some("Core is not connected: the Manager is unavailable.".into()); return; };
+    if let Some(c) = manager_consent(s.manager.as_ref()) {
+        s.phone.manager.consent = Some(c);
+        s.phone.manager.waiting_text = Some(text);
+        s.phone.manager.input.clear();
+        return;
+    }
+    s.phone.manager.input.clear();
+    s.phone.manager.error = None;
+    if s.phone.manager.call.is_some() { post_say(s, stream, text); return; }
+    s.phone.manager.busy = true;
+    let body = json!({"stream_id": stream, "client_id": client_id(s), "audio": false});
+    net::send(&s.handle, "POST", "/api/manager/start", Some(body), move |s: &mut State, r, _| {
+        s.phone.manager.busy = false;
+        match r {
+            Ok(v) => {
+                s.phone.manager.call = v.get("call_id").and_then(Value::as_str).map(str::to_owned);
+                post_say(s, stream, text);
+            }
+            Err(e) => { s.phone.manager.error = Some(e); s.phone.manager.input = TextEdit::new(text); }
+        }
+    });
+}
+
+fn post_say(s: &mut State, stream: String, text: String) {
+    let body = json!({"stream_id": stream, "text": text, "source": "typed"});
+    net::send(&s.handle, "POST", "/api/manager/say", Some(body), |s: &mut State, r, _| {
+        if let Err(e) = r { s.phone.manager.error = Some(e); }
+    });
+}
+
+pub fn manager_consent_answer(s: &mut State, accept: bool) {
+    let Some(c) = s.phone.manager.consent.take() else { return };
+    let text = s.phone.manager.waiting_text.take();
+    if !accept { return; }
+    let mut body = json!({"accept": true, "version": c.version});
+    if c.provider == "codex" { body["provider"] = json!("codex"); }
+    net::send(&s.handle, "POST", "/api/manager/consent", Some(body), move |s: &mut State, r, _| match r {
+        Ok(_) => {
+            crate::app::load_manager(s);
+            if let Some(t) = text { s.phone.manager.input = TextEdit::new(t); if let Some(m) = s.manager.as_mut() { m["consent"]["required"] = json!(false); } manager_say(s); }
+        }
+        Err(e) => s.phone.manager.error = Some(e),
+    });
+}
+
+/// Cancel the Manager's turn (the stop button).
+pub fn manager_cancel(s: &mut State) {
+    let Some(stream) = s.stream_id.clone() else { return };
+    net::send(&s.handle, "POST", "/api/manager/cancel", Some(json!({"stream_id": stream})), |s: &mut State, r, _| {
+        if let Err(e) = r { s.phone.manager.error = Some(e); }
+    });
+}
+
+/// End the call; the conversation stays on screen.
+pub fn manager_stop(s: &mut State) {
+    let Some(stream) = s.stream_id.clone() else { return };
+    s.phone.manager.call = None;
+    s.phone.manager.phase = "idle".into();
+    net::send(&s.handle, "POST", "/api/manager/stop", Some(json!({"stream_id": stream})), |_: &mut State, _, _| {});
+}
+
+/// Core's `manager.*` events: captions build the conversation, state tracks the phase and the call.
+pub fn manager_event(s: &mut State, ev: &Value) {
+    let ty = ev.get("type").and_then(Value::as_str).unwrap_or_default();
+    if !ty.starts_with("manager.") { return; }
+    let d = ev.get("data").cloned().unwrap_or(Value::Null);
+    let mine = s.phone.manager.call.clone();
+    let call = d.get("call_id").and_then(Value::as_str);
+    if mine.is_none() || call != mine.as_deref() { return; }
+    let m = &mut s.phone.manager;
+    match ty {
+        "manager.state" => {
+            if d.get("active").and_then(Value::as_bool) == Some(false) { m.call = None; m.phase = "idle".into(); return; }
+            m.phase = d.get("phase").and_then(Value::as_str).unwrap_or("idle").to_owned();
+            m.error = d.get("error").filter(|e| !e.is_null()).map(|e| e.get("message").and_then(Value::as_str).map_or_else(|| e.to_string(), str::to_owned));
+        }
+        "manager.caption" => {
+            let text = d.get("text").and_then(Value::as_str).unwrap_or_default().trim();
+            if !text.is_empty() { m.lines.push((d.get("role").and_then(Value::as_str) == Some("user"), text.to_owned())); }
+        }
+        "manager.card" => m.card = d.get("card").filter(|c| !c.is_null()).map(card_lines).unwrap_or_default(),
+        _ => {}
+    }
+}
+
+// ----------------------------------------------------------------------------------- denying with a note
+
+/// With an approval waiting, the composer's text is "what to do instead": sending it denies with it as the note.
+pub fn deny_with_note(s: &mut State, note: &str) -> bool {
+    let Some(id) = s.model.selected().map(str::to_owned) else { return false };
+    let Some(a) = s.model.approvals.values().filter(|a| a.session_id == id).min_by(|a, b| a.id.cmp(&b.id)).cloned() else { return false };
+    crate::app::reply_approval_note(s, &a, note);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rows::ToolItem;
+
+    fn approval(tool: &str, args: Value, reason: Option<&str>) -> Approval {
+        Approval { id: "a".into(), session_id: "s".into(), tool: tool.into(), title: None, reason: reason.map(str::to_owned), args, grantable: true }
+    }
+
+    #[test]
+    fn breakpoint_and_tabs() {
+        assert!(is_phone(390.0) && is_phone(599.0));
+        assert!(!is_phone(600.0) && !is_phone(1440.0) && !is_phone(0.0));
+        assert_eq!(TABS.map(|t| t.1), ["Sessions", "Manager", "Settings"]);
+    }
+
+    #[test]
+    fn the_tab_bar_hides_in_a_conversation_and_the_shell_takes_the_inset() {
+        for p in [Page::Sessions, Page::Manager, Page::Settings] {
+            assert!(tab_bar_visible(p));
+            assert_eq!(shell_bottom_inset(p, 0.0, 34.0), 0.0);
+        }
+        assert!(!tab_bar_visible(Page::Conversation));
+        assert_eq!(shell_bottom_inset(Page::Conversation, 0.0, 34.0), 34.0);
+        assert_eq!(shell_bottom_inset(Page::Conversation, 291.0, 34.0), 291.0);
+    }
+
+    #[test]
+    fn a_left_edge_swipe_goes_back_only_when_long_and_mostly_horizontal() {
+        assert!(swipe_back(120.0, 10.0));
+        assert!(!swipe_back(40.0, 0.0));
+        assert!(!swipe_back(100.0, 90.0));
+        assert!(!swipe_back(-120.0, 0.0));
+    }
+
+    #[test]
+    fn sessions_fall_into_needs_running_and_recent_once_each_in_order() {
+        let items = vec![("recent", false, false), ("both", true, true), ("running", false, true), ("waiting", true, false), ("old", false, false)];
+        let s = sections(items, |x| x.1, |x| x.2);
+        let flat: Vec<(&str, Vec<&str>)> = s.iter().map(|g| (g.title, g.items.iter().map(|x| x.0).collect())).collect();
+        assert_eq!(flat, [("Needs you", vec!["both", "waiting"]), ("Running", vec!["running"]), ("Recent", vec!["recent", "old"])]);
+        assert!(sections(Vec::<u8>::new(), |_| false, |_| false).is_empty());
+    }
+
+    #[test]
+    fn a_root_row_counts_its_subagents() {
+        assert_eq!(subagents_text(0, 0), "");
+        assert_eq!(subagents_text(1, 0), "1 subagent");
+        assert_eq!(subagents_text(3, 1), "3 subagents · 1 running");
+    }
+
+    #[test]
+    fn the_compact_approval_is_one_line() {
+        assert_eq!(compact_approval(&approval("bash", json!({"command": "ls\npwd"}), None)), "ls …");
+        assert_eq!(compact_approval(&approval("bash", json!({"command": "cargo test"}), None)), "cargo test");
+        assert_eq!(compact_approval(&approval("patch", json!({"patch": "*** Update File: a.txt\n@@"}), None)), "a.txt");
+        assert_eq!(compact_approval(&approval("read", json!({"path": "src/x.rs"}), None)), "src/x.rs");
+        assert_eq!(compact_approval(&approval("bash", json!({"command": "rm -rf x"}), Some("Deletes a folder"))), "Deletes a folder");
+        assert_eq!(compact_approval(&approval("other", json!({"thing": "zzz"}), None)), "zzz");
+    }
+
+    #[test]
+    fn the_header_status_puts_waiting_before_working() {
+        assert_eq!(status(true, true, false).0, "Waiting on you");
+        assert_eq!(status(false, true, false), ("Working", Tone::Info));
+        assert_eq!(status(false, false, true).0, "Archived");
+        assert_eq!(status(false, false, false).0, "Idle");
+    }
+
+    #[test]
+    fn the_composer_shows_the_agent_in_three_letters_and_the_effort_short() {
+        assert_eq!(agent_label("build"), "Bui");
+        assert_eq!(agent_label("plan"), "Pla");
+        assert_eq!(agent_label(""), "");
+        for (e, short) in [("minimal", "min"), ("low", "low"), ("medium", "med"), ("high", "hi"), ("xhigh", "xhi"), ("max", "max"), ("none", "off"), ("", "def"), ("default", "def"), ("turbo", "tur")] {
+            assert_eq!(effort_short(e), short);
+        }
+    }
+
+    #[test]
+    fn desktop_surfaces_are_unreachable_but_session_interactions_stay() {
+        for id in ["terminal.open", "inspector.open", "file.open", "session.resources", "project.overview", "palette.open", "layout.split_right",
+            "layout.tab_close", "layout.group_menu", "recorder.open", "git.refresh", "sidebar.tab.files", "app.usage", "notifications.open"] {
+            assert!(desktop_only(id), "{id}");
+        }
+        for id in ["session.new", "session.interrupt", "model.change", "agent.change", "session.rename", "session.archive", "app.settings", "nav.back"] {
+            assert!(!desktop_only(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn settings_show_only_the_manifests_mobile_scope() {
+        assert_eq!(mobile_sections(), ["appearance", "providers", "dictation", "manager", "notifications", "about"]);
+        assert!(mobile_row("appearance.theme"));
+        assert!(mobile_row("manager.enabled"));
+        assert!(!mobile_row("appearance.editor"));
+        assert!(!mobile_row("tools.defaults"));
+    }
+
+    fn tool<'a>(name: &'a str, diff: Option<&'a str>) -> Item<'a> {
+        Item::Tool(ToolItem { key: "k".into(), id: "i", name, args: "{}", state: rows::ToolState::Done, output: None, diff, live: false })
+    }
+
+    #[test]
+    fn a_tool_group_is_one_summary_with_counts_diff_and_status() {
+        let items = [tool("bash", None), tool("bash", None), tool("edit", Some("--- a\n+++ b\n+x\n+y\n-z\n"))];
+        let g = group_summary(&items, false, false);
+        assert_eq!(g.counts, "2 commands, 1 edit");
+        assert_eq!((g.add, g.del, g.word, g.tone), (2, 1, "Done", Tone::Muted));
+        let w = group_summary(&items, true, true);
+        assert_eq!((w.word, w.tone), ("Waiting", Tone::Warning));
+        assert_eq!(group_summary(&items, true, false).word, "Working");
+    }
+
+    #[test]
+    fn only_messages_replies_summaries_and_subagents_are_kept() {
+        let t = Row::Thought(rows::Thought { key: "t".into(), text: "x", running: false });
+        assert!(!keeps(&t));
+        assert!(!keeps(&Row::Footer { key: "f".into(), text: "x".into() }));
+        assert!(!keeps(&Row::Notice { key: "n", text: "x" }));
+        assert!(keeps(&Row::Text { key: "a".into(), text: "hi", live: false }));
+        assert!(keeps(&Row::Diag { key: "d".into(), text: "x".into(), tone: rows::Tone::Error }));
+        assert!(!keeps(&Row::Diag { key: "d".into(), text: "x".into(), tone: rows::Tone::Warning }));
+        assert!(keeps(&Row::Activity { key: "g".into(), items: vec![tool("bash", None)], running: false, live: false, summary: String::new() }));
+        let only_thoughts = Row::Activity { key: "g".into(), items: vec![Item::Thought(rows::Thought { key: "t".into(), text: "x", running: false })], running: false, live: false, summary: String::new() };
+        assert!(!keeps(&only_thoughts));
+        assert!(keeps(&Row::Child { key: "c".into(), child: None, agent: "build".into(), title: String::new(), state: ChildState::Done, meta: String::new() }));
+        assert_eq!(child_status(ChildState::Waiting).0, "Needs you");
+        assert_eq!(child_status(ChildState::Running).0, "Working");
+    }
+
+    fn msg(role: &str, parts: Vec<Part>) -> Message {
+        Message { id: String::new(), seq: 0, role: role.into(), origin: None, delivery: None, created: 0.0, parts }
+    }
+    fn call(id: &str, name: &str, args: Value) -> Part { Part::ToolCall { id: id.into(), name: name.into(), arguments: args.to_string() } }
+    fn result(id: &str, err: bool) -> Part { Part::ToolResult { call_id: id.into(), output: String::new(), is_error: err, diff: None } }
+
+    #[test]
+    fn changed_files_come_from_successful_edits_writes_and_patches() {
+        let msgs = vec![
+            msg("assistant", vec![call("1", "edit", json!({"path": "/w/src/a.rs"})), call("2", "write", json!({"path": "./b.txt"})),
+                call("3", "edit", json!({"path": "failed.rs"})), call("4", "read", json!({"path": "r.rs"})), call("5", "edit", json!({"path": "unfinished.rs"})),
+                call("6", "patch", json!({"patch": "*** Add File: n.rs\n*** Update File: old.rs\n*** Move to: new.rs\n*** Delete File: gone.rs"})),
+                call("7", "edit", json!({"path": "/etc/hosts"}))]),
+            msg("tool", vec![result("1", false), result("2", false), result("3", true), result("4", false), result("6", false), result("7", false)]),
+        ];
+        let t = touched_files(&msgs, "/w");
+        let paths: Vec<&str> = t.iter().map(|x| x.path.as_str()).collect();
+        assert_eq!(paths, ["/etc/hosts", "gone.rs", "new.rs", "old.rs", "n.rs", "b.txt", "src/a.rs"]);
+        assert!(t[0].outside);
+        assert_eq!(t.iter().find(|x| x.path == "new.rs").map(|x| x.kind), Some(Touch::Moved));
+        assert_eq!(t.iter().find(|x| x.path == "old.rs").map(|x| x.kind), Some(Touch::Deleted));
+    }
+
+    #[test]
+    fn files_back_goes_viewer_then_up_a_folder_then_closes() {
+        let mut f = Files { open: true, dir: "src/ui".into(), path: Some("src/ui/a.rs".into()), ..Files::default() };
+        assert!(f.back() && f.path.is_none() && f.dir == "src/ui");
+        assert!(f.back() && f.dir == "src");
+        assert!(f.back() && f.dir.is_empty());
+        assert!(!f.back() && !f.open);
+        assert_eq!(parent_of("a/b/c"), "a/b");
+        assert_eq!(join("", "x"), "x");
+        assert_eq!(join("a", "x"), "a/x");
+    }
+
+    #[test]
+    fn a_workspace_path_is_relative_or_flagged_outside() {
+        assert_eq!(workspace_path("/work/demo/src/a.rs", "/work/demo"), ("src/a.rs".into(), false));
+        assert_eq!(workspace_path("./x", "/work/demo"), ("x".into(), false));
+        assert_eq!(workspace_path("/etc/x", "/work/demo"), ("/etc/x".into(), true));
+        assert_eq!(workspace_path("../x", "/work/demo"), ("../x".into(), true));
+    }
+
+    #[test]
+    fn file_read_failures_are_explained() {
+        assert!(read_failure("HTTP 415").contains("binary"));
+        assert!(read_failure("not_text").contains("binary"));
+        assert!(read_failure("HTTP 404").contains("no longer exists"));
+        assert_eq!(read_failure("boom"), "boom");
+    }
+
+    #[test]
+    fn the_manager_needs_the_notice_accepted_and_the_feature_on() {
+        assert_eq!(manager_blocker(Some(&json!({"enabled": false}))), Some("The Manager is off. Turn it on in Settings, then Manager."));
+        assert_eq!(manager_blocker(Some(&json!({"enabled": true}))), None);
+        assert_eq!(manager_blocker(None), None);
+        let st = json!({"consent": {"required": true, "accepted_at": null, "provider": "openai", "version": "v2", "notice": "Sends to a provider"}});
+        assert_eq!(manager_consent(Some(&st)).map(|c| c.version), Some(json!("v2")));
+        // Core's notice version is a number today; it is sent back exactly as read.
+        let num = json!({"consent": {"required": true, "accepted_at": null, "provider": "copilot", "version": 1, "notice": "n"}});
+        assert_eq!(manager_consent(Some(&num)).map(|c| c.version), Some(json!(1)));
+        assert!(manager_consent(Some(&json!({"consent": {"required": false, "accepted_at": null}}))).is_none());
+        assert!(manager_consent(Some(&json!({"consent": {"required": true, "accepted_at": 5.0}}))).is_none());
+    }
+
+    #[test]
+    fn manager_cards_show_their_rows_and_columns() {
+        let card = json!({"type": "sessions", "title": "Waiting", "rows": [{"n": 1, "title": "Fix tests"}, {"n": 2, "title": "Docs"}]});
+        assert_eq!(card_lines(&card), ["Waiting", "1. Fix tests", "2. Docs"]);
+        assert!(card_lines(&json!({"type": "board", "columns": {"waiting": [{"n": 1, "title": "A"}]}})).contains(&"WAITING".to_owned()));
+    }
+}

@@ -17,10 +17,16 @@ use serde_json::Value;
 /// What the supervisor tells the app.
 pub enum SyncMsg {
     Connecting,
-    Live,
+    /// Connected; carries the stream id Core issued (the Manager call is held by it).
+    Live(Option<String>),
     Offline(String),
     Snapshot(Value),
     Event(Value),
+}
+
+/// The `stream_id` of a `server.connected` frame.
+pub fn stream_id(data: &str) -> Option<String> {
+    serde_json::from_str::<Value>(data).ok()?.get("stream_id")?.as_str().filter(|s| !s.is_empty() && s.len() <= 256).map(str::to_owned)
 }
 
 pub type Done<S> = Box<dyn FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send>;
@@ -164,7 +170,7 @@ mod imp {
                         if line.is_empty() {
                             if !data.is_empty() {
                                 match ev.as_str() {
-                                    "server.connected" => { failures = 0; send(SyncMsg::Live) }
+                                    "server.connected" => { failures = 0; send(SyncMsg::Live(stream_id(&data))) }
                                     "bus.overflow" => { cursor = None; return Err("event stream overflow".into()) }
                                     _ => if let Ok(v) = serde_json::from_str::<Value>(&data) {
                                         if let Some(c) = v.get("cursor").and_then(Value::as_str) { cursor = Some(c.to_owned()); }
@@ -301,7 +307,7 @@ mod imp {
                             if line.is_empty() {
                                 if !data.is_empty() {
                                     match ev.as_str() {
-                                        "server.connected" => { failures = 0; send(SyncMsg::Live) }
+                                        "server.connected" => { failures = 0; send(SyncMsg::Live(stream_id(&data))) }
                                         "bus.overflow" => { cursor = None; let _ = reader.cancel(); return Err("event stream overflow".into()) }
                                         _ => if let Ok(v) = serde_json::from_str::<Value>(&data) {
                                             if let Some(c) = v.get("cursor").and_then(Value::as_str) { cursor = Some(c.to_owned()); }

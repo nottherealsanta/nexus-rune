@@ -134,6 +134,7 @@ fn term(s: &State, t: &str) -> bool {
 
 /// `Ok` when the command can run now, else the reason the palette shows.
 pub fn availability(s: &State, c: &Cmd) -> Result<(), String> {
+    if s.is_phone() && crate::phone::desktop_only(&c.id) { return Err(crate::phone::UNAVAILABLE.into()); }
     match c.status.as_deref() {
         Some("blocked_core") => return Err(c.reason.clone().unwrap_or_else(|| "Not in Core yet.".into())),
         Some("deferred") => return Err(format!("Deferred: {}", c.reason.clone().unwrap_or_else(|| "not built yet".into()))),
@@ -173,6 +174,15 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         if let Err(why) = availability(s, c) { s.notice = Some(format!("{}: {why}", c.title)); return; }
     }
     let sel = s.model.selected().map(str::to_owned);
+    if s.is_phone() {
+        // The phone has pages, not panes: Settings, the Manager and Back are its tabs and its back control.
+        match id {
+            "app.settings" | "app.theme" => { crate::phone::goto(s, crate::phone::Page::Settings); return; }
+            "manager.header" => { crate::phone::goto(s, crate::phone::Page::Manager); return; }
+            "nav.back" | "nav.root" => { crate::phone::back(s); return; }
+            _ => {}
+        }
+    }
     match id {
         "palette.open" => open_palette(s, tx),
         "app.settings" | "app.theme" => app::toggle_settings(s, None),

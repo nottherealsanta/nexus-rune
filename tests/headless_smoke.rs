@@ -4,6 +4,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 const SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"Smoke session","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":1.0,"archived":false}"#;
@@ -35,7 +36,10 @@ fn body(path: &str) -> Option<String> {
     })
 }
 
-fn answer(mut stream: TcpStream) {
+type Body = fn(&str) -> Option<String>;
+type Log = Arc<Mutex<Vec<String>>>;
+
+fn answer(mut stream: TcpStream, serve: Body, log: Log) {
     let mut buf = [0u8; 8192];
     let n = stream.read(&mut buf).unwrap_or(0);
     let request = String::from_utf8_lossy(&buf[..n]).to_owned();
@@ -44,11 +48,13 @@ fn answer(mut stream: TcpStream) {
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .unwrap_or("/");
+    let method = request.split_whitespace().next().unwrap_or("GET");
+    log.lock().unwrap().push(format!("{method} {path}"));
     if path.starts_with("/api/event") {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {}\n\n");
         return;
     }
-    match body(path) {
+    match serve(path) {
         Some(json) => {
             let _ = write!(
                 stream,
@@ -65,15 +71,24 @@ fn answer(mut stream: TcpStream) {
     }
 }
 
-#[test]
-fn the_built_client_renders_a_snapshot_without_a_real_core() {
+/// A tiny HTTP Core answering `serve`; every request line lands in the log.
+fn fake_core(serve: Body) -> (String, Log) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a fake Core");
     let url = format!("http://{}", listener.local_addr().unwrap());
+    let log: Log = Arc::default();
+    let seen = log.clone();
     thread::spawn(move || {
         for conn in listener.incoming().flatten() {
-            thread::spawn(move || answer(conn));
+            let seen = seen.clone();
+            thread::spawn(move || answer(conn, serve, seen));
         }
     });
+    (url, log)
+}
+
+#[test]
+fn the_built_client_renders_a_snapshot_without_a_real_core() {
+    let (url, _log) = fake_core(body);
 
     let dir = std::env::temp_dir().join(format!("nexus-rune-smoke-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -119,4 +134,156 @@ fn the_built_client_renders_a_snapshot_without_a_real_core() {
         "history is not rendered: {texts:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --------------------------------------------------------------------------------------------- phone
+
+const PHONE_SESSIONS: &str = r#"[
+  {"id":"s1","project_id":"p1","title":"Phone session","agent":"build","model":"copilot/gpt-6-luna","effort":"medium","status":"idle","revision":1,"created":1.0,"updated":50.0,"last_user_message_at":40.0,"archived":false,"directory":"/tmp/nexus-rune-smoke"},
+  {"id":"s2","project_id":"p1","title":"Scout child","agent":"scout","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":41.0,"updated":49.0,"archived":false,"parent_id":"s1","parent_call_id":"call1","directory":"/tmp/nexus-rune-smoke"},
+  {"id":"s3","project_id":"p1","title":"Needs approval","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":2.0,"updated":60.0,"last_user_message_at":55.0,"archived":false,"directory":"/tmp/nexus-rune-smoke"},
+  {"id":"s4","project_id":"p1","title":"Still running","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":3.0,"updated":30.0,"last_user_message_at":30.0,"archived":false,"directory":"/tmp/nexus-rune-smoke"}
+]"#;
+
+fn phone_body(path: &str) -> Option<String> {
+    let path = path.split('?').next().unwrap_or(path);
+    Some(match path {
+        "/api/snapshot" => format!(
+            r#"{{"watermark":{{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0}},
+                "projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}}],
+                "sessions":{PHONE_SESSIONS},"running":["s3","s4"],
+                "approvals":[{{"id":"per1","session_id":"s3","tool":"bash","args":{{"command":"rm -rf build"}},"grantable":true}}],"questions":[]}}"#
+        ),
+        "/api/session/s1/open" => r#"{"session":{"id":"s1","project_id":"p1","title":"Phone session","agent":"build","model":"copilot/gpt-6-luna","effort":"medium","status":"idle","revision":1,"created":1.0,"updated":50.0,"archived":false},
+            "messages":[
+              {"id":"u1","seq":1,"role":"user","created":40.0,"parts":[{"type":"text","text":"scan the repo"}]},
+              {"id":"a1","seq":2,"role":"assistant","created":41.0,"parts":[
+                {"type":"reasoning","summary":"thinking about it"},
+                {"type":"tool_call","id":"t1","name":"read","arguments":"{\"path\":\"README.md\"}"},
+                {"type":"tool_call","id":"t2","name":"bash","arguments":"{\"command\":\"ls\"}"},
+                {"type":"tool_call","id":"call1","name":"session","arguments":"{\"agent\":\"scout\",\"prompt\":\"Scan the repo\"}"}]},
+              {"id":"r1","seq":3,"role":"tool","created":42.0,"parts":[
+                {"type":"tool_result","call_id":"t1","output":"x","is_error":false},
+                {"type":"tool_result","call_id":"t2","output":"y","is_error":false},
+                {"type":"tool_result","call_id":"call1","output":"all done","is_error":false}]},
+              {"id":"a2","seq":4,"role":"assistant","created":50.0,"parts":[{"type":"text","text":"phone reply"}]}
+            ],"messages_more":false,"turns":[],"starting":null}"#.into(),
+        "/api/project/p1/files" => r#"{"entries":[{"name":"src","kind":"directory"},{"name":"README.md","kind":"file"}]}"#.into(),
+        "/api/session/s3/open" => r#"{"session":{"id":"s3","project_id":"p1","title":"Needs approval","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":2.0,"updated":60.0,"last_user_message_at":55.0,"archived":false},"messages":[],"messages_more":false,"turns":[],"starting":null}"#.into(),
+        "/api/manager" => r#"{"enabled":true,"consent":{"required":false,"accepted_at":1.0},"call":null}"#.into(),
+        "/api/session/s3/context" | "/api/session/s1/context" => r#"{"used":0,"window":0}"#.into(),
+        "/api/session/s1/input" | "/api/session/s3/input" => r#"{"inputs":[],"held":false}"#.into(),
+        "/api/session/s1/seen" | "/api/session/s3/seen" => String::new(),
+        _ => return body(path),
+    })
+}
+
+struct Run {
+    elements: Vec<serde_json::Value>,
+    log: Vec<String>,
+}
+
+impl Run {
+    fn keyed(&self, key: &str) -> bool {
+        self.elements.iter().any(|e| e.get("key").and_then(|k| k.as_str()) == Some(key))
+    }
+    fn texts(&self) -> Vec<&str> {
+        self.elements.iter().filter_map(|e| e.get("text").and_then(|t| t.as_str())).collect()
+    }
+}
+
+/// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
+fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
+    let (url, log) = fake_core(phone_body);
+    let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let tree = dir.join("tree.json");
+    let snap = dir.join("shot.png");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexus-rune"));
+    cmd.args(["--realtime", "--at", at, "--size", size, "--snap"]).arg(&snap).arg("--tree").arg(&tree);
+    if let Some(s) = script {
+        let file = dir.join("script.json");
+        std::fs::write(&file, s).unwrap();
+        cmd.arg("--script").arg(file);
+    }
+    cmd.env("NEXUS_URL", &url).env_remove("NEXUS10_HOME");
+    match session { Some(s) => { cmd.env("NEXUS_RUNE_SESSION", s); } None => { cmd.env_remove("NEXUS_RUNE_SESSION"); } }
+    let output = cmd.output().expect("run the Rune binary");
+    assert!(output.status.success(), "client exited: {:?}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
+    if let Ok(keep) = std::env::var("NEXUS_RUNE_SNAP_DIR") {
+        let _ = std::fs::create_dir_all(&keep);
+        let _ = std::fs::copy(&snap, std::path::Path::new(&keep).join(format!("{name}.png")));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).expect("tree was written")).expect("tree is JSON");
+    let elements = value["elements"].as_array().expect("elements").clone();
+    let log = log.lock().unwrap().clone();
+    let _ = std::fs::remove_dir_all(&dir);
+    Run { elements, log }
+}
+
+#[test]
+fn a_phone_width_window_shows_the_cut_down_phone_client_not_the_desktop_shell() {
+    let r = run_client("phone-sessions", "390x844", None, None, "2");
+    for key in ["phone", "tabs", "Sessions", "Manager", "Settings", "h-needs", "h-running", "h-recent", "allow-btn", "open-btn"] {
+        assert!(r.keyed(key), "missing {key}");
+    }
+    for key in ["top", "rail", "left", "centre"] { assert!(!r.keyed(key), "the desktop shell leaked: {key}"); }
+    let t = r.texts();
+    assert!(t.contains(&"Wants to run bash"), "{t:?}");
+    assert!(t.contains(&"rm -rf build"), "{t:?}");
+    assert!(t.contains(&"1 subagent"), "{t:?}");
+    assert!(t.contains(&"Allow once") && t.contains(&"Open"), "{t:?}");
+    // The Sessions tab carries the waiting count.
+    assert!(r.keyed("badge") && t.contains(&"1"), "{t:?}");
+}
+
+#[test]
+fn a_phone_conversation_hides_the_tab_bar_and_shows_only_the_cut_down_timeline() {
+    let r = run_client("phone-conversation", "390x844", Some("s1"), None, "2");
+    for key in ["conversation", "header", "back", "files", "composer", "agent", "model", "effort", "send"] {
+        assert!(r.keyed(key), "missing {key}");
+    }
+    assert!(!r.keyed("tabs"), "the tab bar stays hidden in a conversation");
+    let t = r.texts();
+    assert!(t.contains(&"scan the repo") && t.contains(&"phone reply"), "{t:?}");
+    // One summary row per tool group (reads and commands only; the thought and footer stay out), and the subagent card.
+    assert!(t.iter().any(|x| x.contains("1 read") && x.contains("1 command")), "{t:?}");
+    assert!(t.contains(&"Scout child") || t.contains(&"Scan the repo"), "{t:?}");
+    assert!(!t.iter().any(|x| x.contains("thinking about it") || x.contains("tools ·")), "context leaked: {t:?}");
+    // Agent as three letters, effort short.
+    assert!(t.contains(&"Bui") && t.contains(&"med"), "{t:?}");
+}
+
+#[test]
+fn opening_the_phone_manager_tab_only_reads_and_never_starts_the_manager() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Manager"}]"#;
+    let r = run_client("phone-manager", "390x844", None, Some(script), "3");
+    assert!(r.keyed("manager-field") && r.keyed("input-row"), "the Manager page did not open");
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/manager")), "{:?}", r.log);
+    let posts: Vec<&String> = r.log.iter().filter(|l| l.starts_with("POST /api/manager")).collect();
+    assert!(posts.is_empty(), "opening the tab started the Manager: {posts:?}");
+}
+
+#[test]
+fn phone_settings_are_pushed_pages_with_only_the_mobile_scope() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":2.0,"type":"tap","key":"appearance"}]"#;
+    let r = run_client("phone-settings", "390x844", None, Some(script), "3.5");
+    assert!(r.keyed("appearance.theme"), "the theme row is missing");
+    assert!(!r.keyed("appearance.editor") && !r.keyed("tools.defaults"), "a desktop row leaked");
+}
+
+#[test]
+fn the_phone_files_button_opens_a_read_only_browser_of_the_session_directory() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"files"}]"#;
+    let r = run_client("phone-files", "390x844", Some("s1"), Some(script), "3");
+    assert!(r.keyed("files-search") && r.keyed("d:src") && r.keyed("f:README.md"), "the list is missing");
+    assert!(r.log.iter().any(|l| l.contains("/api/project/p1/files?path=") && l.contains("session=s1")), "{:?}", r.log);
+}
+
+#[test]
+fn the_desktop_shell_stays_at_desktop_width() {
+    let r = run_client("desktop-width", "1200x800", Some("s1"), None, "2");
+    for key in ["top", "rail", "centre"] { assert!(r.keyed(key), "missing {key}"); }
+    assert!(!r.keyed("phone"), "the phone layout showed at desktop width");
 }

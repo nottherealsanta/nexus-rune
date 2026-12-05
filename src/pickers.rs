@@ -211,12 +211,13 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
         .on_change(|s: &mut State, _| { if let Some(p) = s.picker.as_mut() { p.idx = 0; } })
         .on_key(picker_key)
         .build(k).key("picker-input").grow(1.0).shrink().min_w(0.0);
+    let rh = if s.is_phone() { 44.0 } else { 30.0 };
     let mut list = col().w_full();
     if let Some(n) = &p.note { list = list.child(text(n.clone()).font(BASE).color(t.muted).px(12.0).py(8.0).key("note")); }
     else if items.is_empty() { list = list.child(text("No match.").font(BASE).color(t.muted).px(12.0).py(8.0).key("none")); }
     for (i, it) in items.iter().enumerate() {
         let id = it.id.clone();
-        let line = row().key(format!("item-{}", it.id)).w_full().h(30.0).px(12.0).gap(8.0).center_y().radius(3.0).role("button").label(it.label.clone())
+        let line = row().key(format!("item-{}", it.id)).w_full().h(rh).px(12.0).gap(8.0).center_y().radius(3.0).role("button").label(it.label.clone())
             .child(text(it.label.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
             .child(text(it.hint.clone()).font(META).color(t.muted))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| choose(s, tx, Some(id.clone())));
@@ -226,7 +227,7 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
         .child(row().key("head").w_full().px(12.0).pb(4.0).gap(8.0).center_y()
             .child(text(title).font(BASE_MED).color(t.text))
             .child(input)
-            .child(text("↑↓ move · enter choose · esc close").font(META).color(t.muted)))
+            .child(text(if s.is_phone() { "" } else { "↑↓ move · enter choose · esc close" }).font(META).color(t.muted)))
         .child(col().key("items").w_full().px(4.0).max_h(260.0).scroll(ScrollSpec::default()).child(list));
     if let Some(sel) = items.get(idx).filter(|i| !i.detail.is_empty()) {
         card = card.child(col().key("detail").w_full().px(12.0).pt(6.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)

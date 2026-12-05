@@ -98,6 +98,8 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
     let raw = s.draft.text.trim().to_owned();
     if raw.is_empty() && s.images.is_empty() || s.sending { return; }
     if raw.starts_with('/') && s.images.is_empty() && run_slash(s, &raw, tx) { return; }
+    // On a phone with an approval waiting, the composer's text is "what to do instead": sending denies with it.
+    if s.is_phone() && !raw.is_empty() && s.images.is_empty() && crate::phone::deny_with_note(s, &raw) { s.draft.clear(); return; }
     if s.model.selected().is_none() {
         if let Some(p) = s.project.clone() {
             if s.draft_choice.model.is_empty() { s.notice = Some("Pick a model first".into()); crate::pickers::open(s, crate::pickers::Kind::Model, tx); return; }
@@ -211,7 +213,7 @@ pub fn slash_view(s: &State, t: &Tokens) -> Option<El> {
     for (i, (name, id, title)) in items.iter().enumerate() {
         let avail = commands::by_id(id).map(|c| commands::availability(s, c));
         let n = name.clone();
-        let line = row().key(name.clone()).w_full().h(28.0).px(10.0).gap(10.0).center_y().radius(3.0).role("button").label(format!("/{name}"))
+        let line = row().key(name.clone()).w_full().h(if s.is_phone() { 44.0 } else { 28.0 }).px(10.0).gap(10.0).center_y().radius(3.0).role("button").label(format!("/{name}"))
             .child(text(format!("/{name}")).font(MONO).color(t.text).w(140.0))
             .child(text((*title).to_owned()).font(BASE).color(if matches!(avail, Some(Ok(()))) { t.secondary } else { t.faint }).truncate().grow(1.0).shrink().min_w(0.0))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.draft = TextEdit::new(format!("/{n}")); send(s, "send", tx); });
