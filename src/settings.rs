@@ -40,7 +40,7 @@ fn write_prefs(value: &str) -> Result<(), String> {
 #[cfg(target_arch = "wasm32")]
 fn storage_call(method: &str, args: &[wasm_bindgen::JsValue]) -> Option<wasm_bindgen::JsValue> {
     use wasm_bindgen::{JsCast, JsValue};
-    let storage = js_sys::Reflect::get(&web_sys::window()?, &JsValue::from_str("localStorage")).ok()?;
+    let storage = js_sys::Reflect::get(&JsValue::from(web_sys::window()?), &JsValue::from_str("localStorage")).ok()?;
     let function: js_sys::Function = js_sys::Reflect::get(&storage, &JsValue::from_str(method)).ok()?.dyn_into().ok()?;
     let array = js_sys::Array::new();
     for arg in args { array.push(arg); }
