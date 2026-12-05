@@ -497,7 +497,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // -------------------------------------------------------------------------------- rename / confirm
 
-pub enum ConfirmRun { Git(crate::git_actions::Job), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String) }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String) }
 
 pub struct Confirm {
     pub title: String,
@@ -546,6 +546,7 @@ fn commit_confirm(s: &mut State) {
         ConfirmRun::CloseTerminal(id) => crate::terminal::terminate(s, &id),
         ConfirmRun::Switch(kind, value) => pickers::apply_now(s, kind, value),
         ConfirmRun::Git(job) => crate::git_actions::run(s, job),
+        ConfirmRun::GitConfirm(action, value) => crate::git_actions::confirm_action(s, &action, value),
         ConfirmRun::DiscardFile(path) => crate::layout::close_file(s, &path),
         ConfirmRun::AttachTerminal(payload) => crate::compose::append_draft(s, &payload),
     }

@@ -121,10 +121,22 @@ pub fn command(s: &mut State, id: &str, tx: &mut Tx) {
     }
 }
 
+/// The preliminary warning before force delete's live-session confirmation (NSH's `git.branch_delete_force`).
+pub fn force_warning(value: &str) -> String {
+    format!("Force deleting {value} can permanently lose unmerged commits. Continue to the live-session confirmation?")
+}
+
 fn submit(s: &mut State) {
     let Some((action, edit)) = s.git_ui.input.take() else { return };
     let value = edit.text.trim().to_owned();
     if value.is_empty() { return; }
+    if action == "branch_delete_force" {
+        s.confirm = Some(Confirm {
+            title: "Force delete branch".into(), body: force_warning(&value), action: "Continue".into(),
+            run: ConfirmRun::GitConfirm(action, Some(value)),
+        });
+        return;
+    }
     confirm_action(s, &action, Some(value));
 }
 
@@ -183,6 +195,11 @@ mod tests {
         assert!(confirm_text("branch_delete_force", Some("old"), None, &[], &[]).contains("force delete; unmerged commits may be lost"));
         assert_eq!(title("branch_create"), "Create branch");
         assert_eq!(title("fetch"), "Git fetch");
+    }
+
+    #[test]
+    fn force_delete_warns_before_its_live_confirmation() {
+        assert_eq!(force_warning("old"), "Force deleting old can permanently lose unmerged commits. Continue to the live-session confirmation?");
     }
 
     #[test]
