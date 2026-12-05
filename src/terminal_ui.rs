@@ -15,6 +15,22 @@ pub const CELL_H: f32 = 18.0;
 const PROBE: usize = 100;
 const PAD: f32 = 8.0;
 
+/// The cell width from the laid-out probe row, or `None` before text is measured.
+pub fn cell_from_probe(width: f32) -> Option<f32> {
+    let cell = width / PROBE as f32;
+    (cell > 1.0).then_some(cell)
+}
+
+/// Columns that fit the pane at `cell_w`, matching the terminal's minimum of two.
+pub fn cols_for(width: f32, cell_w: f32) -> u16 {
+    ((width - 2.0 * PAD) / cell_w).floor().max(2.0) as u16
+}
+
+/// Rows that fit the pane, matching the terminal's minimum of two.
+pub fn rows_for(height: f32) -> u16 {
+    ((height - PAD) / CELL_H).floor().max(2.0) as u16
+}
+
 fn button(label: &'static str, t: &Tokens) -> El {
     el().h(24.0).px(8.0).radius(3.0).center().hover_fill(t.hover).role("button").label(label).help(label)
         .child(text(label).font(META).color(t.secondary))
@@ -51,9 +67,10 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     let (rid, cid, yid) = (id.to_owned(), id.to_owned(), id.to_owned());
     bar = bar.child(icon_button(&ic::EDIT, "Rename terminal", t).key("rename").on_press_tx(move |s: &mut State, tx: &mut Tx| terminal::begin_rename(s, &rid, tx)));
     if term.running() {
-        let label = if term.controlled { "Release control" } else { "Take control" };
+        // NSH's lock icon: locked while this client controls the terminal, unlocked while read-only.
+        let (icon, label) = if term.controlled { (&ic::LOCK, "Release control") } else { (&ic::UNLOCK, "Take control") };
         let acquire = !term.controlled;
-        bar = bar.child(button(label, t).key("control").on_press(move |s: &mut State| terminal::control(s, &cid, acquire)));
+        bar = bar.child(icon_button(icon, label, t).key("control").on_press(move |s: &mut State| terminal::control(s, &cid, acquire)));
     }
     let aid = id.to_owned();
     bar = bar.child(button("Attach selected output", t).key("attach").on_press(move |s: &mut State| terminal::attach_selection(s, &aid)));
@@ -68,28 +85,55 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     for (i, l) in rows.into_iter().enumerate() {
         screen = screen.child(text(l.text).font(MONO).color(t.text).spans(l.spans).h(CELL_H).w_full().key(format!("r{i}")));
     }
-    let (kid, lid, did, wid) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
+    let (kid, lid, did, wid, pid) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
     let pad = (PAD, PAD / 2.0);
     let pane = el().key(key).grow(1.0).w_full().min_h(0.0).fill(t.canvas).focusable(true).clip_rounded(0.0).role("textbox").label("Terminal screen")
         .pointer_buttons([rune::PointerButton::Secondary, rune::PointerButton::Middle, rune::PointerButton::Back, rune::PointerButton::Forward])
         .on_key(move |s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| terminal::on_key(s, &kid, ev, tx))
         .on_layout(move |s: &mut State, [_, _, w, h]: [f32; 4]| {
-            let cols = ((w - 2.0 * PAD) / s.terms.cell_w).floor().max(2.0) as u16;
-            let rows = ((h - PAD) / CELL_H).floor().max(2.0) as u16;
-            terminal::set_fit(s, &lid, rows, cols);
+            s.terms.pane = Some((w, h));
+            terminal::set_fit(s, &lid, rows_for(h), cols_for(w, s.terms.cell_w));
         })
         .on_drag(move |s: &mut State, d: &mut rune::Drag, tx: &mut Tx| terminal::on_drag(s, &did, d, tx, pad, (s.terms.cell_w, CELL_H)))
         .on_wheel(move |s: &mut State, e: rune::WheelEvent, _: &mut Tx| terminal::on_wheel(s, &wid, &e, (s.terms.cell_w, CELL_H), pad))
         .child(screen);
-    // An invisible row of PROBE glyphs: its laid-out width is the font's real advance, on every target.
+    // An invisible row of PROBE glyphs: its laid-out width is the font's real advance, on every target
+    // (the web measures through the browser's text engine). A changed width refits the pane at once,
+    // because its own layout callback does not run again when only the font's advance changed.
     let probe = el().key("probe").h(0.0).w_full().clip_rounded(0.0)
         .child(text("M".repeat(PROBE)).font(MONO).color(t.text).opacity(0.0)
-            .on_layout(|s: &mut State, [_, _, w, _]: [f32; 4]| {
-                let cell = w / PROBE as f32;
-                if cell > 1.0 && (cell - s.terms.cell_w).abs() > 0.005 { s.terms.cell_w = cell; }
+            .on_layout(move |s: &mut State, [_, _, w, _]: [f32; 4]| {
+                let Some(cell) = cell_from_probe(w) else { return };
+                if (cell - s.terms.cell_w).abs() > 0.005 {
+                    s.terms.cell_w = cell;
+                    if let Some((w, h)) = s.terms.pane { terminal::set_fit(s, &pid, rows_for(h), cols_for(w, cell)); }
+                }
             }));
 
     let out = col().grow(1.0).min_h(0.0).w_full().child(bar);
     out.child(probe).child(pane)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_probe_turns_a_laid_out_row_into_a_cell_width() {
+        // 100 "M"s in MONO at 12 pt, as the native font measures them (and the browser's engine does in wasm).
+        assert!((cell_from_probe(741.8).unwrap() - 7.418).abs() < 1e-5);
+        assert!((cell_from_probe(720.0).unwrap() - 7.2).abs() < 1e-5);
+        assert_eq!(cell_from_probe(0.0), None, "nothing measured yet");
+        assert_eq!(cell_from_probe(50.0), None, "a clipped or empty probe is not a cell");
+    }
+
+    #[test]
+    fn a_measured_cell_width_fits_columns_and_rows_the_same_way() {
+        assert_eq!(cols_for(888.0, 7.418), 117);
+        assert_eq!(cols_for(888.0, 8.88), 98, "a wider face fits fewer columns");
+        assert_eq!(cols_for(4.0, 7.418), 2, "never fewer than two columns");
+        assert_eq!(rows_for(450.0), 24);
+        assert_eq!(rows_for(10.0), 2, "never fewer than two rows");
+    }
 }
 
