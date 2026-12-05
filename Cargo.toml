@@ -23,6 +23,8 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "2", default-features = false, features = ["json"] }
 libc = "0.2"
+# Microphone capture for dictation, native only: Rune keeps its audio input private.
+rune-media = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Exactly Rune's locked versions: Rune's web-build.sh requires the wasm-bindgen CLI to match.

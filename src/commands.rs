@@ -156,7 +156,8 @@ const IMPLEMENTED: &[&str] = &[
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
-    "notifications.mark_all_read", "manager.header", "manager.open_session",
+    "notifications.mark_all_read", "manager.header", "manager.open_session", "app.usage", "voice.dictate",
+    "project.add", "project.remove",
 ];
 
 pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
@@ -258,6 +259,22 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             }
         },
         "search.start" => net::send(&s.handle, "POST", "/api/services/search/start", Some(json!({})), report),
+        "app.usage" => app::load_usage(s),
+        "voice.dictate" => app::dictate(s),
+        "project.add" => {
+            // The folder picker (native and web alike through Rune's dialog).
+            let options = rune::FileDialogOptions { title: "Add project".into(), ..Default::default() };
+            tx.open_folder(options, |s: &mut State, r, _| match r {
+                Ok(Some(path)) => net::send(&s.handle, "POST", "/api/project", Some(json!({"path": path.to_string_lossy()})), report),
+                Ok(None) => {}
+                Err(e) => s.notice = Some(format!("Could not pick a folder: {e}")),
+            });
+        }
+        "project.remove" => if let Some(p) = s.project.clone() {
+            let name = s.model.projects.get(&p).map(|x| x.name.clone()).unwrap_or_default();
+            s.confirm = Some(Confirm { title: "Remove project".into(), body: format!("Remove “{name}” from Nexus? Its sessions stay on disk; the folder is not deleted."),
+                action: "Remove".into(), run: ConfirmRun::RemoveProject(p) });
+        },
         "session.jump_latest" => tx.scroll_to_bottom("timeline"),
         "copy.final_message" => {
             let text = s.model.view.as_ref().and_then(|v| v.messages.iter().rev().find(|m| m.role == "assistant").and_then(|m| {
@@ -368,7 +385,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // -------------------------------------------------------------------------------- rename / confirm
 
-pub enum ConfirmRun { DeleteSession(String) }
+pub enum ConfirmRun { DeleteSession(String), RemoveProject(String) }
 
 pub struct Confirm {
     pub title: String,
@@ -413,6 +430,7 @@ fn commit_confirm(s: &mut State) {
             app::close_tab(s, &id);
             net::send(&s.handle, "DELETE", format!("/api/session/{id}"), None, report);
         }
+        ConfirmRun::RemoveProject(id) => net::send(&s.handle, "DELETE", format!("/api/project/{id}"), None, report),
     }
 }
 

@@ -1758,6 +1758,7 @@ dependencies = [
  "libc",
  "rune",
  "rune-kit",
+ "rune-media",
  "serde",
  "serde_json",
  "toml",

@@ -102,6 +102,29 @@ mod imp {
         });
     }
 
+    /// A request whose body is not JSON (a WAV to transcribe): `content_type` labels the bytes.
+    pub fn blocking_bytes(method: &str, path: &str, content_type: &str, bytes: Vec<u8>) -> Result<Value, String> {
+        let d = daemon()?;
+        let mut req = agent().request(method, &format!("{}{}", d.url, path)).set("accept", "application/json").set("content-type", content_type);
+        if let Some(t) = &d.token { req = req.set("authorization", &format!("Bearer {t}")); }
+        match req.send_bytes(&bytes) {
+            Ok(r) => {
+                let text = r.into_string().map_err(|e| e.to_string())?;
+                if text.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&text).map_err(|e| e.to_string()) }
+            }
+            Err(ureq::Error::Status(code, r)) => Err(error_text(code, &r.into_string().unwrap_or_default())),
+            Err(e) => Err(format!("Core unreachable: {e}")),
+        }
+    }
+
+    pub fn call_bytes<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, content_type: &'static str, bytes: Vec<u8>, done: Done<S>) {
+        let h = h.clone();
+        std::thread::spawn(move || {
+            let r = blocking_bytes(method, &path, content_type, bytes);
+            deliver(&h, done, r);
+        });
+    }
+
     pub fn start_sync<S: 'static>(h: AppHandle<S>, resync: Arc<AtomicBool>, apply: fn(&mut S, SyncMsg, &mut Tx)) {
         std::thread::spawn(move || {
             let send = |m: SyncMsg| h.update(move |s, tx| apply(s, m, tx));
@@ -232,6 +255,11 @@ mod imp {
         });
     }
 
+    /// Binary bodies are not wired for the browser yet (dictation is native only).
+    pub fn call_bytes<S: 'static>(h: &AppHandle<S>, _method: &'static str, _path: String, _content_type: &'static str, _bytes: Vec<u8>, done: Done<S>) {
+        deliver(&h, done, Err("Dictation is not available in the browser build yet".into()));
+    }
+
     pub fn start_sync<S: 'static>(h: AppHandle<S>, resync: Arc<AtomicBool>, apply: fn(&mut S, SyncMsg, &mut Tx)) {
         wasm_bindgen_futures::spawn_local(async move {
             let send = |m: SyncMsg| h.update(move |s, tx| apply(s, m, tx));
@@ -307,7 +335,7 @@ mod imp {
     }
 }
 
-pub use imp::{call, start_sync};
+pub use imp::{call, call_bytes, start_sync};
 
 /// Fire a request and hand its result to `done` on the UI thread.
 pub fn send<S: 'static>(
@@ -318,4 +346,16 @@ pub fn send<S: 'static>(
     done: impl FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send + 'static,
 ) {
     call(h, method, path.into(), body, Box::new(done));
+}
+
+/// Fire a request with a non-JSON body (a WAV, say) and hand its JSON answer to `done`.
+pub fn send_bytes<S: 'static>(
+    h: &AppHandle<S>,
+    method: &'static str,
+    path: String,
+    content_type: &'static str,
+    bytes: Vec<u8>,
+    done: impl FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send + 'static,
+) {
+    call_bytes(h, method, path, content_type, bytes, Box::new(done));
 }

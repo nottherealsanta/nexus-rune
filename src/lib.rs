@@ -14,6 +14,7 @@ pub mod panes;
 pub mod pickers;
 pub mod rows;
 pub mod theme;
+pub mod voice;
 pub mod ui;
 
 use rune::{App, AppSpec, Chrome};

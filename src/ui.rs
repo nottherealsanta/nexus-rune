@@ -54,6 +54,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::commands::palette(s, k, t, &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     notifications(s, k, t, &mut layer);
+    usage_popup(s, k, t, &mut layer);
     rune_kit::root(base, layer)
 }
 
@@ -779,7 +780,13 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         controls = controls.child(text(format!("{}{pct}", fmt::count(*used))).font(BASE.features("'tnum' 1")).color(t.muted).px(6.0).key("usage"));
     }
     let round = |key: &str| el().key(key.to_owned()).size(28.0, 28.0).radius(3.0).center().role("button");
-    controls = controls.child(round("mic").label("Dictate into composer").fill(t.raised).hover_fill(t.hover).child(glyph(&ic::MIC, 16.0, t.secondary)));
+    // Dictation: press to record, press again to stop and insert the transcript.
+    let recording = s.voice.recording.is_some();
+    let (mic_label, mic_color) = if recording { ("Stop dictation and insert", t.accent) } else { ("Dictate into composer", t.secondary) };
+    controls = controls.child(round("mic").label(mic_label)
+        .fill(if recording { t.selection } else { t.raised }).hover_fill(t.hover)
+        .child(glyph(&ic::MIC, 16.0, mic_color))
+        .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }));
     let send = if busy && empty {
         round("stop").label("Interrupt").fill(t.text).child(el().size(10.0, 10.0).radius(2.0).fill(t.canvas))
             .on_press(|s: &mut State| app::interrupt(s))
@@ -910,6 +917,48 @@ fn notifications(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .child(col().w_full().px(12.0).max_h(420.0).scroll(ScrollSpec::default()).child(list))
         .footer(footer)
         .build(k, layer);
+}
+
+/// Provider usage (`app.usage`): each provider's plan windows and when they reset.
+fn usage_popup(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    if !s.usage_open { return; }
+    let mut c = col().w_full().gap(10.0);
+    match &s.usage {
+        None => c = c.child(text("Reading provider usage…").font(BASE).color(t.muted).key("loading")),
+        Some(v) => {
+            for p in v["providers"].as_array().into_iter().flatten() {
+                let mut row_ = col().key(p["id"].as_str().unwrap_or_default().to_owned()).w_full().gap(4.0)
+                    .child(row().w_full().gap(8.0).center_y()
+                        .child(text(p["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text))
+                        .child(text(p["plan"].as_str().unwrap_or_default().to_owned()).font(META).color(t.muted).grow(1.0))
+                        .child(text(p["error"].as_str().map(str::to_owned).unwrap_or_default()).font(META).color(t.error)));
+                for w in p["windows"].as_array().into_iter().flatten() {
+                    let pct = w["used_percent"].as_f64().unwrap_or(0.0);
+                    let resets = w["resets_at"].as_f64().map(|r| fmt::until(r, s.now)).unwrap_or_default();
+                    let tone = if pct >= 90.0 { t.error } else if pct >= 70.0 { t.warning } else { t.success };
+                    row_ = row_.child(row().w_full().h(24.0).gap(8.0).center_y()
+                        .child(text(w["label"].as_str().unwrap_or_default().to_owned()).font(BASE).color(t.secondary).w(120.0))
+                        .child(el().key("bar").h(4.0).grow(1.0).radius(2.0).fill(t.panel)
+                            .child(el().h(4.0).radius(2.0).w_frac((pct / 100.0) as f32).fill(tone)))
+                        .child(text(format!("{pct:.0}%", )).font(META).color(t.text).w(44.0))
+                        .child(text(if resets.is_empty() { String::new() } else { format!("resets {resets}") }).font(META).color(t.muted)));
+                }
+                if !p["notes"].as_array().is_none_or(|n| n.is_empty()) {
+                    let notes: Vec<&str> = p["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    row_ = row_.child(text(notes.join(" · ")).font(META).color(t.muted).wrap());
+                }
+                c = c.child(row_);
+            }
+            if v["providers"].as_array().is_none_or(|a| a.is_empty()) { c = c.child(text("No usage reported.").font(BASE).color(t.muted)); }
+        }
+    }
+    let refresh = row().w_full().px(16.0).py(10.0).justify_end()
+        .child(el().h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Refresh")
+            .child(text("Refresh").font(BASE).color(t.secondary)).on_press(|s: &mut State| app::load_usage(s)));
+    rune_kit::Dialog::new("usage", "Provider usage").open(true).width(560.0).fit()
+        .on_close(|s: &mut State| s.usage_open = false)
+        .child(col().w_full().px(16.0).max_h(460.0).scroll(ScrollSpec::default()).child(c))
+        .footer(refresh).build(k, layer);
 }
 
 fn pretty(args: &str) -> String {

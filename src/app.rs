@@ -61,6 +61,10 @@ pub struct State {
     pub group_menu: Option<usize>,
     /// The Manager's state (`GET /api/manager`).
     pub manager: Option<Value>,
+    /// Provider usage (`GET /api/usage`) while the popup is open, and dictation's microphone.
+    pub usage: Option<Value>,
+    pub usage_open: bool,
+    pub voice: crate::voice::Voice,
     pub show_archived: bool,
     pub draft: TextEdit,
     pub sending: bool,
@@ -130,6 +134,9 @@ impl State {
             notifications_open: false,
             group_menu: None,
             manager: None,
+            usage: None,
+            usage_open: false,
+            voice: Default::default(),
             show_archived: false,
             draft: TextEdit::new(""),
             sending: false,
@@ -372,6 +379,44 @@ pub fn press_project(s: &mut State, id: String) {
 }
 
 /// Settings in the centre column (at a section), or back to the session.
+pub fn load_usage(s: &mut State) {
+    s.usage_open = true;
+    net::send(&s.handle, "GET", "/api/usage", None, |s: &mut State, r, _| match r {
+        Ok(v) => { s.usage = Some(v); s.model.bump(); }
+        Err(e) => s.notice = Some(format!("Usage: {e}")),
+    });
+}
+
+/// `voice.dictate`: the first press records, the next stops and transcribes into the composer.
+pub fn dictate(s: &mut State) {
+    if s.voice.busy { s.notice = Some("Transcribing…".into()); return; }
+    if let Some(rec) = s.voice.recording.take() {
+        let wav = crate::voice::wav(&rec);
+        if wav.len() <= 44 { return; }
+        s.voice.busy = true;
+        s.notice = Some("Transcribing…".into());
+        net::send_bytes(&s.handle, "POST", "/api/voice/transcribe".to_owned(), "audio/wav", wav, |s: &mut State, r, tx| {
+            s.voice.busy = false;
+            match r {
+                Ok(v) => {
+                    s.notice = None;
+                    if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+                        let sep = if s.draft.text.trim().is_empty() || s.draft.text.ends_with(' ') { "" } else { " " };
+                        s.draft.insert(&format!("{sep}{t}"));
+                        tx.focus("composer", true);
+                    }
+                }
+                Err(e) => s.notice = Some(format!("Transcription failed: {e}")),
+            }
+        });
+        return;
+    }
+    match crate::voice::start() {
+        Ok(rec) => { s.voice.recording = Some(rec); s.notice = Some("Listening… press the microphone again to insert the text.".into()); }
+        Err(e) => s.notice = Some(format!("Microphone: {e}")),
+    }
+}
+
 pub fn toggle_settings(s: &mut State, section: Option<&str>) {
     if s.centre == Centre::Settings && section.is_none() { s.centre = Centre::Session; return; }
     s.centre = Centre::Settings;

@@ -42,6 +42,16 @@ pub fn rel_time(secs: f64, now: f64) -> String {
     else { format!("{}w", (d / 604800.0).round()) }
 }
 
+/// A future moment's distance: `now`, `in 5m`, `in 2h`, `in 3d`.
+pub fn until(secs: f64, now: f64) -> String {
+    if !(secs.is_finite() && secs > 0.0) { return String::new(); }
+    let d = secs - now;
+    if d <= 30.0 { "now".into() }
+    else if d < 3600.0 { format!("in {}m", (d / 60.0).round()) }
+    else if d < 86400.0 { format!("in {}h", (d / 3600.0).round()) }
+    else { format!("in {}d", (d / 86400.0).round()) }
+}
+
 /// `0.4s`, `12s`, `1m 05s`, `1h 02m`.
 pub fn duration(s: f64) -> String {
     let s = if s.is_finite() && s >= 0.0 { s } else { 0.0 };
@@ -97,6 +107,8 @@ mod tests {
         assert_eq!(count(4938), "4.9K");
         assert_eq!(rel_time(100.0, 110.0), "now");
         assert_eq!(rel_time(100.0, 100.0 + 1800.0), "30m");
+        assert_eq!(until(100.0 + 300.0, 100.0), "in 5m");
+        assert_eq!(until(100.0 + 5.0, 100.0), "now");
         assert_eq!(home_path("/Users/a/repos/x", "/Users/a"), "~/repos/x");
         assert_eq!(plural(2, "search"), "2 searches");
         assert_eq!(plural(1, "thought"), "1 thought");
