@@ -269,6 +269,9 @@ pub struct GitChange {
 pub struct Git {
     pub project: Option<String>,
     pub selected: Option<String>,
+    pub worktree: Option<String>,
+    pub worktrees: Vec<(String, String)>,
+    pub worktree_picker: bool,
     pub data: Option<Result<(String, String, Vec<GitChange>), String>>,
     pub open: HashSet<String>,
     /// The checkout's branches and the remote a first push would set as upstream (`GET …/git`).
@@ -289,7 +292,8 @@ fn in_group(c: &GitChange, g: &str) -> bool {
 /// `git.stage` / `git.unstage` on one path, then read the pane again.
 pub fn git_action(s: &mut State, action: &'static str, path: String) {
     let Some(project) = s.project.clone() else { return };
-    let body = serde_json::json!({"action": action, "paths": [path]});
+    let mut body = serde_json::json!({"action": action, "paths": [path]});
+    if let Some(w) = &s.git.worktree { body["worktree"] = serde_json::json!(w); }
     net::send_keyed(&s.handle, "POST", format!("/api/project/{project}/git/action"), Some(body), |s: &mut State, r, _| {
         if let Err(e) = r { s.notice = Some(format!("Git failed: {e}")); }
         load_git(s);
@@ -299,8 +303,19 @@ pub fn git_action(s: &mut State, action: &'static str, path: String) {
 pub fn load_git(s: &mut State) {
     let Some(project) = s.project.clone() else { return };
     if s.git.project.as_deref() != Some(project.as_str()) { s.git = Git { project: Some(project.clone()), ..Git::default() }; }
-    net::send(&s.handle, "GET", format!("/api/project/{project}/git"), None, move |s: &mut State, r, _| {
-        if s.git.project.as_deref() != Some(project.as_str()) { return; }
+    let listing_project = project.clone();
+    net::send(&s.handle, "GET", format!("/api/project/{project}/worktrees"), None, move |s: &mut State, r, _| {
+        if s.git.project.as_deref() != Some(listing_project.as_str()) { return; }
+        if let Ok(v) = r { s.git.worktrees = v["worktrees"].as_array().into_iter().flatten().filter_map(|w| {
+            let path = w["path"].as_str()?.to_owned();
+            let branch = w["branch"].as_str().unwrap_or("detached");
+            Some((path.clone(), format!("{} · {branch}", path.trim_end_matches('/').rsplit('/').next().unwrap_or(&path))))
+        }).collect(); }
+    });
+    let worktree = s.git.worktree.clone();
+    let query = worktree.as_ref().map(|w| format!("?worktree={}", encode(w))).unwrap_or_default();
+    net::send(&s.handle, "GET", format!("/api/project/{project}/git{query}"), None, move |s: &mut State, r, _| {
+        if s.git.project.as_deref() != Some(project.as_str()) || s.git.worktree != worktree { return; }
         if let Ok(v) = &r {
             s.git.branches = v["branches"].as_array().into_iter().flatten().filter_map(|b| Some(crate::git_actions::Branch {
                 name: b["name"].as_str()?.to_owned(), local: b["local"].as_bool().unwrap_or(false), current: b["current"].as_bool().unwrap_or(false) })).collect();
@@ -330,6 +345,19 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
             let act = |label: &'static str, id: &'static str| el().key(id).h(24.0).px(8.0).radius(3.0).center().hover_fill(t.hover).role("button").label(label).help(label)
                 .child(text(label).font(META).color(t.secondary))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, id, tx));
+            if !s.git.worktrees.is_empty() {
+                c = c.child(row().key("worktree-selector").w_full().h(26.0).px(8.0).center_y().hover_fill(t.hover).role("button").label("Select worktree")
+                    .child(text(format!("Worktree: {folder} ▾")).font(BASE).color(t.secondary))
+                    .on_press(|s: &mut State| s.git.worktree_picker = !s.git.worktree_picker));
+                if s.git.worktree_picker {
+                    for (path, label) in &s.git.worktrees {
+                        let path = path.clone();
+                        c = c.child(row().key(format!("worktree:{path}")).w_full().h(26.0).px(12.0).center_y().hover_fill(t.hover).role("button").label(label.clone())
+                            .child(text(label.clone()).font(BASE).color(t.secondary))
+                            .on_press(move |s: &mut State| { s.git.worktree = Some(path.clone()); s.git.worktree_picker = false; s.git.selected = None; s.git.data = None; load_git(s); }));
+                    }
+                }
+            }
             c = c.child(row().key("branch").w_full().px(8.0).pb(4.0).gap(6.0).center_y()
                     .child(row().key("branch-name").grow(1.0).shrink().min_w(0.0).h(24.0).center_y().radius(3.0).hover_fill(t.hover).role("button").label("Switch branch")
                         .child(text(format!("{folder} · {branch}")).font(BASE).color(t.text).truncate())
@@ -378,7 +406,7 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
                                 .child(el().key("act").size(22.0, 22.0).center().radius(3.0).hover_fill(t.row_selected).role("button").label(crate::rows::capitalise(action)).help(crate::rows::capitalise(action))
                                     .child(text(if action == "stage" { "+" } else { "−" }).font(BASE).color(t.muted))
                                     .on_press(move |s: &mut State| git_action(s, action, act_path.clone())))
-                                .on_press(move |s: &mut State| { s.git.selected = Some(open_path.clone()); crate::layout::open(s, crate::layout::Tab::Diff(open_path.clone())); }));
+                                .on_press(move |s: &mut State| { s.git.selected = Some(open_path.clone()); crate::layout::open(s, crate::layout::Tab::Diff(open_path.clone(), s.git.worktree.clone())); }));
                         }
                     }
                 }

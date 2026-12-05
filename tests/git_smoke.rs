@@ -12,6 +12,7 @@ struct Seen {
     /// `METHOD path`, the lower-cased head, and the body.
     requests: Vec<(String, String, String)>,
     conflict_once: bool,
+    conflict_seen: bool,
 }
 
 fn json(path: &str) -> Option<String> {
@@ -23,7 +24,8 @@ fn json(path: &str) -> Option<String> {
         "/api/model" => r#"{"models":[]}"#.into(),
         "/api/config" => r#"{"values":{},"revision":"rev1"}"#.into(),
         "/api/manager" => r#"{"enabled":false}"#.into(),
-        "/api/project/p1/worktrees" => r#"{"worktrees":[]}"#.into(),
+        "/api/project/p1/worktrees" => r#"{"worktrees":[{"path":"/tmp/nexus-rune-git","branch":"main","main":true},{"path":"/tmp/feature","branch":"feature","main":false}]}"#.into(),
+        "/api/project/p1/git/diff" => r#"{"staged":"","unstaged":"feature diff"}"#.into(),
         "/api/project/p1/git" => r#"{"worktree":"/tmp/nexus-rune-git","branch":"main","changes":[{"path":"a.txt","status":"M ","staged":true,"unstaged":false,"added":2,"removed":1}],
             "branches":[{"name":"main","local":true,"current":true},{"name":"feature","local":true,"current":false},{"name":"origin/main","local":false,"current":false}],"push_upstream":null}"#.into(),
         "/api/project/p1/git/live" => r#"{"working":[{"id":"s3","title":"Needs approval"}],"idle":[]}"#.into(),
@@ -51,8 +53,14 @@ fn answer(mut conn: TcpStream, seen: Arc<Mutex<Seen>>) {
     guard.requests.push((format!("{method} {path}"), head.to_ascii_lowercase(), body.to_owned()));
     if path == "/api/project/p1/git/action" && guard.conflict_once {
         guard.conflict_once = false;
+        guard.conflict_seen = true;
         let b = r#"{"error":"new sessions","code":"worktree_live"}"#;
         let _ = write!(conn, "HTTP/1.1 409 Conflict\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", b.len(), b);
+        return;
+    }
+    if path == "/api/project/p1/git/live" && guard.conflict_seen {
+        let b = r#"{"working":[{"id":"s4","title":"New worker"}],"idle":[]}"#;
+        let _ = write!(conn, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", b.len(), b);
         return;
     }
     drop(guard);
@@ -142,5 +150,19 @@ fn live_conflict_reasks_before_retry_with_a_new_key() {
     assert_eq!(reqs.iter().filter(|r| r.0 == "GET /api/project/p1/git/live").count(), 2);
     let posts: Vec<_> = reqs.iter().filter(|r| r.0 == "POST /api/project/p1/git/action").collect();
     assert_eq!(posts.len(), 2);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&posts[1].2).unwrap()["confirmed_live"], serde_json::json!(["s4"]));
     assert_ne!(posts[0].1.lines().find(|l| l.starts_with("idempotency-key:")), posts[1].1.lines().find(|l| l.starts_with("idempotency-key:")));
+}
+
+#[test]
+fn selected_worktree_drives_status_diff_and_actions() {
+    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":4.0,"type":"tap","key":"worktree-selector"},{"t":4.8,"type":"tap","key":"worktree:/tmp/feature"},{"t":5.8,"type":"tap","key":"folder-./"},{"t":6.7,"type":"tap","key":"Staged-a.txt"},{"t":7.7,"type":"tap","key":"git.discard"},{"t":9.0,"type":"tap","key":"ok"}]"#;
+    let (_, reqs) = run("git-worktree", script, "11");
+    let paths: Vec<_> = reqs.iter().map(|r| r.0.as_str()).collect();
+    assert!(paths.iter().any(|p| p.starts_with("GET /api/project/p1/git?worktree=%2Ftmp%2Ffeature")), "{paths:?}");
+    assert!(paths.iter().any(|p| p.starts_with("GET /api/project/p1/git/diff?path=a.txt&worktree=%2Ftmp%2Ffeature")), "{paths:?}");
+    assert!(paths.iter().any(|p| p.starts_with("GET /api/project/p1/git/live?worktree=%2Ftmp%2Ffeature")), "{paths:?}");
+    let post = reqs.iter().find(|r| r.0 == "POST /api/project/p1/git/action").expect("discard sent");
+    let b: serde_json::Value = serde_json::from_str(&post.2).unwrap();
+    assert_eq!(b["worktree"], "/tmp/feature");
 }

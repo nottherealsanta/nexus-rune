@@ -16,7 +16,7 @@ pub enum Tab {
     /// A project file, by path relative to the project.
     File(String),
     /// A Git change, by path.
-    Diff(String),
+    Diff(String, Option<String>),
     /// A Core terminal (docs/terminals.md), by id.
     Terminal(String),
 }
@@ -500,7 +500,7 @@ fn follow(s: &mut State) {
     match s.layout.focused().active_tab().cloned() {
         Some(Tab::Session(id)) => app::select_session(s, id),
         Some(Tab::File(path)) => { if !s.docs.files.contains_key(&path) { load_file(s, path); } }
-        Some(Tab::Diff(path)) => load_diff(s, path),
+        Some(Tab::Diff(path, worktree)) => load_diff(s, path, worktree),
         Some(Tab::Terminal(_)) => {}
         None => s.model.select(None),
     }
@@ -653,12 +653,15 @@ pub fn load_file(s: &mut State, path: String) {
     });
 }
 
-pub fn load_diff(s: &mut State, path: String) {
+pub fn diff_key(path: &str, worktree: Option<&str>) -> String { format!("{}\0{path}", worktree.unwrap_or("")) }
+
+pub fn load_diff(s: &mut State, path: String, worktree: Option<String>) {
     let Some(project) = s.project.clone() else { return };
-    let q = format!("/api/project/{project}/git/diff?path={}", crate::panes::encode(&path));
+    let mut q = format!("/api/project/{project}/git/diff?path={}", crate::panes::encode(&path));
+    if let Some(w) = &worktree { q.push_str(&format!("&worktree={}", crate::panes::encode(w))); }
     net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
         let st = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
-        s.docs.diffs.insert(path, r.map(|v| (st(&v, "staged"), st(&v, "unstaged"))));
+        s.docs.diffs.insert(diff_key(&path, worktree.as_deref()), r.map(|v| (st(&v, "staged"), st(&v, "unstaged"))));
         s.model.bump();
     });
 }
