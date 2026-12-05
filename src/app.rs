@@ -107,6 +107,10 @@ pub struct State {
     pub settings_data: HashMap<&'static str, Value>,
     pub settings_text: HashMap<String, TextEdit>,
     pub settings_confirm: Option<String>,
+    pub provider_detail: Option<String>,
+    pub provider_key: TextEdit,
+    pub provider_keying: bool,
+    pub provider_logins: HashMap<String, Value>,
     pub saved_prefs: String,
     pub palette: Option<crate::commands::Palette>,
     pub rename: Option<(String, TextEdit)>,
@@ -178,6 +182,10 @@ impl State {
             settings_data: HashMap::new(),
             settings_text: HashMap::new(),
             settings_confirm: None,
+            provider_detail: None,
+            provider_key: TextEdit::new(""),
+            provider_keying: false,
+            provider_logins: HashMap::new(),
             saved_prefs: String::new(),
             palette: None,
             rename: None,
@@ -234,7 +242,7 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     crate::settings::save_changed_prefs(s);
     let n = fmt::now();
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
-    if n.floor() != s.now.floor() { s.now = n; return true; }
+    if n.floor() != s.now.floor() { s.now = n; crate::settings::poll_provider(s); return true; }
     false
 }
 
@@ -271,6 +279,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             if let Applied::Resync(_) = s.model.apply(&v) { s.resync.store(true, Ordering::SeqCst); }
             let ty = v.get("type").and_then(Value::as_str).unwrap_or("");
             if ty == "voice.progress" || ty == "browser.install" { crate::settings::refresh_status(s, ty); }
+            if ty == "provider.login" { crate::settings::provider_event(s, &v); }
             let owner = v.get("session_id").and_then(Value::as_str);
             if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); }
             // Sessions shown in other groups follow their messages too.

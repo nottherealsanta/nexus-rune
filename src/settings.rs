@@ -154,6 +154,124 @@ pub fn load(s: &mut State) {
     net::send(&s.handle, "GET", format!("/api/agent?project={project}"), None, |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert("agents", v); init_agent_text(s); } });
 }
 
+fn reload_providers(s: &mut State) {
+    net::send(&s.handle, "GET", "/api/provider", None, |s: &mut State, r, _| {
+        if let Ok(v) = r { s.settings_data.insert("provider", v); }
+    });
+}
+
+pub fn poll_provider(s: &mut State) {
+    let Some(id) = s.provider_detail.clone() else { return };
+    if s.provider_logins.get(&id).and_then(|v| v["status"].as_str()) != Some("pending") { return; }
+    net::send(&s.handle, "GET", format!("/api/provider/{id}/login"), None, move |s: &mut State, r, _| {
+        if let Ok(v) = r {
+            if matches!(v["status"].as_str(), Some("connected" | "signed_out")) { reload_providers(s); }
+            s.provider_logins.insert(id, v);
+        }
+    });
+}
+
+pub fn provider_event(s: &mut State, event: &Value) {
+    if let Some(data) = event.get("data") {
+        if let Some(id) = data["provider"].as_str() { s.provider_logins.insert(id.to_owned(), data.clone()); }
+        if matches!(data["status"].as_str(), Some("connected" | "signed_out")) { reload_providers(s); }
+    }
+}
+
+fn provider_login(s: &mut State, id: &str, method: &str, key: Option<String>) {
+    let id = id.to_owned();
+    let mut body = json!({"method": method});
+    if let Some(key) = key { body["api_key"] = json!(key); }
+    s.provider_key = rune::TextEdit::new("");
+    s.provider_keying = false;
+    net::send(&s.handle, "POST", format!("/api/provider/{id}/login"), Some(body), move |s: &mut State, r, _| {
+        match r {
+            Ok(v) => { s.provider_logins.insert(id.clone(), v); reload_providers(s); }
+            Err(e) => { s.provider_logins.insert(id.clone(), json!({"status":"failed", "message":e})); }
+        }
+    });
+}
+
+fn provider_disconnect(s: &mut State, id: &str) {
+    let id = id.to_owned();
+    net::send(&s.handle, "DELETE", format!("/api/provider/{id}/login"), None, move |s: &mut State, r, _| {
+        match r { Ok(_) => { s.provider_logins.remove(&id); reload_providers(s); }, Err(e) => s.notice = Some(e) }
+    });
+}
+
+fn open_provider(s: &mut State, id: String) {
+    s.provider_detail = Some(id.clone());
+    s.provider_keying = false;
+    s.provider_key = rune::TextEdit::new("");
+    net::send(&s.handle, "GET", format!("/api/provider/{id}/login"), None, move |s: &mut State, r, _| {
+        if let Ok(v) = r { s.provider_logins.insert(id, v); }
+    });
+}
+
+fn provider_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut State) + 'static) -> El {
+    el().key(key).h(30.0).px(10.0).center().border(1.0, t.border).hover_fill(t.hover).role("button").label(label.clone())
+        .child(text(label).font(BASE).color(t.text)).on_press(on)
+}
+
+fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
+    let id = p["id"].as_str().unwrap_or_default();
+    let login = s.provider_logins.get(id);
+    let pending = login.and_then(|v| v["status"].as_str()) == Some("pending");
+    let mut c = col().w_full().gap(8.0).px(12.0).py(8.0)
+        .child(text(p["label"].as_str().unwrap_or(id).to_owned()).font(BASE_MED).color(t.text))
+        .child(text(if pending { "Sign-in pending · waiting for you" } else if p["connected"] == true { "Connected" } else { "Not connected" }).font(BASE).color(t.secondary));
+    if let Some(note) = p["note"].as_str() { c = c.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
+    if let Some(msg) = login.and_then(|v| v["message"].as_str()) { c = c.child(text(msg.to_owned()).font(META).color(t.secondary).wrap()); }
+    if let Some(url) = login.filter(|_| pending).and_then(|v| v["verification_uri"].as_str()) {
+        let url = url.to_owned();
+        let open = url.clone();
+        c = c.child(el().key("provider-open-url").role("button").label("Open sign-in link").child(text(url).font(BASE).color(t.text).wrap())
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| { if let Err(e) = tx.open_url(&open) { s.notice = Some(e.to_string()); } }));
+    }
+    if let Some(code) = login.filter(|_| pending).and_then(|v| v["user_code"].as_str()) {
+        let code = code.to_owned();
+        let copy = code.clone();
+        c = c.child(row().gap(8.0).child(text(format!("Code: {code}")).font(BASE_MED).color(t.text))
+            .child(el().role("button").label("Copy code").child(text("Copy").font(BASE).color(t.text)).on_press_tx(move |_: &mut State, tx: &mut Tx| tx.copy(copy.clone()))));
+    }
+    if pending || p["connected"] == true {
+        let id = id.to_owned();
+        let label = if pending { "Cancel sign-in" } else { "Disconnect" };
+        let users: Vec<String> = ["agents.models", "agents.fallbacks"].iter()
+            .filter_map(|path| config_value(s, path).and_then(Value::as_object))
+            .flat_map(|m| m.iter()).filter(|(_, refs)| refs.as_array().is_some_and(|a| a.iter().filter_map(Value::as_str).any(|r| r.split('/').next() == Some(id.as_str()))))
+            .map(|(name, _)| name.clone()).collect();
+        let confirm = format!("provider-disconnect:{id}");
+        if !pending && !users.is_empty() && s.settings_confirm.as_deref() == Some(confirm.as_str()) {
+            c = c.child(text(format!("Models for {} stay in their lists and are skipped while this provider is disconnected.", users.join(", "))).font(META).color(t.muted).wrap())
+                .child(provider_button("Confirm disconnect".into(), "provider-confirm-disconnect".into(), t, move |s| { s.settings_confirm = None; provider_disconnect(s, &id); }));
+        } else {
+            c = c.child(provider_button(label.into(), "provider-disconnect".into(), t, move |s| {
+                if !pending && !users.is_empty() { s.settings_confirm = Some(confirm.clone()); } else { provider_disconnect(s, &id); }
+            }));
+        }
+    } else if s.provider_keying {
+        let save_id = id.to_owned();
+        let submit_id = save_id.clone();
+        c = c.child(TextInput::new(&s.provider_key).secure().label("API key").text_style(BASE)
+            .on_edit(|s: &mut State| &mut s.provider_key)
+            .on_submit(move |s: &mut State, _| { let key = s.provider_key.text.clone(); provider_login(s, &submit_id, "api_key", Some(key)); }).build(k).key("provider-key").w_full())
+            .child(provider_button("Save key".into(), "provider-key-save".into(), t, move |s| { let key = s.provider_key.text.clone(); provider_login(s, &save_id, "api_key", Some(key)); }));
+        c = c.child(provider_button("Cancel".into(), "provider-key-cancel".into(), t, |s| { s.provider_key = rune::TextEdit::new(""); s.provider_keying = false; }));
+    } else {
+        for method in p["methods"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let method = method.to_owned();
+            let id = id.to_owned();
+            let label = if method == "api_key" { "Add API key".to_owned() } else { format!("Sign in ({method})") };
+            c = c.child(provider_button(label, format!("provider-method-{method}"), t, move |s| {
+                if method == "api_key" { s.provider_keying = true; s.provider_key = rune::TextEdit::new(""); }
+                else { provider_login(s, &id, &method, None); }
+            }));
+        }
+    }
+    c.child(provider_button("Close".into(), "provider-close".into(), t, |s| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); }))
+}
+
 fn init_agent_text(s: &mut State) {
     if s.config.is_none() { return; }
     let names: Vec<String> = s.settings_data.get("agents").and_then(|v| v["agents"].as_array()).into_iter().flatten()
@@ -421,14 +539,20 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     let mut c = col().w_full().gap(4.0);
     match id {
         "providers" => {
+            if let Some(id) = &s.provider_detail {
+                if let Some(p) = s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().find(|p| p["id"] == *id) {
+                    return provider_detail(s, p, k, t);
+                }
+            }
             for p in s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten() {
                 let on = p["connected"].as_bool().unwrap_or(false);
-                let methods = p["methods"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
-                c = c.child(row().key(p["id"].as_str().unwrap_or_default().to_owned()).w_full().px(12.0).py(10.0).gap(10.0).center_y()
+                let id = p["id"].as_str().unwrap_or_default().to_owned();
+                c = c.child(row().key(id.clone()).w_full().px(12.0).py(10.0).gap(10.0).center_y().role("button").label(format!("{} connection", p["label"].as_str().unwrap_or_default()))
                     .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
                     .child(text(if on { "●" } else { "○" }).font(BASE).color(if on { t.success } else { t.faint }))
                     .child(text(p["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text).grow(1.0))
-                    .child(text(if on { "connected".to_owned() } else { format!("sign in: nexus login {} ({methods})", p["id"].as_str().unwrap_or("")) }).font(META).color(t.muted)));
+                    .child(text(if on { "connected" } else { "not connected" }).font(META).color(t.muted))
+                    .on_press(move |s: &mut State| open_provider(s, id.clone())));
             }
         }
         "agents" => {
