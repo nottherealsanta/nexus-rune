@@ -124,7 +124,7 @@ pub struct State {
 
 impl State {
     pub fn new(handle: AppHandle<State>) -> State {
-        State {
+        let mut state = State {
             model: Model::default(),
             conn: Conn::Connecting,
             handle,
@@ -182,7 +182,9 @@ impl State {
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),
             stream_id: None,
-        }
+        };
+        crate::settings::restore_prefs(&mut state);
+        state
     }
 
     /// The phone client is showing (the window is phone-width): commands and keys stay off desktop surfaces.

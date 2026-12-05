@@ -15,6 +15,64 @@ use crate::ui::{BASE, BASE_MED, META};
 
 const TITLE: rune::TextStyle = rune::TextStyle::new(16.0, 600.0).lh(22.0);
 
+#[derive(Default, serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+#[serde(default)]
+struct ClientPrefs {
+    dark: Option<bool>,
+    left_open: Option<bool>,
+    show_archived: Option<bool>,
+    all_projects: Option<bool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn prefs_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".nexus-rune-prefs.json"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_prefs() -> Option<String> { std::fs::read_to_string(prefs_path()?).ok() }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_prefs(value: &str) -> Result<(), String> {
+    std::fs::write(prefs_path().ok_or("HOME is not set")?, value).map_err(|e| e.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn storage_call(method: &str, args: &[wasm_bindgen::JsValue]) -> Option<wasm_bindgen::JsValue> {
+    use wasm_bindgen::{JsCast, JsValue};
+    let storage = js_sys::Reflect::get(&web_sys::window()?, &JsValue::from_str("localStorage")).ok()?;
+    let function: js_sys::Function = js_sys::Reflect::get(&storage, &JsValue::from_str(method)).ok()?.dyn_into().ok()?;
+    let array = js_sys::Array::new();
+    for arg in args { array.push(arg); }
+    function.apply(&storage, &array).ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_prefs() -> Option<String> {
+    storage_call("getItem", &["nexus.rune.prefs".into()])?.as_string()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_prefs(value: &str) -> Result<(), String> {
+    storage_call("setItem", &["nexus.rune.prefs".into(), value.into()]).ok_or_else(|| "Browser storage is unavailable".to_owned())?;
+    Ok(())
+}
+
+pub fn restore_prefs(s: &mut State) {
+    let Some(p) = read_prefs().and_then(|v| serde_json::from_str::<ClientPrefs>(&v).ok()) else { return };
+    s.dark = p.dark;
+    s.left_open = p.left_open.unwrap_or(s.left_open);
+    s.show_archived = p.show_archived.unwrap_or(s.show_archived);
+    s.phone.all_projects = p.all_projects.unwrap_or(s.phone.all_projects);
+}
+
+fn save_prefs(s: &mut State) {
+    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), show_archived: Some(s.show_archived), all_projects: Some(s.phone.all_projects) };
+    if let Err(e) = serde_json::to_string(&p).map_err(|e| e.to_string()).and_then(|v| write_prefs(&v)) {
+        s.notice = Some(format!("Could not save client preferences: {e}"));
+    }
+}
+
 /// The Core config path behind a core-scope row.
 fn config_path(id: &str) -> Option<&'static str> {
     Some(match id {
@@ -95,6 +153,9 @@ fn set(s: &mut State, id: &str, value: &str) {
             let v = match value { "on" => json!(true), "off" => json!(false), x => json!(x) };
             app::set_config(s, path, v);
         },
+    }
+    if matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.show_archived" | "appearance.session_scope") {
+        save_prefs(s);
     }
 }
 
@@ -344,5 +405,12 @@ mod tests {
         assert_eq!(config_path("manager.enabled"), Some("manager.enabled"));
         assert_eq!(config_path("appearance.theme"), None);
         assert_eq!(config_path("not.a.row"), None);
+    }
+
+    #[test]
+    fn client_prefs_round_trip_and_accept_missing_fields() {
+        let p = ClientPrefs { dark: Some(true), left_open: Some(false), show_archived: Some(true), all_projects: Some(true) };
+        assert_eq!(serde_json::from_str::<ClientPrefs>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
+        assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());
     }
 }
