@@ -796,7 +796,7 @@ mod tests {
     #[test]
     fn desktop_surfaces_are_unreachable_but_session_interactions_stay() {
         for id in ["terminal.open", "inspector.open", "file.open", "session.resources", "project.overview", "palette.open", "layout.split_right",
-            "layout.tab_close", "layout.group_menu", "recorder.open", "git.refresh", "sidebar.tab.files", "app.usage", "notifications.open"] {
+            "layout.tab_close", "layout.group_menu", "recorder.open", "git.refresh", "sidebar.tab.files", "app.usage", "notifications.open", "app.onboarding"] {
             assert!(desktop_only(id), "{id}");
         }
         for id in ["session.new", "session.interrupt", "model.change", "agent.change", "session.rename", "session.archive", "app.settings", "nav.back"] {
