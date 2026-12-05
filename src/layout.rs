@@ -10,7 +10,7 @@ use crate::app::{self, State};
 use crate::model::View;
 use crate::net;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Tab {
     Session(String),
     /// A project file, by path relative to the project.
@@ -21,7 +21,7 @@ pub enum Tab {
     Terminal(String),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Group {
     pub id: u32,
     pub tabs: Vec<Tab>,
@@ -33,7 +33,7 @@ impl Group {
 }
 
 /// The layout tree: a leaf group or a row/column split with children and ratios (summing to 1).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Node {
     Group(u32),
     Split { id: u32, row: bool, children: Vec<Node>, ratios: Vec<f32> },
@@ -57,7 +57,7 @@ pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
 pub const MIN_W: f32 = 200.0;
 pub const MIN_H: f32 = 120.0;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Layout {
     /// Every group, in tree order (pre-order), so existing tab code can walk them.
     pub groups: Vec<Group>,
@@ -71,6 +71,48 @@ impl Default for Layout {
 }
 
 impl Layout {
+    /// Restore only structurally sound trees. Untrusted storage must not be able to create
+    /// dangling groups, duplicate IDs, invalid ratios, or colliding future IDs.
+    pub fn from_saved(text: &str) -> Option<Self> {
+        let mut l: Self = serde_json::from_str(text).ok()?;
+        let mut ids = std::collections::HashSet::new();
+        fn valid(n: &Node, ids: &mut std::collections::HashSet<u32>) -> bool {
+            match n {
+                Node::Group(id) => *id > 0 && ids.insert(*id),
+                Node::Split { id, children, ratios, .. } => {
+                    *id > 0 && ids.insert(*id) && children.len() >= 2 && children.len() == ratios.len()
+                        && ratios.iter().all(|r| r.is_finite() && *r > 0.0)
+                        && children.iter().all(|c| valid(c, ids))
+                }
+            }
+        }
+        if !valid(&l.root, &mut ids) { return None; }
+        let group_ids = groups_of(&l.root);
+        if l.groups.len() != group_ids.len() || l.groups.iter().any(|g| !group_ids.contains(&g.id))
+            || l.groups.iter().map(|g| g.id).collect::<std::collections::HashSet<_>>().len() != l.groups.len() {
+            return None;
+        }
+        for g in &mut l.groups {
+            if g.active.is_some_and(|i| i >= g.tabs.len()) { g.active = if g.tabs.is_empty() { None } else { Some(0) }; }
+        }
+        l.next_id = l.next_id.max(ids.iter().copied().max()?.checked_add(1)?);
+        l.root = normalize(l.root);
+        l.refresh();
+        Some(l)
+    }
+
+    /// Remove unavailable tabs, repair active tabs, and collapse empty split leaves.
+    pub fn retain_tabs(&mut self, mut exists: impl FnMut(&Tab) -> bool) {
+        for g in &mut self.groups {
+            let active = g.active_tab().cloned();
+            g.tabs.retain(|t| exists(t));
+            g.active = active.and_then(|a| g.tabs.iter().position(|t| *t == a))
+                .or_else(|| (!g.tabs.is_empty()).then_some(0));
+        }
+        let empty: Vec<_> = self.groups.iter().filter(|g| g.tabs.is_empty()).map(|g| g.id).collect();
+        for id in empty { if self.groups.len() > 1 { self.remove_group(id); } }
+    }
+
     pub fn root(&self) -> &Node { &self.root }
     pub fn focus_id(&self) -> u32 { self.focus }
     pub fn focused(&self) -> &Group { self.group(self.focus).unwrap_or(&self.groups[0]) }
@@ -458,6 +500,13 @@ pub struct Docs {
 
 /// Open a tab in the focused group (or show it where it already is there) and make it active.
 pub fn open(s: &mut State, tab: Tab) {
+    if let Tab::Session(id) = &tab {
+        if let Some(session) = s.model.sessions.get(id) {
+            let project = session.project_id.clone();
+            let directory = if session.directory.is_empty() { s.model.projects.get(&project).map(|p| p.path.clone()).unwrap_or_default() } else { session.directory.clone() };
+            crate::layout_store::switch(s, &project, &directory);
+        }
+    }
     s.centre = app::Centre::Session;
     let g = s.layout.focused_mut();
     let at = match g.tabs.iter().position(|t| *t == tab) {
@@ -496,7 +545,7 @@ pub fn focus_group(s: &mut State, group: u32) {
 
 /// The focused tab decides what is selected: a session tab selects its session (and loads it); a
 /// file or diff tab reads its text. A group without tabs is the new-session view.
-fn follow(s: &mut State) {
+pub(crate) fn follow(s: &mut State) {
     match s.layout.focused().active_tab().cloned() {
         Some(Tab::Session(id)) => app::select_session(s, id),
         Some(Tab::File(path)) => { if !s.docs.files.contains_key(&path) { load_file(s, path); } }
@@ -510,6 +559,7 @@ fn follow(s: &mut State) {
     s.peers.retain(|id, _| s.layout.groups.iter().any(|g| g.active_tab() == Some(&Tab::Session(id.clone()))));
     crate::terminal::sync(s);
     crate::editor::forget_unused(s);
+    crate::layout_store::save(s);
 }
 
 /// Close a tab; an emptied group closes too unless it is the last. A terminal tab ends its terminal (asking
@@ -644,9 +694,13 @@ fn load_peer(s: &mut State, id: String) {
 
 pub fn load_file(s: &mut State, path: String) {
     let Some(project) = s.project.clone() else { return };
+    let generation = crate::layout_store::generation(s);
     let mut q = format!("/api/project/{project}/file?path={}", crate::panes::encode(&path));
     if let Some(sid) = s.model.selected() { q.push_str(&format!("&session={sid}")); }
     net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
+        if crate::layout_store::generation(s) != generation || s.project.as_ref() != Some(&project)
+            || !s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::File(path.clone())))
+            || s.editor.bufs.get(&path).is_some_and(|b| b.dirty()) { return; }
         crate::editor::loaded(s, path.clone(), &r);
         s.docs.files.insert(path, r.map(|v| v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned()));
         s.model.bump();
@@ -679,6 +733,31 @@ mod tests {
     }
 
     fn group_ids(l: &Layout) -> Vec<u32> { l.groups.iter().map(|g| g.id).collect() }
+
+    #[test]
+    fn saved_layout_round_trip_and_prune() {
+        let mut l = Layout::default();
+        set_group(&mut l, 1, tabs(2), 1);
+        let second = l.split_with(1, Zone::Right, vec![Tab::File("a.txt".into())]).unwrap();
+        l.split_with(second, Zone::Bottom, vec![Tab::Terminal("gone".into())]).unwrap();
+        let text = serde_json::to_string(&l).unwrap();
+        let mut restored = Layout::from_saved(&text).unwrap();
+        assert_eq!(restored.focus_id(), l.focus_id());
+        assert_eq!(restored.groups.len(), 3);
+        restored.retain_tabs(|t| !matches!(t, Tab::Terminal(_)));
+        assert_eq!(restored.groups.len(), 2);
+        assert!(restored.group(second).is_some());
+        assert_eq!(restored.group(1).unwrap().active_tab(), Some(&Tab::Session("s1".into())));
+    }
+
+    #[test]
+    fn saved_layout_rejects_dangling_and_duplicate_groups() {
+        let mut l = Layout::default();
+        l.groups.push(Group { id: 1, ..Group::default() });
+        assert!(Layout::from_saved(&serde_json::to_string(&l).unwrap()).is_none());
+        l.groups.clear();
+        assert!(Layout::from_saved(&serde_json::to_string(&l).unwrap()).is_none());
+    }
 
     #[test]
     fn split_nests_rows_and_columns_and_keeps_focus() {

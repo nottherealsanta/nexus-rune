@@ -88,7 +88,7 @@ fn run(name: &str, script: &str, at: &str) -> (Vec<serde_json::Value>, Vec<(Stri
     let (tree, snap, file) = (dir.join("tree.json"), dir.join("shot.png"), dir.join("script.json"));
     std::fs::write(&file, script).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune")).args(["--realtime", "--at", at, "--size", "1200x800", "--snap"]).arg(&snap)
-        .arg("--tree").arg(&tree).arg("--script").arg(&file).env("NEXUS_URL", &url).env_remove("NEXUS10_HOME").output().unwrap();
+        .arg("--tree").arg(&tree).arg("--script").arg(&file).env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     if let Ok(keep) = std::env::var("NEXUS_RUNE_SNAP_DIR") {
         let _ = std::fs::create_dir_all(&keep);

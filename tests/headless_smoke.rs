@@ -97,6 +97,40 @@ fn edit_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+fn layout_file_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/project/p1/files") | Some("/api/project/p1/file") => edit_body(path, d),
+        _ => phone_body(path, d),
+    }
+}
+
+fn layout_missing_file_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/project/p1/file") { None } else { layout_file_body(path, d) }
+}
+
+fn layout_terminal_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/terminal") => Some(r#"[{"id":"live","status":"running"}]"#.into()),
+        Some("/api/terminal/live/attach") => Some(r#"{"attachment_id":"a1"}"#.into()),
+        Some("/api/terminal/live/stream") => Some("{}".into()),
+        _ => phone_body(path, d),
+    }
+}
+
+fn layout_worktree_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/project/p1/worktrees") => Some(r#"{"worktrees":[{"path":"/tmp/nexus-rune-smoke","main":true},{"path":"/tmp/linked-worktree","main":false}]}"#.into()),
+        Some("/api/snapshot") => {
+            let mut value: serde_json::Value = serde_json::from_str(&phone_body(path, d)?).ok()?;
+            for session in value["sessions"].as_array_mut()? {
+                if session["id"] == "s3" { session["directory"] = "/tmp/linked-worktree".into(); }
+            }
+            Some(value.to_string())
+        }
+        _ => phone_body(path, d),
+    }
+}
+
 fn image_timeline_body(path: &str, d: &Deleted) -> Option<String> {
     if path.split('?').next() == Some("/api/session/s1/open") {
         return Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(), "messages":[
@@ -449,7 +483,7 @@ fn the_built_client_renders_a_snapshot_without_a_real_core() {
         .arg(&tree)
         .env("NEXUS_URL", &url)
         .env("NEXUS_RUNE_SESSION", "s1")
-        .env_remove("NEXUS10_HOME")
+        .env("NEXUS10_HOME", &dir)
         .output()
         .expect("run the Rune binary");
     assert!(
@@ -573,7 +607,7 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
         std::fs::write(&file, s).unwrap();
         cmd.arg("--script").arg(file);
     }
-    cmd.env("NEXUS_URL", &url).env_remove("NEXUS10_HOME");
+    cmd.env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir);
     if name.starts_with("manager-live") { cmd.env("NEXUS_RUNE_LIVE_MOCK", "1"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
@@ -849,6 +883,98 @@ fn dragging_a_tab_to_a_body_edge_splits_it_into_its_own_group() {
     let r = run_client("menu-drag", "1200x800", Some("s1"), Some(script), "4");
     let groups: Vec<&str> = r.elements.iter().filter_map(|e| e.get("key").and_then(|k| k.as_str())).filter(|k| k.starts_with("group-")).collect();
     assert_eq!(groups.len(), 2, "the tab split into a second group: {groups:?}");
+}
+
+#[test]
+fn layout_survives_restart_and_drops_a_missing_file() {
+    let dir = std::env::temp_dir().join(format!("nexus-rune-layout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("script.json");
+    std::fs::write(&script, r#"[{"t":1.5,"type":"tap","key":"s3"},{"t":2.3,"type":"drag","x":600,"y":64,"dx":400,"dy":300,"dur":0.4},{"t":3.2,"type":"tap","key":"Files"},{"t":3.8,"type":"tap","key":"README.md"}]"#).unwrap();
+    let run = |url: &str, name: &str, script: Option<&std::path::Path>| {
+        let tree = dir.join(format!("{name}.json"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexus-rune"));
+        cmd.args(["--realtime", "--at", "6", "--size", "1200x800", "--tree"]).arg(&tree)
+            .env("NEXUS_URL", url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1");
+        if let Some(script) = script { cmd.arg("--script").arg(script); }
+        let output = cmd.output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(tree).unwrap()).unwrap()
+    };
+    let (url, _) = fake_core(layout_file_body);
+    let first = run(&url, "first", Some(&script));
+    let groups = |v: &serde_json::Value| v["elements"].as_array().unwrap().iter().filter(|e| e["key"].as_str().is_some_and(|k| k.starts_with("group-"))).count();
+    assert_eq!(groups(&first), 2, "{first}");
+    let stored = std::fs::read_to_string(dir.join("rune-layouts.json")).unwrap();
+    assert!(stored.contains("README.md"), "{stored}");
+    let (url, log) = fake_core(layout_missing_file_body);
+    let restored = run(&url, "restored", None);
+    assert_eq!(groups(&restored), 2, "{restored}");
+    let stored = std::fs::read_to_string(dir.join("rune-layouts.json")).unwrap();
+    assert!(!stored.contains("README.md"), "{stored}");
+    assert!(log.lock().unwrap().iter().any(|l| l.starts_with("GET /api/project/p1/file?path=README.md")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn restored_terminals_attach_and_missing_terminals_are_removed() {
+    use nexus_rune::layout::{Layout, Tab};
+    let dir = std::env::temp_dir().join(format!("nexus-rune-layout-term-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut layout = Layout::default();
+    layout.groups[0].tabs = vec![Tab::Session("s1".into()), Tab::Terminal("gone".into()), Tab::Terminal("live".into())];
+    layout.groups[0].active = Some(2);
+    let key = serde_json::to_string(&("p1", "main")).unwrap();
+    let stored = std::collections::HashMap::from([(key, serde_json::to_string(&layout).unwrap())]);
+    std::fs::write(dir.join("rune-layouts.json"), serde_json::to_string(&stored).unwrap()).unwrap();
+    let (url, log) = fake_core(layout_terminal_body);
+    let tree = dir.join("tree.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
+        .args(["--realtime", "--at", "4", "--size", "1200x800", "--tree"]).arg(tree)
+        .env("NEXUS_URL", url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let saved = std::fs::read_to_string(dir.join("rune-layouts.json")).unwrap();
+    assert!(!saved.contains("gone") && saved.contains("live"), "{saved}");
+    let requests = log.lock().unwrap();
+    assert!(requests.iter().any(|r| r.starts_with("GET /api/terminal?project_id=p1")), "{requests:?}");
+    assert!(requests.iter().any(|r| r == "POST /api/terminal/live/attach"), "{requests:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn switching_worktrees_restores_their_separate_layouts() {
+    use nexus_rune::layout::{Layout, Tab};
+    let dir = std::env::temp_dir().join(format!("nexus-rune-layout-worktrees-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut main = Layout::default();
+    main.groups[0].tabs.push(Tab::Session("s1".into()));
+    main.groups[0].active = Some(0);
+    main.split_group(false).unwrap();
+    let mut linked = Layout::default();
+    linked.groups[0].tabs.push(Tab::Session("s3".into()));
+    linked.groups[0].active = Some(0);
+    let entries = std::collections::HashMap::from([
+        (serde_json::to_string(&("p1", "main")).unwrap(), serde_json::to_string(&main).unwrap()),
+        (serde_json::to_string(&("p1", "/tmp/linked-worktree")).unwrap(), serde_json::to_string(&linked).unwrap()),
+    ]);
+    std::fs::write(dir.join("rune-layouts.json"), serde_json::to_string(&entries).unwrap()).unwrap();
+    let script = dir.join("script.json");
+    std::fs::write(&script, r#"[{"t":1.5,"type":"tap","key":"s3"},{"t":3.0,"type":"tap","key":"s1"}]"#).unwrap();
+    let (url, _) = fake_core(layout_worktree_body);
+    let tree = dir.join("tree.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
+        .args(["--realtime", "--at", "5", "--size", "1200x800", "--tree"]).arg(&tree).arg("--script").arg(script)
+        .env("NEXUS_URL", url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(tree).unwrap()).unwrap();
+    let groups = value["elements"].as_array().unwrap().iter().filter(|e| e["key"].as_str().is_some_and(|k| k.starts_with("group-"))).count();
+    assert_eq!(groups, 2, "{value}");
+    let saved = std::fs::read_to_string(dir.join("rune-layouts.json")).unwrap();
+    assert!(saved.contains("linked-worktree"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Two drags in a 1200-style layout: one tab to the right edge, one from the left group to the right
