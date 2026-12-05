@@ -11,6 +11,7 @@ use std::thread;
 struct Seen {
     /// `METHOD path`, the lower-cased head, and the body.
     requests: Vec<(String, String, String)>,
+    conflict_once: bool,
 }
 
 fn json(path: &str) -> Option<String> {
@@ -46,7 +47,15 @@ fn answer(mut conn: TcpStream, seen: Arc<Mutex<Seen>>) {
     let (head, body) = (&raw[..end.min(raw.len())], raw.get(end + 4..).unwrap_or(""));
     let mut first = head.lines().next().unwrap_or("").split_whitespace();
     let (method, path) = (first.next().unwrap_or("GET").to_owned(), first.next().unwrap_or("/").to_owned());
-    seen.lock().unwrap().requests.push((format!("{method} {path}"), head.to_ascii_lowercase(), body.to_owned()));
+    let mut guard = seen.lock().unwrap();
+    guard.requests.push((format!("{method} {path}"), head.to_ascii_lowercase(), body.to_owned()));
+    if path == "/api/project/p1/git/action" && guard.conflict_once {
+        guard.conflict_once = false;
+        let b = r#"{"error":"new sessions","code":"worktree_live"}"#;
+        let _ = write!(conn, "HTTP/1.1 409 Conflict\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", b.len(), b);
+        return;
+    }
+    drop(guard);
     let bare = path.split('?').next().unwrap_or(&path);
     if bare.starts_with("/api/event") {
         let _ = conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {}\n\n");
@@ -62,6 +71,7 @@ fn run(name: &str, script: &str, at: &str) -> (Vec<serde_json::Value>, Vec<(Stri
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen: Arc<Mutex<Seen>> = Arc::default();
+    seen.lock().unwrap().conflict_once = name.starts_with("git-conflict");
     let log = seen.clone();
     thread::spawn(move || { for conn in listener.incoming().flatten() { let seen = seen.clone(); thread::spawn(move || answer(conn, seen)); } });
     let dir = std::env::temp_dir().join(format!("nexus-rune-git-{name}-{}", std::process::id()));
@@ -123,4 +133,14 @@ fn discard_selected_file_asks_before_sending() {
     let post = reqs.iter().find(|r| r.0 == "POST /api/project/p1/git/action").expect("discard sent");
     assert!(post.1.contains("idempotency-key: rune-"));
     assert_eq!(serde_json::from_str::<serde_json::Value>(&post.2).unwrap(), serde_json::json!({"action":"discard","paths":["a.txt"],"confirmed_live":["s3"]}));
+}
+
+#[test]
+fn live_conflict_reasks_before_retry_with_a_new_key() {
+    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":4.0,"type":"tap","key":"git.fetch"},{"t":5.5,"type":"tap","key":"ok"},{"t":7.0,"type":"tap","key":"ok"}]"#;
+    let (_, reqs) = run("git-conflict", script, "9");
+    assert_eq!(reqs.iter().filter(|r| r.0 == "GET /api/project/p1/git/live").count(), 2);
+    let posts: Vec<_> = reqs.iter().filter(|r| r.0 == "POST /api/project/p1/git/action").collect();
+    assert_eq!(posts.len(), 2);
+    assert_ne!(posts[0].1.lines().find(|l| l.starts_with("idempotency-key:")), posts[1].1.lines().find(|l| l.starts_with("idempotency-key:")));
 }

@@ -88,9 +88,12 @@ pub fn confirm_action(s: &mut State, action: &str, value: Option<String>) {
 pub fn run(s: &mut State, job: Job) {
     let Some(project) = s.project.clone() else { return };
     let what = job.action.clone();
-    net::send_keyed(&s.handle, "POST", format!("/api/project/{project}/git/action"), Some(body(&job)), move |s: &mut State, r, _| {
+    net::send_keyed_detailed(&s.handle, "POST", format!("/api/project/{project}/git/action"), Some(body(&job)), move |s: &mut State, r, _| {
         match r {
             Ok(_) => s.notice = Some(format!("Git {} done", what.replace('_', " "))),
+            Err(e) if e.status == Some(409) && e.code.as_deref() == Some("worktree_live") && s.project.as_deref() == Some(project.as_str()) => {
+                confirm_action(s, &job.action, job.value); return;
+            }
             Err(e) => s.notice = Some(format!("Git {} failed: {e}", what.replace('_', " "))),
         }
         crate::panes::load_git(s);
