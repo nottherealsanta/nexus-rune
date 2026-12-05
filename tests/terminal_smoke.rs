@@ -39,10 +39,22 @@ fn json(path: &str) -> Option<String> {
 }
 
 fn answer(mut conn: TcpStream, seen: Arc<Mutex<Seen>>) {
+    // Headers and body can arrive in separate segments: read until Content-Length is satisfied.
+    let mut data: Vec<u8> = Vec::new();
     let mut buf = [0u8; 16384];
-    let n = conn.read(&mut buf).unwrap_or(0);
-    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
-    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let end = loop {
+        if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..at]).to_ascii_lowercase();
+            let want = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+            if data.len() >= at + 4 + want { break at; }
+        }
+        match conn.read(&mut buf) {
+            Ok(0) | Err(_) => break data.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(data.len()),
+            Ok(n) => data.extend_from_slice(&buf[..n]),
+        }
+    };
+    let raw = String::from_utf8_lossy(&data).to_string();
+    let (head, body) = (&raw[..end.min(raw.len())], raw.get(end + 4..).unwrap_or(""));
     let mut first = head.lines().next().unwrap_or("").split_whitespace();
     let (method, path) = (first.next().unwrap_or("GET").to_owned(), first.next().unwrap_or("/").to_owned());
     let bare = path.split('?').next().unwrap_or(&path).to_owned();
@@ -103,9 +115,9 @@ fn a_terminal_tab_attaches_reconnects_after_a_dropped_stream_and_sends_typed_key
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let (tree, script) = (dir.join("tree.json"), dir.join("script.json"));
-    std::fs::write(&script, r#"[{"t":3.0,"type":"key","name":"`","ctrl":true},{"t":7.0,"type":"type","text":"ls","every":0.3}]"#).unwrap();
+    std::fs::write(&script, r#"[{"t":3.0,"type":"key","name":"`","ctrl":true},{"t":4.5,"type":"key","name":"`","ctrl":true},{"t":6.0,"type":"key","name":"`","ctrl":true},{"t":9.0,"type":"type","text":"ls","every":0.3}]"#).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
-        .args(["--realtime", "--at", "9.5", "--size", "1200x700", "--tree"])
+        .args(["--realtime", "--at", "12", "--size", "1200x700", "--tree"])
         .arg(&tree)
         .arg("--script")
         .arg(&script)
