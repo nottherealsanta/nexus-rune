@@ -125,7 +125,6 @@ pub fn init_text(s: &mut State) {
         let value = info(s, id);
         s.settings_text.entry(id.to_owned()).or_insert_with(|| rune::TextEdit::new(value));
     }
-    init_agent_text(s);
 }
 
 fn text_value(id: &str, text: &str) -> Value {
@@ -153,7 +152,7 @@ pub fn load(s: &mut State) {
     }
     let project = s.project.clone().unwrap_or_default();
     load_mcp(s);
-    net::send(&s.handle, "GET", format!("/api/agent?project={project}"), None, |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert("agents", v); init_agent_text(s); } });
+    net::send(&s.handle, "GET", format!("/api/agent?project={project}"), None, |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert("agents", v); } });
 }
 
 fn load_mcp(s: &mut State) {
@@ -465,43 +464,92 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
     c.child(provider_button("Close".into(), "provider-close".into(), t, |s| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); }))
 }
 
-fn init_agent_text(s: &mut State) {
-    if s.config.is_none() { return; }
-    let names: Vec<String> = s.settings_data.get("agents").and_then(|v| v["agents"].as_array()).into_iter().flatten()
-        .filter_map(|a| a["name"].as_str().map(str::to_owned)).collect();
-    for name in names {
-        for kind in ["models", "fallbacks"] {
-            let path = format!("agents.{kind}.{name}");
-            let value = config_value(s, &path).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
-            s.settings_text.entry(path).or_insert_with(|| rune::TextEdit::new(value));
-        }
-    }
+fn agent_refs(s: &State, kind: &str, name: &str) -> Vec<String> {
+    config_value(s, &format!("agents.{kind}")).and_then(|v| v.get(name)).and_then(Value::as_array)
+        .into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
-fn save_agent_text(s: &mut State, kind: &str, name: &str) {
-    let path = format!("agents.{kind}.{name}");
-    let Some(edit) = s.settings_text.get(&path) else { return };
-    let values = text_value("context.title_models", &edit.text);
+fn save_agent_refs(s: &mut State, kind: &str, name: &str, refs: Vec<String>) {
     let mut all = config_value(s, &format!("agents.{kind}")).and_then(Value::as_object).cloned().unwrap_or_default();
-    if values.as_array().is_some_and(Vec::is_empty) { all.remove(name); } else { all.insert(name.to_owned(), values); }
+    if refs.is_empty() { all.remove(name); } else { all.insert(name.to_owned(), json!(refs)); }
     app::set_config(s, &format!("agents.{kind}"), Value::Object(all));
 }
 
-fn agent_input(s: &State, name: &str, kind: &str, k: &Kit, t: &Tokens) -> El {
-    let path = format!("agents.{kind}.{name}");
-    let Some(edit) = s.settings_text.get(&path) else { return text("Reading…").font(META).color(t.muted) };
-    let label = if kind == "models" { "Model pool" } else { "Fallback models" };
-    let edit_path = path.clone();
-    let submit_kind = kind.to_owned();
-    let submit_name = name.to_owned();
-    let button_kind = submit_kind.clone();
-    let button_name = submit_name.clone();
-    row().w_full().gap(6.0).center_y().child(text(label).font(META).color(t.secondary).w(110.0))
-        .child(TextInput::new(edit).label(label).text_style(BASE)
-            .on_edit(move |s: &mut State| s.settings_text.get_mut(&edit_path).expect("agent text initialized"))
-            .on_submit(move |s: &mut State, _| save_agent_text(s, &submit_kind, &submit_name)).build(k).grow(1.0).min_w(0.0))
-        .child(el().h(28.0).px(10.0).center().border(1.0, t.border).hover_fill(t.hover).role("button").label(format!("Save {label}"))
-            .child(text("Save").font(BASE).color(t.text)).on_press(move |s: &mut State| save_agent_text(s, &button_kind, &button_name)))
+fn save_agent_effort(s: &mut State, name: &str, model: &str, effort: Option<&str>) {
+    let mut all = config_value(s, "agents.efforts").and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut mine = all.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
+    if let Some(effort) = effort { mine.insert(model.to_owned(), json!(effort)); } else { mine.remove(model); }
+    if mine.is_empty() { all.remove(name); } else { all.insert(name.to_owned(), Value::Object(mine)); }
+    app::set_config(s, "agents.efforts", Value::Object(all));
+}
+
+fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
+    let refs = agent_refs(s, kind, name);
+    let label = if kind == "models" { "Models · one picked at random" } else { "Fallbacks · tried in order on failure" };
+    let mut c = col().w_full().gap(5.0).pt(6.0).child(text(label).font(META).color(t.secondary));
+    if refs.is_empty() { c = c.child(text("None").font(META).color(t.muted)); }
+    for (i, model) in refs.iter().enumerate() {
+        let mut line = row().w_full().min_w(0.0).gap(6.0).center_y().child(text(model.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
+        let levels = s.catalog.get(model).map(|m| m.efforts.clone()).unwrap_or_default();
+        let current = config_value(s, "agents.efforts").and_then(|v| v.get(name)).and_then(|v| v.get(model)).and_then(Value::as_str);
+        if !levels.is_empty() || current.is_some() {
+            let n = name.to_owned(); let m = model.clone();
+            line = line.child(provider_button(format!("Effort: {} ›", current.unwrap_or("default")), format!("agent-effort-{name}-{model}"), t,
+                move |s| { s.settings_data.insert("agent_picker", json!({"name":n, "kind":"effort", "model":m})); }));
+        }
+        if kind == "fallbacks" {
+            for (mark, target) in [("↑", i.checked_sub(1)), ("↓", (i + 1 < refs.len()).then_some(i + 1))] {
+                if let Some(target) = target { let n = name.to_owned(); let k = kind.to_owned(); let mut reordered = refs.clone(); reordered.swap(i, target);
+                    line = line.child(provider_button(mark.into(), format!("agent-{kind}-{name}-{i}-{mark}"), t, move |s| save_agent_refs(s, &k, &n, reordered.clone()))); }
+            }
+        }
+        let n = name.to_owned(); let k = kind.to_owned(); let m = model.clone();
+        line = line.child(provider_button("Remove".into(), format!("agent-{kind}-remove-{name}-{model}"), t, move |s| {
+            let refs = agent_refs(s, &k, &n).into_iter().filter(|v| v != &m).collect(); save_agent_refs(s, &k, &n, refs);
+        }));
+        c = c.child(line);
+    }
+    let n = name.to_owned(); let k = kind.to_owned();
+    c.child(provider_button(if kind == "models" { "Add model" } else { "Add fallback" }.into(), format!("agent-{kind}-add-{name}"), t, move |s| {
+        s.settings_text.insert("agent.query".into(), rune::TextEdit::new(""));
+        s.settings_data.insert("agent_picker", json!({"name":n, "kind":k}));
+    }))
+}
+
+fn agent_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(ui) = s.settings_data.get("agent_picker") else { return };
+    let (Some(name), Some(kind)) = (ui["name"].as_str(), ui["kind"].as_str()) else { return };
+    let mut list = col().w_full().gap(2.0);
+    if kind == "effort" {
+        let Some(model) = ui["model"].as_str() else { return };
+        let levels = s.catalog.get(model).map(|m| m.efforts.clone()).unwrap_or_default();
+        for effort in std::iter::once(None).chain(levels.iter().map(|v| Some(v.as_str()))) {
+            let n = name.to_owned(); let m = model.to_owned(); let value = effort.map(str::to_owned);
+            list = list.child(provider_button(effort.unwrap_or("Default").to_owned(), format!("agent-effort-pick-{}", effort.unwrap_or("default")), t, move |s| {
+                s.settings_data.remove("agent_picker"); save_agent_effort(s, &n, &m, value.as_deref());
+            }));
+        }
+        rune_kit::Dialog::new("agent-effort-picker", "Reasoning effort").open(true).width(440.0).fit()
+            .on_close(|s: &mut State| { s.settings_data.remove("agent_picker"); })
+            .child(col().w_full().px(16.0).pb(12.0).child(list)).build(k, layer);
+        return;
+    }
+    let Some(query) = s.settings_text.get("agent.query") else { return };
+    let have = agent_refs(s, kind, name);
+    for model in &s.catalog_order {
+        let Some(info) = s.catalog.get(model) else { continue };
+        if have.contains(model) || !(crate::panes::fuzzy(&query.text, model) || crate::panes::fuzzy(&query.text, &info.name)) { continue; }
+        let n = name.to_owned(); let kind = kind.to_owned(); let model = model.clone();
+        list = list.child(provider_button(format!("{} · {}", model, info.name), format!("agent-pick-{model}"), t, move |s| {
+            let mut refs = agent_refs(s, &kind, &n); if !refs.contains(&model) { refs.push(model.clone()); }
+            s.settings_data.remove("agent_picker"); save_agent_refs(s, &kind, &n, refs);
+        }));
+    }
+    let input = TextInput::new(query).label("Filter models").placeholder("type to filter").text_style(BASE)
+        .on_edit(|s: &mut State| s.settings_text.get_mut("agent.query").expect("agent query initialized")).build(k).key("agent-picker-input").w_full();
+    rune_kit::Dialog::new("agent-picker", format!("{} for {name}", if kind == "models" { "Models" } else { "Fallbacks" })).open(true).width(560.0).fit()
+        .on_close(|s: &mut State| { s.settings_data.remove("agent_picker"); })
+        .child(col().w_full().px(16.0).gap(8.0).child(input).child(col().w_full().max_h(360.0).scroll(ScrollSpec::default()).child(list))).build(k, layer);
 }
 
 pub fn refresh_status(s: &mut State, event: &str) {
@@ -755,7 +803,7 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     .child(row().gap(8.0).child(text(a["name"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text))
                         .child(text(format!("{} · {}", a["source"].as_str().unwrap_or(""), a["mode"].as_str().unwrap_or(""))).font(META).color(t.muted)))
                     .child(text(a["description"].as_str().unwrap_or_default().to_owned()).font(META).color(t.muted).wrap())
-                    .child(agent_input(s, name, "models", k, t)).child(agent_input(s, name, "fallbacks", k, t)));
+                    .child(agent_pool(s, name, "models", t)).child(agent_pool(s, name, "fallbacks", t)));
             }
         }
         "mcp" => return mcp_page(s, k, t),
@@ -838,12 +886,13 @@ pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {
         }
     }
     let _ = k;
-    let base = row().w_full().grow(1.0).min_h(0.0).fill(t.canvas)
+    let base = row().w_full().grow(1.0).min_w(0.0).min_h(0.0).fill(t.canvas)
         .child(rail.key("rail"))
         .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default()).child(pane));
     let mut layer = Vec::new();
     mcp_dialogs(s, k, t, &mut layer);
-    rune_kit::root(base, layer)
+    agent_picker_dialog(s, k, t, &mut layer);
+    rune_kit::root(base, layer).grow(1.0).shrink().min_w(0.0).min_h(0.0)
 }
 
 #[cfg(test)]
