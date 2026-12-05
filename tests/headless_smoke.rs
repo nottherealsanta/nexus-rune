@@ -667,6 +667,7 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     }
     cmd.env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir);
     if name.starts_with("manager-live") { cmd.env("NEXUS_RUNE_LIVE_MOCK", "1"); }
+    if name.starts_with("keys-dictation") { cmd.env("NEXUS_RUNE_DICTATION_TEST", "1"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
         cmd.env("NEXUS10_HOME", dir.join("home"));
@@ -856,6 +857,22 @@ fn clicking_a_rail_mark_jumps_to_its_message() {
     let m = el_with_key(&r, "u2").expect("the turn's user message");
     let y = m["rect"][1].as_f64().unwrap();
     assert!((0.0..800.0).contains(&y), "turn 3's message is on screen after the jump: {m}");
+}
+
+#[test]
+fn command_down_in_timeline_jumps_to_latest() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"rail-mark:u0"},{"t":2.1,"type":"tap","key":"timeline"},{"t":2.5,"type":"key","name":"Down","cmd":true}]"#;
+    let r = run_client("rail-jump-latest", "1200x800", Some("s1"), Some(script), "3.5");
+    let vp = el_with_key(&r, "timeline").expect("timeline")["rect"].as_array().unwrap().clone();
+    let last = el_with_key(&r, "u7").expect("last user turn")["rect"].as_array().unwrap().clone();
+    assert!(last[1].as_f64().unwrap() < vp[1].as_f64().unwrap() + vp[3].as_f64().unwrap(), "last turn below timeline: {last:?}; focus {:?}; text {:?}", r.elements.iter().filter(|e| e["focused"] == true).collect::<Vec<_>>(), r.texts());
+}
+
+#[test]
+fn dictation_manifest_key_reaches_microphone_without_opening_a_device() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"composer"},{"t":2.2,"type":"key","name":"d","cmd":true,"shift":true}]"#;
+    let r = run_client("keys-dictation", "1200x800", Some("s1"), Some(script), "3.0");
+    assert!(r.texts().iter().any(|x| x.contains("test microphone unavailable")), "{:?}", r.texts());
 }
 
 #[test]

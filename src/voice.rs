@@ -285,6 +285,7 @@ pub struct Recorder { pub started: f64 }
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub fn start() -> Result<Recorder, String> {
     use std::sync::{Arc, Mutex};
+    if std::env::var_os("NEXUS_RUNE_DICTATION_TEST").is_some() { return Err("test microphone unavailable".into()); }
     let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
     let sink = samples.clone();
     let config = rune_media::AudioInputConfig::new(48_000, 1)
