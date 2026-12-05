@@ -318,6 +318,14 @@ fn settings_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+fn agent_settings_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","effort":"high"}]}"#.into()),
+        Some("/api/config") => Some(r#"{"values":{"agents":{"models":{"scout":["copilot/gpt-6-luna"]}}},"revision":"rev1"}"#.into()),
+        _ => settings_body(path, d),
+    }
+}
+
 /// Two projects with one session each, for the desktop "Sessions shown" scope.
 fn scope_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -657,7 +665,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1390,6 +1398,22 @@ fn providers_page_shows_the_model_catalog_and_refreshes_it() {
     assert!(r.texts().iter().any(|x| x.contains("connected · 1 model")), "{:?}", r.texts());
     let calls = r.log.iter().filter(|l| l.starts_with("GET /api/model")).count();
     assert!(calls >= 2, "the refresh did not read /api/model again: {:?}", r.log);
+}
+
+#[test]
+fn agent_effort_picker_shows_the_agent_default() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":2.8,"type":"tap","key":"agent-row-scout"},{"t":3.2,"type":"tap","key":"agent-effort-scout-copilot/gpt-6-luna"}]"#;
+    let r = run_client("agents-effort", "1440x900", Some("s1"), Some(script), "4.2");
+    assert!(r.keyed("agent-effort-pick-default"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Agent default: high"), "{:?}", r.texts());
+    assert!(r.keyed("agent-effort-pick-medium"), "{:?}", r.texts());
+}
+
+#[test]
+fn agent_effort_step_writes_the_override() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":2.8,"type":"tap","key":"agent-row-scout"},{"t":3.2,"type":"tap","key":"agent-effort-up-scout-copilot/gpt-6-luna"}]"#;
+    let r = run_client("agents-step", "1440x900", Some("s1"), Some(script), "4.2");
+    assert!(r.log.iter().any(|l| l == "PATCH /api/config"), "{:?}", r.log);
 }
 
 #[test]
