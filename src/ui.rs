@@ -60,6 +60,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::panes::switcher(s, k, t, &mut layer);
     crate::commands::palette(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
+    crate::inspector_ui::dialog(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, h), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     crate::git_actions::dialogs(s, k, t, &mut layer);

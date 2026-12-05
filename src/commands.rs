@@ -124,7 +124,7 @@ fn term(s: &State, t: &str) -> bool {
         "waiting.question" => ses.is_some_and(|x| m.questions.values().any(|q| q.session_id == x.id)),
         "connection.lost" => s.conn != crate::model::Conn::Live,
         "view.settings" => s.centre == Centre::Settings,
-        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.picker.is_some(),
+        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open,
         "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
         "layout.tab_active" => s.layout.focused().active.is_some(),
@@ -180,6 +180,14 @@ const IMPLEMENTED: &[&str] = &[
     "project.add", "project.remove", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
+    "app.open_inspector", "session.open_inspector", "tool.open_inspector",
+    "inspector.view_timing", "inspector.view_conversation", "inspector.view_steps", "inspector.view_requests",
+    "inspector.view_raw", "inspector.view_questions", "inspector.refresh", "inspector.live_toggle",
+    "inspector.session_next", "inspector.session_prev", "inspector.search", "inspector.filter_kind",
+    "inspector.filter_status", "inspector.filter_type", "inspector.filter_clear", "inspector.select_next",
+    "inspector.select_prev", "inspector.expand", "inspector.load_full", "inspector.older", "inspector.newer",
+    "inspector.copy", "inspector.cache_info", "inspector.zoom_in", "inspector.zoom_out", "inspector.pan_left",
+    "inspector.pan_right", "inspector.fit",
 ];
 
 pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
@@ -305,6 +313,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             }
         },
         "search.start" => net::send(&s.handle, "POST", "/api/services/search/start", Some(json!({})), report),
+        "app.open_inspector" | "session.open_inspector" | "tool.open_inspector" => crate::inspector::open(s, sel, tx),
         "app.usage" => app::load_usage(s),
         "voice.dictate" => app::dictate(s),
         "project.add" => {
@@ -340,6 +349,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             let target = if id == "nav.root" { Some(s.model.root_of(&cur).to_owned()) } else { s.model.sessions.get(&cur).and_then(|x| x.parent_id.clone()) };
             if let Some(t) = target.filter(|t| *t != cur) { app::open_session(s, t); }
         },
+        _ if id.starts_with("inspector.") => { crate::inspector::command(s, id, tx); }
         _ => s.notice = Some(format!("{id}: not in the Rune client yet")),
     }
 }

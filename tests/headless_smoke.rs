@@ -132,6 +132,66 @@ fn resources_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+
+/// The inspector API v2: a Timing lane, one page of records, a clipped detail and a full record.
+fn inspector_body(path: &str, d: &Deleted) -> Option<String> {
+    let clean = path.split('?').next().unwrap_or(path);
+    if clean == "/api/session/s1/inspect/head" {
+        return Some(r#"{"head":10,"generation":"g1","floor":0}"#.into());
+    }
+    if clean == "/api/session/s1/inspect/record" {
+        return Some(serde_json::json!({"record":{"text":"FULL RECORD","turn":"turn_1"}}).to_string());
+    }
+    if clean != "/api/session/s1/inspect" {
+        return body(path, d);
+    }
+    let query = path.split('?').nth(1).unwrap_or("");
+    let view = query.split('&').find_map(|p| p.strip_prefix("view=")).unwrap_or("Timing");
+    let older = query.split('&').any(|p| p.starts_with("before="));
+    let mut data = serde_json::json!({
+        "version": 2, "session_id": "s1", "session": "s1", "view": view, "limit": 50,
+        "before": null, "next_before": null, "more": false, "generated": 10.0,
+        "head": 10, "session_head": 10, "log_head": 10, "generation": "g1", "floor": 0,
+        "filters": {},
+        "tree": [
+            {"id":"s1","title":"Smoke session","parent":null,"depth":0,"status":"idle","agent":"build","model":"copilot/gpt-6-luna"},
+            {"id":"s2","title":"Scout child","parent":"s1","depth":1,"status":"idle","agent":"scout","model":"copilot/gpt-6-luna"}
+        ],
+        "cache": {"scope":"session lifetime","input":1000,"cached":400,"uncached":600,"hit_percent":40.0,
+                  "denominator":"input tokens reported by provider","coverage":{"requests_with_usage":1,"requests_total":1,"complete":true},
+                  "models":{"copilot/gpt-6-luna":{"requests":1,"input":1000,"cached":400,"hit_percent":40.0}},
+                  "write":null,"write_known":false},
+        "cache_range": {"scope":"displayed page","input":1000,"cached":400,"uncached":600,"hit_percent":40.0,
+                        "coverage":{"requests_with_usage":1,"requests_total":1},"models":{}},
+        "omitted": [], "notes": ["Cache note: hidden until Cache info"],
+        "text": "Saved messages.",
+        "lanes": [
+            {"id":"s1:turn:t1","session":"Smoke session","session_id":"s1","kind":"turn","label":"t1",
+             "start":100.0,"end":101.25,"running":false,"end_unknown":false,"status":"completed",
+             "summary":"turn completed · 1 request","detail":"{\"turn\":\"t1\"}","detail_bytes":12,"detail_truncated":false},
+            {"id":"s1:tool:call1","session":"Smoke session","session_id":"s1","kind":"tool","label":"bash",
+             "start":100.2,"end":100.9,"running":false,"end_unknown":false,"status":"finished","ttfb":0.1,
+             "summary":"tool bash finished 700 ms","detail":"{\"call\":1}","detail_bytes":10,"detail_truncated":false}
+        ],
+        "records": [
+            {"id":"m1","kind":"message","seq":1,"role":"user","summary":"user · hello there",
+             "detail":"{\"text\":\"hello there\"}","detail_bytes":2000,"detail_truncated":true},
+            {"id":"m2","kind":"message","seq":2,"role":"assistant","summary":"assistant · hi",
+             "detail":"{\"text\":\"hi\"}","detail_bytes":12,"detail_truncated":false}
+        ]
+    });
+    if view == "Conversation" && !older {
+        data["more"] = serde_json::json!(true);
+        data["next_before"] = serde_json::json!("cursor2");
+    }
+    if older {
+        data["records"] = serde_json::json!([
+            {"id":"m0","kind":"message","seq":0,"role":"user","summary":"user · older page","detail":"{}","detail_bytes":2,"detail_truncated":false}
+        ]);
+    }
+    Some(data.to_string())
+}
+
 type Deleted = Arc<Mutex<HashSet<String>>>;
 type Body = fn(&str, &Deleted) -> Option<String>;
 type Log = Arc<Mutex<Vec<String>>>;
@@ -367,7 +427,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -735,4 +795,52 @@ fn front_and_close_in_the_resources_modal_call_core() {
     assert!(r.log.iter().any(|l| l == "DELETE /api/browser/tabs/tab1"), "{:?}", r.log);
     assert!(!r.keyed("resource-tab-tab1"), "the closed tab is still listed");
     assert!(r.keyed("resource-tab-tab2"));
+}
+
+// ----------------------------------------------------------------------------------------- inspector
+
+#[test]
+fn the_session_row_menu_opens_the_inspector_on_that_session() {
+    let script = r#"[{"t":1.5,"type":"secondary-click","key":"s1"},{"t":2.3,"type":"tap","key":"session.open_inspector"}]"#;
+    let r = run_client("inspect-row", "1440x900", Some("s1"), Some(script), "4");
+    for key in ["inspector", "inspect-session", "inspect-timing", "inspect-conversation", "inspect-steps", "inspect-questions",
+                "inspect-status", "inspect-filters", "inspect-q", "inspect-tree", "inspect-session-s2", "lane-s1:turn:t1", "inspect-refresh"] {
+        assert!(r.keyed(key), "missing {key}");
+    }
+    let t = r.texts();
+    assert!(t.iter().any(|x| x.starts_with("Session lifetime · Input 1,000")), "{t:?}");
+    assert!(t.iter().any(|x| x.starts_with("● Live")), "{t:?}");
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s1/inspect?view=Timing&limit=50")), "{:?}", r.log);
+}
+
+#[test]
+fn settings_about_opens_the_inspector() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"about"},{"t":3.1,"type":"tap","key":"about.inspector-action"}]"#;
+    let r = run_client("inspect-about", "1440x900", Some("s1"), Some(script), "4.5");
+    assert!(r.keyed("inspector"), "the inspector did not open from About");
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s1/inspect?view=Timing")), "{:?}", r.log);
+}
+
+#[test]
+fn inspector_views_search_and_older_pages_follow_the_manifest_keys() {
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Open inspector"},{"t":2.6,"type":"key","name":"Enter"},
+        {"t":3.2,"type":"key","name":"2"},{"t":3.8,"type":"key","name":"n"},{"t":4.4,"type":"key","name":"p"},
+        {"t":5.0,"type":"key","name":"/"},{"t":5.4,"type":"type","text":"hello"},{"t":5.9,"type":"key","name":"Enter"}]"#;
+    let r = run_client("inspect-views", "1440x900", Some("s1"), Some(script), "6.5");
+    assert!(r.keyed("row-m1"), "the Conversation rows are missing: {:?}", r.texts());
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s1/inspect?view=Conversation")), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l.contains("before=cursor2")), "older page was not requested: {:?}", r.log);
+    assert!(r.log.iter().any(|l| l.contains("view=Conversation") && l.contains("q=hello")), "the search filter was not applied: {:?}", r.log);
+    // The older page replaces the newest records until p (newer) returns.
+    assert!(r.texts().iter().any(|x| x.contains("hello there") || x.contains("hi")), "{:?}", r.texts());
+}
+
+#[test]
+fn an_expanded_clipped_row_loads_its_full_record() {
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Open inspector"},{"t":2.6,"type":"key","name":"Enter"},
+        {"t":3.2,"type":"key","name":"2"},{"t":3.8,"type":"key","name":"Enter"},{"t":4.4,"type":"key","name":"e"}]"#;
+    let r = run_client("inspect-full", "1440x900", Some("s1"), Some(script), "5.5");
+    assert!(r.keyed("detail-m1"), "the row did not expand");
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s1/inspect/record?kind=message&id=m1")), "{:?}", r.log);
+    assert!(r.texts().iter().any(|x| x.contains("FULL RECORD")), "{:?}", r.texts());
 }

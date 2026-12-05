@@ -655,7 +655,7 @@ fn wired(id: &str) -> bool {
         | "workers.antigravity" | "browser.always_allow_chrome" | "browser.show_window" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list" | "dictation.push_to_talk" | "notifications.sound"
-        | "tools.search_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon"
+        | "tools.search_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector"
         | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
         | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
 }
@@ -761,7 +761,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens) -> El {
             }
             let cmd = r["command"].as_str().unwrap_or_default().to_owned();
             let ok = commands::implemented(&cmd);
-            el().h(28.0).px(12.0).center().radius(3.0).border(1.0, t.border).role("button").label(r["label"].as_str().unwrap_or_default().to_owned())
+            el().key(format!("{id}-action")).h(28.0).px(12.0).center().radius(3.0).border(1.0, t.border).role("button").label(r["label"].as_str().unwrap_or_default().to_owned())
                 .hover_fill(t.hover).opacity(if ok { 1.0 } else { 0.5 })
                 .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE).color(t.text))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| commands::run(s, &cmd, tx))

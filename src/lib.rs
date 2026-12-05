@@ -10,6 +10,8 @@ pub mod settings;
 pub mod fmt;
 pub mod git_actions;
 pub mod icons;
+pub mod inspector;
+pub mod inspector_ui;
 #[cfg(target_os = "ios")]
 mod ios_scene;
 pub mod layout;

@@ -59,6 +59,10 @@ pub struct State {
     pub terms: crate::terminal::Terms,
     /// Kernels, background shells and browser tabs (the resources view) and browser screenshots.
     pub resources: crate::resources::Resources,
+    /// The read-only session inspector and its inline search and event-type filters.
+    pub inspector: Option<crate::inspector::Inspector>,
+    pub inspector_q: TextEdit,
+    pub inspector_types: TextEdit,
     /// The right sidebar (session info), the notifications list and the group menu.
     pub right_open: bool,
     pub notifications_open: bool,
@@ -180,6 +184,9 @@ impl State {
             manager: None,
             terms: crate::terminal::Terms::new(),
             resources: Default::default(),
+            inspector: None,
+            inspector_q: TextEdit::new(""),
+            inspector_types: TextEdit::new(""),
             usage: None,
             usage_open: false,
             voice: Default::default(),
@@ -295,6 +302,7 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     crate::compose::refresh_mention(s);
     crate::timeline_images::poll(s);
     crate::resources::poll(s);
+    crate::inspector::poll(s);
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     let n = fmt::now();
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
@@ -318,6 +326,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
         SyncMsg::Snapshot(v) => {
             let first = s.model.generation.is_none();
             s.model.apply_snapshot(&v);
+            crate::inspector::invalidate_snapshot(s);
             crate::resources::load(s);
             if first {
                 load_catalog(s);
@@ -341,6 +350,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 .map(|id| s.model.root_of(id).to_owned());
             let was_busy = root.as_deref().is_some_and(|id| s.model.busy(id));
             let applied = s.model.apply(&v);
+            crate::inspector::invalidate_on_event(s, &v);
             if let Applied::Resync(_) = applied { s.resync.store(true, Ordering::SeqCst); }
             if matches!(applied, Applied::Applied) && s.voice.notification_sounds.unwrap_or(true) {
                 let now_busy = root.as_deref().is_some_and(|id| s.model.busy(id));
@@ -705,6 +715,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         if s.timeline_images.preview.take().is_some() { return true; }
         if s.resources.open { crate::resources::close(s); return true; }
+        if s.inspector.is_some() { crate::inspector::close(s); return true; }
         if s.settings_data.remove("mcp_ui").is_some() || s.settings_data.remove("agent_picker").is_some() { s.settings_confirm = None; return true; }
         if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; return true; }
         if s.row_menu.take().is_some() { return true; }
