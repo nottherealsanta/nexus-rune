@@ -80,6 +80,10 @@ pub struct State {
     pub show_archived: bool,
     pub show_automation_runs: bool,
     pub draft: TextEdit,
+    /// Drafts saved when focus leaves a session, so a peer composer shows that session's own text.
+    pub drafts: HashMap<String, TextEdit>,
+    /// The measured width of each group's peer composer (the provider joins the row at 560 px).
+    pub peer_widths: HashMap<u32, f32>,
     pub sending: bool,
     pub notice: Option<String>,
     /// Tool rows the user opened, by row key.
@@ -199,6 +203,8 @@ impl State {
             show_archived: false,
             show_automation_runs: false,
             draft: TextEdit::new(""),
+            drafts: HashMap::new(),
+            peer_widths: HashMap::new(),
             sending: false,
             notice: None,
             open_tools: HashSet::new(),
@@ -485,6 +491,10 @@ pub fn open_session(s: &mut State, id: String) { crate::layout::open(s, crate::l
 /// Make a session the selected one (the focused group's session): its history, context and inputs.
 pub fn select_session(s: &mut State, id: String) {
     if s.model.selected() == Some(id.as_str()) { return; }
+    if let Some(old) = s.model.selected().map(str::to_owned) {
+        s.drafts.insert(old, s.draft.clone());
+    }
+    s.draft = s.drafts.remove(&id).unwrap_or_default();
     let project = s.model.sessions.get(&id).map(|x| x.project_id.clone());
     if let Some(p) = project.filter(|p| s.project.as_ref() != Some(p)) {
         s.project = Some(p.clone());

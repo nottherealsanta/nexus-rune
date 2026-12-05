@@ -362,7 +362,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
         Some(Tab::Session(id)) if focused || s.model.selected() == Some(id.as_str()) => col().grow(1.0).min_h(0.0).w_full()
             .child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
         Some(Tab::Session(id)) => {
-            let withdrawn = peer_dock(gid, id, t);
+            let withdrawn = peer_dock(s, gid, id, t);
             match s.peers.get(id) {
                 Some(v) if v.loaded => col().grow(1.0).min_h(0.0).w_full()
                     .child(timeline(s, k, t, dark, Some((g.id, v)))).child(withdrawn),
@@ -380,23 +380,71 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
     }
 }
 
-/// The composer of a session shown in a group that is not focused. Rune keeps one live draft, so this is
-/// the shared composer's resting shape: pressing it focuses the group and gives that session the live one.
-fn peer_dock(gid: u32, id: &str, t: &Tokens) -> El {
+/// The composer of a session shown in a group that is not focused (NSH's `PeerComposer`): the same card
+/// as the live composer, with that session's saved draft, agent, model, effort and folder. Pressing it
+/// focuses the group and gives that session the live composer.
+fn peer_dock(s: &State, gid: u32, id: &str, t: &Tokens) -> El {
     let sid = id.to_owned();
-    col().key(format!("peer-dock-{gid}")).w_full().items_center().px(32.0).pb(10.0).pt(4.0)
-        .child(col().key(format!("peer-composer-{gid}")).w_full().max_w(COLUMN).gap(6.0).padding(12.0).radius(4.0)
-            .fill(t.panel).border(1.0, t.border)
-            .child(text("Type a message…").font(BASE).color(t.muted))
-            .child(text("Click to write in this session").font(META).color(t.faint))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                if let Some(g) = s.layout.group(gid) {
-                    if let Some(ti) = g.tabs.iter().position(|t| *t == Tab::Session(sid.clone())) {
-                        crate::layout::activate(s, gid, ti);
-                    }
+    let ses = s.model.sessions.get(id);
+    let busy = s.model.busy(id);
+    let draft = s.drafts.get(id).map(|d| d.text.clone()).unwrap_or_default();
+    let empty = draft.trim().is_empty();
+    let hint = if !empty { draft.clone() }
+        else if busy { "Type a message… Enter steer · Tab queue · Alt+Enter interrupt".to_owned() }
+        else { "Type a message…".to_owned() };
+    let agent = ses.map(|x| x.agent.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| "build".to_owned());
+    let model_ref = ses.map(|x| x.model.clone()).unwrap_or_default();
+    let effort = ses.map(|x| x.effort.clone()).filter(|e| !e.is_empty()).unwrap_or_else(|| "default".to_owned());
+    let provider = s.catalog.get(&model_ref).map(|c| c.provider.clone())
+        .unwrap_or_else(|| model_ref.split('/').next().unwrap_or_default().to_owned());
+    let (model_name, provider) = if model_ref.is_empty() {
+        ("Select a model".to_owned(), String::new())
+    } else {
+        (s.model_name(&model_ref), provider)
+    };
+    let width = s.peer_widths.get(&gid).copied().unwrap_or(0.0);
+    let dot = || text("·").font(META).color(t.muted.alpha(0.6));
+
+    let mut labels = row().grow(1.0).shrink().min_w(0.0).center_y().gap(1.0)
+        .child(text(rows::capitalise(&agent)).font(BASE).color(agent_color(t, &agent)).truncate().shrink().min_w(0.0))
+        .child(dot())
+        .child(text(model_name).font(BASE).color(t.secondary).truncate().shrink().min_w(0.0));
+    if width >= 560.0 && !provider.is_empty() {
+        labels = labels.child(text(provider).font(BASE).color(t.muted).truncate().shrink().min_w(0.0));
+    }
+    labels = labels.child(dot())
+        .child(text(effort).font(BASE).color(t.secondary).truncate().shrink().min_w(0.0));
+    let send = el().key("peer-send").size(30.0, 30.0).radius(15.0).center().fill(t.raised)
+        .child(glyph(&ic::ARROW_UP, 15.0, t.muted));
+
+    let card = col().key(format!("peer-composer-{gid}")).w_full().max_w(COLUMN).px(14.0).pt(12.0).pb(8.0)
+        .radius(4.0).fill(t.card).border(1.0, t.border)
+        .on_layout_tx(move |s: &mut State, [_, _, w, _], tx: &mut Tx| {
+            let old = s.peer_widths.insert(gid, w);
+            if old.is_some_and(|old| (old - w).abs() < 0.5) { tx.live_only(); }
+        })
+        .child(text(hint).font(PROSE).color(if empty { t.muted } else { t.text }).wrap()
+            .key(format!("peer-composer-text-{id}")))
+        .child(el().h(10.0))
+        .child(row().w_full().min_h(30.0).gap(4.0).center_y().child(labels).child(send));
+
+    let dir = ses.map(|x| x.directory.clone()).unwrap_or_default();
+    let place = fmt::home_path(&dir, &s.home);
+    let mut c = col().key(format!("peer-dock-{gid}")).w_full().items_center().px(32.0).pb(10.0).pt(4.0)
+        .child(card.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            if let Some(g) = s.layout.group(gid) {
+                if let Some(ti) = g.tabs.iter().position(|t| *t == Tab::Session(sid.clone())) {
+                    crate::layout::activate(s, gid, ti);
                 }
-                tx.focus("composer", true);
-            }))
+            }
+            tx.focus("composer", true);
+        }))
+        .child(row().key(format!("peer-location-{id}")).w_full().max_w(COLUMN).min_h(28.0).px(21.0).center_y()
+            .child(text(place).font(MONO).color(t.muted).truncate().shrink().min_w(0.0)));
+    if busy {
+        c = c.child(row().key(format!("activity-bar-{gid}")).w_full().max_w(COLUMN).h(2.0).fill(t.accent.alpha(0.7)));
+    }
+    c
 }
 
 fn diff_tab(s: &State, path: &str, t: &Tokens) -> El {

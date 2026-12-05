@@ -783,6 +783,40 @@ fn assert_nested_layout(r: &Run, w: f64, h: f64) {
     assert!(right[0].1 < right[1].1, "one nested group is above the other: {rects:?}");
     let dividers = r.elements.iter().filter(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("divider-"))).count();
     assert_eq!(dividers, 2, "a row divider and a nested column divider");
+
+    // The inactive panes use NSH's PeerComposer, not a Rune-only line: the card's hint, agent/model/effort
+    // row, folder line, and the busy hint when that session works.
+    let peers: Vec<&serde_json::Value> = r.elements.iter()
+        .filter(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("peer-composer-") && !k.starts_with("peer-composer-text-")))
+        .collect();
+    assert!(!peers.is_empty(), "at least one inactive session group uses the peer composer");
+    for peer in &peers {
+        let path = peer.get("path").and_then(|p| p.as_str()).unwrap_or("");
+        let prefix = format!("{path}/");
+        let text = r.elements.iter().find(|e| {
+            let epath = e.get("path").and_then(|p| p.as_str()).unwrap_or("");
+            epath.starts_with(&prefix) && e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("peer-composer-text-"))
+        }).and_then(|e| e.get("text")).and_then(|t| t.as_str()).unwrap_or("");
+        assert!(text == "Type a message…" || text.starts_with("Type a message… Enter steer · Tab queue · Alt+Enter interrupt"),
+            "peer composer shows its draft or the NSH hint: {text:?}");
+        let dock_prefix = path.rsplit_once('/').map(|(p, _)| format!("{p}/peer-location-")).unwrap_or_default();
+        assert!(r.elements.iter().any(|e| e.get("path").and_then(|p| p.as_str()).is_some_and(|p| p.starts_with(&dock_prefix))),
+            "peer composer has its folder line: {path}");
+        let row_texts: Vec<&str> = r.elements.iter().filter_map(|e| {
+            let epath = e.get("path").and_then(|p| p.as_str()).unwrap_or("");
+            if !epath.starts_with(&prefix) { return None; }
+            e.get("text").and_then(|t| t.as_str())
+        }).collect();
+        for want in ["Build", "GPT-6 Luna", "default"] {
+            assert!(row_texts.contains(&want), "peer composer row has {want}: {row_texts:?}");
+        }
+    }
+    let peer_hints: Vec<&str> = r.elements.iter().filter_map(|e| {
+        let key = e.get("key").and_then(|k| k.as_str()).unwrap_or("");
+        key.starts_with("peer-composer-text-").then(|| e.get("text").and_then(|t| t.as_str()).unwrap_or(""))
+    }).collect();
+    assert!(peer_hints.iter().any(|h| h.contains("Enter steer · Tab queue · Alt+Enter interrupt")), "a busy peer shows the steer hint: {peer_hints:?}");
+    assert!(!r.texts().contains(&"Click to write in this session"), "the Rune-only line is gone");
 }
 
 #[test]
