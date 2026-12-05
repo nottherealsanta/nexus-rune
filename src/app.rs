@@ -525,22 +525,32 @@ pub fn start_new(s: &mut State, tx: &mut Tx) {
     tx.focus("composer", false);
 }
 
-pub fn reply_approval(s: &mut State, a: &Approval, reply: &'static str, scope: Option<&'static str>) {
+fn approval_body(reply: &str, scope: Option<&str>) -> Value {
     let mut body = json!({"reply": reply});
     if let Some(sc) = scope { body["scope"] = json!(sc); }
+    body
+}
+
+pub fn reply_approval(s: &mut State, a: &Approval, reply: &'static str, scope: Option<&'static str>) {
+    let body = approval_body(reply, scope);
     let path = format!("/api/session/{}/permission/{}", a.session_id, a.id);
     net::send(&s.handle, "POST", path, Some(body), |s: &mut State, r, _| {
         if let Err(e) = r { s.notice = Some(format!("Reply failed: {e}")); }
     });
 }
 
+/// The `answers` array a question reply posts: each item's picks, and the free text on the first.
+fn question_answers(q: &Question, picks: &HashMap<(String, String), Vec<String>>, free: &str) -> Vec<Value> {
+    q.items.iter().enumerate().map(|(i, item)| {
+        let sel = picks.get(&(q.id.clone(), item.id.clone())).cloned().unwrap_or_default();
+        let text = if i == 0 && !free.is_empty() { Value::String(free.to_owned()) } else { Value::Null };
+        json!({"question_id": item.id, "selected": sel, "text": text})
+    }).collect()
+}
+
 pub fn answer_question(s: &mut State, q: &Question) {
     let free = s.answer.text.trim().to_owned();
-    let answers: Vec<Value> = q.items.iter().enumerate().map(|(i, item)| {
-        let sel = s.picks.get(&(q.id.clone(), item.id.clone())).cloned().unwrap_or_default();
-        let text = if i == 0 && !free.is_empty() { Value::String(free.clone()) } else { Value::Null };
-        json!({"question_id": item.id, "selected": sel, "text": text})
-    }).collect();
+    let answers = question_answers(q, &s.picks, &free);
     let path = format!("/api/session/{}/question/{}", q.session_id, q.id);
     s.answer.clear();
     net::send(&s.handle, "POST", path, Some(json!({"answers": answers})), |s: &mut State, r, _| {
@@ -560,4 +570,33 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     crate::commands::dispatch_key(s, ev, tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{QuestionItem, QuestionOption};
+
+    #[test]
+    fn approval_and_question_replies_build_the_wire_bodies() {
+        assert_eq!(approval_body("allow", None), json!({"reply": "allow"}));
+        assert_eq!(approval_body("allow", Some("session")), json!({"reply": "allow", "scope": "session"}));
+
+        let q = Question {
+            id: "q1".into(),
+            session_id: "s1".into(),
+            items: vec![
+                QuestionItem { id: "colour".into(), question: "Colour?".into(), multiple: false,
+                    options: vec![QuestionOption { id: "red".into(), label: "Red".into() }] },
+                QuestionItem { id: "why".into(), question: "Why?".into(), multiple: true, options: vec![] },
+            ],
+        };
+        let mut picks = HashMap::new();
+        picks.insert(("q1".to_owned(), "colour".to_owned()), vec!["red".to_owned()]);
+        picks.insert(("q1".to_owned(), "why".to_owned()), vec!["a".to_owned(), "b".to_owned()]);
+        let answers = question_answers(&q, &picks, "because");
+        assert_eq!(answers[0], json!({"question_id": "colour", "selected": ["red"], "text": "because"}));
+        assert_eq!(answers[1], json!({"question_id": "why", "selected": ["a", "b"], "text": null}));
+        assert_eq!(question_answers(&q, &HashMap::new(), "")[0]["selected"], json!([]));
+    }
 }

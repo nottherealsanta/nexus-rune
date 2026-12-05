@@ -56,6 +56,46 @@ impl Layout {
     pub fn sessions(&self) -> impl Iterator<Item = &str> {
         self.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::Session(id) => Some(id.as_str()), _ => None })
     }
+
+    /// Add a group beside the focused one, showing its active tab; false at four groups.
+    pub fn split_group(&mut self, column: bool) -> bool {
+        if self.groups.len() >= 4 { return false; }
+        if self.groups.len() == 1 { self.column = column; }
+        let tab = self.focused().active_tab().cloned();
+        let id = self.next_id;
+        self.next_id += 1;
+        let at = self.focused + 1;
+        self.groups.insert(at, Group { id, tabs: tab.into_iter().collect(), active: Some(0) });
+        if self.groups[at].tabs.is_empty() { self.groups[at].active = None; }
+        self.focused = at;
+        true
+    }
+
+    /// Close the focused group and its tabs; false for the last group.
+    pub fn close_focused_group(&mut self) -> bool {
+        if self.groups.len() < 2 { return false; }
+        self.groups.remove(self.focused);
+        self.focused = self.focused.saturating_sub(1).min(self.groups.len() - 1);
+        true
+    }
+
+    /// Carry the focused tab into the neighbouring group; false when there is no neighbour.
+    pub fn move_active(&mut self, delta: isize) -> bool {
+        let to = self.focused as isize + delta;
+        if to < 0 || to as usize >= self.groups.len() { return false; }
+        let to = to as usize;
+        let from = self.focused;
+        let Some(ti) = self.groups[from].active else { return false };
+        let tab = self.groups[from].tabs.remove(ti);
+        let g = &mut self.groups[from];
+        g.active = if g.tabs.is_empty() { None } else { Some(ti.min(g.tabs.len() - 1)) };
+        let dest = &mut self.groups[to];
+        let at = dest.tabs.iter().position(|t| *t == tab).unwrap_or_else(|| { dest.tabs.push(tab); dest.tabs.len() - 1 });
+        dest.active = Some(at);
+        if self.groups[from].tabs.is_empty() { self.groups.remove(from); }
+        self.focused = if from < to && self.groups.len() < to + 1 { to - 1 } else { to.min(self.groups.len() - 1) };
+        true
+    }
 }
 
 /// Open a tab in the focused group (or show it where it already is there) and make it active.
@@ -139,46 +179,29 @@ pub fn prune(s: &mut State) {
 
 /// `layout.split_right` / `layout.split_down`: a new group beside the focused one, showing its tab.
 pub fn split(s: &mut State, column: bool) {
-    if s.layout.groups.len() >= 4 { s.notice = Some("Too many groups for this window".into()); return; }
-    if s.layout.groups.len() == 1 { s.layout.column = column; }
-    let tab = s.layout.focused().active_tab().cloned();
-    let id = s.layout.next_id;
-    s.layout.next_id += 1;
-    let at = s.layout.focused + 1;
-    s.layout.groups.insert(at, Group { id, tabs: tab.into_iter().collect(), active: Some(0) });
-    if s.layout.groups[at].tabs.is_empty() { s.layout.groups[at].active = None; }
-    s.layout.focused = at;
+    if !s.layout.split_group(column) {
+        s.notice = Some("Too many groups for this window".into());
+        return;
+    }
     follow(s);
 }
 
 /// Close the focused group; its tabs go away with it (sessions keep running).
 pub fn close_group(s: &mut State) {
-    if s.layout.groups.len() < 2 { return; }
-    s.layout.groups.remove(s.layout.focused);
-    s.layout.focused = s.layout.focused.saturating_sub(1).min(s.layout.groups.len() - 1);
-    follow(s);
+    if s.layout.close_focused_group() { follow(s); }
 }
 
 /// Move the focused tab to the neighbouring group (`layout.move_*`), or focus that group (`layout.focus_*`).
 pub fn neighbour(s: &mut State, delta: isize, carry: bool) {
-    let to = s.layout.focused as isize + delta;
-    if to < 0 || to as usize >= s.layout.groups.len() { return; }
-    let to = to as usize;
-    if carry {
-        let from = s.layout.focused;
-        let Some(ti) = s.layout.groups[from].active else { return };
-        let tab = s.layout.groups[from].tabs.remove(ti);
-        let g = &mut s.layout.groups[from];
-        g.active = if g.tabs.is_empty() { None } else { Some(ti.min(g.tabs.len() - 1)) };
-        let dest = &mut s.layout.groups[to];
-        let at = dest.tabs.iter().position(|t| *t == tab).unwrap_or_else(|| { dest.tabs.push(tab); dest.tabs.len() - 1 });
-        dest.active = Some(at);
-        if s.layout.groups[from].tabs.is_empty() { s.layout.groups.remove(from); }
-        s.layout.focused = if from < to && s.layout.groups.len() < to + 1 { to - 1 } else { to.min(s.layout.groups.len() - 1) };
+    let changed = if carry {
+        s.layout.move_active(delta)
     } else {
-        s.layout.focused = to;
-    }
-    follow(s);
+        let to = s.layout.focused as isize + delta;
+        let ok = to >= 0 && (to as usize) < s.layout.groups.len();
+        if ok { s.layout.focused = to as usize; }
+        ok
+    };
+    if changed { follow(s); }
 }
 
 fn load_peer(s: &mut State, id: String) {
@@ -211,4 +234,39 @@ pub fn load_diff(s: &mut State, path: String) {
         s.docs.diffs.insert(path, r.map(|v| (st(&v, "staged"), st(&v, "unstaged"))));
         s.model.bump();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tabs(n: usize) -> Vec<Tab> { (0..n).map(|i| Tab::Session(format!("s{i}"))).collect() }
+
+    #[test]
+    fn split_move_and_close_keep_the_focused_group_in_bounds() {
+        let mut l = Layout::default();
+        l.groups[0].tabs = tabs(2);
+        l.groups[0].active = Some(1);
+
+        assert!(l.split_group(false));
+        assert_eq!(l.groups.len(), 2);
+        assert_eq!(l.focused, 1);
+        assert_eq!(l.groups[1].active_tab(), Some(&Tab::Session("s1".into())));
+
+        // A tab carried left into the group that already shows it leaves one group.
+        assert!(l.move_active(-1));
+        assert_eq!(l.groups.len(), 1);
+        assert_eq!(l.groups[0].tabs, tabs(2));
+
+        assert!(l.split_group(true));
+        assert!(l.split_group(false));
+        assert_eq!(l.groups.len(), 3);
+        // A fourth group is allowed; a fifth is refused.
+        assert!(l.split_group(false));
+        assert!(!l.split_group(false));
+
+        assert!(l.close_focused_group());
+        assert!(l.groups.len() < 4);
+        assert!(l.focused < l.groups.len());
+    }
 }

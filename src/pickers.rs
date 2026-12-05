@@ -142,7 +142,7 @@ pub fn cycle_agent(s: &mut State) {
 
 fn shown(p: &Picker) -> Vec<&PickItem> {
     let q = p.query.text.trim();
-    p.items.iter().filter(|i| fuzzy(q, &i.label)).collect()
+    p.items.iter().filter(|i| fuzzy(q, &i.label) || fuzzy(q, &i.id)).collect()
 }
 
 fn choose(s: &mut State, tx: &mut Tx, id: Option<String>) {
@@ -352,5 +352,20 @@ mod tests {
         assert_eq!(secs[2].count, Some(2));
         assert_eq!(total, 2 + secs[2].tokens.unwrap());
         assert_eq!(thousands(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn a_model_picker_filters_on_the_ref_as_well_as_the_name() {
+        let item = |id: &str, label: &str| PickItem { id: id.into(), label: label.into(), hint: String::new(), detail: Vec::new() };
+        let mut p = Picker {
+            kind: Kind::Model,
+            query: TextEdit::new("claude-sonnet-5.5"),
+            idx: 0,
+            items: vec![item("copilot/claude-sonnet-5.5", "Claude Sonnet 5.5"), item("copilot/gpt-6-luna", "GPT-6 Luna")],
+            note: None,
+        };
+        assert_eq!(shown(&p).iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["copilot/claude-sonnet-5.5"]);
+        p.query = TextEdit::new("luna");
+        assert_eq!(shown(&p).iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["copilot/gpt-6-luna"]);
     }
 }

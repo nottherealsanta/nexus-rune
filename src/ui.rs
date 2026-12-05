@@ -489,7 +489,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                 content = content.child(chips);
             }
             if !body.is_empty() { content = content.child(text(body.clone()).font(PROSE).color(t.text).wrap().selectable(true)); }
-            let fold = el().size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Fold message").help("Fold message")
+            let fold = el().size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Fold message").help("Fold message").key(format!("fold:{turn}"))
                 .child(glyph(&ic::CHEVRON_DOWN, 12.0, t.faint)).on_press(toggle_fold);
             col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0)
                 .child(row().w_full().px(16.0).py(10.0).gap(12.0).items_start().fill(t.band).border_sides([0.0, 0.0, 0.0, 2.0], t.border_strong)
@@ -505,7 +505,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
         }
         Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
         Row::Activity { key, items, running, summary, .. } => activity(s, key, items, *running, summary, k, t),
-        Row::Child { child, agent, title, state, meta, .. } => {
+        Row::Child { key, child, agent, title, state, meta, .. } => {
             let mark = match state {
                 rows::ChildState::Running => Spinner::new().size(11.0).color(t.text).build(k),
                 rows::ChildState::Waiting => text("◆").font(BASE).color(t.accent),
@@ -519,8 +519,8 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                 .child(text(if title.is_empty() { "Sub agent".to_owned() } else { title.clone() }).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
             if !meta.is_empty() { card = card.child(text(meta.clone()).font(META).color(t.muted).truncate().max_w(280.0)); }
             if let Some(id) = child.clone() {
-                card = card.child(text("open ↗").font(MONO).color(t.accent)).hover_fill(t.hover).role("button").label("Open sub agent")
-                    .on_press(move |s: &mut State| app::open_session(s, id.clone()));
+                card = card.child(text("open ↗").font(MONO).color(t.accent).key(format!("{key}:open")).hover_fill(t.hover).role("button").label("Open sub agent")
+                    .on_press(move |s: &mut State| app::open_session(s, id.clone())));
             }
             col().w_full().px(16.0).py(4.0).child(card)
         }
@@ -532,7 +532,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
         }
         Row::Older { loading, .. } => row().w_full().px(16.0).pb(10.0).justify_center()
             .child(if *loading { text("Loading older messages…").font(META).color(t.muted) } else {
-                el().h(28.0).px(12.0).center().radius(3.0).border(1.0, t.border).hover_fill(t.hover).role("button").label("Load older messages")
+                el().key("load-older").h(28.0).px(12.0).center().radius(3.0).border(1.0, t.border).hover_fill(t.hover).role("button").label("Load older messages")
                     .child(text("Load older messages").font(BASE).color(t.secondary))
                     .on_press(|s: &mut State| app::load_older(s))
             }),
@@ -758,22 +758,24 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     // Agent · model provider · effort (each opens its picker), then context use, mic and send/stop.
     let (agent, model_ref, effort) = pickers::current(s);
     let dot = || text("·").font(META).color(t.muted.alpha(0.6));
-    let pick = |kind: pickers::Kind, label: &str, body: El| row().h(28.0).px(6.0).gap(6.0).center_y().radius(3.0).role("button").label(label.to_owned())
+    let pick = |kind: pickers::Kind, label: &str, body: El| row().h(28.0).px(6.0).gap(6.0).center_y().shrink().min_w(0.0).radius(3.0).role("button").label(label.to_owned())
         .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT })
         .hover_fill(t.hover).child(body)
         .on_press_tx(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
     let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y()
-        .child(pick(pickers::Kind::Agent, "Change agent", text(rows::capitalise(&agent)).font(BASE).color(agent_color(t, &agent))).key("agent"));
+        .child(pick(pickers::Kind::Agent, "Change agent", text(rows::capitalise(&agent)).font(BASE).color(agent_color(t, &agent)).truncate().shrink().min_w(0.0)).key("agent"));
     let model_label = if model_ref.is_empty() {
         text("Choose model").font(BASE).color(t.accent)
     } else {
         let provider = s.catalog.get(&model_ref).map(|c| c.provider.clone()).unwrap_or_else(|| model_ref.split('/').next().unwrap_or_default().to_owned());
-        row().gap(6.0).center_y().child(text(s.model_name(&model_ref)).font(BASE).color(t.text)).child(text(provider).font(BASE).color(t.muted))
+        row().gap(6.0).center_y().shrink().min_w(0.0)
+            .child(text(s.model_name(&model_ref)).font(BASE).color(t.text).truncate().shrink().min_w(0.0))
+            .child(text(provider).font(BASE).color(t.muted).truncate().shrink().min_w(0.0))
     };
     selectors = selectors.child(dot().key("d1")).child(pick(pickers::Kind::Model, "Change model", model_label).key("model"))
         .child(dot().key("d2"))
         .child(pick(pickers::Kind::Effort, "Reasoning effort", text(if effort.is_empty() { "default".to_owned() } else { effort })
-            .font(BASE).color(t.text)).key("effort"));
+            .font(BASE).color(t.text).truncate().shrink().min_w(0.0)).key("effort"));
     let mut controls = row().w_full().h(28.0).center_y().gap(4.0).child(selectors.key("selectors"));
     if let Some((used, window)) = id.and_then(|id| s.context.get(id)).filter(|c| c.0 > 0) {
         let pct = if window > &0 { format!(" · {}%", (100.0 * *used as f64 / *window as f64).round()) } else { String::new() };

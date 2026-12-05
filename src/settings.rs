@@ -299,3 +299,19 @@ pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {
         .child(rail.key("rail"))
         .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default()).child(pane))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_rows_map_to_the_config_paths_they_read_and_write() {
+        assert_eq!(config_path("appearance.animations"), Some("ui.reduced_motion"));
+        assert_eq!(config_path("appearance.timeline_detail"), Some("ui.detail"));
+        assert_eq!(config_path("tools.default_permission"), Some("defaults.permission"));
+        assert_eq!(config_path("context.handoff_percent"), Some("context.handoff_percent"));
+        assert_eq!(config_path("manager.enabled"), Some("manager.enabled"));
+        assert_eq!(config_path("appearance.theme"), None);
+        assert_eq!(config_path("not.a.row"), None);
+    }
+}

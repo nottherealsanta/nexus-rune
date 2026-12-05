@@ -168,10 +168,13 @@ fn slash_names() -> Vec<(String, &'static str, &'static str)> {
 
 /// Slash commands matching the draft while it is only `/word`.
 pub fn slash_items(s: &State) -> Vec<(String, &'static str, &'static str)> {
-    let t = &s.draft.text;
-    let Some(q) = t.strip_prefix('/') else { return Vec::new() };
+    slash_items_in(&s.draft.text, &slash_names())
+}
+
+fn slash_items_in(text: &str, names: &[(String, &'static str, &'static str)]) -> Vec<(String, &'static str, &'static str)> {
+    let Some(q) = text.strip_prefix('/') else { return Vec::new() };
     if q.contains(char::is_whitespace) { return Vec::new(); }
-    slash_names().into_iter().filter(|(n, _, _)| n.starts_with(q)).collect()
+    names.iter().filter(|(n, _, _)| n.starts_with(q)).cloned().collect()
 }
 
 /// `/name [argument]`: run the command it names. Unknown names are sent as text.
@@ -287,7 +290,7 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
     let (items, held) = s.inputs.by_session.get(sid).filter(|(v, _)| !v.is_empty())?;
     let mut c = col().w_full().radius(4.0).border(1.0, t.border).fill(t.panel).px(8.0).py(4.0);
     if *held {
-        c = c.child(row().key("held").w_full().justify_end().child(el().h(24.0).px(8.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Send next")
+        c = c.child(row().key("held").w_full().justify_end().child(el().key("send-next").h(24.0).px(8.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Send next")
             .child(text("Send next").font(BASE).color(t.text)).on_press(|s: &mut State| input_action(s, "", "next"))));
     }
     let act = |i: &'static rune::Icon, label: &'static str, id: &str, action: &'static str| {
@@ -343,5 +346,17 @@ mod tests {
         assert_eq!(base64(b"M"), "TQ==");
         assert_eq!(paste_label(&"x".repeat(800)), "[Pasted ~200 tokens]");
         assert_eq!(normalise("a\r\nb\tc\u{7}"), "a\nb    c");
+    }
+
+    #[test]
+    fn slash_names_filter_only_while_the_draft_is_a_bare_slash_word() {
+        let names = vec![
+            ("model".to_owned(), "model.change", "Change model"),
+            ("search".to_owned(), "session.search", "Search sessions"),
+        ];
+        assert_eq!(slash_items_in("/mo", &names).iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["model"]);
+        assert!(slash_items_in("/model claude", &names).is_empty());
+        assert!(slash_items_in("hello", &names).is_empty());
+        assert!(slash_names().iter().any(|(n, id, _)| n == "model" && *id == "model.change"));
     }
 }

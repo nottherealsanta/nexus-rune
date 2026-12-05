@@ -140,8 +140,13 @@ pub fn availability(s: &State, c: &Cmd) -> Result<(), String> {
         _ => {}
     }
     if !implemented(&c.id) { return Err("Not in the Rune client yet.".into()); }
-    let ok = c.when.iter().all(|w| match w.strip_prefix('!') { Some(t) => !term(s, t), None => term(s, w) });
+    let ok = when_ok(&c.when, |w| term(s, w));
     if ok { Ok(()) } else { Err(c.reason.clone().unwrap_or_else(|| "Not available here.".into())) }
+}
+
+/// All `when` terms hold; a leading `!` negates one.
+fn when_ok(when: &[String], mut term: impl FnMut(&str) -> bool) -> bool {
+    when.iter().all(|w| match w.strip_prefix('!') { Some(t) => !term(t), None => term(w) })
 }
 
 const IMPLEMENTED: &[&str] = &[
@@ -444,5 +449,26 @@ mod tests {
         for id in IMPLEMENTED { assert!(by_id(id).is_some(), "{id} is not in the manifest"); }
         assert_eq!(key_label("cmd+shift+k"), "⌘⇧K");
         assert_eq!(ui_text("git.summary.one", &[("files", "1".into()), ("added", "2".into()), ("removed", "3".into())]), "1 file changed · +2 −3");
+    }
+
+    #[test]
+    fn when_terms_all_hold_and_a_leading_bang_negates_one() {
+        let terms = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let has = |t: &str| t == "has_project" || t == "has_session";
+        assert!(when_ok(&terms(&["has_project", "has_session"]), has));
+        assert!(!when_ok(&terms(&["has_project", "session.busy"]), has));
+        assert!(when_ok(&terms(&["has_project", "!session.busy"]), has));
+        assert!(!when_ok(&terms(&["!has_project"]), has));
+    }
+
+    #[test]
+    fn manifest_chords_match_key_events() {
+        use rune::{Key, KeyEvent, Mods};
+        let cmd_p = KeyEvent { key: Key::Command('p'), mods: Mods { cmd: true, ..Mods::default() } };
+        assert!(chord_matches("cmd+p", &cmd_p));
+        assert!(!chord_matches("cmd+k", &cmd_p));
+        let alt_enter = KeyEvent { key: Key::Enter, mods: Mods { alt: true, ..Mods::default() } };
+        assert!(chord_matches("alt+enter", &alt_enter));
+        assert!(!chord_matches("enter", &alt_enter));
     }
 }
