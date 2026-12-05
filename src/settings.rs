@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, TextInput};
 use serde_json::{Value, json};
 
 use crate::app::{self, State};
@@ -120,8 +120,31 @@ fn config_value<'a>(s: &'a State, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(&c["values"], |v, k| v.get(k))
 }
 
+pub fn init_text(s: &mut State) {
+    for id in ["context.title_models", "manager.model"] {
+        let value = info(s, id);
+        s.settings_text.entry(id.to_owned()).or_insert_with(|| rune::TextEdit::new(value));
+    }
+}
+
+fn text_value(id: &str, text: &str) -> Value {
+    if id == "context.title_models" {
+        json!(text.split(',').map(str::trim).filter(|v| !v.is_empty()).collect::<Vec<_>>())
+    } else {
+        json!(text.trim())
+    }
+}
+
+fn save_text(s: &mut State, id: &str) {
+    if let (Some(path), Some(edit)) = (config_path(id), s.settings_text.get(id)) {
+        let value = text_value(id, &edit.text);
+        app::set_config(s, path, value);
+    }
+}
+
 /// Read everything the Settings rows show.
 pub fn load(s: &mut State) {
+    s.settings_text.clear();
     app::load_config(s);
     for (key, path) in [("provider", "/api/provider"), ("services", "/api/services"), ("voice", "/api/voice"), ("info", "/api/info")] {
         net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert(key, v); } });
@@ -242,7 +265,7 @@ fn info(s: &State, id: &str) -> String {
     }
 }
 
-fn control(s: &State, r: &Value, t: &Tokens) -> El {
+fn control(s: &State, r: &Value, k: &Kit, t: &Tokens) -> El {
     let id = r["id"].as_str().unwrap_or_default();
     let kind = r["kind"].as_str().unwrap_or_default();
     let mut options: Vec<String> = r["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
@@ -272,6 +295,19 @@ fn control(s: &State, r: &Value, t: &Tokens) -> El {
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| commands::run(s, &cmd, tx))
         }
         (_, "number") => stepper(s, id, t),
+        (_, "text") if matches!(id, "context.title_models" | "manager.model") => {
+            let Some(edit) = s.settings_text.get(id) else { return text("Reading…").font(BASE).color(t.muted) };
+            let edit_id = id.to_owned();
+            let submit_id = edit_id.clone();
+            let button_id = edit_id.clone();
+            row().w_full().gap(6.0).center_y()
+                .child(TextInput::new(edit).label(r["label"].as_str().unwrap_or_default().to_owned()).text_style(BASE)
+                    .on_edit(move |s: &mut State| s.settings_text.get_mut(&edit_id).expect("settings text initialized"))
+                    .on_submit(move |s: &mut State, _| save_text(s, &submit_id)).build(k).grow(1.0).min_w(0.0))
+                .child(el().h(28.0).px(10.0).center().radius(3.0).border(1.0, t.border).hover_fill(t.hover)
+                    .role("button").label("Save").child(text("Save").font(BASE).color(t.text))
+                    .on_press(move |s: &mut State| save_text(s, &button_id)))
+        }
         (_, "info" | "text") => text(info(s, id)).font(BASE).color(t.secondary).wrap().max_w(360.0),
         (_, "toggle") => segmented(s, id, &["off".into(), "on".into()], t),
         (_, "choice") => {
@@ -338,6 +374,7 @@ pub fn section_label(id: &str) -> String {
 /// One section as a phone's pushed page: a stacked list of the rows the manifest's mobile scope keeps (a page
 /// section such as Providers shows whole).
 pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
+    let k = Kit::neutral(s.dark.unwrap_or(false));
     let sec = manifest()["settings"]["section"].as_array().into_iter().flatten().find(|x| x["id"] == id);
     let mut pane = col().w_full().px(16.0).pb(24.0);
     let Some(sec) = sec else { return pane };
@@ -351,7 +388,7 @@ pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
             .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(if ok { t.text } else { t.muted }));
         if let Some(note) = r["note"].as_str() { b = b.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
         if !ok { b = b.child(text("Not editable in the Rune client yet.").font(META).color(t.faint)); }
-        pane = pane.child(b.child(row().w_full().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, t))));
+        pane = pane.child(b.child(row().w_full().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, &k, t))));
     }
     pane
 }
@@ -392,11 +429,11 @@ pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {
             if let Some(note) = r["note"].as_str() { left = left.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
             if !ok { left = left.child(text("Not editable in the Rune client yet.").font(META).color(t.faint)); }
             let body = if keymap {
-                col().key(id.to_owned()).w_full().px(12.0).py(14.0).gap(10.0).child(left).child(control(s, r, t))
+                col().key(id.to_owned()).w_full().px(12.0).py(14.0).gap(10.0).child(left).child(control(s, r, k, t))
             } else {
                 row().key(id.to_owned()).w_full().px(12.0).py(14.0).gap(24.0).items_start()
                     .child(left.w_frac(0.52).shrink().min_w(0.0))
-                    .child(col().grow(1.0).min_w(0.0).items_end().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, t)))
+                    .child(col().grow(1.0).min_w(0.0).items_end().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, k, t)))
             };
             pane = pane.child(if i + 1 < n { body.border_sides([0.0, 0.0, 1.0, 0.0], t.border) } else { body });
         }
@@ -427,5 +464,11 @@ mod tests {
         let p = ClientPrefs { dark: Some(true), left_open: Some(false), right_open: Some(true), show_archived: Some(true), all_projects: Some(true) };
         assert_eq!(serde_json::from_str::<ClientPrefs>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
         assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());
+    }
+
+    #[test]
+    fn editable_text_maps_to_core_types() {
+        assert_eq!(text_value("context.title_models", "a/b, c/d, ,"), json!(["a/b", "c/d"]));
+        assert_eq!(text_value("manager.model", " a/b "), json!("a/b"));
     }
 }

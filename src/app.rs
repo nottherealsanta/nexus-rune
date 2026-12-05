@@ -103,6 +103,7 @@ pub struct State {
     /// `GET /api/config` (values, revision), and what Settings reads besides it.
     pub config: Option<Value>,
     pub settings_data: HashMap<&'static str, Value>,
+    pub settings_text: HashMap<String, TextEdit>,
     pub saved_prefs: String,
     pub palette: Option<crate::commands::Palette>,
     pub rename: Option<(String, TextEdit)>,
@@ -171,6 +172,7 @@ impl State {
             settings_section: "appearance".into(),
             config: None,
             settings_data: HashMap::new(),
+            settings_text: HashMap::new(),
             saved_prefs: String::new(),
             palette: None,
             rename: None,
@@ -451,6 +453,7 @@ pub fn load_config(s: &mut State) {
         if let Ok(v) = r {
             if let Some(d) = v.pointer("/values/ui/detail").and_then(Value::as_str) { s.detail = d.to_owned(); }
             s.config = Some(v);
+            crate::settings::init_text(s);
             s.model.bump();
         }
     });
