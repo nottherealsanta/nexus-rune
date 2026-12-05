@@ -1648,6 +1648,7 @@ fn the_recorder_modal_starts_captures_and_stops() {
     let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":3.2,"type":"tap","key":"recorder-stop"}]"#;
     let r = run_client("recorder-flow", "1200x800", Some("s1"), Some(script), "4.2");
     assert!(r.keyed("recorder-title") && r.keyed("recorder-capture"), "the modal did not open: {:?}", r.texts());
+    assert!(r.log.iter().any(|l| l == "POST /api/client/view"), "the stream's client label was not reported: {:?}", r.log);
     assert!(r.log.iter().any(|l| l == "POST /api/recordings"), "{:?}", r.log);
     assert!(r.log.iter().any(|l| l.starts_with("PUT /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/chunks/")), "{:?}", r.log);
     assert!(r.log.iter().any(|l| l.ends_with("/stop") && l.starts_with("POST /api/recordings/")), "{:?}", r.log);
