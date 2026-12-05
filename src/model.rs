@@ -225,6 +225,7 @@ pub struct Model {
     pub questions: BTreeMap<String, Question>,
     pub streaming: HashMap<String, Streaming>,
     pub unread: HashSet<String>,
+    pub failed: HashSet<String>,
     pub view: Option<View>,
     /// Bumped by every change, so memoised regions of the UI rebuild only when needed.
     pub version: u64,
@@ -392,6 +393,7 @@ impl Model {
         self.projects = snap["projects"].as_array().map(|a| a.iter().map(project_of).map(|p| (p.id.clone(), p)).collect()).unwrap_or_default();
         self.running = snap["running"].as_array().map(|a| a.iter().map(|t| s(t, "session_id")).collect()).unwrap_or_default();
         self.sessions = snap["sessions"].as_array().map(|a| a.iter().map(session_of).map(|s| (s.id.clone(), s)).collect()).unwrap_or_default();
+        self.failed = self.sessions.values().filter(|s| s.status == "failed").map(|s| s.id.clone()).collect();
         self.approvals = snap["approvals"].as_array().map(|a| a.iter().map(approval_of).map(|x| (x.id.clone(), x)).collect()).unwrap_or_default();
         self.questions = snap["questions"].as_array().map(|a| a.iter().map(question_of).map(|x| (x.id.clone(), x)).collect()).unwrap_or_default();
         self.streaming.clear();
@@ -423,6 +425,10 @@ impl Model {
         v.index_calls();
         v.turns = bundle["turns"].as_array().map(|a| a.iter().map(turn_of).collect()).unwrap_or_default();
         v.turns.sort_by_key(|t| t.start_seq);
+        if let Some(turn) = v.turns.last() {
+            if turn.error.as_ref().is_some_and(|(kind, _, _)| kind != "interrupted") { self.failed.insert(v.session_id.clone()); }
+            else { self.failed.remove(&v.session_id); }
+        }
         v.starting = bundle.get("starting").filter(|x| x.is_object()).cloned();
         if let Some(row) = bundle.get("session") {
             let ses = session_of(row);
@@ -489,6 +495,7 @@ impl Model {
             "session.deleted" => {
                 let gone = opt(&d, "id").or(sid.clone()).unwrap_or_default();
                 self.sessions.remove(&gone);
+                self.failed.remove(&gone);
                 if self.selected() == Some(gone.as_str()) { self.view = None; }
             }
             "session.archived" | "session.unarchived" => {
@@ -502,6 +509,7 @@ impl Model {
             "session.status" => {
                 if let Some(sid) = &sid {
                     let st = s(&d, "status");
+                    if st == "busy" { self.failed.remove(sid); }
                     if let Some(ses) = self.sessions.get_mut(sid) { ses.status = st.clone(); }
                     let finished = d.get("turn_finished").and_then(Value::as_bool).unwrap_or(false);
                     if st == "busy" && !finished { self.running.insert(sid.clone()); } else { self.running.remove(sid); self.streaming.remove(sid); }
@@ -541,6 +549,7 @@ impl Model {
             "question.replied" => { self.questions.remove(&s(&d, "id")); }
             "session.error" => {
                 let owner = sid.clone().unwrap_or_default();
+                if d["kind"].as_str() != Some("interrupted") && !owner.is_empty() { self.failed.insert(owner.clone()); }
                 if let Some(v) = self.view.as_mut().filter(|v| v.session_id == owner) { v.live_error = Some((s(&d, "kind"), s(&d, "message"))); }
             }
             "turn.summary" => {

@@ -180,7 +180,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             let detail = names.iter().enumerate().map(|(i, w)| format!("{} {w}", counts[i])).collect::<Vec<_>>().join(", ");
             let pid = p.id.clone();
             let menu_pid = p.id.clone();
-            let mut tile = col().key(p.id.clone()).w_full().items_center().py(8.0).role("button")
+            let mut tile = col().key(p.id.clone()).w_full().items_center().py(8.0).role("button").focusable(true)
                 .label(format!("{} · {detail}", p.name)).help(format!("{}\n{detail}", p.name)).focus_selected(current)
                 .child(row().w_full().px(4.0).justify_between().child(corner(0)).child(corner(1)))
                 .child(text(labels.get(&p.id).cloned().unwrap_or_default()).font(BASE_MED).color(label_color))

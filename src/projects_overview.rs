@@ -108,13 +108,26 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             Row::Project(id) => { let p = &s.model.projects[id]; let status = match p.status.as_str() { "inactive" => "Inactive · r restore", "passive" => "Passive", _ => "Current" }; format!("{} · {status}", p.name) }
             Row::Empty(_) => "  └ No active sessions".into(),
             Row::Toggle { count, expanded, .. } => format!("  {} {} {count} archived", if *expanded { "├" } else { "└" }, if *expanded { "▾" } else { "▸" }),
-            Row::Session { id, archived, last, .. } => { let ses = &s.model.sessions[id]; let state = if *archived { "archived" } else if s.model.attention(id) { "needs input" } else if s.model.busy(id) { "running" } else if s.model.unread.contains(id) { "finished" } else { "idle" }; format!("  {} {} · {state}", if *last { "└" } else { "├" }, if ses.title.is_empty() { id } else { &ses.title }) }
+            Row::Session { id, archived, last, .. } => { let ses = &s.model.sessions[id]; let state = session_state(&s.model, id, *archived); format!("  {} {} · {state}", if *last { "└" } else { "├" }, if ses.title.is_empty() { id } else { &ses.title }) }
         };
         if *item == Row::Group { list = list.child(text(label).font(BASE_MED).color(t.muted)); continue; }
         let entry = item.clone();
+        let color = match item {
+            Row::Project(id) if s.model.projects[id].status == "passive" => t.muted,
+            Row::Empty(_) | Row::Toggle { .. } => t.muted,
+            Row::Session { archived: true, .. } => t.muted,
+            _ => t.text,
+        };
+        let content = if let Row::Session { id, archived, .. } = item {
+            let state = session_state(&s.model, id, *archived);
+            let title = label.strip_suffix(&format!(" · {state}")).unwrap_or(&label);
+            let tone = match state { "failed" => t.error, "running" => t.info, "needs input" => t.violet, "finished" => t.success, _ => t.muted };
+            row().min_w(0.0).child(text(title.to_owned()).font(BASE).color(color).truncate().shrink())
+                .child(text(format!(" · {state}")).font(BASE).color(tone))
+        } else { row().min_w(0.0).child(text(label.clone()).font(BASE).color(color).truncate()) };
         let line = el().key(format!("overview-row-{i}")).w_full().min_h(32.0).px(12.0).center_y().radius(3.0).role("button").label(label.clone())
             .fill(if o.cursor == i { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
-            .child(text(label).font(BASE).color(t.text).truncate())
+            .child(content)
             .on_press(move |s: &mut State| activate(s, entry.clone()));
         list = list.child(line);
     }
@@ -124,6 +137,11 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .child(col().key("projects-overview-body").focusable(true).autofocus().on_key(key).w_full().px(16.0)
             .child(col().w_full().max_h(480.0).scroll(ScrollSpec::default()).child(list)))
         .footer(footer).build(k, layer);
+}
+
+fn session_state(m: &Model, id: &str, archived: bool) -> &'static str {
+    if archived { "archived" } else if m.attention(id) { "needs input" } else if m.failed.contains(id) { "failed" }
+    else if m.busy(id) { "running" } else if m.unread.contains(id) { "finished" } else { "idle" }
 }
 
 #[cfg(test)]
@@ -141,5 +159,17 @@ mod tests {
         let open = rows(&m, &HashSet::from(["b".into()]));
         assert!(matches!(open.last(), Some(Row::Session { id, archived: true, .. }) if id == "s"));
         assert_eq!(m.ordered_projects().len(), 1);
+    }
+
+    #[test]
+    fn failures_follow_snapshot_errors_and_new_turns() {
+        let mut m = Model::default();
+        m.apply_snapshot(&serde_json::json!({"sessions":[{"id":"s","status":"failed"}]}));
+        assert_eq!(session_state(&m, "s", false), "failed");
+        m.apply(&serde_json::json!({"type":"session.status","session_id":"s","data":{"status":"busy"}}));
+        assert_eq!(session_state(&m, "s", false), "running");
+        m.apply(&serde_json::json!({"type":"session.error","session_id":"s","data":{"kind":"provider"}}));
+        assert_eq!(session_state(&m, "s", false), "failed");
+        assert_eq!(session_state(&m, "s", true), "archived");
     }
 }

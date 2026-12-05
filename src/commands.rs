@@ -117,7 +117,7 @@ fn term(s: &State, t: &str) -> bool {
         "session.archived" => ses.is_some_and(|x| x.archived),
         "session.child" => ses.is_some_and(|x| x.parent_id.is_some()),
         "timeline.has_older" => m.view.as_ref().is_some_and(|v| v.more),
-        "timeline.scrolled_up" => s.rail.get("timeline").is_some_and(|x| x.offset() > 0.5),
+        "timeline.scrolled_up" => s.rail.get("timeline").is_some_and(|x| x.offset() + x.view_h < x.content_h - 0.5),
         "composer.has_text" => !s.draft.text.trim().is_empty(),
         "composer.empty" => s.draft.text.trim().is_empty(),
         "has_waiting" => ses.is_some_and(|x| m.attention(&x.id)),
