@@ -460,11 +460,34 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
                 c = c.child(text("No messages yet. Say what you want done.").font(PROSE).color(t.muted).key("empty").px(16.0));
             }
             let base = (m.version, s.ui_version, s.open_tools.len(), dark, s.folded.len());
+            let mut section = None;
             for (i, r) in rows.iter().enumerate() {
+                if matches!(r, Row::User { .. }) {
+                    if let Some(previous) = section.take() { c = c.child(previous); }
+                    section = Some(col().w_full().key(format!("section:{}", r.key())));
+                }
                 let live = if r.live() { m.stream_version } else { 0 };
                 let first = i == 0;
-                c = c.child(memo(format!("{scope}row:{}", r.key()), (base, live, first), || row_view(s, r, first, k, t, dark)).key(r.key().to_owned()));
+                let element = memo(format!("{scope}row:{}", r.key()), (base, live, first), || row_view(s, r, first, k, t, dark)).key(r.key().to_owned());
+                if let Some(ref mut current) = section {
+                    *current = std::mem::replace(current, col()).child(element);
+                    if let Row::User { key, text: body, meta, .. } = r {
+                        let target = (*key).to_owned();
+                        let viewport = if peer.is_some() { scroll_key.clone() } else { "timeline-box".to_owned() };
+                        let label = fmt::first_line(body).to_owned();
+                        let number = meta.split(" · ").find(|part| part.starts_with('#')).unwrap_or_default();
+                        let bar = row().w_full().h(28.0).px(16.0).gap(12.0).center_y().fill(t.band).hover_fill(t.hover)
+                            .border_sides([0.0, 0.0, 0.0, 2.0], t.border_strong)
+                            .role("button").label(format!("Scroll to message: {label}"))
+                            .child(text(label).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
+                            .child(text(format!("↑ {number}")).font(META).color(t.muted))
+                            .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone()))
+                            .stuck_reveal(1.0);
+                        *current = std::mem::replace(current, col()).child(el().key(format!("sticky:{key}")).w_full().h(28.0).mb(-28.0).sticky_top(0.0).child(bar));
+                    }
+                } else { c = c.child(element); }
             }
+            if let Some(previous) = section { c = c.child(previous); }
             c
         }
     };

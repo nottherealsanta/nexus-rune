@@ -38,6 +38,17 @@ fn body(path: &str) -> Option<String> {
     })
 }
 
+fn long_timeline_body(path: &str) -> Option<String> {
+    if path.split('?').next() == Some("/api/session/s1/open") {
+        let mut messages = vec![serde_json::json!({"id":"u1", "seq":1, "role":"user", "created":2.0, "parts":[{"type":"text","text":"Find the current turn"}]})];
+        for i in 0..45 {
+            messages.push(serde_json::json!({"id":format!("a{i}"), "seq":i+2, "role":"assistant", "created":3.0+i as f64, "parts":[{"type":"text","text":format!("Paragraph {i}: a long response in the current turn.")}]}));
+        }
+        return Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(), "messages":messages, "messages_more":false,"turns":[],"starting":null}).to_string());
+    }
+    body(path)
+}
+
 type Body = fn(&str) -> Option<String>;
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -212,7 +223,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(phone_body);
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -238,6 +249,23 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     let log = log.lock().unwrap().clone();
     let _ = std::fs::remove_dir_all(&dir);
     Run { elements, log }
+}
+
+#[test]
+fn sticky_user_header_follows_a_scrolled_turn() {
+    let script = r#"[{"t":1.5,"type":"scroll","x":700,"y":400,"dy":500,"dur":0.3}]"#;
+    let r = run_client("sticky-mid-turn", "1200x800", Some("s1"), Some(script), "3");
+    let sticky = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("sticky:u1")).expect("sticky header");
+    assert!(sticky["stuck"].as_f64().unwrap_or_default() > 0.0, "header is not pinned: {sticky}");
+    assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Scroll to message: Find the current turn")));
+}
+
+#[test]
+fn sticky_user_header_returns_to_the_message() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"sticky:u1"}]"#;
+    let r = run_client("sticky-return", "1200x800", Some("s1"), Some(script), "3");
+    let message = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("u1")).expect("user message");
+    assert!(message["rect"][1].as_f64().unwrap_or(-1.0) >= 0.0, "message is not visible: {message}");
 }
 
 #[test]
