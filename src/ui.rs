@@ -606,6 +606,7 @@ fn empty_state(s: &State, t: &Tokens) -> El {
     col().w_full().pt(120.0).px(16.0).gap(6.0)
         .child(text(title).font(TextStyle::new(20.0, 600.0).lh(28.0)).color(t.text))
         .child(text(hint).font(BASE).color(t.muted))
+        .child(if project.is_some() && s.conn == Conn::Live && !s.is_phone() { crate::draft_context::card(s, t) } else { el() })
 }
 
 fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {

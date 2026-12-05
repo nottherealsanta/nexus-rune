@@ -4,6 +4,7 @@
 pub mod app;
 pub mod commands;
 pub mod compose;
+pub mod draft_context;
 pub mod settings;
 pub mod fmt;
 pub mod icons;

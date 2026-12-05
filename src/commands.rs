@@ -425,7 +425,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // -------------------------------------------------------------------------------- rename / confirm
 
-pub enum ConfirmRun { DeleteSession(String), RemoveProject(String), CloseTerminal(String) }
+pub enum ConfirmRun { DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String) }
 
 pub struct Confirm {
     pub title: String,
@@ -449,7 +449,7 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if let Some(c) = &s.confirm {
         let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
             .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.confirm = None).build(k).key("cancel"))
-            .child(rune_kit::Button::new(c.action.clone()).variant(rune_kit::ButtonVariant::Danger).on_press(|s: &mut State| commit_confirm(s)).build(k).key("ok"));
+            .child(rune_kit::Button::new(c.action.clone()).variant(if matches!(c.run, ConfirmRun::Switch(..)) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger }).on_press(|s: &mut State| commit_confirm(s)).build(k).key("ok"));
         Dialog::new("confirm", c.title.clone()).open(true).width(440.0).fit().on_close(|s: &mut State| s.confirm = None)
             .child(col().w_full().px(16.0).pb(8.0).child(text(c.body.clone()).font(BASE).color(t.secondary).wrap())).footer(buttons).build(k, layer);
     }
@@ -472,6 +472,7 @@ fn commit_confirm(s: &mut State) {
         }
         ConfirmRun::RemoveProject(id) => net::send(&s.handle, "DELETE", format!("/api/project/{id}"), None, report),
         ConfirmRun::CloseTerminal(id) => crate::terminal::terminate(s, &id),
+        ConfirmRun::Switch(kind, value) => pickers::apply_now(s, kind, value),
     }
 }
 

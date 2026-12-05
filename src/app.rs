@@ -144,6 +144,8 @@ pub struct State {
     pub rail_on: bool,
     /// The sidebar row menu (right-click), while open.
     pub row_menu: Option<crate::row_menu::RowMenu>,
+    /// The new-session view's starting-context preview and its switches.
+    pub draft_ctx: crate::draft_context::DraftCtx,
     /// Where a dragged tab would drop on a group's body (group id, zone), while it hovers.
     pub drop_hint: Option<(u32, crate::layout::Zone)>,
     pub scrollbar_on: bool,
@@ -233,6 +235,7 @@ impl State {
             rail: HashMap::new(),
             rail_on: true,
             row_menu: None,
+            draft_ctx: Default::default(),
             drop_hint: None,
             scrollbar_on: true,
             phone: Default::default(),
@@ -279,6 +282,7 @@ pub fn start(s: &mut State) {
 /// Called every frame: keeps `now` current to the second.
 pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     crate::settings::save_changed_prefs(s);
+    crate::draft_context::ensure(s);
     crate::compose::load_history(s);
     crate::compose::refresh_mention(s);
     crate::timeline_images::poll(s);
@@ -602,6 +606,7 @@ pub fn interrupt(s: &mut State) {
 pub fn new_session(s: &mut State, project: String, first: Option<String>) {
     if first.is_some() { s.sending = true; s.draft.clear(); }
     let mut body = json!({"project": project});
+    if !s.draft_ctx.disabled.is_empty() { body["disabled_tools"] = json!(s.draft_ctx.disabled); }
     let d = &s.draft_choice;
     if !d.agent.is_empty() { body["agent"] = json!(d.agent); }
     if !d.model.is_empty() { body["model"] = json!(d.model); }
@@ -611,6 +616,7 @@ pub fn new_session(s: &mut State, project: String, first: Option<String>) {
             let ses = crate::model::session_of(&v);
             let id = ses.id.clone();
             s.model.sessions.insert(id.clone(), ses);
+            crate::draft_context::reset(s);
             open_session(s, id);
             tx.focus("composer", false);
             s.sending = false;
@@ -632,6 +638,8 @@ pub fn start_new(s: &mut State, tx: &mut Tx) {
     s.pending_sel = None;
     s.mention = None;
     crate::pickers::reset_draft(s);
+    crate::draft_context::reset(s);
+    crate::draft_context::ensure(s);
     tx.focus("composer", false);
 }
 

@@ -69,6 +69,22 @@ fn rail_body(path: &str) -> Option<String> {
     }
 }
 
+/// Core's draft context and switch-cost answers for the new-session preview and the switch confirmation.
+fn ctx_body(path: &str) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/draft/context") => Some(serde_json::json!({"used": 13425, "window": 1_000_000,
+            "parts": {"instructions": 900, "instruction_file": 300, "tools": 4000, "skills": 120, "mcp": 80},
+            "details": {"system_prompt": "You are Nexus, the coding agent.", "instruction_file": {"path": "/tmp/nexus-rune-smoke/AGENTS.md", "status": "loaded", "content": "Project rules"}},
+            "tool_info": {"read": {"description": "Read a file."}, "bash": {"description": "Run a shell command."}},
+            "tools": ["read", "bash"],
+            "skills": [{"name": "pdf", "state": "on", "locked": false, "description": "Make PDFs"}],
+            "mcp": [{"server": "git", "state": "on", "locked": false, "tools": 3, "error": null}]}).to_string()),
+        Some("/api/agent") => Some(r#"{"agents":[{"name":"build","mode":"primary"},{"name":"plan","mode":"primary"}]}"#.into()),
+        Some("/api/session/s1/switch-cost") => Some(r#"{"cache_lost":true,"reasons":["a different agent replaces the system prompt and tool definitions"],"cached_tokens":4321,"input_tokens":5000}"#.into()),
+        _ => body(path),
+    }
+}
+
 fn image_timeline_body(path: &str) -> Option<String> {
     if path.split('?').next() == Some("/api/session/s1/open") {
         return Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(), "messages":[
@@ -292,7 +308,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("image-") { image_timeline_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("image-") { image_timeline_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -532,4 +548,34 @@ fn dragging_a_tab_to_a_body_edge_splits_it_into_its_own_group() {
     let r = run_client("menu-drag", "1200x800", Some("s1"), Some(script), "4");
     let groups: Vec<&str> = r.elements.iter().filter_map(|e| e.get("key").and_then(|k| k.as_str())).filter(|k| k.starts_with("group-")).collect();
     assert_eq!(groups.len(), 2, "the tab split into a second group: {groups:?}");
+}
+
+#[test]
+fn the_new_session_view_previews_the_starting_context_core_planned() {
+    let r = run_client("ctx-preview", "1200x800", None, Some(r#"[{"t":1.2,"type":"key","name":"n","cmd":true}]"#), "3.5");
+    let t = r.texts();
+    for want in ["System prompt", "AGENTS.md", "Tools", "Skills", "MCP", "total"] { assert!(t.contains(&want), "{want}: {t:?}"); }
+    assert!(t.contains(&"~13,425") && t.contains(&"· 1.3%"), "{t:?}");
+    assert!(r.log.iter().any(|l| l == "POST /api/draft/context"), "{:?}", r.log);
+}
+
+#[test]
+fn switching_a_tool_in_the_draft_asks_core_again_and_shows_it_off() {
+    let script = r#"[{"t":1.2,"type":"key","name":"n","cmd":true},{"t":2.0,"type":"tap","key":"draft:tools"},{"t":2.7,"type":"tap","key":"sw:bash"}]"#;
+    let r = run_client("ctx-toggle", "1200x800", None, Some(script), "4.5");
+    assert!(r.texts().contains(&"1 off"), "{:?}", r.texts());
+    assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("bash off")));
+    let asked = r.log.iter().filter(|l| *l == "POST /api/draft/context").count();
+    assert!(asked >= 2, "the changed draft is asked again: {asked}");
+}
+
+#[test]
+fn changing_the_agent_of_an_open_session_confirms_a_cold_cache_first() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"agent"},{"t":2.4,"type":"tap","key":"item-plan"}]"#;
+    let r = run_client("ctx-switch", "1200x800", Some("s1"), Some(script), "4");
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s1/switch-cost?agent=plan")), "{:?}", r.log);
+    let t = r.texts();
+    assert!(t.contains(&"Switch agent"), "{t:?}");
+    assert!(t.iter().any(|x| x.contains("The next request starts cold: about 4321 cached tokens")), "{t:?}");
+    assert!(!r.log.iter().any(|l| l == "POST /api/session/s1/agent"), "nothing is switched before the user confirms");
 }

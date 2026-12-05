@@ -152,8 +152,39 @@ fn choose(s: &mut State, tx: &mut Tx, id: Option<String>) {
     if let Some(id) = id { apply(s, p.kind, id); }
 }
 
-/// Apply a choice to the open session (Core changes it from the next call), or to the draft.
+/// The cache-warning text of `GET …/switch-cost` (K9), or `None` when nothing cached would be lost.
+pub fn switch_warning(cost: &Value) -> Option<String> {
+    if cost.get("cache_lost").and_then(Value::as_bool) != Some(true) { return None; }
+    let reasons: Vec<&str> = cost["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let cached = cost.get("cached_tokens").and_then(Value::as_u64).unwrap_or(0);
+    Some(format!("{}. The next request starts cold: about {cached} cached tokens are read again at full price.", reasons.join("; ")))
+}
+
+/// Apply a choice to the open session, or to the draft. Switching an open session's model or agent first asks Core
+/// what it would cost (`switch-cost`, K9) and confirms with the user only when something cached would be lost; a
+/// failed check does not block.
 pub fn apply(s: &mut State, kind: Kind, value: String) {
+    let Some(ses) = s.model.selected().and_then(|id| s.model.sessions.get(id)).cloned() else { return apply_now(s, kind, value) };
+    let what = match kind { Kind::Model => "model", Kind::Agent => "agent", Kind::Effort => return apply_now(s, kind, value) };
+    if kind == Kind::Agent && ses.agent == value { return; }
+    let path = format!("/api/session/{}/switch-cost?{what}={}", ses.id, crate::panes::encode(&value));
+    let sid = ses.id.clone();
+    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
+        // The open session may have changed while Core answered.
+        if s.model.selected() != Some(sid.as_str()) { return; }
+        match r.ok().as_ref().and_then(switch_warning) {
+            Some(body) => s.confirm = Some(crate::commands::Confirm {
+                title: if kind == Kind::Model { "Switch model" } else { "Switch agent" }.into(),
+                body, action: "Switch".into(),
+                run: crate::commands::ConfirmRun::Switch(kind, value),
+            }),
+            None => apply_now(s, kind, value),
+        }
+    });
+}
+
+/// Apply a choice to the open session (Core changes it from the next call), or to the draft.
+pub fn apply_now(s: &mut State, kind: Kind, value: String) {
     let Some(ses) = s.model.selected().and_then(|id| s.model.sessions.get(id)).cloned() else {
         let d = &mut s.draft_choice;
         match kind {
@@ -161,6 +192,7 @@ pub fn apply(s: &mut State, kind: Kind, value: String) {
             Kind::Agent => { if d.agent != value { d.agent = value; remember_model(s); } }
             Kind::Effort => d.effort = value,
         }
+        crate::draft_context::ensure(s);
         return;
     };
     let (method, path, body, word) = match kind {
@@ -238,7 +270,7 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
 
 // ------------------------------------------------------------------------------- starting context
 
-fn thousands(n: u64) -> String {
+pub fn thousands(n: u64) -> String {
     let d = n.to_string();
     let mut out = String::new();
     for (i, c) in d.chars().enumerate() {
@@ -248,7 +280,7 @@ fn thousands(n: u64) -> String {
     out
 }
 
-fn ctx_tokens(n: u64) -> String { if n >= 1000 { format!("{:.1}K", n as f64 / 1000.0) } else { thousands(n) } }
+pub fn ctx_tokens(n: u64) -> String { if n >= 1000 { format!("{:.1}K", n as f64 / 1000.0) } else { thousands(n) } }
 
 fn est(s: &str) -> u64 { (s.chars().count() as u64).div_ceil(4) }
 
