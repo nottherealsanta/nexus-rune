@@ -636,6 +636,7 @@ pub fn answer_question(s: &mut State, q: &Question) {
 }
 
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ptt_key_down(s, ev, tx) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
         if s.settings_data.remove("mcp_ui").is_some() || s.settings_data.remove("agent_picker").is_some() { s.settings_confirm = None; return true; }
@@ -649,6 +650,37 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     crate::commands::dispatch_key(s, ev, tx)
+}
+
+pub fn ptt_key_down(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+    if s.settings_confirm.as_deref() == Some("capture-ptt") {
+        if ev.key == Key::Escape { s.settings_confirm = None; return true; }
+        if let Some(chord) = crate::voice::chord(ev) {
+            if ev.mods.ctrl || ev.mods.alt || ev.mods.cmd || chord.starts_with('f') {
+                s.voice.push_to_talk = Some(chord);
+                s.settings_confirm = None;
+                crate::settings::save_changed_prefs(s);
+            } else { s.notice = Some("Choose a shortcut with a modifier or a function key.".into()); }
+        }
+        return true;
+    }
+    if s.centre != Centre::Session || s.is_phone() || s.palette.is_some() || s.picker.is_some() || s.switcher.is_some() { return false; }
+    if crate::voice::chord(ev).as_deref() != Some(s.voice.push_to_talk.as_deref().unwrap_or("ctrl+space")) { return false; }
+    if !s.voice.holding && s.voice.recording.is_none() {
+        dictate(s);
+        s.voice.holding = s.voice.recording.is_some();
+    }
+    true
+}
+
+pub fn ptt_key_up(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+    if !s.voice.holding { return false; }
+    let released = crate::voice::chord(ev);
+    let expected = s.voice.push_to_talk.as_deref().unwrap_or("ctrl+space");
+    if released.as_deref().and_then(|c| c.rsplit('+').next()) != expected.rsplit('+').next() { return false; }
+    s.voice.holding = false;
+    if s.voice.recording.is_some() { dictate(s); }
+    true
 }
 
 #[cfg(test)]

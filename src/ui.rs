@@ -63,7 +63,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::compose::history_dialog(s, k, t, &mut layer);
     notifications(s, k, t, &mut layer);
     usage_popup(s, k, t, &mut layer);
-    rune_kit::root(base, layer)
+    rune_kit::root(base, layer).on_key_preview(app::ptt_key_down).on_key_up(app::ptt_key_up)
 }
 
 // ------------------------------------------------------------------------------------------ pieces

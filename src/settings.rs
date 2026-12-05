@@ -23,6 +23,7 @@ struct ClientPrefs {
     right_open: Option<bool>,
     show_archived: Option<bool>,
     all_projects: Option<bool>,
+    push_to_talk: Option<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -70,12 +71,13 @@ pub fn restore_prefs(s: &mut State) {
         s.right_open = p.right_open.unwrap_or(s.right_open);
         s.show_archived = p.show_archived.unwrap_or(s.show_archived);
         s.phone.all_projects = p.all_projects.unwrap_or(s.phone.all_projects);
+        s.voice.push_to_talk = p.push_to_talk;
     }
     s.saved_prefs = prefs_json(s);
 }
 
 fn prefs_json(s: &State) -> String {
-    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open), show_archived: Some(s.show_archived), all_projects: Some(s.phone.all_projects) };
+    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open), show_archived: Some(s.show_archived), all_projects: Some(s.phone.all_projects), push_to_talk: s.voice.push_to_talk.clone() };
     serde_json::to_string(&p).unwrap_or_default()
 }
 
@@ -640,7 +642,7 @@ fn wired(id: &str) -> bool {
         | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
         | "workers.antigravity" | "browser.always_allow_chrome" | "browser.show_window" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
-        | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list"
+        | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list" | "dictation.push_to_talk"
         | "tools.search_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon"
         | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
         | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
@@ -710,6 +712,11 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens) -> El {
     let kind = r["kind"].as_str().unwrap_or_default();
     let mut options: Vec<String> = r["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     match (id, kind) {
+        ("dictation.push_to_talk", _) => {
+            let label = if s.settings_confirm.as_deref() == Some("capture-ptt") { "Press a shortcut · Esc cancels".into() }
+                else { commands::key_label(s.voice.push_to_talk.as_deref().unwrap_or("ctrl+space")) };
+            provider_button(label, "push-to-talk-capture".into(), t, |s| s.settings_confirm = Some("capture-ptt".into()))
+        }
         ("tools.defaults", _) => {
             let off: Vec<String> = config_value(s, "tools.disabled").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
             let mut wrap = row().gap(2.0).flex_wrap().justify_end();
@@ -923,7 +930,7 @@ mod tests {
 
     #[test]
     fn client_prefs_round_trip_and_accept_missing_fields() {
-        let p = ClientPrefs { dark: Some(true), left_open: Some(false), right_open: Some(true), show_archived: Some(true), all_projects: Some(true) };
+        let p = ClientPrefs { dark: Some(true), left_open: Some(false), right_open: Some(true), show_archived: Some(true), all_projects: Some(true), push_to_talk: Some("ctrl+space".into()) };
         assert_eq!(serde_json::from_str::<ClientPrefs>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
         assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());
     }

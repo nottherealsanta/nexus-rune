@@ -12,6 +12,26 @@ pub struct Voice {
     pub recording: Option<Recorder>,
     /// Transcribing the last recording.
     pub busy: bool,
+    pub push_to_talk: Option<String>,
+    pub holding: bool,
+}
+
+pub fn chord(ev: &rune::KeyEvent) -> Option<String> {
+    let key = match &ev.key {
+        rune::Key::Text(s) if s == " " => "space".to_owned(),
+        rune::Key::Text(s) if s.chars().count() == 1 => s.to_lowercase(),
+        rune::Key::Command(c) => c.to_lowercase().to_string(),
+        rune::Key::Function(n) => format!("f{n}"),
+        _ => return None,
+    };
+    let m = ev.mods;
+    let mut parts = Vec::new();
+    if m.ctrl { parts.push("ctrl"); }
+    if m.alt { parts.push("alt"); }
+    if m.shift { parts.push("shift"); }
+    if m.cmd { parts.push("cmd"); }
+    parts.push(&key);
+    Some(parts.join("+"))
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
@@ -96,5 +116,17 @@ mod tests {
         let one = wav_bytes(&[0.5, -0.5], 16_000);
         assert_eq!(one[44..46], ((0.5f32 * i16::MAX as f32) as i16).to_le_bytes());
         assert_eq!(one[46..48], ((-0.5f32 * i16::MAX as f32) as i16).to_le_bytes());
+    }
+
+    #[test]
+    fn shortcut_capture_names_the_key_and_modifiers() {
+        let mut ev = rune::KeyEvent::from(rune::Key::Text(" ".into()));
+        ev.mods.ctrl = true;
+        assert_eq!(chord(&ev).as_deref(), Some("ctrl+space"));
+        ev.key = rune::Key::Command('K');
+        ev.mods.shift = true;
+        assert_eq!(chord(&ev).as_deref(), Some("ctrl+shift+k"));
+        ev.key = rune::Key::Escape;
+        assert_eq!(chord(&ev), None);
     }
 }
