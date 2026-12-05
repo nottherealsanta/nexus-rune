@@ -171,6 +171,13 @@ fn mcp_base(scope: &str) -> String {
     if scope == "global" { "/api/mcp".into() } else { format!("/api/project/{scope}/mcp") }
 }
 
+fn mcp_header_body(input: &str) -> Option<Value> {
+    let (name, value) = input.split_once(':')?;
+    let (name, value) = (name.trim(), value.trim());
+    if name.is_empty() || value.is_empty() { return None; }
+    Some(json!({"entry": {"headers": {name: value}}}))
+}
+
 fn mcp_write(s: &mut State, method: &'static str, path: String, body: Option<Value>, close: bool) {
     let login_server = path.strip_suffix("/login").and_then(|p| p.rsplit('/').next()).map(str::to_owned);
     net::send(&s.handle, method, path, body, move |s: &mut State, r, _| {
@@ -242,6 +249,36 @@ fn mcp_page(s: &State, k: &Kit, t: &Tokens) -> El {
             let toggle = base.clone();
             card = card.child(provider_button(if enabled { "Switch off" } else { "Switch on" }.into(), format!("mcp-toggle-{name}"), t,
                 move |s| mcp_write(s, "PATCH", toggle.clone(), Some(json!({"entry":{"enabled": if enabled { json!(false) } else { Value::Null }}})), false)));
+            let restart = format!("{base}/restart");
+            card = card.child(provider_button("Restart".into(), format!("mcp-restart-{name}"), t,
+                move |s| mcp_write(s, "POST", restart.clone(), Some(json!({})), false)));
+            if matches!(server["transport"].as_str(), Some("http" | "sse")) {
+                if let Some(names) = server["header_names"].as_array().filter(|v| !v.is_empty()) {
+                    let names = names.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+                    card = card.child(text(format!("headers {names} (values never shown)")).font(META).color(t.muted));
+                }
+                let field = format!("mcp.header.{scope}.{name}");
+                if let Some(edit) = s.settings_text.get(&field) {
+                    let edit_field = field.clone();
+                    let save_field = field.clone();
+                    let path = base.clone();
+                    card = card.child(TextInput::new(edit).secure().label("Header (Name: value)").text_style(BASE)
+                        .on_edit(move |s: &mut State| s.settings_text.get_mut(&edit_field).expect("header initialized"))
+                        .build(k).w_full())
+                        .child(provider_button("Save header".into(), format!("mcp-header-save-{name}"), t, move |s| {
+                            let body = s.settings_text.get(&save_field).and_then(|e| mcp_header_body(&e.text));
+                            if let Some(body) = body {
+                                s.settings_text.remove(&save_field);
+                                mcp_write(s, "PATCH", path.clone(), Some(body), false);
+                            } else { s.notice = Some("Write the header as Name: value".into()); }
+                        }));
+                    if scope != "global" { card = card.child(text("This file may be committed: write a secret as ${env:NAME}, not the value.").font(META).color(t.muted).wrap()); }
+                } else {
+                    card = card.child(provider_button("Add a header".into(), format!("mcp-header-{name}"), t, move |s| {
+                        s.settings_text.insert(field.clone(), rune::TextEdit::new(""));
+                    }));
+                }
+            }
             let confirm = format!("mcp-remove:{scope}:{name}");
             if s.settings_confirm.as_deref() == Some(confirm.as_str()) {
                 let path = base.clone();
@@ -799,5 +836,13 @@ mod tests {
         assert_eq!(action_request("browser.clear"), Some(("POST", "/api/browser/clear")));
         assert_eq!(action_request("dictation.tts_remove"), Some(("DELETE", "/api/voice/tts")));
         assert_eq!(action_request("unknown"), None);
+    }
+
+    #[test]
+    fn mcp_header_request_preserves_values_and_rejects_invalid_input() {
+        assert_eq!(mcp_header_body(" Authorization: Bearer a:b "), Some(json!({"entry":{"headers":{"Authorization":"Bearer a:b"}}})));
+        for input in ["missing colon", ": value", "name: "] { assert_eq!(mcp_header_body(input), None); }
+        assert_eq!(mcp_base("global"), "/api/mcp");
+        assert_eq!(mcp_base("project-id"), "/api/project/project-id/mcp");
     }
 }
