@@ -16,6 +16,7 @@ pub mod inspector_ui;
 mod ios_scene;
 pub mod layout;
 pub mod manager;
+pub mod manager_live;
 pub mod manager_ui;
 pub mod model;
 pub mod net;

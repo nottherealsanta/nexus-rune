@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use crate::app::{self, State};
 use crate::net;
 
-#[derive(Default)]
 pub struct ManagerUi {
     pub open: bool,
     pub field: TextEdit,
@@ -23,6 +22,69 @@ pub struct ManagerUi {
     pub waiting_text: Option<String>,
     pub notice: Option<String>,
     pub client: String,
+    /// The voice is enabled unless the user pressed Disconnect / Stop.
+    pub voice_enabled: bool,
+    pub audio_requested: bool,
+    pub live: bool,
+    pub voice_connecting: bool,
+    pub muted: bool,
+    pub listening: bool,
+    pub speaking: bool,
+    /// A speech sentence waiting for the previous `/api/voice/speak` to finish.
+    pub speech_q: std::collections::VecDeque<String>,
+    pub pending_audio: bool,
+    /// Pointer over the header indicator: it reads Stop while a live voice is open.
+    pub indicator_hover: bool,
+    pub wave_t: f64,
+    pub wave_ticking: bool,
+}
+
+impl Default for ManagerUi {
+    fn default() -> Self {
+        ManagerUi {
+            open: false, field: TextEdit::new(""), busy: false, call: None, phase: String::new(),
+            caption: String::new(), caption_user: false, error: None, card: None, consent: None,
+            waiting_text: None, notice: None, client: String::new(), voice_enabled: true,
+            audio_requested: false, live: false, voice_connecting: false, muted: false, listening: false,
+            speaking: false, speech_q: std::collections::VecDeque::new(), pending_audio: false,
+            indicator_hover: false, wave_t: 0.0, wave_ticking: false,
+        }
+    }
+}
+
+/// The header wave's drawing mode (NSH's `WaveMode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaveMode { Listening, Speaking, Thinking, Settling, Still, Muted }
+
+pub fn wave_mode(voice_connected: bool, connecting: bool, listening: bool, muted: bool, speaking: bool, phase: &str, live: bool) -> WaveMode {
+    if !voice_connected && !connecting { WaveMode::Still }
+    else if connecting { WaveMode::Thinking }
+    else if listening && !muted { WaveMode::Listening }
+    else if speaking { WaveMode::Speaking }
+    else if phase != "idle" { WaveMode::Thinking }
+    else if live && muted { WaveMode::Muted }
+    else { WaveMode::Settling }
+}
+
+pub fn voice_connected(s: &State) -> bool { s.manager_ui.voice_enabled && (s.manager_ui.live || s.manager_ui.audio_requested) }
+pub fn wave_visible(s: &State) -> bool {
+    s.manager_ui.open || s.manager_ui.call.is_some() || s.manager_ui.voice_connecting
+        || (s.is_phone() && s.phone.page == crate::phone::Page::Manager)
+}
+pub fn wave_moving(s: &State) -> bool {
+    let m = &s.manager_ui;
+    (voice_connected(s) || m.voice_connecting) && (m.open || m.voice_connecting || (m.listening && !m.muted) || m.speaking || m.phase != "idle")
+}
+pub fn current_wave(s: &State) -> WaveMode {
+    let (_, speech) = if s.manager_ui.live { crate::manager_live::levels() } else { (0.0, 0.0) };
+    let speaking = s.manager_ui.speaking || (s.manager_ui.live && speech > 0.03);
+    let listening = s.manager_ui.listening || (s.manager_ui.live && !speaking);
+    wave_mode(voice_connected(s), s.manager_ui.voice_connecting, listening, s.manager_ui.muted, speaking, &s.manager_ui.phase, s.manager_ui.live)
+}
+pub fn wave_level(s: &State) -> f32 {
+    if !s.manager_ui.live { return 0.5; }
+    let (mic, speech) = crate::manager_live::levels();
+    if current_wave(s) == WaveMode::Speaking { speech } else { mic }
 }
 
 pub fn enabled(s: &State) -> bool { s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false) }
@@ -58,11 +120,241 @@ pub fn toggle(s: &mut State) {
     if s.manager_ui.open { close(s); return; }
     if let Some(why) = blocker(s) { s.notice = Some(why.into()); return; }
     s.manager_ui.open = true;
+    s.manager_ui.indicator_hover = false;
     app::load_manager(s);
     sync_status(s);
+    // The voice is connected by default: explicitly opening Manager starts Live.
+    ensure_voice(s);
+    ensure_wave_tick(s);
 }
 
 pub fn close(s: &mut State) { s.manager_ui.open = false; }
+
+/// Start GPT-Live (or the pipeline voice) when the voice is enabled and no local socket is open.
+pub fn ensure_voice(s: &mut State) {
+    if !s.manager_ui.voice_enabled || s.manager_ui.voice_connecting || s.manager_ui.live { return; }
+    start_call(s, true);
+}
+
+/// `manager.audio_toggle`: Connect starts the voice, Disconnect stops only the audio. The call, its typed
+/// field and the backend session stay either way.
+pub fn toggle_audio(s: &mut State) {
+    if voice_connected(s) || s.manager_ui.voice_connecting {
+        s.manager_ui.voice_enabled = false;
+        stop_voice(s);
+    } else {
+        s.manager_ui.voice_enabled = true;
+        ensure_voice(s);
+    }
+    ensure_wave_tick(s);
+}
+
+/// Stop the audio only (header Stop, Disconnect). Never ends the control call.
+pub fn stop_voice(s: &mut State) {
+    s.manager_ui.audio_requested = false;
+    s.manager_ui.live = false;
+    s.manager_ui.voice_connecting = false;
+    s.manager_ui.muted = false;
+    s.manager_ui.listening = false;
+    s.manager_ui.speaking = false;
+    s.manager_ui.speech_q.clear();
+    crate::voice::stop_speaking(s);
+    crate::manager_live::stop();
+    if let Some(stream) = s.stream_id.clone() {
+        net::send(&s.handle, "POST", "/api/manager/live/stop", Some(json!({"stream_id": stream})), |_: &mut State, _, _| {});
+    }
+}
+
+/// `manager.mute_toggle`: the live connection and its speech stay; only the microphone stops.
+pub fn toggle_mute(s: &mut State) {
+    if !s.manager_ui.live { return; }
+    let muted = !s.manager_ui.muted;
+    s.manager_ui.muted = muted;
+    if muted { s.manager_ui.listening = false; }
+    crate::manager_live::set_muted(muted);
+}
+
+/// `manager.talk`: open the panel, barge in when the Manager is busy/speaking, and open the voice.
+pub fn talk(s: &mut State) {
+    if !s.manager_ui.open {
+        if let Some(why) = blocker(s) { s.notice = Some(why.into()); return; }
+        s.manager_ui.open = true;
+        app::load_manager(s);
+        sync_status(s);
+    }
+    if s.manager_ui.muted { toggle_mute(s); }
+    if s.manager_ui.speaking || s.manager_ui.phase != "idle" { cancel_turn(s); }
+    s.manager_ui.voice_enabled = true;
+    if !s.manager_ui.live { ensure_voice(s); }
+    ensure_wave_tick(s);
+}
+
+/// Barge-in / `manager.turn_cancel`: drop our speech and the remaining sentences, mute the voice's speech
+/// and ask Core to cancel the turn (Core keeps it if a tool already changed a session).
+pub fn cancel_turn(s: &mut State) {
+    stop_speech(s);
+    crate::manager_live::interrupt();
+    if let Some(stream) = s.stream_id.clone() {
+        net::send(&s.handle, "POST", "/api/manager/cancel", Some(json!({"stream_id": stream})), |s: &mut State, r, _| {
+            if let Err(e) = r { s.manager_ui.error = Some(e); }
+        });
+    }
+}
+
+/// `manager.speech_stop`: stop this sentence and mute the rest of the turn's speech, without cancel.
+pub fn stop_speech(s: &mut State) {
+    s.manager_ui.speaking = false;
+    s.manager_ui.speech_q.clear();
+    crate::manager_live::interrupt();
+    crate::voice::stop_speaking(s);
+}
+
+/// Start the control call with or without audio; a live call then opens Core's GPT-Live half.
+fn start_call(s: &mut State, audio: bool) {
+    if s.manager_ui.busy { return; }
+    if let Some(why) = blocker(s) { s.manager_ui.error = Some(why.into()); return; }
+    let Some(stream) = s.stream_id.clone() else { if audio { s.manager_ui.error = Some("Core is not connected: the Manager is unavailable.".into()); } return; };
+    if audio {
+        if let Some(c) = s.manager.as_ref().and_then(|m| m.get("live_consent")).filter(|c| c["required"].as_bool() == Some(true) && c.get("accepted_at").is_none_or(Value::is_null)) {
+            s.manager_ui.consent = Some(c.clone());
+            s.manager_ui.pending_audio = true;
+            return;
+        }
+    }
+    if s.manager_ui.call.is_some() {
+        if audio { start_live(s); }
+        return;
+    }
+    s.manager_ui.busy = true;
+    if audio { s.manager_ui.voice_connecting = true; }
+    let body = json!({"stream_id": stream, "client_id": client_id(s), "audio": audio});
+    net::send(&s.handle, "POST", "/api/manager/start", Some(body), move |s: &mut State, r, _| {
+        s.manager_ui.busy = false;
+        match r {
+            Ok(v) => {
+                s.manager_ui.call = v.get("call_id").and_then(Value::as_str).map(str::to_owned);
+                if audio {
+                    s.manager_ui.audio_requested = true;
+                    if v.get("mode").and_then(Value::as_str) == Some("live") { start_live(s); }
+                    else { s.manager_ui.voice_connecting = false; s.manager_ui.listening = true; }
+                }
+            }
+            Err(e) => {
+                s.manager_ui.voice_connecting = false;
+                s.manager_ui.error = Some(e);
+                if audio { s.manager_ui.voice_enabled = false; }
+            }
+        }
+        s.model.bump();
+    });
+}
+
+fn start_live(s: &mut State) {
+    let Some(stream) = s.stream_id.clone() else { return };
+    s.manager_ui.voice_connecting = true;
+    s.manager_ui.error = None;
+    // Headless snapshots have no audio devices or WebSocket server; this seam only stands in for the socket.
+    if std::env::var_os("NEXUS_RUNE_LIVE_MOCK").is_some() { live_ready(s); return; }
+    let sid = stream.clone();
+    net::send(&s.handle, "POST", "/api/manager/live/start", Some(json!({"stream_id": stream})), move |s: &mut State, r, _| match r {
+        Ok(_) => {
+            let path = format!("/api/manager/live/audio?stream_id={}", crate::panes::encode(&sid));
+            match net::socket_url(&path) {
+                Ok(url) => crate::manager_live::start(s.handle.clone(), url),
+                Err(e) => live_lost(s, e),
+            }
+        }
+        Err(e) => live_lost(s, e),
+    });
+}
+
+/// The socket and both devices are open.
+pub fn live_ready(s: &mut State) {
+    s.manager_ui.live = true;
+    s.manager_ui.audio_requested = true;
+    s.manager_ui.voice_connecting = false;
+    s.manager_ui.listening = true;
+    s.manager_ui.speaking = false;
+    s.manager_ui.error = None;
+    let p = &mut s.phone.manager;
+    p.live = true; p.audio_requested = true; p.voice_connecting = false; p.listening = true; p.speaking = false;
+    s.model.bump();
+    ensure_wave_tick(s);
+}
+
+/// The voice ended on its own or could not open; the control call and typed field stay.
+pub fn live_lost(s: &mut State, why: String) {
+    s.manager_ui.live = false;
+    s.manager_ui.voice_connecting = false;
+    s.manager_ui.audio_requested = false;
+    s.manager_ui.muted = false;
+    s.manager_ui.listening = false;
+    s.manager_ui.speaking = false;
+    s.manager_ui.error = Some(why.clone());
+    let p = &mut s.phone.manager;
+    p.live = false; p.voice_connecting = false; p.audio_requested = false; p.muted = false; p.listening = false; p.speaking = false; p.error = Some(why);
+    crate::manager_live::stop();
+    s.model.bump();
+}
+
+pub fn live_stopped(s: &mut State) {
+    s.manager_ui.live = false;
+    s.manager_ui.voice_connecting = false;
+    s.phone.manager.live = false;
+    s.phone.manager.voice_connecting = false;
+    s.model.bump();
+}
+
+fn queue_speech(s: &mut State, text: String) {
+    if text.trim().is_empty() { return; }
+    s.manager_ui.speech_q.push_back(text);
+    pump_speech(s);
+}
+
+/// Play `manager.speech` one sentence at a time through `/api/voice/speak`; the next waits for the last.
+pub fn pump_speech(s: &mut State) {
+    if s.manager_ui.live { return; }
+    if s.voice.speaking {
+        net::after(&s.handle, 0.2, |s: &mut State, _| pump_speech(s));
+        return;
+    }
+    let Some(text) = s.manager_ui.speech_q.pop_front() else { s.manager_ui.speaking = false; return; };
+    let Some(stream) = s.stream_id.clone() else { return; };
+    s.manager_ui.speaking = true;
+    crate::voice::speak_request(s, json!({"stream_id": stream, "text": text}));
+    net::after(&s.handle, 0.2, |s: &mut State, _| pump_speech(s));
+}
+
+pub fn poll(s: &mut State) {
+    ensure_wave_tick(s);
+    let (_, speech) = crate::manager_live::levels();
+    let speaking = speech > 0.03;
+    if s.manager_ui.live && speaking != s.manager_ui.speaking {
+        s.manager_ui.speaking = speaking;
+        s.manager_ui.listening = !speaking;
+        s.model.bump();
+    }
+    if s.phone.manager.live && speaking != s.phone.manager.speaking {
+        s.phone.manager.speaking = speaking;
+        s.phone.manager.listening = !speaking;
+        s.model.bump();
+    }
+}
+
+pub fn ensure_wave_tick(s: &mut State) {
+    if !wave_visible(s) { s.manager_ui.wave_ticking = false; return; }
+    if s.manager_ui.wave_ticking { return; }
+    s.manager_ui.wave_ticking = true;
+    wave_tick(s);
+}
+
+fn wave_tick(s: &mut State) {
+    s.manager_ui.wave_t = crate::fmt::now();
+    s.model.bump();
+    net::after(&s.handle, 0.033, |s: &mut State, _| {
+        if wave_visible(s) { wave_tick(s); } else { s.manager_ui.wave_ticking = false; }
+    });
+}
 
 /// Send the typed line: the first one starts a control call with `audio: false`, after consent if Core asks.
 pub fn say(s: &mut State) {
@@ -115,7 +407,13 @@ pub fn consent_answer(s: &mut State, accept: bool) {
     net::send(&s.handle, "POST", "/api/manager/consent", Some(body), move |s: &mut State, r, _| match r {
         Ok(_) => {
             app::load_manager(s);
-            if let Some(t) = text { s.manager_ui.field = TextEdit::new(t); say(s); }
+            if s.manager_ui.pending_audio {
+                s.manager_ui.pending_audio = false;
+                start_call(s, true);
+            } else if let Some(t) = text {
+                s.manager_ui.field = TextEdit::new(t);
+                say(s);
+            }
         }
         Err(e) => s.manager_ui.error = Some(e),
     });
@@ -138,7 +436,12 @@ pub fn event(s: &mut State, ev: &Value) {
     if mine.is_none() || call != mine.as_deref() { return; }
     match ty {
         "manager.state" => {
-            if d.get("active").and_then(Value::as_bool) == Some(false) { s.manager_ui.call = None; s.manager_ui.phase = "idle".into(); return; }
+            if d.get("active").and_then(Value::as_bool) == Some(false) {
+                s.manager_ui.call = None;
+                s.manager_ui.phase = "idle".into();
+                stop_voice(s);
+                return;
+            }
             s.manager_ui.phase = d.get("phase").and_then(Value::as_str).unwrap_or("idle").to_owned();
             s.manager_ui.error = d.get("error").filter(|e| !e.is_null()).map(|e| e["message"].as_str().or_else(|| e.as_str()).unwrap_or("Manager error").to_owned());
         }
@@ -155,6 +458,7 @@ pub fn event(s: &mut State, ev: &Value) {
                 if !s.manager_ui.caption.is_empty() && !s.manager_ui.caption_user { s.manager_ui.caption.push(' '); }
                 s.manager_ui.caption.push_str(text);
                 s.manager_ui.caption_user = false;
+                if s.manager_ui.audio_requested && !s.manager_ui.live { queue_speech(s, text.to_owned()); }
             }
         }
         "manager.card" => {
@@ -239,6 +543,20 @@ pub fn via_label(origin: Option<&str>) -> Option<&'static str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn wave_modes_follow_the_call_state() {
+        // Disconnected is a still quiet mark; connecting is thinking; the speaker's modes win in order.
+        assert_eq!(wave_mode(false, false, false, false, false, "idle", false), WaveMode::Still);
+        assert_eq!(wave_mode(false, true, false, false, false, "idle", false), WaveMode::Thinking);
+        assert_eq!(wave_mode(true, false, true, false, false, "idle", true), WaveMode::Listening);
+        assert_eq!(wave_mode(true, false, false, false, true, "idle", true), WaveMode::Speaking);
+        assert_eq!(wave_mode(true, false, false, false, false, "thinking", true), WaveMode::Thinking);
+        assert_eq!(wave_mode(true, false, false, true, false, "idle", true), WaveMode::Muted);
+        assert_eq!(wave_mode(true, false, false, false, false, "idle", true), WaveMode::Settling);
+        // A muted microphone is never Listening, even if the last listening flag says so.
+        assert_eq!(wave_mode(true, false, true, true, false, "idle", true), WaveMode::Muted);
+    }
 
     #[test]
     fn cards_have_nsh_titles_and_states() {

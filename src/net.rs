@@ -118,6 +118,17 @@ mod imp {
         }
     }
 
+    /// The daemon address as a WebSocket URL, carrying its token in the query (the live audio route).
+    pub fn socket_url(path: &str) -> Result<String, String> {
+        let d = daemon()?;
+        let base = if let Some(rest) = d.url.strip_prefix("https://") { format!("wss://{rest}") }
+            else if let Some(rest) = d.url.strip_prefix("http://") { format!("ws://{rest}") }
+            else { d.url.clone() };
+        let sep = if path.contains('?') { '&' } else { '?' };
+        let token = d.token.map(|t| format!("{sep}token={}", crate::panes::encode(&t))).unwrap_or_default();
+        Ok(format!("{base}{path}{token}"))
+    }
+
     fn agent() -> ureq::Agent {
         ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).build()
     }
@@ -366,6 +377,15 @@ mod imp {
         if t.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&t).map_err(|e| e.to_string()) }
     }
 
+    /// The page's own WebSocket URL; the PWA host proxies `/api/*` and adds Core's token.
+    pub fn socket_url(path: &str) -> Result<String, String> {
+        let win = web_sys::window().ok_or("no window")?;
+        let loc = win.location();
+        let scheme = if loc.protocol().map_err(|_| "no location protocol")? == "https:" { "wss" } else { "ws" };
+        let host = loc.host().map_err(|_| "no location host")?;
+        Ok(format!("{scheme}://{host}{path}"))
+    }
+
     pub fn call<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, done: Done<S>) {
         call_keyed(h, method, path, body, None, done)
     }
@@ -527,7 +547,7 @@ mod imp {
     }
 }
 
-pub use imp::{after, call, call_bytes, call_keyed, open_post_stream, open_stream, start_sync};
+pub use imp::{after, call, call_bytes, call_keyed, open_post_stream, open_stream, socket_url, start_sync};
 
 /// What a long-lived GET (a terminal's SSE stream) reports: opened, a chunk of its body, ended (with why).
 pub enum StreamMsg {

@@ -10,6 +10,60 @@ use crate::manager;
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META, MONO};
 
+
+/// Braille dot bits, [row][column].
+const BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+/// Vertical centre, amplitude, frequency, drift, phase, line width.
+const WAVES: [(f32, f32, f32, f32, f32, f32); 3] = [
+    (1.05, 0.95, 0.55, 1.0, 0.0, 1.0),
+    (2.35, 0.80, 0.43, -0.8, 1.9, 1.0),
+    (1.70, 0.55, 0.80, 1.3, 3.7, 0.5),
+];
+
+pub fn wave_speed(mode: manager::WaveMode) -> f32 {
+    match mode {
+        manager::WaveMode::Speaking => 5.2, manager::WaveMode::Listening => 3.4,
+        manager::WaveMode::Thinking => 2.6, manager::WaveMode::Settling => 1.1, _ => 0.0,
+    }
+}
+
+pub fn wave_brightness(mode: manager::WaveMode) -> f32 {
+    match mode {
+        manager::WaveMode::Speaking => 1.0, manager::WaveMode::Listening => 0.84,
+        manager::WaveMode::Thinking => 0.68, manager::WaveMode::Muted => 0.55,
+        manager::WaveMode::Still => 0.4, manager::WaveMode::Settling => 0.55,
+    }
+}
+
+pub fn braille_cell(t: f64, mode: manager::WaveMode, level: f32, index: usize) -> char {
+    let time = t as f32 * wave_speed(mode);
+    let lv = level.clamp(0.0, 1.0);
+    let amp = match mode {
+        manager::WaveMode::Listening | manager::WaveMode::Speaking => 0.12 + 0.88 * lv,
+        manager::WaveMode::Muted => 0.0,
+        _ => 0.78,
+    };
+    let mut bits = 0u8;
+    for col in 0..2 {
+        let dx = (index * 2 + col) as f32;
+        for row in 0..4 {
+            for (centre, a, freq, drift, phase, reach) in WAVES {
+                let y = centre + a * amp * (dx * freq - time * drift + phase).sin();
+                if (y - row as f32).abs() < 0.42 * reach { bits |= BITS[row][col]; break; }
+            }
+        }
+    }
+    char::from_u32(0x2800 + bits as u32).unwrap_or(' ')
+}
+
+pub fn braille_field(t: f64, mode: manager::WaveMode, level: f32, width: usize) -> String {
+    (0..width).map(|i| braille_cell(t, mode, level, i)).collect()
+}
+
+pub fn wave_color(mode: manager::WaveMode, t: &Tokens) -> rune::Color {
+    match mode { manager::WaveMode::Listening => t.info, manager::WaveMode::Speaking => t.accent, _ => t.muted }
+}
+
 fn action(label: impl Into<String>, key: impl Into<String>, t: &Tokens) -> El {
     let label = label.into();
     el().key(key).h(28.0).px(10.0).center().radius(3.0).border(1.0, t.border).hover_fill(t.hover)
@@ -120,9 +174,12 @@ fn card_body(s: &State, card: &Value, k: &Kit, t: &Tokens) -> El {
 
 fn caption(s: &State) -> (String, bool) {
     if let Some(e) = &s.manager_ui.error { return (e.clone(), false); }
+    if s.manager_ui.voice_connecting || s.manager_ui.busy { return ("Connecting…".into(), false); }
     if let Some(n) = &s.manager_ui.notice { return (n.clone(), false); }
+    if s.manager_ui.live && s.manager_ui.muted { return ("Muted".into(), false); }
+    if s.manager_ui.live && s.manager_ui.speaking { return ("Speaking".into(), false); }
+    if s.manager_ui.live && s.manager_ui.listening { return ("Listening".into(), false); }
     if !s.manager_ui.caption.is_empty() { return (s.manager_ui.caption.clone(), s.manager_ui.caption_user); }
-    if s.manager_ui.busy { return ("Connecting…".into(), false); }
     match s.manager_ui.phase.as_str() { "thinking" => ("Thinking".into(), false), "replying" => ("Speaking".into(), false), _ => ("Ready".into(), false) }
 }
 
@@ -143,22 +200,59 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
     let width = 560.0_f32.min(win.0 - 24.0);
     let top = 52.0_f32;
     let max_h = (win.1 - top - 16.0).max(200.0);
-    let scrim = el().key("manager-backdrop").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(rune::Color::BLACK.alpha(0.4)).on_press(|s: &mut State| manager::close(s));
-    layer.push(scrim);
+    // NSH's backdrop leaves the measured header indicator undimmed; the indicator's right-hand slot is
+    // 100 px before the 32 px sidebar toggle (the header's right group ends at the window edge).
+    let hole_x = (win.0 - 144.0).max(0.0);
+    let (top, header) = (52.0_f32, 48.0_f32);
+    layer.push(el().key("manager-backdrop").pin(Some(0.0), Some(header), Some(0.0), Some(0.0))
+        .fill(rune::Color::BLACK.alpha(0.4)).on_press(|s: &mut State| manager::close(s)));
+    layer.push(el().key("manager-backdrop-header").pin(Some(0.0), Some(0.0), None, Some(win.1 - header))
+        .w(hole_x).fill(rune::Color::BLACK.alpha(0.4)).on_press(|s: &mut State| manager::close(s)));
+    layer.push(el().key("manager-backdrop-header-right").pin(Some(hole_x + 100.0), Some(0.0), Some(0.0), Some(win.1 - header))
+        .fill(rune::Color::BLACK.alpha(0.4)).on_press(|s: &mut State| manager::close(s)));
     let (cap, dim) = caption(s);
+    // The header indicator stays above the scrim (NSH cuts the backdrop around it), so its wave is
+    // full strength and resting on it offers Stop while the dropdown is open.
+    let mode = manager::current_wave(s);
+    let stop = s.manager_ui.live && s.manager_ui.indicator_hover;
+    let wave = braille_field(s.manager_ui.wave_t, mode, manager::wave_level(s), 10);
+    let mut indicator = el().key("manager-indicator-overlay").absolute(hole_x, 10.0).w(100.0).h(28.0).radius(3.0)
+        .center().role("button").label(if stop { "Stop Manager voice".to_owned() } else { "Manager".to_owned() })
+        .on_hover_change(|s: &mut State, inside, _: &mut Tx| {
+            if s.manager_ui.indicator_hover != inside { s.manager_ui.indicator_hover = inside; s.model.bump(); }
+        })
+        .on_press(|s: &mut State| {
+            if s.manager_ui.live { manager::toggle_audio(s); } else { manager::close(s); }
+        });
+    indicator = if stop {
+        indicator.child(text("Stop").font(BASE_MED).color(t.text).key("manager-indicator-stop"))
+    } else {
+        indicator.child(text(wave).font(MONO).color(wave_color(mode, t)).opacity(wave_brightness(mode)).key("manager-indicator-wave"))
+    };
+    layer.push(indicator);
+
     let mut body = col().w_full().gap(8.0)
         .child(text("Manager").font(BASE_MED).color(t.text).key("manager-title"))
         .child(text(cap).font(BASE).color(if dim { t.secondary } else { t.text }).wrap().selectable(true).key("manager-caption"));
     if let Some(card) = &s.manager_ui.card {
         body = body.child(card_body(s, card, k, t));
     }
-    body = body.child(text(if s.manager_ui.call.is_some() { "enter send · esc close" } else { "enter starts the call · esc close" })
+    body = body.child(text(if s.manager_ui.call.is_some() || s.manager_ui.live { "enter send · esc close" } else { "enter starts the call · esc close" })
         .font(META).color(t.muted).key("manager-hints"));
     let field = TextInput::new(&s.manager_ui.field).plain().placeholder("Tell the Manager…").label("Tell the Manager").text_style(BASE)
         .on_edit(|s: &mut State| &mut s.manager_ui.field)
         .on_submit(|s: &mut State, _| manager::say(s))
         .build(k).key("manager-field").autofocus().w_full();
+    let connected = manager::voice_connected(s) || s.manager_ui.voice_connecting;
+    let mut voice = row().w_full().gap(6.0).center_y()
+        .child(action(if connected { "Disconnect" } else { "Connect" }, "manager-voice-connect", t)
+            .on_press(|s: &mut State| manager::toggle_audio(s)))
+        .child(action(if s.manager_ui.muted { "Unmute" } else { "Mute" }, "manager-voice-mute", t)
+            .opacity(if s.manager_ui.live { 1.0 } else { 0.45 })
+            .on_press(|s: &mut State| manager::toggle_mute(s)));
+    if s.manager_ui.live {
+        voice = voice.child(text(if s.manager_ui.muted { "Microphone muted" } else { "Voice connected" }).font(META).color(t.muted).key("manager-voice-state"));
+    }
     let mut buttons = row().w_full().gap(6.0).center_y();
     if s.manager_ui.card.is_some() {
         buttons = buttons.child(action("Dismiss card", "manager-card-dismiss", t).on_press(|s: &mut State| manager::dismiss_card(s)));
@@ -167,8 +261,26 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
         .child(action("Open Manager session", "manager-open-session", t).on_press_tx(|s: &mut State, tx: &mut Tx| { crate::manager::command(s, "manager.open_session", tx); }));
     let panel = col().key("manager-dropdown").w(width).absolute(win.0 - width - 12.0, top).max_h(max_h)
         .padding(14.0).gap(8.0).radius(6.0).fill(t.raised).border(1.0, t.border_strong)
-        .child(col().w_full().max_h((max_h - 150.0).max(80.0)).scroll(ScrollSpec::default()).child(body))
+        .child(col().w_full().max_h((max_h - 190.0).max(80.0)).scroll(ScrollSpec::default()).child(body))
         .child(field)
+        .child(voice)
         .child(buttons);
     layer.push(panel);
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_braille_field_has_ten_cells_and_changes_with_the_mode() {
+        let field = braille_field(1.2, manager::WaveMode::Thinking, 0.5, 10);
+        assert_eq!(field.chars().count(), 10);
+        assert!(field.chars().all(|c| ('\u{2800}'..='\u{28ff}').contains(&c)));
+        assert_ne!(field, braille_field(1.2, manager::WaveMode::Muted, 0.5, 10));
+        assert_eq!(wave_speed(manager::WaveMode::Still), 0.0);
+        assert_eq!(wave_brightness(manager::WaveMode::Speaking), 1.0);
+        assert_eq!(wave_brightness(manager::WaveMode::Still), 0.4);
+    }
 }

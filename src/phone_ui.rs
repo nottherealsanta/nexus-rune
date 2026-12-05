@@ -8,6 +8,7 @@ use rune_kit::{Kit, Spinner, TextArea, TextInput};
 use crate::app::{self, State};
 use crate::fmt;
 use crate::icons as ic;
+use crate::manager;
 use crate::model::{Approval, Question};
 use crate::phone::{self, Page, Tone};
 use crate::rows::{self, ChildState, Row};
@@ -267,6 +268,12 @@ fn manager_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
             .child(text("Talk to the Manager").font(TITLE).color(t.text))
             .child(text("Type a message. It can tell you what is going on and ask sessions to show you things. Nothing starts until you send.").font(SECONDARY).color(t.muted).wrap()));
     }
+    if m.live || m.voice_connecting {
+        let word = if m.voice_connecting { "Connecting…" } else if m.muted { "Muted" } else if m.speaking { "Speaking" } else { "Listening" };
+        log = log.child(row().key("manager-voice-state").w_full().gap(8.0).center_y()
+            .child(el().size(6.0, 6.0).radius(3.0).fill(if m.muted { t.muted } else { t.info }))
+            .child(text(word).font(SECONDARY).color(if m.muted { t.muted } else { t.info })));
+    }
     for (i, (user, line)) in m.lines.iter().enumerate() {
         log = log.child(if *user {
             row().key(format!("l{i}")).w_full().justify_end()
@@ -307,12 +314,28 @@ fn manager_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
                 .child(glyph(&ic::ARROW_UP, 18.0, if can { t.canvas } else { t.secondary })))
             .on_press(|s: &mut State| phone::manager_say(s))
     };
-    let input = row().key("input-row").w_full().px(16.0).pt(8.0).pb(8.0).gap(8.0).items_end().border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+    let voice_connected = phone::manager_voice_connected(s) || m.voice_connecting;
+    let round = |key: &'static str, label: &'static str, glyph_icon: &'static Icon, on: bool, cmd: fn(&mut State)| {
+        el().key(key).size(TARGET, TARGET).center().role("button").label(label).opacity(if on { 1.0 } else { 0.4 })
+            .child(el().size(34.0, 34.0).radius(17.0).center().fill(t.raised).child(glyph(glyph_icon, 17.0, t.secondary)))
+            .on_press(move |s: &mut State| cmd(s))
+    };
+    let mic = &ic::MIC;
+    let connect_glyph = if voice_connected { &ic::X } else { &ic::MIC };
+    let input = row().key("input-row").w_full().px(12.0).pt(8.0).pb(8.0).gap(4.0).items_end().border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(col().grow(1.0).shrink().min_w(0.0).px(14.0).py(6.0).radius(20.0).fill(t.card).border(1.0, t.border)
             .child(TextArea::new(&m.input).plain().placeholder("Message the Manager").auto_grow(1, 5).label("Message the Manager")
                 .on_edit(|s: &mut State| &mut s.phone.manager.input).build(composer_kit(s.dark.unwrap_or(false))).key("manager-field").w_full()))
+        .child(round("manager-voice-mute", if m.muted { "Unmute" } else { "Mute" }, mic, m.live, phone::manager_voice_mute))
+        .child(round("manager-voice-connect", if voice_connected { "Disconnect" } else { "Connect" }, connect_glyph, true, phone::manager_voice_toggle))
         .child(send);
-    col().w_full().h_full().child(title_row("Manager", top, t, end))
+    let mode = manager::wave_mode(phone::manager_voice_connected(s) || m.voice_connecting, m.voice_connecting, m.listening, m.muted, m.speaking, &m.phase, m.live);
+    let wave = crate::manager_ui::braille_field(s.manager_ui.wave_t, mode, if m.live { crate::manager_live::levels().0 } else { 0.5 }, 10);
+    let title = row().key("title").w_full().pt(top + 6.0).pl(20.0).pr(8.0).min_h(52.0 + top).center_y()
+        .child(text(wave).font(MONO).color(crate::manager_ui::wave_color(mode, t)).opacity(crate::manager_ui::wave_brightness(mode))
+            .key("manager-indicator-wave").grow(1.0));
+    let title = if let Some(x) = end { title.child(x) } else { title };
+    col().w_full().h_full().child(title)
         .child(col().key("manager-log").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(log))
         .child(input)
 }

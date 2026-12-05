@@ -224,6 +224,23 @@ fn manager_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// Manager status and start answers for the GPT-Live UI: the call opens in live mode and the headless
+/// run's `NEXUS_RUNE_LIVE_MOCK` seam stands in for the audio socket and devices.
+fn manager_live_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/manager") => Some(r#"{"enabled":true,"session_id":"mgr1","consent":{"provider":"copilot","version":"v2","required":false,"accepted_at":1.0,"notice":""},"live_consent":{"provider":"codex","version":"v1","required":false,"accepted_at":1.0,"notice":""},
+            "call":{"call_id":"call1","holder":"tui","phase":"idle","error":null,
+                    "card":{"id":"card1","type":"approval","focused":true,"handle":"auth","summary":"Run the tests","detail":"+ npm test\n- old test","clipped":false}}}"#.into()),
+        Some("/api/manager/start") => Some(r#"{"call_id":"call1","holder":"rune","mode":"live"}"#.into()),
+        Some("/api/manager/say") => Some(r#"{}"#.into()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages":[{"id":"m1","seq":1,"role":"user","origin":"manager","created":2.0,"parts":[{"type":"text","text":"the manager sent this"}]},
+                        {"id":"m2","seq":2,"role":"assistant","created":3.0,"parts":[{"type":"text","text":"reply"}]}],
+            "messages_more":false,"turns":[],"starting":null}).to_string()),
+        _ => body(path, d),
+    }
+}
+
 /// A two-second mono 16 kHz PCM16 WAV for the speaking path.
 fn test_wav() -> Vec<u8> {
     let rate = 16_000u32;
@@ -495,7 +512,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("manager-") { manager_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -509,6 +526,7 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
         cmd.arg("--script").arg(file);
     }
     cmd.env("NEXUS_URL", &url).env_remove("NEXUS10_HOME");
+    if name.starts_with("manager-live") { cmd.env("NEXUS_RUNE_LIVE_MOCK", "1"); }
     // `rail-no-*` runs have the message rail turned off in the client preferences.
     if name.starts_with("rail-no-") {
         std::fs::write(dir.join("rune-prefs.json"), r#"{"turn_rail":false,"scrollbar":true}"#).unwrap();
@@ -629,6 +647,18 @@ fn opening_the_phone_manager_tab_only_reads_and_never_starts_the_manager() {
     assert!(r.log.iter().any(|l| l.starts_with("GET /api/manager")), "{:?}", r.log);
     let posts: Vec<&String> = r.log.iter().filter(|l| l.starts_with("POST /api/manager")).collect();
     assert!(posts.is_empty(), "opening the tab started the Manager: {posts:?}");
+}
+
+#[test]
+fn the_phone_manager_tab_has_the_wave_and_voice_controls() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Manager"},{"t":2.2,"type":"tap","key":"manager-voice-connect"}]"#;
+    let r = run_client("manager-live-phone", "390x844", None, Some(script), "3.8");
+    for key in ["manager-indicator-wave", "manager-voice-connect", "manager-voice-mute", "manager-field"] {
+        assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
+    }
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
+    assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Disconnect")), "the phone connects the voice: {:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x == &"Listening"), "the live state is shown: {:?}", r.texts());
 }
 
 #[test]
@@ -1119,6 +1149,66 @@ fn a_card_can_be_dismissed_from_the_dropdown() {
     let r = run_client("manager-dismiss", "1200x800", Some("s1"), Some(script), "4.5");
     assert!(r.log.iter().any(|l| l == "POST /api/manager/card/dismiss"), "{:?}", r.log);
     assert!(!r.keyed("manager-card"), "the card is still shown");
+}
+
+#[test]
+fn manager_live_shows_the_wave_and_voice_controls() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
+    let r = run_client("manager-live-dropdown", "1200x800", Some("s1"), Some(script), "4.2");
+    for key in ["manager-indicator-wave", "manager-voice-connect", "manager-voice-mute", "manager-voice-state", "manager-dropdown"] {
+        assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
+    }
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
+    assert!(r.texts().iter().any(|x| x == &"Disconnect"), "the connect button reads Disconnect: {:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x == &"Mute"), "the microphone starts unmuted: {:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x == &"Voice connected"), "the live state is shown: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c))), "the braille wave is drawn");
+}
+
+#[test]
+fn manager_live_mute_keeps_the_connection() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"tap","key":"manager-voice-mute"}]"#;
+    let r = run_client("manager-live-mute", "1200x800", Some("s1"), Some(script), "4.2");
+    assert!(r.texts().iter().any(|x| x == &"Unmute"), "mute toggles to Unmute: {:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x == &"Microphone muted"), "the muted state is shown: {:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x == &"Disconnect"), "the voice stays connected: {:?}", r.texts());
+}
+
+#[test]
+fn manager_live_keeps_the_header_wave_when_the_dropdown_closes() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"key","name":"Escape"},{"t":3.5,"type":"move","x":600,"y":400}]"#;
+    let r = run_client("manager-live-wave", "1200x800", Some("s1"), Some(script), "4.2");
+    assert!(!r.keyed("manager-dropdown"), "the dropdown is closed");
+    assert!(r.keyed("manager-indicator-wave"), "the header keeps the wave while the call is live: {:?}", r.texts());
+}
+
+#[test]
+fn manager_live_indicator_shows_stop_on_hover() {
+    let open = r#"[{"t":2.0,"type":"tap","key":"manager"}]"#;
+    let probe = run_client("manager-live-probe", "1200x800", Some("s1"), Some(open), "3.6");
+    let b = el_with_key(&probe, "manager").expect("manager indicator");
+    let x = b["rect"][0].as_f64().unwrap_or_default() + b["rect"][2].as_f64().unwrap_or_default() / 2.0;
+    let y = b["rect"][1].as_f64().unwrap_or_default() + b["rect"][3].as_f64().unwrap_or_default() / 2.0;
+    let script = format!(r#"[{{"t":2.0,"type":"tap","key":"manager"}},{{"t":3.2,"type":"move","x":{x},"y":{y}}}]"#);
+    let r = run_client("manager-live-stop", "1200x800", Some("s1"), Some(&script), "4.2");
+    assert!(r.keyed("manager-indicator-stop"), "hovering the live indicator shows Stop: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t == &"Stop"), "the Stop label is drawn");
+}
+
+#[test]
+fn manager_turn_cancel_barges_in_through_core() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.2,"type":"key","name":"c","cmd":true,"shift":true}]"#;
+    let r = run_client("manager-live-cancel", "1200x800", Some("s1"), Some(script), "4.2");
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/cancel"), "{:?}", r.log);
+}
+
+#[test]
+fn manager_live_disconnect_stops_only_the_voice() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.2,"type":"tap","key":"manager-voice-connect"}]"#;
+    let r = run_client("manager-live-disconnect", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/live/stop"), "{:?}", r.log);
+    assert!(r.texts().iter().any(|t| t == &"Connect"), "the button flips back to Connect: {:?}", r.texts());
+    assert!(r.keyed("manager-field"), "the typed field and control call stay open");
 }
 
 // -------------------------------------------------------------------------------------------- speak

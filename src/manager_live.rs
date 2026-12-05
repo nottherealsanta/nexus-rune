@@ -1,0 +1,495 @@
+//! GPT-Live call audio (docs/manager.md §GPT-Live): Core owns the WebRTC call; this module moves raw
+//! PCM16 mono 24 kHz both ways over `/api/manager/live/audio`, captures the microphone and plays the
+//! voice's speech. It also keeps the call's measured levels and the mute/flush controls.
+//!
+//! Native and browser differ only in their sockets and devices. iOS still reports the audio unavailable
+//! (the mobile scope does not include iOS call audio). No call is verified against the real service.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+
+pub const RATE: u32 = 24_000;
+/// One 20 ms frame at 24 kHz.
+pub const FRAME: usize = 480;
+
+/// Raw PCM16 little-endian mono, both directions.
+pub fn to_pcm16(samples: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len() * 2);
+    for s in samples {
+        let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+pub fn from_pcm16(bytes: &[u8]) -> Vec<f32> {
+    bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect()
+}
+
+/// Collects arbitrary microphone chunks into 20 ms PCM16 frames.
+#[derive(Default)]
+pub struct Framer {
+    pending: Vec<f32>,
+}
+
+impl Framer {
+    /// Returns every complete 20 ms frame; a short tail stays for the next push.
+    pub fn push(&mut self, samples: &[f32]) -> Vec<Vec<u8>> {
+        self.pending.extend_from_slice(samples);
+        let mut out = Vec::new();
+        while self.pending.len() >= FRAME {
+            let frame: Vec<f32> = self.pending.drain(..FRAME).collect();
+            out.push(to_pcm16(&frame));
+        }
+        out
+    }
+}
+
+/// A simple decimator for the microphone's native rate to 24 kHz.
+pub struct Downsample {
+    from: u32,
+    at: f32,
+}
+
+impl Downsample {
+    pub fn new(from: u32) -> Self { Downsample { from: from.max(1), at: 0.0 } }
+    pub fn push(&mut self, samples: &[f32]) -> Vec<f32> {
+        if self.from == RATE { return samples.to_vec(); }
+        let step = self.from as f32 / RATE as f32;
+        let mut out = Vec::new();
+        while self.at < samples.len() as f32 {
+            let i = self.at as usize;
+            out.push(samples.get(i).copied().unwrap_or(0.0));
+            self.at += step;
+        }
+        self.at -= samples.len() as f32;
+        if self.at < 0.0 { self.at = 0.0; }
+        out
+    }
+}
+
+/// Shared, lock-free levels read by the wave field.
+#[derive(Default)]
+pub struct Levels {
+    mic: AtomicU32,
+    speech: AtomicU32,
+}
+
+impl Levels {
+    pub fn mic(&self) -> f32 { (f32::from_bits(self.mic.load(Ordering::Relaxed)) * 5.0).clamp(0.0, 1.0) }
+    pub fn speech(&self) -> f32 { (f32::from_bits(self.speech.load(Ordering::Relaxed)) * 5.0).clamp(0.0, 1.0) }
+    fn set_mic(&self, samples: &[f32]) { self.mic.store(rms(samples).to_bits(), Ordering::Relaxed); }
+    fn set_speech(&self, samples: &[f32]) { self.speech.store(rms(samples).to_bits(), Ordering::Relaxed); }
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() { return 0.0; }
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+#[derive(Clone)]
+struct Shared {
+    stop: Arc<AtomicBool>,
+    muted: Arc<AtomicBool>,
+    flush: Arc<AtomicBool>,
+    levels: Arc<Levels>,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Shared { stop: Arc::default(), muted: Arc::default(), flush: Arc::default(), levels: Arc::default() }
+    }
+}
+
+/// Open the running call's audio for this stream. Success/failure lands on the open call through the
+/// app handle; a socket that closes on its own is reported as `manager::live_lost`.
+pub fn start(handle: rune::AppHandle<crate::app::State>, url: String) {
+    stop();
+    let shared = Shared::new();
+    platform::start(handle, url, shared);
+}
+
+pub fn stop() { platform::stop(); }
+pub fn is_open() -> bool { platform::is_open() }
+pub fn set_muted(muted: bool) { platform::set_muted(muted); }
+pub fn interrupt() { platform::interrupt(); }
+pub fn levels() -> (f32, f32) { platform::levels() }
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+mod platform {
+    use super::*;
+    use std::io;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use tungstenite::stream::MaybeTlsStream;
+    use tungstenite::{connect, Message, WebSocket};
+
+    static LIVE: Mutex<Option<Shared>> = Mutex::new(None);
+
+    pub fn is_open() -> bool { LIVE.lock().is_ok_and(|c| c.is_some()) }
+
+    pub fn stop() {
+        if let Some(shared) = LIVE.lock().ok().and_then(|mut c| c.take()) {
+            shared.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn set_muted(muted: bool) {
+        if let Some(shared) = LIVE.lock().ok().and_then(|c| c.as_ref().map(|x| x.muted.clone())) {
+            shared.store(muted, Ordering::SeqCst);
+        }
+    }
+
+    pub fn interrupt() {
+        if let Some(shared) = LIVE.lock().ok().and_then(|c| c.as_ref().map(|x| x.flush.clone())) {
+            shared.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn levels() -> (f32, f32) {
+        LIVE.lock().ok().and_then(|c| c.as_ref().map(|x| (x.levels.mic(), x.levels.speech()))).unwrap_or((0.0, 0.0))
+    }
+
+    pub fn start(handle: rune::AppHandle<crate::app::State>, url: String, shared: Shared) {
+        let slot = shared.clone();
+        if let Ok(mut live) = LIVE.lock() { *live = Some(shared); }
+        std::thread::spawn(move || run(handle, url, slot));
+    }
+
+    fn run(handle: rune::AppHandle<crate::app::State>, url: String, shared: Shared) {
+        let finish = |why: Option<String>| {
+            let stop = shared.stop.load(Ordering::SeqCst);
+            handle.update(move |s: &mut crate::app::State, _: &mut rune::Tx| {
+                if stop { crate::manager::live_stopped(s); } else { crate::manager::live_lost(s, why.unwrap_or_else(|| "The voice connection closed.".into())); }
+            });
+        };
+        let (mut ws, _) = match connect(url) {
+            Ok(v) => v,
+            Err(e) => return finish(Some(format!("Could not open the call's audio connection: {e}"))),
+        };
+        nonblocking(&mut ws);
+        let (mic_tx, mic_rx) = std::sync::mpsc::channel::<Vec<f32>>();
+        let input = rune_media::AudioInputStream::open(
+            rune_media::AudioInputConfig::new(48_000, 1)
+                .buffer_duration(Duration::from_millis(500))
+                .on_samples(move |chunk: &[f32]| { let _ = mic_tx.send(chunk.to_vec()); }),
+        );
+        let input = match input {
+            Ok(v) => v,
+            Err(e) => return finish(Some(format!("No microphone: {e}"))),
+        };
+        let out = match rune_media::AudioOutput::open(
+            rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, RATE, 1)
+                .buffer_duration(Duration::from_millis(500)),
+        ) {
+            Ok(v) => v,
+            Err(e) => return finish(Some(format!("No audio output: {e}"))),
+        };
+        handle.update(|s: &mut crate::app::State, _: &mut rune::Tx| crate::manager::live_ready(s));
+
+        let mut downsample = Downsample::new(input.sample_rate());
+        let mut framer = Framer::default();
+        let mut speech: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
+        let mut was_muted = false;
+        while !shared.stop.load(Ordering::SeqCst) {
+            let muted = shared.muted.load(Ordering::SeqCst);
+            if muted != was_muted {
+                was_muted = muted;
+                if ws.send(Message::text(if muted { "mute" } else { "unmute" })).is_err() { break; }
+            }
+            while let Ok(chunk) = mic_rx.try_recv() {
+                let mono = downsample.push(&chunk);
+                shared.levels.set_mic(&mono);
+                if !muted {
+                    for frame in framer.push(&mono) {
+                        if ws.send(Message::binary(frame)).is_err() { break; }
+                    }
+                }
+            }
+            loop {
+                match ws.read() {
+                    Ok(Message::Binary(bytes)) => {
+                        let samples = from_pcm16(&bytes);
+                        shared.levels.set_speech(&samples);
+                        speech.extend(samples);
+                    }
+                    Ok(Message::Close(_)) | Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Text(_)) | Ok(Message::Frame(_)) => {}
+                    Err(tungstenite::Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => return finish(None),
+                }
+            }
+            if shared.flush.swap(false, Ordering::SeqCst) {
+                speech.clear();
+                let _ = out.flush();
+                shared.levels.set_speech(&[]);
+            }
+            while !speech.is_empty() && out.free_frames() > 0 {
+                let n = speech.len().min(out.free_frames()).min(FRAME);
+                let chunk: Vec<f32> = speech.drain(..n).collect();
+                if out.push_f32(&chunk).is_err() { break; }
+                out.play();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = ws.close(None);
+        drop(out);
+        finish(None);
+    }
+
+    fn nonblocking(ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>) {
+        match ws.get_mut() {
+            MaybeTlsStream::Plain(s) => { let _ = s.set_nonblocking(true); }
+            MaybeTlsStream::NativeTls(s) => { let _ = s.get_ref().set_nonblocking(true); }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(deprecated)]
+mod platform {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+
+    thread_local! {
+        static LIVE: RefCell<Option<Call>> = const { RefCell::new(None) };
+    }
+
+    struct Call {
+        ws: web_sys::WebSocket,
+        context: web_sys::AudioContext,
+        source: web_sys::MediaStreamAudioSourceNode,
+        processor: web_sys::ScriptProcessorNode,
+        stream: web_sys::MediaStream,
+        stop: Arc<AtomicBool>,
+        muted: Arc<AtomicBool>,
+        flush: Arc<AtomicBool>,
+        levels: Arc<Levels>,
+        sources: Rc<RefCell<Vec<web_sys::AudioBufferSourceNode>>>,
+    }
+
+    pub fn is_open() -> bool { LIVE.with(|l| l.borrow().is_some()) }
+
+    pub fn stop() {
+        LIVE.with(|l| {
+            if let Some(c) = l.borrow_mut().take() {
+                c.stop.store(true, Ordering::SeqCst);
+                let _ = c.processor.set_onaudioprocess(None);
+                let _ = c.source.disconnect();
+                for t in c.stream.get_tracks().iter() { if let Ok(t) = t.dyn_into::<web_sys::MediaStreamTrack>() { t.stop(); } }
+                let _ = c.ws.close();
+                let _ = c.context.close();
+                for s in c.sources.borrow().iter() { let _ = s.stop_with_when(0.0); }
+                c.sources.borrow_mut().clear();
+            }
+        });
+    }
+
+    pub fn set_muted(muted: bool) {
+        LIVE.with(|l| if let Some(c) = l.borrow().as_ref() {
+            c.muted.store(muted, Ordering::SeqCst);
+            let _ = c.ws.send_with_str(if muted { "mute" } else { "unmute" });
+        });
+    }
+
+    pub fn interrupt() {
+        LIVE.with(|l| if let Some(c) = l.borrow().as_ref() {
+            c.flush.store(true, Ordering::SeqCst);
+            for s in c.sources.borrow().iter() { let _ = s.stop_with_when(0.0); }
+            c.sources.borrow_mut().clear();
+        });
+    }
+
+    pub fn levels() -> (f32, f32) {
+        LIVE.with(|l| l.borrow().as_ref().map(|c| (c.levels.mic(), c.levels.speech())).unwrap_or((0.0, 0.0)))
+    }
+
+    pub fn start(handle: rune::AppHandle<crate::app::State>, url: String, shared: Shared) {
+        wasm_bindgen_futures::spawn_local(async move {
+            match open(handle.clone(), url, &shared).await {
+                Ok(call) => {
+                    LIVE.with(|l| *l.borrow_mut() = Some(call));
+                    handle.update(|s: &mut crate::app::State, _: &mut rune::Tx| crate::manager::live_ready(s));
+                }
+                Err(e) => handle.update(move |s: &mut crate::app::State, _: &mut rune::Tx| crate::manager::live_lost(s, e)),
+            }
+        });
+    }
+
+    async fn open(handle: rune::AppHandle<crate::app::State>, url: String, shared: &Shared) -> Result<Call, String> {
+        let win = web_sys::window().ok_or("no window")?;
+        let nav = win.navigator();
+        let devices = nav.media_devices().map_err(|e| format!("{e:?}"))?;
+        let constraints = web_sys::MediaStreamConstraints::new();
+        constraints.set_audio_bool(true);
+        let answer = wasm_bindgen_futures::JsFuture::from(devices.get_user_media_with_constraints(&constraints).map_err(|e| format!("{e:?}"))?)
+            .await.map_err(|e| format!("microphone: {e:?}"))?;
+        let stream = answer.dyn_into::<web_sys::MediaStream>().map_err(|_| "not a media stream")?;
+        let context = web_sys::AudioContext::new().map_err(|e| format!("{e:?}"))?;
+        let _ = context.resume();
+        let ws = web_sys::WebSocket::new(&url).map_err(|e| format!("{e:?}"))?;
+        ws.set_binary_type(web_sys::BinaryType::Arraybuffer);
+        let opened = Rc::new(std::cell::Cell::new(false));
+        let failed = Rc::new(std::cell::Cell::new(false));
+        {
+            let opened = opened.clone();
+            let failed = failed.clone();
+            let onopen = Closure::wrap(Box::new(move |_e: web_sys::Event| { opened.set(true); }) as Box<dyn FnMut(_)>);
+            ws.set_onopen(Some(onopen.as_ref().unchecked_ref()));
+            onopen.forget();
+            let onerror = Closure::wrap(Box::new(move |_e: web_sys::Event| { failed.set(true); }) as Box<dyn FnMut(_)>);
+            ws.set_onerror(Some(onerror.as_ref().unchecked_ref()));
+            onerror.forget();
+        }
+        for _ in 0..300 {
+            if opened.get() { break; }
+            if failed.get() { return Err("Core refused the call's audio connection.".into()); }
+            let promise = js_sys::Promise::new(&mut |resolve, _| {
+                let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 10);
+            });
+            wasm_bindgen_futures::JsFuture::from(promise).await.ok();
+        }
+        if !opened.get() { return Err("Core did not open the call's audio connection in time.".into()); }
+
+        let source = context.create_media_stream_source(&stream).map_err(|e| format!("{e:?}"))?;
+        let processor = context.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(4096, 1, 1)
+            .map_err(|e| format!("{e:?}"))?;
+        let rate = context.sample_rate() as u32;
+        let sink = context.destination();
+        let _ = processor.connect_with_audio_node(&sink);
+        {
+            let ws_c = ws.clone();
+            let muted = shared.muted.clone();
+            let levels = shared.levels.clone();
+            let mut downsample = Downsample::new(rate);
+            let mut framer = Framer::default();
+            let callback = Closure::wrap(Box::new(move |event: web_sys::AudioProcessingEvent| {
+                if let Ok(buffer) = event.input_buffer() {
+                    if let Ok(data) = buffer.get_channel_data(0) {
+                        let mono = downsample.push(&data);
+                        levels.set_mic(&mono);
+                        if !muted.load(Ordering::SeqCst) {
+                            for frame in framer.push(&mono) {
+                                if let Ok(array) = js_sys::Int16Array::new_with_length(frame.len() as u32 / 2).dyn_into::<js_sys::Int16Array>() {
+                                    for (i, b) in frame.chunks_exact(2).enumerate() { array.set_index(i as u32, i16::from_le_bytes([b[0], b[1]])); }
+                                    let _ = ws_c.send_with_array_buffer(&array.buffer());
+                                }
+                            }
+                        }
+                    }
+                }
+            }) as Box<dyn FnMut(_)>);
+            processor.set_onaudioprocess(Some(callback.as_ref().unchecked_ref()));
+            callback.forget();
+        }
+        let _ = source.connect_with_audio_node(&processor);
+
+        let sources: Rc<RefCell<Vec<web_sys::AudioBufferSourceNode>>> = Rc::default();
+        let next = Rc::new(std::cell::Cell::new(0.0f64));
+        let destination = context.destination();
+        {
+            let context_c = context.clone();
+            let levels = shared.levels.clone();
+            let flush = shared.flush.clone();
+            let sources_c = sources.clone();
+            let next_c = next.clone();
+            let onmessage = Closure::wrap(Box::new(move |event: web_sys::MessageEvent| {
+                let Some(data) = event.data().dyn_into::<js_sys::ArrayBuffer>().ok() else { return };
+                let pcm = js_sys::Int16Array::new(&data);
+                let mut floats = Vec::with_capacity(pcm.length() as usize);
+                for i in 0..pcm.length() { floats.push(pcm.get_index(i) as f32 / 32768.0); }
+                if floats.is_empty() { return; }
+                levels.set_speech(&floats);
+                if flush.swap(false, Ordering::SeqCst) { next_c.set(0.0); }
+                let now = context_c.current_time();
+                let at = if next_c.get() <= now { now + 0.12 } else { next_c.get() };
+                next_c.set(at + floats.len() as f64 / RATE as f64);
+                let Ok(buffer) = context_c.create_buffer(1, floats.len() as u32, RATE as f32) else { return };
+                let _ = web_sys::AudioBuffer::copy_to_channel(&buffer, &floats, 0);
+                let Ok(src) = context_c.create_buffer_source() else { return };
+                src.set_buffer(Some(&buffer));
+                let _ = src.connect_with_audio_node(&destination);
+                sources_c.borrow_mut().push(src.clone());
+                let _ = src.start_with_when(at);
+            }) as Box<dyn FnMut(_)>);
+            ws.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+            onmessage.forget();
+        }
+        {
+            let stop = shared.stop.clone();
+            let handle = handle.clone();
+            let onclose = Closure::wrap(Box::new(move |_e: web_sys::CloseEvent| {
+                if stop.load(Ordering::SeqCst) { return; }
+                handle.update(|s: &mut crate::app::State, _: &mut rune::Tx| crate::manager::live_lost(s, "The voice connection to Core closed.".into()));
+            }) as Box<dyn FnMut(_)>);
+            ws.set_onclose(Some(onclose.as_ref().unchecked_ref()));
+            onclose.forget();
+        }
+        Ok(Call {
+            ws, context, source, processor, stream,
+            stop: shared.stop.clone(), muted: shared.muted.clone(), flush: shared.flush.clone(),
+            levels: shared.levels.clone(), sources,
+        })
+    }
+}
+
+#[cfg(target_os = "ios")]
+mod platform {
+    use super::*;
+    pub fn is_open() -> bool { false }
+    pub fn stop() {}
+    pub fn set_muted(_: bool) {}
+    pub fn interrupt() {}
+    pub fn levels() -> (f32, f32) { (0.0, 0.0) }
+    pub fn start(handle: rune::AppHandle<crate::app::State>, _url: String, _shared: Shared) {
+        handle.update(|s: &mut crate::app::State, _: &mut rune::Tx| crate::manager::live_lost(s, "Manager call audio is not available on iOS yet.".into()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pcm16_round_trips_and_frames_at_twenty_milliseconds() {
+        let samples: Vec<f32> = (0..FRAME * 2 + 17).map(|i| ((i as f32) * 0.01).sin() * 0.5).collect();
+        let mut framer = Framer::default();
+        let frames = framer.push(&samples);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].len(), FRAME * 2);
+        let back = from_pcm16(&frames[0]);
+        assert_eq!(back.len(), FRAME);
+        assert!((back[10] - samples[10]).abs() < 0.001);
+        assert_eq!(Framer::default().push(&samples[..FRAME - 1]).len(), 0);
+    }
+
+    #[test]
+    fn the_microphone_decimates_to_the_call_rate() {
+        let mut down = Downsample::new(48_000);
+        let out = down.push(&(0..960).map(|i| i as f32).collect::<Vec<_>>());
+        assert_eq!(out.len(), 480);
+        assert_eq!(out[0], 0.0);
+        assert_eq!(out[1], 2.0);
+        let mut same = Downsample::new(24_000);
+        assert_eq!(same.push(&[1.0, 2.0]), vec![1.0, 2.0]);
+    }
+
+    #[test]
+    fn levels_are_bounded_and_mute_and_flush_are_shared() {
+        let levels = Levels::default();
+        levels.set_mic(&[0.5, -0.5]);
+        levels.set_speech(&[0.0, 0.0]);
+        assert_eq!(levels.mic(), 1.0);
+        assert_eq!(levels.speech(), 0.0);
+        assert!(levels.mic() <= 1.0);
+        let shared = Shared::new();
+        shared.muted.store(true, Ordering::SeqCst);
+        shared.flush.store(true, Ordering::SeqCst);
+        assert!(shared.muted.load(Ordering::SeqCst));
+        assert!(shared.flush.swap(false, Ordering::SeqCst));
+    }
+}

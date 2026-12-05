@@ -122,8 +122,28 @@ fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
     if unread > 0 { right = right.child(text_button("notifications", format!("● {unread}"), t.info, "notifications.open")); }
     let manager_on = s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false);
     if manager_on {
-        let active = s.manager_ui.open || s.manager_ui.call.is_some();
-        right = right.child(text_button("manager", if active { "Manager ●".into() } else { "Manager".into() }, if active { t.info } else { t.muted }, "manager.header"));
+        let m = &s.manager_ui;
+        let active = m.open || m.call.is_some() || m.voice_connecting || m.live;
+        let stop = m.live && m.indicator_hover;
+        let mode = crate::manager::current_wave(s);
+        let wave = crate::manager_ui::braille_field(m.wave_t, mode, crate::manager::wave_level(s), 10);
+        let mut b = el().key("manager").h(28.0).min_w(if active { 100.0 } else { 0.0 }).px(8.0).radius(3.0).center().hover_fill(t.hover)
+            .role("button").label(if stop { "Stop Manager voice".to_owned() } else { "Manager".to_owned() })
+            .on_hover_change(|s: &mut State, inside, _: &mut Tx| {
+                if s.manager_ui.indicator_hover != inside { s.manager_ui.indicator_hover = inside; s.model.bump(); }
+            })
+            .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                if s.manager_ui.live { crate::manager::toggle_audio(s); }
+                else { crate::commands::run(s, "manager.header", tx); }
+            });
+        b = if stop {
+            b.child(text("Stop").font(BASE_MED).color(t.text).key("manager-indicator-stop"))
+        } else if active {
+            b.child(text(wave).font(MONO).color(crate::manager_ui::wave_color(mode, t)).opacity(crate::manager_ui::wave_brightness(mode)).key("manager-indicator-wave"))
+        } else {
+            b.child(text("Manager").font(BASE).color(t.muted))
+        };
+        right = right.child(b);
     }
     right = right.child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, s.right_open, t).key("right")
         .on_press(|s: &mut State| s.right_open = !s.right_open));

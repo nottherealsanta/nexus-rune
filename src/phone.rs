@@ -547,6 +547,13 @@ pub struct ManagerChat {
     pub card: Vec<String>,
     pub busy: bool,
     pub client: String,
+    pub voice_off: bool,
+    pub audio_requested: bool,
+    pub live: bool,
+    pub voice_connecting: bool,
+    pub muted: bool,
+    pub listening: bool,
+    pub speaking: bool,
 }
 
 /// What the Manager's status says the user must do before typing.
@@ -660,6 +667,85 @@ pub fn manager_stop(s: &mut State) {
     net::send(&s.handle, "POST", "/api/manager/stop", Some(json!({"stream_id": stream})), |_: &mut State, _, _| {});
 }
 
+pub fn manager_voice_connected(s: &State) -> bool {
+    let m = &s.phone.manager;
+    !m.voice_off && (m.live || m.audio_requested)
+}
+
+/// Connect / Disconnect the phone's GPT-Live voice; the typed call and its conversation stay.
+pub fn manager_voice_toggle(s: &mut State) {
+    let connected = manager_voice_connected(s) || s.phone.manager.voice_connecting;
+    if connected {
+        s.phone.manager.voice_off = true;
+        stop_manager_voice(s);
+    } else {
+        s.phone.manager.voice_off = false;
+        start_manager_voice(s);
+    }
+}
+
+pub fn manager_voice_mute(s: &mut State) {
+    if !s.phone.manager.live { return; }
+    let muted = !s.phone.manager.muted;
+    s.phone.manager.muted = muted;
+    if muted { s.phone.manager.listening = false; }
+    crate::manager_live::set_muted(muted);
+}
+
+pub fn stop_manager_voice(s: &mut State) {
+    let m = &mut s.phone.manager;
+    m.audio_requested = false;
+    m.live = false;
+    m.voice_connecting = false;
+    m.muted = false;
+    m.listening = false;
+    m.speaking = false;
+    crate::manager_live::stop();
+    if let Some(stream) = s.stream_id.clone() {
+        net::send(&s.handle, "POST", "/api/manager/live/stop", Some(json!({"stream_id": stream})), |_: &mut State, _, _| {});
+    }
+}
+
+fn start_manager_voice(s: &mut State) {
+    let m = &s.phone.manager;
+    if m.live || m.voice_connecting || m.voice_off { return; }
+    if m.call.is_some() { start_manager_live(s); return; }
+    let Some(stream) = s.stream_id.clone() else { s.phone.manager.error = Some("Core is not connected: the Manager is unavailable.".into()); return; };
+    s.phone.manager.busy = true;
+    s.phone.manager.voice_connecting = true;
+    let body = json!({"stream_id": stream, "client_id": client_id(s), "audio": true});
+    net::send(&s.handle, "POST", "/api/manager/start", Some(body), |s: &mut State, r, _| {
+        s.phone.manager.busy = false;
+        match r {
+            Ok(v) => {
+                s.phone.manager.call = v.get("call_id").and_then(Value::as_str).map(str::to_owned);
+                s.phone.manager.audio_requested = true;
+                if v.get("mode").and_then(Value::as_str) == Some("live") { start_manager_live(s); }
+                else { s.phone.manager.voice_connecting = false; s.phone.manager.listening = true; }
+            }
+            Err(e) => { s.phone.manager.voice_connecting = false; s.phone.manager.error = Some(e); s.phone.manager.voice_off = true; }
+        }
+        s.model.bump();
+    });
+}
+
+fn start_manager_live(s: &mut State) {
+    let Some(stream) = s.stream_id.clone() else { return };
+    s.phone.manager.voice_connecting = true;
+    if std::env::var_os("NEXUS_RUNE_LIVE_MOCK").is_some() { crate::manager::live_ready(s); return; }
+    let sid = stream.clone();
+    net::send(&s.handle, "POST", "/api/manager/live/start", Some(json!({"stream_id": stream})), move |s: &mut State, r, _| match r {
+        Ok(_) => {
+            let path = format!("/api/manager/live/audio?stream_id={}", crate::panes::encode(&sid));
+            match crate::net::socket_url(&path) {
+                Ok(url) => crate::manager_live::start(s.handle.clone(), url),
+                Err(e) => { crate::manager::live_lost(s, e); }
+            }
+        }
+        Err(e) => crate::manager::live_lost(s, e),
+    });
+}
+
 /// Core's `manager.*` events: captions build the conversation, state tracks the phase and the call.
 pub fn manager_event(s: &mut State, ev: &Value) {
     let ty = ev.get("type").and_then(Value::as_str).unwrap_or_default();
@@ -678,6 +764,15 @@ pub fn manager_event(s: &mut State, ev: &Value) {
         "manager.caption" => {
             let text = d.get("text").and_then(Value::as_str).unwrap_or_default().trim();
             if !text.is_empty() { m.lines.push((d.get("role").and_then(Value::as_str) == Some("user"), text.to_owned())); }
+        }
+        "manager.speech" => {
+            let text = d.get("text").and_then(Value::as_str).unwrap_or_default().trim();
+            if !text.is_empty() {
+                m.lines.push((false, text.to_owned()));
+                if s.phone.manager.audio_requested && !s.phone.manager.live {
+                    if let Some(stream) = s.stream_id.clone() { crate::voice::speak_request(s, json!({"stream_id": stream, "text": text})); }
+                }
+            }
         }
         "manager.card" => m.card = d.get("card").filter(|c| !c.is_null()).map(card_lines).unwrap_or_default(),
         _ => {}

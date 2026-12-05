@@ -137,6 +137,13 @@ fn term(s: &State, t: &str) -> bool {
         "layout.has_down" => s.layout.has_neighbour(crate::layout::Dir::Down),
         "layout.can_join_right" => s.layout.has_neighbour(crate::layout::Dir::Right),
         "layout.can_join_down" => s.layout.has_neighbour(crate::layout::Dir::Down),
+        "manager.voice" => s.manager_ui.live || s.manager_ui.voice_connecting,
+        "manager.in_call" => s.manager_ui.call.is_some() || s.manager_ui.live,
+        "manager.speaking" => s.manager_ui.speaking,
+        "manager.listening" => s.manager_ui.listening,
+        "manager.focused" => s.manager_ui.open,
+        "manager.engaged" => s.manager_ui.open,
+        "manager.field" => false,
         "panel.file" => crate::editor::active_path(s).is_some(),
         "editor.dirty" => crate::editor::active_path(s).and_then(|p| s.editor.bufs.get(&p).map(|b| b.dirty())).unwrap_or(false),
         "editor.markdown" => crate::editor::active_path(s).is_some_and(|p| crate::editor::is_markdown(&p)),
@@ -181,7 +188,8 @@ const IMPLEMENTED: &[&str] = &[
     "layout.join_right", "layout.join_down",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
-    "notifications.mark_all_read", "manager.header", "manager.open_session", "manager.card_dismiss", "app.usage", "voice.dictate",
+    "notifications.mark_all_read", "manager.header", "manager.open_session", "manager.card_dismiss",
+    "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel", "app.usage", "voice.dictate",
     "project.add", "project.remove", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
@@ -272,6 +280,11 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             s.model.bump();
         }
         "manager.header" | "manager.open_session" | "manager.card_dismiss" => { crate::manager::command(s, id, tx); }
+        "manager.audio_toggle" => crate::manager::toggle_audio(s),
+        "manager.mute_toggle" => crate::manager::toggle_mute(s),
+        "manager.talk" => crate::manager::talk(s),
+        "manager.speech_stop" => crate::manager::stop_speech(s),
+        "manager.turn_cancel" => crate::manager::cancel_turn(s),
         "session.rename" => if let Some(id) = sel {
             let title = s.model.sessions.get(&id).map(|x| x.title.clone()).unwrap_or_default();
             s.rename = Some((id, TextEdit::new(title)));
