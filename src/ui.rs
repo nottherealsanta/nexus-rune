@@ -286,7 +286,10 @@ fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) ->
 
 fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     if s.centre == app::Centre::Settings { return crate::settings::view(s, k, t); }
-    split_node(s, s.layout.root(), k, t, dark)
+    // The split tree takes the centre's remaining space. Without the grow/min-width wrapper the
+    // full-width split panes size against the window and push their right edge past the sidebars.
+    col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
+        .child(split_node(s, s.layout.root(), k, t, dark))
 }
 
 /// One tree node: a group box, or a split rendered as nestable two-pane dividers.
@@ -358,17 +361,42 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
     match g.active_tab() {
         Some(Tab::Session(id)) if focused || s.model.selected() == Some(id.as_str()) => col().grow(1.0).min_h(0.0).w_full()
             .child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
-        Some(Tab::Session(id)) => match s.peers.get(id) {
-            Some(v) if v.loaded => col().grow(1.0).min_h(0.0).w_full().child(timeline(s, k, t, dark, Some((g.id, v)))),
-            Some(_) => col().grow(1.0).w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)),
-            None => col().grow(1.0).w_full().items_center().padding(24.0).child(text("Shown in the focused group.").font(BASE).color(t.muted)),
-        },
+        Some(Tab::Session(id)) => {
+            let withdrawn = peer_dock(gid, id, t);
+            match s.peers.get(id) {
+                Some(v) if v.loaded => col().grow(1.0).min_h(0.0).w_full()
+                    .child(timeline(s, k, t, dark, Some((g.id, v)))).child(withdrawn),
+                Some(_) => col().grow(1.0).min_h(0.0).w_full()
+                    .child(col().grow(1.0).w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k))).child(withdrawn),
+                None => col().grow(1.0).min_h(0.0).w_full()
+                    .child(col().grow(1.0).w_full().items_center().padding(24.0).child(text("Shown in the focused group.").font(BASE).color(t.muted))).child(withdrawn),
+            }
+        }
         Some(Tab::File(path)) => crate::editor::view(s, path, k, t, dark),
         Some(Tab::Diff(path)) => diff_tab(s, path, t),
         Some(Tab::Terminal(id)) => crate::terminal_ui::view(s, id, k, t, dark),
         None if focused => col().grow(1.0).min_h(0.0).w_full().child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
         None => col().grow(1.0).w_full().items_center().justify_center().child(text("No open tabs").font(META).color(t.muted)),
     }
+}
+
+/// The composer of a session shown in a group that is not focused. Rune keeps one live draft, so this is
+/// the shared composer's resting shape: pressing it focuses the group and gives that session the live one.
+fn peer_dock(gid: u32, id: &str, t: &Tokens) -> El {
+    let sid = id.to_owned();
+    col().key(format!("peer-dock-{gid}")).w_full().items_center().px(32.0).pb(10.0).pt(4.0)
+        .child(col().key(format!("peer-composer-{gid}")).w_full().max_w(COLUMN).gap(6.0).padding(12.0).radius(4.0)
+            .fill(t.panel).border(1.0, t.border)
+            .child(text("Type a message…").font(BASE).color(t.muted))
+            .child(text("Click to write in this session").font(META).color(t.faint))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                if let Some(g) = s.layout.group(gid) {
+                    if let Some(ti) = g.tabs.iter().position(|t| *t == Tab::Session(sid.clone())) {
+                        crate::layout::activate(s, gid, ti);
+                    }
+                }
+                tx.focus("composer", true);
+            }))
 }
 
 fn diff_tab(s: &State, path: &str, t: &Tokens) -> El {
@@ -517,7 +545,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
             }
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             if rows.is_empty() && v.error.is_none() {
-                c = c.child(text("No messages yet. Say what you want done.").font(PROSE).color(t.muted).key("empty").px(16.0));
+                c = c.child(text("No messages yet. Say what you want done.").font(PROSE).color(t.muted).key("empty").px(16.0).wrap());
             }
             let base = (m.version, s.ui_version, s.open_tools.len(), dark, s.folded.len());
             let mut section = None;

@@ -737,25 +737,70 @@ fn dragging_a_tab_to_a_body_edge_splits_it_into_its_own_group() {
     assert_eq!(groups.len(), 2, "the tab split into a second group: {groups:?}");
 }
 
-#[test]
-fn dragging_a_tab_makes_a_nested_split() {
-    // Open two sessions in the first group, drag one to the right edge, open a third, then drag it to the
-    // right group's bottom edge: a column nested under a row (three groups in one tree).
-    let script = r#"[{"t":1.2,"type":"tap","key":"s3"},{"t":1.5,"type":"tap","key":"s4"},{"t":2.0,"type":"drag","x":650,"y":64,"dx":350,"dy":260,"dur":0.3},{"t":4.0,"type":"drag","x":650,"y":64,"dx":450,"dy":596,"dur":0.5}]"#;
-    let r = run_client("nested-split", "1200x800", Some("s1"), Some(script), "5.2");
+/// Two drags in a 1200-style layout: one tab to the right edge, one from the left group to the right
+/// group's bottom edge. Coordinates follow the requested window size so the same gesture works at 1200,
+/// 1440 and the narrow 1000.
+fn nested_script(w: f64, h: f64) -> String {
+    let first_x = w - 120.0;
+    let first_y = 81.0 + (h - 81.0) * 0.35;
+    let right_start = 312.0 + (w - 312.0) / 2.0;
+    let second_x = right_start + (w - right_start) * 0.55;
+    let second_y = h - 150.0;
+    format!(r#"[{{"t":1.2,"type":"tap","key":"s3"}},{{"t":1.5,"type":"tap","key":"s4"}},{{"t":2.0,"type":"drag","x":650,"y":64,"dx":{:.1},"dy":{:.1},"dur":0.3}},{{"t":4.0,"type":"drag","x":350,"y":64,"dx":{:.1},"dy":{:.1},"dur":0.5}}]"#,
+        first_x - 650.0, first_y - 64.0, second_x - 350.0, second_y - 64.0)
+}
+
+fn nested_run(name: &str, w: f64, h: f64) -> Run {
+    let script = nested_script(w, h);
+    run_client(name, &format!("{}x{}", w as u32, h as u32), Some("s1"), Some(&script), "5.2")
+}
+
+fn assert_nested_layout(r: &Run, w: f64, h: f64) {
     let groups: Vec<&serde_json::Value> = r.elements.iter().filter(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("group-"))).collect();
     assert_eq!(groups.len(), 3, "three groups in the nested layout: {groups:?}");
     let rect = |e: &serde_json::Value| e["rect"].as_array().map(|r| (r[0].as_f64().unwrap_or_default(), r[1].as_f64().unwrap_or_default(), r[2].as_f64().unwrap_or_default(), r[3].as_f64().unwrap_or_default()));
+    for g in &groups {
+        let (x, y, gw, gh) = rect(g).expect("group rect");
+        let key = g.get("key").and_then(|k| k.as_str()).unwrap_or("?");
+        assert!(x >= 0.0 && y >= 0.0 && x + gw <= w + 0.5 && y + gh <= h + 0.5,
+            "group {key} lies inside the {w}x{h} window: {:?}", (x, y, gw, gh));
+        let path = g.get("path").and_then(|p| p.as_str()).unwrap_or("");
+        let prefix = format!("{path}/");
+        let composer = r.elements.iter().any(|e| {
+            let epath = e.get("path").and_then(|p| p.as_str()).unwrap_or("");
+            let ekey = e.get("key").and_then(|k| k.as_str()).unwrap_or("");
+            epath.starts_with(&prefix) && (ekey == "dock" || ekey.starts_with("peer-composer-"))
+        });
+        assert!(composer, "group {key} has a composer: {path}");
+    }
     let rects: Vec<_> = groups.iter().filter_map(|g| rect(g)).collect();
     assert_eq!(rects.len(), 3, "every group reports a rectangle: {rects:?}");
     // One group is a full-height left column; the other two sit above each other on the right.
-    let (left, right): (Vec<&(f64, f64, f64, f64)>, Vec<&(f64, f64, f64, f64)>) = rects.iter().partition(|r| r.0 < 500.0);
+    let (left, right): (Vec<&(f64, f64, f64, f64)>, Vec<&(f64, f64, f64, f64)>) = rects.iter().partition(|r| r.0 < w / 2.0);
     assert_eq!(left.len(), 1, "one full-height left group: {rects:?}");
     assert_eq!(right.len(), 2, "two stacked right groups: {rects:?}");
     assert!((right[0].0 - right[1].0).abs() < 1.0, "the nested groups share a left edge: {rects:?}");
     assert!(right[0].1 < right[1].1, "one nested group is above the other: {rects:?}");
     let dividers = r.elements.iter().filter(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("divider-"))).count();
     assert_eq!(dividers, 2, "a row divider and a nested column divider");
+}
+
+#[test]
+fn dragging_a_tab_makes_a_nested_split() {
+    let r = nested_run("nested-split", 1200.0, 800.0);
+    assert_nested_layout(&r, 1200.0, 800.0);
+}
+
+#[test]
+fn nested_splits_fit_a_wide_1440_window() {
+    let r = nested_run("nested-split-1440", 1440.0, 900.0);
+    assert_nested_layout(&r, 1440.0, 900.0);
+}
+
+#[test]
+fn nested_splits_fit_a_narrow_1000_window() {
+    let r = nested_run("nested-split-1000", 1000.0, 700.0);
+    assert_nested_layout(&r, 1000.0, 700.0);
 }
 
 #[test]
