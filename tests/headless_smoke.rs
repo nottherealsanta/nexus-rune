@@ -320,7 +320,8 @@ fn settings_body(path: &str, d: &Deleted) -> Option<String> {
 
 fn agent_settings_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
-        Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","effort":"high"}]}"#.into()),
+        Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","effort":"high","builtin":true}]}"#.into()),
+        Some("/api/agent/scout/customize") => Some(r#"{"custom_path":"/tmp/agents/scout.md"}"#.into()),
         Some("/api/config") => Some(r#"{"values":{"agents":{"models":{"scout":["copilot/gpt-6-luna"]}}},"revision":"rev1"}"#.into()),
         _ => settings_body(path, d),
     }
@@ -1415,6 +1416,14 @@ fn agent_effort_step_writes_the_override() {
     let r = run_client("agents-step", "1440x900", Some("s1"), Some(script), "4.2");
     assert!(r.log.iter().any(|l| l == "PATCH /api/config"), "{:?}", r.log);
 }
+
+#[test]
+fn agent_builtin_customize_calls_core() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":3.2,"type":"tap","key":"agent-customize-scout"}]"#;
+    let r = run_client("agents-builtin", "1440x900", Some("s1"), Some(script), "4.2");
+    assert!(r.log.iter().any(|l| l == "POST /api/agent/scout/customize"), "{:?}", r.log);
+}
+
 
 #[test]
 fn the_phone_providers_page_has_the_catalog_and_refresh_too() {
