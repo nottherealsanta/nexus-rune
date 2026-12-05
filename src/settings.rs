@@ -137,6 +137,22 @@ pub fn init_text(s: &mut State) {
         let value = info(s, id);
         s.settings_text.entry(id.to_owned()).or_insert_with(|| rune::TextEdit::new(value));
     }
+    let value = config_value(s, "mcp.max_listed_tools").and_then(Value::as_i64).unwrap_or(25).to_string();
+    s.settings_text.entry("mcp.max_listed_tools".into()).or_insert_with(|| rune::TextEdit::new(value));
+}
+
+fn mcp_limit(input: &str) -> Option<i64> {
+    let input = input.trim();
+    if input.is_empty() { return None; }
+    let n: f64 = input.parse().ok()?;
+    n.is_finite().then(|| n.round().clamp(1.0, 1000.0) as i64)
+}
+
+fn save_mcp_limit(s: &mut State) {
+    let value = s.settings_text.get("mcp.max_listed_tools").and_then(|edit| mcp_limit(&edit.text));
+    let Some(value) = value else { s.notice = Some("Enter a number from 1 to 1000.".into()); return; };
+    s.settings_text.insert("mcp.max_listed_tools".into(), rune::TextEdit::new(value.to_string()));
+    app::set_config(s, "mcp.max_listed_tools", json!(value));
 }
 
 fn text_value(id: &str, text: &str) -> Value {
@@ -742,6 +758,14 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens) -> El {
     let kind = r["kind"].as_str().unwrap_or_default();
     let mut options: Vec<String> = r["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     match (id, kind) {
+        ("mcp.max_listed_tools", _) => {
+            let Some(edit) = s.settings_text.get(id) else { return text("Reading…").font(BASE).color(t.muted) };
+            row().gap(6.0).center_y()
+                .child(TextInput::new(edit).label("Tools listed by name (limit)").placeholder("1–1000").text_style(BASE)
+                    .on_edit(|s: &mut State| s.settings_text.get_mut("mcp.max_listed_tools").expect("MCP limit initialized"))
+                    .on_submit(|s: &mut State, _| save_mcp_limit(s)).build(k).key("mcp-max-listed-tools").w(100.0))
+                .child(provider_button("Save".into(), "mcp-max-listed-tools-save".into(), t, save_mcp_limit))
+        }
         ("dictation.push_to_talk", _) => {
             let label = if s.settings_confirm.as_deref() == Some("capture-ptt") { "Press a shortcut · Esc cancels".into() }
                 else { commands::key_label(s.voice.push_to_talk.as_deref().unwrap_or("ctrl+space")) };
@@ -955,6 +979,15 @@ pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_limit_validates_rounds_and_bounds() {
+        assert_eq!(mcp_limit(""), None);
+        assert_eq!(mcp_limit("NaN"), None);
+        assert_eq!(mcp_limit("12.6"), Some(13));
+        assert_eq!(mcp_limit("-5"), Some(1));
+        assert_eq!(mcp_limit("1001"), Some(1000));
+    }
 
     #[test]
     fn core_rows_map_to_the_config_paths_they_read_and_write() {

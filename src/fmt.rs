@@ -24,8 +24,7 @@ fn local_hm(secs: f64) -> (u32, u32) {
     }
 }
 
-/// Whether the platform prefers a 24-hour clock. NSH asks `Intl`; when that is unavailable it
-/// falls back to 24h, and so does this native build.
+/// Whether the platform prefers a 24-hour clock. Fall back to 24h if the OS cannot tell us.
 pub fn system_uses_24h() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
@@ -35,6 +34,7 @@ pub fn system_uses_24h() -> bool {
         let options = js_sys::Object::new();
         let _ = js_sys::Reflect::set(&options, &JsValue::from_str("hour"), &JsValue::from_str("numeric"));
         let args = js_sys::Array::new();
+        args.push(&JsValue::UNDEFINED);
         args.push(&options);
         let Ok(formatter) = js_sys::Reflect::construct(&ctor, &args) else { return true };
         let cycle = js_sys::Reflect::get(&formatter, &JsValue::from_str("resolvedOptions"))
@@ -44,8 +44,54 @@ pub fn system_uses_24h() -> bool {
             .and_then(|v| v.as_string());
         !matches!(cycle.as_deref(), Some("h11" | "h12"))
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_os = "macos")]
+    { macos_uses_24h().unwrap_or(true) }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
     { true }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_uses_24h() -> Option<bool> {
+    use std::ffi::{c_char, c_long, c_void, CStr};
+    type CF = *const c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFLocaleCopyCurrent() -> CF;
+        fn CFStringCreateWithCString(alloc: CF, text: *const c_char, encoding: u32) -> CF;
+        fn CFDateFormatterCreateDateFormatFromTemplate(alloc: CF, template: CF, options: usize, locale: CF) -> CF;
+        fn CFStringGetCString(string: CF, buffer: *mut c_char, size: c_long, encoding: u32) -> bool;
+        fn CFRelease(value: CF);
+    }
+    const UTF8: u32 = 0x0800_0100;
+    unsafe {
+        let locale = CFLocaleCopyCurrent();
+        if locale.is_null() { return None; }
+        let template = CFStringCreateWithCString(std::ptr::null(), c"j".as_ptr(), UTF8);
+        if template.is_null() { CFRelease(locale); return None; }
+        let format = CFDateFormatterCreateDateFormatFromTemplate(std::ptr::null(), template, 0, locale);
+        CFRelease(template);
+        CFRelease(locale);
+        if format.is_null() { return None; }
+        let mut buf = [0 as c_char; 128];
+        let ok = CFStringGetCString(format, buf.as_mut_ptr(), buf.len() as c_long, UTF8);
+        CFRelease(format);
+        if !ok { return None; }
+        hour_cycle_from_pattern(CStr::from_ptr(buf.as_ptr()).to_str().ok()?)
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn hour_cycle_from_pattern(pattern: &str) -> Option<bool> {
+    let mut chars = pattern.chars().peekable();
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            if chars.peek() == Some(&'\'') { chars.next(); } else { quoted = !quoted; }
+        } else if !quoted {
+            match c { 'H' | 'k' => return Some(true), 'h' | 'K' => return Some(false), _ => {} }
+        }
+    }
+    None
 }
 
 /// Format local hours and minutes per `ui.time_format` (`24h` default, `12h`, `system`).
@@ -162,5 +208,13 @@ mod tests {
         assert_eq!(format_hm(18, 3, "system", true), "18:03");
         assert_eq!(format_hm(18, 3, "system", false), "6:03 PM");
         assert_eq!(format_hm(18, 3, "unknown", false), "18:03");
+    }
+
+    #[test]
+    fn locale_hour_pattern_ignores_literals() {
+        assert_eq!(hour_cycle_from_pattern("h:mm a"), Some(false));
+        assert_eq!(hour_cycle_from_pattern("HH:mm"), Some(true));
+        assert_eq!(hour_cycle_from_pattern("'hour' HH"), Some(true));
+        assert_eq!(hour_cycle_from_pattern("mm"), None);
     }
 }
