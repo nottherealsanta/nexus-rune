@@ -138,6 +138,11 @@ fn rows(s: &State, i: &Inspector, t: &Tokens) -> El {
                     .child(el().w_frac(width as f32).h(6.0).radius(2.0).fill(lane_color(item, t)))
                     .child(el().grow(1.0));
             }
+            if let Some(ttfb) = item["ttfb"].as_f64() {
+                let at = ((a + ttfb - start) / span).clamp(0.0, 1.0) as f32;
+                track = track.child(row().absolute(0.0, 0.0).w_full().h(18.0)
+                    .child(el().w_frac(at)).child(el().key(format!("ttfb-{id}")).w(2.0).h(18.0).fill(t.text)));
+            }
             r = r.child(track);
         } else {
             r = r.child(el().grow(1.0));
@@ -278,10 +283,12 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .child(text("1-6 view · j/k select · enter expand · / search · esc close").font(META).color(t.muted))
         .child(text(format!("{} {}", items.len(), if i.view == 0 { "timings" } else { "records" })).font(META).color(t.muted));
 
+    let scroll_y = page.scroll_y.clone();
     Dialog::new("inspector", "Session inspector").open(true).width(980.0).fit().on_close(inspector::close)
         .child(col().w_full().px(16.0).gap(6.0).key("inspector").focusable(true).autofocus().on_key(key)
             .child(head)
-            .child(col().key("inspector-body").w_full().max_h(460.0).scroll(ScrollSpec::default()).child(body))
+            .child(col().key("inspector-body").w_full().max_h(460.0).scroll(ScrollSpec::default())
+                .on_scroll_offset(move |p| scroll_y.set(p.offset[1].max(0.0) as u32)).child(body))
             .child(controls))
         .footer(footer)
         .build(k, layer);

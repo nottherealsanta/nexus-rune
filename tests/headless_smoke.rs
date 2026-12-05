@@ -272,6 +272,17 @@ fn inspector_body(path: &str, d: &Deleted) -> Option<String> {
     Some(data.to_string())
 }
 
+fn inspector_scroll_body(path: &str, d: &Deleted) -> Option<String> {
+    let body = inspector_body(path, d)?;
+    if path.split('?').next() != Some("/api/session/s1/inspect") { return Some(body); }
+    let mut data: serde_json::Value = serde_json::from_str(&body).ok()?;
+    data["lanes"] = serde_json::Value::Array((0..35).map(|n| serde_json::json!({
+        "id":format!("lane{n}"), "session":"Smoke session", "session_id":"s1", "kind":"model",
+        "label":format!("request {n}"), "start":n as f64, "end":n as f64 + 0.5, "status":"completed"
+    })).collect());
+    Some(data.to_string())
+}
+
 /// A first-run Core: `ui.onboarded` is false, with a provider, models, a stopped search service and a browser.
 fn onboarding_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -641,7 +652,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1381,7 +1392,7 @@ fn the_session_row_menu_opens_the_inspector_on_that_session() {
     let script = r#"[{"t":1.5,"type":"secondary-click","key":"s1"},{"t":2.3,"type":"tap","key":"session.open_inspector"}]"#;
     let r = run_client("inspect-row", "1440x900", Some("s1"), Some(script), "4");
     for key in ["inspector", "inspect-session", "inspect-timing", "inspect-conversation", "inspect-steps", "inspect-questions",
-                "inspect-status", "inspect-filters", "inspect-q", "inspect-tree", "inspect-session-s2", "lane-s1:turn:t1", "inspect-refresh"] {
+                "inspect-status", "inspect-filters", "inspect-q", "inspect-tree", "inspect-session-s2", "lane-s1:turn:t1", "ttfb-s1:tool:call1", "inspect-refresh"] {
         assert!(r.keyed(key), "missing {key}");
     }
     let t = r.texts();
@@ -1419,6 +1430,27 @@ fn inspector_timing_keys_come_from_the_manifest_bindings() {
     let r = run_client("inspect-keys", "1440x900", Some("s1"), Some(script), "4.8");
     assert!(r.texts().iter().any(|x| x.contains("4×")), "the manifest's = key did not zoom: {:?}", r.texts());
     assert!(r.keyed("inspect-axis"), "the Timing axis is missing");
+}
+
+#[test]
+fn inspector_selection_is_revealed_and_scroll_restored_after_switching_views() {
+    let mut steps = vec![serde_json::json!({"t":1.4,"type":"key","name":"p","cmd":true}),
+        serde_json::json!({"t":1.9,"type":"type","text":"Open inspector"}),
+        serde_json::json!({"t":2.6,"type":"key","name":"Enter"})];
+    for n in 0..22 { steps.push(serde_json::json!({"t":3.0+n as f64*0.08,"type":"key","name":"j"})); }
+    let before = run_client("inspect-scroll-before", "1440x900", Some("s1"), Some(&serde_json::to_string(&steps).unwrap()), "5.3");
+    steps.push(serde_json::json!({"t":5.4,"type":"key","name":"2"}));
+    steps.push(serde_json::json!({"t":6.1,"type":"key","name":"1"}));
+    let after = run_client("inspect-scroll-after", "1440x900", Some("s1"), Some(&serde_json::to_string(&steps).unwrap()), "7.5");
+    let pos = |r: &Run| {
+        let viewport = el_with_key(r, "inspector-body").expect("viewport")["rect"].as_array().unwrap().clone();
+        let row = el_with_key(r, "lane-lane22").expect("selected row")["rect"].as_array().unwrap().clone();
+        let y = row[1].as_f64().unwrap() - viewport[1].as_f64().unwrap();
+        assert!(y >= 0.0 && y < viewport[3].as_f64().unwrap(), "selected row is outside viewport: {y}");
+        y
+    };
+    let (a, b) = (pos(&before), pos(&after));
+    assert!((a-b).abs() < 5.0, "scroll position changed across views: {a} -> {b}");
 }
 
 #[test]

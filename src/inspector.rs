@@ -77,6 +77,7 @@ pub struct Page {
     /// Full records loaded on demand, pretty JSON by row id.
     pub full: BTreeMap<String, String>,
     pub top: usize,
+    pub scroll_y: std::rc::Rc<std::cell::Cell<u32>>,
     pub zoom: u32,
     /// Pan in thousandths of the scrollable range.
     pub pan: u32,
@@ -93,6 +94,7 @@ impl Default for Page {
             expanded: BTreeSet::new(),
             full: BTreeMap::new(),
             top: 0,
+            scroll_y: Default::default(),
             zoom: 1,
             pan: 0,
             data: Value::Null,
@@ -1214,7 +1216,10 @@ pub fn refresh(s: &mut State) {
     let session = i.session.clone();
     let query = encoded_query(&i.query());
     let path = format!("/api/session/{}/inspect?{query}", crate::panes::encode(&session));
-    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _: &mut Tx| apply_page(s, generation, r));
+    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, tx: &mut Tx| {
+        apply_page(s, generation, r);
+        if let Some(i) = &s.inspector { tx.scroll_to_y("inspector-body", i.page().scroll_y.get() as f32); }
+    });
 }
 
 fn apply_page(s: &mut State, generation: u64, r: Result<Value, String>) {
@@ -1338,6 +1343,17 @@ pub fn command(s: &mut State, id: &str, tx: &mut Tx) -> bool {
         }
     };
     if let Some(k) = focus { tx.focus(k, false); }
+    if id.starts_with("inspector.view_") || id.starts_with("inspector.session_") {
+        if let Some(i) = &s.inspector { tx.scroll_to_y("inspector-body", i.page().scroll_y.get() as f32); }
+    }
+    if matches!(id, "inspector.select_next" | "inspector.select_prev") {
+        if let Some(i) = &s.inspector {
+            if let Some(item) = i.selected_item() {
+                let key = if i.view == 0 { "lane-" } else { "row-" };
+                tx.scroll_into_view_in("inspector-body", format!("{key}{}", id_of(&item)));
+            }
+        }
+    }
     match act {
         Act::None => {}
         Act::Fetch => refresh(s),
