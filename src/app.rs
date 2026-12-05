@@ -609,6 +609,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
         if s.settings_data.remove("mcp_ui").is_some() || s.settings_data.remove("agent_picker").is_some() { s.settings_confirm = None; return true; }
+        if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; return true; }
         if s.palette.is_some() || s.switcher.is_some() || s.picker.is_some() || s.rename.is_some() || s.confirm.is_some() {
             s.palette = None; s.switcher = None; s.picker = None; s.rename = None; s.confirm = None;
             return true;

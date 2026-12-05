@@ -410,7 +410,6 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
     let login = s.provider_logins.get(id);
     let pending = login.and_then(|v| v["status"].as_str()) == Some("pending");
     let mut c = col().w_full().gap(8.0).px(12.0).py(8.0)
-        .child(text(p["label"].as_str().unwrap_or(id).to_owned()).font(BASE_MED).color(t.text))
         .child(text(if pending { "Sign-in pending · waiting for you" } else if p["connected"] == true { "Connected" } else { "Not connected" }).font(BASE).color(t.secondary));
     if let Some(note) = p["note"].as_str() { c = c.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
     if let Some(msg) = login.and_then(|v| v["message"].as_str()) { c = c.child(text(msg.to_owned()).font(META).color(t.secondary).wrap()); }
@@ -462,6 +461,16 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         }
     }
     c.child(provider_button("Close".into(), "provider-close".into(), t, |s| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); }))
+}
+
+fn provider_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(id) = &s.provider_detail else { return };
+    let Some(p) = s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().find(|p| p["id"] == *id) else { return };
+    let title = p["label"].as_str().unwrap_or(id).to_owned();
+    rune_kit::Dialog::new("provider-detail", title).open(true).width(560.0).fit()
+        .on_close(|s: &mut State| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; })
+        .child(col().w_full().px(8.0).pb(12.0).max_h(580.0).scroll(ScrollSpec::default()).child(provider_detail(s, p, k, t)))
+        .build(k, layer);
 }
 
 fn agent_refs(s: &State, kind: &str, name: &str) -> Vec<String> {
@@ -780,11 +789,6 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     let mut c = col().w_full().gap(4.0);
     match id {
         "providers" => {
-            if let Some(id) = &s.provider_detail {
-                if let Some(p) = s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().find(|p| p["id"] == *id) {
-                    return provider_detail(s, p, k, t);
-                }
-            }
             for p in s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten() {
                 let on = p["connected"].as_bool().unwrap_or(false);
                 let id = p["id"].as_str().unwrap_or_default().to_owned();
@@ -837,7 +841,11 @@ pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
         if !ok { b = b.child(text("Not editable in the Rune client yet.").font(META).color(t.faint)); }
         pane = pane.child(b.child(row().w_full().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, &k, t))));
     }
-    pane
+    if id == "providers" {
+        let mut layer = Vec::new();
+        provider_dialog(s, &k, t, &mut layer);
+        rune_kit::root(pane, layer).min_w(0.0)
+    } else { pane }
 }
 
 pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {
@@ -892,6 +900,7 @@ pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {
     let mut layer = Vec::new();
     mcp_dialogs(s, k, t, &mut layer);
     agent_picker_dialog(s, k, t, &mut layer);
+    provider_dialog(s, k, t, &mut layer);
     rune_kit::root(base, layer).grow(1.0).shrink().min_w(0.0).min_h(0.0)
 }
 
