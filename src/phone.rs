@@ -16,11 +16,38 @@ use crate::net;
 use crate::panes::encode;
 use crate::rows::{self, ChildState, Item, Row};
 
-/// The phone client replaces the desktop shell below this logical width. NSH decides by device idiom (an
-/// iPad runs the desktop client); Rune has only the window, so a narrow window or a phone in portrait is a
-/// phone and an iPad is not.
+/// The phone client replaces the desktop shell below this logical width (and on a landscape phone, whose
+/// viewport is wider than this but whose shorter side is not).
 pub const PHONE_MAX_WIDTH: f32 = 600.0;
-pub fn is_phone(width: f32) -> bool { width > 0.0 && width < PHONE_MAX_WIDTH }
+
+/// The layout rule, pure and testable. A phone is: an iPhone in any orientation; any window narrower than
+/// 600 px; or, on the web, a coarse/touch primary pointer whose viewport's shorter side is under 600 (a
+/// landscape phone). An iPad is desktop, as NSH decides by idiom.
+pub fn phone_layout(width: f32, height: f32, iphone: bool, web_touch: bool) -> bool {
+    if iphone { return true; }
+    if width <= 0.0 { return false; }
+    if width < PHONE_MAX_WIDTH { return true; }
+    web_touch && height > 0.0 && width.min(height) < PHONE_MAX_WIDTH
+}
+
+/// The window-only rule (`phone_layout` without platform idioms), kept for callers that have just a width.
+pub fn is_phone(width: f32) -> bool { phone_layout(width, 0.0, false, false) }
+
+/// Whether this process is an iPhone (not an iPad): the iOS host's `UIDevice.userInterfaceIdiom`, read through
+/// the Objective-C runtime. Every other target is not an iPhone.
+#[cfg(target_os = "ios")]
+pub fn iphone() -> bool {
+    use objc2::runtime::AnyClass;
+    // UIUserInterfaceIdiomPhone is 0; pad is 1, mac 5, tv 2, watch 3, vision 6.
+    unsafe {
+        let Some(cls) = AnyClass::get(c"UIDevice") else { return false };
+        let device: *mut objc2::runtime::AnyObject = objc2::msg_send![cls, currentDevice];
+        let idiom: isize = objc2::msg_send![device, userInterfaceIdiom];
+        idiom == 0
+    }
+}
+#[cfg(not(target_os = "ios"))]
+pub fn iphone() -> bool { false }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Page { #[default] Sessions, Manager, Settings, Conversation }
@@ -672,6 +699,26 @@ mod tests {
         assert!(is_phone(390.0) && is_phone(599.0));
         assert!(!is_phone(600.0) && !is_phone(1440.0) && !is_phone(0.0));
         assert_eq!(TABS.map(|t| t.1), ["Sessions", "Manager", "Settings"]);
+    }
+
+    #[test]
+    fn phone_layout_rule() {
+        // Narrow windows are phones on every target.
+        assert!(phone_layout(390.0, 844.0, false, false));
+        assert!(phone_layout(599.0, 900.0, false, false));
+        assert!(!phone_layout(600.0, 900.0, false, false));
+        assert!(!phone_layout(0.0, 900.0, false, false));
+        // An iPhone is always the phone layout, landscape too; an iPad (not an iPhone) is desktop.
+        assert!(phone_layout(844.0, 390.0, true, false));
+        assert!(phone_layout(1024.0, 1366.0, true, false));
+        assert!(!phone_layout(1024.0, 1366.0, false, false));
+        // A coarse pointer with a short side under 600 is a landscape phone on the web...
+        assert!(phone_layout(844.0, 390.0, false, true));
+        assert!(phone_layout(390.0, 844.0, false, true));
+        // ...but a mouse, or a coarse tablet wider than 600 on both sides, keeps the desktop.
+        assert!(!phone_layout(844.0, 390.0, false, false));
+        assert!(!phone_layout(1024.0, 1366.0, false, true));
+        assert!(!phone_layout(1440.0, 900.0, false, true));
     }
 
     #[test]

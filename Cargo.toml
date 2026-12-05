@@ -26,6 +26,10 @@ libc = "0.2"
 # Microphone capture for dictation, native only: Rune keeps its audio input private.
 rune-media = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", default-features = false }
 
+# The iPad/iPhone idiom on iOS (Rune exposes no device-idiom API).
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Exactly Rune's locked versions: Rune's web-build.sh requires the wasm-bindgen CLI to match.
 js-sys = "=0.3.106"

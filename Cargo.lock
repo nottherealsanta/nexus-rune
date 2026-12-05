@@ -1756,6 +1756,7 @@ version = "0.1.0"
 dependencies = [
  "js-sys",
  "libc",
+ "objc2 0.6.5",
  "rune",
  "rune-kit",
  "rune-media",
