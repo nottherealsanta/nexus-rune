@@ -184,6 +184,7 @@ fn resources_body(path: &str, d: &Deleted) -> Option<String> {
         items
     };
     match path.split('?').next() {
+        Some("/api/terminal") => Some(r#"[{"id":"t1","name":"Terminal","project_id":"p1","workspace":"/tmp/nexus-rune-smoke","status":"running","rows":24,"cols":80}]"#.into()),
         Some("/api/kernel") => Some(serde_json::json!(keep(vec![
             serde_json::json!({"id":"k1","created_by":"s1","users":["s1"],"busy":false,"cell_count":2,"created":1.0,
              "variables":[{"name":"x","type":"int","repr":"1"}]}),
@@ -1289,6 +1290,14 @@ fn the_browser_count_lists_the_viewed_trees_tabs() {
     assert!(!r.keyed("resource-tab-tab9"), "a tab from another session tree leaked");
     let t = r.texts();
     assert!(t.contains(&"Example page") && t.contains(&"https://chrome.test/"), "{t:?}");
+}
+
+#[test]
+fn the_location_line_counts_terminal_shells_and_opens_them() {
+    let r = run_client("resource-terminal", "1200x800", Some("s1"), None, "3.5");
+    assert!(r.keyed("location-shell"), "the terminal-shell chip is missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|x| *x == "1 terminal shell"), "{:?}", r.texts());
+    assert!(r.log.iter().any(|l| l == "GET /api/terminal?project_id=p1"), "{:?}", r.log);
 }
 
 #[test]

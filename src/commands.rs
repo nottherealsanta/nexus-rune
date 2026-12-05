@@ -196,7 +196,7 @@ const IMPLEMENTED: &[&str] = &[
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel",
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "app.usage", "voice.dictate",
     "project.add", "project.remove", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
-    "terminal.acquire", "terminal.release", "terminal.copy", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
+    "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
     "app.open_inspector", "session.open_inspector", "tool.open_inspector", "app.onboarding", "onboarding.back",
     "inspector.view_timing", "inspector.view_conversation", "inspector.view_steps", "inspector.view_requests",
@@ -262,6 +262,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "terminal.close" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::request_close(s, &t) },
         "terminal.acquire" | "terminal.release" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::control(s, &t, id == "terminal.acquire") },
         "terminal.copy" => if let Some(t) = crate::terminal::active_id(s).and_then(|t| s.terms.items.get(&t).map(|x| crate::terminal::plain(x.screen.vt()))) { tx.copy(t) },
+        "terminal.attach" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::attach_selection(s, &t) },
         "layout.split_right" => crate::layout::split(s, false),
         "layout.split_down" => crate::layout::split(s, true),
         "layout.join_right" => crate::layout::join(s, crate::layout::Dir::Right),
@@ -496,7 +497,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // -------------------------------------------------------------------------------- rename / confirm
 
-pub enum ConfirmRun { Git(crate::git_actions::Job), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String) }
+pub enum ConfirmRun { Git(crate::git_actions::Job), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String) }
 
 pub struct Confirm {
     pub title: String,
@@ -520,7 +521,7 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if let Some(c) = &s.confirm {
         let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
             .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.confirm = None).build(k).key("cancel"))
-            .child(rune_kit::Button::new(c.action.clone()).variant(if matches!(c.run, ConfirmRun::Switch(..)) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger }).on_press(|s: &mut State| commit_confirm(s)).build(k).key("ok"));
+            .child(rune_kit::Button::new(c.action.clone()).variant(if matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..)) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger }).on_press(|s: &mut State| commit_confirm(s)).build(k).key("ok"));
         Dialog::new("confirm", c.title.clone()).open(true).width(440.0).fit().on_close(|s: &mut State| s.confirm = None)
             .child(col().w_full().px(16.0).pb(8.0).child(text(c.body.clone()).font(BASE).color(t.secondary).wrap())).footer(buttons).build(k, layer);
     }
@@ -546,6 +547,7 @@ fn commit_confirm(s: &mut State) {
         ConfirmRun::Switch(kind, value) => pickers::apply_now(s, kind, value),
         ConfirmRun::Git(job) => crate::git_actions::run(s, job),
         ConfirmRun::DiscardFile(path) => crate::layout::close_file(s, &path),
+        ConfirmRun::AttachTerminal(payload) => crate::compose::append_draft(s, &payload),
     }
 }
 

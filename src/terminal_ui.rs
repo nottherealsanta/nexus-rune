@@ -55,6 +55,8 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
         let acquire = !term.controlled;
         bar = bar.child(button(label, t).key("control").on_press(move |s: &mut State| terminal::control(s, &cid, acquire)));
     }
+    let aid = id.to_owned();
+    bar = bar.child(button("Attach selected output", t).key("attach").on_press(move |s: &mut State| terminal::attach_selection(s, &aid)));
     bar = bar
         .child(icon_button(&ic::COPY, "Copy output", t).key("copy").on_press_tx(move |s: &mut State, tx: &mut Tx| {
             if let Some(x) = s.terms.items.get(&yid) { tx.copy(terminal::plain(x.screen.vt())); }
@@ -69,6 +71,7 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     let (kid, lid, did, wid) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
     let pad = (PAD, PAD / 2.0);
     let pane = el().key(key).grow(1.0).w_full().min_h(0.0).fill(t.canvas).focusable(true).clip_rounded(0.0).role("textbox").label("Terminal screen")
+        .pointer_buttons([rune::PointerButton::Secondary, rune::PointerButton::Middle, rune::PointerButton::Back, rune::PointerButton::Forward])
         .on_key(move |s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| terminal::on_key(s, &kid, ev, tx))
         .on_layout(move |s: &mut State, [_, _, w, h]: [f32; 4]| {
             let cols = ((w - 2.0 * PAD) / s.terms.cell_w).floor().max(2.0) as u16;

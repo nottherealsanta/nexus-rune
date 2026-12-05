@@ -21,6 +21,11 @@ pub struct FileBuf {
     /// The saved text (what Core last had), so dirty is a comparison.
     pub base: String,
     pub revision: String,
+    /// The project and workspace root the file was read from (a session's directory or the project).
+    pub project: String,
+    pub workspace: String,
+    /// The session whose directory the file was read in, if any (worktree sessions resolve there).
+    pub session: Option<String>,
     pub saving: bool,
     /// The file changed on disk since it was read: reload, or the text stays unsaved.
     pub stale: bool,
@@ -29,6 +34,21 @@ pub struct FileBuf {
 
 impl FileBuf {
     pub fn dirty(&self) -> bool { self.edit.text != self.base }
+}
+
+/// A `files.changed` event names the buffer it touches: same project and workspace, and the path (or
+/// `polling`/`all`/an omitted count, which Core uses when it could not list every path).
+pub fn touches(project: &str, workspace: &str, path: &str, revision: &str, ev: &Value) -> bool {
+    let d = ev.get("data").unwrap_or(ev);
+    let text = |k: &str| d.get(k).and_then(Value::as_str);
+    if text("project_id") != Some(project) { return false; }
+    if let Some(w) = text("workspace") { if w != workspace { return false; } }
+    if text("revision").is_some_and(|r| r == revision) { return false; }
+    let paths = || d.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+    text("path") == Some(path) || paths().any(|p| p == path)
+        || d.get("polling").and_then(Value::as_bool) == Some(true)
+        || d.get("all").and_then(Value::as_bool) == Some(true)
+        || d.get("omitted").and_then(Value::as_u64).unwrap_or(0) > 0
 }
 
 pub struct Find {
@@ -138,21 +158,65 @@ pub fn loaded(s: &mut State, path: String, r: &Result<Value, String>) {
         Ok(v) => {
             let content = v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
             let revision = v.get("revision").and_then(Value::as_str).unwrap_or_default().to_owned();
-            s.editor.bufs.insert(path, FileBuf { edit: TextEdit::new(content.clone()), base: content, revision, saving: false, stale: false, error: None });
+            let project = s.project.clone().unwrap_or_default();
+            let workspace = s.model.selected().and_then(|id| s.model.sessions.get(id))
+                .map(|session| session.directory.clone()).filter(|d| !d.is_empty())
+                .or_else(|| s.model.projects.get(&project).map(|p| p.path.clone())).unwrap_or_default();
+            let session = s.model.selected().map(str::to_owned);
+            s.editor.bufs.insert(path, FileBuf { edit: TextEdit::new(content.clone()), base: content, revision, project, workspace, session, saving: false, stale: false, error: None });
         }
         Err(e) => { s.editor.bufs.remove(&path); let _ = e; }
     }
 }
 
-fn file_query(s: &State, path: &str) -> Option<(String, String)> {
-    let project = s.project.clone()?;
+fn file_query(project: &str, session: Option<&str>, path: &str) -> String {
     let mut q = format!("/api/project/{project}/file?path={}", crate::panes::encode(path));
-    if let Some(sid) = s.model.selected() { q.push_str(&format!("&session={sid}")); }
-    Some((project, q))
+    if let Some(sid) = session { q.push_str(&format!("&session={sid}")); }
+    q
+}
+
+/// A `files.changed` event: Core says a project file moved on disk. A clean buffer follows the file; a dirty
+/// buffer only turns stale, as NSH's `refreshChangedFile` does (the user's text stays and Reload is offered).
+pub fn files_changed(s: &mut State, ev: &Value) {
+    let touched: Vec<String> = s.editor.bufs.iter()
+        .filter(|(path, buf)| !buf.saving && touches(&buf.project, &buf.workspace, path, &buf.revision, ev))
+        .map(|(path, _)| path.clone()).collect();
+    for path in touched { refresh(s, &path); }
+}
+
+fn refresh(s: &mut State, path: &str) {
+    let Some(q) = s.editor.bufs.get(path).map(|buf| file_query(&buf.project, buf.session.as_deref(), path)) else { return };
+    let p = path.to_owned();
+    net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
+        let Some(buf) = s.editor.bufs.get_mut(&p) else { return };
+        match r {
+            Ok(v) => {
+                let content = v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let revision = v.get("revision").and_then(Value::as_str).unwrap_or_default().to_owned();
+                if revision == buf.revision { return; }
+                if buf.dirty() {
+                    buf.stale = true;
+                } else {
+                    buf.edit = TextEdit::new(content.clone());
+                    buf.base = content.clone();
+                    buf.revision = revision;
+                    buf.stale = false;
+                    buf.error = None;
+                    s.docs.files.insert(p.clone(), Ok(content));
+                }
+                s.model.bump();
+            }
+            Err(e) => {
+                buf.stale = true;
+                buf.error = Some(format!("Could not re-read the file: {e}"));
+                s.model.bump();
+            }
+        }
+    });
 }
 
 pub fn save(s: &mut State, path: &str) {
-    let Some((_, q)) = file_query(s, path) else { return };
+    let Some(q) = s.editor.bufs.get(path).filter(|buf| !buf.project.is_empty()).map(|buf| file_query(&buf.project, buf.session.as_deref(), path)) else { return };
     let Some(buf) = s.editor.bufs.get_mut(path) else { return };
     if buf.saving || !buf.dirty() { return; }
     buf.saving = true;
@@ -210,6 +274,44 @@ pub fn forget_unused(s: &mut State) {
     if open.is_empty() { s.editor.find = None; }
 }
 
+// ------------------------------------------------------------------------------------------------ diff
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffKind { Same, Add, Del }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffLine { pub kind: DiffKind, pub text: String }
+
+/// Line diff of the saved text against the buffer, as NSH's Diff view shows it. A large pair falls back to a
+/// whole-file replacement rather than an O(n·m) table.
+pub fn diff_lines(old: &str, new: &str) -> Vec<DiffLine> {
+    let a: Vec<&str> = old.split('\n').collect();
+    let b: Vec<&str> = new.split('\n').collect();
+    if a.len().saturating_mul(b.len()) > 1_000_000 {
+        let mut out: Vec<DiffLine> = a.iter().map(|t| DiffLine { kind: DiffKind::Del, text: (*t).to_owned() }).collect();
+        out.extend(b.iter().map(|t| DiffLine { kind: DiffKind::Add, text: (*t).to_owned() }));
+        return out;
+    }
+    let (n, m) = (a.len(), b.len());
+    let mut lcs = vec![0u32; (n + 1) * (m + 1)];
+    let at = |i: usize, j: usize| i * (m + 1) + j;
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[at(i, j)] = if a[i] == b[j] { lcs[at(i + 1, j + 1)] + 1 } else { lcs[at(i + 1, j)].max(lcs[at(i, j + 1)]) };
+        }
+    }
+    let mut out = Vec::with_capacity(n.max(m));
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if a[i] == b[j] { out.push(DiffLine { kind: DiffKind::Same, text: a[i].to_owned() }); i += 1; j += 1; }
+        else if lcs[at(i + 1, j)] >= lcs[at(i, j + 1)] { out.push(DiffLine { kind: DiffKind::Del, text: a[i].to_owned() }); i += 1; }
+        else { out.push(DiffLine { kind: DiffKind::Add, text: b[j].to_owned() }); j += 1; }
+    }
+    out.extend(a[i..].iter().map(|t| DiffLine { kind: DiffKind::Del, text: (*t).to_owned() }));
+    out.extend(b[j..].iter().map(|t| DiffLine { kind: DiffKind::Add, text: (*t).to_owned() }));
+    out
+}
+
 // ---------------------------------------------------------------------------------------------- view
 
 fn button(label: &'static str, enabled: bool, t: &Tokens) -> El {
@@ -227,6 +329,8 @@ pub fn view(s: &State, path: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     let md = is_markdown(path);
     let source_key = format!("source:{path}");
     let preview = md && !s.toggled.contains(&source_key);
+    let diff_key = format!("diff:{path}");
+    let show_diff = s.toggled.contains(&diff_key);
     let status = if buf.saving { "saving…" } else if buf.stale { "changed on disk · reload" } else if buf.dirty() { "● modified" } else { "" };
     let mut head = row().key("head").w_full().min_h(36.0).px(12.0).gap(8.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
         .child(text(path.to_owned()).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0));
@@ -235,6 +339,8 @@ pub fn view(s: &State, path: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
         let sk = source_key.clone();
         head = head.child(button(if preview { "Source" } else { "Preview" }, true, t).key("preview").on_press(move |s: &mut State| { s.toggle(&sk); s.editor.find = None; }));
     }
+    let dk = diff_key.clone();
+    head = head.child(button(if show_diff { "Text" } else { "Diff" }, true, t).key("diff").on_press(move |s: &mut State| { s.toggle(&dk); s.editor.find = None; }));
     let (rp, sp) = (path.to_owned(), path.to_owned());
     head = head.child(button("Reload", true, t).key("reload").on_press(move |s: &mut State| reload(s, &rp)));
     let can_save = buf.dirty() && !buf.saving;
@@ -242,7 +348,7 @@ pub fn view(s: &State, path: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     let mut out = col().grow(1.0).min_h(0.0).w_full().child(head);
     if let Some(e) = &buf.error { out = out.child(text(e.clone()).font(META).color(t.error).px(12.0).py(4.0).key("error")); }
 
-    let find = s.editor.find.as_ref().filter(|_| !preview);
+    let find = s.editor.find.as_ref().filter(|_| !preview && !show_diff);
     let mut spans: Vec<Span> = Vec::new();
     if let Some(f) = find {
         let all = matches(&buf.edit.text, &f.query.text, f.case);
@@ -277,6 +383,13 @@ pub fn view(s: &State, path: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
         col().key(format!("file:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(
             col().w_full().items_center().px(32.0).py(20.0).child(col().w_full().max_w(crate::ui::COLUMN)
                 .child(Markdown::new(buf.edit.text.clone()).style(crate::theme::prose(dark).clone()).selectable(true).wrap_code(true).build(k).w_full())))
+    } else if show_diff {
+        let mut lines = col().key("file-diff-view").w_full().py(8.0);
+        for (i, l) in diff_lines(&buf.base, &buf.edit.text).into_iter().enumerate() {
+            let (prefix, color) = match l.kind { DiffKind::Add => ("+ ", t.success), DiffKind::Del => ("- ", t.error), DiffKind::Same => ("  ", t.muted) };
+            lines = lines.child(text(format!("{prefix}{}", l.text)).font(MONO).color(color).w_full().key(format!("diff-{i}")));
+        }
+        col().key(format!("file:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(lines)
     } else {
         let p = path.to_owned();
         let mut ed = CodeEditor::new(&buf.edit).language_opt(language(path)).style(MONO).wrap(true).label(format!("Editing {path}"))
@@ -313,12 +426,35 @@ mod tests {
 
     #[test]
     fn dirty_compares_with_the_saved_text() {
-        let mut b = FileBuf { edit: TextEdit::new("a"), base: "a".into(), revision: "r".into(), saving: false, stale: false, error: None };
+        let mut b = FileBuf { edit: TextEdit::new("a"), base: "a".into(), revision: "r".into(), project: "p1".into(), workspace: "/w".into(), session: None, saving: false, stale: false, error: None };
         assert!(!b.dirty());
         b.edit.replace_text("ab");
         assert!(b.dirty());
         b.base = "ab".into();
         assert!(!b.dirty());
+    }
+
+    #[test]
+    fn a_change_touches_one_project_workspace_and_path_or_a_wide_event() {
+        let ev = |data: Value| json!({"type": "files.changed", "data": data});
+        assert!(touches("p1", "/w", "a.txt", "r1", &ev(json!({"project_id": "p1", "workspace": "/w", "path": "a.txt", "revision": "r2"}))));
+        assert!(touches("p1", "/w", "a.txt", "r1", &ev(json!({"project_id": "p1", "paths": ["b.txt", "a.txt"]}))));
+        assert!(touches("p1", "/w", "a.txt", "r1", &ev(json!({"project_id": "p1", "polling": true}))));
+        assert!(touches("p1", "/w", "a.txt", "r1", &ev(json!({"project_id": "p1", "omitted": 2}))));
+        // A workspace without the event's workspace matches; another project, workspace or revision does not.
+        assert!(touches("p1", "/w", "a.txt", "r1", &ev(json!({"project_id": "p1", "path": "a.txt"}))));
+        assert!(!touches("p1", "/w", "a.txt", "r1", &ev(json!({"project_id": "p2", "path": "a.txt"}))));
+        assert!(!touches("p1", "/w", "a.txt", "r1", &ev(json!({"project_id": "p1", "workspace": "/other", "path": "a.txt"}))));
+        assert!(!touches("p1", "/w", "a.txt", "r1", &ev(json!({"project_id": "p1", "path": "a.txt", "revision": "r1"}))));
+        assert!(!touches("p1", "/w", "a.txt", "r1", &ev(json!({"project_id": "p1", "path": "b.txt"}))));
+    }
+
+    #[test]
+    fn a_line_diff_marks_added_removed_and_unchanged_lines() {
+        let d = diff_lines("a\nb\nc\n", "a\nB\nc\nd\n");
+        let got: Vec<(DiffKind, &str)> = d.iter().map(|l| (l.kind, l.text.as_str())).collect();
+        assert_eq!(got, [(DiffKind::Same, "a"), (DiffKind::Del, "b"), (DiffKind::Add, "B"), (DiffKind::Same, "c"), (DiffKind::Add, "d"), (DiffKind::Same, "")]);
+        assert_eq!(diff_lines("", ""), [DiffLine { kind: DiffKind::Same, text: String::new() }]);
     }
 
     #[test]
