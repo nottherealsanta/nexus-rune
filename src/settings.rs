@@ -27,7 +27,9 @@ struct ClientPrefs {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn prefs_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".nexus-rune-prefs.json"))
+    std::env::var_os("NEXUS10_HOME").map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".nexus")))
+        .map(|home| home.join("rune-prefs.json"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,7 +37,9 @@ fn read_prefs() -> Option<String> { std::fs::read_to_string(prefs_path()?).ok() 
 
 #[cfg(not(target_arch = "wasm32"))]
 fn write_prefs(value: &str) -> Result<(), String> {
-    std::fs::write(prefs_path().ok_or("HOME is not set")?, value).map_err(|e| e.to_string())
+    let path = prefs_path().ok_or("NEXUS10_HOME and HOME are not set")?;
+    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+    std::fs::write(path, value).map_err(|e| e.to_string())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -60,18 +64,28 @@ fn write_prefs(value: &str) -> Result<(), String> {
 }
 
 pub fn restore_prefs(s: &mut State) {
-    let Some(p) = read_prefs().and_then(|v| serde_json::from_str::<ClientPrefs>(&v).ok()) else { return };
-    s.dark = p.dark;
-    s.left_open = p.left_open.unwrap_or(s.left_open);
-    s.right_open = p.right_open.unwrap_or(s.right_open);
-    s.show_archived = p.show_archived.unwrap_or(s.show_archived);
-    s.phone.all_projects = p.all_projects.unwrap_or(s.phone.all_projects);
+    if let Some(p) = read_prefs().and_then(|v| serde_json::from_str::<ClientPrefs>(&v).ok()) {
+        s.dark = p.dark;
+        s.left_open = p.left_open.unwrap_or(s.left_open);
+        s.right_open = p.right_open.unwrap_or(s.right_open);
+        s.show_archived = p.show_archived.unwrap_or(s.show_archived);
+        s.phone.all_projects = p.all_projects.unwrap_or(s.phone.all_projects);
+    }
+    s.saved_prefs = prefs_json(s);
 }
 
-fn save_prefs(s: &mut State) {
+fn prefs_json(s: &State) -> String {
     let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open), show_archived: Some(s.show_archived), all_projects: Some(s.phone.all_projects) };
-    if let Err(e) = serde_json::to_string(&p).map_err(|e| e.to_string()).and_then(|v| write_prefs(&v)) {
+    serde_json::to_string(&p).unwrap_or_default()
+}
+
+pub fn save_changed_prefs(s: &mut State) {
+    let value = prefs_json(s);
+    if value == s.saved_prefs { return; }
+    if let Err(e) = write_prefs(&value) {
         s.notice = Some(format!("Could not save client preferences: {e}"));
+    } else {
+        s.saved_prefs = value;
     }
 }
 
@@ -157,9 +171,6 @@ fn set(s: &mut State, id: &str, value: &str) {
             let v = match value { "on" => json!(true), "off" => json!(false), x => json!(x) };
             app::set_config(s, path, v);
         },
-    }
-    if matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.show_archived" | "appearance.session_scope") {
-        save_prefs(s);
     }
 }
 

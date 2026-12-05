@@ -103,6 +103,7 @@ pub struct State {
     /// `GET /api/config` (values, revision), and what Settings reads besides it.
     pub config: Option<Value>,
     pub settings_data: HashMap<&'static str, Value>,
+    pub saved_prefs: String,
     pub palette: Option<crate::commands::Palette>,
     pub rename: Option<(String, TextEdit)>,
     pub confirm: Option<crate::commands::Confirm>,
@@ -170,6 +171,7 @@ impl State {
             settings_section: "appearance".into(),
             config: None,
             settings_data: HashMap::new(),
+            saved_prefs: String::new(),
             palette: None,
             rename: None,
             confirm: None,
@@ -222,6 +224,7 @@ pub fn start(s: &mut State) {
 
 /// Called every frame: keeps `now` current to the second.
 pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
+    crate::settings::save_changed_prefs(s);
     let n = fmt::now();
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     if n.floor() != s.now.floor() { s.now = n; return true; }
