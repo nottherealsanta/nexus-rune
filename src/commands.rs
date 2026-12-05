@@ -147,7 +147,8 @@ fn term(s: &State, t: &str) -> bool {
         "manager.listening" => s.manager_ui.listening,
         "manager.focused" => s.manager_ui.open,
         "manager.engaged" => s.manager_ui.open,
-        "manager.field" => false,
+        "manager.field" => s.manager_ui.open && s.manager_ui.field_focused,
+        "manager.card_focused" => s.manager_ui.open && s.manager_ui.card.is_some() && !s.manager_ui.field_focused,
         "panel.file" => crate::editor::active_path(s).is_some(),
         "editor.dirty" => crate::editor::active_path(s).and_then(|p| s.editor.bufs.get(&p).map(|b| b.dirty())).unwrap_or(false),
         "editor.markdown" => crate::editor::active_path(s).is_some_and(|p| crate::editor::is_markdown(&p)),
@@ -194,6 +195,7 @@ const IMPLEMENTED: &[&str] = &[
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
     "notifications.mark_all_read", "manager.header", "manager.open_session", "manager.card_dismiss",
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel",
+    "manager.details_up", "manager.details_down", "manager.field_send", "manager.card_mic",
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "app.usage", "voice.dictate",
     "project.add", "project.remove", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
@@ -285,7 +287,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             s.model.unread.clear();
             s.model.bump();
         }
-        "manager.header" | "manager.open_session" | "manager.card_dismiss" => { crate::manager::command(s, id, tx); }
+        "manager.header" | "manager.open_session" | "manager.card_dismiss" | "manager.details_up" | "manager.details_down" | "manager.field_send" | "manager.card_mic" => { crate::manager::command(s, id, tx); }
         "manager.audio_toggle" => crate::manager::toggle_audio(s),
         "manager.mute_toggle" => crate::manager::toggle_mute(s),
         "manager.talk" => crate::manager::talk(s),
@@ -608,6 +610,10 @@ mod tests {
         assert_eq!(binding_for("global", &cancel).map(|c| c.id.as_str()), Some("manager.turn_cancel"));
         let stop = KeyEvent { key: Key::Command('s'), mods: Mods { cmd: true, shift: true, ..Mods::default() } };
         assert_eq!(binding_for("global", &stop).map(|c| c.id.as_str()), Some("manager.speech_stop"));
+        assert_eq!(binding_for("manager.focused", &plain(Key::PageUp)).map(|c| c.id.as_str()), Some("manager.details_up"));
+        assert_eq!(binding_for("manager.focused", &plain(Key::PageDown)).map(|c| c.id.as_str()), Some("manager.details_down"));
+        assert_eq!(binding_for("manager.field", &plain(Key::Enter)).map(|c| c.id.as_str()), Some("manager.field_send"));
+        assert_eq!(binding_for("manager.card", &plain(Key::Text(" ".into()))).map(|c| c.id.as_str()), Some("manager.card_mic"));
         // Every inspector binding in the manifest is a command Rune implements.
         for c in all().iter().filter(|c| c.context == "inspector" && c.key.is_some()) {
             assert!(implemented(&c.id), "{} is bound in the inspector but not implemented", c.id);
