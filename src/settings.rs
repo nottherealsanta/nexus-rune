@@ -523,18 +523,44 @@ fn save_agent_effort(s: &mut State, name: &str, model: &str, effort: Option<&str
     app::set_config(s, "agents.efforts", Value::Object(all));
 }
 
+fn agent_default_effort(s: &State, name: &str) -> String {
+    let effort = s.settings_data.get("agents").and_then(|v| v["agents"].as_array())
+        .and_then(|agents| agents.iter().find(|a| a["name"] == name))
+        .and_then(|a| a["effort"].as_str()).filter(|v| !v.is_empty());
+    effort.map(|v| format!("Agent default: {v}")).unwrap_or_else(|| "Model default".into())
+}
+
+fn agent_connected(s: &State, model: &str) -> bool {
+    let provider = model.split('/').next().unwrap_or_default();
+    s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten()
+        .any(|p| p["id"] == provider && p["connected"] == true)
+}
+
 fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
     let refs = agent_refs(s, kind, name);
     let label = if kind == "models" { "Models · one picked at random" } else { "Fallbacks · tried in order on failure" };
     let mut c = col().w_full().gap(5.0).pt(6.0).child(text(label).font(META).color(t.secondary));
-    if refs.is_empty() { c = c.child(text("None").font(META).color(t.muted)); }
+    if refs.is_empty() && kind == "models" {
+        let agent = s.settings_data.get("agents").and_then(|v| v["agents"].as_array())
+            .and_then(|agents| agents.iter().find(|a| a["name"] == name));
+        let default = agent.filter(|a| a["subagent"]["effective"]["source"] == "agent")
+            .and_then(|a| a["subagent"]["effective"]["model"].as_str())
+            .map(|m| format!("{m} (agent file)")).unwrap_or_else(|| "the parent session's model".into());
+        c = c.child(text(format!("None: uses {default}.")).font(META).color(t.muted));
+    }
     for (i, model) in refs.iter().enumerate() {
         let mut line = row().w_full().min_w(0.0).gap(6.0).center_y().child(text(model.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
+        if !agent_connected(s, model) { line = line.child(text("not connected · skipped").font(META).color(t.muted)); }
+        else if kind == "models" {
+            let eligible = refs.iter().filter(|r| agent_connected(s, r)).count();
+            line = line.child(text(format!("{:.1}%", 100.0 / eligible as f64)).font(META).color(t.muted));
+        }
         let levels = s.catalog.get(model).map(|m| m.efforts.clone()).unwrap_or_default();
         let current = config_value(s, "agents.efforts").and_then(|v| v.get(name)).and_then(|v| v.get(model)).and_then(Value::as_str);
         if !levels.is_empty() || current.is_some() {
             let n = name.to_owned(); let m = model.clone();
-            line = line.child(provider_button(format!("Effort: {} ›", current.unwrap_or("default")), format!("agent-effort-{name}-{model}"), t,
+            let value = current.map(str::to_owned).unwrap_or_else(|| agent_default_effort(s, name));
+            line = line.child(provider_button(format!("effort {value}"), format!("agent-effort-{name}-{model}"), t,
                 move |s| { s.settings_data.insert("agent_picker", json!({"name":n, "kind":"effort", "model":m})); }));
         }
         if kind == "fallbacks" {
@@ -565,7 +591,8 @@ fn agent_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         let levels = s.catalog.get(model).map(|m| m.efforts.clone()).unwrap_or_default();
         for effort in std::iter::once(None).chain(levels.iter().map(|v| Some(v.as_str()))) {
             let n = name.to_owned(); let m = model.to_owned(); let value = effort.map(str::to_owned);
-            list = list.child(provider_button(effort.unwrap_or("Default").to_owned(), format!("agent-effort-pick-{}", effort.unwrap_or("default")), t, move |s| {
+            let label = effort.map(str::to_owned).unwrap_or_else(|| agent_default_effort(s, name));
+            list = list.child(provider_button(label, format!("agent-effort-pick-{}", effort.unwrap_or("default")), t, move |s| {
                 s.settings_data.remove("agent_picker"); save_agent_effort(s, &n, &m, value.as_deref());
             }));
         }
