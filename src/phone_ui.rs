@@ -696,7 +696,7 @@ fn file_viewer(s: &State, sid: &str, path: &str, t: &Tokens, top: f32, bottom: f
         Some(Ok(text_)) => {
             let (p, c) = (path.to_owned(), text_.clone());
             Some(el().key("share").h(TARGET).px(12.0).center().radius(10.0).role("button").label("Share").hover_fill(t.hover)
-                .child(text("Share").font(LABEL).color(t.info)).on_press(move |s: &mut State| phone::share_file(s, &p, &c)))
+                .child(text("Share").font(LABEL).color(t.info)).on_press_tx(move |s: &mut State, tx: &mut Tx| phone::share_file(s, tx, &p, &c)))
         }
         _ => None,
     };

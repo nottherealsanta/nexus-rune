@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rune::TextEdit;
+use rune::{TextEdit, Tx};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
 use serde_json::{Value, json};
@@ -444,17 +444,25 @@ pub fn open_file(s: &mut State, path: String) {
     });
 }
 
-/// Share the open file: the browser's share sheet where it has one (text of the file), else a notice.
-pub fn share_file(s: &mut State, path: &str, text: &str) {
+/// Share the open file: the system share sheet with the file itself when the platform has one (iOS shows the
+/// Files sheet), else the browser's `navigator.share` with the text, else a notice.
+pub fn share_file(s: &mut State, tx: &mut Tx, path: &str, text: &str) {
+    let name = path.rsplit('/').next().unwrap_or(path);
     #[cfg(target_arch = "wasm32")]
     {
-        let name = path.rsplit('/').next().unwrap_or(path);
+        let _ = tx;
         if !web_share(name, text) { s.notice = Some("Sharing is not available in this browser.".into()); }
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = text;
-        s.notice = Some(format!("Share {path}: the system share sheet comes with the iOS host (not built yet)."));
+        let directory = s.model.selected().and_then(|id| s.model.sessions.get(id)).map(|x| x.directory.clone()).unwrap_or_default();
+        let file = std::path::Path::new(path);
+        let absolute = if file.is_absolute() { file.to_path_buf() } else { std::path::Path::new(&directory).join(file) };
+        let mut share = rune::Share::new().title(name).text(text);
+        if absolute.is_file() { share = share.file(absolute); }
+        tx.share(share, "share", |s: &mut State, result, _| {
+            if let Err(e) = result { s.notice = Some(format!("Share failed: {e}")); }
+        });
     }
 }
 
