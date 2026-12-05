@@ -280,6 +280,7 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             let ty = v.get("type").and_then(Value::as_str).unwrap_or("");
             if ty == "voice.progress" || ty == "browser.install" { crate::settings::refresh_status(s, ty); }
             if ty == "provider.login" { crate::settings::provider_event(s, &v); }
+            if ty.starts_with("mcp.") { crate::settings::mcp_event(s, &v); }
             let owner = v.get("session_id").and_then(Value::as_str);
             if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); }
             // Sessions shown in other groups follow their messages too.

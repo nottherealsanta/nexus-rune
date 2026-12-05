@@ -146,12 +146,128 @@ fn save_text(s: &mut State, id: &str) {
 /// Read everything the Settings rows show.
 pub fn load(s: &mut State) {
     s.settings_text.clear();
+    s.settings_text.insert("mcp.address".into(), rune::TextEdit::new(""));
     app::load_config(s);
     for (key, path) in [("provider", "/api/provider"), ("services", "/api/services"), ("voice", "/api/voice"), ("browser", "/api/browser"), ("info", "/api/info")] {
         net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert(key, v); } });
     }
     let project = s.project.clone().unwrap_or_default();
+    load_mcp(s);
     net::send(&s.handle, "GET", format!("/api/agent?project={project}"), None, |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert("agents", v); init_agent_text(s); } });
+}
+
+fn load_mcp(s: &mut State) {
+    net::send(&s.handle, "GET", "/api/mcp", None, |s: &mut State, r, _| match r {
+        Ok(v) => { s.settings_data.insert("mcp", v); }, Err(e) => s.notice = Some(format!("MCP: {e}")),
+    });
+    if let Some(project) = s.project.clone() {
+        net::send(&s.handle, "GET", format!("/api/project/{project}/mcp"), None, |s: &mut State, r, _| match r {
+            Ok(v) => { s.settings_data.insert("mcp_project", v); }, Err(e) => s.notice = Some(format!("Project MCP: {e}")),
+        });
+    } else { s.settings_data.remove("mcp_project"); }
+}
+
+fn mcp_base(scope: &str) -> String {
+    if scope == "global" { "/api/mcp".into() } else { format!("/api/project/{scope}/mcp") }
+}
+
+fn mcp_write(s: &mut State, method: &'static str, path: String, body: Option<Value>, close: bool) {
+    let login_server = path.strip_suffix("/login").and_then(|p| p.rsplit('/').next()).map(str::to_owned);
+    net::send(&s.handle, method, path, body, move |s: &mut State, r, _| {
+        match r {
+            Ok(mut v) => {
+                if close { s.settings_data.remove("mcp_ui"); }
+                if v["status"].is_string() {
+                    if v["server"].is_null() { if let Some(name) = &login_server { v["server"] = json!(name); } }
+                    s.settings_data.insert("mcp_login", v);
+                } else if login_server.is_some() && method == "DELETE" { s.settings_data.remove("mcp_login"); }
+                load_mcp(s);
+            }
+            Err(e) => s.notice = Some(format!("MCP: {e}")),
+        }
+    });
+}
+
+pub fn mcp_event(s: &mut State, event: &Value) {
+    if event["type"] == "mcp.login" {
+        if let Some(v) = event.get("data") { s.settings_data.insert("mcp_login", v.clone()); }
+    }
+    load_mcp(s);
+}
+
+fn mcp_add(s: &mut State, scope: &str) {
+    let address = s.settings_text.get("mcp.address").map(|e| e.text.trim().to_owned()).unwrap_or_default();
+    if !address.starts_with("https://") && !address.starts_with("http://") {
+        s.notice = Some("The address must start with https://".into()); return;
+    }
+    mcp_write(s, "POST", mcp_base(scope), Some(json!({"entry": {"url": address}})), true);
+}
+
+fn mcp_page(s: &State, k: &Kit, t: &Tokens) -> El {
+    let ui = s.settings_data.get("mcp_ui").unwrap_or(&Value::Null);
+    let mut c = col().w_full().gap(8.0).px(12.0);
+    if ui["action"] == "add" {
+        let scope = ui["scope"].as_str().unwrap_or("global").to_owned();
+        if let Some(edit) = s.settings_text.get("mcp.address") {
+            let enter_scope = scope.clone();
+            c = c.child(text("MCP server address (https://…)").font(META).color(t.muted))
+                .child(TextInput::new(edit).label("MCP server address").text_style(BASE)
+                    .on_edit(|s: &mut State| s.settings_text.get_mut("mcp.address").expect("MCP address initialized"))
+                    .on_submit(move |s: &mut State, _| mcp_add(s, &enter_scope)).build(k).key("mcp-address").w_full())
+                .child(provider_button("Add".into(), "mcp-add-confirm".into(), t, move |s| mcp_add(s, &scope)))
+                .child(provider_button("Cancel".into(), "mcp-cancel".into(), t, |s| { s.settings_data.remove("mcp_ui"); }));
+        }
+        return c;
+    }
+    for (label, scope) in [("Add a remote server", "global".to_owned()), ("Add to this project", s.project.clone().unwrap_or_default())] {
+        if scope.is_empty() { continue; }
+        c = c.child(provider_button(label.into(), format!("mcp-add-{scope}"), t, move |s| {
+            s.settings_text.insert("mcp.address".into(), rune::TextEdit::new(""));
+            s.settings_data.insert("mcp_ui", json!({"action":"add", "scope":scope}));
+        }));
+    }
+    for (key, scope) in [("mcp", "global".to_owned()), ("mcp_project", s.project.clone().unwrap_or_default())] {
+        if scope.is_empty() { continue; }
+        let Some(data) = s.settings_data.get(key) else { continue };
+        if let Some(error) = data["error"].as_str() { c = c.child(text(error.to_owned()).font(META).color(t.muted).wrap()); }
+        for server in data["servers"].as_array().into_iter().flatten().filter(|v| v["server"] != "(file)") {
+            let name = server["server"].as_str().unwrap_or_default();
+            let base = format!("{}/{name}", mcp_base(&scope));
+            let state = server["state"].as_str().unwrap_or("unknown");
+            let enabled = server["enabled"] != false;
+            let mut card = col().key(format!("mcp-{scope}-{name}")).w_full().gap(6.0).py(8.0).border_sides([0.0,0.0,1.0,0.0], t.border)
+                .child(text(format!("{name} · {state} · {}", if scope == "global" { "every project" } else { "this project" })).font(BASE_MED).color(t.text));
+            if let Some(url) = server["url"].as_str() { card = card.child(text(url.to_owned()).font(META).color(t.muted).wrap()); }
+            if let Some(error) = server["error"].as_str() { card = card.child(text(error.to_owned()).font(META).color(t.muted).wrap()); }
+            let toggle = base.clone();
+            card = card.child(provider_button(if enabled { "Switch off" } else { "Switch on" }.into(), format!("mcp-toggle-{name}"), t,
+                move |s| mcp_write(s, "PATCH", toggle.clone(), Some(json!({"entry":{"enabled": if enabled { json!(false) } else { Value::Null }}})), false)));
+            let confirm = format!("mcp-remove:{scope}:{name}");
+            if s.settings_confirm.as_deref() == Some(confirm.as_str()) {
+                let path = base.clone();
+                card = card.child(text("Remove this server? Running sessions keep their servers.").font(META).color(t.muted).wrap())
+                    .child(provider_button("Confirm remove".into(), format!("mcp-confirm-remove-{name}"), t, move |s| { s.settings_confirm = None; mcp_write(s, "DELETE", path.clone(), None, false); }));
+            } else {
+                card = card.child(provider_button("Remove".into(), format!("mcp-remove-{name}"), t, move |s| s.settings_confirm = Some(confirm.clone())));
+            }
+            if server["oauth"] == true && matches!(server["transport"].as_str(), Some("http" | "sse")) {
+                let path = format!("{base}/login");
+                card = card.child(provider_button("Sign in".into(), format!("mcp-login-{name}"), t, move |s| mcp_write(s, "POST", path.clone(), Some(json!({})), false)));
+                if let Some(login) = s.settings_data.get("mcp_login").filter(|v| v["server"] == name) {
+                    if let Some(url) = login["verification_uri"].as_str() {
+                        let url = url.to_owned();
+                        card = card.child(el().role("button").label("Open sign-in link").child(text(url.clone()).font(BASE).color(t.text).wrap())
+                            .on_press_tx(move |s: &mut State, tx: &mut Tx| { if let Err(e) = tx.open_url(&url) { s.notice = Some(e.to_string()); } }));
+                    }
+                    if let Some(msg) = login["message"].as_str() { card = card.child(text(msg.to_owned()).font(META).color(t.muted).wrap()); }
+                    let path = format!("{base}/login");
+                    card = card.child(provider_button("Cancel sign-in / sign out".into(), format!("mcp-logout-{name}"), t, move |s| mcp_write(s, "DELETE", path.clone(), None, false)));
+                }
+            }
+            c = c.child(card);
+        }
+    }
+    c
 }
 
 fn reload_providers(s: &mut State) {
@@ -565,10 +681,7 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     .child(agent_input(s, name, "models", k, t)).child(agent_input(s, name, "fallbacks", k, t)));
             }
         }
-        "mcp" => {
-            let n = config_value(s, "mcp.servers").and_then(Value::as_object).map_or(0, |o| o.len());
-            c = c.child(text(format!("{n} global server{} configured.", if n == 1 { "" } else { "s" })).font(BASE).color(t.secondary).px(12.0).py(6.0).key("count"));
-        }
+        "mcp" => return mcp_page(s, k, t),
         _ => {}
     }
     c
