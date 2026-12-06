@@ -705,6 +705,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let asking = id.is_some_and(|id| m.approvals.values().any(|a| a.session_id == id));
     let hint = if ses.is_none() { "Message to start a new session" } else if asking { "Or tell it what to do instead…" } else if busy { "Steer or queue…" } else { "Message" };
     // Return inserts a newline: no key handler sends, only the Send button.
+    let hint = if empty && crate::compose::dictation_listening(s) { "" } else { hint };
     let display_draft = crate::compose::dictation_display(s);
     let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 6).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)

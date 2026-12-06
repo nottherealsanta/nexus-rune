@@ -1102,6 +1102,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let hint = if ses.is_none() { "Message to start a new session" }
         else if busy { "Type a message… Enter steer · Tab queue · Alt+Enter interrupt" }
         else { "Type a message…" };
+    let hint = if empty && crate::compose::dictation_listening(s) { "" } else { hint };
     let display_draft = crate::compose::dictation_display(s);
     let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 9).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)

@@ -19,20 +19,30 @@ pub fn fade(now: f64, stopped: Option<f64>) -> f32 {
 
 /// Dot strength at normalized coordinates. Three crossing waves travel through a soft vignette.
 /// `level` is normalized microphone energy; silence still has a quiet, nearly flat ribbon.
-pub fn dot(x: f32, y: f32, time: f64, level: f32) -> f32 {
+pub fn vignette(x: f32, y: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     let y = y.clamp(0.0, 1.0);
-    let vignette = (std::f32::consts::PI * x).sin().max(0.0).sqrt()
-        * (std::f32::consts::PI * y).sin().max(0.0).sqrt();
+    (std::f32::consts::PI * x).sin().max(0.0).sqrt()
+        * (std::f32::consts::PI * y).sin().max(0.0).sqrt()
+}
+
+/// Proximity to the three thin, crossing wave lines, independent of the base grid.
+pub fn wave(x: f32, y: f32, time: f64, level: f32) -> f32 {
     let phase = (time % 10_000.0) as f32 * 1.15;
-    let envelope = (0.5 + 0.5 * (x * 9.0 - phase * 0.45).cos()).powi(2);
-    let amplitude = (0.025 + 0.32 * level.clamp(0.0, 1.0).sqrt()) * envelope;
+    let envelope = (0.5 + 0.5 * (x * 12.0 - phase * 0.2).cos()).powi(2);
+    let amplitude = (0.015 + 0.40 * level.clamp(0.0, 1.0).sqrt()) * envelope;
     let mut ribbon: f32 = 0.0;
     for offset in [0.0_f32, 2.05, 4.1] {
-        let centre = 0.5 + amplitude * (x * 13.0 - phase + offset).sin();
-        ribbon = ribbon.max((1.0 - (y - centre).abs() / 0.12).clamp(0.0, 1.0));
+        let centre = 0.5 + amplitude * (x * 20.0 - phase + offset).sin();
+        if (y - centre).abs() < 0.073 {
+            ribbon = 1.0;
+        }
     }
-    (vignette * (0.15 + ribbon * 0.75)).clamp(0.0, 1.0)
+    ribbon
+}
+
+pub fn dot(x: f32, y: f32, time: f64, level: f32) -> f32 {
+    vignette(x, y) * (0.2 + wave(x, y, time, level) * 0.7)
 }
 
 /// Seeded, stable hash for a single character and animation frame.
@@ -104,6 +114,9 @@ mod tests {
         };
         assert_ne!(field(0.0, 1.0), field(1.0, 1.0));
         assert_ne!(field(0.0, 0.0), field(0.0, 1.0));
+        assert_eq!(wave(0.5, 0.0, 0.0, 0.0), 0.0);
+        assert_eq!(wave(0.5, 0.5, 0.0, 0.0), 1.0);
+        assert!((0..40).any(|x| wave(x as f32 / 40.0, 0.25, 1.375, 0.85) > 0.0));
     }
 
     #[test]

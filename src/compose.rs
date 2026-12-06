@@ -52,8 +52,10 @@ pub fn poll_dictation_fx(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.dictation_fx.fixture_decode_pending = false;
         let text = "hello from dictation";
         s.draft.replace_text(text);
-        decode_dictation(s, 0, text);
-        if let Some(d) = &mut s.dictation_fx.transcript { d.at = now + 1.65; }
+        if s.dictation_fx.fixture_level.is_none() {
+            decode_dictation(s, 0, text);
+            if let Some(d) = &mut s.dictation_fx.transcript { d.at = now + 1.65; }
+        }
     }
     let recording = s.voice.recording.is_some() || cfg!(debug_assertions) && fixture_listening(&s.dictation_fx);
     let reduced = reduced_motion(s);
@@ -92,10 +94,14 @@ fn fixture_listening(_: &DictationFx) -> bool { false }
 pub fn dictation_test_fixture(s: &mut State) {
     match std::env::var("NEXUS_RUNE_DICTATION_FX_TEST").as_deref() {
         Ok("listening") => s.dictation_fx.fixture_level = Some(0.65),
+        Ok("silence") => s.dictation_fx.fixture_level = Some(0.0),
+        Ok("text") => { s.dictation_fx.fixture_level = Some(0.65); s.dictation_fx.fixture_decode_pending = true; },
         Ok("decode") => s.dictation_fx.fixture_decode_pending = true,
         _ => {}
     }
 }
+
+pub fn dictation_listening(s: &State) -> bool { s.dictation_fx.listening }
 
 /// Schedule a final-only Rune transcript, after it has been inserted into the real draft.
 pub fn decode_dictation(s: &mut State, start: usize, text: &str) {
@@ -129,19 +135,25 @@ pub fn dictation_field(s: &State, t: &Tokens) -> Option<El> {
     let reduced = reduced_motion(s);
     let opacity = if fx.listening { 1.0 } else { crate::dictation_fx::fade(fx.time, fx.stopped) };
     let time = if reduced { 0.0 } else { fx.time };
+    #[cfg(debug_assertions)]
+    let time = if fx.fixture_level.is_some() { 1.375 } else { time };
     let level = if reduced { 0.0 } else { fx.level };
+    let dim = if s.draft.text.is_empty() { 1.0 } else { 0.16 };
     let color = t.text;
     Some(rune::canvas_with(move |size, _| {
         let mut shape = rune::Shape::new();
         let cols = (size[0] / 6.0).floor().max(1.0) as usize;
         for x in 0..cols {
             for y in 0..9 {
-                let strength = crate::dictation_fx::dot((x as f32 + 0.5) / cols as f32, y as f32 / 8.0, time, level);
-                let radius = 1.0 + strength * 0.55;
+                let nx = (x as f32 + 0.5) / cols as f32;
+                let ny = y as f32 / 8.0;
+                let vignette = crate::dictation_fx::vignette(nx, ny);
+                let wave = crate::dictation_fx::wave(nx, ny, time, level);
+                let radius = 1.05 + wave * 0.55;
                 let px = (x as f32 + 0.5) * size[0] / cols as f32;
                 let py = 3.0 + y as f32 * 5.25;
                 shape = shape.rounded_rect([px - radius, py - radius, radius * 2.0, radius * 2.0], radius,
-                    color.alpha(strength * opacity * 0.8));
+                    color.alpha(vignette * (0.20 + wave * 0.68) * opacity * dim));
             }
         }
         shape
