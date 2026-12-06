@@ -9,6 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 const SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"Timeline parity","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":1.0,"archived":false}"#;
+const LONG_SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"A deliberately overflowing tab title for marquee snapshot inspection","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":1.0,"archived":false}"#;
 const CHILD: &str = r#"{"id":"c1","project_id":"p1","parent_id":"s1","title":"Inspect parser","agent":"build","model":"copilot/gpt-6-luna","effort":"high","status":"idle","revision":1,"created":10.0,"updated":15.2,"archived":false}"#;
 const FORK: &str = r#"{"id":"f1","project_id":"p1","parent_id":"s1","parent_call_id":"call_fork","title":"Fork check","agent":"fork","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":20.0,"updated":22.0,"archived":false}"#;
 
@@ -84,14 +85,17 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
             ]}],
             "starting": null
         }).to_string()),
+        ("table-long", "/api/snapshot") => Some(format!(
+            r#"{{"watermark":{{"generation":"log_tl","head":1,"head_cursor":"log_tl:1","floor":0}},"projects":[{{"id":"p1","name":"tl","path":"/tmp/nexus-rune-tl","position":0,"status":"current","created":1.0}}],"sessions":[{LONG_SESSION}],"running":[],"approvals":[],"questions":[]}}"#
+        )),
         (_, "/api/snapshot") => Some(format!(
             r#"{{"watermark":{{"generation":"log_tl","head":1,"head_cursor":"log_tl:1","floor":0}},
                 "projects":[{{"id":"p1","name":"tl","path":"/tmp/nexus-rune-tl","position":0,"status":"current","created":1.0}}],
                 "sessions":[{SESSION},{CHILD},{FORK}],
                 "running":[],"approvals":[],"questions":[]}}"#
         )),
-        ("table", "/api/session/s1/open") => Some(serde_json::json!({
-            "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+        ("table" | "table-long", "/api/session/s1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(if scenario == "table-long" { LONG_SESSION } else { SESSION }).unwrap(),
             "messages": [
                 {"id":"u1", "seq":1, "role":"user", "created":1.0, "parts":[{"type":"text","text":"Show a table"}]},
                 {"id":"a1", "seq":2, "role":"assistant", "created":2.0, "parts":[{"type":"text","text":"Before.\n\n| **Name** | Value |\n| --- | --- |\n| a\\|b | [link](https://example.com) |\n\nAfter."}]}
@@ -267,6 +271,18 @@ fn table_copy_control_is_present() {
     let r = run_client("table-copy", "table", "1280x800", None, "2.0", Some(&snap));
     assert!(r.elements.iter().any(|e| e.get("label").and_then(|v| v.as_str()) == Some("Copy table")), "{:?}", r.texts());
     assert!(r.texts().contains(&"Timeline parity"), "tab title is missing: {:?}", r.texts());
+}
+
+#[test]
+fn table_hover_and_tab_marquee_snapshots() {
+    let table_snap = snap_dir().join("table-copy-hover.png");
+    let hover_table = r#"[{"t":1.5,"type":"move","x":400,"y":270}]"#;
+    let table = run_client("table-hover", "table", "1280x800", Some(hover_table), "2.1", Some(&table_snap));
+    assert!(table.keyed("table-copy"));
+    let tab_snap = snap_dir().join("tab-marquee-hover.png");
+    let hover_tab = r#"[{"t":1.5,"type":"move","x":400,"y":65}]"#;
+    let tab = run_client("tab-marquee", "table-long", "1280x800", Some(hover_tab), "2.8", Some(&tab_snap));
+    assert!(tab.keyed("tab-title"));
 }
 
 #[test]

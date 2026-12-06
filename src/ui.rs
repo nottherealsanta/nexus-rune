@@ -1503,7 +1503,7 @@ pub(crate) fn assistant_markdown(body: &str, live: bool, dark: bool, k: &Kit, t:
                 .child(glyph(&ic::COPY, 12.0, t.muted))
                 .child(text("Copy").font(META).color(t.secondary))
                 .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(source.clone())));
-        result = result.child(col().w_full().hover_group().child(action)
+        result = result.child(col().w_full().mb(if body[table.range.end..].trim().is_empty() { 0.0 } else { 12.0 }).hover_group().child(action)
             .child(assistant_markdown_segment(&body[table.range.clone()], live && table.range.end == body.len(), dark, k, t).selection_group(false)));
         at = table.range.end;
     }
