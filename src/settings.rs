@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use rune::{El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{Kit, Select, TextInput};
+use rune_kit::{Kit, ScrollBar, Select, TextInput};
 use serde_json::{Value, json};
 
 use crate::app::{self, State};
@@ -368,7 +368,8 @@ fn mcp_dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         if let Some(server) = s.settings_data.get(key).and_then(|v| v["servers"].as_array()).into_iter().flatten().find(|v| v["server"] == name) {
             rune_kit::Dialog::new("mcp-detail", format!("{name} server")).open(true).width(560.0).fit()
                 .on_close(|s: &mut State| { s.settings_data.remove("mcp_ui"); })
-                .child(col().w_full().px(16.0).pb(12.0).max_h(580.0).scroll(ScrollSpec::default()).child(mcp_detail(s, server, scope, k, t)))
+                .child(col().w_full().px(16.0).pb(12.0).max_h(580.0).scroll(ScrollSpec::default())
+                    .child(mcp_detail(s, server, scope, k, t)).scroll_bar_styled(crate::theme::scroll_style(t)))
                 .build(k, layer);
         }
     }
@@ -544,7 +545,8 @@ pub fn provider_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let title = p["label"].as_str().unwrap_or(id).to_owned();
     rune_kit::Dialog::new("provider-detail", title).open(true).width(560.0).fit()
         .on_close(|s: &mut State| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; })
-        .child(col().w_full().px(8.0).pb(12.0).max_h(580.0).scroll(ScrollSpec::default()).child(provider_detail(s, p, k, t)))
+        .child(col().w_full().px(8.0).pb(12.0).max_h(580.0).scroll(ScrollSpec::default())
+            .child(provider_detail(s, p, k, t)).scroll_bar_styled(crate::theme::scroll_style(t)))
         .build(k, layer);
 }
 
@@ -696,7 +698,8 @@ fn agent_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .on_edit(|s: &mut State| s.settings_text.get_mut("agent.query").expect("agent query initialized")).build(k).key("agent-picker-input").w_full();
     rune_kit::Dialog::new("agent-picker", format!("{} for {name}", if kind == "models" { "Models" } else { "Fallbacks" })).open(true).width(560.0).fit()
         .on_close(|s: &mut State| { s.settings_data.remove("agent_picker"); })
-        .child(col().w_full().px(16.0).gap(8.0).child(input).child(col().w_full().max_h(360.0).scroll(ScrollSpec::default()).child(list))).build(k, layer);
+        .child(col().w_full().px(16.0).gap(8.0).child(input).child(col().w_full().max_h(360.0).scroll(ScrollSpec::default())
+            .child(list).scroll_bar_styled(crate::theme::scroll_style(t)))).build(k, layer);
 }
 
 pub fn refresh_status(s: &mut State, event: &str) {
@@ -1211,7 +1214,8 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
             .child(col().px(10.0).child(text(label.to_owned()).font(META).color(t.muted)))); }
         list = list.child(group);
     }
-    rail = rail.child(col().key("rail").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list));
+    rail = rail.child(col().key("rail").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+        .child(list).scroll_bar_styled(crate::theme::scroll_style(t)));
 
     // A provider's detail is a page in the modal, not a dialog over it: Back returns to the list.
     if let Some(id) = s.provider_detail.clone() {
@@ -1227,7 +1231,8 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                     .child(card(t).child(provider_detail(s, p, k, t))));
             return row().key("settings-body").w_full().grow(1.0).min_w(0.0).min_h(0.0)
                 .child(rail.key("rail"))
-                .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default()).child(detail));
+                .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default())
+                    .child(detail).scroll_bar_styled(crate::theme::scroll_style(t)));
         }
     }
 
@@ -1275,7 +1280,8 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
     }
     row().key("settings-body").w_full().grow(1.0).min_w(0.0).min_h(0.0)
         .child(rail.key("rail"))
-        .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default()).child(pane))
+        .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default())
+            .child(pane).scroll_bar_styled(crate::theme::scroll_style(t)))
 }
 
 /// Settings as a centred modal over the app (the TUI's modal): the two-pane body, its detail

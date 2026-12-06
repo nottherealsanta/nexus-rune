@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use rune::{El, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
-use rune_kit::{CodeEditor, FindBar, Kit, Markdown};
+use rune_kit::{CodeEditor, FindBar, Kit, Markdown, ScrollBar};
 use serde_json::{Value, json};
 
 use crate::app::State;
@@ -400,16 +400,19 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool) -> El {
     }
 
     let body = if preview {
-        col().key(format!("file:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(
+        col().key(format!("file:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+            .child(
             col().w_full().items_center().px(32.0).py(20.0).child(col().w_full().max_w(crate::ui::COLUMN)
                 .child(Markdown::new(buf.edit.text.clone()).style(crate::theme::prose(dark).clone()).selectable(true).wrap_code(true).build(k).w_full())))
+            .scroll_bar_styled(crate::theme::scroll_style(t))
     } else if show_diff {
         let mut lines = col().key("file-diff-view").w_full().py(8.0);
         for (i, l) in diff_lines(&buf.base, &buf.edit.text).into_iter().enumerate() {
             let (prefix, color) = match l.kind { DiffKind::Add => ("+ ", t.success), DiffKind::Del => ("- ", t.error), DiffKind::Same => ("  ", t.muted) };
             lines = lines.child(text(format!("{prefix}{}", l.text)).font(MONO).color(color).w_full().key(format!("diff-{i}")));
         }
-        col().key(format!("file:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(lines)
+        col().key(format!("file:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+            .child(lines).scroll_bar_styled(crate::theme::scroll_style(t))
     } else {
         let p = id.clone();
         let mut ed = CodeEditor::new(&buf.edit).language_opt(language(path)).style(MONO).wrap(true).label(format!("Editing {path}"))
@@ -419,6 +422,7 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool) -> El {
         // reveals the caret's active-line marker through it.
         col().key(format!("editor-scroll:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
             .child(ed.build(k).key(format!("editor:{path}")).w_full())
+            .scroll_bar_styled(crate::theme::scroll_style(t))
     };
     out.child(body)
 }

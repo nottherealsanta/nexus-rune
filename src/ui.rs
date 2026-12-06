@@ -11,7 +11,7 @@
 //! ```
 
 use rune::{El, Icon, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, Spinner, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, ScrollBar, Spinner, TextArea};
 use serde_json::Value;
 
 use crate::app::{self, LeftTab, State};
@@ -307,7 +307,8 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         col().w_full().h_full()
             .child(head)
             .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true)
-                .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "sidebar.sessions", ev, tx)).child(list))
+                .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "sidebar.sessions", ev, tx))
+                .child(list).scroll_bar_styled(crate::theme::scroll_style(t)))
             .child(foot)
     })
 }
@@ -1325,7 +1326,8 @@ fn right_sidebar(s: &State, t: &Tokens) -> El {
             }
         }
     }
-    col().w(300.0).h_full().fill(t.sidebar).border_sides([0.0, 0.0, 0.0, 1.0], t.border).scroll(ScrollSpec::default()).child(c)
+    col().w(300.0).h_full().fill(t.sidebar).border_sides([0.0, 0.0, 0.0, 1.0], t.border).scroll(ScrollSpec::default())
+        .child(c).scroll_bar_styled(crate::theme::scroll_style(t))
 }
 
 /// The notifications list (`notifications.open`): sessions that finished unseen or wait for you, newest first.
