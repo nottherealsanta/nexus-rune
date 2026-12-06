@@ -933,16 +933,37 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
             Tab::Browser(id) => (crate::browser_pane::title(s, id), glyph(&ic::WEB, 12.0, t.muted)),
         };
         let key = match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}") };
+        let marquee_key = format!("{gid}:{key}");
+        let (probe_key, room_key, hover_key) = (marquee_key.clone(), marquee_key.clone(), marquee_key.clone());
+        let shift = s.tab_marquee.offset(&marquee_key);
+        let moving = s.tab_marquee.hovered.as_ref().is_some_and(|(key, _)| key == &marquee_key)
+            && s.tab_marquee.widths.get(&marquee_key).is_some_and(|(n, a)| n > &(a + 0.5));
+        let font = if active { BASE_MED } else { BASE };
+        let ink = if active { t.text } else { t.muted };
+        let title_view = el().grow(1.0).shrink().min_w(0.0).h(24.0).clip_rounded(0.0)
+            .on_layout(move |s: &mut State, [_, _, w, _]: [f32; 4]| { s.tab_marquee.widths.entry(room_key.clone()).or_default().1 = w; })
+            .child(if moving {
+                text(title.clone()).key("tab-title").font(font).color(ink).offset(-shift, 0.0)
+            } else {
+                text(title.clone()).key("tab-title").font(font).color(ink).truncate().shrink().min_w(0.0)
+            });
+        let probe = el().h(0.0).w_full().clip_rounded(0.0).child(text(title.clone()).font(font).opacity(0.0)
+            .on_layout(move |s: &mut State, [_, _, w, _]: [f32; 4]| { s.tab_marquee.widths.entry(probe_key.clone()).or_default().0 = w; }));
         let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };
         // A press on the active session tab of the focused group renames it, as in NSH.
         let rename_on_press = matches!(tab, Tab::Session(id) if active && focused && s.model.selected() == Some(id.as_str()));
         let (drag_group, drag_tab, drop_gid) = (gid, tab.clone(), gid);
         let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y().focusable(true)
+            .on_hover_change(move |s: &mut State, inside, tx: &mut Tx| {
+                if inside && !s.system_reduced_motion.get() && !crate::activity::config_reduced_motion(s.config.as_ref()) {
+                    s.tab_marquee.enter(hover_key.clone(), tx);
+                } else { s.tab_marquee.leave(&hover_key); }
+            })
             .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
             .border_sides([0.0, 0.0, if active && focused && s.layout.groups.len() > 1 { 2.0 } else { 0.0 }, 0.0], t.accent)
             .child(row().grow(1.0).min_w(0.0).h_full().px(10.0).gap(6.0).center_y().role("tab").label(title.clone()).focus_selected(active)
                 .child(el().w(14.0).center().child(status))
-                .child(text(title.clone()).font(if active { BASE_MED } else { BASE }).color(if active { t.text } else { t.muted }).truncate().shrink().min_w(0.0))
+                .child(col().grow(1.0).shrink().min_w(0.0).h(24.0).child(probe).child(title_view.w_full()))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     if rename_on_press { crate::commands::run(s, "session.rename", tx); return; }
                     crate::layout::activate(s, gid, ti);
@@ -1467,6 +1488,32 @@ fn footer_shown(text: &str) -> String {
 /// An assistant reply as NSH draws it: selectable Markdown whose fenced code blocks carry a
 /// language label and a Copy button (NSH's `CodeFence`).
 pub(crate) fn assistant_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens) -> El {
+    let tables = crate::markdown_tables::tables(body);
+    if tables.is_empty() { return assistant_markdown_segment(body, live, dark, k, t); }
+    let mut result = col().w_full().selection_group(true);
+    let mut at = 0;
+    for table in tables {
+        if at < table.range.start {
+            result = result.child(assistant_markdown_segment(&body[at..table.range.start], false, dark, k, t).selection_group(false));
+        }
+        let source = table.tsv;
+        let action = row().w_full().h(24.0).justify_end().child(
+            el().key("table-copy").h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover).group_opacity(0.0, 1.0)
+                .role("button").label("Copy table")
+                .child(glyph(&ic::COPY, 12.0, t.muted))
+                .child(text("Copy").font(META).color(t.secondary))
+                .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(source.clone())));
+        result = result.child(col().w_full().mb(if body[table.range.end..].trim().is_empty() { 0.0 } else { 12.0 }).hover_group().child(action)
+            .child(assistant_markdown_segment(&body[table.range.clone()], live && table.range.end == body.len(), dark, k, t).selection_group(false)));
+        at = table.range.end;
+    }
+    if at < body.len() {
+        result = result.child(assistant_markdown_segment(&body[at..], live, dark, k, t).selection_group(false));
+    }
+    result
+}
+
+fn assistant_markdown_segment(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens) -> El {
     let tt = *t;
     Markdown::new(body.to_owned())
         .style(prose(dark).clone())
@@ -2473,6 +2520,78 @@ fn clip(s: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const TABLE_REPLY: &str = "Before.\n\n| **Name** | Value |\n| --- | --- |\n| a\\|b | [link](https://example.com) |\n\nAfter.";
+
+    fn table_runtime(live: bool) -> rune::Runtime<State> {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let state = State::new(app.handle());
+        fn view(body: &str, live: bool) -> El {
+            col().w(600.0).child(assistant_markdown(body, live, false, crate::theme::kit(false), &crate::theme::tokens(false)).key("reply"))
+        }
+        let render: fn(&State, &mut rune::Cx<State>) -> El = if live {
+            |_, _| view("Before\n\n| Name | Value |\n| --- | --- |\n| partial |", true)
+        } else { |_, _| view(TABLE_REPLY, false) };
+        rune::Runtime::new(state, render, (800.0, 600.0), rune::Env::new(false, 1.0))
+    }
+
+    #[test]
+    fn table_copy_writes_tsv() {
+        let mut rt = table_runtime(false);
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        rt.frame(0.0);
+        rt.click("table-copy");
+        rt.frame(0.1);
+        assert_eq!(clipboard.text().map(|v| v.to_string()).as_deref(), Some("Name\tValue\na|b\tlink"));
+    }
+
+    #[test]
+    fn streaming_partial_table_renders() {
+        let mut rt = table_runtime(true);
+        rt.frame(0.0);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("table-copy")));
+    }
+
+    #[test]
+    fn tab_hover_moves_only_an_overflowing_title() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        let long = "a-very-long-file-name-which-overflows-the-tab-title-width";
+        state.layout.focused_mut().tabs = vec![Tab::Diff(long.into(), None), Tab::Diff("short".into(), None)];
+        state.layout.focused_mut().active = Some(0);
+        let mut rt = rune::Runtime::new(state, |s: &State, _: &mut rune::Cx<State>| {
+            tab_strip(s, 1, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new())
+        }, (600.0, 100.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let tab = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("d::{long}"))).unwrap();
+        rt.pointer_move(tab.rect[0] + 30.0, tab.rect[1] + 10.0);
+        rt.frame(0.1);
+        let offset = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        let out = offset.clone();
+        rt.update(move |s, tx| { s.tab_marquee.poll(1.1, tx); out.set(s.tab_marquee.offset(&format!("1:d::{long}"))); });
+        assert!(offset.get() > 0.0, "overflowing title did not move");
+        let short = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("d::short")).unwrap();
+        rt.pointer_move(short.rect[0] + 30.0, short.rect[1] + 10.0);
+        rt.frame(0.1);
+        let out = offset.clone();
+        rt.update(move |s, tx| { s.tab_marquee.poll(2.2, tx); out.set(s.tab_marquee.offset("1:d::short")); });
+        assert_eq!(offset.get(), 0.0);
+    }
+
+    #[test]
+    fn selection_copy_crosses_table_segments() {
+        let mut rt = table_runtime(false);
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.select_all_text("reply"));
+        rt.frame(0.1);
+        rt.key(rune::KeyEvent { key: rune::Key::Command('c'), mods: rune::Mods { cmd: true, ..Default::default() } });
+        rt.frame(0.1);
+        let value = clipboard.text().unwrap_or_default();
+        assert!(value.contains("Before") && value.contains("Name") && value.contains("After"), "{value:?}");
+    }
 
     fn session(id: &str, parent: Option<&str>, title: &str, updated: f64) -> crate::model::Session {
         let mut v = json!({"id": id, "project_id": "p1", "title": title, "agent": "build", "model": "m",
