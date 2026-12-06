@@ -10,6 +10,7 @@ pub mod btw;
 pub mod commands;
 pub mod compose;
 pub mod connect_ui;
+pub mod composer_usage;
 pub mod context_detail;
 pub mod dictation_fx;
 pub mod draft_context;

@@ -64,6 +64,8 @@ pub struct CatalogModel {
     pub input_cost: Option<f64>,
     pub output_cost: Option<f64>,
     pub cache_read_cost: Option<f64>,
+    /// Prompt sizes where the input price rises (models.dev `tiers`).
+    pub tiers: Vec<u64>,
 }
 
 pub struct State {
@@ -170,6 +172,8 @@ pub struct State {
     pub picker: Option<crate::pickers::Picker>,
     /// Context use per session: (used, window).
     pub context: HashMap<String, (u64, u64)>,
+    /// Whether each context reading is Core's measured request (`exact`) or an estimate.
+    pub context_exact: HashMap<String, bool>,
     pub home: String,
     /// Wall clock, refreshed every second by `poll` (relative times, the Working timer).
     pub now: f64,
@@ -343,6 +347,7 @@ impl State {
             draft_choice: Default::default(),
             picker: None,
             context: HashMap::new(),
+            context_exact: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             home: std::env::var("HOME").unwrap_or_default(),
             #[cfg(target_arch = "wasm32")]
@@ -516,6 +521,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::manager::poll(s);
     crate::recorder::poll(s);
     crate::btw::poll(s, fmt::now());
+    crate::voice::poll_dictation(s);
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     let n = fmt::now();
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
@@ -682,6 +688,7 @@ fn fetch_catalog(s: &mut State, notice: bool) {
                 input_cost: cost("input_cost"),
                 output_cost: cost("output_cost"),
                 cache_read_cost: cost("cache_read_cost"),
+                tiers: m["tiers"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect(),
             });
             s.catalog_order.push(r.to_owned());
         }
@@ -776,7 +783,9 @@ fn load_context(s: &mut State) {
         if let Ok(v) = r {
             let used = v.get("used").and_then(Value::as_u64).unwrap_or(0);
             let window = v.get("window").and_then(Value::as_u64).unwrap_or(0);
-            s.context.insert(id, (used, window));
+            let exact = v.get("exact").and_then(Value::as_bool).unwrap_or(true);
+            s.context.insert(id.clone(), (used, window));
+            s.context_exact.insert(id, exact);
         }
     });
 }
@@ -928,16 +937,8 @@ fn usage_result(s: &mut State, r: Result<Value, String>, _: &mut Tx) {
 
 /// `voice.dictate`: the first press records, the next stops and transcribes into the composer.
 pub fn dictate(s: &mut State) {
-    if s.voice.busy { s.notice = Some("Transcribing…".into()); return; }
-    if s.voice.recording.is_some() {
-        crate::compose::dictation_stopped(s);
-        return;
-    }
-    match crate::voice::start_capture(s) {
-        Ok(Some(rec)) => { s.voice.recording = Some(rec); s.notice = Some("Listening… press the microphone again to insert the text.".into()); }
-        Ok(None) => {}
-        Err(e) => s.notice = Some(format!("Microphone: {e}")),
-    }
+    if s.voice.recording.is_some() { crate::compose::dictation_stopped(s); return; }
+    crate::voice::begin_dictation(s);
 }
 
 pub fn toggle_settings(s: &mut State, section: Option<&str>) {
@@ -1208,7 +1209,7 @@ fn leader_allowed(s: &State) -> bool {
         && s.inspector.is_none() && s.projects_overview.is_none() && !s.resources.open
         && s.row_menu.is_none() && !s.usage_open && !s.onboarding.open && s.image_edit.is_none()
         && s.btw.is_none() && !s.automations.open
-        && !s.recorder.open && s.manager_ui.consent.is_none() && !s.manager_ui.open
+        && !s.recorder.open && s.manager_ui.consent.is_none() && s.manager_ui.context.is_none() && !s.manager_ui.open
         && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
         && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
         && s.editor.find.is_none() && s.history_search.is_none() && s.worktree_info.is_none()
@@ -1245,6 +1246,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         if s.projects_overview.take().is_some() { return true; }
         if s.manager_ui.consent.is_some() { crate::manager::consent_answer(s, false); return true; }
+        if s.manager_ui.context.take().is_some() { return true; }
         if s.manager_ui.open { crate::manager::close(s); return true; }
         if s.onboarding.open && s.provider_detail.is_none() {
             if s.onboarding.pick.take().is_some() { return true; }
@@ -1291,7 +1293,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
         || s.btw.is_some() || s.automations.open
-        || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some();
+        || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.manager_ui.context.is_some();
     if !modal && tx.focused().is_none() && !tx.text_focused() && crate::commands::dispatch_context_key(s, "timeline", ev, tx) { return true; }
     crate::commands::dispatch_key(s, ev, tx)
 }

@@ -298,6 +298,19 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
     layer.push(panel);
 }
 
+/// `manager.context`: NSH's read-only, scrollable debug modal above the call stage.
+pub fn context_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(context) = &s.manager_ui.context else { return };
+    let footer = row().w_full().px(16.0).py(10.0).child(text("esc close").font(META).color(t.muted));
+    Dialog::new("manager-context", context.title.clone()).open(true).width(720.0).height(600.0)
+        .on_close(|s: &mut State| s.manager_ui.context = None)
+        .child(col().w_full().px(16.0).pb(8.0).gap(8.0)
+            .child(col().key("manager-context-scroll").w_full().max_h(500.0).scroll(ScrollSpec::default())
+                .child(text(context.text.clone()).font(MONO).color(t.secondary).wrap().selectable(true).key("manager-context-text"))))
+        .footer(footer)
+        .build(k, layer);
+}
+
 
 #[cfg(test)]
 mod tests {

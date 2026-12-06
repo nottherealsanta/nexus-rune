@@ -287,6 +287,19 @@ fn display_dictation(draft: &TextEdit, preview: Option<&str>, anchor: Option<usi
     edit
 }
 
+/// NSH's `DictationStatus` lines before the microphone opens: checking, asking for permission, or
+/// waiting for the speech-model download's consent. The download itself shows in the activity rule.
+pub fn dictation_status(s: &State, t: &Tokens) -> Option<El> {
+    let (key, msg) = match s.voice.dictation {
+        crate::voice::DictationPhase::Checking => ("dictation-checking", "Checking speech recognition availability…"),
+        crate::voice::DictationPhase::Requesting => ("dictation-requesting", "Requesting microphone access…"),
+        crate::voice::DictationPhase::Consent => ("dictation-consent", "Speech model download consent is required."),
+        _ => return None,
+    };
+    Some(row().key("dictation-status").w_full().pb(4.0)
+        .child(text(msg).font(crate::ui::BASE).color(t.muted).key(key)))
+}
+
 /// One GPU canvas behind the editable text: a nine-row, vignetted dot ribbon.
 pub fn dictation_field(s: &State, t: &Tokens) -> Option<El> {
     let fx = &s.dictation_fx;
