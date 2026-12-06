@@ -18,6 +18,16 @@ pub struct Recovery {
     pub client_id: String,
     pub recovery_token: String,
     pub final_sample_count: Option<u64>,
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl Recovery {
+    pub fn has_unreported_loss(&self) -> bool {
+        ["captureLostSamples", "discardedSamples", "discardedLossSamples"].iter()
+            .any(|key| self.extra.get(*key).and_then(serde_json::Value::as_u64).unwrap_or(0) > 0)
+            || self.extra.get("losses").and_then(serde_json::Value::as_array).is_some_and(|losses| !losses.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -98,6 +108,7 @@ export async function recorderStore(store, op, payload) {
       if (store === 'chunks') value.bytes = new Uint8Array(value.bytes).buffer;
       request = s.put(value);
     } else if (op === 'delete') request = s.delete(value);
+    else if (store === 'chunks') request = s.getAll(IDBKeyRange.bound([value, 0], [value, Number.MAX_SAFE_INTEGER]));
     else request = s.getAll();
     tx.oncomplete = () => {
       const result = op === 'list' ? request.result : null;
@@ -141,7 +152,7 @@ export function recorderUnlock(name) {
     impl SpoolStore for IndexedDbStore {
         async fn put_chunk(&self, c: &StoredChunk) -> Result<(), String> { call("chunks", "put", c).await }
         async fn chunks(&self, id: &str) -> Result<Vec<StoredChunk>, String> {
-            let mut all: Vec<StoredChunk> = call("chunks", "list", &()).await?;
+            let mut all: Vec<StoredChunk> = call("chunks", "list", &id).await?;
             all.retain(|c| c.recording == id); all.sort_by_key(|c| c.seq); Ok(all)
         }
         async fn delete_chunk(&self, id: &str, seq: u64) -> Result<(), String> { call("chunks", "delete", &(id, seq)).await }
@@ -174,7 +185,11 @@ mod tests {
             let start = PendingStart { key: "k".into(), recovery: "secret".into(), client_id: "c".into(), title: None, created_at: 0, state: "creating".into(), recording_id: None };
             store.put_start(&start).await.unwrap();
             assert_eq!(store.starts().await.unwrap(), vec![start]);
-            let recovery = Recovery { recording: "r".into(), generation: Some(1), client_id: "c".into(), recovery_token: "secret".into(), final_sample_count: None };
+            let recovery = Recovery { recording: "r".into(), generation: Some(1), client_id: "c".into(), recovery_token: "secret".into(), final_sample_count: None, extra: Default::default() };
+            assert!(!recovery.has_unreported_loss());
+            let mut damaged = recovery.clone();
+            damaged.extra.insert("captureLostSamples".into(), 42.into());
+            assert!(damaged.has_unreported_loss());
             store.put_recovery(&recovery).await.unwrap();
             assert_eq!(store.recoveries().await.unwrap(), vec![recovery]);
             for seq in [1, 0] { store.put_chunk(&StoredChunk { recording: "r".into(), seq, start: seq * 2, samples: 2, bytes: vec![1, 2], sha256: "h".into() }).await.unwrap(); }
