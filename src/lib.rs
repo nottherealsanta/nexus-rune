@@ -3,23 +3,29 @@
 
 pub mod activity;
 pub mod app;
+pub mod automations;
 pub mod browser_ui;
+pub mod btw;
 pub mod commands;
 pub mod compose;
+pub mod context_detail;
 pub mod dictation_fx;
 pub mod draft_context;
 pub mod editor;
+pub mod entry_list;
 pub mod settings;
 pub mod fmt;
 pub mod git_actions;
 pub mod icons;
 pub mod image_edit;
+pub mod inventory;
 pub mod inspector;
 pub mod inspector_ui;
 #[cfg(target_os = "ios")]
 mod ios_scene;
 pub mod layout;
 pub mod layout_store;
+pub mod learn;
 pub mod manager;
 pub mod manager_live;
 pub mod manager_ui;
@@ -44,6 +50,7 @@ pub mod rows;
 pub mod resources;
 pub mod resources_ui;
 pub mod scroll_follow;
+pub mod starting_context;
 pub mod terminal;
 pub mod timeline_rail;
 pub mod terminal_ui;

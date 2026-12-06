@@ -6,11 +6,10 @@ use rune_kit::{Kit, TextInput};
 use serde_json::{Value, json};
 
 use crate::app::State;
-use crate::fmt;
 use crate::net;
 use crate::panes::fuzzy;
 use crate::theme::Tokens;
-use crate::ui::{BASE, BASE_MED, META, MONO};
+use crate::ui::{BASE, BASE_MED, META};
 
 /// What the new-session view sends with the session it creates; empty fields follow Core's defaults.
 #[derive(Clone, Debug, Default)]
@@ -293,110 +292,15 @@ pub fn thousands(n: u64) -> String {
 
 pub fn ctx_tokens(n: u64) -> String { if n >= 1000 { format!("{:.1}K", n as f64 / 1000.0) } else { thousands(n) } }
 
-fn est(s: &str) -> u64 { (s.chars().count() as u64).div_ceil(4) }
-
-pub struct Section {
-    pub key: &'static str,
-    pub title: String,
-    pub count: Option<usize>,
-    pub tokens: Option<u64>,
-    pub meta: String,
-    pub detail: String,
-}
-
-/// NSH's `startingSections`: system prompt, the instruction file, tools, skills and MCP, with ~tokens.
-pub fn sections(st: &Value) -> (Vec<Section>, u64) {
-    let sys = st.get("system_prompt").and_then(Value::as_str).unwrap_or_default();
-    let file = &st["instruction_file"];
-    let names: Vec<&str> = st["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let schemas = st.get("tool_definitions").filter(|d| d.as_object().is_some_and(|o| !o.is_empty()));
-    let sys_tokens = est(sys);
-    let tool_tokens = schemas.map_or(0, |d| est(&d.to_string()));
-    let path = file.get("path").and_then(Value::as_str).unwrap_or_default();
-    let status = match file.get("status").and_then(Value::as_str) {
-        Some("loaded") => "loaded".to_owned(),
-        Some("missing") => "not found".to_owned(),
-        Some(o) => o.replace('_', " "),
-        None => "not read".to_owned(),
-    };
-    let base = path.rsplit('/').find(|x| !x.is_empty()).unwrap_or("AGENTS.md").to_owned();
-    let listed = |v: &Value| v.as_array().map_or(0, |a| a.len());
-    let names_of = |v: &Value| v.as_array().into_iter().flatten()
-        .filter_map(|x| x.get("name").and_then(Value::as_str).or_else(|| x.as_str()).map(str::to_owned)).collect::<Vec<_>>().join("\n");
-    let mut out = vec![
-        Section { key: "system", title: "System prompt".into(), count: None, tokens: Some(sys_tokens), meta: String::new(),
-            detail: if sys.is_empty() { "No system prompt was recorded.".into() } else { sys.to_owned() } },
-        Section { key: "instructions", title: base, count: None, tokens: file.get("bytes").and_then(Value::as_u64).map(|b| b.div_ceil(4)),
-            meta: [status, path.to_owned()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "),
-            detail: file.get("content").and_then(Value::as_str).map_or_else(|| serde_json::to_string_pretty(file).unwrap_or_default(), str::to_owned) },
-        Section { key: "tools", title: "Tools".into(), count: Some(names.len()), tokens: (tool_tokens > 0).then_some(tool_tokens), meta: String::new(),
-            detail: names.join("\n") },
-        Section { key: "skills", title: "Skills".into(), count: Some(listed(&st["skills"])), tokens: None,
-            meta: if listed(&st["skills"]) == 0 { "none".into() } else { String::new() }, detail: names_of(&st["skills"]) },
-        Section { key: "mcp", title: "MCP".into(), count: Some(listed(&st["mcp"])), tokens: None, meta: String::new(), detail: names_of(&st["mcp"]) },
-    ];
-    if st["workspace"].get("active").and_then(Value::as_bool) == Some(true) {
-        out.push(Section { key: "workspace", title: "Workspace tools".into(), count: None, tokens: None, meta: "active".into(),
-            detail: serde_json::to_string_pretty(&st["workspace"]).unwrap_or_default() });
-    }
-    (out, sys_tokens + tool_tokens)
-}
-
-/// The fixed header a started session opens with: one line per section (opening to its text), then the total.
-pub fn starting_card(s: &State, st: &Value, window: u64, t: &Tokens) -> El {
-    let (secs, total) = sections(st);
-    let head = |sec: &Section| {
-        let mut r = row().w_full().min_h(24.0).gap(6.0).center_y()
-            .child(text(sec.title.clone()).font(BASE_MED).color(t.secondary));
-        if let Some(c) = sec.count { r = r.child(text(format!("[{c}]")).font(BASE).color(t.muted)); }
-        if let Some(n) = sec.tokens { r = r.child(text(format!("~{}", ctx_tokens(n))).font(BASE).color(t.secondary)); }
-        if !sec.meta.is_empty() && sec.tokens.is_none() {
-            r = r.child(text(sec.meta.clone()).font(BASE).color(t.muted).truncate_middle().shrink().min_w(0.0).pl(4.0));
-        }
-        r
-    };
-    let mut c = col().w_full().px(16.0).pt(4.0).pb(8.0).gap(2.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border.alpha(0.5));
-    if st.get("origin").and_then(Value::as_str) == Some("reconstructed") { c = c.child(text("reconstructed").font(BASE).color(t.warning).key("recon")); }
-    for sec in &secs {
-        let key = format!("ctx:{}", sec.key);
-        let open = s.is_open(&key, false);
-        let k2 = key.clone();
-        c = c.child(head(sec).key(key.clone()).radius(3.0).hover_fill(t.hover).role("button").label(format!("View {} details", sec.title))
-            .on_press(move |s: &mut State| s.toggle(&k2)));
-        if open {
-            let body = if sec.detail.trim().is_empty() { "Nothing here.".to_owned() } else { fmt::preview(&sec.detail, 20_000) };
-            c = c.child(col().key(format!("{key}-body")).w_full().max_h(320.0).scroll(ScrollSpec::default()).radius(4.0).fill(t.panel).padding(10.0).mb(4.0)
-                .child(text(body).font(MONO).color(t.secondary).wrap().selectable(true)));
-        }
-    }
-    let mut total_row = row().key("total").gap(8.0).center_y()
-        .child(text("total").font(BASE_MED).color(t.secondary))
-        .child(text(format!("~{}", thousands(total))).font(BASE).color(t.secondary));
-    if window > 0 {
-        let pct = total as f64 / window as f64 * 100.0;
-        total_row = total_row.child(text(if pct > 0.0 && pct < 0.1 { "· <0.1%".to_owned() } else { format!("· {pct:.1}%") }).font(BASE).color(t.muted));
-    }
-    c.child(total_row)
+/// The fixed header a started session opens with (NSH's `StartingContext`).
+pub fn starting_card(s: &State, session_id: &str, st: &Value, window: u64, t: &Tokens) -> El {
+    crate::starting_context::starting_card(s, session_id, st, window, t)
 }
 
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn starting_sections_estimate_tokens() {
-        let st = json!({"system_prompt": "abcdefgh", "tools": ["read", "bash"], "tool_definitions": {"read": {}},
-            "instruction_file": {"path": "/r/AGENTS.md", "status": "loaded", "bytes": 400, "content": "x"}, "skills": [{"name": "a"}], "mcp": []});
-        let (secs, total) = sections(&st);
-        assert_eq!(secs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["System prompt", "AGENTS.md", "Tools", "Skills", "MCP"]);
-        assert_eq!(secs[0].tokens, Some(2));
-        assert_eq!(secs[1].tokens, Some(100));
-        assert_eq!(secs[1].meta, "loaded · /r/AGENTS.md");
-        assert_eq!(secs[2].count, Some(2));
-        assert_eq!(total, 2 + secs[2].tokens.unwrap());
-        assert_eq!(thousands(1234567), "1,234,567");
-    }
 
     #[test]
     fn a_model_picker_filters_on_the_ref_and_provider_as_well_as_the_name() {

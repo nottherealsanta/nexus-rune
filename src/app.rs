@@ -30,9 +30,9 @@ pub struct Worktree {
     pub main: bool,
 }
 
-/// The `Context` / `Pasted text` / `Background shell` detail modal (NSH's `contextDetail`).
+/// The `Context` / `Pasted text` / `Background shell` detail modal (NSH's `contextDetail` text view).
 #[derive(Clone, Debug, PartialEq)]
-pub struct ContextDetail {
+pub struct TextDetail {
     pub title: String,
     pub detail: String,
 }
@@ -116,6 +116,10 @@ pub struct State {
     /// The first read is in flight; a later failure leaves the last snapshot in `usage`.
     pub usage_loading: bool,
     pub usage_error: Option<String>,
+    /// The `/btw` side question, while its live modal is open.
+    pub btw: Option<crate::btw::Btw>,
+    /// The Automations list (`automations.open`): its data, selection and delete confirmation.
+    pub automations: crate::automations::Automations,
     pub voice: crate::voice::Voice,
     pub dictation_fx: crate::compose::DictationFx,
     pub system_reduced_motion: std::cell::Cell<bool>,
@@ -225,11 +229,17 @@ pub struct State {
     /// The worktree details modal, while open.
     pub worktree_info: Option<WorktreeInfo>,
     /// The notice/pasted-text/chip detail dialog, while open.
-    pub context_detail: Option<ContextDetail>,
+    pub text_detail: Option<TextDetail>,
     /// The `Subagent done` notice dialog, while open.
     pub subagent_done: Option<SubagentDoneModal>,
     /// The new-session view's starting-context preview and its switches.
     pub draft_ctx: crate::draft_context::DraftCtx,
+    /// Open entry details (starting-context cards and the Tools/Skills/MCP detail modal).
+    pub entry_ui: crate::entry_list::EntryUi,
+    /// The Tools/Skills/MCP detail modal, while open.
+    pub context_detail: Option<crate::context_detail::ContextDetail>,
+    /// `/learn`'s scope picker, fetch or checklist.
+    pub learn: Option<crate::learn::Learn>,
     /// Open files' editable buffers and the find bar.
     pub editor: crate::editor::Editor,
     pub git_ui: crate::git_actions::GitUi,
@@ -289,6 +299,8 @@ impl State {
             usage_open: false,
             usage_loading: false,
             usage_error: None,
+            btw: None,
+            automations: Default::default(),
             voice: Default::default(),
             dictation_fx: Default::default(),
             system_reduced_motion: std::cell::Cell::new(false),
@@ -366,9 +378,12 @@ impl State {
             timeline_menu: None,
             row_focus: None,
             worktree_info: None,
-            context_detail: None,
+            text_detail: None,
             subagent_done: None,
             draft_ctx: Default::default(),
+            entry_ui: Default::default(),
+            context_detail: None,
+            learn: None,
             editor: Default::default(),
             git_ui: Default::default(),
             drop_hint: None,
@@ -467,6 +482,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::onboarding::poll(s);
     crate::manager::poll(s);
     crate::recorder::poll(s);
+    crate::btw::poll(s, fmt::now());
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     let n = fmt::now();
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
@@ -571,6 +587,8 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::phone::manager_event(s, &v);
             crate::manager::event(s, &v);
             crate::recorder::event(s, &v);
+            crate::btw::event(s, &v);
+            crate::automations::event(s, &v);
             if ty.starts_with("input.") { if let Some(o) = owner.map(str::to_owned) { crate::compose::load_inputs(s, &o); } }
             // Follow the end of the timeline while the open session works.
             if stuck.is_some() { tx.scroll_to_bottom("timeline"); }
@@ -783,7 +801,7 @@ pub fn select_session(s: &mut State, id: String) {
     s.mention = None;
     s.send_after_dictation = None;
     s.worktree_info = None;
-    s.context_detail = None;
+    s.text_detail = None;
     s.subagent_done = None;
     s.folded.clear();
     s.open_tools.clear();
@@ -1024,7 +1042,7 @@ pub fn start_new(s: &mut State, tx: &mut Tx) {
     s.mention = None;
     s.send_after_dictation = None;
     s.worktree_info = None;
-    s.context_detail = None;
+    s.text_detail = None;
     s.subagent_done = None;
     crate::pickers::reset_draft(s);
     crate::draft_context::reset(s);
@@ -1139,17 +1157,21 @@ fn leader_allowed(s: &State) -> bool {
         && s.palette.is_none() && s.switcher.is_none() && s.turn_picker.is_none() && s.picker.is_none()
         && s.inspector.is_none() && s.projects_overview.is_none() && !s.resources.open
         && s.row_menu.is_none() && !s.usage_open && !s.onboarding.open && s.image_edit.is_none()
+        && s.btw.is_none() && !s.automations.open
         && !s.recorder.open && s.manager_ui.consent.is_none() && !s.manager_ui.open
         && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
         && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
         && s.editor.find.is_none() && s.history_search.is_none() && s.worktree_info.is_none()
-        && s.context_detail.is_none() && s.subagent_done.is_none()
+        && s.context_detail.is_none() && s.text_detail.is_none() && s.subagent_done.is_none()
 }
 
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ptt_key_down(s, ev, tx) { return true; }
     // The usage popup is the top layer: Escape and `r` belong to it while it is open.
     if crate::usage_ui::key(s, ev) { return true; }
+    // The `/btw` listener and the Automations list own their modal's keys.
+    if crate::btw::key(s, ev) { return true; }
+    if crate::automations::key(s, ev) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
         if s.projects_overview.take().is_some() { return true; }
@@ -1168,7 +1190,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; return true; }
         if s.row_menu.take().is_some() { return true; }
         if s.subagent_done.take().is_some() { return true; }
-        if s.context_detail.take().is_some() { return true; }
+        if s.text_detail.take().is_some() { return true; }
         if s.worktree_info.take().is_some() { return true; }
         if s.editor.find.take().is_some() { return true; }
         if s.git_ui.input.take().is_some() || std::mem::take(&mut s.git_ui.picker) { return true; }
@@ -1199,7 +1221,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let modal = s.centre != Centre::Session || s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some()
         || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
-        || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.subagent_done.is_some();
+        || s.btw.is_some() || s.automations.open
+        || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some();
     if !modal && tx.focused().is_none() && !tx.text_focused() && crate::commands::dispatch_context_key(s, "timeline", ev, tx) { return true; }
     crate::commands::dispatch_key(s, ev, tx)
 }

@@ -159,7 +159,7 @@ fn term(s: &State, t: &str) -> bool {
         "waiting.question" => ses.is_some_and(|x| m.questions.values().any(|q| m.in_tree(&q.session_id, &x.id))),
         "connection.lost" => s.conn != crate::model::Conn::Live,
         "view.settings" => s.centre == Centre::Settings,
-        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some(),
+        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.learn.is_some() || s.btw.is_some() || s.automations.open,
         "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
         "layout.tab_active" => s.layout.focused().active.is_some(),
@@ -235,13 +235,14 @@ const IMPLEMENTED: &[&str] = &[
     "composer.newline", "composer.paste", "waiting.go_to",
     "session.speak", "session.speak_stop", "model.change", "model.effort", "agent.change", "agent.cycle",
     "sessions.archived_filter", "sessions.scope_toggle", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
+    "tools.configure", "skills.configure", "mcp.configure", "skills.learn",
     "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
     "session.jump_latest", "copy.final_message", "copy.user_message", "copy.assistant_block", "copy.code_block",
     "copy.tool_input", "copy.tool_output", "copy.file_path", "overlay.close", "turn.prev", "turn.next", "turn.unfold_all", "turn.load_older",
     "file.open_editor", "file.open_external", "file.insert_mention", "files.open_system", "files.open_location",
     "files.new_file", "files.new_folder", "files.rename", "files.delete", "files.toggle_ignored", "files.root_toggle",
     "layout.open_to_side",
-    "session.resources", "session.subagents",
+    "session.resources", "session.subagents", "session.btw", "automations.open",
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
     "layout.join_right", "layout.join_down",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
@@ -251,7 +252,7 @@ const IMPLEMENTED: &[&str] = &[
     "manager.send", "manager.listen_cancel", "manager.stop",
     "manager.details_up", "manager.details_down", "manager.field_send", "manager.card_mic",
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "app.usage", "voice.dictate",
-    "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
+        "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "git.stage", "git.unstage", "git.open_diff",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
@@ -413,6 +414,8 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "session.copy_id" => if let Some(id) = sel { tx.copy(id) },
         "session.resources" => crate::resources::open(s, crate::resources::Kind::All),
         "session.subagents" => crate::resources::open(s, crate::resources::Kind::Subagents),
+        "session.btw" => s.notice = Some("Usage: /btw your question".into()),
+        "automations.open" => crate::automations::open(s),
         "session.interrupt" => app::interrupt(s),
         "session.speak" => if let Some(id) = sel.clone() { crate::voice::speak_answer(s, &id) },
         "session.speak_stop" => crate::voice::stop_speaking(s),
@@ -457,6 +460,10 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "model.effort" => pickers::open(s, Kind::Effort, tx),
         "agent.change" => pickers::open(s, Kind::Agent, tx),
         "agent.cycle" => pickers::cycle_agent(s),
+        "tools.configure" => crate::context_detail::open(s, crate::inventory::Kind::Tool, None),
+        "skills.configure" => crate::context_detail::open(s, crate::inventory::Kind::Skill, None),
+        "mcp.configure" => crate::context_detail::open(s, crate::inventory::Kind::Mcp, None),
+        "skills.learn" => crate::learn::command(s),
         "sessions.archived_filter" => { s.show_archived = !s.show_archived; s.model.bump(); }
         "sessions.scope_toggle" => { s.phone.all_projects = !s.phone.all_projects; s.model.bump(); }
         "sessions.automation_filter" => { s.show_automation_runs = !s.show_automation_runs; s.model.bump(); }
@@ -522,7 +529,11 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             if text.trim().is_empty() { s.notice = Some("Nothing to copy here".into()); }
             else { tx.copy(text); }
         }
-        "overlay.close" => { s.palette = None; s.switcher = None; s.picker = None; }
+        "overlay.close" => {
+            if s.btw.is_some() { crate::btw::close(s); }
+            else if s.automations.open { crate::automations::close(s); }
+            else { s.palette = None; s.switcher = None; s.picker = None; }
+        }
         "turn.unfold_all" => { s.folded.clear(); s.ui_version += 1; }
         "turn.load_older" => app::load_older(s),
         "turn.fold_all_but_last" => {

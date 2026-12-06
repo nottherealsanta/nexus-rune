@@ -72,6 +72,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::commands::turn_picker_dialog(s, k, t, &mut layer);
     crate::projects_overview::dialog(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
+    crate::context_detail::dialog(s, k, t, &mut layer);
+    crate::learn::dialog(s, k, t, &mut layer);
     crate::inspector_ui::dialog(s, k, t, &mut layer);
     crate::settings::dialog(s, k, t, h, &mut layer);
     crate::manager_ui::stage(s, k, t, (w, h), &mut layer);
@@ -85,10 +87,12 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::compose::history_dialog(s, k, t, &mut layer);
     crate::timeline_images::dialog(s, k, &mut layer);
     crate::image_edit::dialog(s, k, t, &mut layer);
-    context_detail_dialog(s, k, t, &mut layer);
+    text_detail_dialog(s, k, t, &mut layer);
     subagent_done_dialog(s, k, t, &mut layer);
     notifications(s, k, t, &mut layer);
     crate::usage_ui::dialog(s, k, t, &mut layer);
+    crate::btw::dialog(s, k, t, &mut layer);
+    crate::automations::dialog(s, k, t, &mut layer);
     dialogs_enter_with_scale(&mut layer, reduced);
     rune_kit::root(base, layer).on_key_preview(app::ptt_key_down).on_key_up(app::ptt_key_up)
 }
@@ -923,7 +927,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             // The starting context opens the session, before its first turn.
             if let Some(st) = v.starting.as_ref().filter(|_| !v.more) {
                 let window = m.sessions.get(&v.session_id).and_then(|x| s.catalog.get(&x.model)).map_or(0, |c| c.context);
-                c = c.child(memo(format!("{scope}starting"), (m.version, s.ui_version, window, dark), || pickers::starting_card(s, st, window, t)).key("starting"));
+                c = c.child(memo(format!("{scope}starting"), (m.version, s.ui_version, window, dark), || pickers::starting_card(s, &v.session_id, st, window, t)).key("starting"));
             }
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             if rows.is_empty() && v.error.is_none() {
@@ -1091,7 +1095,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                         .hover_fill(t.hover).role("button").label(format!("Open pasted text, {marker}"))
                         .child(text(marker).font(MONO).color(t.text))
                         .on_press(move |s: &mut State| {
-                            s.context_detail = Some(crate::app::ContextDetail { title: "Pasted text".to_owned(), detail: detail.clone() });
+                            s.text_detail = Some(crate::app::TextDetail { title: "Pasted text".to_owned(), detail: detail.clone() });
                         }));
                 }
                 content = content.child(chips);
@@ -1110,7 +1114,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                                 .hover_fill(t.hover).role("button").label(format!("Open {lbl}"))
                                 .child(text(format!("[{lbl}]")).font(MONO).color(t.text))
                                 .on_press(move |s: &mut State| {
-                                    s.context_detail = Some(crate::app::ContextDetail { title: title.clone(), detail: detail.clone() });
+                                    s.text_detail = Some(crate::app::TextDetail { title: title.clone(), detail: detail.clone() });
                                 }));
                         } else if !part.text.is_empty() {
                             let mut txt = text(part.text.clone()).font(PROSE).color(t.text).wrap().selectable(true);
@@ -1189,7 +1193,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                     .child(el().w(16.0).center().child(glyph(if shell { &ic::SHELL } else { &ic::CHEVRON_RIGHT }, 12.0, t.muted)))
                     .child(text(label).font(BASE).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0))
                     .on_press(move |s: &mut State| {
-                        s.context_detail = Some(crate::app::ContextDetail { title: title.clone(), detail: detail.clone() });
+                        s.text_detail = Some(crate::app::TextDetail { title: title.clone(), detail: detail.clone() });
                     })
             }
         }
@@ -2259,17 +2263,17 @@ fn notifications(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-fn context_detail_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
-    let Some(cd) = &s.context_detail else { return };
+fn text_detail_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(cd) = &s.text_detail else { return };
     let detail_copy = cd.detail.clone();
     let footer = row().w_full().gap(12.0).center_y()
         .child(text("esc close").font(META).color(t.muted).grow(1.0))
         .child(Button::new("Copy").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
             .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(detail_copy.clone())).build(k).key("context-detail-copy"))
         .child(Button::new("Close").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
-            .on_press(|s: &mut State| s.context_detail = None).build(k).key("context-detail-close"));
-    rune_kit::Dialog::new("context-detail", cd.title.clone()).open(true).width(720.0).fit()
-        .on_close(|s: &mut State| s.context_detail = None)
+            .on_press(|s: &mut State| s.text_detail = None).build(k).key("context-detail-close"));
+    rune_kit::Dialog::new("text-detail", cd.title.clone()).open(true).width(720.0).fit()
+        .on_close(|s: &mut State| s.text_detail = None)
         .child(col().w_full().max_h(480.0).scroll(ScrollSpec::default()).px(4.0)
             .child(text(cd.detail.clone()).font(MONO).color(t.secondary).wrap().selectable(true).key("context-detail-text"))
             .scroll_bar_styled(crate::theme::scroll_style(t)))

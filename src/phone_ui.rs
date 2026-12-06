@@ -78,6 +78,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     }
     let mut layer = Vec::new();
     crate::timeline_images::dialog(s, k, &mut layer);
+    crate::btw::dialog(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, bottom), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     rune_kit::root(base, layer)
@@ -590,7 +591,7 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
                     chips = chips.child(el().key(format!("chip{i}")).px(8.0).py(2.0).radius(6.0).fill(t.panel)
                         .hover_fill(t.hover).role("button").label(format!("Open pasted text, {}", c.marker))
                         .child(text(c.marker.clone()).font(MONO).color(t.text))
-                        .on_press(move |s: &mut State| s.context_detail = Some(crate::app::ContextDetail { title: title.clone(), detail: detail.clone() })));
+                        .on_press(move |s: &mut State| s.text_detail = Some(crate::app::TextDetail { title: title.clone(), detail: detail.clone() })));
                 }
                 content = content.child(chips);
             }
