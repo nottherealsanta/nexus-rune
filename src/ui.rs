@@ -175,9 +175,13 @@ fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
     if let Some(first) = elsewhere.first().cloned() {
         let n = elsewhere.len();
         let label = format!("{n} other session{} waiting for input", if n == 1 { "" } else { "s" });
-        right = right.child(el().key("waiting-elsewhere").h(28.0).px(8.0).radius(3.0).center().hover_fill(t.hover)
+        let count = if n == 1 { "1 other".to_owned() } else { format!("{n} others") };
+        right = right.child(row().key("waiting-elsewhere").h(28.0).px(8.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover)
             .role("button").label(label.clone()).help(format!("{label}. Opens the waiting session."))
-            .child(text(format!("◆ {n} waiting")).font(BASE).color(t.accent))
+            // Quieter than the selected session's `◆ waiting for you`: the diamond carries the accent,
+            // the words are secondary.
+            .child(text("◆").font(BASE).color(t.accent))
+            .child(text(format!("{count} waiting")).font(BASE).color(t.secondary))
             .on_press(move |s: &mut State| { s.notifications_open = false; app::open_session(s, first.clone()); }));
     }
     if let Some((word, detail)) = s.connection_status() {
