@@ -1284,7 +1284,16 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, window_height: f32, layer: &mut Ve
     if s.centre != crate::app::Centre::Settings { return; }
     let height = (window_height - 16.0).clamp(360.0, 900.0);
     let mut popups = Vec::new();
-    let content = body(s, k, t, &mut popups).on_escape(|s: &mut State, _: &mut Tx| escape(s));
+    let content = body(s, k, t, &mut popups).on_escape(|s: &mut State, _: &mut Tx| escape(s))
+        .on_key_preview(|_s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
+            // `settings.navigation.search_key` ("/") focuses Search while no field has the caret.
+            if !tx.text_focused() && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt
+                && matches!(&ev.key, rune::Key::Text(x) if x == "/") {
+                tx.focus("settings-search", false);
+                return true;
+            }
+            false
+        });
     rune_kit::Dialog::new("settings", "Settings").open(true).width(960.0).height(height).close_button(false)
         .on_close(close)
         .child(content)
