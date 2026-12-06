@@ -226,6 +226,7 @@ fn when_ok(when: &[String], mut term: impl FnMut(&str) -> bool) -> bool {
 
 const IMPLEMENTED: &[&str] = &[
     "palette.open", "app.settings", "app.theme", "app.help_keys", "app.reconnect", "app.reload_window",
+    "app.sign_in", "app.sign_out",
     "sidebar.left.toggle", "sidebar.tab.sessions", "sidebar.tab.files", "sidebar.tab.git", "composer.focus",
     "composer.history_search",
     "session.new", "session.switch", "session.search", "session.tab_close", "layout.tab_close", "session.tab_next",
@@ -249,10 +250,11 @@ const IMPLEMENTED: &[&str] = &[
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
     "notifications.mark_all_read", "manager.header", "manager.open_session", "manager.card_dismiss",
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel",
-    "manager.send", "manager.listen_cancel", "manager.stop",
+    "manager.send", "manager.listen_cancel", "manager.stop", "manager.context",
     "manager.details_up", "manager.details_down", "manager.field_send", "manager.card_mic",
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "app.usage", "voice.dictate",
-        "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
+    "voice.download_stt", "voice.remove_stt", "voice.download_tts", "voice.remove_tts",
+    "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "git.stage", "git.unstage", "git.open_diff",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
@@ -300,6 +302,11 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
     match id {
         "palette.open" => open_palette(s, tx),
         "app.settings" | "app.theme" => app::toggle_settings(s, None),
+        "app.sign_in" | "app.sign_out" => {
+            s.settings_search = TextEdit::new("");
+            s.settings_select = None;
+            app::toggle_settings(s, Some("providers"));
+        }
         "app.help_keys" => app::toggle_settings(s, Some("keybindings")),
         "app.reconnect" | "app.reload_window" => s.resync.store(true, std::sync::atomic::Ordering::SeqCst),
         "sidebar.left.toggle" => s.left_open = !s.left_open,
@@ -386,7 +393,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             s.model.unread.clear();
             s.model.bump();
         }
-        "manager.header" | "manager.open_session" | "manager.card_dismiss" | "manager.details_up" | "manager.details_down" | "manager.field_send" | "manager.card_mic" => { crate::manager::command(s, id, tx); }
+        "manager.header" | "manager.open_session" | "manager.card_dismiss" | "manager.details_up" | "manager.details_down" | "manager.field_send" | "manager.card_mic" | "manager.context" => { crate::manager::command(s, id, tx); }
         "manager.audio_toggle" => crate::manager::toggle_audio(s),
         "manager.mute_toggle" => crate::manager::toggle_mute(s),
         "manager.talk" => crate::manager::talk(s),
@@ -498,6 +505,10 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "app.onboarding" | "onboarding.back" => { crate::onboarding::command(s, id, tx); }
         "app.usage" => app::load_usage(s),
         "voice.dictate" => app::dictate(s),
+        "voice.download_stt" => crate::voice::ask_download(s, "stt"),
+        "voice.remove_stt" => crate::voice::ask_remove(s, "stt"),
+        "voice.download_tts" => crate::voice::ask_download(s, "tts"),
+        "voice.remove_tts" => crate::voice::ask_remove(s, "tts"),
         "project.add" => {
             // The folder picker (native and web alike through Rune's dialog).
             let options = rune::FileDialogOptions { title: "Add project".into(), ..Default::default() };
@@ -904,7 +915,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // -------------------------------------------------------------------------------- rename / confirm
 
-pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), BrowserDownload, BrowserClear, FileDelete { project: String, session: Option<String>, path: String } }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), BrowserDownload, BrowserClear, VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String } }
 
 pub struct Confirm {
     pub title: String,
@@ -939,7 +950,7 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if let Some(c) = &s.confirm {
         let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
             .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.confirm = None).build(k).key("cancel"))
-            .child(rune_kit::Button::new(c.action.clone()).variant(if matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..) | ConfirmRun::BrowserDownload) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger }).on_press(|s: &mut State| commit_confirm(s)).build(k).key("ok"));
+            .child(rune_kit::Button::new(c.action.clone()).variant(if matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..) | ConfirmRun::BrowserDownload | ConfirmRun::VoiceDownload(..)) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger }).on_press(|s: &mut State| commit_confirm(s)).build(k).key("ok"));
         Dialog::new("confirm", c.title.clone()).open(true).width(440.0).fit().on_close(|s: &mut State| s.confirm = None)
             .child(col().w_full().px(16.0).pb(8.0).child(text(c.body.clone()).font(BASE).color(t.secondary).wrap())).footer(buttons).build(k, layer);
     }
@@ -998,6 +1009,8 @@ fn commit_confirm(s: &mut State) {
         ConfirmRun::CloseTerminal(id) => crate::terminal::terminate(s, &id),
         ConfirmRun::BrowserDownload => crate::settings::perform_browser_action(s, "browser.download"),
         ConfirmRun::BrowserClear => crate::settings::perform_browser_action(s, "browser.clear"),
+        ConfirmRun::VoiceDownload(target) => crate::voice::download_model(s, &target),
+        ConfirmRun::VoiceRemove(target) => crate::voice::remove_model(s, &target),
         ConfirmRun::Switch(kind, value) => pickers::apply_now(s, kind, value),
         ConfirmRun::Git(job) => crate::git_actions::run(s, job),
         ConfirmRun::GitConfirm(action, value) => crate::git_actions::confirm_action(s, &action, value),

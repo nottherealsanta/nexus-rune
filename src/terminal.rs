@@ -521,7 +521,7 @@ pub struct Term {
 }
 
 impl Term {
-    fn new(name: &str) -> Term {
+    pub(crate) fn new(name: &str) -> Term {
         Term {
             name: name.to_owned(), status: "running".into(), workspace: String::new(), rows: 24, cols: 80,
             screen: Screen::new(24, 80), active: false, epoch: 0, attachment: None, cancel: Arc::new(AtomicBool::new(false)),
@@ -1029,6 +1029,10 @@ pub fn begin_rename(s: &mut State, id: &str, tx: &mut Tx) {
     tx.focus(format!("{}-rename", key_of(id)), false);
 }
 
+pub fn cancel_rename(s: &mut State, id: &str) {
+    if let Some(t) = s.terms.items.get_mut(id) { t.rename = None; }
+}
+
 pub fn commit_rename(s: &mut State, id: &str) {
     let Some(t) = s.terms.items.get_mut(id) else { return };
     let Some(edit) = t.rename.take() else { return };
@@ -1079,6 +1083,20 @@ mod tests {
     fn out_bytes(seq: u64, b: &[u8]) -> Value { json!({"version": 1, "seq": seq, "type": "output", "data": STANDARD.encode(b)}) }
     fn key(k: Key, mods: Mods) -> KeyEvent { KeyEvent { key: k, mods } }
     fn ctrl() -> Mods { Mods { ctrl: true, cmd: true, ..Mods::default() } }
+
+    #[test]
+    fn cancelling_a_rename_keeps_the_name_and_drops_the_editor() {
+        use rune::App;
+        let app = App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = crate::app::State::new(app.handle());
+        let mut term = Term::new("Terminal");
+        term.name = "work".into();
+        term.rename = Some(rune::TextEdit::new("typed"));
+        s.terms.items.insert("t1".into(), term);
+        cancel_rename(&mut s, "t1");
+        assert!(s.terms.items["t1"].rename.is_none());
+        assert_eq!(s.terms.items["t1"].name, "work");
+    }
 
     #[test]
     fn sse_frames_reassemble_across_chunks_and_skip_keepalives() {

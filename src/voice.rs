@@ -5,6 +5,8 @@
 
 use serde_json::{Value, json};
 
+use crate::net;
+
 /// The feature that asked for the microphone. The browser's permission answer can arrive after the
 /// user moved on, so a pending request carries its owner and is installed only for that owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,10 +23,22 @@ pub struct Download {
     pub bytes_total: u64,
 }
 
+/// Where dictation is in NSH's start sequence (`DictationPhase`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DictationPhase { #[default] Idle, Checking, Consent, Downloading, Requesting }
+
 /// Voice model state (`GET /api/voice`) and the microphone while recording.
 #[derive(Default)]
 pub struct Voice {
     pub models: Option<Value>,
+    pub dictation: DictationPhase,
+    /// The next `GET /api/voice` while a model downloads before recording.
+    pub dictation_check_at: f64,
+    /// A dictation start is waiting for the speech model, so the microphone opens when it is ready.
+    pub capture_after_download: bool,
+    /// The speech model's repo and size from `GET /api/voice`, for consent and progress.
+    pub stt_repo: String,
+    pub stt_size: u64,
     /// An in-flight speech model download, shown under the composer instead of the activity rule.
     pub download: Option<Download>,
     /// Dictation's recording, installed by `start_capture` (native) or its permission answer (browser).
@@ -87,6 +101,196 @@ pub fn apply_progress(s: &mut crate::app::State, data: &Value) {
         }
         _ => s.voice.download = None,
     }
+}
+
+fn model_size(bytes: u64) -> String {
+    if bytes == 0 { "size unavailable".to_owned() }
+    else if bytes >= 1_000_000_000 { format!("{:.1} GB", bytes as f64 / 1e9) }
+    else if bytes >= 1_000_000 { format!("{} MB", (bytes as f64 / 1e6).round() as u64) }
+    else if bytes >= 1_000 { format!("{} KB", (bytes as f64 / 1000.0).round() as u64) }
+    else { format!("{bytes} B") }
+}
+
+/// A voice model's status from `GET /api/voice`: `(state, repo, size, error)`.
+fn model_of(v: &Value, target: &str) -> Option<(String, String, u64, Option<String>)> {
+    let m = v.get(target)?;
+    Some((
+        m["state"].as_str().unwrap_or("absent").to_owned(),
+        m["repo"].as_str().unwrap_or_default().to_owned(),
+        m["size"].as_u64().unwrap_or(0),
+        m["error"].as_str().filter(|e| !e.is_empty()).map(str::to_owned),
+    ))
+}
+
+fn ready(state: &str) -> bool { matches!(state, "ready" | "loaded") }
+fn failed(state: &str) -> bool { matches!(state, "error" | "unsupported" | "runtime_missing") }
+
+/// `voice.dictate`'s first press: check speech recognition, ask for the model download when it is
+/// absent, and start the microphone only once the model is ready (NSH's `startDictation`).
+pub fn begin_dictation(s: &mut crate::app::State) {
+    if s.voice.recording.is_some() { crate::compose::dictation_stopped(s); return; }
+    if s.voice.busy { s.notice = Some("Transcribing…".into()); return; }
+    if s.voice.dictation != DictationPhase::Idle {
+        cancel_dictation(s);
+        return;
+    }
+    s.voice.dictation = DictationPhase::Checking;
+    s.model.bump();
+    net::send(&s.handle, "GET", "/api/voice", None, |s: &mut crate::app::State, r, _| {
+        if s.voice.dictation != DictationPhase::Checking { return; }
+        match r.and_then(|v| model_of(&v, "stt").ok_or_else(|| "Core did not report speech recognition".to_owned())) {
+            Ok((state, repo, size, error)) => {
+                s.voice.stt_repo = repo.clone();
+                s.voice.stt_size = size;
+                if ready(&state) {
+                    start_microphone(s);
+                } else if state == "absent" {
+                    s.voice.dictation = DictationPhase::Consent;
+                    s.voice.capture_after_download = true;
+                    s.confirm = Some(crate::commands::Confirm {
+                        title: "Download speech recognition model?".into(),
+                        body: format!("Repo: {repo}\nSize: {}\n\nThis downloads the model into the Hugging Face cache. The microphone starts after the model is ready.", model_size(size)),
+                        action: "Download".into(),
+                        run: crate::commands::ConfirmRun::VoiceDownload("stt".into()),
+                    });
+                } else if state == "downloading" {
+                    s.voice.dictation = DictationPhase::Downloading;
+                    s.voice.capture_after_download = true;
+                    s.voice.download = Some(Download { bytes_done: 0, bytes_total: size });
+                    s.voice.dictation_check_at = crate::fmt::now();
+                } else {
+                    s.voice.dictation = DictationPhase::Idle;
+                    s.notice = Some(error.unwrap_or_else(|| format!("Speech recognition is {state}")));
+                }
+                s.model.bump();
+            }
+            Err(e) => { s.voice.dictation = DictationPhase::Idle; s.notice = Some(e); s.model.bump(); }
+        }
+    });
+}
+
+fn start_microphone(s: &mut crate::app::State) {
+    s.voice.dictation = DictationPhase::Requesting;
+    match start_capture(s) {
+        Ok(Some(rec)) => {
+            s.voice.recording = Some(rec);
+            s.voice.dictation = DictationPhase::Idle;
+            s.notice = Some("Listening… press the microphone again to insert the text.".into());
+        }
+        Ok(None) => {}
+        Err(e) => { s.voice.dictation = DictationPhase::Idle; s.notice = Some(format!("Microphone: {e}")); }
+    }
+    s.model.bump();
+}
+
+/// The second press while checking, consenting, downloading or asking for the microphone cancels.
+pub fn cancel_dictation(s: &mut crate::app::State) {
+    cancel_capture(s, CaptureOwner::Dictation);
+    s.voice.dictation = DictationPhase::Idle;
+    s.voice.capture_after_download = false;
+    s.voice.download = None;
+    s.confirm = None;
+    s.notice = None;
+    s.model.bump();
+}
+
+/// Finish a dictation download check; called from `app::poll`.
+pub fn poll_dictation(s: &mut crate::app::State) {
+    if s.voice.dictation == DictationPhase::Consent && s.confirm.is_none() { s.voice.dictation = DictationPhase::Idle; s.voice.capture_after_download = false; s.model.bump(); return; }
+    if s.voice.dictation != DictationPhase::Downloading || crate::fmt::now() < s.voice.dictation_check_at { return; }
+    s.voice.dictation_check_at = crate::fmt::now() + 0.8;
+    net::send(&s.handle, "GET", "/api/voice", None, |s: &mut crate::app::State, r, _| {
+        if s.voice.dictation != DictationPhase::Downloading { return; }
+        let Ok(v) = r else { return };
+        let Some((state, _, size, error)) = model_of(&v, "stt") else { return };
+        if ready(&state) {
+            s.voice.download = None;
+            if s.voice.capture_after_download { start_microphone(s); } else { s.voice.dictation = DictationPhase::Idle; }
+        } else if failed(&state) {
+            s.voice.download = None;
+            s.voice.dictation = DictationPhase::Idle;
+            s.voice.capture_after_download = false;
+            s.notice = Some(error.unwrap_or_else(|| format!("Speech recognition is {state}")));
+        } else if size > 0 {
+            if let Some(d) = s.voice.download.as_mut() { d.bytes_total = size; }
+        }
+        s.model.bump();
+    });
+}
+
+/// `voice.download_stt` / `voice.download_tts`: ask consent with the repo and size, then download.
+pub fn ask_download(s: &mut crate::app::State, target: &str) {
+    let target = target.to_owned();
+    let id = target.clone();
+    net::send(&s.handle, "GET", "/api/voice", None, move |s: &mut crate::app::State, r, _| {
+        let Ok(v) = r else { s.notice = Some("Could not read voice model status.".into()); return; };
+        let Some((state, repo, size, _)) = model_of(&v, &target) else { return };
+        let name = if target == "stt" { "speech-to-text" } else { "text-to-speech" };
+        if ready(&state) { s.notice = Some(format!("The {name} model is already ready.")); return; }
+        if state == "downloading" { s.notice = Some("A download is already in progress.".into()); return; }
+        s.confirm = Some(crate::commands::Confirm {
+            title: format!("Download {name} model?"),
+            body: format!("Repo: {repo}\nSize: About {}\nSource: Hugging Face\nDestination: the standard Hugging Face cache.\n\nThe model is downloaded only after you confirm.", model_size(size)),
+            action: "Download".into(),
+            run: crate::commands::ConfirmRun::VoiceDownload(id),
+        });
+    });
+}
+
+/// `voice.remove_stt` / `voice.remove_tts`: confirm, then DELETE only that repo.
+pub fn ask_remove(s: &mut crate::app::State, target: &str) {
+    let target = target.to_owned();
+    let id = target.clone();
+    net::send(&s.handle, "GET", "/api/voice", None, move |s: &mut crate::app::State, r, _| {
+        let Ok(v) = r else { s.notice = Some("Could not read voice model status.".into()); return; };
+        let Some((state, repo, _, _)) = model_of(&v, &target) else { return };
+        let name = if target == "stt" { "speech-to-text" } else { "text-to-speech" };
+        if state == "absent" { s.notice = Some(format!("The {name} model is not in the Hugging Face cache.")); return; }
+        if state == "downloading" { s.notice = Some("A model cannot be removed while it is downloading.".into()); return; }
+        s.confirm = Some(crate::commands::Confirm {
+            title: format!("Remove {name} model?"),
+            body: format!("Remove only {repo} from the Hugging Face cache?\nOther cached repositories will not be changed."),
+            action: "Remove".into(),
+            run: crate::commands::ConfirmRun::VoiceRemove(id),
+        });
+    });
+}
+
+/// Run a confirmed download.
+pub fn download_model(s: &mut crate::app::State, target: &str) {
+    let target = target.to_owned();
+    net::send(&s.handle, "POST", format!("/api/voice/{target}/download"), Some(json!({})), move |s: &mut crate::app::State, r, _| {
+        match r {
+            Ok(v) => {
+                if target == "stt" && s.voice.capture_after_download {
+                    s.voice.download = Some(Download {
+                        bytes_done: v["bytes_done"].as_u64().unwrap_or(0),
+                        bytes_total: v["bytes_total"].as_u64().unwrap_or(s.voice.stt_size),
+                    });
+                    s.voice.dictation = DictationPhase::Downloading;
+                    s.voice.dictation_check_at = crate::fmt::now();
+                }
+                let repo = v["repo"].as_str().filter(|r| !r.is_empty()).map(str::to_owned).unwrap_or_else(|| if target == "stt" { s.voice.stt_repo.clone() } else { target.clone() });
+                s.notice = Some(format!("Downloading {repo} from Hugging Face…"));
+                s.model.bump();
+            }
+            Err(e) => { s.voice.dictation = DictationPhase::Idle; s.notice = Some(e); }
+        }
+    });
+}
+
+/// Run a confirmed removal and report what it freed.
+pub fn remove_model(s: &mut crate::app::State, target: &str) {
+    let name = target.to_owned();
+    net::send(&s.handle, "DELETE", format!("/api/voice/{target}"), None, move |s: &mut crate::app::State, r, _| match r {
+        Ok(v) => {
+            let repo = v["repo"].as_str().unwrap_or(&name);
+            let freed = v["freed"].as_u64().unwrap_or(0);
+            s.notice = Some(format!("Removed {repo} from the Hugging Face cache ({} freed).", model_size(freed)));
+            s.model.bump();
+        }
+        Err(e) => s.notice = Some(e),
+    });
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
@@ -426,6 +630,7 @@ fn install_capture(s: &mut crate::app::State, ticket: CaptureTicket, rec: Record
             let at = s.draft.anchor.min(s.draft.focus);
             crate::compose::dictation_started(s, at);
             s.voice.recording = Some(rec);
+            s.voice.dictation = DictationPhase::Idle;
         }
         CaptureOwner::Manager => {
             s.manager_ui.capture = Some(rec);
@@ -442,7 +647,7 @@ fn capture_failed(s: &mut crate::app::State, ticket: CaptureTicket, error: Strin
     if !s.voice.accepts(ticket) { return; }
     s.voice.capture_pending = None;
     match ticket.owner {
-        CaptureOwner::Dictation => s.notice = Some(format!("Microphone: {error}")),
+        CaptureOwner::Dictation => { s.voice.dictation = DictationPhase::Idle; s.notice = Some(format!("Microphone: {error}")); }
         CaptureOwner::Manager => {
             s.manager_ui.mic = crate::manager::Mic::Off;
             s.manager_ui.listening = false;
