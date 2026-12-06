@@ -6,7 +6,7 @@
 //! the provider error, plus the snapshot's age.
 
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Dialog, Kit};
+use rune_kit::{Dialog, Kit, ScrollBar};
 use serde_json::Value;
 
 use crate::app::{self, State};
@@ -337,7 +337,8 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .on_press(|s: &mut State| app::refresh_usage(s)));
     Dialog::new("usage", "Provider usage").open(true).width(760.0).fit()
         .on_close(|s: &mut State| s.usage_open = false)
-        .child(col().w_full().px(16.0).max_h(540.0).scroll(ScrollSpec::default()).child(c))
+        .child(col().w_full().px(16.0).max_h(540.0).scroll(ScrollSpec::default())
+            .child(c).scroll_bar_styled(crate::theme::scroll_style(t)))
         .footer(footer).build(k, layer);
 }
 

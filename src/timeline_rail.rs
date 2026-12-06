@@ -2,9 +2,11 @@
 //! `draw_turn_rail`). The geometry is pure so the rules are tested without a window; `view` draws the rail
 //! from what the timeline measured (`Measure`).
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use rune::{El, Tx, col, el};
+use rune::{Anim, Color, Curve, Easing, Live, Phase, Tx, el};
 
 use crate::app::State;
 use crate::theme::Tokens;
@@ -13,7 +15,25 @@ const MIN_BAND: f32 = 8.0;
 /// How long the scroll bar stays after a scroll, then fades, then goes (theme `scrollbar_visible_ms`, `scrollbar_fade_ms`).
 const VISIBLE: f64 = 1.0;
 const FADE: f64 = 0.4;
-pub const RAIL_W: f32 = 12.0;
+/// The gutter the rail and scroll bar draw in, and its inset from the window edge.
+pub const RAIL_W: f32 = 20.0;
+const RAIL_INSET: f32 = 7.0;
+/// The thumb at rest and under the pointer; fully rounded, centred in the gutter.
+const THUMB: f32 = 6.0;
+const THUMB_HOVER: f32 = 10.0;
+const TRACK: f32 = 4.0;
+/// The rail's visible-range band.
+const BAND: f32 = 10.0;
+/// A tick, and a tick with focus (the current or hovered one).
+const MARK: f32 = 9.0;
+const MARK_ACTIVE: f32 = 12.0;
+const MARK_H: f32 = 3.0;
+/// CSS `transition: width 120ms ease, background-color 120ms ease` for the timeline's own bar and rail.
+const EASE: Anim = Anim::new(Curve::tween(0.12, Easing::EASE));
+const KEPT: usize = 256;
+
+/// A bar or mark width centred in the rail gutter.
+fn across(w: f32) -> f32 { (RAIL_W - w) / 2.0 }
 
 /// What one timeline's layout reported, in window points. Sections are rel. to nothing: `top` of a user row is
 /// its window y, turned into content coordinates against `content_y`.
@@ -75,6 +95,13 @@ pub fn scrub_top(y: f32, track_h: f32, total: f32, view_h: f32) -> Option<f32> {
     Some((line - (view_h / 2.0).floor()).clamp(0.0, total - view_h))
 }
 
+/// One page toward `up` (0.9 of the viewport), clamped to the scrollable range.
+pub fn page_top(offset: f32, up: bool, total: f32, view_h: f32) -> f32 {
+    let max = (total - view_h).max(0.0);
+    let step = (view_h * 0.9).max(MIN_BAND);
+    (if up { offset - step } else { offset + step }).clamp(0.0, max)
+}
+
 /// `#n · first line`, at most 48 characters with an ellipsis (the TUI's tooltip).
 pub fn label(n: u32, text: &str) -> String {
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
@@ -117,8 +144,255 @@ pub fn scroll_bar(m: &Measure, now: f64) -> Option<(f32, f32, f32)> {
     Some((top, thumb, opacity))
 }
 
+fn thumb_fill(t: &Tokens, hovered: bool, dragging: bool) -> Color {
+    if dragging { t.scrollbar.mix(t.muted, 0.55) } else if hovered { t.scrollbar.mix(t.muted, 0.28) } else { t.scrollbar }
+}
+
+fn track_fill(t: &Tokens, hovered: bool, dragging: bool) -> Color {
+    if hovered || dragging { t.scrollbar.alpha(0.24) } else { Color::TRANSPARENT }
+}
+
+fn band_fill(t: &Tokens, hovered: bool) -> Color {
+    t.text.alpha(if hovered { 0.12 } else { 0.10 })
+}
+
+fn band_drag_fill(t: &Tokens) -> Color {
+    t.text.alpha(0.15)
+}
+
+/// What a timeline's bar and rail keep across commits: the presented rects, fills and pointer state.
+struct Motion {
+    thumb: Live<[f32; 4]>,
+    thumb_target: Cell<[f32; 4]>,
+    thumb_fill: Live<Color>,
+    track_fill: Live<Color>,
+    band: Live<[f32; 4]>,
+    band_target: Cell<[f32; 4]>,
+    band_fill: Live<Color>,
+    hovered: Cell<bool>,
+    dragging: Cell<bool>,
+}
+
+thread_local! {
+    static MOTIONS: RefCell<HashMap<(u64, String), Rc<Motion>>> = RefCell::new(HashMap::new());
+}
+
+fn motion(scope: &str) -> Rc<Motion> {
+    let id = (rune::current_runtime_id(), scope.to_owned());
+    MOTIONS.with(|all| {
+        let mut all = all.borrow_mut();
+        if all.len() >= KEPT && !all.contains_key(&id) {
+            all.retain(|_, m| Rc::strong_count(m) > 1);
+            if all.len() >= KEPT { all.clear(); }
+        }
+        all.entry(id).or_insert_with(|| Rc::new(Motion {
+            thumb: Live::new([across(THUMB), 0.0, THUMB, MIN_BAND]),
+            thumb_target: Cell::new([across(THUMB), 0.0, THUMB, MIN_BAND]),
+            thumb_fill: Live::new(Color::TRANSPARENT),
+            track_fill: Live::new(Color::TRANSPARENT),
+            band: Live::new([across(BAND), 0.0, BAND, MIN_BAND]),
+            band_target: Cell::new([across(BAND), 0.0, BAND, MIN_BAND]),
+            band_fill: Live::new(Color::TRANSPARENT),
+            hovered: Cell::new(false),
+            dragging: Cell::new(false),
+        })).clone()
+    })
+}
+
+fn hover_handler(mo: Rc<Motion>, t: Tokens) -> impl Fn(bool, &mut Tx) + 'static {
+    move |inside, tx| {
+        mo.hovered.set(inside);
+        let w = if inside || mo.dragging.get() { THUMB_HOVER } else { THUMB };
+        let mut g = mo.thumb_target.get();
+        g[0] = across(w);
+        g[2] = w;
+        mo.thumb_target.set(g);
+        mo.thumb.set(g);
+        mo.thumb_fill.set(thumb_fill(&t, inside, mo.dragging.get()));
+        mo.track_fill.set(track_fill(&t, inside, mo.dragging.get()));
+        mo.band_fill.set(band_fill(&t, inside));
+        tx.live_only();
+    }
+}
+
+fn thumb_drag(mo: Rc<Motion>, viewport: String, t: Tokens, offset: f32, max: f32, travel: f32, len: f32) -> impl Fn(&mut rune::Drag, &mut Tx) + 'static {
+    move |d, tx| match d.phase {
+        Phase::Down => {
+            mo.dragging.set(true);
+            d.data = offset;
+            let g = [across(THUMB_HOVER), mo.thumb_target.get()[1], THUMB_HOVER, len];
+            mo.thumb_target.set(g);
+            mo.thumb.snap(g);
+            mo.thumb_fill.set(thumb_fill(&t, true, true));
+            mo.track_fill.set(track_fill(&t, true, true));
+            tx.live_only();
+        }
+        Phase::Move => {
+            let scrolled = if max > 0.0 && travel > 0.0 { (d.data + d.dy * max / travel).clamp(0.0, max) } else { 0.0 };
+            let top = if max > 0.0 { travel * scrolled / max } else { 0.0 };
+            let g = [across(THUMB_HOVER), top, THUMB_HOVER, len];
+            mo.thumb_target.set(g);
+            mo.thumb.snap(g);
+            tx.scroll_to_y(viewport.clone(), scrolled);
+        }
+        Phase::Up => {
+            mo.dragging.set(false);
+            let inside = mo.hovered.get();
+            mo.thumb_fill.set(thumb_fill(&t, inside, false));
+            mo.track_fill.set(track_fill(&t, inside, false));
+            mo.band_fill.set(band_fill(&t, inside));
+            tx.live_only();
+        }
+    }
+}
+
+fn track_drag(mo: Rc<Motion>, viewport: String, t: Tokens, offset: f32, max: f32, travel: f32, len: f32, band: bool) -> impl Fn(&mut rune::Drag, &mut Tx) + 'static {
+    move |d, tx| match d.phase {
+        Phase::Down => {
+            mo.dragging.set(true);
+            d.data = offset;
+            let width = if band { BAND } else { THUMB_HOVER };
+            let g = [across(width), mo.thumb_target.get()[1], width, len];
+            if band { mo.band_target.set(g); mo.band.snap(g); mo.band_fill.set(band_drag_fill(&t)); } else { mo.thumb_target.set(g); mo.thumb.snap(g); }
+            mo.thumb_fill.set(thumb_fill(&t, true, true));
+            mo.track_fill.set(track_fill(&t, true, true));
+            tx.live_only();
+        }
+        Phase::Move => {
+            let scrolled = if max > 0.0 && travel > 0.0 { (d.data + d.dy * max / travel).clamp(0.0, max) } else { 0.0 };
+            let top = if max > 0.0 { travel * scrolled / max } else { 0.0 };
+            let width = if band { BAND } else { THUMB_HOVER };
+            let g = [across(width), top, width, len];
+            if band { mo.band_target.set(g); mo.band.snap(g); } else { mo.thumb_target.set(g); mo.thumb.snap(g); }
+            tx.scroll_to_y(viewport.clone(), scrolled);
+        }
+        Phase::Up => {
+            mo.dragging.set(false);
+            let inside = mo.hovered.get();
+            mo.thumb_fill.set(thumb_fill(&t, inside, false));
+            mo.track_fill.set(track_fill(&t, inside, false));
+            mo.band_fill.set(band_fill(&t, inside));
+            tx.live_only();
+        }
+    }
+}
+
+fn page_press(viewport: String, offset: f32, top: f32, len: f32, total: f32, view_h: f32) -> impl Fn(&mut Tx) + 'static {
+    move |tx: &mut Tx| {
+        let y = tx.press_point().map_or(top + len + 1.0, |p| p.y);
+        let up = y < top;
+        if !up && y <= top + len { return; }
+        tx.scroll_to_y(viewport.clone(), page_top(offset, up, total, view_h));
+    }
+}
+
+fn live_rect(el: rune::El, live: Live<[f32; 4]>, reduced: bool) -> rune::El {
+    if reduced { el.live_rect(&live) } else { el.live_rect(live.smooth_with(EASE)) }
+}
+
+fn live_fill(el: rune::El, live: Live<Color>, reduced: bool) -> rune::El {
+    if reduced { el.live_fill(&live) } else { el.live_fill(live.smooth_with(EASE)) }
+}
+
+/// The quiet scroll bar, in place of the rail.
+pub fn bar_el(m: &Measure, scope: &str, t: &Tokens, now: f64, reduced: bool) -> Option<rune::El> {
+    let (top, len, opacity) = scroll_bar(m, now)?;
+    let mo = motion(scope);
+    let (total, view) = (m.content_h, m.view_h);
+    let offset = m.offset();
+    let max = (total - view).max(0.0);
+    let travel = (view - len).max(0.0);
+    let hovered = mo.hovered.get();
+    let dragging = mo.dragging.get();
+    let w = if hovered || dragging { THUMB_HOVER } else { THUMB };
+    let rect = [across(w), top, w, len];
+    mo.thumb_target.set(rect);
+    if !dragging { mo.thumb.set(rect); }
+    mo.thumb_fill.set(thumb_fill(t, hovered, dragging));
+    mo.track_fill.set(track_fill(t, hovered, dragging));
+
+    let track = live_fill(
+        el().key("timeline-scrollbar-track").w(TRACK).pin(None, Some(0.0), Some(across(TRACK)), Some(0.0)).radius(TRACK / 2.0),
+        mo.track_fill.clone(), reduced,
+    );
+    let mut thumb = live_fill(
+        el().key("timeline-scrollbar-thumb").w(THUMB).h(len).absolute(across(THUMB), top).radius(THUMB_HOVER / 2.0)
+            .role("button").label("Scroll bar thumb"),
+        mo.thumb_fill.clone(), reduced,
+    );
+    thumb = live_rect(thumb, mo.thumb.clone(), reduced);
+    thumb = thumb.on_press_tx_any(|_| {}).on_drag_any(thumb_drag(mo.clone(), scope.to_owned(), *t, offset, max, travel, len));
+
+    let press = page_press(scope.to_owned(), offset, top, len, total, view);
+    Some(el().key("timeline-scrollbar").w(RAIL_W).pin(None, Some(0.0), Some(RAIL_INSET), Some(0.0)).opacity(opacity)
+        .role("button").label("Scroll bar")
+        .on_hover_change_any(hover_handler(mo.clone(), *t))
+        .on_press_tx_any(press)
+        .on_drag_any(track_drag(mo, scope.to_owned(), *t, offset, max, travel, len, false))
+        .child(track)
+        .child(thumb))
+}
+
+/// The message rail: a soft visible-range band, rounded marks and the track, drawn over the timeline.
+pub fn rail_el(m: &Measure, rows: &[UserRow], scope: &str, t: &Tokens, reduced: bool) -> Option<rune::El> {
+    let track_h = m.view_h;
+    let rl = layout(rows, m.content_h, m.offset(), m.view_h, track_h)?;
+    let mo = motion(scope);
+    let (total, view) = (m.content_h, m.view_h);
+    let offset = m.offset();
+    let max = (total - view).max(0.0);
+    let travel = (view - rl.band_h).max(0.0);
+    let hovered = mo.hovered.get();
+    let dragging = mo.dragging.get();
+    let band = [across(BAND), rl.band_top, BAND, rl.band_h];
+    mo.band_target.set(band);
+    if !dragging { mo.band.set(band); }
+    if !dragging { mo.band_fill.set(band_fill(t, hovered)); }
+    mo.track_fill.set(track_fill(t, hovered, dragging));
+
+    let track = live_fill(
+        el().key("turn-rail-track").w(TRACK).pin(None, Some(0.0), Some(across(TRACK)), Some(0.0)).radius(TRACK / 2.0),
+        mo.track_fill.clone(), reduced,
+    );
+    let mut band_el = live_fill(
+        el().key("turn-rail-band").w(BAND).h(rl.band_h).absolute(across(BAND), rl.band_top).radius(BAND / 2.0),
+        mo.band_fill.clone(), reduced,
+    );
+    band_el = live_rect(band_el, mo.band.clone(), reduced);
+
+    let mut rail = el().key("turn-rail").w(RAIL_W).pin(None, Some(0.0), Some(RAIL_INSET), Some(0.0))
+        .role("button").label("Message rail")
+        .on_hover_change_any(hover_handler(mo.clone(), *t))
+        .on_press_tx_any(page_press(scope.to_owned(), offset, rl.band_top, rl.band_h, total, view))
+        .on_drag_any(track_drag(mo, scope.to_owned(), *t, offset, max, travel, rl.band_h, true))
+        .child(track)
+        .child(band_el);
+    for mark in rl.marks {
+        let target = mark.key.clone();
+        let viewport = scope.to_owned();
+        let tip = label(mark.n, &mark.text);
+        let color = if mark.seen { t.accent } else { t.muted };
+        let mut tick = el().w(MARK_ACTIVE).h(MARK_H);
+        if mark.seen {
+            tick = tick.child(el().w(MARK_ACTIVE).h(MARK_H).absolute(0.0, 0.0).radius(MARK_H / 2.0).fill(color));
+        } else {
+            tick = tick
+                .child(el().w(MARK).h(MARK_H).absolute(across(MARK), 0.0).radius(MARK_H / 2.0).fill(color))
+                .child(el().w(MARK_ACTIVE).h(MARK_H).absolute(0.0, 0.0).radius(MARK_H / 2.0).fill(color)
+                    .group_opacity(0.0, 1.0).group_motion(EASE, EASE));
+        }
+        rail = rail.child(el().key(format!("rail-mark:{}", mark.key)).w(RAIL_W).h(8.0).pin(None, Some(mark.top), Some(0.0), None)
+            .center_y().justify_center().radius(3.0).fill(Color::TRANSPARENT).hover_fill(t.row_selected.alpha(0.55))
+            .hover_group_pointer().hover_motion(EASE, EASE)
+            .role("button").label(tip.clone()).help(tip)
+            .child(tick)
+            .on_press_tx_any(move |tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone())));
+    }
+    Some(rail)
+}
+
 /// The rail overlay of the timeline `scope` (`viewport` is the scroll viewport's key), if it shows.
-pub fn view(s: &State, scope: &str, viewport: &str, users: &[(String, u32, String)], t: &Tokens) -> Option<El> {
+pub fn view(s: &State, scope: &str, viewport: &str, users: &[(String, u32, String)], t: &Tokens) -> Option<rune::El> {
     if !s.rail_on { return None; }
     let m = s.rail.get(scope)?;
     let rows: Vec<UserRow> = users.iter().filter_map(|(key, n, text)| {
@@ -126,39 +400,21 @@ pub fn view(s: &State, scope: &str, viewport: &str, users: &[(String, u32, Strin
         Some(UserRow { key, n: *n, text, top: y - m.content_y, height: h })
     }).collect();
     if rows.len() < users.len() { return None; }
-    let track = m.view_h;
-    let rl = layout(&rows, m.content_h, m.offset(), m.view_h, track)?;
-    let (total, view_h) = (m.content_h, m.view_h);
-    let vp = viewport.to_owned();
-    let mut rail = el().key("turn-rail").w(RAIL_W).pin(None, Some(0.0), Some(0.0), Some(0.0))
-        .child(col().key("turn-rail-track").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).role("button").label("Message rail")
-            .child(el().w(1.0).pin(None, Some(0.0), Some(0.0), Some(0.0)).fill(t.border))
-            .child(el().key("turn-rail-band").w(4.0).h(rl.band_h).pin(None, Some(rl.band_top), Some(0.0), None).fill(t.scrollbar))
-            .on_drag(move |_: &mut State, d: &mut rune::Drag, tx: &mut Tx| {
-                if let Some(y) = scrub_top(d.y, track, total, view_h) { tx.scroll_to_y(vp.clone(), y); }
-            }));
-    for mark in rl.marks {
-        let target = mark.key.clone();
-        let scope_key = viewport.to_owned();
-        let tip = label(mark.n, &mark.text);
-        rail = rail.child(el().key(format!("rail-mark:{}", mark.key)).w(RAIL_W).h(8.0).pin(None, Some(mark.top), Some(0.0), None).center_y().justify_end()
-            .role("button").label(tip.clone()).help(tip)
-            .child(el().w(8.0).h(3.0).radius(2.0).fill(if mark.seen { t.accent } else { t.muted }))
-            .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(scope_key.clone(), target.clone())));
-    }
-    Some(rail)
+    let _ = viewport;
+    rail_el(m, &rows, scope, t, s.system_reduced_motion.get())
 }
 
 /// The quiet scroll bar, in place of the rail.
-pub fn bar(s: &State, scope: &str, t: &Tokens) -> Option<El> {
+pub fn bar(s: &State, scope: &str, t: &Tokens) -> Option<rune::El> {
     if !s.scrollbar_on { return None; }
-    let (top, h, opacity) = scroll_bar(s.rail.get(scope)?, s.now)?;
-    Some(el().key("timeline-scrollbar").w(4.0).h(h).pin(None, Some(top), Some(0.0), None).radius(2.0).fill(t.scrollbar).opacity(opacity))
+    bar_el(s.rail.get(scope)?, scope, t, s.now, s.system_reduced_motion.get())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rune::{Env, Runtime, ScrollSpec, col};
+    use std::cell::Cell as StdCell;
 
     fn users(tops: &[f32]) -> Vec<UserRow<'static>> {
         tops.iter().enumerate().map(|(i, &top)| UserRow { key: "k", n: i as u32 + 1, text: "t", top, height: 40.0 }).collect()
@@ -206,6 +462,13 @@ mod tests {
     }
 
     #[test]
+    fn track_clicks_page_toward_the_click() {
+        assert_eq!(page_top(100.0, false, 1000.0, 200.0), 280.0);
+        assert_eq!(page_top(100.0, true, 1000.0, 200.0), 0.0);
+        assert_eq!(page_top(790.0, false, 1000.0, 200.0), 800.0);
+    }
+
+    #[test]
     fn labels_use_the_first_line_and_cut_at_48() {
         assert_eq!(label(3, "\n  fix the bug\nmore"), "#3 · fix the bug");
         let l = label(12, &"x".repeat(80));
@@ -222,5 +485,90 @@ mod tests {
         assert_eq!(scroll_bar(&m, 12.0), None);
         let fits = Measure { content_h: 150.0, ..m };
         assert_eq!(scroll_bar(&fits, 10.5), None);
+    }
+
+    struct BarApp {
+        m: Measure,
+        reduced: bool,
+        scroll: Rc<StdCell<f32>>,
+    }
+
+    fn bar_view(s: &BarApp, _: &mut rune::Cx<BarApp>) -> rune::El {
+        let scroll = s.scroll.clone();
+        let bar = bar_el(&s.m, "scroll", crate::theme::tokens(true), 10.5, s.reduced).unwrap();
+        col().size(220.0, 200.0)
+            .child(col().key("scroll").w(200.0).h(200.0).scroll(ScrollSpec::default())
+                .on_scroll_offset(move |p| scroll.set(p.offset[1]))
+                .child(col().w_full().h(1000.0)))
+            .child(bar)
+    }
+
+    fn bar_app() -> BarApp {
+        BarApp {
+            m: Measure { view_y: 0.0, view_h: 200.0, content_y: -100.0, content_h: 1000.0, scrolled_at: 10.0, ..Measure::default() },
+            reduced: false,
+            scroll: Rc::new(StdCell::new(0.0)),
+        }
+    }
+
+    fn key(rt: &Runtime<BarApp>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).expect(key)
+    }
+
+    fn settle(rt: &mut Runtime<BarApp>) {
+        for f in 1..=12 {
+            rt.frame(10.0 + f as f64 / 60.0);
+        }
+    }
+
+    #[test]
+    fn the_bar_thumb_widens_under_the_pointer() {
+        let app = bar_app();
+        let mut rt = Runtime::new(app, bar_view, (220.0, 200.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        let rest = key(&rt, "timeline-scrollbar-thumb").rect;
+        assert!(rest[2] < 7.0, "rest width: {rest:?}");
+        rt.pointer_move(203.0, 100.0);
+        rt.frame(10.0);
+        settle(&mut rt);
+        let hover = key(&rt, "timeline-scrollbar-thumb").rect;
+        assert!(hover[2] > 9.0, "hover width: {hover:?}");
+        assert!(hover[0] < rest[0], "the thumb grows left from its right edge: {rest:?} -> {hover:?}");
+    }
+
+    #[test]
+    fn dragging_the_thumb_moves_it_one_to_one_and_scrolls() {
+        let app = bar_app();
+        let mut rt = Runtime::new(app, bar_view, (220.0, 200.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        let thumb = key(&rt, "timeline-scrollbar-thumb").rect;
+        let (x, y) = (thumb[0] + thumb[2] / 2.0, thumb[1] + thumb[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(10.0);
+        rt.pointer_move(x, y + 40.0);
+        rt.frame(10.0 + 1.0 / 60.0);
+        let moved = key(&rt, "timeline-scrollbar-thumb").rect;
+        assert!(moved[1] > thumb[1] + 30.0, "thumb followed the pointer: {thumb:?} -> {moved:?}");
+        // 40 pt down the 160 pt travel is 200 pt of the 800 pt range, from 100 to 300.
+        assert!((rt.state.scroll.get() - 300.0).abs() < 1.0, "scroll: {}", rt.state.scroll.get());
+        rt.pointer_up(x, y + 40.0);
+        rt.frame(10.0 + 2.0 / 60.0);
+    }
+
+    #[test]
+    fn clicking_the_track_pages_toward_the_click() {
+        let app = bar_app();
+        let mut rt = Runtime::new(app, bar_view, (220.0, 200.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        // The thumb starts at 20 and is 40 long; a press below it pages down.
+        rt.pointer_move(203.0, 150.0);
+        rt.pointer_down(203.0, 150.0);
+        rt.pointer_up(203.0, 150.0);
+        rt.frame(10.0 + 1.0 / 60.0);
+        assert!((rt.state.scroll.get() - 280.0).abs() < 1.0, "scroll: {}", rt.state.scroll.get());
     }
 }

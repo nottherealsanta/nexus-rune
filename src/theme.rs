@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use rune::color::hex;
 use rune::{Color, TextStyle};
-use rune_kit::{Kit, MarkdownStyle, TextAreaMetrics};
+use rune_kit::{Kit, MarkdownStyle, ScrollBarStyle, TextAreaMetrics};
 
 #[derive(Clone, Copy)]
 pub struct Tokens {
@@ -112,6 +112,18 @@ pub fn kit(dark: bool) -> &'static Kit {
         k.ty.ui_medium = TextStyle::new(14.0, 500.0).lh(20.0);
         k
     })
+}
+
+/// The timeline's scroll bar look, for rune-kit scroll views elsewhere: a 6 pt fully rounded thumb
+/// that widens to 10 pt under the pointer, with a faint track that only appears on hover.
+pub fn scroll_style(t: &Tokens) -> ScrollBarStyle {
+    ScrollBarStyle::from_kit(kit(true))
+        .width(6.0)
+        .hover_width(10.0)
+        .thumb(t.scrollbar)
+        .thumb_hover(t.scrollbar.mix(t.muted, 0.28))
+        .thumb_press(t.scrollbar.mix(t.muted, 0.55))
+        .track_hover(t.scrollbar.alpha(0.24))
 }
 
 /// The kit with NSH's composer text (16 on a 24 line), for the composer's text area.

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Dialog, Kit, Spinner, TextInput};
+use rune_kit::{Dialog, Kit, ScrollBar, Spinner, TextInput};
 use serde_json::Value;
 
 use crate::app::{self, State};
@@ -239,7 +239,7 @@ pub fn files_pane(s: &State, t: &Tokens) -> El {
             }
         }
     }
-    col().key("list").w_full().h_full().scroll(ScrollSpec::default()).focusable(true).child(list)
+    col().key("list").w_full().h_full().scroll(ScrollSpec::default()).focusable(true).child(list).scroll_bar_styled(crate::theme::scroll_style(t))
 }
 
 fn walk<'a>(f: &'a Files, dir: &str, depth: usize, out: &mut Vec<(String, usize, &'a FileEntry)>) {
@@ -413,7 +413,7 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
             }
         }
     }
-    col().key("list").w_full().h_full().scroll(ScrollSpec::default()).focusable(true).child(c)
+    col().key("list").w_full().h_full().scroll(ScrollSpec::default()).focusable(true).child(c).scroll_bar_styled(crate::theme::scroll_style(t))
 }
 
 #[cfg(test)]
