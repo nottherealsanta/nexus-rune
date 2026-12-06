@@ -30,6 +30,8 @@ pub struct DictationFx {
     fixture_level: Option<f32>,
     #[cfg(debug_assertions)]
     fixture_decode_pending: bool,
+    #[cfg(debug_assertions)]
+    fixture_images: usize,
 }
 
 struct DictationDecode {
@@ -47,6 +49,10 @@ fn reduced_motion(s: &State) -> bool {
 
 /// Called from the app's existing poll; wakes only while an effect is visible.
 pub fn poll_dictation_fx(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(debug_assertions)]
+    if s.dictation_fx.fixture_images > 0 && s.model.view.is_some() {
+        for _ in 0..std::mem::take(&mut s.dictation_fx.fixture_images) { add_image(s, String::new(), "image/png", &[0x89, b'P', b'N', b'G']); }
+    }
     #[cfg(debug_assertions)]
     if s.dictation_fx.fixture_decode_pending && s.model.view.is_some() {
         s.dictation_fx.fixture_decode_pending = false;
@@ -92,6 +98,7 @@ fn fixture_listening(_: &DictationFx) -> bool { false }
 /// Seed deterministic headless screenshots without requesting a real microphone.
 #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
 pub fn dictation_test_fixture(s: &mut State) {
+    if let Ok(n) = std::env::var("NEXUS_RUNE_IMAGES_TEST") { s.dictation_fx.fixture_images = n.parse().unwrap_or(1); }
     match std::env::var("NEXUS_RUNE_DICTATION_FX_TEST").as_deref() {
         Ok("listening") => s.dictation_fx.fixture_level = Some(0.65),
         Ok("silence") => s.dictation_fx.fixture_level = Some(0.0),
@@ -228,11 +235,31 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
-fn add_image(s: &mut State, name: String, mime: &str, bytes: &[u8]) {
+fn image_name(n: usize) -> String { format!("Image {}", (b'A' + (n % 26) as u8) as char) }
+
+fn add_image(s: &mut State, _name: String, mime: &str, bytes: &[u8]) {
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES { s.notice = Some("Images must be at most 8 MiB".into()); return; }
+    if s.images.len() >= 8 { s.notice = Some("At most eight images per message".into()); return; }
     let id = format!("img{}", s.images.len() + 1 + s.images.iter().map(|i| i.id.len()).sum::<usize>());
     let preview = s.image_cache.as_ref().map(|cache| cache.load(bytes));
+    let name = image_name(s.images.len());
+    s.draft.insert(&format!("[{name}]"));
     s.images.push(Image { id, name, data_url: format!("data:{mime};base64,{}", base64(bytes)), preview });
+}
+
+/// Remove an attachment and its `[Image X]` marker, then rename the rest in order and rewrite their
+/// markers: Core labels images by attachment order, so a gap would make the draft's letters lie.
+pub fn remove_image(s: &mut State, id: &str) {
+    let Some(at) = s.images.iter().position(|i| i.id == id) else { return };
+    let mut text = s.draft.text.replacen(&format!("[{}]", s.images[at].name), "", 1);
+    let old: Vec<String> = s.images.iter().map(|i| i.name.clone()).collect();
+    s.images.remove(at);
+    for (n, image) in s.images.iter_mut().enumerate().skip(at) {
+        let (from, to) = (format!("[{}]", old[n + 1]), image_name(n));
+        text = text.replacen(&from, &format!("[{to}]"), 1);
+        image.name = to;
+    }
+    if text != s.draft.text { s.draft.replace_text(text); }
 }
 
 /// A paste into the composer: an image becomes an attachment, a long text a marker.
@@ -974,7 +1001,7 @@ pub fn attachments(s: &State, t: &Tokens) -> Option<El> {
         thumb = thumb.child(el().key("remove").size(20.0, 20.0).radius(3.0).center().role("button").label("Remove image")
             .fill(t.raised).hover_fill(t.hover)
             .child(icon(&ic::X, 11.0).color(t.muted))
-            .on_press({ let id = id.clone(); move |s: &mut State| s.images.retain(|i| i.id != id) }));
+            .on_press({ let id = id.clone(); move |s: &mut State| remove_image(s, &id) }));
         r = r.child(tile.child(thumb)
             .child(text(img.name.clone()).font(META).color(t.secondary).truncate()));
     }

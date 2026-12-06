@@ -255,6 +255,10 @@ fn resources_body(path: &str, d: &Deleted) -> Option<String> {
     };
     match path.split('?').next() {
         Some("/api/terminal") => Some(r#"[{"id":"t1","name":"Terminal","project_id":"p1","workspace":"/tmp/nexus-rune-smoke","status":"running","rows":24,"cols":80}]"#.into()),
+        Some("/api/snapshot") => Some(format!(
+            r#"{{"watermark":{{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0}},
+                "projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}}],
+                "sessions":[{SESSION},{{"id":"s2","project_id":"p1","title":"Scout child","agent":"scout","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":41.0,"updated":49.0,"archived":false,"parent_id":"s1","parent_call_id":"call1","directory":"/tmp/nexus-rune-smoke"}}],"running":[],"approvals":[],"questions":[]}}"#)),
         Some("/api/kernel") => Some(serde_json::json!(keep(vec![
             serde_json::json!({"id":"k1","created_by":"s1","users":["s1"],"busy":false,"cell_count":2,"created":1.0,
              "variables":[{"name":"x","type":"int","repr":"1"}]}),
@@ -1045,6 +1049,7 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     if name == "dictation-fx-listening-light" { cmd.args(["--theme", "light"]); }
     if name == "dictation-fx-silence" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "silence").args(["--theme", "light"]); }
     if name == "dictation-fx-text" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "text").args(["--theme", "light"]); }
+    if name.starts_with("images-") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
     if name.starts_with("dictation-fx-decode") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "decode"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
@@ -2500,4 +2505,45 @@ fn stop_speaking_calls_core_and_clears_the_notice() {
     let r = run_client("speak-stop", "1200x800", Some("s1"), Some(script), "5");
     assert!(r.log.iter().any(|l| l == "POST /api/voice/speak/stop"), "{:?}", r.log);
     assert!(!r.texts().iter().any(|x| x.contains("Speaking…")), "{:?}", r.texts());
+}
+
+fn rect(r: &Run, key: &str) -> [f64; 4] {
+    let e = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key)).unwrap_or_else(|| panic!("missing {key}"));
+    let v: Vec<f64> = e["rect"].as_array().expect("rect").iter().map(|n| n.as_f64().unwrap()).collect();
+    [v[0], v[1], v[2], v[3]]
+}
+
+#[test]
+fn pasted_images_show_markers_in_the_draft_and_removal_renames_the_rest() {
+    let sent = |name: &str, script: &str| {
+        let r = run_client(name, "1200x800", Some("s1"), Some(script), "3.2");
+        assert!(r.keyed("attachments"), "no attachment strip");
+        r.log.iter().find(|l| l.starts_with("PROMPT_BODY ")).cloned().unwrap_or_else(|| panic!("nothing sent: {:?}", r.log))
+    };
+    let both = sent("images-two", r#"[{"t":2.7,"type":"tap","key":"send"}]"#);
+    assert!(both.contains("[Image A][Image B]") && both.contains("Image B"), "markers or images missing: {both}");
+    let one = sent("images-remove", r#"[{"t":1.5,"type":"tap","key":"remove"},{"t":2.7,"type":"tap","key":"send"}]"#);
+    assert!(one.contains("[Image A]") && !one.contains("[Image B]") && !one.contains("Image B"), "removal did not rename: {one}");
+}
+
+#[test]
+fn location_chips_are_vertically_centred_on_the_line() {
+    let r = run_client("resource-centre", "1200x800", Some("s1"), None, "3.5");
+    let place = rect(&r, "place");
+    for key in ["location-resources", "location-background-shell", "location-browser-tabs", "location-subagents"] {
+        let c = rect(&r, key);
+        let (chip_mid, line_mid) = (c[1] + c[3] / 2.0, place[1] + place[3] / 2.0);
+        assert!((chip_mid - line_mid).abs() <= 1.0, "{key} centre {chip_mid} vs line {line_mid}");
+    }
+}
+
+#[test]
+fn the_subagents_chip_counts_children_and_opens_the_list() {
+    let r = run_client("resource-subagents", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"}]"#), "3.5");
+    assert!(r.texts().iter().any(|x| *x == "1 subagent"), "{:?}", r.texts());
+    assert!(r.keyed("resource-subagent-s2"), "the child is not listed");
+    assert!(r.texts().iter().any(|x| x.starts_with("Subagents (1)")));
+    let r = run_client("resource-subagents-open", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"},{"t":2.6,"type":"tap","key":"resource-subagent-s2"}]"#), "4");
+    assert!(!r.keyed("resources-list"), "the list stays open");
+    assert!(r.texts().iter().any(|x| *x == "Scout child"), "the child did not open: {:?}", r.texts());
 }

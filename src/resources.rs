@@ -45,15 +45,17 @@ pub enum Kind {
     Kernels,
     Shells,
     Browser,
+    Subagents,
 }
 
 impl Kind {
     pub fn title(self) -> &'static str {
-        match self { Kind::All => "Kernels, shells and browser tabs", Kind::Kernels => "Kernels", Kind::Shells => "Shells", Kind::Browser => "Browser tabs" }
+        match self { Kind::All => "Kernels, shells and browser tabs", Kind::Kernels => "Kernels", Kind::Shells => "Shells", Kind::Browser => "Browser tabs", Kind::Subagents => "Subagents" }
     }
     pub fn kernels(self) -> bool { matches!(self, Kind::All | Kind::Kernels) }
     pub fn jobs(self) -> bool { matches!(self, Kind::All | Kind::Shells) }
     pub fn tabs(self) -> bool { matches!(self, Kind::All | Kind::Browser) }
+    pub fn subagents(self) -> bool { self == Kind::Subagents }
 }
 
 /// How often a shown browser tab's screenshot is captured (NSH's `PREVIEW_MS`).
@@ -133,6 +135,11 @@ pub fn view_tabs(s: &State) -> Vec<&BrowserTab> {
     s.resources.tabs.iter().filter(|t| in_tree(&s.model, s.model.selected(), &t.session)).collect()
 }
 
+/// The viewed session's child sessions (running and done), oldest first, for the subagents chip and list.
+pub fn view_children(s: &State) -> Vec<&crate::model::Session> {
+    s.model.selected().map_or_else(Vec::new, |id| s.model.children_of(id))
+}
+
 /// `(live kernels, running shells, browser tabs)` for the location line's counts.
 pub fn counts(s: &State) -> (usize, usize, usize) {
     let running = view_jobs(s).iter().filter(|j| j.get("status").and_then(Value::as_str) == Some("running")).count();
@@ -147,7 +154,11 @@ pub fn lenses(s: &State) -> (usize, usize, usize) {
     (k, j, t)
 }
 
-pub fn total(s: &State) -> usize { let (k, j, t) = lenses(s); k + j + t }
+pub fn total(s: &State) -> usize {
+    if s.resources.kind.subagents() { return view_children(s).len(); }
+    let (k, j, t) = lenses(s);
+    k + j + t
+}
 
 pub fn load(s: &mut State) {
     s.resources.last_load = Some(s.now);

@@ -26,6 +26,10 @@ pub fn indicators(s: &State, t: &Tokens) -> El {
     if kernels > 0 { line = line.child(chip("kernel".into(), "location-resources", t, Kind::Kernels)); }
     if shells > 0 { line = line.child(chip(format!("{shells} shell"), "location-background-shell", t, Kind::Shells)); }
     if tabs > 0 { line = line.child(chip(format!("{tabs} {}", if tabs == 1 { "tab" } else { "tabs" }), "location-browser-tabs", t, Kind::Browser)); }
+    let children = resources::view_children(s).len();
+    if children > 0 {
+        line = line.child(chip(format!("{children} {}", if children == 1 { "subagent" } else { "subagents" }), "location-subagents", t, Kind::Subagents));
+    }
     let terminals = s.resources.terminal_shells;
     if terminals > 0 {
         let label = format!("{terminals} terminal shell");
@@ -48,6 +52,11 @@ fn key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
         Key::Escape => { resources::close(s); true }
         Key::Down => { s.resources.selected = (s.resources.selected + 1).min(n.saturating_sub(1)); true }
         Key::Up => { s.resources.selected = s.resources.selected.saturating_sub(1); true }
+        Key::Enter if s.resources.kind.subagents() => {
+            let id = resources::view_children(s).get(s.resources.selected).map(|c| c.id.clone());
+            if let Some(id) = id { resources::close(s); crate::app::open_session(s, id); }
+            true
+        }
         Key::Enter => { let i = s.resources.selected; resources::toggle_expanded(s, i); true }
         Key::Text(k) if !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd && k == "f" => {
             if let Some(id) = resources::selected_tab(s) { resources::front(s, &id); }
@@ -102,7 +111,8 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let kernels = if kind.kernels() { resources::view_kernels(s) } else { Vec::new() };
     let jobs = if kind.jobs() { resources::view_jobs(s) } else { Vec::new() };
     let tabs = if kind.tabs() { resources::view_tabs(s) } else { Vec::new() };
-    let total = kernels.len() + jobs.len() + tabs.len();
+    let children = if kind.subagents() { resources::view_children(s) } else { Vec::new() };
+    let total = kernels.len() + jobs.len() + tabs.len() + children.len();
     let selected = s.resources.selected.min(total.saturating_sub(1));
     let mut list = col().w_full().gap(2.0);
     if let Some(e) = &s.resources.error { list = list.child(text(format!("Could not refresh: {e}")).font(BASE).color(t.error).py(6.0)); }
@@ -153,6 +163,22 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         if i + kernels.len() == selected { r = r.fill(t.row_selected); } else { r = r.hover_fill(t.hover); }
         list = list.child(r);
     }
+    if kind.subagents() {
+        list = list.child(text(format!("Subagents ({})", children.len())).font(BASE_MED).color(t.secondary).pt(6.0).pb(2.0).key("resources-subagents-head"));
+    }
+    for (i, child) in children.iter().enumerate() {
+        let id = child.id.clone();
+        let title = if child.title.trim().is_empty() { child.id.clone() } else { child.title.clone() };
+        let color = match child.status.as_str() { "running" => t.info, "error" | "failed" => t.error, "waiting" => t.warning, _ => t.muted };
+        let mut r = row().key(format!("resource-subagent-{id}")).w_full().min_h(32.0).px(10.0).gap(8.0).center_y().radius(3.0)
+            .role("button").label(format!("Subagent {title}"))
+            .child(text(title).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text(child.status.clone()).font(META).color(color))
+            .child(text(child.agent.clone()).font(META).color(t.muted))
+            .on_press(move |s: &mut State| { resources::close(s); crate::app::open_session(s, id.clone()); });
+        if i == selected { r = r.fill(t.row_selected); } else { r = r.hover_fill(t.hover); }
+        list = list.child(r);
+    }
     if kind.tabs() {
         list = list.child(text(format!("Browser tabs ({})", tabs.len())).font(BASE_MED).color(t.secondary).pt(8.0).pb(2.0).key("resources-tabs-head"));
         if tabs.is_empty() { list = list.child(text("No browser tabs.").font(BASE).color(t.muted).py(4.0)); }
@@ -192,7 +218,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         list = list.child(details);
     }
     let mut hints = Vec::new();
-    if total > 0 { hints.extend(["↑↓ move", "enter details"]); }
+    if total > 0 { hints.extend(["↑↓ move", if kind.subagents() { "enter open" } else { "enter details" }]); }
     if !jobs.is_empty() { hints.push("s stop"); }
     if !tabs.is_empty() { hints.extend(["x close tab", "f front"]); }
     hints.push("esc close");

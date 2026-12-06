@@ -249,7 +249,7 @@ const DESKTOP_PREFIXES: &[&str] = &["terminal.", "inspector.", "editor.", "git."
 const DESKTOP_IDS: &[&str] = &[
     "app.open_inspector", "session.open_inspector", "app.onboarding", "onboarding.back", "app.usage", "app.help_keys", "palette.open",
     "sidebar.left.toggle", "sidebar.right.toggle", "sidebar.tab.sessions", "sidebar.tab.files", "sidebar.tab.git", "sidebar.focus",
-    "session.worktrees", "session.worktree_info", "session.worktree.integrate", "session.resources", "session.change_directory", "session.wire_toggle",
+    "session.worktrees", "session.worktree_info", "session.worktree.integrate", "session.resources", "session.subagents", "session.change_directory", "session.wire_toggle",
     "session.tab_close", "session.tab_next", "session.tab_prev", "session.export", "session.copy_id", "session.switch", "session.search",
     "project.overview", "project.move_up", "project.move_down", "project.status.current", "project.status.passive",
     "project.status.inactive", "project.remove", "project.add",
