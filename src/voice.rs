@@ -14,10 +14,19 @@ pub enum CaptureOwner { Dictation, Manager }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CaptureTicket { owner: CaptureOwner, seq: u64 }
 
+/// The speech model's download, from `voice.progress` (`model`/`target` `stt`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Download {
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+}
+
 /// Voice model state (`GET /api/voice`) and the microphone while recording.
 #[derive(Default)]
 pub struct Voice {
     pub models: Option<Value>,
+    /// An in-flight speech model download, shown under the composer instead of the activity rule.
+    pub download: Option<Download>,
     /// Dictation's recording, installed by `start_capture` (native) or its permission answer (browser).
     pub recording: Option<Recorder>,
     /// A capture request waiting for the browser's permission answer.
@@ -62,6 +71,22 @@ pub fn event_cue(ty: &str, has_session: bool, was_busy: bool, now_busy: bool, ph
     if has_session && matches!(ty, "permission.asked" | "question.asked") || ty == "automation.notified" && !phone {
         Some(Cue::Input)
     } else if was_busy && !now_busy { Some(Cue::Finished) } else { None }
+}
+
+/// Track a `voice.progress` event (the speech model's download); other targets are ignored.
+pub fn apply_progress(s: &mut crate::app::State, data: &Value) {
+    let target = data.get("target").and_then(Value::as_str)
+        .or_else(|| data.get("model").and_then(Value::as_str));
+    if target != Some("stt") { return; }
+    match data["state"].as_str().unwrap_or("downloading") {
+        "downloading" => {
+            s.voice.download = Some(Download {
+                bytes_done: data["bytes_done"].as_u64().unwrap_or(0),
+                bytes_total: data["bytes_total"].as_u64().unwrap_or(0),
+            });
+        }
+        _ => s.voice.download = None,
+    }
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]

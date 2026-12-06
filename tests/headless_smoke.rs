@@ -236,6 +236,26 @@ fn layout_worktree_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+fn activity_body(used: u64, busy: bool, path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/snapshot") => {
+            let mut value: serde_json::Value = serde_json::from_str(&body(path, d)?).ok()?;
+            if busy {
+                value["running"] = serde_json::json!([{"session_id": "s1"}]);
+                if let Some(session) = value["sessions"].as_array_mut().and_then(|s| s.first_mut()) {
+                    session["status"] = serde_json::json!("busy");
+                }
+            }
+            Some(value.to_string())
+        }
+        Some("/api/session/s1/context") => Some(serde_json::json!({"used": used, "window": 1_050_000}).to_string()),
+        _ => body(path, d),
+    }
+}
+fn activity_low_body(path: &str, d: &Deleted) -> Option<String> { activity_body(115_500, false, path, d) }
+fn activity_high_body(path: &str, d: &Deleted) -> Option<String> { activity_body(840_000, false, path, d) }
+fn activity_busy_body(path: &str, d: &Deleted) -> Option<String> { activity_body(115_500, true, path, d) }
+
 fn image_timeline_body(path: &str, d: &Deleted) -> Option<String> {
     if path.split('?').next() == Some("/api/session/s1/open") {
         return Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(), "messages":[
@@ -808,6 +828,40 @@ fn composer_history_search_opens_with_the_projects_prompts() {
     assert!(r.texts().contains(&"older prompt"), "the prompt history is missing: {:?}; requests: {:?}", r.texts(), r.log);
 }
 
+fn activity_rect(r: &Run, key: &str) -> [f64; 4] {
+    let element = r.elements.iter().find(|e| e["key"] == key).unwrap_or_else(|| {
+        let keys: Vec<&str> = r.elements.iter().filter_map(|e| e["key"].as_str()).filter(|k| k.starts_with("activity")).collect();
+        panic!("missing {key}; activity keys: {keys:?}")
+    });
+    let rect = element["rect"].as_array().expect("rect");
+    [rect[0].as_f64().unwrap(), rect[1].as_f64().unwrap(), rect[2].as_f64().unwrap(), rect[3].as_f64().unwrap()]
+}
+
+#[test]
+fn activity_bar_fills_in_proportion_to_context_usage() {
+    for (name, expected) in [("activity-low", 0.11), ("activity-high", 0.8)] {
+        let r = run_client(name, "1200x800", Some("s1"), None, "2");
+        let rule = activity_rect(&r, "activity-rule")[2];
+        let fill = activity_rect(&r, "activity-fill")[2];
+        let share = fill / rule;
+        assert!((share - expected).abs() < 0.02, "{name}: fill {fill} of {rule} is {share}, wanted {expected}");
+        let help = r.elements.iter().find(|e| e["key"] == "activity").and_then(|e| e["help"].as_str()).expect("usage tooltip");
+        assert!(help.contains("Context:"), "{name}: tooltip is {help:?}");
+    }
+}
+
+#[test]
+fn activity_bar_shows_a_busy_segment_at_two_times() {
+    let early = run_client("activity-busy", "1200x800", Some("s1"), None, "2");
+    let late = run_client("activity-busy-late", "1200x800", Some("s1"), None, "2.75");
+    let rule = activity_rect(&early, "activity-rule")[2];
+    let segment = activity_rect(&early, "activity-segment");
+    assert!((segment[2] / rule - 0.2).abs() < 0.02, "segment is {} of {rule}", segment[2]);
+    assert!(!early.keyed("activity-fill"), "busy shows a context fill as well");
+    let moved = (segment[0] - activity_rect(&late, "activity-segment")[0]).abs();
+    assert!(moved > rule * 0.1, "segment did not move between the two times: {moved} px of {rule}");
+}
+
 // --------------------------------------------------------------------------------------------- phone
 
 const PHONE_SESSIONS: &str = r#"[
@@ -978,7 +1032,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");

@@ -1182,7 +1182,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         let word = since.map_or("Working".to_owned(), |at| format!("Working · {}", fmt::duration((s.now - at).max(0.0))));
         line = line.child(text(word).font(MONO).color(t.secondary).key("working"));
     }
-    col().w_full().child(card).child(line)
+    col().w_full().child(card).child(line).child(crate::activity::bar(s, id, &agent, t))
 }
 
 // ------------------------------------------------------------------------------- right sidebar
