@@ -39,6 +39,9 @@ pub struct CatalogModel {
     pub efforts: Vec<String>,
     /// An external worker's model: subagents only.
     pub zmx: bool,
+    pub input_cost: Option<f64>,
+    pub output_cost: Option<f64>,
+    pub cache_read_cost: Option<f64>,
 }
 
 pub struct State {
@@ -64,6 +67,10 @@ pub struct State {
     pub browser: crate::browser_ui::BrowserUi,
     /// Project rail hover card state and 120 ms / 3 s timers (`rail_hover`).
     pub rail_hover: crate::rail_hover::RailHover,
+    /// Rail `Provider usage` button hover preview (`rail_hover::UsageHover`).
+    pub usage_hover: crate::rail_hover::UsageHover,
+    /// Desktop sessions sidebar inline title filter (`sidebar_query`).
+    pub sidebar_query: TextEdit,
     /// The read-only session inspector and its inline search and event-type filters.
     pub inspector: Option<crate::inspector::Inspector>,
     pub projects_overview: Option<crate::projects_overview::Overview>,
@@ -236,6 +243,8 @@ impl State {
             resources: Default::default(),
             browser: Default::default(),
             rail_hover: Default::default(),
+            usage_hover: Default::default(),
+            sidebar_query: TextEdit::new(""),
             inspector: None,
             projects_overview: None,
             onboarding: Default::default(),
@@ -406,6 +415,7 @@ pub fn start(s: &mut State) {
 pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let activity = crate::activity::poll(s, clock, tx);
     let rail_hover = s.rail_hover.poll(clock, tx);
+    let usage_hover = s.usage_hover.poll(clock, tx);
     crate::settings::save_changed_prefs(s);
     crate::layout_store::save(s);
     crate::draft_context::ensure(s);
@@ -422,7 +432,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     if n.floor() != s.now.floor() { s.now = n; crate::settings::poll_provider(s); return true; }
-    dictation_changed || activity || rail_hover
+    dictation_changed || activity || rail_hover || usage_hover
 }
 
 pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
@@ -554,7 +564,13 @@ fn fetch_catalog(s: &mut State, notice: bool) {
             let context = m.get("context").and_then(Value::as_u64).unwrap_or(0);
             let efforts = m["efforts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
             let zmx = m.get("zmx").is_some_and(|z| !z.is_null() && z != &Value::Bool(false));
-            s.catalog.insert(r.to_owned(), CatalogModel { name, provider, context, efforts, zmx });
+            let cost = |k: &str| m.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+            s.catalog.insert(r.to_owned(), CatalogModel {
+                name, provider, context, efforts, zmx,
+                input_cost: cost("input_cost"),
+                output_cost: cost("output_cost"),
+                cache_read_cost: cost("cache_read_cost"),
+            });
             s.catalog_order.push(r.to_owned());
         }
         if notice { s.notice = Some("Model catalog refreshed.".into()); }

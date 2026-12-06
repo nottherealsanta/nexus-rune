@@ -217,7 +217,7 @@ const IMPLEMENTED: &[&str] = &[
     "session.new", "session.switch", "session.search", "session.tab_close", "layout.tab_close", "session.tab_next",
     "session.tab_prev", "session.rename", "session.archive", "session.unarchive", "session.delete", "session.copy_id",
     "session.interrupt", "session.continue", "session.speak", "session.speak_stop", "model.change", "model.effort", "agent.change", "agent.cycle",
-    "sessions.archived_filter", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
+    "sessions.archived_filter", "sessions.scope_toggle", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
     "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
     "session.jump_latest", "copy.final_message", "overlay.close", "turn.prev", "turn.next", "turn.unfold_all", "turn.load_older",
     "session.resources", "session.subagents",
@@ -379,6 +379,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "agent.change" => pickers::open(s, Kind::Agent, tx),
         "agent.cycle" => pickers::cycle_agent(s),
         "sessions.archived_filter" => { s.show_archived = !s.show_archived; s.model.bump(); }
+        "sessions.scope_toggle" => { s.phone.all_projects = !s.phone.all_projects; s.model.bump(); }
         "sessions.automation_filter" => { s.show_automation_runs = !s.show_automation_runs; s.model.bump(); }
         "timeline.detail_cycle" => {
             let next = match s.detail.as_str() { "low" => "medium", "medium" => "high", _ => "low" };

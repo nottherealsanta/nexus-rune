@@ -1334,7 +1334,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -3559,4 +3559,123 @@ fn browser_download_and_clear_commands_confirm_and_post_to_core() {
     ]"#;
     let downloaded = run_client("browser-chip-download", "1280x800", Some("s1"), Some(dl_script), "4.0");
     assert!(downloaded.log.iter().any(|l| l == "BROWSER_BODY /api/browser/install {}"), "download: {:?}", downloaded.log);
+}
+
+fn right_info_body(path: &str, d: &Deleted) -> Option<String> {
+    let ses = serde_json::json!({
+        "id":"s1","project_id":"p1","title":"Right info session","agent":"build",
+        "model":"copilot/gpt-6-luna","model_source":"session","effort":"high",
+        "tools":["read","bash","edit","grep"],"disabled_tools":["bash"],
+        "status":"idle","revision":1,"created":100.0,"updated":200.0,"archived":false
+    });
+    let child_run = serde_json::json!({
+        "id":"c1","project_id":"p1","parent_id":"s1","title":"Child run","agent":"scout",
+        "model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":110.0,"updated":150.0,"archived":false
+    });
+    let child_fail = serde_json::json!({
+        "id":"c2","project_id":"p1","parent_id":"s1","title":"Child fail","agent":"scout",
+        "model":"copilot/gpt-6-luna","status":"failed","revision":1,"created":120.0,"updated":160.0,"archived":false
+    });
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark":{"generation":"log_right","head":1,"head_cursor":"log_right:1","floor":0},
+            "projects":[{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}],
+            "sessions":[ses, child_run, child_fail],
+            "running":[{"session_id":"c1"}],"approvals":[],"questions":[]
+        }).to_string()),
+        Some("/api/model") => Some(serde_json::json!({"models":[{
+            "ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":200_000,
+            "efforts":["low","medium","high"],"input_cost":3.0,"output_cost":15.0,"cache_read_cost":0.3
+        }]}).to_string()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session": ses,
+            "messages":[
+                {"id":"u1","seq":1,"role":"user","created":100.0,"parts":[{"type":"text","text":"hi"}]},
+                {"id":"a1","seq":2,"role":"assistant","created":105.0,"parts":[{"type":"text","text":"ok"}]}
+            ],
+            "messages_more":false,
+            "turns":[
+                {"id":"t1","status":"completed","started":101.0,"finished":105.0,"start_seq":1,"requests":[
+                    {"model":"copilot/gpt-6-luna","usage":{"input":100_000,"cached":20_000,"output":2_000,"reasoning":0},"status":"done"},
+                    {"model":"copilot/gpt-6-luna","usage":null,"status":"done"}
+                ]}
+            ],
+            "usage":{"since":200.0,"models":{"copilot/gpt-6-luna":{"requests":2,"input":100_000,"cached":20_000,"output":2_000,"reasoning":0}}},
+            "starting":null
+        }).to_string()),
+        Some("/api/session/s1/context") => Some(r#"{"used":100000,"window":200000}"#.into()),
+        _ => body(path, d),
+    }
+}
+
+fn sidebar_scope_body(path: &str, d: &Deleted) -> Option<String> {
+    let s1 = serde_json::json!({"id":"s1","project_id":"p1","title":"Alpha task","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":10.0,"archived":false});
+    let s2 = serde_json::json!({"id":"s2","project_id":"p2","title":"Beta task","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":2.0,"updated":20.0,"archived":false});
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark":{"generation":"log_scope","head":1,"head_cursor":"log_scope:1","floor":0},
+            "projects":[
+                {"id":"p1","name":"One","path":"/tmp/one","position":0,"status":"current","created":1.0},
+                {"id":"p2","name":"Two","path":"/tmp/two","position":1,"status":"current","created":2.0}
+            ],
+            "sessions":[s1, s2],"running":[],"approvals":[],"questions":[]
+        }).to_string()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session": s1, "messages": [], "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        _ => body(path, d),
+    }
+}
+
+#[test]
+fn right_sidebar_session_info_matches_nsh_fields() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"right"}]"#;
+    let r = run_client("right-info-open", "1400x900", Some("s1"), Some(script), "2.3");
+    assert!(r.keyed("copy-session-id"), "missing copy-session-id button");
+    assert!(r.keyed("session-context"), "missing ContextBar");
+    assert!(r.keyed("usage-since"), "missing Totals since note: {:?}", r.texts());
+    assert!(r.keyed("usage-unknown"), "missing unknown requests note: {:?}", r.texts());
+    let texts = r.texts();
+    for expected in [
+        "copilot/gpt-6-luna (session)",
+        "3 on · 1 off",
+        "2 (1 running, 1 failed)",
+        "50%",
+        "$0.28",
+    ] {
+        assert!(texts.contains(&expected), "missing {expected:?} in {texts:?}");
+    }
+    assert!(texts.iter().any(|t| t.contains("1 request reported no usage")), "{texts:?}");
+}
+
+#[test]
+fn rail_usage_button_previews_cached_usage_on_hover() {
+    let probe = run_client("usage-hover-probe", "1280x800", Some("s1"), None, "1.6");
+    let btn = el_with_key(&probe, "Provider usage").expect("Provider usage rail button");
+    let x = btn["rect"][0].as_f64().unwrap() + btn["rect"][2].as_f64().unwrap() / 2.0;
+    let y = btn["rect"][1].as_f64().unwrap() + btn["rect"][3].as_f64().unwrap() / 2.0;
+    let script = format!(r#"[{{"t":1.5,"type":"move","x":{x},"y":{y}}}]"#);
+    let r = run_client("usage-hover-open", "1280x800", Some("s1"), Some(&script), "2.0");
+    assert!(r.keyed("rail-usage-popup"), "usage hover popup missing: {:?}", r.texts());
+    assert!(r.log.iter().any(|l| l == "GET /api/usage"), "should GET /api/usage on hover: {:?}", r.log);
+    assert!(!r.log.iter().any(|l| l == "POST /api/usage"), "hover must never POST /api/usage");
+    assert!(r.texts().iter().any(|t| t.contains("5h 0% · wk 76%")), "expected 5h 0% · wk 76% in {:?}", r.texts());
+}
+
+#[test]
+fn sessions_sidebar_scope_chips_and_inline_title_filter_work() {
+    // Initially Project scope shows s1 only; clicking All projects shows s2 too; typing "Beta"
+    // filters inline to Beta task only.
+    let s_one = run_client("sidebar-scope-one", "1280x800", Some("s1"), None, "1.8");
+    assert!(s_one.keyed("chip-project") && s_one.keyed("chip-all-projects") && s_one.keyed("sidebar-filter"));
+    assert!(s_one.keyed("s1") && !s_one.keyed("s2"), "Project scope should hide s2");
+
+    let all_script = r#"[{"t":1.4,"type":"tap","key":"chip-all-projects"}]"#;
+    let s_all = run_client("sidebar-scope-all", "1280x800", Some("s1"), Some(all_script), "2.0");
+    assert!(s_all.keyed("s1") && s_all.keyed("s2"), "All projects should show both s1 and s2");
+
+    let filter_script = r#"[{"t":1.4,"type":"tap","key":"sidebar-filter-input"},{"t":1.7,"type":"type","text":"Beta"}]"#;
+    let s_filt = run_client("sidebar-scope-filter", "1280x800", Some("s1"), Some(filter_script), "2.2");
+    assert!(s_filt.keyed("s2"), "Inline filter should include s2 (Beta task)");
+    assert!(s_filt.keyed("h-p2") && !s_filt.keyed("h-p1"), "Inline filter should match Two/Beta task only: {:?}", s_filt.texts());
 }
