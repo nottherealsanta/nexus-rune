@@ -1,0 +1,598 @@
+//! Alerts, ported from `nexus-nsh/src/ui/alerts.tsx` and `nexus-tui/src/ui.rs` (`Alerts`): the
+//! transient toast stack (three at a time, `+N more`), the notification history the drawer lists,
+//! the full-text detail modal, and the banner strip for connection and Core-state notices.
+//!
+//! One placeholder string (`State::notice`) remains the error channel older code writes; `poll`
+//! flushes it into the stack with a level guessed from its wording, so every notice is a toast.
+
+use std::collections::HashSet;
+
+use rune::{El, Tx, col, el, row, text};
+use rune_kit::{Dialog, Kit};
+use serde_json::Value;
+
+use crate::app::State;
+use crate::model::Conn;
+use crate::theme::Tokens;
+use crate::ui::{BASE, BASE_MED, META};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level { Success, Info, Warning, Error, Loading }
+
+impl Level {
+    pub fn glyph(self) -> &'static str {
+        match self { Level::Success => "✓", Level::Info => "i", Level::Warning => "!", Level::Error => "✕", Level::Loading => "◌" }
+    }
+    pub fn word(self) -> &'static str {
+        match self { Level::Success => "success", Level::Info => "info", Level::Warning => "warning", Level::Error => "error", Level::Loading => "loading" }
+    }
+    pub fn color(self, t: &Tokens) -> rune::Color {
+        match self { Level::Success => t.success, Level::Info => t.info, Level::Warning => t.warning, Level::Error => t.error, Level::Loading => t.muted }
+    }
+    fn rank(self) -> u8 {
+        match self { Level::Error => 3, Level::Warning => 2, Level::Info | Level::Success => 1, Level::Loading => 0 }
+    }
+}
+
+/// One toast (and the same record in the history).
+#[derive(Clone, Debug)]
+pub struct Toast {
+    pub id: u64,
+    pub level: Level,
+    pub text: String,
+    /// Wall clock (seconds) when Core said it, for the detail modal's timestamp.
+    pub at: f64,
+    /// The session an automation's notification came from, for "Go to session".
+    pub session: Option<String>,
+    /// When it first became visible (queued toasts start their timer then).
+    pub born: f64,
+}
+
+/// A banner: connection state, API compatibility, a resync, stale Core code, or other waits.
+#[derive(Clone, Debug)]
+pub struct Banner {
+    pub key: String,
+    pub level: Level,
+    pub loading: bool,
+    pub text: String,
+    pub sub: String,
+    pub actions: Vec<(&'static str, &'static str, &'static str)>,
+    pub dismissible: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compat { Compatible, Unreported, NewerMinor { major: u64, minor: u64 }, Incompatible { major: u64, minor: u64, client_older: bool } }
+
+/// A `/continue` or prompt start waiting for Core's acknowledgement (NSH's `pendingTurns`).
+#[derive(Clone, Debug)]
+pub struct PendingTurn {
+    pub started: f64,
+    /// Waiting for a connection; Esc cancels it.
+    pub queued: bool,
+    /// Core answered 202.
+    pub accepted: bool,
+    /// `session.status busy` arrived.
+    pub busy_seen: bool,
+}
+
+/// Toasts drawn at once; the rest queue behind `+N more`.
+pub const SHOWN: usize = 3;
+const QUEUE: usize = 20;
+/// NSH keeps the newest hundred.
+const HISTORY: usize = 100;
+
+pub struct Alerts {
+    pub toasts: Vec<Toast>,
+    /// Newest first; the notifications drawer lists these.
+    pub history: Vec<Toast>,
+    pub detail: Option<Toast>,
+    pub dismissed: HashSet<String>,
+    /// Core's `/api/info` says the code on disk differs from the running daemon.
+    pub stale: bool,
+    pub pid: Option<i64>,
+    pub compat: Compat,
+    /// The last failure was because no daemon was found (not merely unreachable).
+    pub no_daemon: bool,
+    /// The last failure was a 401/token failure.
+    pub auth_failed: bool,
+    /// Banners derived from Core state (`daemon_restarted`, `resynced`), by key.
+    pub state_banners: Vec<Banner>,
+    pub info_at: f64,
+    next: u64,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self {
+            toasts: Vec::new(), history: Vec::new(), detail: None, dismissed: HashSet::new(),
+            stale: false, pid: None, compat: Compat::Unreported, no_daemon: false, auth_failed: false,
+            state_banners: Vec::new(), info_at: 0.0, next: 0,
+        }
+    }
+}
+
+impl Alerts {
+    pub fn push(&mut self, level: Level, text: impl Into<String>, session: Option<String>, now: f64) -> u64 {
+        self.next += 1;
+        let id = self.next;
+        let toast = Toast { id, level, text: text.into(), at: now, session, born: now };
+        self.history.insert(0, toast.clone());
+        self.history.truncate(HISTORY);
+        self.toasts.push(toast);
+        while self.toasts.len() > QUEUE { self.toasts.remove(0); }
+        id
+    }
+
+    pub fn toast(&mut self, level: Level, text: impl Into<String>, now: f64) -> u64 { self.push(level, text, None, now) }
+
+    pub fn dismiss(&mut self, id: u64) { self.toasts.retain(|t| t.id != id); }
+
+    pub fn open(&mut self, id: u64) {
+        let toast = self.history.iter().find(|t| t.id == id).or_else(|| self.toasts.iter().find(|t| t.id == id)).cloned();
+        if let Some(t) = toast { self.detail = Some(t); self.dismiss(id); }
+    }
+
+    pub fn mark_all_read(&mut self) { self.history.clear(); }
+
+    /// Drop toasts whose text is (or starts with) `text`, for a state that was cleared elsewhere.
+    pub fn clear_text(&mut self, text: &str) {
+        self.toasts.retain(|t| !t.text.starts_with(text));
+        self.history.retain(|t| !t.text.starts_with(text));
+    }
+
+    pub fn lifetime(level: Level) -> f64 { if level == Level::Error { 8.0 } else { 4.0 } }
+
+    /// Drop expired toasts, except one the pointer holds; queued toasts start their timer when drawn.
+    pub fn expire(&mut self, now: f64, held: Option<u64>) {
+        for t in self.toasts.iter_mut().skip(SHOWN) { t.born = now; }
+        let keep = |t: &Toast| held == Some(t.id) || now - t.born < Self::lifetime(t.level);
+        self.toasts.retain(|t| keep(t));
+    }
+
+    fn state_banner(&mut self, banner: Banner) {
+        self.state_banners.retain(|b| b.key != banner.key);
+        self.state_banners.push(banner);
+    }
+
+    pub fn daemon_restarted(&mut self) {
+        self.state_banner(Banner {
+            key: "b-daemon_restarted".into(), level: Level::Warning, loading: false,
+            text: "Core restarted: state was resynced".into(),
+            sub: "Turns that were running show as interrupted.".into(), actions: Vec::new(), dismissible: true,
+        });
+    }
+
+    pub fn resynced(&mut self, why: &str) {
+        self.state_banner(Banner {
+            key: "b-resynced".into(), level: Level::Info, loading: false,
+            text: "Resynced with Core".into(), sub: why.to_owned(), actions: Vec::new(), dismissible: true,
+        });
+    }
+}
+
+/// Route the legacy single `notice` string into the stack (its level read from the wording).
+pub fn flush_notice(s: &mut State) {
+    let Some(msg) = s.notice.take() else { return };
+    let lower = msg.to_ascii_lowercase();
+    let level = if lower.contains("refreshed") { Level::Success }
+        else if lower.contains("failed") || lower.contains("could not") || lower.contains("not sent")
+            || lower.contains("error") || lower.contains("unreachable") || lower.contains("microphone")
+            || lower.starts_with("usage:") { Level::Error }
+        else { Level::Info };
+    s.alerts.toast(level, msg, crate::fmt::now());
+}
+
+// ---------------------------------------------------------------------------------------- banners
+
+/// `Disconnected from Core · reconnecting in N s` data from the sync reason string.
+fn reconnecting(reason: &str) -> Option<(usize, f64, String)> {
+    let rest = reason.strip_prefix("reconnecting:")?;
+    let attempt = rest.split("attempt ").nth(1)?.split_whitespace().next()?.parse().ok()?;
+    let seconds = rest.split(" in ").nth(1)?.split('s').next()?.parse().ok()?;
+    let why = rest.split_once('(').map(|(_, w)| w.trim_end_matches(')').to_owned()).unwrap_or_default();
+    Some((attempt, seconds, why))
+}
+
+/// Other sessions with a waiting approval or question outside the selected tree.
+fn waiting_elsewhere(s: &State) -> Vec<String> {
+    let m = &s.model;
+    let selected = m.selected();
+    let mut ids: Vec<String> = m.approvals.values().map(|a| a.session_id.clone())
+        .chain(m.questions.values().map(|q| q.session_id.clone()))
+        .filter(|id| selected.is_none_or(|sel| !m.in_tree(id, sel)))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids.sort_by(|a, b| {
+        let at = |id: &str| s.model.sessions.get(id).map_or(0.0, |x| x.updated);
+        at(b).total_cmp(&at(a)).then(a.cmp(b))
+    });
+    ids
+}
+
+/// The first other session waiting for input (the banner's "go").
+pub fn first_other_wait(s: &State) -> Option<String> { waiting_elsewhere(s).first().cloned() }
+
+/// Every banner that applies now, most severe first (NSH's `currentAlerts`).
+pub fn banners(s: &State) -> Vec<Banner> {
+    let mut out = Vec::new();
+    match &s.conn {
+        Conn::Connecting => out.push(Banner {
+            key: "conn".into(), level: Level::Loading, loading: true, text: "Connecting to Nexus Core…".into(),
+            sub: String::new(), actions: Vec::new(), dismissible: false,
+        }),
+        Conn::Offline(reason) if reason.starts_with("reconnecting:") => {
+            if let Some((_, secs, why)) = reconnecting(reason) {
+                let wait = if secs >= 1.0 { format!(" in {} s", secs.ceil() as u64) } else { "…".into() };
+                out.push(Banner {
+                    key: "conn".into(), level: Level::Warning, loading: false,
+                    text: format!("Disconnected from Core · reconnecting{wait}"),
+                    sub: format!("{why}. The view is read-only until Core is back."),
+                    actions: vec![("Retry now", "app.reconnect", "banner-retry")], dismissible: false,
+                });
+            }
+        }
+        Conn::Offline(reason) => {
+            let (text, sub, actions) = if s.alerts.no_daemon {
+                ("Nexus Core is not running".to_owned(),
+                 "Start it with `nexus daemon start` (or the button), then this view resyncs by itself.".to_owned(),
+                 vec![("Start Core", "app.start_daemon", "banner-start-core"), ("Retry now", "app.reconnect", "banner-retry")])
+            } else if s.alerts.auth_failed {
+                #[cfg(target_arch = "wasm32")]
+                let sub = format!("{reason}. The host re-reads daemon.json on every request; check NEXUS10_HOME of the host process.");
+                #[cfg(not(target_arch = "wasm32"))]
+                let sub = format!("{reason}. This Core requires a token: start it with NEXUS_HOST=0.0.0.0 so a native app connects without one, or check the address on the Core button.");
+                ("Authentication with Core failed".to_owned(), sub,
+                 vec![("Retry now", "app.reconnect", "banner-retry")])
+            } else {
+                ("Nexus Core is not reachable".to_owned(), format!("{reason}. Still retrying; the view is read-only."),
+                 vec![("Retry now", "app.reconnect", "banner-retry")])
+            };
+            out.push(Banner { key: "conn".into(), level: Level::Error, loading: false, text, sub, actions, dismissible: false });
+        }
+        Conn::Live => {}
+    }
+    match s.alerts.compat {
+        Compat::Unreported => out.push(Banner {
+            key: "b-api_unreported".into(), level: Level::Info, loading: false,
+            text: "Core does not report an API version".into(), sub: "Compatibility cannot be checked.".into(),
+            actions: Vec::new(), dismissible: true,
+        }),
+        Compat::NewerMinor { major, minor } => out.push(Banner {
+            key: "b-newer_core".into(), level: Level::Warning, loading: false,
+            text: format!("Core has a newer API ({major}.{minor}) than this client"),
+            sub: "Some features may be missing. Update the client.".into(), actions: Vec::new(), dismissible: true,
+        }),
+        Compat::Compatible | Compat::Incompatible { .. } => {}
+    }
+    out.extend(s.alerts.state_banners.iter().cloned());
+    if s.alerts.stale && s.conn == Conn::Live && !s.is_phone() {
+        out.push(Banner {
+            key: "core-stale".into(), level: Level::Warning, loading: false,
+            text: "Core is running old code".into(), sub: "Restart to load the changes on disk.".into(),
+            actions: vec![("Restart", "app.restart_core", "banner-restart")], dismissible: false,
+        });
+    }
+    let others = waiting_elsewhere(s);
+    if !others.is_empty() {
+        out.push(Banner {
+            key: "other-waits".into(), level: Level::Info, loading: false,
+            text: format!("{} other session{} waiting for input", others.len(), if others.len() == 1 { "" } else { "s" }),
+            sub: String::new(), actions: vec![("go", "waiting.go_to", "banner-waits")], dismissible: false,
+        });
+    }
+    out.retain(|b| !s.alerts.dismissed.contains(&b.key));
+    out.sort_by_key(|b| std::cmp::Reverse(b.level.rank()));
+    out
+}
+
+/// Whether the first banner is the connection one (the header hides its own mark then, as NSH does).
+pub fn connection_banner_shown(s: &State) -> bool { banners(s).first().is_some_and(|b| b.key == "conn") }
+
+pub fn banner_view(s: &State, t: &Tokens) -> Option<El> {
+    let list = banners(s);
+    let b = list.first()?;
+    let word = b.level.word();
+    let mut right = row().gap(8.0).center_y();
+    if list.len() > 1 { right = right.child(text(format!("+{}", list.len() - 1)).font(META).color(t.muted)); }
+    for (label, cmd, key) in &b.actions {
+        let cmd = *cmd;
+        let label = *label;
+        right = right.child(el().key(*key).h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label)
+            .child(text(label).font(BASE_MED).color(t.secondary))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx)));
+    }
+    if b.dismissible {
+        let key = b.key.clone();
+        right = right.child(el().key("banner-hide").size(24.0, 24.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Hide")
+            .child(text("×").font(BASE).color(t.muted))
+            .on_press(move |s: &mut State| { s.alerts.dismissed.insert(key.clone()); }));
+    }
+    let mut body = row().w_full().min_h(40.0).px(16.0).gap(10.0).center_y();
+    if b.loading {
+        body = body.child(text("◌").font(BASE).color(t.muted));
+    } else {
+        body = body.child(text(b.level.glyph()).font(BASE).color(b.level.color(t)));
+    }
+    body = body.child(text(b.text.clone()).font(BASE_MED).color(t.text).key("banner-text").shrink().min_w(0.0));
+    if !b.sub.is_empty() { body = body.child(text(b.sub.clone()).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("banner-detail")); }
+    else { body = body.child(el().grow(1.0)); }
+    Some(row().key("banner").w_full().fill(t.card).border_sides([0.0, 0.0, 1.0, 0.0], t.border).role("alert")
+        .label(format!("{word}: {}{}", b.text, if b.sub.is_empty() { String::new() } else { format!(". {}", b.sub) }))
+        .child(body.child(right)))
+}
+
+// ----------------------------------------------------------------------------------------- toasts
+
+/// The title and body of a toast: first line, or an early `: ` lead-in (NSH's `splitAlert`).
+pub fn split_alert(text: &str) -> (String, String, bool) {
+    if let Some((head, rest)) = text.split_once('\n') {
+        return (head.trim().to_owned(), rest.trim().to_owned(), false);
+    }
+    if let Some((head, rest)) = text.split_once(": ") {
+        let n = head.chars().count();
+        if n > 0 && n <= 40 && !rest.is_empty() { return (head.to_owned(), format!(": {rest}"), true); }
+    }
+    (text.to_owned(), String::new(), false)
+}
+
+fn toast_card(_s: &State, toast: &Toast, t: &Tokens, _now: f64) -> El {
+    let (title, body, inline) = split_alert(&toast.text);
+    let id = toast.id;
+    let open = el().key(format!("toast-open-{id}")).grow(1.0).min_w(0.0).py(9.0).pr(2.0).gap(10.0).items_start().role("button")
+        .label(format!("{}: {}", toast.level.word(), toast.text))
+        .on_press(move |s: &mut State| s.alerts.open(id));
+    let mut card = open.child(text(toast.level.glyph()).font(BASE).color(toast.level.color(t)).key(format!("toast-glyph-{id}")));
+    if inline {
+        card = card.child(text(format!("{title}{body}")).font(BASE).color(t.secondary).wrap().shrink().min_w(0.0));
+    } else {
+        card = card.child(col().grow(1.0).shrink().min_w(0.0)
+            .child(text(title).font(BASE_MED).color(t.text).wrap())
+            .child(if body.is_empty() { el() } else { text(body).font(BASE).color(t.secondary).wrap() }));
+    }
+    let dismiss = el().key(format!("toast-dismiss-{id}")).size(26.0, 26.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Dismiss")
+        .child(text("×").font(BASE).color(t.muted))
+        .on_press(move |s: &mut State| s.alerts.dismiss(id));
+    row().key(format!("toast-{id}")).w_full().gap(0.0).radius(4.0).fill(t.raised)
+        .shadow(8.0, 24.0, rune::Color::BLACK.alpha(0.3))
+        .child(el().w(3.0).self_stretch().fill(toast.level.color(t)))
+        .child(card)
+        .child(row().pt(4.0).pr(4.0).child(dismiss))
+}
+
+/// The stack, top-right under the top bar (and a banner), oldest first, three and then `+N more`.
+pub fn toasts_view(s: &State, t: &Tokens, w: f32, layer: &mut Vec<El>) {
+    // Under the top bar, and below the banner strip when one is showing.
+    let top = if banners(s).is_empty() { 56.0 } else { 152.0 };
+    toasts_view_at(s, t, w, top, layer);
+}
+
+/// The same stack at a chosen top (callers place it under their own chrome).
+pub fn toasts_view_at(s: &State, t: &Tokens, w: f32, top: f32, layer: &mut Vec<El>) {
+    let shown: Vec<&Toast> = s.alerts.toasts.iter().take(SHOWN).collect();
+    let more = s.alerts.toasts.len().saturating_sub(SHOWN);
+    if shown.is_empty() && more == 0 { return; }
+    let mut stack = col().key("toasts").absolute((w - 372.0).max(12.0), top).w(360.0).gap(8.0).items_end()
+        .role("group").label("Notifications");
+    for toast in shown {
+        stack = stack.child(toast_card(s, toast, t, s.now));
+    }
+    if more > 0 {
+        stack = stack.child(text(format!("+{more} more")).font(META).color(t.secondary).key("toasts-more")
+            .px(8.0).py(2.0).radius(3.0).fill(t.raised));
+    }
+    layer.push(stack);
+}
+
+/// The full text of an alert: the toast's whole message, Copy, Go to session and its timestamp.
+pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(a) = &s.alerts.detail else { return };
+    let session = a.session.clone().filter(|id| s.model.sessions.contains_key(id));
+    let mut body = col().key("alert-detail").w_full().gap(10.0).px(16.0).pb(4.0);
+    body = body.child(row().w_full().gap(10.0).center_y()
+        .child(text(a.level.glyph()).font(BASE).color(a.level.color(t)))
+        .child(text(split_alert(&a.text).0).font(BASE_MED).color(t.text).truncate().grow(1.0).shrink().min_w(0.0)));
+    body = body.child(col().key("alert-detail-text").w_full().max_h(320.0).scroll(rune::ScrollSpec::default())
+        .child(text(a.text.clone()).font(BASE).color(t.text).wrap().selectable(true)));
+    let body_text = a.text.clone();
+    let go_id = session.clone();
+    let copy = el().key("alert-detail-copy").h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Copy")
+        .child(text("Copy").font(BASE).color(t.text))
+        .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.copy(body_text.clone()));
+    let mut buttons = row().w_full().gap(8.0).justify_end();
+    if let Some(id) = go_id {
+        buttons = buttons.child(el().key("alert-detail-session").h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Go to session")
+            .child(text("Go to session").font(BASE).color(t.text))
+            .on_press(move |s: &mut State| { s.alerts.detail = None; crate::app::open_session(s, id.clone()); }));
+    }
+    body = body.child(buttons.child(copy));
+    body = body.child(row().w_full().justify_end().child(text(crate::fmt::clock_with(a.at, s.time_format())).font(META).color(t.muted).key("alert-detail-time")));
+    Dialog::new("alert-detail", "Notification").open(true).width(460.0).fit()
+        .on_close(|s: &mut State| s.alerts.detail = None)
+        .child(body)
+        .build(k, layer);
+}
+
+/// Dismiss the topmost alert (the manifest's `alert.dismiss`): detail, then toast, then a banner.
+pub fn dismiss_top(s: &mut State) {
+    if s.alerts.detail.take().is_some() { return; }
+    if let Some(id) = s.alerts.toasts.first().map(|t| t.id) { s.alerts.dismiss(id); return; }
+    if let Some(b) = banners(s).first().filter(|b| b.dismissible) { s.alerts.dismissed.insert(b.key.clone()); }
+}
+
+// ----------------------------------------------------------------------------------- status strip
+
+/// NSH's `PENDING_SLOW_MS`, overridable for headless timing tests.
+pub fn slow_ms() -> f64 {
+    #[cfg(debug_assertions)]
+    if let Some(v) = std::env::var("NEXUS_RUNE_PENDING_SLOW_MS").ok().and_then(|v| v.parse().ok()) { return v; }
+    10_000.0
+}
+
+/// "Continue refused" / "No answer from Core yet", above the timeline (NSH's `session-status`).
+pub fn session_status(s: &State, t: &Tokens) -> Option<El> {
+    let id = s.model.selected()?;
+    if s.model.busy(id) { return None; }
+    if let Some(reason) = s.pending_failed.get(id) {
+        return Some(row().key("session-status").w_full().min_h(28.0).px(20.0).gap(12.0).center_y().role("status")
+            .child(text(format!("× Continue refused · {reason}")).font(BASE).color(t.error).truncate().grow(1.0).shrink().min_w(0.0)));
+    }
+    let p = s.pending.get(id)?;
+    if p.queued || p.accepted { return None; }
+    if s.now - p.started < slow_ms() / 1000.0 { return None; }
+    Some(row().key("session-status").w_full().min_h(28.0).px(20.0).gap(12.0).center_y().role("status")
+        .child(text("! No answer from Core yet").font(BASE).color(t.warning).truncate().grow(1.0).shrink().min_w(0.0))
+        .child(el().key("pending-retry").h(24.0).px(8.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Retry")
+            .child(text("Retry").font(BASE).color(t.warning))
+            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.continue", tx))))
+}
+
+/// Move a pending start along from a real event (NSH's `settlePending`).
+pub fn settle_pending(s: &mut State, ty: &str, sid: Option<&str>, d: &Value) {
+    let Some(sid) = sid else { return };
+    if ty == "session.status" && d.get("status").and_then(Value::as_str) == Some("busy") {
+        s.pending_failed.remove(sid);
+        if let Some(p) = s.pending.get_mut(sid) { p.busy_seen = true; }
+    }
+    let Some(p) = s.pending.get(sid).cloned() else { return };
+    if matches!(ty, "text_delta" | "reasoning_delta" | "tool_call_started" | "tool_args_delta" | "part_done") {
+        s.pending.remove(sid);
+    } else if ty == "turn.summary" || ty == "session.error" {
+        s.pending.remove(sid);
+    } else if ty == "session.status" && p.busy_seen {
+        s.pending.remove(sid);
+    }
+}
+
+/// `/continue`: a pending row at once; a refusal says why in the strip, not only in a toast.
+pub fn continue_session(s: &mut State) {
+    let Some(id) = s.model.selected().map(str::to_owned) else { return };
+    s.pending_failed.remove(&id);
+    s.pending.insert(id.clone(), PendingTurn { started: crate::fmt::now(), queued: false, accepted: false, busy_seen: false });
+    s.model.bump();
+    let sid = id.clone();
+    net_continue(s, sid);
+}
+
+fn net_continue(s: &mut State, id: String) {
+    crate::net::send(&s.handle, "POST", format!("/api/session/{id}/continue"), Some(serde_json::json!({})), move |s: &mut State, r, _| {
+        match r {
+            Ok(_) => { if let Some(p) = s.pending.get_mut(&id) { p.accepted = true; } }
+            Err(e) => {
+                s.pending.remove(&id);
+                s.pending_failed.insert(id.clone(), e.clone());
+                s.alerts.toast(Level::Error, format!("Continue refused: {e}"), crate::fmt::now());
+            }
+        }
+        s.model.bump();
+    });
+}
+
+// ------------------------------------------------------------------------------ banners to Core
+
+/// `app.start_daemon`: on the web the host starts Core (`POST /__nexus/start`); natively the CLI
+/// does (`nexus daemon start`, like the TUI's bootstrap), then the sync loop retries.
+pub fn start_daemon(s: &mut State) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::net::send(&s.handle, "POST", "/__nexus/start", None, |s: &mut State, _, _| {
+            s.alerts.toast(Level::Info, "Starting Nexus Core…", crate::fmt::now());
+            s.resync.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let command = std::env::var("NEXUS_RUNE_CORE_CMD").unwrap_or_else(|_| "nexus".into());
+        let home = std::env::var("NEXUS10_HOME").unwrap_or_default();
+        std::thread::spawn(move || {
+            let mut parts = command.split_whitespace();
+            let Some(program) = parts.next() else { return };
+            let mut cmd = std::process::Command::new(program);
+            cmd.args(parts).args(["daemon", "start"]).stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            if !home.is_empty() { cmd.env("NEXUS10_HOME", home); }
+            let _ = cmd.spawn();
+        });
+        s.alerts.toast(Level::Info, "Starting Nexus Core…", crate::fmt::now());
+        crate::net::after(&s.handle, 1.0, |s: &mut State, _| s.resync.store(true, std::sync::atomic::Ordering::SeqCst));
+    }
+    s.model.bump();
+}
+
+/// `app.restart_core`: Core refuses while turns run (409 `turns_running`); ask before forcing.
+pub fn restart_core(s: &mut State) {
+    let running = s.model.running.len();
+    if running > 0 {
+        s.confirm = Some(crate::commands::Confirm {
+            title: "Restart Core".into(),
+            body: format!("Core is running old code.\nRestarting interrupts {running} running turn{}. They will not resume automatically.",
+                if running == 1 { "" } else { "s" }),
+            action: "Restart".into(),
+            run: crate::commands::ConfirmRun::RestartCore(true),
+        });
+        return;
+    }
+    post_restart(s, false);
+}
+
+pub fn post_restart(s: &mut State, force: bool) {
+    crate::net::send(&s.handle, "POST", "/api/restart", Some(serde_json::json!({"force": force})), move |s: &mut State, r, _| {
+        match r {
+            Ok(_) => { s.alerts.toast(Level::Info, if force { "Restarting Core; running turns are interrupted" } else { "Restarting Core" }, crate::fmt::now()); }
+            Err(e) if e.to_ascii_lowercase().contains("running") => {
+                s.confirm = Some(crate::commands::Confirm {
+                    title: "Restart Core".into(), body: format!("{e}\nRestart anyway? They will not resume automatically."),
+                    action: "Restart".into(), run: crate::commands::ConfirmRun::RestartCore(true),
+                });
+            }
+            Err(e) => { s.alerts.toast(Level::Error, format!("Core restart failed: {e}"), crate::fmt::now()); }
+        }
+        s.model.bump();
+    });
+}
+
+/// Read `/api/info` (stale code, API version, a restarted daemon). Called on connect and every 10 s.
+pub fn poll_info(s: &mut State, force: bool) {
+    let now = crate::fmt::now();
+    if !force && now - s.alerts.info_at < 10.0 { return; }
+    s.alerts.info_at = now;
+    crate::net::send(&s.handle, "GET", "/api/info", None, |s: &mut State, r, _| {
+        let Ok(info) = r else { return };
+        let pid = info.get("pid").and_then(Value::as_i64);
+        if let (Some(old), Some(new)) = (s.alerts.pid, pid) {
+            if old != new && s.conn == Conn::Live { s.alerts.daemon_restarted(); }
+        }
+        s.alerts.pid = pid;
+        s.alerts.stale = info.get("stale").and_then(Value::as_bool).unwrap_or(false);
+        s.alerts.compat = compat_of(info.get("api_version"));
+        s.model.bump();
+    });
+}
+
+const CLIENT_API: (u64, u64) = (1, 7);
+
+fn compat_of(v: Option<&Value>) -> Compat {
+    let (major, minor) = match v {
+        None | Some(Value::Null) => return Compat::Unreported,
+        Some(Value::Object(o)) => (o.get("major").and_then(Value::as_u64).unwrap_or(0), o.get("minor").and_then(Value::as_u64).unwrap_or(0)),
+        Some(Value::String(s)) => {
+            let mut parts = s.split('.');
+            let a = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            let b = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            (a, b)
+        }
+        Some(Value::Number(n)) => (n.as_u64().unwrap_or(0), 0),
+        _ => return Compat::Unreported,
+    };
+    let (cmajor, cminor) = CLIENT_API;
+    if major != cmajor { Compat::Incompatible { major, minor, client_older: major > cmajor } }
+    else if minor > cminor { Compat::NewerMinor { major, minor } }
+    else { Compat::Compatible }
+}
+
+/// Classify a sync failure for the banner's wording.
+pub fn classify_offline(s: &mut State, reason: &str) {
+    s.alerts.no_daemon = reason.contains("Core is not running") || reason.contains("daemon.json");
+    s.alerts.auth_failed = reason.contains("401") || reason.to_ascii_lowercase().contains("token")
+        || reason.to_ascii_lowercase().contains("auth");
+}

@@ -99,6 +99,17 @@ pub struct State {
     pub peer_widths: HashMap<u32, f32>,
     pub sending: bool,
     pub notice: Option<String>,
+    /// Toasts, notification history, banners and the last `/api/info` state (see `alerts.rs`).
+    pub alerts: crate::alerts::Alerts,
+    /// Starts waiting for Core's acknowledgement, and the last refusal, by session id.
+    pub pending: HashMap<String, crate::alerts::PendingTurn>,
+    pub pending_failed: HashMap<String, String>,
+    /// The provider retry history dialog's text, while open.
+    pub retry_detail: Option<String>,
+    /// The native Core connection screen (see `connect_ui.rs`).
+    pub connect: crate::connect_ui::Connect,
+    /// The launch splash's start time and readiness.
+    pub splash: crate::splash::Splash,
     /// Tool rows the user opened, by row key.
     pub open_tools: HashSet<String>,
     /// Activity groups and thoughts the user opened or closed against their default, by row key.
@@ -257,6 +268,12 @@ impl State {
             peer_widths: HashMap::new(),
             sending: false,
             notice: None,
+            alerts: Default::default(),
+            pending: HashMap::new(),
+            pending_failed: HashMap::new(),
+            retry_detail: None,
+            connect: Default::default(),
+            splash: Default::default(),
             open_tools: HashSet::new(),
             toggled: HashSet::new(),
             ui_version: 0,
@@ -398,12 +415,28 @@ impl State {
 pub fn start(s: &mut State) {
     net::init_target();
     crate::phone_push::install(s);
+    crate::os_notify::install(&s.handle);
+    #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+    if std::env::var("NEXUS_RUNE_TOASTS_TEST").is_ok() {
+        let now = s.now;
+        s.alerts.push(crate::alerts::Level::Success, "Model catalog refreshed", None, now);
+        s.alerts.push(crate::alerts::Level::Info, "Resynced with Core: cursor rejected", Some("s1".into()), now);
+        s.alerts.push(crate::alerts::Level::Warning, "The file changed on disk: reload before saving", None, now);
+        s.alerts.push(crate::alerts::Level::Error, "Answer failed: Core refused the reply", Some("s1".into()), now);
+        s.alerts.push(crate::alerts::Level::Info, "Project smoke added", None, now);
+    }
     net::start_sync(s.handle.clone(), s.resync.clone(), on_sync);
     crate::recorder::recover_at_launch(s);
 }
 
 /// Called every frame: keeps `now` current to the second.
 pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    let before = (s.alerts.toasts.len(), s.alerts.detail.is_some(), s.alerts.dismissed.len(), s.retry_detail.is_some());
+    crate::alerts::flush_notice(s);
+    s.alerts.expire(s.now, None);
+    crate::alerts::poll_info(s, false);
+    let splash = crate::splash::poll(s);
+    let alerts = before != (s.alerts.toasts.len(), s.alerts.detail.is_some(), s.alerts.dismissed.len(), s.retry_detail.is_some());
     let activity = crate::activity::poll(s, clock, tx);
     let rail_hover = s.rail_hover.poll(clock, tx);
     crate::settings::save_changed_prefs(s);
@@ -423,7 +456,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     if n.floor() != s.now.floor() { s.now = n; crate::settings::poll_provider(s); return true; }
-    dictation_changed || activity || rail_hover
+    dictation_changed || activity || rail_hover || alerts || splash
 }
 
 pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
@@ -434,6 +467,9 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::recorder::report_view(s);
             let was = s.conn.clone();
             s.conn = Conn::Live;
+            s.alerts.no_daemon = false;
+            s.alerts.auth_failed = false;
+            crate::alerts::poll_info(s, true);
             crate::onboarding::maybe_offer(s);
             // A connection that just came back may have missed a history read failure.
             s.history.requested = false;
@@ -450,10 +486,13 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
         }
         SyncMsg::Reconnecting { attempt, retry_in, reason } => {
             s.stream_id = None;
-            s.conn = Conn::Offline(format!("reconnecting: attempt {attempt} in {retry_in:.1}s ({reason})"));
+            let offline = format!("reconnecting: attempt {attempt} in {retry_in:.1}s ({reason})");
+            crate::alerts::classify_offline(s, &offline);
+            s.conn = Conn::Offline(offline);
         }
         SyncMsg::Offline(why) => {
             s.stream_id = None;
+            crate::alerts::classify_offline(s, &why);
             s.conn = Conn::Offline(why);
         }
         SyncMsg::Snapshot(v) => {
@@ -465,11 +504,9 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 load_config(s);
                 load_manager(s);
                 if s.model.selected().is_none() { pick_initial(s); }
-                // A push notification's `?session=` deep link opens that session once sessions are known.
-                if s.is_phone() {
-                    if let Some(id) = crate::phone_push::deep_link_session().filter(|id| s.model.sessions.contains_key(id)) {
-                        crate::phone::open(s, id);
-                    }
+                // A notification's `?session=` deep link opens that session once sessions are known.
+                if let Some(id) = crate::phone_push::deep_link_session().filter(|id| s.model.sessions.contains_key(id)) {
+                    if s.is_phone() { crate::phone::open(s, id); } else { open_session(s, id); }
                 }
             }
             crate::layout::prune(s);
@@ -490,10 +527,23 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             let was_busy = root.as_deref().is_some_and(|id| s.model.busy(id));
             let applied = s.model.apply(&v);
             crate::inspector::invalidate_on_event(s, &v);
-            if let Applied::Resync(_) = applied { s.resync.store(true, Ordering::SeqCst); }
-            if matches!(applied, Applied::Applied) && s.voice.notification_sounds.unwrap_or(true) {
+            if let Applied::Resync(why) = &applied {
+                s.resync.store(true, Ordering::SeqCst);
+                s.alerts.resynced(why);
+            }
+            if matches!(applied, Applied::Applied) {
+                crate::alerts::settle_pending(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
                 let now_busy = root.as_deref().is_some_and(|id| s.model.busy(id));
-                if let Some(cue) = crate::voice::event_cue(ty, owner.is_some(), was_busy, now_busy, s.is_phone()) { crate::voice::play_cue(cue); }
+                let cue = crate::voice::event_cue(ty, owner.is_some(), was_busy, now_busy, s.is_phone());
+                if let Some(cue) = cue {
+                    if s.voice.notification_sounds.unwrap_or(true) { crate::voice::play_cue(cue); }
+                    match (ty, cue) {
+                        ("permission.asked" | "question.asked", _) => if let Some(id) = owner { crate::os_notify::notify_session(s, crate::os_notify::Kind::Input, id); },
+                        (_, crate::voice::Cue::Finished) => if let Some(id) = root.as_deref() { crate::os_notify::notify_session(s, crate::os_notify::Kind::Finished, id); },
+                        ("automation.notified", _) => crate::os_notify::notify_automation(s, v.get("data").unwrap_or(&Value::Null)),
+                        _ => {}
+                    }
+                }
             }
             if ty == "voice.progress" {
                 if let Some(data) = v.get("data") { crate::voice::apply_progress(s, data); }
@@ -1001,6 +1051,25 @@ fn leader_allowed(s: &State) -> bool {
 
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ptt_key_down(s, ev, tx) { return true; }
+    // The alert's full text and the retry history are top layers (`alert.dismiss` / `alert.cancel`).
+    if let Some(a) = s.alerts.detail.clone() {
+        match ev.key {
+            Key::Escape => s.alerts.detail = None,
+            Key::Text(ref t) if t == "c" && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt => tx.copy(a.text.clone()),
+            Key::Enter => {
+                if let Some(id) = a.session.filter(|id| s.model.sessions.contains_key(id)) {
+                    s.alerts.detail = None;
+                    open_session(s, id);
+                }
+            }
+            _ => {}
+        }
+        return true;
+    }
+    if s.retry_detail.is_some() {
+        if ev.key == Key::Escape { s.retry_detail = None; }
+        return true;
+    }
     // The usage popup is the top layer: Escape and `r` belong to it while it is open.
     if crate::usage_ui::key(s, ev) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.

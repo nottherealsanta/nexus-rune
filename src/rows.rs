@@ -590,7 +590,7 @@ mod tests {
             {"id": "a2", "seq": 4, "role": "assistant", "created": 110.0, "parts": [{"type": "text", "text": "Done."}]},
         ]), false);
         m.view.as_mut().unwrap().turns = vec![Turn { id: "t".into(), status: "completed".into(), started: 100.0, finished: Some(112.0), start_seq: 0,
-            requests: vec![Request { model: "x/m".into(), usage: Some(Usage { input: 2000, cached: 1000, output: 50, reasoning: 0 }), running: false, time: 112.0 }],
+            requests: vec![Request { model: "x/m".into(), usage: Some(Usage { input: 2000, cached: 1000, output: 50, reasoning: 0 }), running: false, time: 112.0, status: "completed".into(), attempts: Vec::new() }],
             ..Turn::default() }];
         let v = m.view.as_ref().unwrap();
         let name = |r: &str| r.rsplit('/').next().unwrap().to_uppercase();

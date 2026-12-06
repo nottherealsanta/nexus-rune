@@ -947,6 +947,24 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     if method == "DELETE" && (path.starts_with("/api/browser/tabs/") || path.starts_with("/api/bash/")) {
         if let Some(id) = path.trim_end_matches('/').rsplit('/').next() { deleted.lock().unwrap().insert(id.to_owned()); }
     }
+    if method == "POST" && path == "/api/restart" {
+        log.lock().unwrap().push(format!("RESTART_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
+        let _ = stream.write_all(b"HTTP/1.1 202 Accepted\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
+        return;
+    }
+    if method == "POST" && path.ends_with("/continue") {
+        match serve(path, &deleted).as_deref() {
+            Some("hang") => std::thread::sleep(std::time::Duration::from_secs(6)),
+            Some(body) => {
+                let body = body.to_owned();
+                let _ = write!(stream, "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+                return;
+            }
+            None => { let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n"); return; }
+        }
+        let _ = stream.write_all(b"HTTP/1.1 202 Accepted\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
+        return;
+    }
     if method == "POST" && path == "/api/voice/speak" {
         let bytes = test_wav();
         let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: audio/wav\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", bytes.len());
@@ -1206,6 +1224,48 @@ fn phone_body(path: &str, d: &Deleted) -> Option<String> {
     })
 }
 
+/// `/api/info` says Core runs old code, so the restart banner shows.
+fn stale_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/info") {
+        return Some(r#"{"pid":4242,"home":"/tmp/nexus-rune-smoke/home","version":"0.10.0","stale":true,"api_version":{"major":1,"minor":7}}"#.into());
+    }
+    body(path, d)
+}
+
+fn continue_refused_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/session/s1/continue") {
+        return Some(r#"{"error":"Continue needs an idle session"}"#.into());
+    }
+    body(path, d)
+}
+
+fn continue_hang_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/session/s1/continue") { return Some("hang".into()); }
+    body(path, d)
+}
+
+/// A failed turn with two provider attempts, the last one failed: the retry-exhausted notice.
+fn retry_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/session/s1/open") {
+        return Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages": [
+                {"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"smoke prompt"}]},
+                {"id":"a1","seq":2,"role":"assistant","created":3.0,"parts":[{"type":"text","text":"smoke reply"}]}
+            ],
+            "messages_more": false,
+            "turns": [{"id":"t1","status":"failed","started":10.0,"finished":20.0,"start_seq":0,
+                "requests":[{"id":"r1","status":"failed","model":"copilot/gpt-6-luna","started":10.0,"finished":20.0,
+                    "attempts":[
+                        {"n":1,"status":"failed","delay":0.5,"started":10.0,"finished":11.0,"error":"HTTP 500"},
+                        {"n":2,"status":"failed","delay":null,"started":12.0,"finished":20.0,"error":"HTTP 500"}
+                    ]}]}],
+            "starting": null
+        }).to_string());
+    }
+    body(path, d)
+}
+
 struct Run {
     elements: Vec<serde_json::Value>,
     log: Vec<String>,
@@ -1334,8 +1394,9 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
-    let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
+    let (url, log) = fake_core(if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    static RUN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}-{}", std::process::id(), RUN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let tree = dir.join("tree.json");
@@ -1352,6 +1413,8 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     if name.starts_with("manager-live") { cmd.env("NEXUS_RUNE_LIVE_MOCK", "1"); }
     if name.starts_with("manager-pipeline") { cmd.env("NEXUS_RUNE_MANAGER_TEST", "1"); }
     if name.starts_with("keys-dictation") { cmd.env("NEXUS_RUNE_DICTATION_TEST", "1"); }
+    if name.starts_with("alerts-toasts") || name.starts_with("alerts-detail") { cmd.env("NEXUS_RUNE_TOASTS_TEST", "1"); }
+    if name.starts_with("alerts-continue-hang") { cmd.env("NEXUS_RUNE_PENDING_SLOW_MS", "500"); }
     if name.starts_with("dictation-fx-listening") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "listening"); }
     if name.ends_with("-light") { cmd.args(["--theme", "light"]); }
     if name == "dictation-fx-silence" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "silence").args(["--theme", "light"]); }
@@ -3559,4 +3622,111 @@ fn browser_download_and_clear_commands_confirm_and_post_to_core() {
     ]"#;
     let downloaded = run_client("browser-chip-download", "1280x800", Some("s1"), Some(dl_script), "4.0");
     assert!(downloaded.log.iter().any(|l| l == "BROWSER_BODY /api/browser/install {}"), "download: {:?}", downloaded.log);
+}
+
+// ------------------------------------------------------------------------------------------ alerts
+
+#[test]
+fn toasts_stack_three_then_more_and_dismiss_one_at_a_time() {
+    let r = run_client("alerts-toasts", "1200x800", Some("s1"), None, "1.2");
+    for key in ["toasts", "toast-1", "toast-2", "toast-3"] { assert!(r.keyed(key), "missing {key}: {:?}", r.texts()); }
+    assert!(r.keyed("toasts-more"), "the +N more indicator is missing");
+    assert!(r.texts().contains(&"+2 more"), "{:?}", r.texts());
+    assert!(!r.keyed("toast-4"), "a queued toast was drawn");
+    assert!(r.texts().iter().any(|t| t.contains("Model catalog refreshed")), "{:?}", r.texts());
+
+    let dismissed = run_client("alerts-toasts-dismiss", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.0,"type":"tap","key":"toast-dismiss-1"}]"#), "1.8");
+    assert!(!dismissed.keyed("toast-1"), "the dismissed toast stayed: {:?}", dismissed.texts());
+    assert!(dismissed.keyed("toast-4"), "the queued toast did not come forward: {:?}", dismissed.texts());
+    assert!(dismissed.texts().contains(&"+1 more"), "{:?}", dismissed.texts());
+}
+
+#[test]
+fn a_toast_opens_the_full_notification_with_copy_session_and_time() {
+    let r = run_client("alerts-detail", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.0,"type":"tap","key":"toast-open-2"}]"#), "2.0");
+    assert!(r.keyed("alert-detail"), "the notification modal is missing: {:?}", r.texts());
+    assert!(r.keyed("alert-detail-text") && r.keyed("alert-detail-copy") && r.keyed("alert-detail-session") && r.keyed("alert-detail-time"),
+        "detail actions are missing: {:?}", r.texts());
+    assert!(r.texts().contains(&"Resynced with Core: cursor rejected"), "{:?}", r.texts());
+
+    let gone = run_client("alerts-detail-session", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.0,"type":"tap","key":"toast-open-2"},{"t":1.6,"type":"tap","key":"alert-detail-session"}]"#), "2.4");
+    assert!(!gone.keyed("alert-detail"), "Go to session left the modal open");
+}
+
+#[test]
+fn stale_core_shows_a_restart_banner_that_posts_the_restart() {
+    let r = run_client("alerts-stale", "1200x800", Some("s1"), None, "2.0");
+    assert!(r.keyed("banner") && r.keyed("banner-restart"), "the stale banner is missing: {:?}", r.texts());
+    assert!(r.texts().contains(&"Core is running old code"), "{:?}", r.texts());
+
+    let acted = run_client("alerts-stale-restart", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.5,"type":"tap","key":"banner-restart"}]"#), "2.8");
+    assert!(acted.log.iter().any(|l| l == "POST /api/restart"), "{:?}", acted.log);
+    assert!(acted.log.iter().any(|l| l.starts_with("RESTART_BODY") && l.contains("\"force\":false")), "{:?}", acted.log);
+    assert!(acted.texts().iter().any(|t| t.contains("Restarting Core")), "{:?}", acted.texts());
+}
+
+#[test]
+fn no_daemon_banner_offers_start_core_and_retry() {
+    let dir = std::env::temp_dir().join(format!("nexus-rune-alerts-nocore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let tree = dir.join("tree.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
+        .args(["--realtime", "--at", "4", "--size", "1200x800", "--tree"]).arg(&tree)
+        .env_remove("NEXUS_URL").env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1")
+        .output().expect("run the Rune binary");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).unwrap()).unwrap();
+    let texts: Vec<&str> = value["elements"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str()).collect();
+    let keys: Vec<&str> = value["elements"].as_array().unwrap().iter().filter_map(|e| e["key"].as_str()).collect();
+    assert!(keys.contains(&"banner") && keys.contains(&"banner-start-core") && keys.contains(&"banner-retry"), "{keys:?}");
+    assert!(texts.contains(&"Nexus Core is not running"), "{texts:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_desktop_core_connection_screen_checks_and_uses_the_address() {
+    let open = run_client("alerts-connect-open", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.5,"type":"tap","key":"core-connect"}]"#), "2.6");
+    for key in ["connect", "connect-address", "connect-submit", "connect-cancel"] {
+        assert!(open.keyed(key), "missing {key}: {:?}", open.texts());
+    }
+    assert!(open.texts().contains(&"Connect to Core"), "{:?}", open.texts());
+
+    let acted = run_client("alerts-connect-submit", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.0,"type":"tap","key":"core-connect"},{"t":1.8,"type":"tap","key":"connect-submit"}]"#), "3.2");
+    assert!(acted.log.iter().filter(|l| l.as_str() == "GET /api/info").count() >= 2, "the address was not checked: {:?}", acted.log);
+    assert!(!acted.keyed("connect"), "the Connect screen stayed open: {:?}", acted.texts());
+}
+
+#[test]
+fn a_refused_continue_shows_reason_in_the_session_status_strip() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/continue"},{"t":1.8,"type":"key","name":"Enter"}]"#;
+    let r = run_client("alerts-continue-refused", "1200x800", Some("s1"), Some(script), "2.6");
+    assert!(r.keyed("session-status"), "the status strip is missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("Continue refused · Continue needs an idle session")), "{:?}", r.texts());
+    assert!(r.log.iter().any(|l| l == "POST /api/session/s1/continue"), "{:?}", r.log);
+}
+
+#[test]
+fn an_unanswered_continue_shows_no_answer_with_retry() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/continue"},{"t":1.8,"type":"key","name":"Enter"}]"#;
+    let r = run_client("alerts-continue-hang", "1200x800", Some("s1"), Some(script), "4.2");
+    assert!(r.keyed("session-status") && r.keyed("pending-retry"), "the slow strip or Retry is missing: {:?}", r.texts());
+    assert!(r.texts().contains(&"! No answer from Core yet"), "{:?}", r.texts());
+}
+
+#[test]
+fn a_failed_turn_shows_retry_exhausted_with_the_history() {
+    let r = run_client("alerts-retry", "1200x800", Some("s1"), None, "2.0");
+    assert!(r.keyed("retry-notices"), "the retry notice is missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("provider retries exhausted")), "{:?}", r.texts());
+    let detail = run_client("alerts-retry-detail", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.5,"type":"tap","key":"retry-notices"}]"#), "2.4");
+    assert!(detail.keyed("retry-history"), "the history dialog is missing: {:?}", detail.texts());
+    assert!(detail.texts().contains(&"Provider retry history"), "{:?}", detail.texts());
 }

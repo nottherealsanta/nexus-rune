@@ -2,14 +2,17 @@
 //! (`nexus rune web`, wasm) and as a native macOS window (`nexus rune macos`).
 
 pub mod activity;
+pub mod alerts;
 pub mod app;
 pub mod browser_ui;
 pub mod commands;
 pub mod compose;
+pub mod connect_ui;
 pub mod dictation_fx;
 pub mod draft_context;
 pub mod editor;
 pub mod settings;
+pub mod splash;
 pub mod fmt;
 pub mod git_actions;
 pub mod icons;
@@ -27,6 +30,7 @@ pub mod model;
 pub mod net;
 pub mod onboarding;
 pub mod onboarding_ui;
+pub mod os_notify;
 pub mod panes;
 pub mod phone;
 pub mod phone_connect;
@@ -42,6 +46,7 @@ pub mod row_menu;
 pub mod rows;
 pub mod resources;
 pub mod resources_ui;
+pub mod retry_notices;
 pub mod terminal;
 pub mod timeline_rail;
 pub mod terminal_ui;

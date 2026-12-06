@@ -152,10 +152,15 @@ fn term(s: &State, t: &str) -> bool {
         "timeline.scrolled_up" => s.rail.get("timeline").is_some_and(|x| x.offset() + x.view_h < x.content_h - 0.5),
         "composer.has_text" => !s.draft.text.trim().is_empty(),
         "composer.empty" => s.draft.text.trim().is_empty(),
-        "has_waiting" => ses.is_some_and(|x| m.attention(&x.id)),
+        "has_waiting" => !m.approvals.is_empty() || !m.questions.is_empty(),
         "waiting.approval" => ses.is_some_and(|x| m.approvals.values().any(|a| a.session_id == x.id)),
         "waiting.question" => ses.is_some_and(|x| m.questions.values().any(|q| m.in_tree(&q.session_id, &x.id))),
         "connection.lost" => s.conn != crate::model::Conn::Live,
+        "connection.no_daemon" => matches!(s.conn, crate::model::Conn::Offline(_)) && s.alerts.no_daemon,
+        "core.stale" => s.alerts.stale,
+        "alert.open" => s.alerts.detail.is_some() || !s.alerts.toasts.is_empty()
+            || crate::alerts::banners(s).iter().any(|b| b.dismissible),
+        "dialog.open" => s.confirm.is_some() || s.alerts.detail.is_some() || s.retry_detail.is_some(),
         "view.settings" => s.centre == Centre::Settings,
         "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some(),
         "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
@@ -235,7 +240,7 @@ const IMPLEMENTED: &[&str] = &[
     "layout.join_right", "layout.join_down",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
-    "notifications.mark_all_read", "manager.header", "manager.open_session", "manager.card_dismiss",
+    "notifications.mark_all_read", "app.start_daemon", "app.restart_core", "alert.dismiss", "alert.confirm", "alert.cancel", "manager.header", "manager.open_session", "manager.card_dismiss",
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel",
     "manager.send", "manager.listen_cancel", "manager.stop",
     "manager.details_up", "manager.details_down", "manager.field_send", "manager.card_mic",
@@ -251,7 +256,7 @@ const IMPLEMENTED: &[&str] = &[
     "inspector.select_prev", "inspector.expand", "inspector.load_full", "inspector.older", "inspector.newer",
     "inspector.copy", "inspector.cache_info", "inspector.zoom_in", "inspector.zoom_out", "inspector.pan_left",
     "inspector.pan_right", "inspector.fit", "sidebar.focus", "timeline.focus", "project.switch",
-    "waiting.allow_once", "waiting.allow_session", "waiting.deny", "waiting.deny_note",
+    "waiting.go_to", "waiting.allow_once", "waiting.allow_session", "waiting.deny", "waiting.deny_note",
     "waiting.submit_answers", "waiting.next", "waiting.prev", "waiting.scroll_up", "waiting.scroll_down",
     "waiting.focus", "tool.expand_toggle", "tool.raw_toggle", "tool.show_all_output", "turn.fold_toggle",
     "turn.go_to", "terminal.focus_list",
@@ -279,6 +284,19 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "app.settings" | "app.theme" => app::toggle_settings(s, None),
         "app.help_keys" => app::toggle_settings(s, Some("keybindings")),
         "app.reconnect" | "app.reload_window" => s.resync.store(true, std::sync::atomic::Ordering::SeqCst),
+        "app.start_daemon" => crate::alerts::start_daemon(s),
+        "app.restart_core" => crate::alerts::restart_core(s),
+        "alert.dismiss" => crate::alerts::dismiss_top(s),
+        "alert.confirm" => {
+            if s.confirm.is_some() { confirm_current(s); }
+            else if let Some(a) = s.alerts.detail.clone() {
+                if let Some(id) = a.session.filter(|id| s.model.sessions.contains_key(id)) {
+                    s.alerts.detail = None;
+                    app::open_session(s, id);
+                }
+            }
+        }
+        "alert.cancel" => { s.confirm = None; s.alerts.detail = None; s.retry_detail = None; }
         "sidebar.left.toggle" => s.left_open = !s.left_open,
         "sidebar.focus" => { s.left_open = true; tx.focus("list", true); }
         "timeline.focus" => tx.focus("timeline", true),
@@ -331,6 +349,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "terminal.focus_list" => if let Some(t) = crate::terminal::active_id(s) { tx.focus(format!("t:{t}"), false) },
         "browser.download" => crate::settings::ask_browser_download(s),
         "browser.clear" => crate::settings::ask_browser_clear(s),
+        "waiting.go_to" => if let Some(id) = crate::alerts::first_other_wait(s) { app::open_session(s, id); },
         "waiting.allow_once" | "waiting.allow_session" | "waiting.deny" | "waiting.deny_note"
         | "waiting.submit_answers" | "waiting.next" | "waiting.prev" | "waiting.scroll_up"
         | "waiting.scroll_down" | "waiting.focus" => waiting_command(s, id, tx),
@@ -361,6 +380,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             let ids: Vec<String> = s.model.unread.iter().cloned().collect();
             for i in ids { net::send(&s.handle, "POST", format!("/api/session/{i}/seen"), Some(json!({})), report); }
             s.model.unread.clear();
+            s.alerts.mark_all_read();
             s.model.bump();
         }
         "manager.header" | "manager.open_session" | "manager.card_dismiss" | "manager.details_up" | "manager.details_down" | "manager.field_send" | "manager.card_mic" => { crate::manager::command(s, id, tx); }
@@ -394,9 +414,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "session.interrupt" => app::interrupt(s),
         "session.speak" => if let Some(id) = sel.clone() { crate::voice::speak_answer(s, &id) },
         "session.speak_stop" => crate::voice::stop_speaking(s),
-        "session.continue" => if let Some(id) = sel {
-            net::send(&s.handle, "POST", format!("/api/session/{id}/continue"), Some(json!({})), report);
-        },
+        "session.continue" => crate::alerts::continue_session(s),
         "model.change" => pickers::open(s, Kind::Model, tx),
         "model.effort" => pickers::open(s, Kind::Effort, tx),
         "agent.change" => pickers::open(s, Kind::Agent, tx),
@@ -797,7 +815,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // -------------------------------------------------------------------------------- rename / confirm
 
-pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), BrowserDownload, BrowserClear, FileDelete { project: String, session: Option<String>, path: String } }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), BrowserDownload, BrowserClear, RestartCore(bool), FileDelete { project: String, session: Option<String>, path: String } }
 
 pub struct Confirm {
     pub title: String,
@@ -873,6 +891,7 @@ fn commit_confirm(s: &mut State) {
         ConfirmRun::DiscardFile(path) => crate::layout::close_file(s, &path),
         ConfirmRun::AttachTerminal(payload) => crate::compose::append_draft(s, &payload),
         ConfirmRun::FileDelete { project, session, path } => crate::panes::delete_file(s, project, session, path),
+        ConfirmRun::RestartCore(force) => crate::alerts::post_restart(s, force),
     }
 }
 
@@ -992,7 +1011,7 @@ mod tests {
         assert_eq!(binding_for("waiting", &chord('[', Mods { cmd: true, shift: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("waiting.prev"));
         for id in ["nav.root", "session.search", "session.jump_latest", "project.move_up", "project.move_down", "voice.dictate",
             "tool.open_inspector", "tool.expand_toggle", "tool.raw_toggle", "tool.show_all_output", "turn.fold_toggle",
-            "waiting.allow_once", "waiting.allow_session", "waiting.deny", "waiting.deny_note", "waiting.submit_answers",
+            "waiting.go_to", "waiting.allow_once", "waiting.allow_session", "waiting.deny", "waiting.deny_note", "waiting.submit_answers",
             "waiting.next", "waiting.prev", "waiting.scroll_up", "waiting.scroll_down", "waiting.focus", "terminal.focus_list",
             "turn.prev", "turn.next", "turn.go_to"] {
             assert!(implemented(id), "{id} is bound by context but not implemented");
