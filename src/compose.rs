@@ -364,8 +364,28 @@ pub fn drop_handles(s: &mut State, files: &[rune::FileHandle]) {
     }
 }
 
+/// Whether the composer can send right now (connected to Core and not already sending).
+pub fn can_send(s: &State) -> bool {
+    let empty = s.draft.text.trim().is_empty() && s.images.is_empty();
+    s.is_live() && !empty && !s.sending
+}
+
+/// Composer placeholder text, reflecting Core connection status before session state.
+pub fn placeholder(s: &State, has_session: bool, busy: bool) -> &'static str {
+    if let Some((_, msg)) = s.connection_status() {
+        return msg;
+    }
+    if !has_session { "Message to start a new session" }
+    else if busy { "Type a message… Enter steer · Tab queue · Alt+Enter interrupt" }
+    else { "Type a message…" }
+}
+
 /// Send the draft. `mode`: `send` (a steer while busy), `queue`, or `interrupt`.
 pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
+    if !s.is_live() {
+        s.notice = Some(s.connection_status().map_or("Core is not connected: the view is read-only.", |(_, msg)| msg).into());
+        return;
+    }
     let raw = s.draft.text.trim().to_owned();
     if raw.is_empty() && s.images.is_empty() || s.sending { return; }
     if s.is_phone() { crate::phone_device::impact(crate::phone_device::Impact::Medium); }
@@ -1160,5 +1180,41 @@ mod tests {
         assert_eq!(recall_step(&entries, "newer", &mut recall, false).as_deref(), Some("draft"));
         assert_eq!(recall_step(&entries, "draft", &mut recall, false), None);
         assert_eq!(recall_step(&[], "draft", &mut recall, true), None);
+    }
+
+    #[test]
+    fn offline_and_reconnecting_disable_send_and_recover_on_live() {
+        let h = rune::AppHandle::detached();
+        let mut s = State::new(h);
+        s.draft = TextEdit::new("hello");
+
+        assert!(!can_send(&s));
+        assert_eq!(placeholder(&s, true, false), "Connecting to Core…");
+
+        crate::app::on_sync(&mut s, net::SyncMsg::Live(Some("stream-1".into())), &mut rune::Tx::default());
+        assert!(s.is_live());
+        assert!(can_send(&s));
+        assert_eq!(placeholder(&s, true, false), "Type a message…");
+
+        crate::app::on_sync(
+            &mut s,
+            net::SyncMsg::Reconnecting { attempt: 1, retry_in: 0.5, reason: "stream broke".into() },
+            &mut rune::Tx::default(),
+        );
+        assert!(!s.is_live());
+        assert!(!can_send(&s));
+        assert_eq!(s.connection_status(), Some(("reconnecting", "Offline — reconnecting…")));
+        assert_eq!(placeholder(&s, true, false), "Offline — reconnecting…");
+
+        crate::app::on_sync(&mut s, net::SyncMsg::Offline("Core unreachable".into()), &mut rune::Tx::default());
+        assert!(!can_send(&s));
+        assert_eq!(s.connection_status(), Some(("offline", "Core is offline: read-only")));
+        assert_eq!(placeholder(&s, true, false), "Core is offline: read-only");
+
+        crate::app::on_sync(&mut s, net::SyncMsg::Live(Some("stream-2".into())), &mut rune::Tx::default());
+        assert!(s.is_live());
+        assert!(can_send(&s));
+        assert_eq!(s.connection_status(), None);
+        assert_eq!(placeholder(&s, true, false), "Type a message…");
     }
 }

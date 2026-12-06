@@ -127,10 +127,11 @@ fn client_id(s: &mut State) -> String {
     s.manager_ui.client.clone()
 }
 
-/// Fold `GET /api/manager` into the dropdown: the call, its phase, card, caption and consent notice.
+/// Fold `GET /api/manager` into the dropdown: the call, its phase, card and caption. Consent is only
+/// requested when the user opens the Manager, sends a line, or starts Live.
 pub fn sync_status(s: &mut State) {
     let Some(status) = s.manager.as_ref().cloned() else { return };
-    if status["consent"]["required"].as_bool() == Some(true) {
+    if s.manager_ui.open && status["consent"]["required"].as_bool() == Some(true) {
         s.manager_ui.consent = Some(status["consent"].clone());
     }
     let Some(call) = status.get("call").filter(|c| !c.is_null()) else { s.manager_ui.call = None; return };
@@ -257,6 +258,11 @@ fn start_call(s: &mut State, audio: bool) {
     let Some(stream) = s.stream_id.clone() else { if audio { s.manager_ui.error = Some("Core is not connected: the Manager is unavailable.".into()); } return; };
     if audio {
         if let Some(c) = s.manager.as_ref().and_then(|m| m.get("live_consent")).filter(|c| c["required"].as_bool() == Some(true) && c.get("accepted_at").is_none_or(Value::is_null)) {
+            s.manager_ui.consent = Some(c.clone());
+            s.manager_ui.pending_audio = true;
+            return;
+        }
+        if let Some(c) = s.manager.as_ref().and_then(|m| m.get("consent")).filter(|c| c["required"].as_bool() == Some(true) && c.get("accepted_at").is_none_or(Value::is_null)) {
             s.manager_ui.consent = Some(c.clone());
             s.manager_ui.pending_audio = true;
             return;
@@ -780,5 +786,28 @@ mod tests {
         assert_eq!(state_word("needs_answer"), "needs an answer");
         assert_eq!(via_label(Some("manager")), Some("via Manager"));
         assert_eq!(via_label(Some("user")), None);
+    }
+
+    #[test]
+    fn sync_status_does_not_open_consent_when_manager_is_closed() {
+        let h = rune::AppHandle::detached();
+        let mut s = State::new(h);
+        s.manager = Some(json!({
+            "enabled": false,
+            "consent": {"required": true, "notice": "Privacy notice", "version": "v2"}
+        }));
+        sync_status(&mut s);
+        assert!(s.manager_ui.consent.is_none(), "disabled manager should not show consent on sync");
+
+        s.manager = Some(json!({
+            "enabled": true,
+            "consent": {"required": true, "notice": "Privacy notice", "version": "v2"}
+        }));
+        sync_status(&mut s);
+        assert!(s.manager_ui.consent.is_none(), "enabled-but-unopened manager should not show consent on sync");
+
+        s.manager_ui.open = true;
+        sync_status(&mut s);
+        assert!(s.manager_ui.consent.is_some(), "opened manager should show required consent");
     }
 }

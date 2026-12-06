@@ -367,6 +367,24 @@ impl State {
     }
 
     pub fn is_open(&self, key: &str, default: bool) -> bool { default != self.toggled.contains(key) }
+
+    /// Current Core connection state for UI and composer gating.
+    pub fn connection(&self) -> &Conn { &self.conn }
+
+    /// True while Core's event stream is live and mutations can be sent.
+    pub fn is_live(&self) -> bool { self.conn == Conn::Live }
+
+    /// Short status word and read-only composer notice while disconnected.
+    pub fn connection_status(&self) -> Option<(&'static str, &'static str)> {
+        match &self.conn {
+            Conn::Live => None,
+            Conn::Connecting => Some(("connecting", "Connecting to Core…")),
+            Conn::Offline(why) if why.starts_with("reconnecting:") => {
+                Some(("reconnecting", "Offline — reconnecting…"))
+            }
+            Conn::Offline(_) => Some(("offline", "Core is offline: read-only")),
+        }
+    }
 }
 
 // --------------------------------------------------------------------------------------- sync glue
@@ -412,9 +430,24 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             // A connection that just came back may have missed a history read failure.
             s.history.requested = false;
             // A reconnect may have missed messages of the open session: read its history again.
-            if was != Conn::Live { load_selected(s); }
+            if was != Conn::Live {
+                s.resync.store(true, Ordering::SeqCst);
+                load_catalog(s);
+                load_config(s);
+                load_manager(s);
+                if let Some(p) = s.project.clone() { load_worktrees(s, &p); }
+                crate::resources::load(s);
+                load_selected(s);
+            }
         }
-        SyncMsg::Offline(why) => s.conn = Conn::Offline(why),
+        SyncMsg::Reconnecting { attempt, retry_in, reason } => {
+            s.stream_id = None;
+            s.conn = Conn::Offline(format!("reconnecting: attempt {attempt} in {retry_in:.1}s ({reason})"));
+        }
+        SyncMsg::Offline(why) => {
+            s.stream_id = None;
+            s.conn = Conn::Offline(why);
+        }
         SyncMsg::Snapshot(v) => {
             let first = s.model.generation.is_none();
             s.model.apply_snapshot(&v);

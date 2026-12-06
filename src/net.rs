@@ -19,6 +19,8 @@ pub enum SyncMsg {
     Connecting,
     /// Connected; carries the stream id Core issued (the Manager call is held by it).
     Live(Option<String>),
+    /// The stream or handshake failed; retrying after `retry_in` seconds (with `attempt` 1-based).
+    Reconnecting { attempt: usize, retry_in: f64, reason: String },
     Offline(String),
     Snapshot(Value),
     Event(Value),
@@ -482,6 +484,7 @@ mod imp {
         std::thread::spawn(move || {
             let send = |m: SyncMsg| h.update(move |s, tx| apply(s, m, tx));
             let mut failures = 0usize;
+            let mut ever_live = false;
             let mut cursor: Option<String> = None;
             let mut pid: Option<i64> = None;
             send(SyncMsg::Connecting);
@@ -519,7 +522,7 @@ mod imp {
                         if line.is_empty() {
                             if !data.is_empty() {
                                 match ev.as_str() {
-                                    "server.connected" => { failures = 0; send(SyncMsg::Live(stream_id(&data))) }
+                                    "server.connected" => { failures = 0; ever_live = true; send(SyncMsg::Live(stream_id(&data))) }
                                     "bus.overflow" => { cursor = None; return Err("event stream overflow".into()) }
                                     _ => if let Ok(v) = serde_json::from_str::<Value>(&data) {
                                         if let Some(c) = v.get("cursor").and_then(Value::as_str) { cursor = Some(c.to_owned()); }
@@ -537,14 +540,21 @@ mod imp {
                             data.push_str(x.strip_prefix(' ').unwrap_or(x));
                         }
                     }
-                    Ok(())
+                    Err("event stream closed".into())
                 })();
                 match r {
                     Ok(()) => std::thread::sleep(Duration::from_millis(300)),
                     Err(e) => {
                         let wait = BACKOFF[failures.min(BACKOFF.len() - 1)];
                         failures += 1;
-                        send(SyncMsg::Offline(e));
+                        let msg = if ever_live && failures < 3 {
+                            SyncMsg::Reconnecting { attempt: failures, retry_in: wait, reason: e }
+                        } else if !ever_live && failures < 2 {
+                            SyncMsg::Reconnecting { attempt: failures, retry_in: wait, reason: e }
+                        } else {
+                            SyncMsg::Offline(e)
+                        };
+                        send(msg);
                         std::thread::sleep(Duration::from_secs_f64(wait));
                     }
                 }
@@ -771,6 +781,7 @@ mod imp {
         wasm_bindgen_futures::spawn_local(async move {
             let send = |m: SyncMsg| h.update(move |s, tx| apply(s, m, tx));
             let mut failures = 0usize;
+            let mut ever_live = false;
             let mut cursor: Option<String> = None;
             let mut pid: Option<i64> = None;
             send(SyncMsg::Connecting);
@@ -801,7 +812,7 @@ mod imp {
                     loop {
                         if RECONNECT.load(Ordering::SeqCst) { cursor = None; let _ = reader.cancel(); return Ok(()); }
                         let chunk = JsFuture::from(reader.read()).await.map_err(|e| format!("stream broke: {}", js_err(e)))?;
-                        if Reflect::get(&chunk, &"done".into()).ok().and_then(|v| v.as_bool()).unwrap_or(true) { return Ok(()); }
+                        if Reflect::get(&chunk, &"done".into()).ok().and_then(|v| v.as_bool()).unwrap_or(true) { return Err("event stream closed".into()); }
                         let value: Uint8Array = Reflect::get(&chunk, &"value".into()).map_err(js_err)?.unchecked_into();
                         buf.extend(value.to_vec());
                         while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
@@ -810,7 +821,7 @@ mod imp {
                             if line.is_empty() {
                                 if !data.is_empty() {
                                     match ev.as_str() {
-                                        "server.connected" => { failures = 0; send(SyncMsg::Live(stream_id(&data))) }
+                                        "server.connected" => { failures = 0; ever_live = true; send(SyncMsg::Live(stream_id(&data))) }
                                         "bus.overflow" => { cursor = None; let _ = reader.cancel(); return Err("event stream overflow".into()) }
                                         _ => if let Ok(v) = serde_json::from_str::<Value>(&data) {
                                             if let Some(c) = v.get("cursor").and_then(Value::as_str) { cursor = Some(c.to_owned()); }
@@ -835,7 +846,12 @@ mod imp {
                     Err(e) => {
                         let wait = BACKOFF[failures.min(BACKOFF.len() - 1)];
                         failures += 1;
-                        send(SyncMsg::Offline(e));
+                        let msg = if (ever_live && failures < 3) || (!ever_live && failures < 2) {
+                            SyncMsg::Reconnecting { attempt: failures, retry_in: wait, reason: e }
+                        } else {
+                            SyncMsg::Offline(e)
+                        };
+                        send(msg);
                         sleep(wait).await;
                     }
                 }
