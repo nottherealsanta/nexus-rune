@@ -1405,6 +1405,15 @@ fn dragging_a_tab_to_a_body_edge_splits_it_into_its_own_group() {
 }
 
 #[test]
+fn a_middle_click_on_a_tab_closes_it() {
+    let tabs = |r: &Run| r.elements.iter().filter(|e| e.get("role").and_then(|v| v.as_str()) == Some("tab")).count();
+    let before = run_client("menu-middle-before", "1200x800", Some("s1"), Some(r#"[{"t":1.5,"type":"tap","key":"s3"}]"#), "3");
+    let after = run_client("menu-middle", "1200x800", Some("s1"), Some(r#"[{"t":1.5,"type":"tap","key":"s3"},{"t":2.3,"type":"tap","x":600,"y":64,"button":"middle"}]"#), "3");
+    assert_eq!(tabs(&before), 2, "two session tabs open before the middle click");
+    assert_eq!(tabs(&after), 1, "the middle-clicked tab closed");
+}
+
+#[test]
 fn layout_survives_restart_and_drops_a_missing_file() {
     let dir = std::env::temp_dir().join(format!("nexus-rune-layout-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

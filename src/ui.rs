@@ -585,6 +585,8 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens) -> El {
             .child(el().w(24.0).h_full().center().role("button").label("Close tab")
                 .child(glyph(&ic::X, 14.0, t.muted))
                 .on_press(move |s: &mut State| crate::layout::close(s, gid, ti)))
+            // A middle click anywhere on the tab closes it, as in NSH and browsers.
+            .on_middle_press(move |s: &mut State, _: &mut Tx| crate::layout::close(s, gid, ti))
             // The insertion marker follows the half of a tab the drag is over, as NSH's strip does.
             .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, tx: &mut Tx| {
                 let hint = match (h.phase(), h.point()) {
