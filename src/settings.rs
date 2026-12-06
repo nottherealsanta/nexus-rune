@@ -1069,10 +1069,13 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
     }
 }
 
+fn keymap_commands() -> impl Iterator<Item = &'static commands::Cmd> {
+    all().iter().filter(|c| c.key.is_some())
+}
+
 fn keymap_table(t: &Tokens) -> El {
     let mut c = col().w_full().gap(2.0);
-    for cmd in all().iter().filter(|c| c.key.is_some()
-        && (crate::commands::implemented(&c.id) || (c.context != "inspector" && !c.context.starts_with("manager")))) {
+    for cmd in keymap_commands() {
         c = c.child(row().key(cmd.id.clone()).w_full().h(22.0).gap(12.0).center_y()
             .child(text(cmd.title.clone()).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
             .child(text(context_label(&cmd.context)).font(META).color(t.faint))
@@ -1595,6 +1598,14 @@ mod tests {
         assert!(row_matches("escape_chain", &row));
         assert!(row_matches("anywhere", &row));
         assert!(!row_matches("zzz-no-command", &row));
+    }
+
+    #[test]
+    fn keymap_lists_every_manifest_binding_including_unimplemented_contexts() {
+        let listed: Vec<_> = keymap_commands().collect();
+        assert_eq!(listed.len(), all().iter().filter(|cmd| cmd.key.is_some()).count());
+        assert!(listed.iter().any(|cmd| cmd.context == "inspector"));
+        assert!(listed.iter().any(|cmd| cmd.context.starts_with("manager")));
     }
 
     #[test]
