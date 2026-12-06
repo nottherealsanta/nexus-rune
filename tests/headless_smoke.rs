@@ -215,6 +215,9 @@ fn keys_body(path: &str, d: &Deleted) -> Option<String> {
         Some("/api/session/s2/context") => Some(r#"{"used":0,"window":0}"#.into()),
         Some("/api/session/s2/input") => Some(r#"{"inputs":[],"held":false}"#.into()),
         Some("/api/session/s2/seen") => Some(String::new()),
+        // Dictation checks the speech model first; this fake Core has it ready, so the key reaches
+        // the microphone (the test build reports the device unavailable).
+        Some("/api/voice") => Some(r#"{"stt":{"state":"ready","repo":"org/whisper","size":1},"tts":{"state":"absent","repo":"org/voice","size":0}}"#.into()),
         _ => body(path, d),
     }
 }
