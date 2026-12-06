@@ -3345,7 +3345,7 @@ fn the_recorder_loads_the_durable_transcript_from_core() {
     let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":3.0,"type":"tap","key":"recorder-stop"}]"#;
     let r = run_client("recorder-events-live", "1200x800", Some("s1"), Some(script), "5.2");
     assert!(r.texts().iter().any(|t| t.contains("hello from core")), "{:?}", r.texts());
-    assert!(r.log.iter().any(|l| l.contains("/transcript?limit=200")), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l.contains("/transcript?after=-1&limit=200")), "{:?}", r.log);
 }
 
 // -------------------------------------------------------------------------------------------- speak

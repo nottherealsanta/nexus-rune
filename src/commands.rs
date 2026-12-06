@@ -252,7 +252,7 @@ const IMPLEMENTED: &[&str] = &[
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel",
     "manager.send", "manager.listen_cancel", "manager.stop", "manager.context",
     "manager.details_up", "manager.details_down", "manager.field_send", "manager.card_mic",
-    "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "app.usage", "voice.dictate",
+    "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "app.quit", "app.usage", "voice.dictate",
     "voice.download_stt", "voice.remove_stt", "voice.download_tts", "voice.remove_tts",
     "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
@@ -403,6 +403,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "manager.speech_stop" => crate::manager::stop_speech(s),
         "manager.turn_cancel" => crate::manager::cancel_turn(s),
         "recorder.open" | "recorder.start" | "recorder.stop" | "recorder.minimize" | "recorder.copy_transcript" | "recorder.recent" | "recorder.recover" | "recorder.retry" | "recorder.delete" => { crate::recorder::command(s, id, tx); }
+        "app.quit" => crate::recorder_ui::quit(s, tx),
         "session.rename" => if let Some(id) = sel {
             let title = s.model.sessions.get(&id).map(|x| x.title.clone()).unwrap_or_default();
             s.rename = Some((id, TextEdit::new(title)));
