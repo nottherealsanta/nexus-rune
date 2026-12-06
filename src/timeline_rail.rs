@@ -15,16 +15,25 @@ const MIN_BAND: f32 = 8.0;
 /// How long the scroll bar stays after a scroll, then fades, then goes (theme `scrollbar_visible_ms`, `scrollbar_fade_ms`).
 const VISIBLE: f64 = 1.0;
 const FADE: f64 = 0.4;
-pub const RAIL_W: f32 = 12.0;
-/// The thumb at rest and under the pointer; fully rounded, anchored to the rail's right edge.
+/// The gutter the rail and scroll bar draw in, and its inset from the window edge.
+pub const RAIL_W: f32 = 20.0;
+const RAIL_INSET: f32 = 7.0;
+/// The thumb at rest and under the pointer; fully rounded, centred in the gutter.
 const THUMB: f32 = 6.0;
 const THUMB_HOVER: f32 = 10.0;
 const TRACK: f32 = 4.0;
 /// The rail's visible-range band.
-const BAND: f32 = 6.0;
+const BAND: f32 = 10.0;
+/// A tick, and a tick with focus (the current or hovered one).
+const MARK: f32 = 9.0;
+const MARK_ACTIVE: f32 = 12.0;
+const MARK_H: f32 = 3.0;
 /// CSS `transition: width 120ms ease, background-color 120ms ease` for the timeline's own bar and rail.
 const EASE: Anim = Anim::new(Curve::tween(0.12, Easing::EASE));
 const KEPT: usize = 256;
+
+/// A bar or mark width centred in the rail gutter.
+fn across(w: f32) -> f32 { (RAIL_W - w) / 2.0 }
 
 /// What one timeline's layout reported, in window points. Sections are rel. to nothing: `top` of a user row is
 /// its window y, turned into content coordinates against `content_y`.
@@ -144,11 +153,11 @@ fn track_fill(t: &Tokens, hovered: bool, dragging: bool) -> Color {
 }
 
 fn band_fill(t: &Tokens, hovered: bool) -> Color {
-    t.scrollbar.alpha(if hovered { 0.52 } else { 0.36 })
+    t.text.alpha(if hovered { 0.12 } else { 0.10 })
 }
 
 fn band_drag_fill(t: &Tokens) -> Color {
-    t.scrollbar.alpha(0.70)
+    t.text.alpha(0.15)
 }
 
 /// What a timeline's bar and rail keep across commits: the presented rects, fills and pointer state.
@@ -177,12 +186,12 @@ fn motion(scope: &str) -> Rc<Motion> {
             if all.len() >= KEPT { all.clear(); }
         }
         all.entry(id).or_insert_with(|| Rc::new(Motion {
-            thumb: Live::new([RAIL_W - THUMB, 0.0, THUMB, MIN_BAND]),
-            thumb_target: Cell::new([RAIL_W - THUMB, 0.0, THUMB, MIN_BAND]),
+            thumb: Live::new([across(THUMB), 0.0, THUMB, MIN_BAND]),
+            thumb_target: Cell::new([across(THUMB), 0.0, THUMB, MIN_BAND]),
             thumb_fill: Live::new(Color::TRANSPARENT),
             track_fill: Live::new(Color::TRANSPARENT),
-            band: Live::new([RAIL_W - BAND, 0.0, BAND, MIN_BAND]),
-            band_target: Cell::new([RAIL_W - BAND, 0.0, BAND, MIN_BAND]),
+            band: Live::new([across(BAND), 0.0, BAND, MIN_BAND]),
+            band_target: Cell::new([across(BAND), 0.0, BAND, MIN_BAND]),
             band_fill: Live::new(Color::TRANSPARENT),
             hovered: Cell::new(false),
             dragging: Cell::new(false),
@@ -195,7 +204,7 @@ fn hover_handler(mo: Rc<Motion>, t: Tokens) -> impl Fn(bool, &mut Tx) + 'static 
         mo.hovered.set(inside);
         let w = if inside || mo.dragging.get() { THUMB_HOVER } else { THUMB };
         let mut g = mo.thumb_target.get();
-        g[0] = RAIL_W - w;
+        g[0] = across(w);
         g[2] = w;
         mo.thumb_target.set(g);
         mo.thumb.set(g);
@@ -211,7 +220,7 @@ fn thumb_drag(mo: Rc<Motion>, viewport: String, t: Tokens, offset: f32, max: f32
         Phase::Down => {
             mo.dragging.set(true);
             d.data = offset;
-            let g = [RAIL_W - THUMB_HOVER, mo.thumb_target.get()[1], THUMB_HOVER, len];
+            let g = [across(THUMB_HOVER), mo.thumb_target.get()[1], THUMB_HOVER, len];
             mo.thumb_target.set(g);
             mo.thumb.snap(g);
             mo.thumb_fill.set(thumb_fill(&t, true, true));
@@ -221,7 +230,7 @@ fn thumb_drag(mo: Rc<Motion>, viewport: String, t: Tokens, offset: f32, max: f32
         Phase::Move => {
             let scrolled = if max > 0.0 && travel > 0.0 { (d.data + d.dy * max / travel).clamp(0.0, max) } else { 0.0 };
             let top = if max > 0.0 { travel * scrolled / max } else { 0.0 };
-            let g = [RAIL_W - THUMB_HOVER, top, THUMB_HOVER, len];
+            let g = [across(THUMB_HOVER), top, THUMB_HOVER, len];
             mo.thumb_target.set(g);
             mo.thumb.snap(g);
             tx.scroll_to_y(viewport.clone(), scrolled);
@@ -243,7 +252,7 @@ fn track_drag(mo: Rc<Motion>, viewport: String, t: Tokens, offset: f32, max: f32
             mo.dragging.set(true);
             d.data = offset;
             let width = if band { BAND } else { THUMB_HOVER };
-            let g = [RAIL_W - width, mo.thumb_target.get()[1], width, len];
+            let g = [across(width), mo.thumb_target.get()[1], width, len];
             if band { mo.band_target.set(g); mo.band.snap(g); mo.band_fill.set(band_drag_fill(&t)); } else { mo.thumb_target.set(g); mo.thumb.snap(g); }
             mo.thumb_fill.set(thumb_fill(&t, true, true));
             mo.track_fill.set(track_fill(&t, true, true));
@@ -253,7 +262,7 @@ fn track_drag(mo: Rc<Motion>, viewport: String, t: Tokens, offset: f32, max: f32
             let scrolled = if max > 0.0 && travel > 0.0 { (d.data + d.dy * max / travel).clamp(0.0, max) } else { 0.0 };
             let top = if max > 0.0 { travel * scrolled / max } else { 0.0 };
             let width = if band { BAND } else { THUMB_HOVER };
-            let g = [RAIL_W - width, top, width, len];
+            let g = [across(width), top, width, len];
             if band { mo.band_target.set(g); mo.band.snap(g); } else { mo.thumb_target.set(g); mo.thumb.snap(g); }
             tx.scroll_to_y(viewport.clone(), scrolled);
         }
@@ -296,18 +305,18 @@ pub fn bar_el(m: &Measure, scope: &str, t: &Tokens, now: f64, reduced: bool) -> 
     let hovered = mo.hovered.get();
     let dragging = mo.dragging.get();
     let w = if hovered || dragging { THUMB_HOVER } else { THUMB };
-    let rect = [RAIL_W - w, top, w, len];
+    let rect = [across(w), top, w, len];
     mo.thumb_target.set(rect);
     if !dragging { mo.thumb.set(rect); }
     mo.thumb_fill.set(thumb_fill(t, hovered, dragging));
     mo.track_fill.set(track_fill(t, hovered, dragging));
 
     let track = live_fill(
-        el().key("timeline-scrollbar-track").w(TRACK).pin(None, Some(0.0), Some(0.0), Some(0.0)).radius(TRACK / 2.0),
+        el().key("timeline-scrollbar-track").w(TRACK).pin(None, Some(0.0), Some(across(TRACK)), Some(0.0)).radius(TRACK / 2.0),
         mo.track_fill.clone(), reduced,
     );
     let mut thumb = live_fill(
-        el().key("timeline-scrollbar-thumb").w(THUMB).h(len).pin(None, Some(top), Some(0.0), None).radius(THUMB_HOVER / 2.0)
+        el().key("timeline-scrollbar-thumb").w(THUMB).h(len).absolute(across(THUMB), top).radius(THUMB_HOVER / 2.0)
             .role("button").label("Scroll bar thumb"),
         mo.thumb_fill.clone(), reduced,
     );
@@ -315,7 +324,7 @@ pub fn bar_el(m: &Measure, scope: &str, t: &Tokens, now: f64, reduced: bool) -> 
     thumb = thumb.on_press_tx_any(|_| {}).on_drag_any(thumb_drag(mo.clone(), scope.to_owned(), *t, offset, max, travel, len));
 
     let press = page_press(scope.to_owned(), offset, top, len, total, view);
-    Some(el().key("timeline-scrollbar").w(RAIL_W).pin(None, Some(0.0), Some(0.0), Some(0.0)).opacity(opacity)
+    Some(el().key("timeline-scrollbar").w(RAIL_W).pin(None, Some(0.0), Some(RAIL_INSET), Some(0.0)).opacity(opacity)
         .role("button").label("Scroll bar")
         .on_hover_change_any(hover_handler(mo.clone(), *t))
         .on_press_tx_any(press)
@@ -335,23 +344,23 @@ pub fn rail_el(m: &Measure, rows: &[UserRow], scope: &str, t: &Tokens, reduced: 
     let travel = (view - rl.band_h).max(0.0);
     let hovered = mo.hovered.get();
     let dragging = mo.dragging.get();
-    let band = [RAIL_W - BAND, rl.band_top, BAND, rl.band_h];
+    let band = [across(BAND), rl.band_top, BAND, rl.band_h];
     mo.band_target.set(band);
     if !dragging { mo.band.set(band); }
     if !dragging { mo.band_fill.set(band_fill(t, hovered)); }
     mo.track_fill.set(track_fill(t, hovered, dragging));
 
     let track = live_fill(
-        el().key("turn-rail-track").w(TRACK).pin(None, Some(0.0), Some(0.0), Some(0.0)).radius(TRACK / 2.0),
+        el().key("turn-rail-track").w(TRACK).pin(None, Some(0.0), Some(across(TRACK)), Some(0.0)).radius(TRACK / 2.0),
         mo.track_fill.clone(), reduced,
     );
     let mut band_el = live_fill(
-        el().key("turn-rail-band").w(BAND).h(rl.band_h).pin(None, Some(rl.band_top), Some(0.0), None).radius(BAND / 2.0),
+        el().key("turn-rail-band").w(BAND).h(rl.band_h).absolute(across(BAND), rl.band_top).radius(BAND / 2.0),
         mo.band_fill.clone(), reduced,
     );
     band_el = live_rect(band_el, mo.band.clone(), reduced);
 
-    let mut rail = el().key("turn-rail").w(RAIL_W).pin(None, Some(0.0), Some(0.0), Some(0.0))
+    let mut rail = el().key("turn-rail").w(RAIL_W).pin(None, Some(0.0), Some(RAIL_INSET), Some(0.0))
         .role("button").label("Message rail")
         .on_hover_change_any(hover_handler(mo.clone(), *t))
         .on_press_tx_any(page_press(scope.to_owned(), offset, rl.band_top, rl.band_h, total, view))
@@ -362,12 +371,21 @@ pub fn rail_el(m: &Measure, rows: &[UserRow], scope: &str, t: &Tokens, reduced: 
         let target = mark.key.clone();
         let viewport = scope.to_owned();
         let tip = label(mark.n, &mark.text);
-        let strong = if mark.seen { t.accent.mix(t.text, 0.25) } else { t.secondary };
+        let color = if mark.seen { t.accent } else { t.muted };
+        let mut tick = el().w(MARK_ACTIVE).h(MARK_H);
+        if mark.seen {
+            tick = tick.child(el().w(MARK_ACTIVE).h(MARK_H).absolute(0.0, 0.0).radius(MARK_H / 2.0).fill(color));
+        } else {
+            tick = tick
+                .child(el().w(MARK).h(MARK_H).absolute(across(MARK), 0.0).radius(MARK_H / 2.0).fill(color))
+                .child(el().w(MARK_ACTIVE).h(MARK_H).absolute(0.0, 0.0).radius(MARK_H / 2.0).fill(color)
+                    .group_opacity(0.0, 1.0).group_motion(EASE, EASE));
+        }
         rail = rail.child(el().key(format!("rail-mark:{}", mark.key)).w(RAIL_W).h(8.0).pin(None, Some(mark.top), Some(0.0), None)
-            .center_y().justify_end().radius(3.0).fill(Color::TRANSPARENT).hover_fill(t.hover)
+            .center_y().justify_center().radius(3.0).fill(Color::TRANSPARENT).hover_fill(t.row_selected.alpha(0.55))
+            .hover_group_pointer().hover_motion(EASE, EASE)
             .role("button").label(tip.clone()).help(tip)
-            .child(el().w(8.0).h(3.0).radius(1.5).fill(if mark.seen { t.accent } else { t.muted }).hover_fill(strong)
-                .hover_motion(EASE, EASE))
+            .child(tick)
             .on_press_tx_any(move |tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone())));
     }
     Some(rail)
@@ -511,7 +529,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let rest = key(&rt, "timeline-scrollbar-thumb").rect;
         assert!(rest[2] < 7.0, "rest width: {rest:?}");
-        rt.pointer_move(215.0, 100.0);
+        rt.pointer_move(203.0, 100.0);
         rt.frame(10.0);
         settle(&mut rt);
         let hover = key(&rt, "timeline-scrollbar-thumb").rect;
@@ -547,9 +565,9 @@ mod tests {
         rt.frame(0.0);
         rt.frame(1.0 / 60.0);
         // The thumb starts at 20 and is 40 long; a press below it pages down.
-        rt.pointer_move(215.0, 150.0);
-        rt.pointer_down(215.0, 150.0);
-        rt.pointer_up(215.0, 150.0);
+        rt.pointer_move(203.0, 150.0);
+        rt.pointer_down(203.0, 150.0);
+        rt.pointer_up(203.0, 150.0);
         rt.frame(10.0 + 1.0 / 60.0);
         assert!((rt.state.scroll.get() - 280.0).abs() < 1.0, "scroll: {}", rt.state.scroll.get());
     }
