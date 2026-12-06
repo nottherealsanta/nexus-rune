@@ -51,6 +51,8 @@ pub enum Tab {
     Diff(String, Option<String>),
     /// A Core terminal (docs/terminals.md), by id.
     Terminal(String),
+    /// An agent browser tab (`GET /api/browser/tabs`), by id: its live screenshot and controls.
+    Browser(String),
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -589,6 +591,7 @@ pub(crate) fn follow(s: &mut State) {
         }
         Some(Tab::Diff(path, worktree)) => load_diff(s, path, worktree),
         Some(Tab::Terminal(_)) => {}
+        Some(Tab::Browser(_)) => {}
         None => s.model.select(None),
     }
     let visible_sessions: Vec<String> = s.layout.sessions().map(|root| app::tab_session(s, root)).collect();

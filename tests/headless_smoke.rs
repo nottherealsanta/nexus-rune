@@ -3577,17 +3577,18 @@ fn opening_subagents_keeps_one_tab_with_back_bar_and_nests_two_levels() {
     assert!(r2.keyed("session-back"), "left back bar missing in grandchild view");
     assert!(r2.texts().contains(&"Grandchild reply"), "grandchild timeline missing: {:?}", r2.texts());
 
+    // The back rail jumps straight to the root (NSH's `nav.root`); Esc still steps to the parent.
     let back_once = r#"[{"t":1.2,"type":"tap","key":"child:call_1:open"},{"t":2.0,"type":"tap","key":"child:call_2:open"},{"t":2.8,"type":"tap","key":"session-back"}]"#;
     let r3 = run_client("subnav-back-once", "1200x800", Some("s1"), Some(back_once), "3.8");
     assert_eq!(tab_count(&r3), 1);
-    assert!(r3.keyed("session-back"), "back bar should still be visible on child level 1");
-    assert!(r3.texts().contains(&"Second grandchild") && !r3.texts().contains(&"Grandchild reply"), "expected child c1 after 1 back: {:?}", r3.texts());
+    assert!(!r3.keyed("session-back"), "back bar should be gone on the root");
+    assert!(r3.texts().contains(&"Start root") && !r3.texts().contains(&"Grandchild reply"), "expected root s1 after 1 back: {:?}", r3.texts());
 
-    let back_twice = r#"[{"t":1.2,"type":"tap","key":"child:call_1:open"},{"t":2.0,"type":"tap","key":"child:call_2:open"},{"t":2.8,"type":"tap","key":"session-back"},{"t":3.6,"type":"tap","key":"session-back"}]"#;
-    let r4 = run_client("subnav-back-root", "1200x800", Some("s1"), Some(back_twice), "4.6");
+    let escape_twice = r#"[{"t":1.2,"type":"tap","key":"child:call_1:open"},{"t":2.0,"type":"tap","key":"child:call_2:open"},{"t":2.8,"type":"key","name":"Escape"},{"t":3.6,"type":"key","name":"Escape"}]"#;
+    let r4 = run_client("subnav-back-root", "1200x800", Some("s1"), Some(escape_twice), "4.6");
     assert_eq!(tab_count(&r4), 1);
     assert!(!r4.keyed("session-back"), "back bar should disappear on root");
-    assert!(r4.texts().contains(&"Start root"), "expected root session s1 after 2 backs: {:?}", r4.texts());
+    assert!(r4.texts().contains(&"Start root"), "expected root session s1 after 2 escapes: {:?}", r4.texts());
 }
 
 #[test]

@@ -422,6 +422,20 @@ pub fn chip(s: &State, t: &Tokens, window_w: f32) -> Option<El> {
                 },
             ));
         }
+        // Rune's tab pane: NSH reserves the browser tab kind but has no pane to open; this is the way in.
+        if let Some(tab) = nexus_tab {
+            let tid = tab.id.clone();
+            r = r.child(chip_button(
+                "browser-chip-open",
+                if compact { "Tab" } else { "Open tab" }.into(),
+                "Open this browser tab in a pane".into(),
+                "Open the browser tab in a tab pane".into(),
+                t.muted,
+                false,
+                t,
+                move |s, _| crate::browser_pane::open(s, &tid),
+            ));
+        }
     }
 
     if chrome {

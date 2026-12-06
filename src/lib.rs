@@ -5,6 +5,7 @@ pub mod activity;
 pub mod app;
 pub mod automations;
 pub mod browser_ui;
+pub mod browser_pane;
 pub mod btw;
 pub mod commands;
 pub mod compose;

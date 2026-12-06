@@ -529,16 +529,36 @@ fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) ->
     let id = ses.id.clone();
     let state = if m.attention(&ses.id) { "needs your input" } else if m.busy(&ses.id) { "running" } else { "idle" };
     let menu_id = ses.id.clone();
-    let r = col().key(ses.id.clone()).w_full().min_h(44.0).px(14.0).py(6.0).role("button").focusable(true).label(format!("{title}, {state}")).focus_selected(selected)
+    // NSH reveals these on row hover; Rune has no per-row group hover over a virtual list, so they stay
+    // quiet in the row head and become readable when the row or they are hovered.
+    let archive_id = ses.id.clone();
+    let actions_id = ses.id.clone();
+    let archive = el().key(format!("row-archive-{}", ses.id)).size(20.0, 20.0).radius(3.0).center().hover_fill(t.hover)
+        .role("button").label(format!("Archive {title}")).group_opacity(0.0, 1.0)
+        .child(glyph(&ic::ARCHIVE, 13.0, t.secondary))
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            app::open_session(s, archive_id.clone());
+            crate::commands::run(s, "session.archive", tx);
+        });
+    let actions = el().key(format!("row-menu-{}", ses.id)).size(20.0, 20.0).radius(3.0).center().hover_fill(t.hover)
+        .role("button").label(format!("Actions for {title}")).group_opacity(0.0, 1.0)
+        .child(text("⋯").font(BASE).color(t.secondary))
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            let at = tx.press_point().map_or((0.0, 0.0), |p| (p.window_x, p.window_y));
+            crate::row_menu::open_session(s, actions_id.clone(), at);
+        });
+    let mut r = col().key(ses.id.clone()).w_full().min_h(44.0).px(14.0).py(6.0).role("button").focusable(true).label(format!("{title}, {state}")).focus_selected(selected).hover_group()
         .child(row().w_full().h(20.0).gap(8.0).center_y()
             .child(el().w(16.0).center().child(status_slot(s, &ses.id, k, t)))
             .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if selected { t.highlight } else { t.text })
-                .truncate().grow(1.0).shrink().min_w(0.0)))
+                .truncate().grow(1.0).shrink().min_w(0.0))
+            .child(archive).child(actions))
         .child(line2)
         .press_fill(if selected { t.row_selected } else { t.active })
         .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::open_session(s, id.clone()); tx.instant(); })
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
-    if selected { r.fill(t.row_selected) } else { r.hover_fill(t.hover) }
+    if selected { r = r.fill(t.row_selected); } else { r = r.hover_fill(t.hover); }
+    r
 }
 
 // ------------------------------------------------------------------------------------------- centre
@@ -628,21 +648,15 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
         if !is_child {
             return main;
         }
-        let parent_id = s.model.sessions.get(id).and_then(|x| x.parent_id.clone());
-        let parent_title = parent_id.as_deref()
-            .and_then(|pid| s.model.sessions.get(pid))
+        // NSH's back rail jumps straight to the root session; Esc still steps to the parent.
+        let root_id = s.model.root_of(id).to_owned();
+        let root_title = s.model.sessions.get(&root_id)
             .map(|p| if p.title.is_empty() { "Untitled" } else { p.title.as_str() })
-            .unwrap_or("parent session");
-        let back_rail = el().key("session-back").w(34.0).h_full().fill(t.raised).hover_fill(t.active)
-            .center().role("button").label(format!("Back to {parent_title}")).help(format!("Back to {parent_title}"))
+            .unwrap_or("root session");
+        let back_rail = el().key("session-back").w(40.0).h_full().fill(t.raised).hover_fill(t.active)
+            .center().role("button").label(format!("Back to root session {root_title}")).help(format!("Back to {root_title}"))
             .child(glyph(&ic::ARROW_LEFT, 14.0, t.muted))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                if let Some(pid) = &parent_id {
-                    app::open_session(s, pid.clone());
-                } else {
-                    crate::commands::run(s, "nav.back", tx);
-                }
-            });
+            .on_press(move |s: &mut State| app::open_session(s, root_id.clone()));
         row().grow(1.0).min_w(0.0).min_h(0.0).w_full().child(back_rail).child(main)
     };
     match g.active_tab() {
@@ -664,6 +678,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
         Some(Tab::File(file)) => crate::editor::view(s, &file, k, t, dark, window_w),
         Some(Tab::Diff(path, worktree)) => diff_tab(s, path, worktree.as_deref(), t, window_w),
         Some(Tab::Terminal(id)) => crate::terminal_ui::view(s, id, k, t, dark),
+        Some(Tab::Browser(id)) => crate::browser_pane::view(s, id, k, t, dark),
         None if focused => col().grow(1.0).min_h(0.0).w_full().child(timeline(s, k, t, dark, window_w, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
         None => col().grow(1.0).w_full().items_center().justify_center().child(text("No open tabs").font(META).color(t.muted)),
     }
@@ -787,6 +802,10 @@ fn group_menu_body(s: &State, t: &Tokens) -> El {
     let can_join = |dir: crate::layout::Dir| s.layout.has_neighbour(dir);
     if can_join(crate::layout::Dir::Right) { menu = menu.child(item("Join right", "layout.join_right")); }
     if can_join(crate::layout::Dir::Down) { menu = menu.child(item("Join down", "layout.join_down")); }
+    menu = menu.child(el().key("layout.terminal.split").w_full().h(28.0).px(8.0).center_y().radius(3.0).hover_fill(t.hover)
+        .role("button").label("New terminal")
+        .child(text("New terminal").font(BASE).color(t.text))
+        .on_press_tx(|s: &mut State, tx: &mut Tx| { s.group_menu = None; crate::terminal::new_tab(s, tx); }));
     menu.child(item("Close tab", "layout.tab_close"))
         .child(item("Close group", "layout.group_close"))
 }
@@ -829,8 +848,9 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
             }
             Tab::Diff(p, _) => (format!("{} (diff)", p.rsplit('/').next().unwrap_or(p)), glyph(&ic::BRANCH, 12.0, t.muted)),
             Tab::Terminal(id) => (m_term_title(s, id), terminal_status(s, id, focused && active, t)),
+            Tab::Browser(id) => (crate::browser_pane::title(s, id), glyph(&ic::WEB, 12.0, t.muted)),
         };
-        let key = match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::Terminal(id) => format!("t:{id}") };
+        let key = match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}") };
         let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };
         let (drag_group, drag_tab, drop_gid) = (gid, tab.clone(), gid);
         let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y().focusable(true)
@@ -838,14 +858,14 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
             .border_sides([0.0, 0.0, if active && focused && s.layout.groups.len() > 1 { 2.0 } else { 0.0 }, 0.0], t.accent)
             .child(row().grow(1.0).min_w(0.0).h_full().px(10.0).gap(6.0).center_y().role("tab").label(title.clone()).focus_selected(active)
                 .child(el().w(14.0).center().child(status))
-                .child(text(title).font(if active { BASE_MED } else { BASE }).color(if active { t.text } else { t.muted }).truncate().shrink().min_w(0.0))
+                .child(text(title.clone()).font(if active { BASE_MED } else { BASE }).color(if active { t.text } else { t.muted }).truncate().shrink().min_w(0.0))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     crate::layout::activate(s, gid, ti);
                     if let Some(k) = &focus_terminal { tx.focus(k.clone(), false); }
                     tx.instant();
                 })
                 .drag_payload(crate::layout::TabDrag { group: drag_group, tab: drag_tab }))
-            .child(el().w(24.0).h_full().center().role("button").label("Close tab")
+            .child(el().w(24.0).h_full().center().role("button").label(format!("Close {title} tab"))
                 .child(glyph(&ic::X, 14.0, t.muted))
                 .on_press(move |s: &mut State| crate::layout::close(s, gid, ti)))
             // A middle click anywhere on the tab closes it, as in NSH and browsers.
@@ -891,7 +911,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         .padding(4.0)
         .min_width(190.0)
         .max_width(240.0)
-        .label("Group menu")
+        .label("Group actions")
         .on_close(move |s: &mut State| { if s.group_menu == Some(gid) { s.group_menu = None; } })
         .child(group_menu_body(s, t))
         .build(k, layer);

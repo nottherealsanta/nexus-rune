@@ -293,10 +293,20 @@ pub fn stop_job(s: &mut State, id: &str) {
 /// Reload while the session works or the list is open, and refresh an expanded tab's screenshot.
 pub fn poll(s: &mut State) {
     let busy = s.model.selected().is_some_and(|id| s.model.busy(id));
-    if (busy || s.resources.open) && s.resources.last_load.is_none_or(|at| s.now - at >= RELOAD) { load(s); }
+    let panes = pane_tabs(s);
+    if (busy || s.resources.open || !panes.is_empty()) && s.resources.last_load.is_none_or(|at| s.now - at >= RELOAD) { load(s); }
     if s.resources.open {
         if let Some(id) = preview_id(s) { refresh_shot(s, &id); }
     }
+    // Each open browser pane keeps its screenshot fresh on the same 2 s cadence as the resources preview.
+    for id in panes { ensure_shot(s, &id); refresh_shot(s, &id); }
+}
+
+/// The browser tabs shown in tab groups, so their panes keep loading while the tab is open.
+fn pane_tabs(s: &State) -> Vec<String> {
+    s.layout.groups.iter().flat_map(|g| &g.tabs)
+        .filter_map(|t| match t { crate::layout::Tab::Browser(id) => Some(id.clone()), _ => None })
+        .collect()
 }
 
 fn ensure_shot(s: &mut State, id: &str) {
