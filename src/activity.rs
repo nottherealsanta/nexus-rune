@@ -71,14 +71,24 @@ pub fn busy_segment(clock: f64, reduced: bool) -> (f32, f32) {
     ((travel as f64 * phase) as f32, SEGMENT)
 }
 
-/// The moving segment's soft halo: same accent colour, blurred past both ends of the segment.
-fn glow(accent: rune::Color, reduced: bool) -> rune::Shadow {
-    rune::Shadow {
-        blur: if reduced { 8.0 } else { 12.0 },
-        spread: if reduced { 1.0 } else { 2.0 },
-        color: accent.alpha(if reduced { 0.18 } else { 0.30 }),
-        ..rune::Shadow::default()
-    }
+/// Three stacked blurred rects make the bloom: 18 px tall, wider than the segment by 24 px at
+/// each end, brightest at the core and fading to nothing at the edges. The light theme deepens
+/// the accent first, because the pastel agent colours otherwise vanish on white.
+fn bloom(accent: rune::Color, light: bool, reduced: bool) -> Vec<El> {
+    let colour = if light { accent.mix(rune::Color::BLACK, 0.22) } else { accent };
+    let (outer, mid, inner) = if reduced { (0.10, 0.14, 0.12) } else { (0.18, 0.25, 0.20) };
+    vec![
+        el().key("activity-bloom-outer").pin(Some(-24.0), Some(-7.5), Some(-24.0), None)
+            .h(18.0).radius(9.0).fill(colour.alpha(outer)).blur(4.0),
+        el().key("activity-bloom-mid").pin(Some(-18.0), Some(-4.5), Some(-18.0), None)
+            .h(12.0).radius(6.0).fill(colour.alpha(mid)).blur(2.5),
+        el().key("activity-bloom-core").pin(Some(-12.0), Some(-2.5), Some(-12.0), None)
+            .h(8.0).radius(4.0).fill(colour.alpha(inner)).blur(1.5),
+    ]
+}
+
+fn light_theme(t: &Tokens) -> bool {
+    (t.canvas.r + t.canvas.g + t.canvas.b) / 3.0 > 0.5
 }
 
 /// The rule under the composer's location line, or the speech download line in its place.
@@ -104,8 +114,14 @@ pub fn bar(s: &State, id: Option<&str>, agent: &str, t: &Tokens) -> El {
         if start > 0.0 {
             rule = rule.child(el().w_frac(start).h(2.0));
         }
-        rule = rule.child(el().key("activity-segment").w_frac(length).h(2.0).radius(1.0).fill(accent)
-            .box_shadow(glow(accent, reduced_motion(s))));
+        let reduced = reduced_motion(s);
+        let mut segment = el().key("activity-segment").w_frac(length).h(2.0);
+        for layer in bloom(accent, light_theme(t), reduced) { segment = segment.child(layer); }
+        segment = segment.child(el().key("activity-core").pin(Some(0.0), Some(-0.5), Some(0.0), None)
+            .h(3.0).radius(1.5).fill(accent));
+        segment = segment.child(el().key("activity-highlight").pin(Some(0.0), Some(1.0), Some(0.0), None)
+            .h(1.0).radius(0.5).fill(accent.mix(rune::Color::WHITE, 0.5).alpha(if reduced { 0.35 } else { 0.55 })));
+        rule = rule.child(segment);
         rule = rule.child(el().grow(1.0).h(2.0));
     } else if fill > 0.0 {
         rule = rule.child(el().key("activity-fill").w_frac(fill).h(2.0).radius(1.0).fill(accent));
