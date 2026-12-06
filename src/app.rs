@@ -150,6 +150,7 @@ pub struct State {
     /// The draft's collapsed pastes and images, the pending inputs, and the slash list's row.
     pub pastes: Vec<crate::compose::Paste>,
     pub images: Vec<crate::compose::Image>,
+    pub image_edit: Option<crate::image_edit::ImageEdit>,
     pub inputs: crate::compose::Inputs,
     pub slash_idx: usize,
     /// This project's prompt history, ↑ recall, the `@` completion, the selected pending row and
@@ -287,6 +288,7 @@ impl State {
             detail: "medium".into(),
             pastes: Vec::new(),
             images: Vec::new(),
+            image_edit: None,
             inputs: Default::default(),
             slash_idx: 0,
             history: Default::default(),
@@ -925,6 +927,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             crate::onboarding::back(s);
             return true;
         }
+        if s.image_edit.take().is_some() { return true; }
         if s.timeline_images.preview.take().is_some() { return true; }
         if s.resources.open { crate::resources::close(s); return true; }
         if s.inspector.is_some() { crate::inspector::close(s); return true; }
@@ -959,7 +962,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // (NSH's `timelineKeysActive`).
     let modal = s.centre != Centre::Session || s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some()
         || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
-        || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open
+        || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
         || s.recorder.open;
     if !modal && tx.focused().is_none() && !tx.text_focused() && crate::commands::dispatch_context_key(s, "timeline", ev, tx) { return true; }
     crate::commands::dispatch_key(s, ev, tx)
