@@ -1660,6 +1660,16 @@ fn turn_keys_step_previous_and_next_through_the_message_rail() {
 }
 
 #[test]
+fn command_g_opens_the_turn_picker_and_jumps_to_a_turn() {
+    let script = r#"[{"t":1.4,"type":"key","name":"g","cmd":true},{"t":2.0,"type":"type","text":"5"},{"t":2.5,"type":"key","name":"Enter"}]"#;
+    let r = run_client("rail-turn-picker", "1200x800", Some("s1"), Some(script), "3.5");
+    let vp = el_with_key(&r, "timeline").expect("timeline viewport")["rect"].as_array().unwrap().clone();
+    let row = el_with_key(&r, "u4").expect("fifth user row")["rect"].as_array().unwrap().clone();
+    let (top, h, y) = (vp[1].as_f64().unwrap(), vp[3].as_f64().unwrap(), row[1].as_f64().unwrap());
+    assert!(y >= top - 1.0 && y < top + h, "⌘G jumps to turn 5: {row:?}, viewport {vp:?}");
+}
+
+#[test]
 fn a_focused_tool_row_opens_the_inspector_with_i() {
     let script = r#"[{"t":1.4,"type":"tap","key":"group:tool:call1:toggle"},{"t":2.2,"type":"tap","key":"tool:call1:toggle"},{"t":2.8,"type":"key","name":"i"}]"#;
     let r = run_client("keys-tool", "1200x800", Some("s1"), Some(script), "3.6");
@@ -1789,6 +1799,29 @@ fn settings_slash_focuses_search_inside_the_modal() {
     let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"agents"},{"t":2.4,"type":"key","name":"/"}]"#;
     let r = run_client("settings-search-key", "1200x800", Some("s1"), Some(script), "3.2");
     assert_eq!(focused_key(&r), Some("input"), "/ moves the caret into Settings' search field");
+}
+
+#[test]
+fn settings_left_and_down_navigate_the_rail_and_right_enters_the_pane() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"agents"},{"t":2.4,"type":"key","name":"Left"},{"t":3.0,"type":"key","name":"Down"},{"t":3.6,"type":"key","name":"Right"}]"#;
+    let r = run_client("settings-nav-rail", "1200x800", Some("s1"), Some(script), "4.4");
+    assert_eq!(focused_key(&r), Some("settings-pane"), "Right enters the pane after Down stepped the rail");
+    // The rail moved from Agents to Workers, so the pane shows Workers' note.
+    assert!(r.texts().iter().any(|t| t.contains("Workers") || t.contains("workers")), "{:?}", r.texts());
+}
+
+#[test]
+fn settings_left_handles_the_section_rail_from_a_setting_control() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"appearance"},{"t":2.4,"type":"key","name":"Right"},{"t":2.9,"type":"key","name":"Tab"},{"t":3.4,"type":"key","name":"Left"}]"#;
+    let r = run_client("settings-nav-left", "1200x800", Some("s1"), Some(script), "4.0");
+    assert_eq!(focused_key(&r), Some("appearance"), "Left hands the keys to the section rail");
+}
+
+#[test]
+fn settings_shift_right_steps_a_value_back() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"},{"t":2.9,"type":"tap","key":"agent-effort-scout-copilot/gpt-6-luna"},{"t":3.4,"type":"key","name":"Escape"},{"t":3.8,"type":"key","name":"Right"},{"t":4.5,"type":"key","name":"Right"},{"t":5.2,"type":"key","name":"Right","shift":true}]"#;
+    let r = run_client("agents-effort-shift-key", "1440x900", Some("s1"), Some(script), "6.2");
+    assert!(r.log.iter().any(|l| l.starts_with("CONFIG_BODY ") && l.contains(r#""agents.efforts""#) && l.contains("low")), "{:?}", r.log);
 }
 
 #[test]

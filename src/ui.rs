@@ -61,6 +61,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut layer = Vec::new();
     crate::panes::switcher(s, k, t, &mut layer);
     crate::commands::palette(s, k, t, &mut layer);
+    crate::commands::turn_picker_dialog(s, k, t, &mut layer);
     crate::projects_overview::dialog(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
     crate::inspector_ui::dialog(s, k, t, &mut layer);

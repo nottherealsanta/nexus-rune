@@ -125,7 +125,7 @@ fn term(s: &State, t: &str) -> bool {
         "waiting.question" => ses.is_some_and(|x| m.questions.values().any(|q| m.in_tree(&q.session_id, &x.id))),
         "connection.lost" => s.conn != crate::model::Conn::Live,
         "view.settings" => s.centre == Centre::Settings,
-        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open,
+        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open,
         "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
         "layout.tab_active" => s.layout.focused().active.is_some(),
@@ -212,7 +212,7 @@ const IMPLEMENTED: &[&str] = &[
     "waiting.allow_once", "waiting.allow_session", "waiting.deny", "waiting.deny_note",
     "waiting.submit_answers", "waiting.next", "waiting.prev", "waiting.scroll_up", "waiting.scroll_down",
     "waiting.focus", "tool.expand_toggle", "tool.raw_toggle", "tool.show_all_output", "turn.fold_toggle",
-    "terminal.focus_list",
+    "turn.go_to", "terminal.focus_list",
 ];
 
 pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
@@ -278,6 +278,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         | "waiting.submit_answers" | "waiting.next" | "waiting.prev" | "waiting.scroll_up"
         | "waiting.scroll_down" | "waiting.focus" => waiting_command(s, id, tx),
         "tool.expand_toggle" | "tool.raw_toggle" | "tool.show_all_output" => tool_command(s, id, tx),
+        "turn.go_to" => open_turn_picker(s, tx),
         "turn.fold_toggle" => if let (Some(sid), Some(key)) = (sel.as_ref(), sel.as_ref().and_then(|x| s.fold_cursor.get(x)).cloned()) {
             if !s.folded.remove(&key) { s.folded.insert(key); }
             let _ = sid;
@@ -543,6 +544,101 @@ pub fn dispatch_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+// ------------------------------------------------------------------------------------------ turn picker
+
+pub struct TurnPicker {
+    pub query: TextEdit,
+    pub idx: usize,
+}
+
+struct TurnChoice { key: String, label: String, hint: String }
+
+/// The timeline's user turns, oldest first, as `#n · first line` (the TUI's `PaletteMode::Turns`).
+fn turn_choices(s: &State) -> Vec<TurnChoice> {
+    let Some(v) = s.model.view.as_ref() else { return Vec::new() };
+    let name = |r: &str| s.model_name(r);
+    let rows = crate::rows::build(&s.model, v, &name, &s.folded, s.time_format());
+    let mut out: Vec<TurnChoice> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for r in &rows {
+        let crate::rows::Row::User { key, text, turn, meta, .. } = r else { continue };
+        if !seen.insert(turn.clone()) { continue; }
+        let n = turn.strip_prefix("turn:").and_then(|x| x.parse::<usize>().ok()).map_or(0, |n| n + 1);
+        let line = crate::fmt::first_line(text);
+        out.push(TurnChoice { key: (*key).to_owned(), label: format!("#{n} · {line}"), hint: meta.clone() });
+    }
+    out
+}
+
+fn filtered_turns(s: &State) -> Vec<TurnChoice> {
+    let q = s.turn_picker.as_ref().map(|p| p.query.text.trim().to_owned()).unwrap_or_default();
+    turn_choices(s).into_iter().filter(|t| fuzzy(&q, &t.label)).collect()
+}
+
+pub fn open_turn_picker(s: &mut State, tx: &mut Tx) {
+    s.turn_picker = Some(TurnPicker { query: TextEdit::new(""), idx: 0 });
+    tx.focus("turn-picker-input", false);
+}
+
+fn choose_turn(s: &mut State, key: Option<String>, tx: &mut Tx) {
+    let key = key.or_else(|| {
+        let p = s.turn_picker.as_ref()?;
+        let rows = filtered_turns(s);
+        rows.get(p.idx.min(rows.len().saturating_sub(1))).map(|r| r.key.clone())
+    });
+    s.turn_picker = None;
+    if let (Some(key), Some(sid)) = (key, s.model.selected().map(str::to_owned)) {
+        s.turn_cursor.insert(sid, key.clone());
+        tx.scroll_into_view_in("timeline", key);
+    }
+}
+
+fn turn_picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let n = filtered_turns(s).len();
+    let Some(p) = s.turn_picker.as_mut() else { return false };
+    match ev.key {
+        Key::Down => { p.idx = (p.idx + 1).min(n.saturating_sub(1)); true }
+        Key::Up => { p.idx = p.idx.saturating_sub(1); true }
+        Key::Escape => { s.turn_picker = None; true }
+        Key::Enter => { choose_turn(s, None, tx); true }
+        _ => false,
+    }
+}
+
+pub fn turn_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(p) = &s.turn_picker else { return };
+    let rows = filtered_turns(s);
+    let idx = p.idx.min(rows.len().saturating_sub(1));
+    let input = TextInput::new(&p.query).plain().placeholder("type a turn number or words").label("Go to turn").text_style(BASE)
+        .on_edit(|s: &mut State| &mut s.turn_picker.as_mut().expect("turn picker open").query)
+        .on_change(|s: &mut State, _| { if let Some(p) = s.turn_picker.as_mut() { p.idx = 0; } })
+        .on_key(turn_picker_key)
+        .build(k).key("turn-picker-input").w_full();
+    let mut list = col().w_full().gap(1.0);
+    if rows.is_empty() {
+        list = list.child(text("No turns match.").font(BASE).color(t.secondary).py(12.0).key("none"));
+    }
+    for (i, r) in rows.iter().enumerate() {
+        let key = r.key.clone();
+        let line = row().key(format!("turn-choice:{}", r.key)).w_full().min_h(32.0).px(12.0).gap(8.0).center_y().radius(3.0)
+            .role("button").label(r.label.clone())
+            .child(text(r.label.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text(r.hint.clone()).font(META).color(t.muted).truncate().max_w(200.0))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| choose_turn(s, Some(key.clone()), tx));
+        list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
+    }
+    let footer = row().w_full().px(16.0).py(10.0).justify_between()
+        .child(text("↑↓ move · enter jump · esc close").font(META).color(t.muted))
+        .child(text(format!("{} turns", rows.len())).font(META).color(t.muted));
+    Dialog::new("turn-picker", "Go to turn").open(true).width(600.0).fit()
+        .on_close(|s: &mut State| s.turn_picker = None)
+        .child(col().w_full().px(16.0).gap(8.0)
+            .child(col().w_full().h(40.0).justify_center().border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(input))
+            .child(col().w_full().max_h(420.0).scroll(ScrollSpec::default()).child(list)))
+        .footer(footer)
+        .build(k, layer);
+}
+
 // ------------------------------------------------------------------------------------------- palette
 
 pub struct Palette {
@@ -760,6 +856,7 @@ mod tests {
         }
         // The remaining `nsh` contexts Rune now dispatches by focus target.
         let chord = |c: char, m: Mods| KeyEvent { key: Key::Command(c), mods: m };
+        assert_eq!(binding_for("global", &chord('g', Mods { cmd: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("turn.go_to"));
         assert_eq!(binding_for("timeline", &plain(Key::Left)).map(|c| c.id.as_str()), Some("nav.root"));
         assert_eq!(binding_for("timeline", &chord(']', Mods { cmd: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("turn.next"));
         assert_eq!(binding_for("timeline", &chord('[', Mods { cmd: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("turn.prev"));
@@ -779,7 +876,7 @@ mod tests {
             "tool.open_inspector", "tool.expand_toggle", "tool.raw_toggle", "tool.show_all_output", "turn.fold_toggle",
             "waiting.allow_once", "waiting.allow_session", "waiting.deny", "waiting.deny_note", "waiting.submit_answers",
             "waiting.next", "waiting.prev", "waiting.scroll_up", "waiting.scroll_down", "waiting.focus", "terminal.focus_list",
-            "turn.prev", "turn.next"] {
+            "turn.prev", "turn.next", "turn.go_to"] {
             assert!(implemented(id), "{id} is bound by context but not implemented");
         }
     }
