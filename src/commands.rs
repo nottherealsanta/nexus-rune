@@ -24,6 +24,8 @@ pub struct Cmd {
     pub key: Option<String>,
     /// Further chords for the same command (`key_aliases.nsh`).
     pub aliases: Vec<String>,
+    /// The TUI's Ctrl+X leader keys (`leader`).
+    pub leader: Vec<String>,
     pub context: String,
     pub placement: Vec<String>,
     pub status: Option<String>,
@@ -47,6 +49,7 @@ pub fn all() -> &'static [Cmd] {
                 title: st("title").unwrap_or_default(),
                 key: c.pointer("/keys/nsh").and_then(Value::as_str).map(str::to_owned),
                 aliases: c.pointer("/key_aliases/nsh").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+                leader: list("leader"),
                 context: st("key_context").unwrap_or_default(),
                 placement: list("placement"),
                 status: st("status"),
@@ -87,9 +90,14 @@ pub fn chord_matches(chord: &str, ev: &KeyEvent) -> bool {
     let Some((key, mods)) = parts.split_last() else { return false };
     let want = |m: &str| mods.contains(&m);
     let m = ev.mods;
-    if want("cmd") != m.cmd || want("alt") != m.alt || want("shift") != m.shift { return false; }
-    if want("ctrl") && !m.ctrl { return false; }
-    if !want("ctrl") && m.ctrl && !m.cmd { return false; }
+    if want("alt") != m.alt || want("shift") != m.shift { return false; }
+    if want("ctrl") {
+        // The web reports Ctrl as the primary modifier too (`cmd`), and off macOS so does Rune;
+        // a chord that names Ctrl needs the Control key, not an absence of the primary one.
+        if !m.ctrl { return false; }
+    } else {
+        if want("cmd") != m.cmd || (m.ctrl && !m.cmd) { return false; }
+    }
     let name = match &ev.key {
         Key::Command(c) => c.to_string(),
         // The tilde is Shift+` (terminal.open's alias spells it that way).
@@ -100,6 +108,30 @@ pub fn chord_matches(chord: &str, ev: &KeyEvent) -> bool {
         _ => return false,
     };
     name == *key || (*key == "space" && name == " ")
+}
+
+/// The TUI's Ctrl+X leader: a prefix, then a manifest `leader` key within three seconds.
+pub const LEADER_PREFIX: &str = "ctrl+x";
+pub const LEADER_SECS: f64 = 3.0;
+
+/// The next key an armed leader takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaderAction {
+    /// Run this command id and disarm.
+    Run(&'static str),
+    /// Esc or any other key: disarm and consume the key.
+    Cancel,
+}
+
+/// What an armed leader does with `ev`, given the seconds left in its window. `None` when the
+/// window has elapsed: the key is not the leader's and is handled normally.
+pub fn leader_action(ev: &KeyEvent, remaining: f64) -> Option<LeaderAction> {
+    if remaining <= 0.0 { return None; }
+    if ev.key == Key::Escape { return Some(LeaderAction::Cancel); }
+    if let Some(c) = all().iter().find(|c| c.leader.iter().any(|k| chord_matches(k, ev))) {
+        return Some(LeaderAction::Run(&c.id));
+    }
+    Some(LeaderAction::Cancel)
 }
 
 /// The `when` terms Rune can tell; a term it cannot is taken as true (the command still checks).
@@ -820,6 +852,37 @@ mod tests {
         let alt_enter = KeyEvent { key: Key::Enter, mods: Mods { alt: true, ..Mods::default() } };
         assert!(chord_matches("alt+enter", &alt_enter));
         assert!(!chord_matches("enter", &alt_enter));
+        // The web and non-mac hosts report Ctrl as the primary modifier too (`cmd`): a Ctrl
+        // chord matches, while a bare key does not match with either modifier held.
+        let web_ctrl_r = KeyEvent { key: Key::Text("r".into()), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } };
+        assert!(chord_matches("ctrl+r", &web_ctrl_r));
+        assert!(!chord_matches("r", &web_ctrl_r));
+        let web_ctrl_x = KeyEvent { key: Key::Command('x'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } };
+        assert!(chord_matches(LEADER_PREFIX, &web_ctrl_x));
+        let web_cmd_x = KeyEvent { key: Key::Command('x'), mods: Mods { cmd: true, ..Mods::default() } };
+        assert!(!chord_matches(LEADER_PREFIX, &web_cmd_x), "⌘X stays Cut");
+    }
+
+    #[test]
+    fn the_ctrl_x_leader_runs_manifest_leader_keys_for_three_seconds() {
+        use rune::{Key, KeyEvent, Mods};
+        let plain = |k: Key| KeyEvent { key: k, mods: Mods::default() };
+        let ctrl_x = KeyEvent { key: Key::Command('x'), mods: Mods { ctrl: true, ..Mods::default() } };
+        assert!(chord_matches(LEADER_PREFIX, &ctrl_x));
+        let run = |key: Key| leader_action(&plain(key), LEADER_SECS - 0.1);
+        assert_eq!(run(Key::Text("m".into())), Some(LeaderAction::Run("model.change")));
+        assert_eq!(run(Key::Text("t".into())), Some(LeaderAction::Run("model.effort")));
+        assert_eq!(run(Key::Text("n".into())), Some(LeaderAction::Run("session.new")));
+        assert_eq!(run(Key::Text("o".into())), Some(LeaderAction::Run("session.switch")));
+        assert_eq!(run(Key::Text("b".into())), Some(LeaderAction::Run("session.switch")));
+        assert_eq!(run(Key::Text("\\".into())), Some(LeaderAction::Run("layout.split_right")));
+        assert_eq!(leader_action(&plain(Key::Escape), LEADER_SECS - 0.1), Some(LeaderAction::Cancel));
+        assert_eq!(leader_action(&plain(Key::Text("q".into())), LEADER_SECS - 0.1), Some(LeaderAction::Cancel));
+        assert_eq!(leader_action(&plain(Key::Text("m".into())), 0.0), None, "the window elapsed");
+        // Every leader key names a command Rune implements, so none arms and then does nothing.
+        for c in all().iter().filter(|c| !c.leader.is_empty()) {
+            assert!(implemented(&c.id), "{} has leader keys but is not implemented", c.id);
+        }
     }
 
     #[test]

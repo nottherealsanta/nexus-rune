@@ -63,7 +63,7 @@ pub fn start() {
     let app = App::new(spec);
     let handle = app.handle();
     let init = handle.clone();
-    let app = app.init(move || app::State::new(init)).on_ready(move |_| handle.update(|s, tx| { tx.instant(); app::start(s); }));
+    let app = app.on_key_capture(app::on_key_capture).init(move || app::State::new(init)).on_ready(move |_| handle.update(|s, tx| { tx.instant(); app::start(s); }));
     #[cfg(not(target_arch = "wasm32"))]
     let app = app.chrome(Chrome { full_size_content: true, traffic_lights: Some((16.0, 17.0)), drag_regions: true });
     #[cfg(target_arch = "wasm32")]

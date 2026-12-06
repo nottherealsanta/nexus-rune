@@ -1670,6 +1670,54 @@ fn command_down_in_timeline_jumps_to_latest() {
 }
 
 #[test]
+fn ctrl_x_then_m_opens_the_model_picker_with_the_composer_focused() {
+    // Cmd+A selects the draft first: Ctrl+X is the leader even with a selection, so nothing is cut.
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"keep me"},{"t":1.8,"type":"key","name":"a","cmd":true},{"t":2.0,"type":"key","name":"x","ctrl":true},{"t":2.2,"type":"key","name":"m"}]"#;
+    let r = run_client("keys-leader-model-focused", "1200x800", Some("s1"), Some(script), "2.7");
+    assert!(r.keyed("picker-input"), "the model picker did not open: {:?}", r.texts());
+    assert!(r.texts().contains(&"Change model"), "{:?}", r.texts());
+    assert!(r.keyed("item-copilot/gpt-6-luna"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"keep me"), "Ctrl+X cut the composer draft: {:?}", r.texts());
+}
+
+#[test]
+fn ctrl_x_then_m_opens_the_model_picker_unfocused() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"timeline"},{"t":1.6,"type":"key","name":"x","ctrl":true},{"t":1.8,"type":"key","name":"m"}]"#;
+    let r = run_client("keys-leader-model-unfocused", "1200x800", Some("s1"), Some(script), "2.3");
+    assert!(r.keyed("picker-input"), "the model picker did not open: {:?}", r.texts());
+    assert!(r.texts().contains(&"Change model"), "{:?}", r.texts());
+}
+
+#[test]
+fn ctrl_x_then_t_opens_the_effort_picker() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.6,"type":"key","name":"x","ctrl":true},{"t":1.8,"type":"key","name":"t"}]"#;
+    let r = run_client("keys-leader-effort", "1200x800", Some("s1"), Some(script), "2.3");
+    assert!(r.keyed("picker-input"), "the effort picker did not open: {:?}", r.texts());
+    assert!(r.texts().contains(&"Reasoning effort"), "{:?}", r.texts());
+    assert!(r.keyed("item-low"), "{:?}", r.texts());
+}
+
+#[test]
+fn escape_or_another_key_cancels_the_ctrl_x_leader() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"key","name":"x","ctrl":true},{"t":1.7,"type":"key","name":"Escape"},{"t":1.9,"type":"key","name":"m"}]"#;
+    let r = run_client("keys-leader-escape", "1200x800", Some("s1"), Some(script), "2.4");
+    assert!(!r.keyed("picker-input"), "Escape did not disarm the leader: {:?}", r.texts());
+
+    // Another key cancels too and is consumed, then a fresh Ctrl+X works.
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"key","name":"x","ctrl":true},{"t":1.7,"type":"key","name":"q"},{"t":1.9,"type":"key","name":"x","ctrl":true},{"t":2.1,"type":"key","name":"m"}]"#;
+    let r = run_client("keys-leader-other-key", "1200x800", Some("s1"), Some(script), "2.6");
+    assert!(r.keyed("picker-input"), "a fresh leader did not open the picker: {:?}", r.texts());
+    assert!(!r.texts().contains(&"q"), "the cancelled key leaked into the composer: {:?}", r.texts());
+}
+
+#[test]
+fn the_ctrl_x_leader_expires_after_three_seconds() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"composer"},{"t":1.2,"type":"key","name":"x","ctrl":true},{"t":4.4,"type":"key","name":"m"}]"#;
+    let r = run_client("keys-leader-timeout", "1200x800", Some("s1"), Some(script), "4.9");
+    assert!(!r.keyed("picker-input"), "an expired leader still ran its command: {:?}", r.texts());
+}
+
+#[test]
 fn dictation_manifest_key_reaches_microphone_without_opening_a_device() {
     let script = r#"[{"t":1.5,"type":"tap","key":"composer"},{"t":2.2,"type":"key","name":"d","cmd":true,"shift":true}]"#;
     let r = run_client("keys-dictation", "1200x800", Some("s1"), Some(script), "3.0");

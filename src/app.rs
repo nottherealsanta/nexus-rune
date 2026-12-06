@@ -204,6 +204,10 @@ pub struct State {
     pub stream_id: Option<String>,
     /// The composer activity rule's frame clock.
     pub activity: crate::activity::Activity,
+    /// When the Ctrl+X leader expires (`fmt::now` seconds), while armed.
+    pub leader_until: Option<f64>,
+    /// The focused field to hand focus back to after a leader sequence (the web blurs it).
+    pub leader_focus: Option<String>,
 }
 
 impl State {
@@ -321,6 +325,8 @@ impl State {
             phone_layout: std::cell::Cell::new(false),
             stream_id: None,
             activity: Default::default(),
+            leader_until: None,
+            leader_focus: None,
         };
         crate::settings::restore_prefs(&mut state);
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
@@ -911,6 +917,58 @@ pub fn answer_question(s: &mut State, q: &Question) {
             Err(e) => s.notice = Some(format!("Answer failed: {e}")),
         }
     });
+}
+
+/// Ctrl+X arms the manifest's `leader` keys for three seconds (NSH's sequence), before text
+/// editing could take Ctrl+X as Cut. Esc or another key cancels it; the next leader key runs its
+/// command. It stays off overlays, Settings and a focused terminal, as NSH's arm does.
+pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let now = crate::fmt::now();
+    if let Some(until) = s.leader_until.take() {
+        match crate::commands::leader_action(ev, until - now) {
+            Some(crate::commands::LeaderAction::Run(id)) => {
+                crate::commands::run(s, id, tx);
+                if let Some(key) = s.leader_focus.take() { tx.return_focus(key, false); }
+                return true;
+            }
+            Some(crate::commands::LeaderAction::Cancel) => {
+                if let Some(key) = s.leader_focus.take() { tx.return_focus(key, false); }
+                return true;
+            }
+            None => {}
+        }
+        // The window elapsed: the field gets focus back, and the key goes on to the app rather
+        // than typing, since the web field was blurred while the leader was armed.
+        if let Some(key) = s.leader_focus.take() { tx.return_focus(key, false); }
+    }
+    if crate::commands::chord_matches(crate::commands::LEADER_PREFIX, ev) {
+        if leader_allowed(s) {
+            s.leader_until = Some(now + crate::commands::LEADER_SECS);
+            // Rune's web bridge leaves plain printable keys to the focused DOM field, so they never
+            // reach key routing. Dropping focus for the armed moment lets the next leader key
+            // reach us; `return_focus` (or the command's own focus) restores it.
+            #[cfg(target_arch = "wasm32")]
+            if tx.text_focused() {
+                s.leader_focus = tx.focused().map(str::to_owned);
+                tx.blur();
+            }
+        }
+        return true;
+    }
+    false
+}
+
+/// Whether Ctrl+X may arm the leader here (NSH blocks terminals, overlays and dialogs).
+fn leader_allowed(s: &State) -> bool {
+    s.centre == Centre::Session
+        && crate::terminal::active_id(s).is_none()
+        && s.palette.is_none() && s.switcher.is_none() && s.turn_picker.is_none() && s.picker.is_none()
+        && s.inspector.is_none() && s.projects_overview.is_none() && !s.resources.open
+        && s.row_menu.is_none() && !s.usage_open && !s.onboarding.open && s.image_edit.is_none()
+        && !s.recorder.open && s.manager_ui.consent.is_none() && !s.manager_ui.open
+        && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
+        && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
+        && s.editor.find.is_none() && s.history_search.is_none()
 }
 
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
