@@ -80,6 +80,9 @@ pub struct State {
     /// Provider usage (`GET /api/usage`) while the popup is open, and dictation's microphone.
     pub usage: Option<Value>,
     pub usage_open: bool,
+    /// The first read is in flight; a later failure leaves the last snapshot in `usage`.
+    pub usage_loading: bool,
+    pub usage_error: Option<String>,
     pub voice: crate::voice::Voice,
     pub show_archived: bool,
     pub show_automation_runs: bool,
@@ -213,6 +216,8 @@ impl State {
             inspector_types: TextEdit::new(""),
             usage: None,
             usage_open: false,
+            usage_loading: false,
+            usage_error: None,
             voice: Default::default(),
             show_archived: false,
             show_automation_runs: false,
@@ -604,13 +609,38 @@ pub fn press_project(s: &mut State, id: String) {
     }
 }
 
-/// Settings in the centre column (at a section), or back to the session.
+/// Provider usage popup (`app.usage`): open on the cached snapshot and read it.
 pub fn load_usage(s: &mut State) {
     s.usage_open = true;
-    net::send(&s.handle, "GET", "/api/usage", None, |s: &mut State, r, _| match r {
-        Ok(v) => { s.usage = Some(v); s.model.bump(); }
-        Err(e) => s.notice = Some(format!("Usage: {e}")),
-    });
+    s.usage_loading = true;
+    s.usage_error = None;
+    // Like the TUI's `/usage`, open on the cached snapshot and fill it when the read lands.
+    s.usage = None;
+    net::send(&s.handle, "GET", "/api/usage", None, usage_result);
+}
+
+/// Ask Core to poll the providers now (`POST /api/usage`), keeping the snapshot on screen if it fails.
+pub fn refresh_usage(s: &mut State) {
+    s.usage_open = true;
+    s.usage_loading = s.usage.is_none();
+    s.usage_error = None;
+    net::send(&s.handle, "POST", "/api/usage", Some(json!({})), usage_result);
+}
+
+fn usage_result(s: &mut State, r: Result<Value, String>, _: &mut Tx) {
+    s.usage_loading = false;
+    match r {
+        Ok(v) => {
+            s.usage = Some(v);
+            s.usage_error = None;
+            s.model.bump();
+        }
+        Err(e) => {
+            s.usage_error = Some(e.clone());
+            s.notice = Some(format!("Usage: {e}"));
+            s.model.bump();
+        }
+    }
 }
 
 /// `voice.dictate`: the first press records, the next stops and transcribes into the composer.
@@ -826,6 +856,8 @@ pub fn answer_question(s: &mut State, q: &Question) {
 
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ptt_key_down(s, ev, tx) { return true; }
+    // The usage popup is the top layer: Escape and `r` belong to it while it is open.
+    if crate::usage_ui::key(s, ev) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
         if s.projects_overview.take().is_some() { return true; }

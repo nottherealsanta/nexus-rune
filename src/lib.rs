@@ -42,6 +42,7 @@ pub mod timeline_rail;
 pub mod terminal_ui;
 pub mod theme;
 pub mod timeline_images;
+pub mod usage_ui;
 pub mod voice;
 pub mod ui;
 
