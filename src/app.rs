@@ -190,6 +190,8 @@ pub struct State {
     pub phone_layout: std::cell::Cell<bool>,
     /// The id Core issued the open event stream; the Manager's call is held by it.
     pub stream_id: Option<String>,
+    /// The composer activity rule's frame clock.
+    pub activity: crate::activity::Activity,
 }
 
 impl State {
@@ -299,6 +301,7 @@ impl State {
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),
             stream_id: None,
+            activity: Default::default(),
         };
         crate::settings::restore_prefs(&mut state);
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
@@ -351,7 +354,8 @@ pub fn start(s: &mut State) {
 }
 
 /// Called every frame: keeps `now` current to the second.
-pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    let activity = crate::activity::poll(s, clock, tx);
     crate::settings::save_changed_prefs(s);
     crate::layout_store::save(s);
     crate::draft_context::ensure(s);
@@ -368,7 +372,7 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     if n.floor() != s.now.floor() { s.now = n; crate::settings::poll_provider(s); return true; }
-    dictation_changed
+    dictation_changed || activity
 }
 
 fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
@@ -425,7 +429,12 @@ fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 let now_busy = root.as_deref().is_some_and(|id| s.model.busy(id));
                 if let Some(cue) = crate::voice::event_cue(ty, owner.is_some(), was_busy, now_busy, s.is_phone()) { crate::voice::play_cue(cue); }
             }
-            if ty == "voice.progress" || ty == "browser.install" { crate::settings::refresh_status(s, ty); }
+            if ty == "voice.progress" {
+                if let Some(data) = v.get("data") { crate::voice::apply_progress(s, data); }
+                crate::settings::refresh_status(s, ty);
+            } else if ty == "browser.install" {
+                crate::settings::refresh_status(s, ty);
+            }
             if matches!(ty, "code.cell" | "kernel.deleted" | "bash.started" | "bash.finished" | "browser.tabs" | "browser.control") {
                 crate::resources::load(s);
             }
