@@ -176,9 +176,11 @@ fn caption(s: &State) -> (String, bool) {
     if let Some(e) = &s.manager_ui.error { return (e.clone(), false); }
     if s.manager_ui.voice_connecting || s.manager_ui.busy { return ("Connecting…".into(), false); }
     if let Some(n) = &s.manager_ui.notice { return (n.clone(), false); }
+    if s.manager_ui.sending { return ("Sending…".into(), false); }
+    if s.manager_ui.mic == crate::manager::Mic::Transcribing { return ("Transcribing…".into(), false); }
     if s.manager_ui.live && s.manager_ui.muted { return ("Muted".into(), false); }
     if s.manager_ui.live && s.manager_ui.speaking { return ("Speaking".into(), false); }
-    if s.manager_ui.live && s.manager_ui.listening { return ("Listening".into(), false); }
+    if s.manager_ui.listening { return ("Listening".into(), false); }
     if !s.manager_ui.caption.is_empty() { return (s.manager_ui.caption.clone(), s.manager_ui.caption_user); }
     match s.manager_ui.phase.as_str() { "thinking" => ("Thinking".into(), false), "replying" => ("Speaking".into(), false), _ => ("Ready".into(), false) }
 }
@@ -242,7 +244,13 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
     let field = TextInput::new(&s.manager_ui.field).plain().placeholder("Tell the Manager…").label("Tell the Manager").text_style(BASE)
         .on_edit(|s: &mut State| &mut s.manager_ui.field)
         .on_focus_change(|s: &mut State, focused, _| s.manager_ui.field_focused = focused)
-        .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "manager.field", ev, tx))
+        .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
+            if s.manager_ui.listening && ev.key == rune::Key::Text(" ".into()) {
+                crate::manager::send_listening(s);
+                return true;
+            }
+            crate::commands::dispatch_context_key(s, "manager.field", ev, tx)
+        })
         .build(k).key("manager-field").autofocus().w_full();
     let connected = manager::voice_connected(s) || s.manager_ui.voice_connecting;
     let mut voice = row().w_full().gap(6.0).center_y()
@@ -253,6 +261,10 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
             .on_press(|s: &mut State| manager::toggle_mute(s)));
     if s.manager_ui.live {
         voice = voice.child(text(if s.manager_ui.muted { "Microphone muted" } else { "Voice connected" }).font(META).color(t.muted).key("manager-voice-state"));
+    } else if s.manager_ui.mic != crate::manager::Mic::Off {
+        let state = if s.manager_ui.mic == crate::manager::Mic::Transcribing { "Transcribing…" }
+            else if s.manager_ui.sending { "Sending…" } else { "Listening" };
+        voice = voice.child(text(state).font(META).color(t.muted).key("manager-voice-state"));
     }
     let mut buttons = row().w_full().gap(6.0).center_y();
     if s.manager_ui.card.is_some() {
@@ -264,6 +276,11 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
     let panel = col().key("manager-dropdown").w(width).absolute(win.0 - width - 12.0, top).max_h(max_h)
         .padding(14.0).gap(8.0).radius(6.0).fill(t.raised).border(1.0, t.border_strong)
         .focusable(true).on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
+            // Space is the listening context's other send key (the manifest keeps Enter; clients add Space).
+            if s.manager_ui.listening && ev.key == rune::Key::Text(" ".into()) {
+                crate::manager::send_listening(s);
+                return true;
+            }
             crate::commands::dispatch_context_key(s, "manager.focused", ev, tx)
                 || crate::commands::dispatch_context_key(s, "manager.card", ev, tx)
                 || crate::commands::dispatch_context_key(s, "manager.listening", ev, tx)

@@ -118,6 +118,37 @@ fn keys_tab_body(path: &str, d: &Deleted) -> Option<String> {
     else { keys_body(path, d) }
 }
 
+/// A child asks a multi-select question and a separate free-text question.
+fn ask_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/snapshot") => {
+            let mut snap: serde_json::Value = serde_json::from_str(&keys_body(path, d)?).unwrap();
+            if !d.lock().unwrap().contains("ask-answered") {
+                snap["questions"] = serde_json::json!([{"id":"q1", "session_id":"s2", "call_id":"ask-call", "questions":[
+                    {"id":"features", "question":"Which features?", "multiple":true, "options":[{"id":"a", "label":"Alpha"},{"id":"b", "label":"Beta"}]},
+                    {"id":"reason", "question":"Why?", "options":[]}
+                ]}]);
+            }
+            Some(snap.to_string())
+        }
+        Some("/api/session/s2/question/q1") => Some("ask-success".into()),
+        _ => keys_body(path, d),
+    }
+}
+
+fn ask_fail_body(path: &str, d: &Deleted) -> Option<String> {
+    if path == "/api/session/s2/question/q1" && !d.lock().unwrap().contains("ask-failed") { Some("ask-fail".into()) } else { ask_body(path, d) }
+}
+
+fn ask_single_body(path: &str, d: &Deleted) -> Option<String> {
+    let response = ask_body(path, d)?;
+    if path.split('?').next() == Some("/api/snapshot") {
+        let mut snap: serde_json::Value = serde_json::from_str(&response).unwrap();
+        if !snap["questions"].as_array().unwrap().is_empty() { snap["questions"][0]["questions"][0]["multiple"] = false.into(); }
+        Some(snap.to_string())
+    } else { Some(response) }
+}
+
 /// Core's draft context and switch-cost answers for the new-session preview and the switch confirmation.
 fn ctx_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -334,7 +365,8 @@ fn onboarding_body(path: &str, d: &Deleted) -> Option<String> {
 fn settings_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/provider") => Some(r#"[
-            {"id":"copilot","label":"GitHub Copilot","connected":true,"methods":["api_key","browser"],"verified":true,"key_source":"stored","key_env":"GITHUB_TOKEN"},
+            {"id":"copilot","label":"GitHub Copilot","connected":true,"methods":["api_key","browser"],"verified":true,"key_source":"env","key_env":"GITHUB_TOKEN"},
+            {"id":"local","label":"Local","connected":false,"methods":["api_key"],"verified":false,"key_env":"LOCAL_KEY","key_hint":"Keys start with sk-"},
             {"id":"mock","label":"Mock","connected":true,"methods":[],"verified":true}
         ]"#.into()),
         Some("/api/model") => Some(serde_json::json!({"source":"models.dev","models":[
@@ -346,10 +378,27 @@ fn settings_body(path: &str, d: &Deleted) -> Option<String> {
 
 fn agent_settings_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
-        Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","effort":"high","builtin":true}]}"#.into()),
+        Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","effort":"high","builtin":true}],"problems":[]}"#.into()),
         Some("/api/agent/scout/customize") => Some(r#"{"custom_path":"/tmp/agents/scout.md"}"#.into()),
-        Some("/api/config") => Some(r#"{"values":{"agents":{"models":{"scout":["copilot/gpt-6-luna"]}}},"revision":"rev1"}"#.into()),
+        Some("/api/provider") => Some(r#"[
+            {"id":"copilot","label":"GitHub Copilot","connected":true,"methods":["api_key","browser"],"verified":true,"key_source":"stored","key_env":"GITHUB_TOKEN"},
+            {"id":"ghost","label":"Ghost","connected":false,"methods":["api_key"],"verified":true},
+            {"id":"mock","label":"Mock","connected":true,"methods":[],"verified":true}
+        ]"#.into()),
+        Some("/api/model") => Some(r#"{"source":"models.dev","models":[
+            {"ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":1050000,"efforts":["low","medium","high"]},
+            {"ref":"copilot/gpt-6-sol","name":"GPT-6 Sol","context":1050000,"efforts":["low","high"]}
+        ]}"#.into()),
+        Some("/api/config") => Some(r#"{"values":{"agents":{"models":{"scout":["copilot/gpt-6-luna"]},"fallbacks":{"scout":["ghost/model"]}}},"revision":"rev1"}"#.into()),
         _ => settings_body(path, d),
+    }
+}
+
+fn reset_agent_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","builtin":true,"customized":true,"custom_path":"/tmp/agents/scout.md"}],"problems":[]}"#.into()),
+        Some("/api/agent/scout/reset") => Some(r#"{"backup":"/tmp/agents/scout.md.bak"}"#.into()),
+        _ => agent_settings_body(path, d),
     }
 }
 
@@ -429,6 +478,24 @@ fn manager_live_body(path: &str, d: &Deleted) -> Option<String> {
         _ => body(path, d),
     }
 }
+
+/// Pipeline Manager voice: `GET /api/voice` says STT is ready, the transcript comes back as `text`,
+/// and `/api/manager/start` opens a pipeline call.
+fn manager_pipeline(path: &str, d: &Deleted, text: &str) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/manager") => Some(r#"{"enabled":true,"session_id":"mgr1","consent":{"provider":"copilot","version":"v2","required":false,"accepted_at":1.0,"notice":""},"call":null}"#.into()),
+        Some("/api/voice") => Some(r#"{"stt":{"state":"ready"}}"#.into()),
+        Some("/api/voice/transcribe") => Some(serde_json::json!({"text": text}).to_string()),
+        Some("/api/manager/start") => Some(r#"{"call_id":"call1","holder":"rune","mode":"pipeline"}"#.into()),
+        Some("/api/manager/say") => Some(r#"{}"#.into()),
+        Some("/api/manager/stop") => Some(r#"{}"#.into()),
+        _ => manager_body(path, d),
+    }
+}
+
+fn manager_pipeline_say_body(path: &str, d: &Deleted) -> Option<String> { manager_pipeline(path, d, "hello from speech") }
+fn manager_pipeline_end_body(path: &str, d: &Deleted) -> Option<String> { manager_pipeline(path, d, "that's all") }
+fn manager_pipeline_empty_body(path: &str, d: &Deleted) -> Option<String> { manager_pipeline(path, d, "") }
 
 /// A Core recorder that grants one recording and acknowledges chunks and stop.
 fn recorder_body(path: &str, d: &Deleted) -> Option<String> {
@@ -524,6 +591,19 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
         .unwrap_or("/");
     let method = request.split_whitespace().next().unwrap_or("GET");
     log.lock().unwrap().push(format!("{method} {path}"));
+    if method == "POST" && path == "/api/session/s2/question/q1" {
+        let body = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        log.lock().unwrap().push(format!("ASK_BODY {body}"));
+        if serve(path, &deleted).as_deref() == Some("ask-success") {
+            deleted.lock().unwrap().insert("ask-answered".into());
+            let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+        } else {
+            deleted.lock().unwrap().insert("ask-failed".into());
+            let body = r#"{"detail":"Please retry"}"#;
+            let _ = write!(stream, "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+        }
+        return;
+    }
     if path.starts_with("/api/recordings") {
         for line in request.lines().skip(1) {
             let lower = line.to_ascii_lowercase();
@@ -563,6 +643,9 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     }
     if method == "POST" && path.starts_with("/api/session/") && path.ends_with("/prompt") {
         log.lock().unwrap().push(format!("PROMPT_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
+    }
+    if method == "PATCH" && path == "/api/config" {
+        log.lock().unwrap().push(format!("CONFIG_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
     }
     if method == "DELETE" && (path.starts_with("/api/browser/tabs/") || path.starts_with("/api/bash/")) {
         if let Some(id) = path.trim_end_matches('/').rsplit('/').next() { deleted.lock().unwrap().insert(id.to_owned()); }
@@ -784,9 +867,121 @@ impl Run {
     }
 }
 
+#[test]
+fn ask_child_is_visible_in_parent_and_child_on_desktop_and_phone() {
+    for (name, size, session) in [("ask-parent", "1200x800", "s1"), ("ask-child", "1200x800", "s2"), ("ask-phone", "390x844", "s1")] {
+        let r = run_client(name, size, Some(session), None, "3");
+        assert!(r.keyed("question-q1"), "{name}: {:?}", r.texts());
+        assert!(r.texts().contains(&"Which features?"));
+        assert!(r.texts().contains(&"Alpha"));
+        assert!(r.keyed("answer-q1-reason"));
+        assert_eq!(r.texts().contains(&"in child: Child session"), session == "s1");
+    }
+}
+
+const ASK_SCRIPT: &str = r#"[
+ {"t":1.5,"type":"tap","key":"opt-q1-features-a"},
+ {"t":1.8,"type":"tap","key":"opt-q1-features-b"},
+ {"t":2.1,"type":"tap","key":"answer-q1-reason"},
+ {"t":2.4,"type":"type","text":"because it works"},
+ {"t":4.0,"type":"tap","key":"submit-q1"}
+]"#;
+
+#[test]
+fn ask_child_answer_posts_every_item_to_child_and_clears_wait() {
+    let r = run_client("ask-post", "1200x800", Some("s1"), Some(ASK_SCRIPT), "5");
+    assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "{:?}", r.log);
+    let body = r.log.iter().find_map(|l| l.strip_prefix("ASK_BODY ")).expect("answer body");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["answers"], serde_json::json!([
+        {"question_id":"features", "selected":["a","b"], "text":null},
+        {"question_id":"reason", "selected":[], "text":"because it works"}
+    ]));
+    assert!(!r.keyed("question-q1"), "question did not clear");
+    assert!(!r.texts().iter().any(|t| t.to_lowercase().contains("waiting for you")), "waiting indicator did not clear: {:?}", r.texts());
+}
+
+#[test]
+fn ask_failure_keeps_the_question_and_draft() {
+    let r = run_client("ask-fail", "1200x800", Some("s1"), Some(ASK_SCRIPT), "5");
+    assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "{:?}", r.log);
+    assert!(r.keyed("question-q1"));
+    assert!(r.texts().iter().any(|s| s.contains("Answer failed")), "{:?}", r.texts());
+    assert!(r.elements.iter().any(|e| e.to_string().contains("because it works")), "draft lost: {:?}", r.elements);
+}
+
+#[test]
+fn ask_incomplete_request_cannot_be_submitted() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"opt-q1-features-a"},{"t":2.0,"type":"tap","key":"submit-q1"}]"#;
+    let r = run_client("ask-incomplete", "1200x800", Some("s1"), Some(script), "3");
+    assert!(!r.log.iter().any(|l| l.starts_with("POST /api/session/s2/question/")), "{:?}", r.log);
+    assert!(r.keyed("question-q1"));
+}
+
+#[test]
+fn ask_child_can_also_answer_and_failure_can_be_retried() {
+    let r = run_client("ask-child-post", "1200x800", Some("s2"), Some(ASK_SCRIPT), "5");
+    assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "{:?}", r.log);
+    assert!(!r.keyed("question-q1"));
+
+    let retry = r#"[
+     {"t":1.5,"type":"tap","key":"opt-q1-features-a"},
+     {"t":1.8,"type":"tap","key":"answer-q1-reason"},
+     {"t":2.1,"type":"type","text":"retry text"},
+     {"t":3.5,"type":"tap","key":"submit-q1"},
+     {"t":4.5,"type":"tap","key":"submit-q1"}
+    ]"#;
+    let r = run_client("ask-fail-retry", "1200x800", Some("s1"), Some(retry), "5.5");
+    let bodies: Vec<_> = r.log.iter().filter(|l| l.starts_with("ASK_BODY ")).collect();
+    assert_eq!(bodies.len(), 2, "{:?}", r.log);
+    assert_eq!(bodies[0], bodies[1], "retry did not keep the answer");
+    assert!(!r.keyed("question-q1"));
+}
+
+#[test]
+fn ask_phone_answers_child_question() {
+    let r = run_client("ask-phone-post", "390x844", Some("s1"), Some(ASK_SCRIPT), "5");
+    assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "{:?}", r.log);
+    assert!(!r.keyed("question-q1"));
+}
+
+#[test]
+fn ask_single_select_replaces_the_previous_choice() {
+    let r = run_client("ask-single", "1200x800", Some("s1"), Some(ASK_SCRIPT), "5");
+    let body = r.log.iter().find_map(|l| l.strip_prefix("ASK_BODY ")).expect("answer body");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["answers"][0]["selected"], serde_json::json!(["b"]));
+    assert_eq!(body["answers"][1]["text"], "because it works");
+}
+
+#[test]
+fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
+    let (url, _) = fake_core(ask_body);
+    let dir = std::env::temp_dir().join(format!("nexus-rune-ask-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tree = dir.join("tree.json");
+    let script = dir.join("script.json");
+    std::fs::write(&script, ASK_SCRIPT).unwrap();
+    let run = |with_script: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexus-rune"));
+        cmd.args(["--realtime", "--at", if with_script { "5" } else { "2" }, "--size", "1200x800", "--tree"]).arg(&tree)
+            .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1");
+        if with_script { cmd.arg("--script").arg(&script); }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let tree: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).unwrap()).unwrap();
+        tree["elements"].as_array().unwrap().iter().any(|e| e["key"] == "question-q1")
+    };
+    assert!(run(false), "pending question missing on initial load");
+    assert!(run(false), "pending question missing after reload");
+    assert!(!run(true), "question did not clear after answer");
+    assert!(!run(false), "answered question returned after reload");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -802,6 +997,7 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     }
     cmd.env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir);
     if name.starts_with("manager-live") { cmd.env("NEXUS_RUNE_LIVE_MOCK", "1"); }
+    if name.starts_with("manager-pipeline") { cmd.env("NEXUS_RUNE_MANAGER_TEST", "1"); }
     if name.starts_with("keys-dictation") { cmd.env("NEXUS_RUNE_DICTATION_TEST", "1"); }
     if name == "dictation-fx-listening" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "listening"); }
     if name.starts_with("dictation-fx-decode") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "decode"); }
@@ -1643,7 +1839,7 @@ fn providers_page_shows_the_model_catalog_and_refreshes_it() {
     assert!(r.keyed("model-catalog-source") && r.keyed("setting-model-refresh"), "{:?}", r.texts());
     assert!(r.keyed("copilot"), "the provider row is missing: {:?}", r.texts());
     assert!(r.texts().iter().any(|x| *x == "Model catalog: models.dev"), "{:?}", r.texts());
-    assert!(r.texts().iter().any(|x| x.contains("connected · 1 model")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.contains("using $GITHUB_TOKEN · 1 model")), "{:?}", r.texts());
     let calls = r.log.iter().filter(|l| l.starts_with("GET /api/model")).count();
     assert!(calls >= 2, "the refresh did not read /api/model again: {:?}", r.log);
 }
@@ -1708,10 +1904,69 @@ fn agent_effort_step_writes_the_override() {
 }
 
 #[test]
+fn agent_effort_right_key_steps_the_focused_model() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"},{"t":2.9,"type":"tap","key":"agent-effort-scout-copilot/gpt-6-luna"},{"t":3.4,"type":"key","name":"Escape"},{"t":3.8,"type":"key","name":"Right"}]"#;
+    let r = run_client("agents-effort-key", "1440x900", Some("s1"), Some(script), "4.6");
+    assert!(r.log.iter().any(|l| l.starts_with("CONFIG_BODY ") && l.contains(r#""agents.efforts""#) && l.contains("low")), "{:?}", r.log);
+}
+
+#[test]
 fn agent_builtin_customize_calls_core() {
     let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":3.2,"type":"tap","key":"agent-customize-scout"}]"#;
     let r = run_client("agents-builtin", "1440x900", Some("s1"), Some(script), "4.2");
     assert!(r.log.iter().any(|l| l == "POST /api/agent/scout/customize"), "{:?}", r.log);
+}
+
+#[test]
+fn agent_builtin_reset_calls_core() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":3.2,"type":"tap","key":"agent-reset-scout"}]"#;
+    let r = run_client("reset-builtin", "1440x900", Some("s1"), Some(script), "4.2");
+    assert!(r.log.iter().any(|l| l == "POST /api/agent/scout/reset"), "{:?}", r.log);
+}
+
+#[test]
+fn agent_pool_adds_models_and_fallbacks_from_the_picker() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"},{"t":2.9,"type":"tap","key":"agent-models-add-scout"},{"t":3.3,"type":"tap","key":"agent-picker-input"},{"t":3.5,"type":"type","text":"sol"},{"t":3.9,"type":"tap","key":"agent-pick-copilot/gpt-6-sol"},{"t":4.4,"type":"tap","key":"agent-fallbacks-add-scout"},{"t":4.8,"type":"tap","key":"agent-picker-input"},{"t":5.0,"type":"type","text":"sol"},{"t":5.4,"type":"tap","key":"agent-pick-copilot/gpt-6-sol"}]"#;
+    let r = run_client("agents-pool", "1440x900", Some("s1"), Some(script), "6.2");
+    let bodies: Vec<&String> = r.log.iter().filter(|l| l.starts_with("CONFIG_BODY ")).collect();
+    assert!(bodies.iter().any(|b| b.contains(r#""agents.models""#) && b.contains("copilot/gpt-6-sol")), "{:?}", r.log);
+    assert!(bodies.iter().any(|b| b.contains(r#""agents.fallbacks""#) && b.contains("copilot/gpt-6-sol")), "{:?}", r.log);
+}
+
+#[test]
+fn agent_detail_shows_connected_odds_and_skipped_models() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"}]"#;
+    let r = run_client("agents-odds", "1440x900", Some("s1"), Some(script), "4.0");
+    assert!(r.texts().contains(&"100.0%"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"not connected · skipped"), "{:?}", r.texts());
+}
+
+#[test]
+fn a_skipped_fallback_can_be_removed() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"},{"t":3.0,"type":"tap","key":"agent-fallbacks-remove-scout-ghost/model"}]"#;
+    let r = run_client("agents-skipped-remove", "1440x900", Some("s1"), Some(script), "4.2");
+    assert!(r.log.iter().any(|l| l.starts_with("CONFIG_BODY ") && l.contains(r#""agents.fallbacks":{"#) && !l.contains("ghost/model")), "{:?}", r.log);
+}
+
+#[test]
+fn provider_rows_show_environment_keys_and_other_connection_details() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"providers"}]"#;
+    let r = run_client("settings-provider-status", "1440x900", Some("s1"), Some(script), "3.4");
+    for expected in ["using $GITHUB_TOKEN · 1 model", "not connected · API key · unverified"] {
+        assert!(r.texts().iter().any(|t| *t == expected), "missing {expected:?}: {:?}", r.texts());
+    }
+}
+
+#[test]
+fn provider_detail_shows_the_environment_key_and_key_hint() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"providers"},{"t":2.4,"type":"tap","key":"copilot"}]"#;
+    let r = run_client("settings-provider-env", "1440x900", Some("s1"), Some(script), "3.4");
+    assert!(r.texts().contains(&"Using $GITHUB_TOKEN"), "{:?}", r.texts());
+
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"providers"},{"t":2.4,"type":"tap","key":"local"}]"#;
+    let r = run_client("settings-provider-key", "1440x900", Some("s1"), Some(script), "3.4");
+    assert!(r.texts().contains(&"Or set $LOCAL_KEY"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Keys start with sk-"), "{:?}", r.texts());
 }
 
 
@@ -1929,6 +2184,44 @@ fn typing_to_the_manager_starts_the_typed_call_and_says_the_line() {
     assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
     assert!(r.log.iter().any(|l| l == "POST /api/manager/say"), "{:?}", r.log);
     assert!(r.texts().iter().any(|x| x.contains("hello manager")), "{:?}", r.texts());
+}
+
+#[test]
+fn manager_pipeline_records_transcribes_and_says_the_words() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":"Enter"}]"#;
+    let r = run_client("manager-pipeline-say", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "GET /api/voice"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "POST /api/voice/transcribe"), "{:?} texts {:?}", r.log, r.texts());
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/say"), "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l == "POST /api/manager/stop"), "the call ended: {:?}", r.log);
+    assert!(r.texts().iter().any(|x| x.contains("hello from speech")), "{:?}", r.texts());
+}
+
+#[test]
+fn manager_pipeline_space_also_sends_while_listening() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":" "}]"#;
+    let r = run_client("manager-pipeline-space", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "POST /api/voice/transcribe"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/say"), "{:?}", r.log);
+}
+
+#[test]
+fn manager_pipeline_spoken_end_ends_the_call_without_saying_it() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":"Enter"}]"#;
+    let r = run_client("manager-pipeline-end", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "POST /api/voice/transcribe"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/stop"), "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l == "POST /api/manager/say"), "the end phrase was sent: {:?}", r.log);
+}
+
+#[test]
+fn manager_pipeline_empty_transcript_is_not_sent() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":"Enter"}]"#;
+    let r = run_client("manager-pipeline-empty", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "POST /api/voice/transcribe"), "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l == "POST /api/manager/say"), "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l == "POST /api/manager/stop"), "{:?}", r.log);
+    assert!(r.texts().iter().any(|x| x.contains("I didn't catch that.")), "{:?}", r.texts());
 }
 
 #[test]
