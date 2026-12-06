@@ -376,6 +376,48 @@ fn settings_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// Core's cached provider snapshot, with the scenario's `fetched: 1` timestamps moved to the test
+/// process's clock (the TUI's own usage test shifts them the same way). The scenario carries every
+/// provider shape the TUI filters; a few seconds of headroom keep the countdown text stable.
+fn usage_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() != Some("/api/usage") { return body(path, d); }
+    fn shift(v: &mut serde_json::Value, by: f64) {
+        match v {
+            serde_json::Value::Object(map) => {
+                for (k, v) in map.iter_mut() {
+                    if matches!(k.as_str(), "resets_at" | "fetched") {
+                        if let Some(n) = v.as_f64() { *v = serde_json::json!(n + by); }
+                    } else if k == "expires_at" {
+                        if let Some(list) = v.as_array_mut() {
+                            for e in list { *e = serde_json::json!(e.as_f64().unwrap_or(0.0) + by); }
+                        }
+                    } else {
+                        shift(v, by);
+                    }
+                }
+            }
+            serde_json::Value::Array(list) => list.iter_mut().for_each(|v| shift(v, by)),
+            _ => {}
+        }
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let mut v: serde_json::Value =
+        serde_json::from_str(include_str!("../../interface/scenarios/provider-usage.json")).unwrap();
+    shift(&mut v, now - 1.0);
+    for p in v["providers"].as_array_mut().into_iter().flatten() {
+        for w in p["windows"].as_array_mut().into_iter().flatten() {
+            if let Some(at) = w["resets_at"].as_f64() {
+                w["resets_at"] = serde_json::json!(at + 4.0);
+            }
+        }
+    }
+    Some(v.to_string())
+}
+
+fn usage_error_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/usage") { None } else { usage_body(path, d) }
+}
+
 fn agent_settings_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","effort":"high","builtin":true}],"problems":[]}"#.into()),
@@ -981,7 +1023,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1083,6 +1125,49 @@ fn sticky_user_header_follows_a_scrolled_turn() {
     let sticky = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("sticky:u1")).expect("sticky header");
     assert!(sticky["stuck"].as_f64().unwrap_or_default() > 0.0, "header is not pinned: {sticky}");
     assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Scroll to message: Find the current turn")));
+}
+
+#[test]
+fn the_usage_panel_shows_every_provider_window_reset_and_state() {
+    let script = r#"[{"t":1.5,"type":"key","name":"u","cmd":true,"shift":true}]"#;
+    let r = run_client("usage-panel", "1200x800", Some("s1"), Some(script), "3");
+    assert!(r.keyed("usage-header"), "the usage table did not open: {:?}", r.texts());
+    assert!(r.log.iter().any(|l| l == "GET /api/usage"), "{:?}", r.log);
+    let t = r.texts();
+    for text in [
+        "Provider usage", "Window", "Progress", "Left", "Reserve", "Expires",
+        "ChatGPT (Codex)", "Claude (Agent SDK)", "Plus", "Pro",
+        "Unavailable provider", "Could not read the limits: timed out",
+    ] {
+        assert!(t.contains(&text), "missing {text:?}: {t:?}");
+    }
+    assert!(t.iter().any(|x| x.starts_with("Limit resets") && x.contains("2 available") && x.contains("expires 3d 4h +1")), "{t:?}");
+    assert!(t.contains(&"2h 0m") && t.contains(&"3d 12h"), "reset countdowns missing: {t:?}");
+    assert!(t.contains(&"+26%") && t.contains(&"-25%"), "reserve levels missing: {t:?}");
+    assert!(t.iter().any(|x| x.starts_with("Updated ") && x.ends_with(" ago")), "{t:?}");
+    for hidden in ["Weekly (Breakdown)", "Limit reached", "Prepaid credits: $2.50"] {
+        assert!(!t.iter().any(|x| x.contains(hidden)), "{hidden} leaked: {t:?}");
+    }
+    assert!(r.elements.iter().any(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("usage-bar-") && k.ends_with("-fill"))),
+        "GPU bars are missing: {:?}", r.elements);
+}
+
+#[test]
+fn the_usage_panel_refreshes_on_r_with_a_post() {
+    let script = r#"[{"t":1.5,"type":"key","name":"u","cmd":true,"shift":true},{"t":2.3,"type":"key","name":"r"}]"#;
+    let r = run_client("usage-refresh", "1200x800", Some("s1"), Some(script), "4");
+    assert!(r.log.iter().any(|l| l == "POST /api/usage"), "r did not refresh: {:?}", r.log);
+    assert_eq!(r.log.iter().filter(|l| l.as_str() == "GET /api/usage").count(), 1, "{:?}", r.log);
+    assert!(r.keyed("usage-header"), "the table disappeared after refresh: {:?}", r.texts());
+    assert!(r.texts().contains(&"Claude (Agent SDK)"), "{:?}", r.texts());
+}
+
+#[test]
+fn a_failed_usage_read_is_shown_in_the_panel() {
+    let script = r#"[{"t":1.5,"type":"key","name":"u","cmd":true,"shift":true}]"#;
+    let r = run_client("usage-error", "1200x800", Some("s1"), Some(script), "3");
+    assert!(r.keyed("usage-load-error"), "no error state: {:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.contains("Could not load provider usage")), "{:?}", r.texts());
 }
 
 #[test]
