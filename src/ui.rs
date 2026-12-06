@@ -79,6 +79,20 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
 
 fn glyph(i: &'static Icon, size: f32, c: rune::Color) -> El { icon(i, size).color(c) }
 
+fn dots_full(size: f32, ink: rune::Color) -> El {
+    let u = size / 16.0;
+    let side = 2.0 * u;
+    let mut e = el().size(size, size).pixel_snap(false);
+    for gy in -2..=2 {
+        for gx in -2..=2 {
+            let x = (8.0 + f32::from(gx as i8) * 3.0 - 1.0) * u;
+            let y = (8.0 + f32::from(gy as i8) * 3.0 - 1.0) * u;
+            e = e.child(el().absolute(x, y).size(side, side).radius(side * 0.24).fill(ink).a11y_hidden());
+        }
+    }
+    e
+}
+
 /// A square icon button (NSH's `IconButton`): 32 px, 3 px radius, row-selected fill when selected.
 fn icon_button(i: &'static Icon, label: &str, size: f32, selected: bool, t: &Tokens) -> El {
     let b = el().size(size, size).radius(3.0).center().role("button").label(label.to_owned()).help(label.to_owned())
@@ -812,24 +826,42 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
         }
         Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
         Row::Activity { key, items, running, summary, .. } => activity(s, key, items, *running, summary, k, t),
-        Row::Child { key, child, agent, title, state, meta, .. } => {
-            // NSH's child row is a plain row (no card, no border) that tints on hover.
-
+        Row::Child { key, child, agent, title, state, background, stale, meta, outcome } => {
+            // TUI/NSH two-line child card:
+            // line 1: glyph (18px) + agent (capitalised, agent colour) + title (secondary) + optional Background pill
+            // line 2 (indented 18px): meta (model[/effort] · duration)
+            // line 3 (indented 18px): outcome ("failed …" in error colour, or "waiting for input" in muted/accent)
+            let mark_color = if *stale { t.muted } else if *state == rows::ChildState::Failed { t.error } else { agent_color(t, agent) };
             let mark = match state {
-                rows::ChildState::Running => Spinner::new().size(11.0).color(t.text).build(k),
-                rows::ChildState::Waiting => text("◆").font(BASE).color(t.accent),
-                rows::ChildState::Done => text("✓").font(BASE).color(t.success),
-                rows::ChildState::Failed => text("✕").font(BASE).color(t.error),
+                rows::ChildState::Running => Spinner::new().size(11.0).color(mark_color).build(k),
+                rows::ChildState::Waiting => text("◆").font(BASE).color(if *stale { t.muted } else { t.accent }),
+                rows::ChildState::Done | rows::ChildState::Failed => dots_full(11.0, mark_color),
                 rows::ChildState::Idle => text("·").font(BASE).color(t.muted),
             };
-            let mut card = row().w_full().min_h(36.0).px(12.0).py(6.0).gap(10.0).center_y().radius(4.0).hover_fill(t.hover)
+            let agent_text_color = if *stale { t.muted } else { agent_color(t, agent) };
+            let title_color = if *stale { t.muted } else { t.secondary };
+            let mut line1 = row().w_full().gap(6.0).center_y()
                 .child(el().w(14.0).center().child(mark))
-                .child(text(agent.clone()).font(BASE_MED).color(agent_color(t, agent)))
-                .child(text(if title.is_empty() { "Sub agent".to_owned() } else { title.clone() }).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
-            if !meta.is_empty() { card = card.child(text(meta.clone()).font(META).color(t.muted).truncate().max_w(280.0)); }
+                .child(text(rows::capitalise(agent)).font(BASE_MED).color(agent_text_color))
+                .child(text(if title.is_empty() { "Sub agent".to_owned() } else { title.clone() }).font(BASE).color(title_color).truncate().shrink().min_w(0.0));
+            if *background {
+                line1 = line1.child(
+                    el().px(6.0).py(1.0).radius(3.0).fill(t.sidebar)
+                        .child(text("Background").font(MONO).color(t.secondary))
+                );
+            }
+            let mut inner = col().w_full().gap(2.0).child(line1);
+            if !meta.is_empty() {
+                inner = inner.child(el().pl(20.0).child(text(meta.clone()).font(BASE).color(t.muted).truncate()));
+            }
+            if !outcome.is_empty() {
+                let outcome_color = if *state == rows::ChildState::Failed { t.error } else { t.muted };
+                inner = inner.child(el().pl(20.0).child(text(outcome.clone()).font(BASE).color(outcome_color).truncate()));
+            }
+            let mut card = el().w_full().px(8.0).py(4.0).radius(4.0).hover_fill(t.hover).child(inner);
             if let Some(id) = child.clone() {
-                card = card.child(text("open ↗").font(MONO).color(t.accent).key(format!("{key}:open")).hover_fill(t.hover).role("button").label("Open sub agent")
-                    .on_press(move |s: &mut State| app::open_session(s, id.clone())));
+                card = card.key(format!("{key}:open")).role("button").label(format!("{} {}", rows::capitalise(agent), title))
+                    .on_press(move |s: &mut State| app::open_session(s, id.clone()));
             }
             col().w_full().px(16.0).py(4.0).child(card)
         }

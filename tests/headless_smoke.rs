@@ -78,6 +78,51 @@ fn rail_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// Subagent timeline row states: background running, foreground running, done, and failed.
+fn subagent_states_body(path: &str, d: &Deleted) -> Option<String> {
+    let session = |id: &str, title: &str, agent: &str, parent: Option<&str>, call: Option<&str>, status: &str, created: f64, updated: f64| {
+        serde_json::json!({
+            "id": id, "project_id": "p1", "title": title, "agent": agent, "model": "codex/gpt-6.1-terra",
+            "status": status, "revision": 1, "created": created, "updated": updated, "archived": false,
+            "parent_id": parent, "parent_call_id": call
+        })
+    };
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark": {"generation": "log_subagent", "head": 1, "head_cursor": "log_subagent:1", "floor": 0},
+            "projects": [{"id": "p1", "name": "smoke", "path": "/tmp/nexus-rune-smoke", "position": 0, "status": "current", "created": 1.0}],
+            "sessions": [
+                session("s1", "Parent session", "build", None, None, "busy", 1.0, 120.0),
+                session("c_bg", "Background scan", "scout", Some("s1"), Some("call_bg"), "busy", 100.0, 102.0),
+                session("c_fg", "Foreground run", "build", Some("s1"), Some("call_fg"), "busy", 100.0, 102.0),
+                session("c_done", "Done task", "quick", Some("s1"), Some("call_done"), "idle", 100.0, 103.5),
+                session("c_fail", "Rate limited", "build", Some("s1"), Some("call_fail"), "idle", 100.0, 101.2)
+            ],
+            "running": [{"session_id": "c_bg"}, {"session_id": "c_fg"}],
+            "approvals": [], "questions": []
+        }).to_string()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session": session("s1", "Parent session", "build", None, None, "busy", 1.0, 120.0),
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 99.0, "parts": [{"type": "text", "text": "Run subagents"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "created": 100.0, "parts": [
+                    {"type": "tool_call", "id": "call_bg", "name": "session", "arguments": serde_json::json!({"agent": "scout", "prompt": "Background scan", "wait": false}).to_string()},
+                    {"type": "tool_call", "id": "call_fg", "name": "session", "arguments": serde_json::json!({"agent": "build", "prompt": "Foreground run"}).to_string()},
+                    {"type": "tool_call", "id": "call_done", "name": "session", "arguments": serde_json::json!({"agent": "quick", "prompt": "Done task"}).to_string()},
+                    {"type": "tool_call", "id": "call_fail", "name": "session", "arguments": serde_json::json!({"agent": "build", "prompt": "Rate limited"}).to_string()}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "created": 104.0, "parts": [
+                    {"type": "tool_result", "call_id": "call_bg", "output": "Started sub agent c_bg (agent scout).", "is_error": false},
+                    {"type": "tool_result", "call_id": "call_done", "output": "Sub agent c_done (agent quick) finished.\n\nAll good.", "is_error": false},
+                    {"type": "tool_result", "call_id": "call_fail", "output": "Sub agent c_fail (agent build) failed: anthropic: HTTP 429.", "is_error": false}
+                ]}
+            ],
+            "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        _ => body(path, d),
+    }
+}
+
 /// Two projects, a root session with a tool call and its child session, for the focus-target keys.
 fn keys_body(path: &str, d: &Deleted) -> Option<String> {
     let session = |id: &str, title: &str, project: &str, parent: Option<&str>| {
@@ -978,7 +1023,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -2364,4 +2409,20 @@ fn stop_speaking_calls_core_and_clears_the_notice() {
     let r = run_client("speak-stop", "1200x800", Some("s1"), Some(script), "5");
     assert!(r.log.iter().any(|l| l == "POST /api/voice/speak/stop"), "{:?}", r.log);
     assert!(!r.texts().iter().any(|x| x.contains("Speaking…")), "{:?}", r.texts());
+}
+
+#[test]
+fn subagent_rows_render_background_running_done_and_failed_states() {
+    let r = run_client("subagent-desktop", "1200x800", Some("s1"), None, "2");
+    let t = r.texts();
+    assert!(t.contains(&"Scout") && t.contains(&"Background scan") && t.contains(&"Background"), "{t:?}");
+    assert!(t.contains(&"Build") && t.contains(&"Foreground run"), "{t:?}");
+    assert!(t.contains(&"Quick") && t.contains(&"Done task") && t.iter().any(|x| x.contains("GPT-6.1 Terra") || x.contains("gpt-6.1-terra")), "{t:?}");
+    assert!(t.contains(&"Rate limited") && t.contains(&"failed anthropic: HTTP 429."), "{t:?}");
+    assert!(!t.contains(&"open ↗"), "open ↗ should not be rendered: {t:?}");
+
+    let p = run_client("subagent-phone", "390x844", Some("s1"), None, "2");
+    let pt = p.texts();
+    assert!(pt.contains(&"· background"), "phone background marker missing: {pt:?}");
+    assert!(pt.contains(&"Failed") && pt.contains(&"failed anthropic: HTTP 429."), "phone failed line missing: {pt:?}");
 }
