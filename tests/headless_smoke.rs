@@ -817,6 +817,23 @@ const PHONE_SESSIONS: &str = r#"[
   {"id":"s4","project_id":"p1","title":"Still running","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":3.0,"updated":30.0,"last_user_message_at":30.0,"archived":false,"directory":"/tmp/nexus-rune-smoke"}
 ]"#;
 
+/// Assistant prose with headings, strong text and inline code, for the type-weight snapshots.
+fn weights_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/session/s1/open") {
+        let message = serde_json::json!({
+            "id":"a1", "seq":2, "role":"assistant", "created":3.0,
+            "parts":[{"type":"text","text":"# Heading one\n\n## Heading two\n\n### Heading three\n\nNormal text with **strong bold** and `inline code`.\n\n#### Heading four\n\nA second paragraph with **more strong text** to compare the weight.\n\n- **Bold list item**\n- Plain list item\n"}]
+        });
+        let messages = serde_json::json!([
+            {"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"Show the type weights"}]},
+            message
+        ]);
+        return Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages":messages,"messages_more":false,"turns":[],"starting":null}).to_string());
+    }
+    body(path, d)
+}
+
 fn phone_body(path: &str, d: &Deleted) -> Option<String> {
     let path = path.split('?').next().unwrap_or(path);
     Some(match path {
@@ -978,7 +995,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1806,6 +1823,49 @@ fn front_and_close_in_the_resources_modal_call_core() {
 // ----------------------------------------------------------------------------------------- inspector
 
 #[test]
+fn settings_opens_as_a_modal_with_search_and_sections() {
+    let closed = run_client("settings-modal-closed", "1440x900", Some("s1"), None, "2.0");
+    assert!(!closed.keyed("settings-dialog"), "Settings is open before it was asked for");
+    let open_script = r#"[{"t":1.2,"type":"tap","key":"Settings"}]"#;
+    let open = run_client("settings-modal-open", "1440x900", Some("s1"), Some(open_script), "2.2");
+    assert!(open.keyed("settings-dialog") && open.keyed("settings-card"), "the Settings modal did not open: {:?}", open.texts());
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"settings-search"},{"t":2.1,"type":"type","text":"archived"}]"#;
+    let r = run_client("settings-modal-search", "1440x900", Some("s1"), Some(script), "2.8");
+    for key in ["settings-dialog", "settings-scrim", "settings-body", "settings-search", "settings-back", "settings-card", "appearance.show_archived"] {
+        assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
+    }
+    assert!(r.texts().contains(&"Search results"), "{:?}", r.texts());
+    assert!(!r.keyed("appearance.theme"), "search did not filter the rows: {:?}", r.texts());
+}
+
+#[test]
+fn settings_escape_closes_the_detail_then_the_modal() {
+    let detail = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"agents"},{"t":2.3,"type":"tap","key":"agent-row-scout"},{"t":2.8,"type":"key","name":"Escape"}]"#;
+    let r = run_client("agents-modal-detail", "1440x900", Some("s1"), Some(detail), "3.4");
+    assert!(r.keyed("settings-dialog"), "the first Escape closed the whole modal");
+    assert!(r.keyed("agent-row-scout"), "the detail page did not go back: {:?}", r.texts());
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"agents"},{"t":2.3,"type":"tap","key":"agent-row-scout"},{"t":2.8,"type":"key","name":"Escape"},{"t":3.3,"type":"key","name":"Escape"}]"#;
+    let r = run_client("agents-modal-escape", "1440x900", Some("s1"), Some(script), "3.9");
+    assert!(!r.keyed("settings-dialog"), "the second Escape did not close the modal");
+}
+
+#[test]
+fn settings_backdrop_click_closes_the_modal() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","x":20,"y":400}]"#;
+    let r = run_client("settings-modal-backdrop", "1440x900", Some("s1"), Some(script), "2.5");
+    assert!(!r.keyed("settings-dialog"), "the backdrop press did not close Settings");
+}
+
+#[test]
+fn markdown_headings_and_strong_text_render() {
+    let r = run_client("weights-timeline", "1200x900", Some("s1"), None, "2.5");
+    for heading in ["Heading one", "Heading two", "Heading three", "Heading four"] {
+        assert!(r.texts().iter().any(|t| *t == heading), "missing {heading}: {:?}", r.texts());
+    }
+    assert!(r.texts().iter().any(|t| t.contains("strong bold")), "{:?}", r.texts());
+}
+
+#[test]
 fn providers_page_shows_the_model_catalog_and_refreshes_it() {
     let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"providers"},
         {"t":3.1,"type":"tap","key":"setting-model-refresh"}]"#;
@@ -1958,7 +2018,7 @@ fn session_scope_all_projects_drives_the_desktop_session_list() {
     assert!(off.keyed("s1"), "the first project's session is missing");
     assert!(!off.keyed("s2"), "the other project's session shows by default: {:?}", off.texts());
 
-    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"all projects"}]"#;
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"appearance.session_scope-trigger"},{"t":2.4,"type":"tap","key":"option1"}]"#;
     let on = run_client("scope-on", "1200x1200", Some("s1"), Some(script), "3.5");
     assert!(on.keyed("s2"), "all projects did not add the other session: {:?}", on.texts());
     assert!(on.keyed("h-p2"), "the project group header is missing");

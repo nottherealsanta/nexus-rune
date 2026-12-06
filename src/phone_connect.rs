@@ -11,7 +11,7 @@ use crate::app::State;
 use crate::net;
 use crate::theme::Tokens;
 
-const DISPLAY: TextStyle = TextStyle::new(28.0, 600.0).lh(34.0);
+const DISPLAY: TextStyle = TextStyle::new(28.0, 500.0).lh(34.0);
 const BODY: TextStyle = TextStyle::new(16.0, 400.0).lh(22.0);
 const BODY_MED: TextStyle = TextStyle::new(16.0, 500.0).lh(22.0);
 const SECONDARY: TextStyle = TextStyle::new(14.0, 400.0).lh(19.0);
@@ -368,7 +368,7 @@ pub fn view(s: &State, t: &Tokens, top: f32, bottom: f32) -> El {
                 .on_press(move |s: &mut State| submit(s, &url)));
         }
         body = body.child(col().gap(8.0)
-            .child(text("RECENT").font(TextStyle::new(12.0, 600.0).lh(16.0)).color(t.muted))
+            .child(text("RECENT").font(TextStyle::new(12.0, 500.0).lh(16.0)).color(t.muted))
             .child(list));
     }
 

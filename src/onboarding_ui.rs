@@ -162,7 +162,7 @@ fn body(s: &State, t: &Tokens) -> El {
     let step = ob::current(&s.onboarding);
     let id = step["id"].as_str().unwrap_or("info");
     let mut c = col().w(COLUMN).max_w(COLUMN).gap(14.0).py(20.0).key(format!("onboarding-step-{id}"));
-    c = c.child(text(ob::title(&s.onboarding)).font(rune::TextStyle::new(26.0, 600.0).lh(32.0)).color(t.text).key("onboarding-title"));
+    c = c.child(text(ob::title(&s.onboarding)).font(rune::TextStyle::new(26.0, 500.0).lh(32.0)).color(t.text).key("onboarding-title"));
     for line in ob::line_text(&s.onboarding) {
         c = c.child(text(line).font(BASE).color(t.secondary).wrap().selectable(true));
     }

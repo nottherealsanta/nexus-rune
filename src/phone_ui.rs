@@ -15,12 +15,12 @@ use crate::rows::{self, ChildState, Row};
 use crate::theme::{Tokens, agent_color, composer_kit, kit, tokens};
 use crate::ui::MONO;
 
-const DISPLAY: TextStyle = TextStyle::new(28.0, 600.0).lh(34.0);
-const TITLE: TextStyle = TextStyle::new(17.0, 600.0).lh(22.0);
+const DISPLAY: TextStyle = TextStyle::new(28.0, 500.0).lh(34.0);
+const TITLE: TextStyle = TextStyle::new(17.0, 500.0).lh(22.0);
 const BODY: TextStyle = TextStyle::new(16.0, 400.0).lh(22.0);
 const LABEL: TextStyle = TextStyle::new(16.0, 500.0).lh(22.0);
 const SECONDARY: TextStyle = TextStyle::new(14.0, 400.0).lh(19.0);
-const SECTION: TextStyle = TextStyle::new(12.0, 600.0).lh(16.0);
+const SECTION: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
 const NOTE: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0).features("'tnum' 1");
 const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(23.0);
 const TAB: TextStyle = TextStyle::new(11.0, 500.0).lh(13.0);
@@ -117,7 +117,7 @@ fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32) -> El {
         let mut icons = row().gap(2.0).items_start().child(glyph(ic_, 24.0, c));
         if page == Page::Sessions && waiting > 0 {
             icons = icons.child(el().key("badge").min_w(18.0).h(18.0).px(5.0).radius(9.0).center().fill(t.warning)
-                .child(text(waiting.to_string()).font(wt(NOTE, 700.0)).color(t.canvas)));
+                .child(text(waiting.to_string()).font(wt(NOTE, 500.0)).color(t.canvas)));
         }
         if page == Page::Manager && manager_dot {
             icons = icons.child(el().key("manager-dot").size(8.0, 8.0).radius(4.0).fill(t.warning));
@@ -252,7 +252,7 @@ fn session_row(s: &State, id: &str, divider: bool, k: &Kit, t: &Tokens) -> El {
         .child(el().w(16.0).h(22.0).center().child(lead))
         .child(col().grow(1.0).shrink().min_w(0.0)
             .child(row().w_full().min_h(22.0).gap(8.0).center_y()
-                .child(text(title.clone()).font(if waiting || busy { wt(LABEL, 600.0) } else { s_label() }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+                .child(text(title.clone()).font(if waiting || busy { wt(LABEL, 500.0) } else { s_label() }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
                 .child(text(fmt::rel_time(ses.updated, s.now)).font(s_note()).color(t.muted)))
             .child(if state_line_empty && sub_empty { el() } else { line2.min_h(20.0) }))
         .on_press(move |s: &mut State| phone::open(s, oid.clone()))
@@ -268,7 +268,7 @@ fn session_row(s: &State, id: &str, divider: bool, k: &Kit, t: &Tokens) -> El {
                     .on_press(move |s: &mut State| phone::open(s, open_id.clone())))
                 .child(el().key("allow-btn").grow(1.0).h(TARGET).radius(10.0).center().fill(t.text).role("button")
                     .label(format!("Allow once: {}", phone::compact_approval(a)))
-                    .child(text("Allow once").font(wt(LABEL, 600.0)).color(t.canvas))
+                    .child(text("Allow once").font(wt(LABEL, 500.0)).color(t.canvas))
                     .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", None))));
     }
     if divider { r = r.border_sides([0.0, 0.0, 1.0, 0.0], t.border); }
@@ -360,7 +360,7 @@ fn manager_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
                 .child(el().key("decline").grow(1.0).h(TARGET).radius(10.0).center().fill(t.raised).role("button").label("Not now")
                     .child(text("Not now").font(s_label()).color(t.text)).on_press(|s: &mut State| phone::manager_consent_answer(s, false)))
                 .child(el().key("accept").grow(1.0).h(TARGET).radius(10.0).center().fill(t.text).role("button").label("Accept and continue")
-                    .child(text("Accept").font(wt(LABEL, 600.0)).color(t.canvas)).on_press(|s: &mut State| phone::manager_consent_answer(s, true)))));
+                    .child(text("Accept").font(wt(LABEL, 500.0)).color(t.canvas)).on_press(|s: &mut State| phone::manager_consent_answer(s, true)))));
     }
     if matches!(m.phase.as_str(), "thinking" | "replying") {
         log = log.child(row().key("phase").gap(8.0).center_y().child(Spinner::new().size(12.0).color(t.info).build(k))
@@ -442,10 +442,10 @@ fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
             Tone::Info => sub = sub.child(Spinner::new().size(10.0).color(t.info).build(k)),
             Tone::Muted => {}
         }
-        sub = sub.child(text(word).font(if tone == Tone::Muted { s_note() } else { wt(NOTE, 600.0) }).color(tone_color(t, tone)).key("status"));
+        sub = sub.child(text(word).font(if tone == Tone::Muted { s_note() } else { wt(NOTE, 500.0) }).color(tone_color(t, tone)).key("status"));
         if tone == Tone::Info {
             let since = m.view.as_ref().and_then(|v| v.messages.iter().rev().find(|x| x.role == "user").map(|x| x.created));
-            if let Some(at) = since { sub = sub.child(text("·").font(s_note()).color(t.muted)).child(text(fmt::duration((s.now - at).max(0.0))).font(wt(NOTE, 600.0)).color(t.info).key("timer")); }
+            if let Some(at) = since { sub = sub.child(text("·").font(s_note()).color(t.muted)).child(text(fmt::duration((s.now - at).max(0.0))).font(wt(NOTE, 500.0)).color(t.info).key("timer")); }
         }
     }
     let back_label = match parent { Some(p) => format!("Back to {}", if p.title.is_empty() { "parent session" } else { &p.title }), None => "Back to Sessions".to_owned() };
@@ -536,7 +536,7 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
             if g.add + g.del > 0 {
                 line = line.child(text(format!("+{}", g.add)).font(s_note()).color(t.success)).child(text(format!("−{}", g.del)).font(s_note()).color(t.error));
             }
-            line.child(text(g.word).font(wt(NOTE, 600.0)).color(c).key("word"))
+            line.child(text(g.word).font(wt(NOTE, 500.0)).color(c).key("word"))
         }
         Row::Child { child, agent, title, state, meta, .. } => {
             let (word, tone) = phone::child_status(*state);
@@ -545,7 +545,7 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
                 ChildState::Running => Spinner::new().size(11.0).color(c).build(k),
                 ChildState::Waiting => text("◆").font(s_note()).color(c),
                 ChildState::Done => text("✓").font(s_note()).color(c),
-                ChildState::Failed => text("!").font(wt(NOTE, 700.0)).color(c),
+                ChildState::Failed => text("!").font(wt(NOTE, 500.0)).color(c),
                 ChildState::Idle => text("•").font(s_note()).color(c),
             };
             let name = rows::capitalise(agent);
@@ -558,7 +558,7 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
                     .child(row().w_full().gap(8.0).center_y()
                         .child(text(name.to_uppercase()).font(s_section()).color(agent_color(t, agent)))
                         .child(el().grow(1.0))
-                        .child(text(word).font(wt(NOTE, 600.0)).color(c)))
+                        .child(text(word).font(wt(NOTE, 500.0)).color(c)))
                     .child(text(task).font(s_label()).color(t.text).truncate())
                     .child(text(meta.clone()).font(s_note()).color(t.muted).truncate()));
             if let Some(id) = child.clone() {
@@ -569,7 +569,7 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
             col().w_full().py(2.0).child(card)
         }
         Row::Diag { text: d, .. } => row().w_full().py(4.0).gap(8.0).items_start()
-            .child(text("Error").font(wt(NOTE, 600.0)).color(t.error))
+            .child(text("Error").font(wt(NOTE, 500.0)).color(t.error))
             .child(text(d.clone()).font(s_secondary()).color(t.secondary).wrap().shrink().min_w(0.0).selectable(true)),
         Row::Older { loading, .. } => row().w_full().pb(8.0).justify_center()
             .child(if *loading { text("Loading older messages…").font(s_note()).color(t.muted) } else {
@@ -618,7 +618,7 @@ fn approval_card(a: &Approval, _k: &Kit, t: &Tokens) -> El {
     let title = a.title.clone().unwrap_or_else(|| format!("Allow {}?", a.tool));
     let (a1, a2, a3) = (a.clone(), a.clone(), a.clone());
     let mut buttons = row().w_full().gap(8.0)
-        .child(pill(&format!("deny-{}", a.id), "Deny", t.del_bg, t.error, 600.0)
+        .child(pill(&format!("deny-{}", a.id), "Deny", t.del_bg, t.error, 500.0)
             .on_press(move |s: &mut State| {
                 // The composer's text is "what to do instead": Deny sends it as the note.
                 let note = std::mem::take(&mut s.draft.text);
@@ -632,13 +632,13 @@ fn approval_card(a: &Approval, _k: &Kit, t: &Tokens) -> El {
                 app::reply_approval(s, &a2, "allow", Some("session"));
             }));
     }
-    buttons = buttons.child(pill(&format!("allow-{}", a.id), "Allow once", t.text, t.canvas, 600.0)
+    buttons = buttons.child(pill(&format!("allow-{}", a.id), "Allow once", t.text, t.canvas, 500.0)
         .on_press(move |s: &mut State| {
             crate::phone_device::outcome(crate::phone_device::Outcome::Success);
             app::reply_approval(s, &a3, "allow", None);
         }));
     let mut card = col().key(format!("approval-{}", a.id)).w_full().gap(10.0).padding(12.0).radius(16.0).fill(t.panel).border(1.0, t.border)
-        .child(row().gap(8.0).center_y().child(text("◆").font(s_note()).color(t.warning)).child(text(title).font(wt(SECONDARY, 600.0)).color(t.text).truncate()))
+        .child(row().gap(8.0).center_y().child(text("◆").font(s_note()).color(t.warning)).child(text(title).font(wt(SECONDARY, 500.0)).color(t.text).truncate()))
         .child(el().w_full().px(12.0).py(10.0).radius(10.0).fill(t.canvas)
             .child(text(phone::compact_approval(a)).font(sz(MONO, 14.0)).color(t.text).wrap().selectable(true).w_full()));
     card = card.child(buttons);
@@ -684,7 +684,7 @@ fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> 
     let q2 = q.clone();
     let ready = app::question_ready(s, q);
     card.child(col().key(format!("question-scroll-{}", q.id)).w_full().max_h(320.0).scroll(ScrollSpec::default()).child(questions))
-        .child(row().w_full().child(pill(&format!("submit-{}", q.id), "Answer", if ready { t.text } else { t.raised }, if ready { t.canvas } else { t.muted }, 600.0)
+        .child(row().w_full().child(pill(&format!("submit-{}", q.id), "Answer", if ready { t.text } else { t.raised }, if ready { t.canvas } else { t.muted }, 500.0)
         .disabled(!ready).on_press(move |s: &mut State| app::answer_question(s, &q2))))
 }
 
@@ -693,7 +693,7 @@ fn send_choice(t: &Tokens) -> El {
         .child(text("The agent is working. Send this message:").font(s_secondary()).color(t.secondary).wrap())
         .child(row().w_full().gap(8.0)
             .child(pill("queue", "Queue", t.panel, t.text, 500.0).on_press_tx(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "queue", tx); }))
-            .child(pill("interrupt", "Interrupt and send", t.text, t.canvas, 600.0).on_press_tx(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "interrupt", tx); })))
+            .child(pill("interrupt", "Interrupt and send", t.text, t.canvas, 500.0).on_press_tx(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "interrupt", tx); })))
         .child(pill("cancel", "Cancel", t.panel, t.secondary, 500.0).on_press(|s: &mut State| s.phone.send_choice = false))
 }
 
