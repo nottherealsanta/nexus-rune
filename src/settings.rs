@@ -437,7 +437,7 @@ fn provider_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut Stat
 
 /// A quiet text link, as the settings design uses for row actions.
 fn link_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut State) + 'static) -> El {
-    el().key(key).h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label.clone())
+    el().key(key).w_fit().h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label.clone())
         .child(text(label).font(BASE).color(t.accent)).on_press(on)
 }
 
@@ -502,9 +502,9 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         let confirm = format!("provider-disconnect:{id}");
         if !pending && !users.is_empty() && s.settings_confirm.as_deref() == Some(confirm.as_str()) {
             c = c.child(text(format!("Models for {} stay in their lists and are skipped while this provider is disconnected.", users.join(", "))).font(META).color(t.muted).wrap())
-                .child(provider_button("Confirm disconnect".into(), "provider-confirm-disconnect".into(), t, move |s| { s.settings_confirm = None; provider_disconnect(s, &id); }));
+                .child(link_button("Confirm disconnect".into(), "provider-confirm-disconnect".into(), t, move |s| { s.settings_confirm = None; provider_disconnect(s, &id); }));
         } else {
-            c = c.child(provider_button(label.into(), "provider-disconnect".into(), t, move |s| {
+            c = c.child(link_button(label.into(), "provider-disconnect".into(), t, move |s| {
                 if !pending && !users.is_empty() { s.settings_confirm = Some(confirm.clone()); } else { provider_disconnect(s, &id); }
             }));
         }
@@ -514,8 +514,8 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         c = c.child(TextInput::new(&s.provider_key).secure().label("API key").text_style(BASE)
             .on_edit(|s: &mut State| &mut s.provider_key)
             .on_submit(move |s: &mut State, _| { let key = s.provider_key.text.clone(); provider_login(s, &submit_id, "api_key", Some(key)); }).build(k).key("provider-key").w_full())
-            .child(provider_button("Save key".into(), "provider-key-save".into(), t, move |s| { let key = s.provider_key.text.clone(); provider_login(s, &save_id, "api_key", Some(key)); }));
-        c = c.child(provider_button("Cancel".into(), "provider-key-cancel".into(), t, |s| { s.provider_key = rune::TextEdit::new(""); s.provider_keying = false; }));
+            .child(link_button("Save key".into(), "provider-key-save".into(), t, move |s| { let key = s.provider_key.text.clone(); provider_login(s, &save_id, "api_key", Some(key)); }));
+        c = c.child(link_button("Cancel".into(), "provider-key-cancel".into(), t, |s| { s.provider_key = rune::TextEdit::new(""); s.provider_keying = false; }));
     } else {
         for method in p["methods"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let method = method.to_owned();
@@ -527,7 +527,7 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
                 "cli-profile" => "Use signed-in Claude Code profile (read-only)".to_owned(),
                 "local" => "Use the local server".to_owned(), _ => format!("Sign in ({method})"),
             };
-            c = c.child(provider_button(label, format!("provider-method-{method}"), t, move |s| {
+            c = c.child(link_button(label, format!("provider-method-{method}"), t, move |s| {
                 if method == "api_key" { s.provider_keying = true; s.provider_key = rune::TextEdit::new(""); }
                 else { provider_login(s, &id, &method, None); }
             }));
@@ -535,7 +535,7 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         if let Some(env) = p["key_env"].as_str() { c = c.child(text(format!("Or set ${env}")).font(META).color(t.muted)); }
         if let Some(hint) = p["key_hint"].as_str() { c = c.child(text(hint.to_owned()).font(META).color(t.muted).wrap()); }
     }
-    c.child(provider_button("Close".into(), "provider-close".into(), t, |s| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); }))
+    c.child(link_button("Close".into(), "provider-close".into(), t, |s| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); }))
 }
 
 pub fn provider_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
@@ -1211,6 +1211,24 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
     }
     rail = rail.child(col().key("rail").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list));
 
+    // A provider's detail is a page in the modal, not a dialog over it: Back returns to the list.
+    if let Some(id) = s.provider_detail.clone() {
+        if let Some(p) = s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().find(|p| p["id"] == id.as_str()) {
+            let mut detail = col().w_full().max_w(820.0).px(24.0).py(20.0);
+            detail = detail
+                .child(col().w_full().max_w(760.0)
+                    .child(row().px(4.0).child(link_button("‹ Back to Providers".into(), "provider-back".into(), t, |s| {
+                        s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None;
+                    })))
+                    .child(text(p["label"].as_str().unwrap_or(&id).to_owned()).font(TITLE).color(t.text).px(4.0).pt(8.0))
+                    .child(text("Provider connection").font(META).color(t.muted).px(4.0).pb(14.0))
+                    .child(card(t).child(provider_detail(s, p, k, t))));
+            return row().key("settings-body").w_full().grow(1.0).min_w(0.0).min_h(0.0)
+                .child(rail.key("rail"))
+                .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default()).child(detail));
+        }
+    }
+
     let mut pane = col().w_full().max_w(820.0).px(24.0).py(20.0);
     let mut card = card(t);
     let mut first = true;
@@ -1272,7 +1290,6 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, window_height: f32, layer: &mut Ve
     layer.append(&mut popups);
     mcp_dialogs(s, k, t, layer);
     agent_picker_dialog(s, k, t, layer);
-    provider_dialog(s, k, t, layer);
 }
 
 /// Escape inside the Settings modal: close the innermost layer first, then the modal.
@@ -1281,6 +1298,7 @@ pub fn escape(s: &mut State) {
     if s.settings_select.take().is_some() { return; }
     if s.settings_confirm.take().is_some() { return; }
     if s.provider_keying { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); return; }
+    if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); return; }
     if s.settings_data.remove("agent_detail").is_some() { return; }
     close(s);
 }
@@ -1292,6 +1310,9 @@ fn close(s: &mut State) {
     s.settings_confirm = None;
     s.settings_data.remove("agent_detail");
     s.settings_data.remove("agent_picker");
+    s.provider_detail = None;
+    s.provider_keying = false;
+    s.provider_key = rune::TextEdit::new("");
 }
 
 #[cfg(test)]
