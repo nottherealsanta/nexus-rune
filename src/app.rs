@@ -96,9 +96,10 @@ pub struct State {
     pub toggled: HashSet<String>,
     /// Bumped by every open/close, so memoised rows rebuild.
     pub ui_version: u64,
-    /// Selected options per question item, and free-text answers.
+    /// Selected options and free-text drafts, keyed by request and question item.
     pub picks: HashMap<(String, String), Vec<String>>,
-    pub answer: TextEdit,
+    pub answers: HashMap<(String, String), TextEdit>,
+    pub answering: HashSet<String>,
     pub dark: Option<bool>,
     /// Core's worktree listing per project, for the sessions' `⌥ branch`.
     pub worktrees: HashMap<String, Vec<Worktree>>,
@@ -224,7 +225,8 @@ impl State {
             toggled: HashSet::new(),
             ui_version: 0,
             picks: Default::default(),
-            answer: TextEdit::new(""),
+            answers: HashMap::new(),
+            answering: HashSet::new(),
             dark: None,
             worktrees: HashMap::new(),
             catalog: HashMap::new(),
@@ -785,22 +787,40 @@ pub fn reply_approval_note(s: &mut State, a: &Approval, note: &str) {
     });
 }
 
-/// The `answers` array a question reply posts: each item's picks, and the free text on the first.
-fn question_answers(q: &Question, picks: &HashMap<(String, String), Vec<String>>, free: &str) -> Vec<Value> {
-    q.items.iter().enumerate().map(|(i, item)| {
+/// The complete reply, preserving each question's own selections and free text.
+fn question_answers(q: &Question, picks: &HashMap<(String, String), Vec<String>>, drafts: &HashMap<(String, String), TextEdit>) -> Vec<Value> {
+    q.items.iter().map(|item| {
         let sel = picks.get(&(q.id.clone(), item.id.clone())).cloned().unwrap_or_default();
-        let text = if i == 0 && !free.is_empty() { Value::String(free.to_owned()) } else { Value::Null };
+        let text = drafts.get(&(q.id.clone(), item.id.clone())).map(|d| d.text.trim()).filter(|s| !s.is_empty());
         json!({"question_id": item.id, "selected": sel, "text": text})
     }).collect()
 }
 
+pub fn question_ready(s: &State, q: &Question) -> bool {
+    !q.items.is_empty() && !s.answering.contains(&q.id) && q.items.iter().all(|item| {
+        let key = (q.id.clone(), item.id.clone());
+        s.picks.get(&key).is_some_and(|p| !p.is_empty()) || s.answers.get(&key).is_some_and(|d| !d.text.trim().is_empty())
+    })
+}
+
 pub fn answer_question(s: &mut State, q: &Question) {
-    let free = s.answer.text.trim().to_owned();
-    let answers = question_answers(q, &s.picks, &free);
+    if !question_ready(s, q) { return; }
+    let answers = question_answers(q, &s.picks, &s.answers);
     let path = format!("/api/session/{}/question/{}", q.session_id, q.id);
-    s.answer.clear();
-    net::send(&s.handle, "POST", path, Some(json!({"answers": answers})), |s: &mut State, r, _| {
-        if let Err(e) = r { s.notice = Some(format!("Answer failed: {e}")); }
+    let id = q.id.clone();
+    s.answering.insert(id.clone());
+    net::send_keyed(&s.handle, "POST", path, Some(json!({"answers": answers})), move |s: &mut State, r, _| {
+        s.answering.remove(&id);
+        match r {
+            Ok(_) => {
+                s.answers.retain(|(request, _), _| request != &id);
+                s.picks.retain(|(request, _), _| request != &id);
+                s.model.questions.remove(&id);
+                s.model.bump();
+                if s.notice.as_deref().is_some_and(|n| n.starts_with("Answer failed:")) { s.notice = None; }
+            }
+            Err(e) => s.notice = Some(format!("Answer failed: {e}")),
+        }
     });
 }
 
@@ -890,9 +910,11 @@ mod tests {
         let mut picks = HashMap::new();
         picks.insert(("q1".to_owned(), "colour".to_owned()), vec!["red".to_owned()]);
         picks.insert(("q1".to_owned(), "why".to_owned()), vec!["a".to_owned(), "b".to_owned()]);
-        let answers = question_answers(&q, &picks, "because");
-        assert_eq!(answers[0], json!({"question_id": "colour", "selected": ["red"], "text": "because"}));
-        assert_eq!(answers[1], json!({"question_id": "why", "selected": ["a", "b"], "text": null}));
-        assert_eq!(question_answers(&q, &HashMap::new(), "")[0]["selected"], json!([]));
+        let mut drafts = HashMap::new();
+        drafts.insert(("q1".to_owned(), "why".to_owned()), TextEdit::new("because"));
+        let answers = question_answers(&q, &picks, &drafts);
+        assert_eq!(answers[0], json!({"question_id": "colour", "selected": ["red"], "text": null}));
+        assert_eq!(answers[1], json!({"question_id": "why", "selected": ["a", "b"], "text": "because"}));
+        assert_eq!(question_answers(&q, &HashMap::new(), &HashMap::new())[0]["selected"], json!([]));
     }
 }
