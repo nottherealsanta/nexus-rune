@@ -1090,7 +1090,7 @@ mod tests {
         s.model.sessions.insert("s1".into(), session("s1"));
         s.model.sessions.insert("s2".into(), session("s2"));
         s.model.select(Some("s1".into()));
-        let question = |id: &str, sid: &str| crate::model::Question { id: id.into(), session_id: sid.into(), items: Vec::new() };
+        let question = |id: &str, sid: &str| crate::model::Question { id: id.into(), session_id: sid.into(), call_id: String::new(), items: Vec::new() };
         s.model.questions.insert("q1".into(), question("q1", "s2"));
         assert!(!question_locked(&s), "a question in another tree does not lock this composer");
         assert_eq!(other_waits(&s), ["s2"], "the other waiting session is reachable");

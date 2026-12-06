@@ -49,11 +49,11 @@ pub struct Session {
 
 #[derive(Clone, Debug)]
 pub enum Part {
-    Text { text: String, collapsed: bool },
+    Text { text: String, collapsed: bool, label: Option<String> },
     Reasoning(String),
     Image { name: String, data_url: Option<String>, artifact: Option<String>, mime: Option<String> },
     ToolCall { id: String, name: String, arguments: String },
-    ToolResult { call_id: String, output: String, is_error: bool, diff: Option<String>, media: Vec<ImagePart> },
+    ToolResult { call_id: String, output: String, is_error: bool, diff: Option<String>, media: Vec<ImagePart>, sidechain: Option<Value> },
     Other(String),
 }
 
@@ -69,12 +69,14 @@ pub struct Message {
     pub delivery: Option<String>,
     pub created: f64,
     pub parts: Vec<Part>,
+    pub notices: Vec<Value>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Approval {
     pub id: String,
     pub session_id: String,
+    pub call_id: String,
     pub tool: String,
     pub title: Option<String>,
     pub reason: Option<String>,
@@ -100,6 +102,7 @@ pub struct QuestionItem {
 pub struct Question {
     pub id: String,
     pub session_id: String,
+    pub call_id: String,
     pub items: Vec<QuestionItem>,
 }
 
@@ -133,6 +136,11 @@ pub struct View {
     /// Core's usage ledger (`GET …/open` `usage`): per-model totals and `since` timestamp.
     pub usage_since: Option<f64>,
     pub usage_models: BTreeMap<String, LedgerRow>,
+    /// Live tool start/end timings for the running turn (`tool_start`, `tool_end`).
+    pub live_tools: HashMap<String, ToolTrace>,
+    /// Approval id -> call id, and call ids denied in this session.
+    pub approval_calls: HashMap<String, String>,
+    pub denied_calls: HashSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,6 +190,14 @@ pub struct Request {
     pub time: f64,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ToolTrace {
+    pub call_id: String,
+    pub started: Option<f64>,
+    pub finished: Option<f64>,
+    pub is_error: bool,
+}
+
 /// A turn summary (`GET …/open` `turns`, `turn.summary`).
 #[derive(Clone, Debug, Default)]
 pub struct Turn {
@@ -191,6 +207,7 @@ pub struct Turn {
     pub finished: Option<f64>,
     pub start_seq: i64,
     pub requests: Vec<Request>,
+    pub tools: Vec<ToolTrace>,
     /// The turn's error (kind, message, HTTP status) and whether it was recovered after a restart.
     pub error: Option<(String, String, Option<u64>)>,
     pub recovered: bool,
@@ -217,6 +234,12 @@ pub fn turn_of(v: &Value) -> Turn {
             usage: usage_of(&r["usage"]),
             running: r.get("status").and_then(Value::as_str) == Some("running"),
             time: r.get("finished").and_then(Value::as_f64).or_else(|| r.get("started").and_then(Value::as_f64)).unwrap_or(started),
+        }).collect(),
+        tools: v["tools"].as_array().into_iter().flatten().map(|t| ToolTrace {
+            call_id: s(t, "call_id"),
+            started: t.get("started").and_then(Value::as_f64),
+            finished: t.get("finished").and_then(Value::as_f64),
+            is_error: t.get("is_error").and_then(Value::as_bool).unwrap_or(false),
         }).collect(),
     }
 }
@@ -308,7 +331,7 @@ pub fn session_of(v: &Value) -> Session {
 
 pub fn part_of(v: &Value) -> Part {
     match v.get("type").and_then(Value::as_str).unwrap_or("") {
-        "text" => Part::Text { text: s(v, "text"), collapsed: v.get("collapsed").and_then(Value::as_bool).unwrap_or(false) },
+        "text" => Part::Text { text: s(v, "text"), collapsed: v.get("collapsed").and_then(Value::as_bool).unwrap_or(false), label: opt(v, "label") },
         "reasoning" => Part::Reasoning(s(v, "summary")),
         "image" => Part::Image { name: s(v, "name"), data_url: opt(v, "data_url"), artifact: opt(v, "artifact"), mime: opt(v, "mime") },
         "tool_call" => Part::ToolCall { id: s(v, "id"), name: s(v, "name"), arguments: s(v, "arguments") },
@@ -320,6 +343,7 @@ pub fn part_of(v: &Value) -> Part {
             media: v["media"].as_array().into_iter().flatten().filter(|m| m["mime"].as_str().is_some_and(|mime| mime.starts_with("image/"))).map(|m| ImagePart {
                 name: s(m, "name"), data_url: opt(m, "data_url"), artifact: opt(m, "artifact"), mime: opt(m, "mime"),
             }).collect(),
+            sidechain: v.pointer("/raw/sidechain").filter(|x| x.is_object()).cloned(),
         },
         other => Part::Other(other.to_owned()),
     }
@@ -334,6 +358,7 @@ pub fn message_of(v: &Value) -> Message {
         delivery: opt(v, "delivery"),
         created: f(v, "created"),
         parts: v.get("parts").and_then(Value::as_array).map(|a| a.iter().map(part_of).collect()).unwrap_or_default(),
+        notices: v.get("notices").and_then(Value::as_array).cloned().unwrap_or_default(),
     }
 }
 
@@ -341,6 +366,7 @@ fn approval_of(v: &Value) -> Approval {
     Approval {
         id: s(v, "id"),
         session_id: s(v, "session_id"),
+        call_id: s(v, "call_id"),
         tool: s(v, "tool"),
         title: opt(v, "title"),
         reason: opt(v, "reason"),
@@ -360,7 +386,7 @@ fn question_of(v: &Value) -> Question {
             }).unwrap_or_default(),
         }).collect()
     }).unwrap_or_default();
-    Question { id: s(v, "id"), session_id: s(v, "session_id"), items }
+    Question { id: s(v, "id"), session_id: s(v, "session_id"), call_id: s(v, "call_id"), items }
 }
 
 impl View {
@@ -449,8 +475,10 @@ impl Model {
         v.loaded = true;
         v.error = None;
         v.index_calls();
+        // Stored turn summaries.
         v.turns = bundle["turns"].as_array().map(|a| a.iter().map(turn_of).collect()).unwrap_or_default();
         v.turns.sort_by_key(|t| t.start_seq);
+        v.live_tools.clear();
         if let Some(turn) = v.turns.last() {
             if turn.error.as_ref().is_some_and(|(kind, _, _)| kind != "interrupted") { self.failed.insert(v.session_id.clone()); }
             else { self.failed.remove(&v.session_id); }
@@ -588,8 +616,42 @@ impl Model {
                 let call = s(&d, "id");
                 if let Some(t) = st.tools.iter_mut().find(|t| t.0 == call) { t.2.push_str(&s(&d, "delta")); }
             },
-            "permission.asked" => { let a = approval_of(&d); self.approvals.insert(a.id.clone(), a); }
-            "permission.replied" => { self.approvals.remove(&s(&d, "id")); }
+            "tool_start" => if let Some(cid) = d.pointer("/call/id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let time = e.get("time").and_then(Value::as_f64);
+                if let Some(v) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref()) {
+                    let tr = v.live_tools.entry(cid.to_owned()).or_insert_with(|| ToolTrace { call_id: cid.to_owned(), ..ToolTrace::default() });
+                    if tr.started.is_none() { tr.started = time; }
+                }
+            },
+            "tool_end" => if let Some(cid) = d.pointer("/call/id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let time = e.get("time").and_then(Value::as_f64);
+                let is_error = d.pointer("/result/is_error").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(v) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref()) {
+                    let tr = v.live_tools.entry(cid.to_owned()).or_insert_with(|| ToolTrace { call_id: cid.to_owned(), ..ToolTrace::default() });
+                    tr.finished = time;
+                    if is_error { tr.is_error = true; }
+                }
+            },
+            "permission.asked" => {
+                let a = approval_of(&d);
+                if !a.call_id.is_empty() {
+                    if let Some(v) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref()) {
+                        v.approval_calls.insert(a.id.clone(), a.call_id.clone());
+                    }
+                }
+                self.approvals.insert(a.id.clone(), a);
+            }
+            "permission.replied" => {
+                let aid = s(&d, "id");
+                if d.get("outcome").and_then(Value::as_str) == Some("denied") {
+                    if let Some(v) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref()) {
+                        if let Some(cid) = v.approval_calls.get(&aid).cloned() {
+                            v.denied_calls.insert(cid);
+                        }
+                    }
+                }
+                self.approvals.remove(&aid);
+            }
             "question.asked" => { let q = question_of(&d); self.questions.insert(q.id.clone(), q); }
             "question.replied" => { self.questions.remove(&s(&d, "id")); }
             "session.error" => {
@@ -602,6 +664,7 @@ impl Model {
                 let owner = sid.clone().unwrap_or_default();
                 let Some(v) = self.view.as_mut().filter(|v| v.session_id == owner && !t.id.is_empty()) else { return Applied::Applied };
                 v.live_error = None;
+                v.live_tools.clear();
                 match v.turns.iter_mut().find(|x| x.id == t.id) {
                     Some(x) => *x = t,
                     None => { v.turns.push(t); v.turns.sort_by_key(|t| t.start_seq); }
@@ -793,7 +856,7 @@ mod tests {
         m.running.clear();
         let child = session_of(&json!({"id":"child", "parent_id":"a"}));
         m.sessions.insert(child.id.clone(), child);
-        m.questions.insert("q".into(), Question { id:"q".into(), session_id:"child".into(), items: vec![] });
+        m.questions.insert("q".into(), Question { id:"q".into(), session_id:"child".into(), call_id: String::new(), items: vec![] });
         assert!(m.automation_run_listed(&root, false));
         assert!(m.automation_run_listed(&Session::default(), false));
     }

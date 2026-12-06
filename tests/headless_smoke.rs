@@ -3757,8 +3757,8 @@ fn tool_rows_render_like_nsh_bash_read_edit_write_code_and_fetch() {
     assert!(all.contains("$ ls") && all.contains("  pwd"), "bash command rows missing: {all}");
     assert!(all.contains("exit 2"), "bash exit code missing: {all}");
     assert!(all.contains("2 lines"), "read line summary missing: {all}");
-    assert!(all.contains("+1 −1") && all.contains("-old") && all.contains("+new"), "edit diff missing: {all}");
-    assert!(all.contains("+fn main() {}"), "write additions missing: {all}");
+    assert!(all.contains("+1 −1") && all.contains("old") && all.contains("new"), "edit diff missing: {all}");
+    assert!(all.contains("fn main() {}"), "write additions missing: {all}");
     assert!(all.contains("Output hidden · raw to view"), "code cell hid its output: {all}");
     assert!(all.contains("page body"), "fetch output missing: {all}");
     assert!(!all.contains(r#"{"path""#), "raw argument JSON leaked into a tool detail: {all}");

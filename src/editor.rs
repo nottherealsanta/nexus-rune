@@ -337,7 +337,7 @@ fn button(label: &'static str, enabled: bool, t: &Tokens) -> El {
         .hover_fill(if enabled { t.hover } else { rune::Color::TRANSPARENT }).child(text(label).font(META).color(t.secondary))
 }
 
-pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool) -> El {
+pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
     let path = &file.path;
     let id = file.id();
     let Some(buf) = s.editor.bufs.get(&id) else {
@@ -406,13 +406,28 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool) -> El {
                 .child(Markdown::new(buf.edit.text.clone()).style(crate::theme::prose(dark).clone()).selectable(true).wrap_code(true).build(k).w_full())))
             .scroll_bar_styled(crate::theme::scroll_style(t))
     } else if show_diff {
-        let mut lines = col().key("file-diff-view").w_full().py(8.0);
-        for (i, l) in diff_lines(&buf.base, &buf.edit.text).into_iter().enumerate() {
-            let (prefix, color) = match l.kind { DiffKind::Add => ("+ ", t.success), DiffKind::Del => ("- ", t.error), DiffKind::Same => ("  ", t.muted) };
-            lines = lines.child(text(format!("{prefix}{}", l.text)).font(MONO).color(color).w_full().key(format!("diff-{i}")));
+        let mut items = Vec::new();
+        let (mut old_no, mut new_no) = (1usize, 1usize);
+        for l in diff_lines(&buf.base, &buf.edit.text) {
+            match l.kind {
+                DiffKind::Same => {
+                    items.push(crate::ui::DiffItem { kind: crate::ui::DiffItemKind::Ctx, old_no: Some(old_no), new_no: Some(new_no), text: l.text });
+                    old_no += 1;
+                    new_no += 1;
+                }
+                DiffKind::Del => {
+                    items.push(crate::ui::DiffItem { kind: crate::ui::DiffItemKind::Del, old_no: Some(old_no), new_no: None, text: l.text });
+                    old_no += 1;
+                }
+                DiffKind::Add => {
+                    items.push(crate::ui::DiffItem { kind: crate::ui::DiffItemKind::Add, old_no: None, new_no: Some(new_no), text: l.text });
+                    new_no += 1;
+                }
+            }
         }
+        let lines = crate::ui::diff_items_view(&items, window_w, t).key("file-diff-view");
         col().key(format!("file:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
-            .child(lines).scroll_bar_styled(crate::theme::scroll_style(t))
+            .child(col().w_full().padding(12.0).child(lines)).scroll_bar_styled(crate::theme::scroll_style(t))
     } else {
         let p = id.clone();
         let mut ed = CodeEditor::new(&buf.edit).language_opt(language(path)).style(MONO).wrap(true).label(format!("Editing {path}"))

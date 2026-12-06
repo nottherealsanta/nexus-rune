@@ -30,6 +30,20 @@ pub struct Worktree {
     pub main: bool,
 }
 
+/// The `Context` / `Pasted text` / `Background shell` detail modal (NSH's `contextDetail`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContextDetail {
+    pub title: String,
+    pub detail: String,
+}
+
+/// The `Subagent done` modal (NSH's `subagentDone`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubagentDoneModal {
+    pub text: String,
+    pub notice: crate::rows::SubagentNotice,
+}
+
 /// The worktree details modal (`session.worktree_info`): the linked checkout, its branch and the main checkout.
 #[derive(Clone, Debug)]
 pub struct WorktreeInfo {
@@ -210,6 +224,10 @@ pub struct State {
     pub row_focus: Option<crate::timeline_menu::Focus>,
     /// The worktree details modal, while open.
     pub worktree_info: Option<WorktreeInfo>,
+    /// The notice/pasted-text/chip detail dialog, while open.
+    pub context_detail: Option<ContextDetail>,
+    /// The `Subagent done` notice dialog, while open.
+    pub subagent_done: Option<SubagentDoneModal>,
     /// The new-session view's starting-context preview and its switches.
     pub draft_ctx: crate::draft_context::DraftCtx,
     /// Open files' editable buffers and the find bar.
@@ -348,6 +366,8 @@ impl State {
             timeline_menu: None,
             row_focus: None,
             worktree_info: None,
+            context_detail: None,
+            subagent_done: None,
             draft_ctx: Default::default(),
             editor: Default::default(),
             git_ui: Default::default(),
@@ -763,6 +783,8 @@ pub fn select_session(s: &mut State, id: String) {
     s.mention = None;
     s.send_after_dictation = None;
     s.worktree_info = None;
+    s.context_detail = None;
+    s.subagent_done = None;
     s.folded.clear();
     s.open_tools.clear();
     s.notice = None;
@@ -1002,6 +1024,8 @@ pub fn start_new(s: &mut State, tx: &mut Tx) {
     s.mention = None;
     s.send_after_dictation = None;
     s.worktree_info = None;
+    s.context_detail = None;
+    s.subagent_done = None;
     crate::pickers::reset_draft(s);
     crate::draft_context::reset(s);
     crate::draft_context::ensure(s);
@@ -1119,6 +1143,7 @@ fn leader_allowed(s: &State) -> bool {
         && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
         && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
         && s.editor.find.is_none() && s.history_search.is_none() && s.worktree_info.is_none()
+        && s.context_detail.is_none() && s.subagent_done.is_none()
 }
 
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1142,6 +1167,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.settings_data.remove("mcp_ui").is_some() || s.settings_data.remove("agent_picker").is_some() { s.settings_confirm = None; return true; }
         if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; return true; }
         if s.row_menu.take().is_some() { return true; }
+        if s.subagent_done.take().is_some() { return true; }
+        if s.context_detail.take().is_some() { return true; }
         if s.worktree_info.take().is_some() { return true; }
         if s.editor.find.take().is_some() { return true; }
         if s.git_ui.input.take().is_some() || std::mem::take(&mut s.git_ui.picker) { return true; }
@@ -1172,7 +1199,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let modal = s.centre != Centre::Session || s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some()
         || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
-        || s.recorder.open || s.worktree_info.is_some();
+        || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.subagent_done.is_some();
     if !modal && tx.focused().is_none() && !tx.text_focused() && crate::commands::dispatch_context_key(s, "timeline", ev, tx) { return true; }
     crate::commands::dispatch_key(s, ev, tx)
 }
@@ -1238,6 +1265,7 @@ mod tests {
         let q = Question {
             id: "q1".into(),
             session_id: "s1".into(),
+            call_id: String::new(),
             items: vec![
                 QuestionItem { id: "colour".into(), question: "Colour?".into(), multiple: false,
                     options: vec![QuestionOption { id: "red".into(), label: "Red".into() }] },

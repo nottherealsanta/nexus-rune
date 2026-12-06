@@ -1,0 +1,326 @@
+//! Headless fake-Core tests and PNG snapshots for the Rune timeline parity items.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+const SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"Timeline parity","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":1.0,"archived":false}"#;
+const CHILD: &str = r#"{"id":"c1","project_id":"p1","parent_id":"s1","title":"Inspect parser","agent":"build","model":"copilot/gpt-6-luna","effort":"high","status":"idle","revision":1,"created":10.0,"updated":15.2,"archived":false}"#;
+const FORK: &str = r#"{"id":"f1","project_id":"p1","parent_id":"s1","parent_call_id":"call_fork","title":"Fork check","agent":"fork","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":20.0,"updated":22.0,"archived":false}"#;
+
+// 1x1 PNG in base64
+const TINY_PNG_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
+    let mut data = Vec::new();
+    let mut buf = [0u8; 16384];
+    loop {
+        if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..at]).to_ascii_lowercase();
+            let want = head.lines().find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+            if data.len() >= at + 4 + want { break; }
+        }
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => data.extend_from_slice(&buf[..n]),
+        }
+    }
+    let raw = String::from_utf8_lossy(&data);
+    let method = raw.lines().next().and_then(|l| l.split_whitespace().next()).unwrap_or("GET");
+    let path = raw.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+    log.lock().unwrap().push(format!("{method} {path}"));
+    if path.starts_with("/api/event") {
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"tl\"}\n\n");
+        for _ in 0..80 { thread::sleep(Duration::from_millis(50)); if stream.write_all(b": keepalive\n\n").is_err() { break; } }
+        return;
+    }
+    let reply = |stream: &mut TcpStream, body: &str| {
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+    };
+    let clean = path.split('?').next().unwrap_or(path);
+    let body = match (scenario, clean) {
+        (_, "/api/info") => Some(r#"{"pid":4242,"home":"/tmp/nexus-rune-tl/home"}"#.into()),
+        (_, "/api/model") => Some(r#"{"models":[{"ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":1050000,"efforts":["low","medium","high"]}]}"#.into()),
+        (_, "/api/config") => Some(r#"{"values":{"ui":{"detail":"high","onboarded":true}},"revision":"rev1"}"#.into()),
+        (_, "/api/manager") => Some(r#"{"enabled":false}"#.into()),
+        (_, "/api/project/p1/worktrees") => Some(r#"{"worktrees":[{"path":"/tmp/nexus-rune-tl","branch":"main","main":true}]}"#.into()),
+        (_, "/api/session/s1/context") => Some(r#"{"used":0,"window":0}"#.into()),
+        (_, "/api/session/s1/input") => Some(r#"{"inputs":[],"held":false}"#.into()),
+        (_, "/api/session/s1/seen") => Some(String::new()),
+        (_, "/api/terminal") | (_, "/api/kernel") | (_, "/api/bash") => Some("[]".into()),
+        (_, "/api/browser/tabs") => Some(r#"{"tabs":[]}"#.into()),
+        ("waiting-denied", "/api/snapshot") => Some(format!(
+            r#"{{"watermark":{{"generation":"log_tl","head":1,"head_cursor":"log_tl:1","floor":0}},
+                "projects":[{{"id":"p1","name":"tl","path":"/tmp/nexus-rune-tl","position":0,"status":"current","created":1.0}}],
+                "sessions":[{{"id":"s1","project_id":"p1","title":"Waiting & Denied","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":1.0,"updated":1.0,"archived":false}}],
+                "running":[{{"session_id":"s1"}}],
+                "approvals":[{{"id":"ap1","session_id":"s1","call_id":"call_wait","tool":"bash","title":"Run deploy script","args":{{"command":"./deploy.sh"}},"grantable":true}}],
+                "questions":[]}}"#
+        )),
+        ("waiting-denied", "/api/session/s1/open") => Some(serde_json::json!({
+            "session": {"id":"s1","project_id":"p1","title":"Waiting & Denied","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":1.0,"updated":1.0,"archived":false},
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "parts": [{"type": "text", "text": "Deploy the service"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "created": 2.0, "parts": [
+                    {"type": "tool_call", "id": "call_deny", "name": "bash", "arguments": r#"{"command":"rm -rf build"}"#},
+                    {"type": "tool_call", "id": "call_ok", "name": "bash", "arguments": r#"{"command":"cargo build --release"}"#},
+                    {"type": "tool_call", "id": "call_wait", "name": "bash", "arguments": r#"{"command":"./deploy.sh"}"#}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "created": 5.0, "parts": [
+                    {"type": "tool_result", "call_id": "call_deny", "output": "the user declined this tool call", "is_error": true},
+                    {"type": "tool_result", "call_id": "call_ok", "output": "Compiled successfully", "is_error": false}
+                ]}
+            ],
+            "messages_more": false,
+            "turns": [{"id": "turn1", "status": "running", "started": 1.0, "start_seq": 1, "requests": [], "tools": [
+                {"call_id": "call_ok", "name": "bash", "state": "done", "started": 2.0, "finished": 5.4, "is_error": false}
+            ]}],
+            "starting": null
+        }).to_string()),
+        (_, "/api/snapshot") => Some(format!(
+            r#"{{"watermark":{{"generation":"log_tl","head":1,"head_cursor":"log_tl:1","floor":0}},
+                "projects":[{{"id":"p1","name":"tl","path":"/tmp/nexus-rune-tl","position":0,"status":"current","created":1.0}}],
+                "sessions":[{SESSION},{CHILD},{FORK}],
+                "running":[],"approvals":[],"questions":[]}}"#
+        )),
+        ("full", "/api/session/s1/open") => {
+            let long_user = (1..=50).map(|i| format!("Line {i} of a very long user prompt that exceeds forty lines.")).collect::<Vec<_>>().join("\n");
+            let diff = "\
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -10,4 +10,5 @@
+ fn main() {
+-    let old = 1;
+-    println!(\"{old}\");
++    let updated = 2;
++    let extra = 3;
++    println!(\"{updated} {extra}\");
+ }";
+            Some(serde_json::json!({
+                "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+                "messages": [
+                    {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "parts": [
+                        {"type": "text", "text": long_user, "collapsed": false},
+                        {"type": "text", "text": "pasted payload line 1\npasted payload line 2", "collapsed": true},
+                        {"type": "text", "text": "[element 1: button.primary]", "collapsed": true, "label": "element: button.primary"},
+                        {"type": "image", "name": "shot.png", "data_url": TINY_PNG_URL, "mime": "image/png"}
+                    ]},
+                    {"id": "n_ctx", "seq": 2, "role": "user", "created": 2.0, "parts": [
+                        {"type": "text", "text": "[Nexus notice: step limit]\nSummarize what was accomplished so far."}
+                    ]},
+                    {"id": "n_sub", "seq": 3, "role": "user", "created": 3.0, "parts": [
+                        {"type": "text", "text": "[Notification: sub agent finished]\nSub agent c1 (agent build) finished.\n\nParsed 42 files cleanly."}
+                    ], "notices": [{"kind": "subagent", "session_id": "c1", "agent": "build", "state": "finished", "title": "Inspect parser", "duration": 5.2}]},
+                    {"id": "a1", "seq": 4, "role": "assistant", "created": 4.0, "parts": [
+                        {"type": "tool_call", "id": "call_edit", "name": "edit", "arguments": r#"{"path":"src/main.rs"}"#},
+                        {"type": "tool_call", "id": "call_fork", "name": "fork", "arguments": r#"{"prompt":"Check parser edge cases"}"#},
+                        {"type": "tool_call", "id": "call_side", "name": "Agent", "arguments": r#"{}"#}
+                    ]},
+                    {"id": "t1", "seq": 5, "role": "tool", "created": 5.0, "parts": [
+                        {"type": "tool_result", "call_id": "call_edit", "output": "ok", "is_error": false, "diff": diff},
+                        {"type": "tool_result", "call_id": "call_fork", "output": "All edge cases hold.", "is_error": false},
+                        {"type": "tool_result", "call_id": "call_side", "output": "Done", "is_error": false,
+                         "raw": {"sidechain": {"agent_type": "Explore", "description": "Find routes", "finished": true,
+                                               "entries": [{"kind": "tool", "name": "Read", "input": "src/main.rs"}]}}}
+                    ]}
+                ],
+                "messages_more": false,
+                "turns": [],
+                "starting": null
+            }).to_string())
+        }
+        ("full", "/api/session/f1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(FORK).unwrap(),
+            "messages": [
+                {"id": "fu1", "seq": 1, "role": "user", "created": 20.0, "parts": [{"type": "text", "text": "Check parser edge cases"}]},
+                {"id": "fa1", "seq": 2, "role": "assistant", "created": 21.0, "parts": [{"type": "text", "text": "Fork session verified."}]}
+            ],
+            "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        ("full", "/api/session/c1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(CHILD).unwrap(),
+            "messages": [
+                {"id": "cu1", "seq": 1, "role": "user", "created": 10.0, "parts": [{"type": "text", "text": "Inspect parser"}]}
+            ],
+            "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        ("user-only", "/api/session/s1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "parts": [
+                    {"type": "text", "text": "Inspect ", "collapsed": false},
+                    {"type": "text", "text": "pasted payload line 1\npasted payload line 2", "collapsed": true},
+                    {"type": "text", "text": "[element 1: button.primary]", "collapsed": true, "label": "element: button.primary"},
+                    {"type": "image", "name": "shot.png", "data_url": TINY_PNG_URL, "mime": "image/png"}
+                ]}
+            ],
+            "messages_more": false,
+            "turns": [],
+            "starting": null
+        }).to_string()),
+        ("diff-only", "/api/session/s1/open") => {
+            let diff = "\
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -10,4 +10,5 @@
+ fn main() {
+-    let old_value = 1;
+-    println!(\"old {old_value}\");
++    let new_value = 2;
++    let second = 3;
++    println!(\"new {new_value} {second}\");
+ }";
+            Some(serde_json::json!({
+                "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+                "messages": [
+                    {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "parts": [{"type": "text", "text": "Update main.rs"}]},
+                    {"id": "a1", "seq": 2, "role": "assistant", "created": 2.0, "parts": [
+                        {"type": "tool_call", "id": "call_edit", "name": "edit", "arguments": r#"{"path":"src/main.rs"}"#}
+                    ]},
+                    {"id": "t1", "seq": 3, "role": "tool", "created": 3.0, "parts": [
+                        {"type": "tool_result", "call_id": "call_edit", "output": "ok", "is_error": false, "diff": diff}
+                    ]}
+                ],
+                "messages_more": false, "turns": [], "starting": null
+            }).to_string())
+        }
+        _ => None,
+    };
+    match body {
+        Some(b) => reply(&mut stream, &b),
+        None => { let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"); }
+    }
+}
+
+struct Run {
+    elements: Vec<serde_json::Value>,
+    log: Vec<String>,
+}
+
+impl Run {
+    fn keyed(&self, key: &str) -> bool {
+        self.elements.iter().any(|e| e.get("key").and_then(|k| k.as_str()) == Some(key))
+    }
+    fn texts(&self) -> Vec<&str> {
+        self.elements.iter().filter_map(|e| e.get("text").and_then(|t| t.as_str())).collect()
+    }
+}
+
+fn run_client(name: &str, scenario: &str, size: &str, script: Option<&str>, at: &str, snap: Option<&PathBuf>) -> Run {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a fake Core");
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let log: Log = Arc::default();
+    let seen = log.clone();
+    let scen = scenario.to_owned();
+    thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let log = seen.clone();
+            let s = scen.clone();
+            thread::spawn(move || answer(conn, &s, log));
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("nexus-rune-tl-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let tree = dir.join("tree.json");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexus-rune"));
+    cmd.args(["--realtime", "--at", at, "--size", size, "--tree"]).arg(&tree)
+        .env("NEXUS_URL", &url).env("NEXUS_RUNE_SESSION", "s1").env("NEXUS10_HOME", &dir);
+    if let Some(s) = script {
+        let script_file = dir.join("script.json");
+        std::fs::write(&script_file, s).unwrap();
+        cmd.arg("--script").arg(&script_file);
+    }
+    if let Some(p) = snap {
+        cmd.arg("--snap").arg(p);
+    }
+    let output = cmd.output().expect("run the Rune binary");
+    assert!(output.status.success(), "client exited: {:?}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).expect("tree was written")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    Run { elements: value["elements"].as_array().unwrap().clone(), log: log.lock().unwrap().clone() }
+}
+
+fn snap_dir() -> PathBuf {
+    let d = std::env::temp_dir().join("nexus-rune-timeline2-snaps");
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn user_long_message_pastes_chips_and_image_preview_work() {
+    let r = run_client("user-base", "full", "1280x1100", None, "2.0", None);
+    assert!(r.keyed("user-full:u1"), "long user message toggle missing: {:?}", r.texts());
+    assert!(r.texts().contains(&"▸ show full message (sent whole)"));
+    assert!(r.keyed("chip0"), "pasted marker chip missing");
+
+    let r_exp = run_client("user-expand", "full", "1280x1100", Some(r#"[{"t":1.5,"type":"scroll","x":700,"y":300,"dy":15000,"dur":0.3},{"t":2.2,"type":"tap","key":"user-full:u1"}]"#), "2.7", None);
+    assert!(r_exp.texts().contains(&"▾ collapse message"));
+
+    // In the full scenario, the user message is at the top of the timeline above notices/tools.
+    // Test paste chip, inline chip, and image preview in a compact user-only scenario where the
+    // user band sits directly in the viewport without scrolling.
+    let r_paste = run_client("user-paste", "user-only", "1280x800", Some(r#"[{"t":1.5,"type":"tap","key":"chip0"}]"#), "2.1", None);
+    assert!(r_paste.keyed("context-detail-text"), "paste dialog did not open: {:?}", r_paste.texts());
+    assert!(r_paste.texts().iter().any(|t| t.contains("pasted payload line 1")), "{:?}", r_paste.texts());
+
+    let r_chip = run_client("user-chip", "user-only", "1280x800", Some(r#"[{"t":1.5,"type":"tap","key":"inline-chip-1"}]"#), "2.1", None);
+    assert!(r_chip.keyed("context-detail-text"), "inline chip dialog did not open: {:?}", r_chip.texts());
+    assert!(r_chip.texts().iter().any(|t| t.contains("[element 1: button.primary]")), "{:?}", r_chip.texts());
+
+    let r_img = run_client("user-img", "user-only", "1280x800", Some(r#"[{"t":1.5,"type":"tap","key":"image-0"}]"#), "2.1", None);
+    assert!(r_img.keyed("image-preview-close"), "image preview close button missing: {:?}", r_img.texts());
+    assert!(r_img.texts().contains(&"shot.png"), "image preview title missing: {:?}", r_img.texts());
+}
+
+#[test]
+fn notices_subagent_done_modal_fork_and_sidechain_work() {
+    let ctx_script = r#"[{"t":1.5,"type":"scroll","x":700,"y":300,"dy":2000,"dur":0.2},{"t":1.9,"type":"scroll","x":700,"y":300,"dy":-100,"dur":0.1},{"t":2.1,"type":"tap","key":"n_ctx"}]"#;
+    let r_ctx = run_client("notice-ctx", "full", "1280x960", Some(ctx_script), "2.6", None);
+    assert!(r_ctx.keyed("context-detail-text"), "context notice modal did not open: {:?}", r_ctx.texts());
+    assert!(r_ctx.texts().iter().any(|t| t.contains("Summarize what was accomplished so far.")));
+
+    let sub_snap = snap_dir().join("subagent-done-modal.png");
+    let sub_script = r#"[{"t":1.5,"type":"scroll","x":700,"y":300,"dy":2000,"dur":0.2},{"t":1.9,"type":"scroll","x":700,"y":300,"dy":-100,"dur":0.1},{"t":2.1,"type":"tap","key":"n_sub"}]"#;
+    let r_sub = run_client("notice-sub", "full", "1280x960", Some(sub_script), "2.6", Some(&sub_snap));
+    assert!(r_sub.keyed("subagent-done-exact"), "subagent done modal missing: {:?}", r_sub.texts());
+    assert!(r_sub.keyed("subagent-open-session"), "Open session button missing");
+    assert!(r_sub.texts().iter().any(|t| t.contains("Parsed 42 files cleanly.")));
+
+    let open_sub = r#"[{"t":1.5,"type":"scroll","x":700,"y":300,"dy":2000,"dur":0.2},{"t":1.9,"type":"scroll","x":700,"y":300,"dy":-100,"dur":0.1},{"t":2.1,"type":"tap","key":"n_sub"},{"t":2.4,"type":"tap","key":"subagent-open-session"}]"#;
+    let r_open_sub = run_client("notice-sub-open", "full", "1280x960", Some(open_sub), "3.0", None);
+    assert!(r_open_sub.log.iter().any(|l| l.contains("/api/session/c1/open")), "did not open c1: {:?}", r_open_sub.log);
+
+    let r_tools = run_client("fork-side", "full", "1280x800", None, "2.0", None);
+    assert!(r_tools.keyed("open-fork:call_fork"), "open fork button missing: {:?}", r_tools.texts());
+    assert!(r_tools.texts().iter().any(|t| t.contains("Claude subagent · Explore · Find routes")));
+
+    let fork_script = r#"[{"t":1.5,"type":"tap","key":"open-fork:call_fork"}]"#;
+    let r_fork = run_client("fork-open", "full", "1280x800", Some(fork_script), "2.5", None);
+    assert!(r_fork.log.iter().any(|l| l.contains("/api/session/f1/open")), "did not open f1: {:?}", r_fork.log);
+}
+
+#[test]
+fn waiting_denied_duration_and_side_by_side_diff_render_and_snapshot() {
+    let wait_snap = snap_dir().join("waiting-denied-tool-row.png");
+    let r_wait = run_client("wait-deny", "waiting-denied", "1280x800", None, "2.0", Some(&wait_snap));
+    let texts = r_wait.texts();
+    assert!(texts.contains(&"waiting"), "waiting tool state missing: {texts:?}");
+    assert!(texts.contains(&"denied"), "denied tool state missing: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("1 denied")), "denied count missing in group header: {texts:?}");
+    assert!(texts.contains(&"3.4s"), "bash duration missing: {texts:?}");
+
+    let diff_snap = snap_dir().join("side-by-side-diff.png");
+    let r_diff = run_client("split-diff", "diff-only", "1280x800", None, "2.0", Some(&diff_snap));
+    let diff_texts = r_diff.texts();
+    assert!(diff_texts.iter().any(|t| t.contains("let old_value = 1;")));
+    assert!(diff_texts.iter().any(|t| t.contains("let new_value = 2;")));
+    assert!(diff_texts.contains(&"10") && diff_texts.contains(&"11") && diff_texts.contains(&"12"), "line numbers missing: {diff_texts:?}");
+}
