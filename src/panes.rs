@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{Curve, Easing, El, Key, KeyEvent, ScrollSpec, TextEdit, Transition, Tx, col, el, row, text};
 use rune_kit::{Dialog, Kit, ScrollBar, Spinner, TextInput};
 use serde_json::Value;
 
@@ -346,16 +346,23 @@ fn git_error_view(s: &State, e: &str, t: &Tokens) -> El {
         box_ = box_.child(text("Could not read Git status").font(BASE).color(t.secondary).key("git-error-summary"));
     }
     let arrow = if s.git.error_raw_open { "▾" } else { "▸" };
+    // The toggle is stable across the disclosure; its label must never take part in a presence
+    // transition (a re-keyed/fading copy would read as a second "Details" while the raw box appears).
     box_ = box_.child(
         row().key("git-error-details-toggle").h(24.0).px(6.0).gap(6.0).center_y().radius(3.0).hover_fill(t.hover)
-            .role("button").label("Show details")
+            .role("button").label("Show details").transition(Transition::none())
             .child(text(arrow).font(META).color(t.muted))
             .child(text("Details").font(META).color(t.muted))
             .on_press(|s: &mut State| s.git.error_raw_open = !s.git.error_raw_open),
     );
     if s.git.error_raw_open {
+        // A deliberate short entrance instead of the runtime's default 0.3 s fade, which left the
+        // raw text half-transparent over the pane for long enough to look stale.
+        let ease = Easing::cubic(0.23, 1.0, 0.32, 1.0);
         box_ = box_.child(
             col().key("git-error-raw").w_full().padding(8.0).radius(3.0).fill(t.panel).border(1.0, t.border)
+                .transition(Transition::opacity())
+                .transition_motion(Curve::tween(0.12, ease), Curve::tween(0.10, ease))
                 .child(text(e.to_owned()).font(META).color(t.muted).wrap().selectable(true)),
         );
     }

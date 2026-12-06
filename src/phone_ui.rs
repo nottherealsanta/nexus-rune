@@ -328,8 +328,10 @@ fn manager_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         .child(text("End").font(s_body()).color(t.secondary)).on_press(|s: &mut State| phone::manager_stop(s)));
     let mode = manager::wave_mode(phone::manager_voice_connected(s) || m.voice_connecting, m.voice_connecting, m.listening, m.muted, m.speaking, &m.phase, m.live);
     let wave = crate::manager_ui::braille_field(s.manager_ui.wave_t, mode, if m.live { crate::manager_live::levels().0 } else { 0.5 }, 10);
-    let wave_el = text(wave).font(MONO).color(crate::manager_ui::wave_color(mode, t)).opacity(crate::manager_ui::wave_brightness(mode))
-        .key("manager-indicator-wave");
+    // When the Manager is off there is no voice state to draw; the desktop header hides its indicator
+    // entirely, so the phone header leaves the wave out too instead of showing a frozen glyph row.
+    let wave_el = enabled.then(|| text(wave).font(MONO).color(crate::manager_ui::wave_color(mode, t)).opacity(crate::manager_ui::wave_brightness(mode))
+        .key("manager-indicator-wave"));
     let state_line = if blocker.is_some() {
         "Off in Settings"
     } else if m.voice_connecting {
@@ -356,8 +358,8 @@ fn manager_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
             .child(text("Manager").font(s_display()).color(t.text).truncate())
             .child(row().gap(6.0).center_y()
                 .child(el().size(6.0, 6.0).radius(3.0).fill(state_color))
-                .child(text(state_line).font(s_note()).color(state_color).key("manager-status-line"))))
-        .child(wave_el);
+                .child(text(state_line).font(s_note()).color(state_color).key("manager-status-line"))));
+    if let Some(wave_el) = wave_el { title = title.child(wave_el); }
     if let Some(x) = end { title = title.child(x); }
 
     let mut log = col().w_full().px(16.0).pt(8.0).pb(16.0).gap(10.0);

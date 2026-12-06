@@ -846,7 +846,7 @@ fn info(s: &State, id: &str) -> String {
             d("voice").map(|v| format!("{} · {} · {}", v[k]["repo"].as_str().unwrap_or("?"), v[k]["state"].as_str().unwrap_or("?"),
                 crate::fmt::count(v[k]["size"].as_u64().unwrap_or(0)) + "B")).unwrap_or_else(|| "reading…".into())
         }
-        "browser.chromium" => d("browser").map(|v| format!("{} {}", v["install"]["state"].as_str().unwrap_or("unknown"), v["install"]["version"].as_str().unwrap_or(""))).unwrap_or_else(|| "reading…".into()),
+        "browser.chromium" => d("browser").map(|v| browser_chromium_line(&v["install"])).unwrap_or_else(|| "reading…".into()),
         "browser.status" => d("browser").map(|v| if v["ok"] == true { "ready".to_owned() } else { format!("not ready · {}", v["problems"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" · ")) }).unwrap_or_else(|| "reading…".into()),
         "about.versions" => {
             let core = d("info").and_then(|v| v["version"].as_str().map(str::to_owned)).unwrap_or_else(|| "?".into());
@@ -864,6 +864,25 @@ fn info(s: &State, id: &str) -> String {
         }).unwrap_or_default(),
         "manager.privacy" => "See the note.".into(),
         _ => String::new(),
+    }
+}
+
+/// The Nexus Chromium row's value, as the TUI's `browser_chromium_line` says it. The install's
+/// `version` is a Chromium build id, so it is only meaningful once the browser is installed.
+fn browser_chromium_line(install: &Value) -> String {
+    let mb = |bytes: u64| (bytes as f64 / 1_000_000.0).round() as u64;
+    match install["state"].as_str() {
+        Some("downloading") => {
+            let bytes = install["bytes"].as_u64().unwrap_or(0);
+            let total = install["total"].as_u64().unwrap_or(0);
+            match bytes.checked_mul(100).and_then(|n| n.checked_div(total)) {
+                Some(percent) => format!("Downloading {}% · {} of {} MB", percent.min(100), mb(bytes), mb(total)),
+                None => format!("Downloading · {} MB", mb(bytes)),
+            }
+        }
+        Some("ready") => format!("Installed {}", install["version"].as_str().unwrap_or_default()).trim().to_owned(),
+        Some("broken") => format!("Broken: {}", install["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("unknown error")),
+        _ => "Not installed".into(),
     }
 }
 
@@ -1456,6 +1475,15 @@ mod tests {
         assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());
         let restored: ClientPrefs = serde_json::from_str(r#"{"show_automation_runs":true}"#).unwrap();
         assert_eq!(restored.show_automation_runs, Some(true));
+    }
+
+    #[test]
+    fn the_chromium_row_names_the_install_state_not_its_build_id() {
+        assert_eq!(browser_chromium_line(&json!({"state": "missing", "version": "158.8127107"})), "Not installed");
+        assert_eq!(browser_chromium_line(&json!({"state": "ready", "version": "158.8127107"})), "Installed 158.8127107");
+        assert_eq!(browser_chromium_line(&json!({"state": "downloading", "bytes": 50_000_000, "total": 200_000_000})), "Downloading 25% · 50 of 200 MB");
+        assert_eq!(browser_chromium_line(&json!({"state": "broken", "error": "checksum failed"})), "Broken: checksum failed");
+        assert_eq!(browser_chromium_line(&json!({})), "Not installed");
     }
 
     #[test]

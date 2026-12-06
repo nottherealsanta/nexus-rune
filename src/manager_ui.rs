@@ -35,7 +35,12 @@ pub fn wave_brightness(mode: manager::WaveMode) -> f32 {
     }
 }
 
+/// The lowest braille row (dots 7 and 8): the calm baseline the wave rests on when it is not moving.
+pub const REST_CELL: char = '\u{28c0}';
+
 pub fn braille_cell(t: f64, mode: manager::WaveMode, level: f32, index: usize) -> char {
+    // A still wave has no motion to show; frozen phases would read as random glyphs. Rest on a flat line.
+    if mode == manager::WaveMode::Still { return REST_CELL; }
     let time = t as f32 * wave_speed(mode);
     let lv = level.clamp(0.0, 1.0);
     let amp = match mode {
@@ -307,5 +312,13 @@ mod tests {
         assert_eq!(wave_speed(manager::WaveMode::Still), 0.0);
         assert_eq!(wave_brightness(manager::WaveMode::Speaking), 1.0);
         assert_eq!(wave_brightness(manager::WaveMode::Still), 0.4);
+    }
+
+    #[test]
+    fn a_still_wave_rests_on_the_flat_baseline() {
+        let rest: String = std::iter::repeat_n(REST_CELL, 10).collect();
+        assert_eq!(braille_field(0.0, manager::WaveMode::Still, 0.5, 10), rest);
+        assert_eq!(braille_field(12.7, manager::WaveMode::Still, 1.0, 10), rest);
+        assert!(rest.chars().all(|c| ('\u{2800}'..='\u{28ff}').contains(&c)));
     }
 }

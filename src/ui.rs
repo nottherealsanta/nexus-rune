@@ -10,7 +10,7 @@
 //! └────┴──────────────────┴──────────────────────────────────────────────────────────────┘
 //! ```
 
-use rune::{El, Icon, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, text};
+use rune::{Curve, Easing, Effect, El, Icon, KeyEvent, ScrollSpec, TextStyle, Transition, Tx, col, el, icon, memo, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, Placement, Popover, ScrollBar, Spinner, TextArea};
 use serde_json::Value;
 
@@ -42,7 +42,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     s.system_reduced_motion.set(system_reduced);
     // Settings › Appearance › Animations (`ui.reduced_motion`) drives the same spring/reveal switches as
     // the system's Reduce Motion, and activity.rs honours both.
-    cx.reduced_motion(system_reduced || crate::activity::config_reduced_motion(s.config.as_ref()));
+    let reduced = system_reduced || crate::activity::config_reduced_motion(s.config.as_ref());
+    cx.reduced_motion(reduced);
     let dark = s.dark.unwrap_or_else(|| cx.system_dark());
     // A phone-width window (or any iPhone, or a coarse-pointer landscape phone) is the cut-down phone client,
     // not a squeezed desktop (plans/05 "Mobile scope").
@@ -83,24 +84,59 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::image_edit::dialog(s, k, t, &mut layer);
     notifications(s, k, t, &mut layer);
     crate::usage_ui::dialog(s, k, t, &mut layer);
-    dialogs_enter_with_scale(&mut layer);
+    dialogs_enter_with_scale(&mut layer, reduced);
     rune_kit::root(base, layer).on_key_preview(app::ptt_key_down).on_key_up(app::ptt_key_up)
 }
 
-/// `rune-kit`'s Dialog has no transition hook, so its panel mounts on the runtime's default 0.3 s
-/// opacity fade. Each dialog's layer (`<key>-layer`) is wrapped so the panel enters over ~180 ms
-/// from 0.98 + fade and leaves in ~140 ms, with no bounce; the wrapper lands the panel whole so the
-/// two entrances do not stack.
-fn dialogs_enter_with_scale(layer: &mut Vec<El>) {
-    let springs = rune::SpringPair::new(rune::Spring::new(0.18, 0.0), rune::Spring::new(0.14, 0.0));
+/// `rune-kit`'s Dialog has no transition hook, so its panel and scrim mount on the runtime's
+/// default 0.3 s opacity fade. Each dialog's panel layer (`<key>-layer`) gets a 0.98 scale that
+/// settles over 180 ms and a separate 100 ms fade, both strong ease-out (exits run shorter), so
+/// the panel reads solid while it is still settling. The scrim (`<key>-scrim`) is retimed to the
+/// same 100 ms fade. Each wrapper lands the panel whole, so the entrances do not stack.
+fn dialogs_enter_with_scale(layer: &mut Vec<El>, reduced: bool) {
+    let ease = Easing::cubic(0.23, 1.0, 0.32, 1.0);
     for slot in layer.iter_mut() {
-        let Some(key) = slot.key_ref().filter(|k| k.ends_with("-layer")).map(str::to_owned) else { continue };
+        let Some(key) = slot.key_ref().map(str::to_owned) else { continue };
+        if key.ends_with("-scrim") {
+            // `token_motion` only drives the scrim's fill; its presence fade is still the kit default.
+            let scrim = std::mem::replace(slot, el());
+            *slot = scrim
+                .transition(Transition::opacity())
+                .transition_motion(Curve::tween(0.10, ease), Curve::tween(0.09, ease));
+            continue;
+        }
+        if !key.ends_with("-layer") { continue }
         let dialog = std::mem::replace(slot, el());
-        *slot = el().key(format!("{key}-motion")).absolute(0.0, 0.0).w_full().h_full()
-            .transition(rune::Transition::scale(0.98).springs(springs))
-            // Land the dialog's own panel and scrim whole inside the wrapper, so only the wrapper's
-            // 0.98 + fade plays instead of stacking two entrances.
-            .child(el().key(format!("{key}-motion-inner")).w_full().h_full().instant_entrances().child(dialog));
+        // Land the dialog's own panel whole inside the fade, so only the wrappers' motion plays.
+        let inner = el()
+            .key(format!("{key}-motion-inner"))
+            .w_full()
+            .h_full()
+            .instant_entrances()
+            .child(dialog);
+        let fade = el()
+            .key(format!("{key}-motion-fade"))
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .transition(Transition::opacity())
+            .transition_motion(Curve::tween(0.10, ease), Curve::tween(0.09, ease))
+            .child(inner);
+        let mut wrapper = el()
+            .key(format!("{key}-motion"))
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .child(fade);
+        if reduced {
+            wrapper = wrapper.transition(Transition::none());
+        } else {
+            let settle = Effect { scale: 0.98, opacity: 1.0, ..Effect::IDENTITY };
+            wrapper = wrapper
+                .transition(Transition { insertion: settle, removal: settle, ..Transition::scale(0.98) })
+                .transition_motion(Curve::tween(0.18, ease), Curve::tween(0.14, ease));
+        }
+        *slot = wrapper;
     }
 }
 
@@ -1529,6 +1565,60 @@ mod tests {
             "status": "idle", "created": 1.0, "updated": updated});
         if let Some(p) = parent { v["parent_id"] = json!(p); }
         crate::model::session_of(&v)
+    }
+
+    struct DialogMotion { shown: bool, reduced: bool }
+
+    fn dialog_motion_view(s: &DialogMotion, _: &mut rune::Cx<DialogMotion>) -> El {
+        let mut layer = Vec::new();
+        if s.shown {
+            layer.push(el().key("demo-scrim").absolute(0.0, 0.0).w_full().h_full().fill(rune::Color::BLACK.alpha(0.4)));
+            layer.push(col().key("demo-layer").absolute(0.0, 0.0).w_full().h_full().center()
+                .child(el().key("demo-panel").size(300.0, 200.0).fill(rune::Color::WHITE)));
+        }
+        dialogs_enter_with_scale(&mut layer, s.reduced);
+        rune_kit::root(col().size(400.0, 300.0), layer)
+    }
+
+    fn motion_key(rt: &rune::Runtime<DialogMotion>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).expect(key)
+    }
+
+    #[test]
+    fn dialogs_read_solid_before_their_scale_settles() {
+        let mut rt = rune::Runtime::new(
+            DialogMotion { shown: false, reduced: false },
+            dialog_motion_view, (400.0, 300.0), rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.update(|s, _| s.shown = true);
+        rt.frame(0.0);
+        rt.frame(0.02);
+        let early = motion_key(&rt, "demo-layer-motion");
+        let fade = motion_key(&rt, "demo-layer-motion-fade");
+        assert!(fade.opacity > 0.6, "the 100 ms fade is already well underway: {}", fade.opacity);
+        assert!(early.scale < 0.997, "the scale is still settling: {}", early.scale);
+        rt.frame(0.1);
+        let faded = motion_key(&rt, "demo-layer-motion-fade");
+        assert!(faded.opacity > 0.999, "the panel is solid by 100 ms: {}", faded.opacity);
+        let scrim = motion_key(&rt, "demo-scrim");
+        assert!(scrim.opacity > 0.999, "the scrim matches the panel's fade: {}", scrim.opacity);
+        rt.frame(0.25);
+        assert!((motion_key(&rt, "demo-layer-motion").scale - 1.0).abs() < 1e-3, "the scale settles by ~180 ms");
+    }
+
+    #[test]
+    fn a_reduced_motion_dialog_fades_without_scaling() {
+        let mut rt = rune::Runtime::new(
+            DialogMotion { shown: false, reduced: true },
+            dialog_motion_view, (400.0, 300.0), rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.update(|s, _| s.shown = true);
+        rt.frame(0.0);
+        rt.frame(0.02);
+        assert!((motion_key(&rt, "demo-layer-motion").scale - 1.0).abs() < 1e-3, "no scale under Reduce Motion");
+        assert!(motion_key(&rt, "demo-layer-motion-fade").opacity > 0.6, "the short fade still plays");
     }
 
     #[test]
