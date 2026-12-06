@@ -37,6 +37,10 @@ pub struct Session {
     /// The tool call in the parent that started this session (`session` or `fork`).
     pub parent_call_id: String,
     pub launched_by: String,
+    /// The session whose handoff summary this one starts from.
+    pub continued_from: Option<String>,
+    /// A handoff summary is being written: the session takes no new messages until the new one opens.
+    pub handing_off: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -277,6 +281,8 @@ pub fn session_of(v: &Value) -> Session {
         created: f(v, "created"),
         parent_call_id: s(v, "parent_call_id"),
         launched_by: s(v, "launched_by"),
+        continued_from: opt(v, "continued_from"),
+        handing_off: v.get("handing_off").and_then(Value::as_bool).unwrap_or(false),
     }
 }
 
@@ -513,6 +519,11 @@ impl Model {
                     if let Some(ses) = self.sessions.get_mut(sid) { ses.status = st.clone(); }
                     let finished = d.get("turn_finished").and_then(Value::as_bool).unwrap_or(false);
                     if st == "busy" && !finished { self.running.insert(sid.clone()); } else { self.running.remove(sid); self.streaming.remove(sid); }
+                }
+            }
+            "session.handoff_started" | "session.handoff" | "session.handoff_failed" => {
+                if let Some(ses) = sid.as_ref().and_then(|sid| self.sessions.get_mut(sid)) {
+                    ses.handing_off = ty == "session.handoff_started";
                 }
             }
             "session.directory_changed" | "session.notified" => {

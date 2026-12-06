@@ -219,6 +219,116 @@ fn keys_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+fn session_json(id: &str, title: &str, continued_from: Option<&str>, handing_off: bool) -> serde_json::Value {
+    let mut v = serde_json::json!({"id":id,"project_id":"p1","title":title,"agent":"build","model":"copilot/gpt-6-luna",
+        "status":"idle","revision":1,"created":1.0,"updated":1.0,"archived":false});
+    if let Some(from) = continued_from { v["continued_from"] = from.into(); }
+    if handing_off { v["handing_off"] = true.into(); }
+    v
+}
+
+/// A continued session: the handoff summary card and the original session it names.
+fn handoff_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark":{"generation":"log_handoff","head":1,"head_cursor":"log_handoff:1","floor":0},
+            "projects":[{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}],
+            "sessions":[session_json("s1", "Continued session", Some("s0"), false), session_json("s0", "Earlier work", None, false)],
+            "running":[],"approvals":[],"questions":[]}).to_string()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session": session_json("s1", "Continued session", Some("s0"), false),
+            "messages":[
+                {"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"continue"}]},
+                {"id":"h1","seq":2,"role":"user","delivery":"handoff","created":3.0,"parts":[{"type":"text",
+                    "text":"[Handoff from session s0] # Summary\n\nWe shipped the parser.\n\nNext: tests."}]},
+                {"id":"a1","seq":3,"role":"assistant","created":4.0,"parts":[{"type":"text","text":"Picking up from there."}]}
+            ],"messages_more":false,"turns":[],"starting":null}).to_string()),
+        _ => body(path, d),
+    }
+}
+
+/// A session whose handoff summary is being written.
+fn compacting_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark":{"generation":"log_compacting","head":1,"head_cursor":"log_compacting:1","floor":0},
+            "projects":[{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}],
+            "sessions":[session_json("s1", "Compacting session", None, true)],
+            "running":[],"approvals":[],"questions":[]}).to_string()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session": session_json("s1", "Compacting session", None, true),
+            "messages":[
+                {"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"summarise"}]}
+            ],"messages_more":false,"turns":[],"starting":null}).to_string()),
+        _ => body(path, d),
+    }
+}
+
+/// A long session split across two history pages, for following and older-page anchoring.
+fn scroll_body(path: &str, d: &Deleted) -> Option<String> {
+    let message = |n: usize| {
+        let role = if n % 2 == 1 { "user" } else { "assistant" };
+        serde_json::json!({"id":format!("m{n}"), "seq":n, "role":role, "created":2.0 + n as f64,
+            "parts":[{"type":"text","text":format!("Message {n}. A line of text so the row has height.")}]})
+    };
+    match path.split('?').next() {
+        Some("/api/session/s1/open") => {
+            let messages: Vec<_> = (31..=60).map(message).collect();
+            Some(serde_json::json!({"session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+                "messages":messages, "messages_more":true, "turns":[], "starting":null}).to_string())
+        }
+        Some("/api/session/s1/message") => {
+            let older: Vec<_> = (1..=30).map(message).collect();
+            Some(serde_json::json!({"messages":older, "more":false, "turns":[]}).to_string())
+        }
+        _ => body(path, d),
+    }
+}
+
+/// A reply with a workspace file link and a web link.
+fn link_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages":[
+                {"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"read the guide"}]},
+                {"id":"a1","seq":2,"role":"assistant","created":3.0,"parts":[{"type":"text",
+                    "text":"See [the guide](docs/guide.md) and [the web](https://example.test/page)."}]}
+            ],"messages_more":false,"turns":[],"starting":null}).to_string()),
+        Some("/api/project/p1/file") => Some(r##"{"content":"# Guide\n","revision":"rev1"}"##.into()),
+        _ => body(path, d),
+    }
+}
+
+/// One call of each tool kind NSH renders specially, at high detail so each row is open.
+fn tools_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/config") => Some(r#"{"values":{"ui":{"detail":"high","onboarded":true}},"revision":"rev1"}"#.into()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session":serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages":[
+                {"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"run the tools"}]},
+                {"id":"a1","seq":2,"role":"assistant","created":3.0,"parts":[
+                    {"type":"tool_call","id":"c1","name":"bash","arguments":serde_json::json!({"command":"ls\npwd"}).to_string()},
+                    {"type":"tool_call","id":"c2","name":"read","arguments":serde_json::json!({"path":"a.rs"}).to_string()},
+                    {"type":"tool_call","id":"c3","name":"edit","arguments":serde_json::json!({"path":"a.rs","old_string":"old","new_string":"new"}).to_string()},
+                    {"type":"tool_call","id":"c4","name":"write","arguments":serde_json::json!({"path":"b.rs","content":"fn main() {}"}).to_string()},
+                    {"type":"tool_call","id":"c5","name":"code","arguments":serde_json::json!({"code":"print(1)"}).to_string()},
+                    {"type":"tool_call","id":"c6","name":"web_fetch","arguments":serde_json::json!({"url":"https://example.test"}).to_string()}
+                ]},
+                {"id":"t1","seq":3,"role":"tool","created":4.0,"parts":[
+                    {"type":"tool_result","call_id":"c1","output":"[exit code 2]\na.txt\nb.txt"},
+                    {"type":"tool_result","call_id":"c2","output":"one\ntwo\n"},
+                    {"type":"tool_result","call_id":"c3","output":"ok"},
+                    {"type":"tool_result","call_id":"c4","output":"ok"},
+                    {"type":"tool_result","call_id":"c5","output":"1"},
+                    {"type":"tool_result","call_id":"c6","output":"page body"}
+                ]}
+            ],"messages_more":false,"turns":[],"starting":null}).to_string()),
+        _ => body(path, d),
+    }
+}
+
 fn keys_tab_body(path: &str, d: &Deleted) -> Option<String> {
     if path.split('?').next() == Some("/api/config") { Some(r#"{"values":{"ui":{"detail":"high","onboarded":true}},"revision":"rev1"}"#.into()) }
     else { keys_body(path, d) }
@@ -1331,7 +1441,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-") { link_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -3360,4 +3470,96 @@ fn usage_empty_state_opens_settings_providers() {
     assert!(!r2.keyed("usage-dialog"), "usage dialog should close: {:?}", r2.texts());
     assert!(r2.keyed("settings-dialog"), "settings dialog should open: {:?}", r2.texts());
     assert!(r2.texts().contains(&"Providers"), "expected Providers section: {:?}", r2.texts());
+}
+
+#[test]
+fn a_handoff_message_renders_as_a_card_with_the_original_session() {
+    let r = run_client("handoff-card", "1200x800", Some("s1"), None, "2");
+    assert!(r.keyed("handoff-preview") && r.keyed("handoff-show-all"), "handoff card missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t == &"Continued from “Earlier work”"), "{:?}", r.texts());
+    assert!(r.keyed("handoff-preview"), "handoff preview missing");
+    assert!(r.keyed("handoff-open-original"), "open-original action missing");
+    assert!(r.texts().iter().any(|t| t.contains("We shipped the parser")), "{:?}", r.texts());
+}
+
+#[test]
+fn a_handoff_in_progress_shows_the_compacting_row() {
+    let r = run_client("compacting-row", "1200x800", Some("s1"), None, "2");
+    assert!(r.keyed("compacting-text"), "compacting row missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t == &"Compacting · a new session opens soon"), "{:?}", r.texts());
+}
+
+#[test]
+fn the_footer_and_a_row_menu_offer_the_copy_actions() {
+    let footer = run_client("keys-copy-footer", "1200x800", Some("s1"), None, "2");
+    assert!(footer.keyed("turn-copy") && footer.keyed("turn-copy-all"), "{:?}", footer.texts());
+    assert!(footer.texts().contains(&"Copy") && footer.texts().contains(&"Copy all"), "{:?}", footer.texts());
+
+    let menu = run_client("keys-copy-menu", "1200x800", Some("s1"), Some(r#"[{"t":1.5,"type":"secondary-click","key":"u1"}]"#), "3");
+    assert!(menu.keyed("timeline-menu-layer"), "timeline row menu missing: {:?}", menu.texts());
+    assert!(menu.keyed("timeline-menu-0") && menu.keyed("timeline-menu-1"), "{:?}", menu.texts());
+    assert!(menu.texts().contains(&"Copy message") && menu.texts().contains(&"Fold message"), "{:?}", menu.texts());
+}
+
+#[test]
+fn scrolling_up_leaves_the_end_and_scrolling_down_returns_to_it() {
+    let up = r#"[{"t":1.5,"type":"scroll","x":700,"y":400,"dy":30000,"dur":0.4}]"#;
+    let r_up = run_client("scroll-up", "1200x800", Some("s1"), Some(up), "4");
+    let last = el_with_key(&r_up, "m60-0").map(|e| e["rect"][1].as_f64().unwrap_or_default()).unwrap_or(-1.0);
+    assert!(last < 0.0 || last > 800.0, "the last row is still on screen after scrolling up: {last}");
+
+    let down = r#"[{"t":1.5,"type":"scroll","x":700,"y":400,"dy":30000,"dur":0.3},{"t":2.6,"type":"scroll","x":700,"y":400,"dy":-60000,"dur":0.4}]"#;
+    let r_down = run_client("scroll-down", "1200x800", Some("s1"), Some(down), "4.5");
+    let last = el_with_key(&r_down, "m60-0").expect("last row after scrolling down");
+    let y = last["rect"][1].as_f64().unwrap_or_default();
+    assert!((0.0..800.0).contains(&y), "scrolling back to the end did not resume follow: y={y}");
+}
+
+#[test]
+fn loading_an_older_page_keeps_the_visible_row_in_place() {
+    let script = r#"[{"t":1.5,"type":"scroll","x":700,"y":400,"dy":30000,"dur":0.4},{"t":2.8,"type":"tap","key":"load-older"}]"#;
+    let r = run_client("scroll-older-anchor", "1200x800", Some("s1"), Some(script), "5");
+    assert!(r.log.iter().any(|l| l.contains("/api/session/s1/message") && l.contains("before=31")), "{:?}", r.log);
+    let first = el_with_key(&r, "m31").expect("the first loaded row");
+    let y = first["rect"][1].as_f64().unwrap_or_default();
+    assert!((0.0..800.0).contains(&y), "the old first row moved out of view instead of being anchored: y={y}");
+    let older = el_with_key(&r, "m1").expect("older page row");
+    assert!(older["rect"][1].as_f64().unwrap_or_default() < 0.0, "the older page should sit above the anchor: {older}");
+}
+
+#[test]
+fn a_markdown_reply_renders_its_links() {
+    let r = run_client("link-render", "1200x800", Some("s1"), None, "2");
+    assert!(r.texts().iter().any(|t| t.contains("the guide")), "{:?}", r.texts());
+    assert!(r.elements.iter().any(|e| e.get("role").and_then(|r| r.as_str()) == Some("link")), "no link element: {:?}",
+        r.elements.iter().filter_map(|e| e.get("role").and_then(|r| r.as_str())).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_workspace_markdown_link_opens_a_file_tab() {
+    let first = run_client("link-click-a", "1200x800", Some("s1"), None, "2");
+    let link = first.elements.iter().find(|e| {
+        e.get("role").and_then(|r| r.as_str()) == Some("link")
+            && e.get("text").and_then(|t| t.as_str()).is_some_and(|t| t.contains("the guide"))
+    }).expect("the workspace link");
+    let rect = link["rect"].as_array().unwrap();
+    let x = rect[0].as_f64().unwrap() + rect[2].as_f64().unwrap() / 2.0;
+    let y = rect[1].as_f64().unwrap() + rect[3].as_f64().unwrap() / 2.0;
+    let script = format!(r#"[{{"t":1.5,"type":"tap","x":{x},"y":{y}}}]"#);
+    let r = run_client("link-click-b", "1200x800", Some("s1"), Some(&script), "3");
+    assert!(r.log.iter().any(|l| l.contains("/api/project/p1/file") && l.contains("guide")), "file was not opened: {:?}", r.log);
+}
+
+#[test]
+fn tool_rows_render_like_nsh_bash_read_edit_write_code_and_fetch() {
+    let r = run_client("tools-high", "1200x800", Some("s1"), None, "2");
+    let all = r.texts().join("\n");
+    assert!(all.contains("$ ls") && all.contains("  pwd"), "bash command rows missing: {all}");
+    assert!(all.contains("exit 2"), "bash exit code missing: {all}");
+    assert!(all.contains("2 lines"), "read line summary missing: {all}");
+    assert!(all.contains("+1 −1") && all.contains("-old") && all.contains("+new"), "edit diff missing: {all}");
+    assert!(all.contains("+fn main() {}"), "write additions missing: {all}");
+    assert!(all.contains("Output hidden · raw to view"), "code cell hid its output: {all}");
+    assert!(all.contains("page body"), "fetch output missing: {all}");
+    assert!(!all.contains(r#"{"path""#), "raw argument JSON leaked into a tool detail: {all}");
 }

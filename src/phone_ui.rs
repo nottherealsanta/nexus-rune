@@ -547,6 +547,7 @@ fn phone_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens) -> El
         .scroll_wide(true)
         .wrap_code(false)
         .streaming(live)
+        .on_link_tx(|s: &mut State, url, tx: &mut Tx| crate::markdown_links::open_link(s, tx, url))
         .code_frame(move |card, c| {
             let source = c.source.to_owned();
             let language = c.language.unwrap_or_default().to_owned();
@@ -655,6 +656,18 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
             let _ = s;
             col().w_full().py(2.0).child(card)
         }
+        Row::Handoff { from, summary, .. } => {
+            let name = s.model.selected().and_then(|id| s.model.sessions.get(id)).and_then(|ses| ses.continued_from.as_ref())
+                .and_then(|id| s.model.sessions.get(id)).filter(|ses| !ses.title.is_empty())
+                .map_or_else(|| from.clone(), |ses| format!("“{}”", ses.title));
+            let preview: Vec<&str> = summary.lines().map(str::trim).filter(|l| !l.is_empty()).take(3).collect();
+            col().w_full().py(6.0).gap(4.0).padding(12.0).radius(10.0).fill(t.raised)
+                .child(text(format!("Continued from {name}")).font(s_label()).color(t.text).wrap())
+                .child(text(preview.join("\n")).font(s_secondary()).color(t.secondary).wrap())
+        }
+        Row::Compacting { text: message, .. } => row().w_full().py(6.0).gap(8.0).center_y().key("compacting-row")
+            .child(Spinner::new().size(11.0).color(t.accent).build(k))
+            .child(text(message.clone()).font(s_secondary()).color(t.secondary)),
         Row::Diag { text: d, .. } => row().w_full().py(4.0).gap(8.0).items_start()
             .child(text("Error").font(wt(NOTE, 500.0)).color(t.error))
             .child(text(d.clone()).font(s_secondary()).color(t.secondary).wrap().shrink().min_w(0.0).selectable(true)),

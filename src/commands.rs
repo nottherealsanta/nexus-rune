@@ -188,6 +188,10 @@ fn term(s: &State, t: &str) -> bool {
         "terminal.selected" => crate::terminal::active_id(s).is_some(),
         "terminal.controlled" => crate::terminal::active_id(s).is_some_and(|id| s.terms.items.get(&id).is_some_and(|t| t.controlled)),
         "has_notifications" => !s.model.unread.is_empty(),
+        "focus.user_message" => s.row_focus.as_ref().is_some_and(|f| f.kind == crate::timeline_menu::FocusKind::UserMessage),
+        "focus.assistant_block" => s.row_focus.as_ref().is_some_and(|f| f.kind == crate::timeline_menu::FocusKind::AssistantBlock),
+        "focus.code_block" => s.row_focus.as_ref().is_some_and(|f| f.kind == crate::timeline_menu::FocusKind::CodeBlock),
+        "focus.tool" => s.row_focus.as_ref().is_some_and(|f| f.kind == crate::timeline_menu::FocusKind::Tool),
         _ => true,
     }
 }
@@ -219,7 +223,8 @@ const IMPLEMENTED: &[&str] = &[
     "session.interrupt", "session.continue", "session.speak", "session.speak_stop", "model.change", "model.effort", "agent.change", "agent.cycle",
     "sessions.archived_filter", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
     "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
-    "session.jump_latest", "copy.final_message", "overlay.close", "turn.prev", "turn.next", "turn.unfold_all", "turn.load_older",
+    "session.jump_latest", "copy.final_message", "copy.user_message", "copy.assistant_block", "copy.code_block",
+    "copy.tool_input", "copy.tool_output", "overlay.close", "turn.prev", "turn.next", "turn.unfold_all", "turn.load_older",
     "session.resources", "session.subagents",
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
     "layout.join_right", "layout.join_down",
@@ -248,6 +253,16 @@ const IMPLEMENTED: &[&str] = &[
 ];
 
 pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
+
+/// The text a `copy.*` command takes from the focused timeline row (empty when nothing matches).
+pub fn copy_for(focus: &crate::timeline_menu::Focus, id: &str) -> String {
+    match id {
+        "copy.tool_input" => focus.tool_input.clone(),
+        "copy.tool_output" => focus.tool_output.clone(),
+        "copy.user_message" | "copy.assistant_block" | "copy.code_block" => focus.copy.clone(),
+        _ => String::new(),
+    }
+}
 
 /// Run a command by id; an unavailable one only says why.
 pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
@@ -427,6 +442,12 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
                 m.parts.iter().rev().find_map(|p| match p { crate::model::Part::Text { text, .. } if !text.trim().is_empty() => Some(text.clone()), _ => None })
             }));
             if let Some(t) = text { tx.copy(t); }
+        }
+        "copy.user_message" | "copy.assistant_block" | "copy.code_block" | "copy.tool_input" | "copy.tool_output" => {
+            let focus = s.row_focus.clone().unwrap_or_default();
+            let text = copy_for(&focus, id);
+            if text.trim().is_empty() { s.notice = Some("Nothing to copy here".into()); }
+            else { tx.copy(text); }
         }
         "overlay.close" => { s.palette = None; s.switcher = None; s.picker = None; }
         "turn.unfold_all" => { s.folded.clear(); s.ui_version += 1; }
@@ -868,6 +889,18 @@ mod tests {
         assert!(!when_ok(&terms(&["has_project", "session.busy"]), has));
         assert!(when_ok(&terms(&["has_project", "!session.busy"]), has));
         assert!(!when_ok(&terms(&["!has_project"]), has));
+    }
+
+    #[test]
+    fn each_copy_command_reads_its_own_focused_row_text() {
+        let user = crate::timeline_menu::Focus::user("hello".into(), "turn:0".into());
+        assert_eq!(copy_for(&user, "copy.user_message"), "hello");
+        assert_eq!(copy_for(&user, "copy.tool_input"), "");
+        let tool = crate::timeline_menu::Focus::tool("ls".into(), "a.txt".into());
+        assert_eq!(copy_for(&tool, "copy.tool_input"), "ls");
+        assert_eq!(copy_for(&tool, "copy.tool_output"), "a.txt");
+        let code = crate::timeline_menu::Focus::code("fn main() {}".into());
+        assert_eq!(copy_for(&code, "copy.code_block"), "fn main() {}");
     }
 
     #[test]

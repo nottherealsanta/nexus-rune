@@ -184,6 +184,9 @@ pub struct State {
     pub rail_on: bool,
     /// The sidebar row menu (right-click), while open.
     pub row_menu: Option<crate::row_menu::RowMenu>,
+    /// The timeline row menu (right-click) and the last focused row's copy actions.
+    pub timeline_menu: Option<crate::timeline_menu::Menu>,
+    pub row_focus: Option<crate::timeline_menu::Focus>,
     /// The new-session view's starting-context preview and its switches.
     pub draft_ctx: crate::draft_context::DraftCtx,
     /// Open files' editable buffers and the find bar.
@@ -314,6 +317,8 @@ impl State {
             rail: HashMap::new(),
             rail_on: true,
             row_menu: None,
+            timeline_menu: None,
+            row_focus: None,
             draft_ctx: Default::default(),
             editor: Default::default(),
             git_ui: Default::default(),
@@ -792,11 +797,17 @@ pub fn set_config(s: &mut State, path: &str, value: Value) {
 pub fn load_older(s: &mut State) {
     let Some(v) = s.model.view.as_mut().filter(|v| v.more && !v.loading_older) else { return };
     let Some(first) = v.messages.first().map(|m| m.seq) else { return };
+    // Keep the first loaded row where it shows while the older page is inserted above it (NSH's
+    // older-page anchor); the load-older row itself is not a real anchor.
+    let anchor = v.messages.first().map(|m| if m.role == "user" { m.id.clone() } else { format!("{}-0", m.id) });
     v.loading_older = true;
     let id = v.session_id.clone();
     s.model.bump();
-    net::send(&s.handle, "GET", format!("/api/session/{id}/message?limit=200&before={first}&turns=1"), None, move |s: &mut State, r, _| match r {
-        Ok(page) => s.model.prepend_history(&id, &page),
+    net::send(&s.handle, "GET", format!("/api/session/{id}/message?limit=200&before={first}&turns=1"), None, move |s: &mut State, r, tx| match r {
+        Ok(page) => {
+            s.model.prepend_history(&id, &page);
+            if let Some(key) = &anchor { tx.keep_on_screen(key.clone()); }
+        }
         Err(e) => {
             if let Some(v) = s.model.view.as_mut().filter(|v| v.session_id == id) { v.loading_older = false; }
             s.notice = Some(format!("Older messages failed to load: {e}"));

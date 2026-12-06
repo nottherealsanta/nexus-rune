@@ -77,6 +77,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::manager_ui::stage(s, k, t, (w, h), &mut layer);
     crate::recorder_ui::stage(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, h), &mut layer);
+    crate::timeline_menu::view(s, t, (w, h), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     crate::git_actions::dialogs(s, k, t, &mut layer);
     crate::compose::history_dialog(s, k, t, &mut layer);
@@ -904,7 +905,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
     let rail = crate::timeline_rail::view(s, &scroll_key, &scroll_key, &rail_users, t);
     let bar = if rail.is_none() { crate::timeline_rail::bar(s, &scroll_key, t) } else { None };
     let scroller = col().key(scroll_key).w_full().grow(1.0).shrink().min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: true }).scroll_edge_fade(12.0).focusable(true)
+        .scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().scroll_edge_fade(12.0).focusable(true)
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "timeline", ev, tx))
         .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
             let tops = s.sticky_viewport_tops.insert(viewport_key.clone(), y) == Some(y);
@@ -957,8 +958,25 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
             let fold_key = turn.clone();
             let cursor_fold = turn.clone();
             let toggle_fold = move |s: &mut State| { if !s.folded.remove(&fold_key) { s.folded.insert(fold_key.clone()); } };
+            let copy_text = body.clone();
+            let focus = crate::timeline_menu::Focus::user(copy_text.clone(), turn.clone());
+            let copy_key = (*key).to_owned();
+            let copy_button = {
+                let text = copy_text.clone();
+                el().key(format!("user-copy:{copy_key}")).size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover)
+                    .role("button").label("Copy message").help("Copy message")
+                    .child(glyph(&ic::COPY, 12.0, t.faint))
+                    .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(text.clone()))
+            };
+            let menu_items = vec![
+                crate::timeline_menu::Item::new("Copy message", crate::timeline_menu::Action::Copy(copy_text.clone())),
+                crate::timeline_menu::Item::new(if folded.is_some() { "Show message" } else { "Fold message" },
+                    crate::timeline_menu::Action::Fold(turn.clone())),
+            ];
             if let Some(summary) = folded {
                 let line = if body.is_empty() { pasted.join(" ") } else { fmt::first_line(body).to_owned() };
+                let focus = focus.clone();
+                let menu = menu_items.clone();
                 return col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0)
                     .child(row().w_full().min_h(36.0).px(16.0).gap(8.0).center_y().radius(3.0).fill(t.band).hover_fill(t.hover)
                         .role("button").label(format!("{meta} folded, show"))
@@ -966,7 +984,12 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                         .child(text(line).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
                         .child(text(summary.clone()).font(META).color(t.muted))
                         .child(text(meta.clone()).font(META).color(t.muted))
-                        .on_press(toggle_fold));
+                        .on_press(toggle_fold))
+                    .focusable(true)
+                    .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| if on { s.row_focus = Some(focus.clone()); })
+                    .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
+                        crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
+                    });
             }
             let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
             if !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
@@ -981,23 +1004,36 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
             let fold = el().size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Fold message").help("Fold message").key(format!("fold:{turn}"))
                 .child(glyph(&ic::CHEVRON_DOWN, 12.0, t.faint)).on_press(toggle_fold);
             let row_key = (*key).to_owned();
+            let focus_for_row = focus.clone();
             col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0).focusable(true)
                 .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| {
+                    if on { s.row_focus = Some(focus_for_row.clone()); }
                     if on { if let Some(id) = s.model.selected().map(str::to_owned) {
                         s.turn_cursor.insert(id.clone(), row_key.clone());
                         s.fold_cursor.insert(id, cursor_fold.clone());
                     } }
                 })
                 .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "turn", ev, tx))
+                .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
+                    crate::timeline_menu::open(s, menu_items.clone(), (p.x, p.y));
+                })
                 .child(row().w_full().px(16.0).py(10.0).gap(12.0).items_start().fill(t.band).border_sides([0.0, 0.0, 0.0, 2.0], t.border_strong)
                     .child(content)
-                    .child(row().gap(4.0).center_y().child(text(meta.clone()).font(META).color(t.muted)).child(fold)))
+                    .child(row().gap(4.0).center_y().child(text(meta.clone()).font(META).color(t.muted)).child(copy_button).child(fold)))
         }
         Row::Notice { text: body, .. } => row().w_full().px(16.0).py(6.0).gap(8.0)
             .child(text("ⓘ").font(BASE).color(t.info))
             .child(text(fmt::preview(fmt::first_line(body), 200)).font(BASE).color(t.muted).truncate().shrink().min_w(0.0)),
         Row::Text { text: body, live, .. } => {
-            col().w_full().px(16.0).py(6.0).child(assistant_markdown(body, *live, dark, k, t))
+            let focus = crate::timeline_menu::Focus::assistant((*body).to_owned());
+            let menu = vec![crate::timeline_menu::Item::new("Copy message", crate::timeline_menu::Action::Copy((*body).to_owned()))];
+            col().w_full().px(16.0).py(6.0)
+                .focusable(true)
+                .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| if on { s.row_focus = Some(focus.clone()); })
+                .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
+                    crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
+                })
+                .child(assistant_markdown(body, *live, dark, k, t))
         }
         Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
         Row::Activity { key, items, running, summary, .. } => activity(s, key, items, *running, summary, k, t),
@@ -1040,6 +1076,43 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
             }
             col().w_full().px(16.0).py(4.0).child(card)
         }
+        Row::Handoff { key, from, summary, time, origin } => {
+            let open_key = format!("handoff:{key}");
+            let expanded = s.toggled.contains(&open_key);
+            let name = origin.as_ref().and_then(|id| s.model.sessions.get(id))
+                .filter(|ses| !ses.title.is_empty())
+                .map_or_else(|| from.clone(), |ses| format!("“{}”", ses.title));
+            let mut lines: Vec<String> = summary.lines()
+                .map(|l| l.trim_start_matches('#').trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect();
+            if !expanded { lines.truncate(3); }
+            let toggle = open_key.clone();
+            let mut card = col().key(format!("handoff:{key}")).w_full().gap(4.0).padding(12.0).radius(4.0).fill(t.raised)
+                .on_press(move |s: &mut State| s.toggle(&toggle));
+            card = card.child(row().w_full().gap(12.0).center_y()
+                .child(text(format!("Continued from {name}")).font(BASE_MED).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+                .child(text(["handoff".to_owned(), time.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")).font(META).color(t.muted)));
+            let preview = lines.join("\n");
+            if !preview.is_empty() {
+                card = card.child(text(preview).font(BASE).color(t.text).wrap().selectable(true).key("handoff-preview"));
+            }
+            let mut actions = row().w_full().gap(12.0);
+            actions = actions.child(el().key("handoff-show-all").role("button").label(if expanded { "Show less" } else { "Show all" })
+                .child(text(if expanded { "Show less" } else { "Show all" }).font(META).color(t.muted)).on_press({
+                    let key = open_key.clone();
+                    move |s: &mut State| s.toggle(&key)
+                }));
+            if let Some(id) = origin.clone() {
+                actions = actions.child(el().key("handoff-open-original").role("button").label("Open the original session")
+                    .child(text("Open the original session").font(META).color(t.secondary))
+                    .on_press(move |s: &mut State| app::open_session(s, id.clone())));
+            }
+            card.child(actions)
+        }
+        Row::Compacting { text: message, .. } => row().w_full().px(16.0).py(6.0).gap(8.0).center_y().key("compacting-row")
+            .child(Spinner::new().size(11.0).color(t.accent).build(k))
+            .child(text(message.clone()).font(BASE).color(t.secondary).key("compacting-text")),
         Row::Diag { text: d, tone, .. } => {
             let c = match tone { rows::Tone::Error => t.error, rows::Tone::Warning => t.warning, rows::Tone::Info => t.info };
             let message = diag_with_child_title(&s.model, d);
@@ -1047,14 +1120,35 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                 .child(text("diagnostic").font(META).color(c).pt(2.0))
                 .child(text(message).font(BASE).color(t.secondary).wrap().shrink().min_w(0.0).selectable(true))
         }
-        Row::Older { loading, .. } => row().w_full().px(16.0).pb(10.0).justify_center()
+        Row::Older { loading, .. } => row().w_full().px(16.0).pb(10.0).justify_center().no_scroll_anchor()
             .child(if *loading { text("Loading older messages…").font(META).color(t.muted) } else {
                 el().key("load-older").h(28.0).px(12.0).center().radius(3.0).border(1.0, t.border).hover_fill(t.hover).role("button").label("Load older messages")
                     .child(text("Load older messages").font(BASE).color(t.secondary))
                     .on_press(|s: &mut State| app::load_older(s))
             }),
-        Row::Footer { text: f, .. } => row().w_full().px(16.0).pt(4.0).pb(8.0).justify_end()
-            .child(text(footer_shown(f)).font(META).color(t.secondary).truncate()),
+        Row::Footer { text: f, copy, copy_all, .. } => {
+            let (turn_copy, all_copy) = (copy.clone(), copy_all.clone());
+            let enabled = !copy.is_empty();
+            let button = |label: &str, key: &str, copy: String, enabled: bool| {
+                let mut b = el().key(key.to_owned()).h(24.0).px(6.0).center().radius(3.0)
+                    .role("button").label(label.to_owned()).opacity(if enabled { 1.0 } else { 0.5 })
+                    .child(text(label.to_owned()).font(META).color(t.secondary));
+                if enabled { b = b.hover_fill(t.hover).on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(copy.clone())); }
+                b
+            };
+            let menu = vec![
+                crate::timeline_menu::Item::new("Copy turn reply", crate::timeline_menu::Action::Copy(turn_copy)),
+                crate::timeline_menu::Item::new("Copy all turn", crate::timeline_menu::Action::CopyAll(all_copy)),
+            ];
+            row().w_full().px(16.0).pt(4.0).pb(8.0).gap(8.0).center_y()
+                .child(button("Copy", "turn-copy", copy.clone(), enabled))
+                .child(button("Copy all", "turn-copy-all", copy_all.clone(), !copy_all.is_empty()))
+                .child(el().grow(1.0))
+                .child(text(footer_shown(f)).font(META).color(t.secondary).truncate())
+                .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
+                    crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
+                })
+        }
     }
 }
 
@@ -1087,9 +1181,14 @@ pub(crate) fn assistant_markdown(body: &str, live: bool, dark: bool, k: &Kit, t:
         .selectable(true)
         .wrap_code(true)
         .streaming(live)
+        .on_link_tx(|s: &mut State, url, tx: &mut Tx| crate::markdown_links::open_link(s, tx, url))
         .code_frame(move |card, c| {
             let source = c.source.to_owned();
+            let focus_source = source.clone();
             let language = c.language.unwrap_or_default().to_owned();
+            let card = card.focusable(true).on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| {
+                if on { s.row_focus = Some(crate::timeline_menu::Focus::code(focus_source.clone())); }
+            });
             col().w_full().my(4.0).gap(2.0)
                 .child(row().w_full().h(24.0).gap(6.0).center_y()
                     .child(text(language).font(META).color(tt.muted).grow(1.0).truncate().shrink().min_w(0.0))
@@ -1166,6 +1265,107 @@ fn verb_icon(name: &str) -> &'static Icon {
     }
 }
 
+fn detail_lines(value: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = value.split('\n').collect();
+    if lines.last() == Some(&"") { lines.pop(); }
+    lines
+}
+
+/// The code from a bash result's `[exit code N]` status line (after an optional cwd line).
+fn bash_exit(output: &str) -> Option<i32> {
+    output.lines().take(2).find_map(|line| {
+        line.strip_prefix("[exit code ").and_then(|rest| rest.strip_suffix(']')).and_then(|n| n.parse().ok())
+    })
+}
+
+/// Added and removed line counts, from the result's exact diff or the call's arguments (NSH's `diffCounts`).
+fn diff_counts(name: &str, args: &str, diff: Option<&str>) -> Option<(usize, usize)> {
+    if let Some(d) = diff {
+        let (mut add, mut del) = (0, 0);
+        for line in d.lines() {
+            if line.starts_with('+') && !line.starts_with("+++") { add += 1; }
+            else if line.starts_with('-') && !line.starts_with("---") { del += 1; }
+        }
+        return Some((add, del));
+    }
+    let v: Value = serde_json::from_str(args).ok()?;
+    if let Some(lines) = v.get("lines").and_then(Value::as_array) {
+        let mut add = 0;
+        let mut del = 0;
+        for r in lines {
+            add += detail_lines(r.get("text").and_then(Value::as_str).unwrap_or_default()).len();
+            let (start, end) = (r.get("start").and_then(Value::as_i64).unwrap_or(0), r.get("end").and_then(Value::as_i64).unwrap_or(0));
+            del += (end - start + 1).max(0) as usize;
+        }
+        return Some((add, del));
+    }
+    if let Some(patch) = v.get("patch").and_then(Value::as_str) {
+        let (mut add, mut del) = (0, 0);
+        for line in patch.lines() {
+            if line.starts_with('+') && !line.starts_with("+++") { add += 1; }
+            else if line.starts_with('-') && !line.starts_with("---") { del += 1; }
+        }
+        return Some((add, del));
+    }
+    if name == "write" {
+        return Some((detail_lines(v.get("content").and_then(Value::as_str).unwrap_or_default()).len(), 0));
+    }
+    let old = v.get("old_string").or_else(|| v.get("old")).and_then(Value::as_str).unwrap_or_default();
+    let new = v.get("new_string").or_else(|| v.get("new")).and_then(Value::as_str).unwrap_or_default();
+    if old.is_empty() && new.is_empty() { None } else { Some((detail_lines(new).len(), detail_lines(old).len())) }
+}
+
+/// A diff made from a call that has no result diff yet: edit lines, a patch, old/new, or a written file.
+fn synthesized_diff(name: &str, args: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(args).ok()?;
+    let mut out = String::new();
+    let mut push = |line: String| { out.push_str(&line); out.push('\n'); };
+    if name == "write" {
+        push(format!("+ {}", v.get("path").and_then(Value::as_str).unwrap_or_default()));
+        for line in detail_lines(v.get("content").and_then(Value::as_str).unwrap_or_default()) { push(format!("+{line}")); }
+        return Some(out);
+    }
+    if let Some(lines) = v.get("lines").and_then(Value::as_array) {
+        for r in lines {
+            let (start, end) = (r.get("start").and_then(Value::as_i64).unwrap_or(0), r.get("end").and_then(Value::as_i64).unwrap_or(0));
+            push(format!("@@ {start}-{end}"));
+            for line in detail_lines(r.get("text").and_then(Value::as_str).unwrap_or_default()) { push(format!("+{line}")); }
+        }
+        return Some(out);
+    }
+    if let Some(patch) = v.get("patch").and_then(Value::as_str) {
+        return Some(patch.to_owned());
+    }
+    let old = v.get("old_string").or_else(|| v.get("old")).and_then(Value::as_str).unwrap_or_default();
+    let new = v.get("new_string").or_else(|| v.get("new")).and_then(Value::as_str).unwrap_or_default();
+    if old.is_empty() && new.is_empty() { return None; }
+    push(format!("@@ {}", v.get("path").and_then(Value::as_str).unwrap_or_default()));
+    for line in detail_lines(old) { push(format!("-{line}")); }
+    for line in detail_lines(new) { push(format!("+{line}")); }
+    Some(out)
+}
+
+/// The one-line result summary NSH shows after a tool's argument: line counts, edit deltas, questions, media.
+fn tool_summary(name: &str, args: &str, output: Option<&str>, diff: Option<&str>, state: ToolState, media: usize) -> String {
+    if state == ToolState::Error { return String::new(); }
+    let v: Value = serde_json::from_str(args).unwrap_or(Value::Null);
+    let mut summary = match name {
+        "edit" | "patch" => diff_counts(name, args, diff).map(|(a, d)| format!("+{a} −{d}")).unwrap_or_default(),
+        "write" => {
+            let n = detail_lines(v.get("content").and_then(Value::as_str).unwrap_or_default()).len();
+            if n > 0 { format!("+{n}") } else { String::new() }
+        }
+        "read" => output.map(|o| { let n = detail_lines(o).len(); format!("{n} line{}", if n == 1 { "" } else { "s" }) }).unwrap_or_default(),
+        "ask" => if v.get("questions").and_then(Value::as_array).is_some_and(|q| !q.is_empty()) { "question".into() } else { String::new() },
+        _ => String::new(),
+    };
+    if media > 0 {
+        let m = format!("{media} image{}", if media == 1 { "" } else { "s" });
+        summary = if summary.is_empty() { m } else { format!("{summary} · {m}") };
+    }
+    summary
+}
+
 fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
     let open = s.open_tools.contains(&tool.key) != (s.detail == "high");
     let mark = match tool.state {
@@ -1174,15 +1374,32 @@ fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
         ToolState::Done => glyph(verb_icon(tool.name), 12.0, t.muted),
     };
     let arg = rows::tool_arg(tool.name, tool.args);
+    let summary = tool_summary(tool.name, tool.args, tool.output, tool.diff, tool.state, tool.media.len());
     let key = tool.key.clone();
+    let focus = crate::timeline_menu::Focus::tool(tool.args.to_owned(), tool.output.unwrap_or_default().to_owned());
+    let mut menu = vec![crate::timeline_menu::Item::new("Copy tool input", crate::timeline_menu::Action::Copy(tool.args.to_owned()))];
+    if let Some(out) = tool.output.filter(|o| !o.is_empty()) {
+        menu.push(crate::timeline_menu::Item::new("Copy tool output", crate::timeline_menu::Action::Copy(out.to_owned())));
+    }
     let mut head = row().key(format!("{}:toggle", tool.key)).w_full().min_h(24.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("{} {}", tool.name, match tool.state { ToolState::Running => "running", ToolState::Error => "failed", ToolState::Done => "done" }))
         .child(el().w(16.0).mr(4.0).center().child(mark))
         .child(text(rows::verb(tool.name)).font(BASE).color(t.secondary));
     if !arg.is_empty() { head = head.child(el().w(8.0)).child(text(arg).font(ARG).color(t.secondary).truncate_middle().shrink().min_w(0.0)); }
-    if tool.state == ToolState::Error { head = head.child(el().grow(1.0)).child(text("failed").font(MONO).color(t.muted).pr(8.0)); }
+    if !summary.is_empty() { head = head.child(el().w(8.0)).child(text(summary).font(META).color(t.secondary)); }
+    if tool.name == "bash" && tool.state != ToolState::Error
+        && let Some(code) = tool.output.and_then(|o| bash_exit(o)).filter(|code| *code != 0)
+    {
+        head = head.child(el().grow(1.0)).child(text(format!("exit {code}")).font(MONO).color(t.error).pr(8.0));
+    } else if tool.state == ToolState::Error {
+        head = head.child(el().grow(1.0)).child(text("failed").font(MONO).color(t.muted).pr(8.0));
+    }
     let head = head.on_press(move |s: &mut State| { if !s.open_tools.remove(&key) { s.open_tools.insert(key.clone()); } })
         .focusable(true)
+        .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| if on { s.row_focus = Some(focus.clone()); })
+        .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
+            crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
+        })
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "tool", ev, tx));
     let mut c = col().w_full().child(head);
     if open {
@@ -1197,18 +1414,26 @@ fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
             let body = serde_json::to_string_pretty(&serde_json::json!({"arguments": tool.args, "output": tool.output.unwrap_or_default()})).unwrap_or_default();
             return c.child(detail.child(text(clip(&body, 40_000)).font(MONO).color(t.secondary).wrap().selectable(true)));
         }
-        if tool.name == "bash" {
+        let is_edit = matches!(tool.name, "edit" | "patch" | "write");
+        if tool.name == "bash" || tool.name == "code" || tool.name == "fork" {
+            let src = match tool.name { "bash" => "command", "code" => "code", _ => "prompt" };
             let v: Value = serde_json::from_str(tool.args).unwrap_or(Value::Null);
-            let cmd = v.get("command").and_then(Value::as_str).unwrap_or_default();
-            detail = detail.child(text(format!("$ {cmd}")).font(MONO).color(t.text).wrap().selectable(true));
-        } else if tool.diff.is_none() {
-            detail = detail.child(text(clip(&pretty(tool.args), 4000)).font(MONO).color(t.secondary).wrap().selectable(true));
+            let source_text = v.get(src).and_then(Value::as_str).unwrap_or_default();
+            let lines = detail_lines(source_text);
+            for (i, line) in lines.iter().take(2).enumerate() {
+                let prefix = if i == 0 && tool.name == "bash" { "$ " } else { "  " };
+                let more = if i + 1 == 2 && lines.len() > 2 { " …" } else { "" };
+                detail = detail.child(text(format!("{prefix}{line}{more}")).font(MONO).color(t.text).wrap().selectable(true));
+            }
         }
         if let Some(d) = tool.diff { detail = detail.child(diff_view(d, t)); }
+        else if is_edit && let Some(d) = synthesized_diff(tool.name, tool.args) { detail = detail.child(diff_view(&d, t)); }
         if !tool.media.is_empty() { detail = detail.child(crate::timeline_images::thumbnails(s, tool.media, t)); }
-        if let Some(out) = tool.output.filter(|o| !o.is_empty() && tool.diff.is_none()) {
+        if tool.name == "code" {
+            if tool.output.is_some_and(|o| !o.is_empty()) { detail = detail.child(text("Output hidden · raw to view").font(MONO).color(t.muted)); }
+        } else if let Some(out) = tool.output.filter(|o| !o.is_empty() && tool.diff.is_none() && !is_edit) {
             // Output keeps its last lines; the rest is one press away, as NSH's show-all.
-            const TAIL: usize = 30;
+            const TAIL: usize = 8;
             let lines: Vec<&str> = out.lines().collect();
             let all = s.toggled.contains(&all_key);
             let hidden = if all { 0 } else { lines.len().saturating_sub(TAIL) };
@@ -1545,10 +1770,6 @@ fn notifications(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-fn pretty(args: &str) -> String {
-    serde_json::from_str::<Value>(args).ok().and_then(|v| serde_json::to_string_pretty(&v).ok()).unwrap_or_else(|| args.to_owned())
-}
-
 fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max { return s.to_owned(); }
     let cut: String = s.chars().take(max).collect();
@@ -1660,5 +1881,23 @@ mod tests {
             id: "q1".into(), session_id: "ses_other".into(), items: Vec::new(),
         });
         assert_eq!(waiting_elsewhere(&m), ["ses_other"]);
+    }
+
+    #[test]
+    fn tool_details_match_nshs_per_tool_rendering() {
+        // A bash call keeps its command rows and reports a non-zero exit; no argument JSON is drawn.
+        let args = json!({"command": "cargo test\ncargo check"}).to_string();
+        let out = "test one\n[exit code 3]";
+        assert_eq!(bash_exit(out), Some(3));
+        assert_eq!(tool_summary("bash", &args, Some(out), None, ToolState::Done, 0), "");
+        // A read reports its line count of output; an edit its added/removed counts from old/new.
+        assert_eq!(tool_summary("read", "{\"path\":\"a.rs\"}", Some("one\ntwo\n"), None, ToolState::Done, 0), "2 lines");
+        let edit = json!({"path": "a.rs", "old_string": "old", "new_string": "new\nline"}).to_string();
+        assert_eq!(tool_summary("edit", &edit, None, None, ToolState::Done, 0), "+2 −1");
+        let diff = synthesized_diff("edit", &edit).unwrap();
+        assert!(diff.contains("@@ a.rs") && diff.contains("-old") && diff.contains("+new"), "{diff}");
+        // A write renders its content as additions; a code cell hides its output behind raw.
+        let write = json!({"path": "b.rs", "content": "fn main() {}\n"}).to_string();
+        assert!(synthesized_diff("write", &write).unwrap().contains("+fn main() {}"));
     }
 }

@@ -164,7 +164,8 @@ pub fn status(waiting: bool, running: bool, archived: bool) -> (&'static str, To
 /// on the desktop.
 pub fn keeps(row: &Row) -> bool {
     match row {
-        Row::User { .. } | Row::Text { .. } | Row::Older { .. } | Row::Child { .. } => true,
+        Row::User { .. } | Row::Text { .. } | Row::Older { .. } | Row::Child { .. }
+        | Row::Handoff { .. } | Row::Compacting { .. } => true,
         Row::Activity { items, .. } => items.iter().any(|i| matches!(i, Item::Tool(_))),
         Row::Diag { tone, .. } => *tone == rows::Tone::Error,
         Row::Notice { .. } | Row::Thought(_) | Row::Footer { .. } => false,
@@ -948,7 +949,7 @@ mod tests {
     fn only_messages_replies_summaries_and_subagents_are_kept() {
         let t = Row::Thought(rows::Thought { key: "t".into(), text: "x", running: false });
         assert!(!keeps(&t));
-        assert!(!keeps(&Row::Footer { key: "f".into(), text: "x".into() }));
+        assert!(!keeps(&Row::Footer { key: "f".into(), text: "x".into(), copy: String::new(), copy_all: String::new() }));
         assert!(!keeps(&Row::Notice { key: "n", text: "x" }));
         assert!(keeps(&Row::Text { key: "a".into(), text: "hi", live: false }));
         assert!(keeps(&Row::Diag { key: "d".into(), text: "x".into(), tone: rows::Tone::Error }));
