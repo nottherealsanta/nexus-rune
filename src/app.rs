@@ -177,6 +177,9 @@ pub struct State {
     /// Where a dragged tab would be inserted in a group's strip (group id, index), while it hovers.
     pub strip_hint: Option<(u32, usize)>,
     pub scrollbar_on: bool,
+    /// For each open root session tab (by root session id), the currently viewed session in that tab
+    /// (either the root itself or a descendant subagent).
+    pub tab_views: HashMap<String, String>,
     /// The phone client's state, and whether the last frame was phone-width (set by the view).
     pub phone: crate::phone::Phone,
     pub phone_layout: std::cell::Cell<bool>,
@@ -283,6 +286,7 @@ impl State {
             drop_hint: None,
             strip_hint: None,
             scrollbar_on: true,
+            tab_views: HashMap::new(),
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),
             stream_id: None,
@@ -546,7 +550,25 @@ pub fn load_diags(s: &mut State, id: &str, peer: bool) {
 }
 
 /// Open a session in a tab of the focused group (or show its tab there).
-pub fn open_session(s: &mut State, id: String) { crate::layout::open(s, crate::layout::Tab::Session(id)); }
+/// Subagents stay inside their root session's tab rather than opening a separate tab.
+pub fn open_session(s: &mut State, id: String) {
+    let root = s.model.root_of(&id).to_owned();
+    if root != id {
+        s.tab_views.insert(root.clone(), id.clone());
+    } else {
+        s.tab_views.remove(&root);
+    }
+    crate::layout::open(s, crate::layout::Tab::Session(root));
+}
+
+/// The session currently shown inside a `Tab::Session(root)` tab.
+pub fn tab_session(s: &State, root: &str) -> String {
+    s.tab_views
+        .get(root)
+        .filter(|id| s.model.sessions.contains_key(*id))
+        .cloned()
+        .unwrap_or_else(|| root.to_owned())
+}
 
 /// Make a session the selected one (the focused group's session): its history, context and inputs.
 pub fn select_session(s: &mut State, id: String) {
@@ -849,6 +871,12 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.centre == Centre::Settings { s.centre = Centre::Session; return true; }
+        if s.model.selected().and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.parent_id.is_some())
+            && !s.model.selected().is_some_and(|id| s.model.busy(id))
+        {
+            crate::commands::run(s, "nav.back", tx);
+            return true;
+        }
         if s.model.selected().is_some_and(|id| s.model.busy(id)) { interrupt(s); return true; }
         return false;
     }

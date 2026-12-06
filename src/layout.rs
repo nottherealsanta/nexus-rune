@@ -579,7 +579,10 @@ pub fn focus_group(s: &mut State, group: u32) {
 /// file or diff tab reads its text. A group without tabs is the new-session view.
 pub(crate) fn follow(s: &mut State) {
     match s.layout.focused().active_tab().cloned() {
-        Some(Tab::Session(id)) => app::select_session(s, id),
+        Some(Tab::Session(root)) => {
+            let id = app::tab_session(s, &root);
+            app::select_session(s, id);
+        }
         Some(Tab::File(file)) => {
             let id = file.id();
             if !s.docs.files.contains_key(&id) { load_file(s, file); }
@@ -588,10 +591,11 @@ pub(crate) fn follow(s: &mut State) {
         Some(Tab::Terminal(_)) => {}
         None => s.model.select(None),
     }
-    for id in s.layout.sessions().map(str::to_owned).collect::<Vec<_>>() {
-        if s.model.selected() != Some(id.as_str()) && !s.peers.contains_key(&id) { load_peer(s, id); }
+    let visible_sessions: Vec<String> = s.layout.sessions().map(|root| app::tab_session(s, root)).collect();
+    for id in &visible_sessions {
+        if s.model.selected() != Some(id.as_str()) && !s.peers.contains_key(id) { load_peer(s, id.clone()); }
     }
-    s.peers.retain(|id, _| s.layout.groups.iter().any(|g| g.active_tab() == Some(&Tab::Session(id.clone()))));
+    s.peers.retain(|id, _| visible_sessions.iter().any(|v| v == id));
     crate::terminal::sync(s);
     crate::editor::forget_unused(s);
     crate::layout_store::save(s);
@@ -659,14 +663,20 @@ pub fn remove_terminal(s: &mut State, id: &str) {
 /// Close every tab of a session (it was deleted, or its tab's × was pressed in the focused group).
 pub fn close_session(s: &mut State, id: &str) {
     let gid = s.layout.focus_id();
-    if let Some(ti) = s.layout.group(gid).and_then(|g| g.tabs.iter().position(|t| *t == Tab::Session(id.to_owned()))) {
+    let root = s.model.root_of(id).to_owned();
+    if let Some(ti) = s.layout.group(gid).and_then(|g| g.tabs.iter().position(|t| *t == Tab::Session(root.clone()))) {
+        s.tab_views.remove(&root);
         close(s, gid, ti);
     }
 }
 
 /// Drop tabs whose session no longer exists.
 pub fn prune(s: &mut State) {
-    let known = |t: &Tab| match t { Tab::Session(id) => s.model.sessions.contains_key(id), _ => true };
+    let known = |t: &Tab| match t {
+        Tab::Session(id) => s.model.sessions.get(id).is_some_and(|x| x.parent_id.is_none()),
+        _ => true,
+    };
+    s.tab_views.retain(|root, child| s.model.sessions.contains_key(root) && s.model.sessions.contains_key(child));
     for g in &mut s.layout.groups {
         let active = g.active_tab().cloned();
         g.tabs.retain(known);

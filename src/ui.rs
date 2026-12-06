@@ -419,18 +419,47 @@ fn group_box(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
 fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
     let Some(g) = s.layout.group(gid) else { return col(); };
     let focused = s.layout.is_focused(gid);
+    let session_pane = |s: &State, id: &str, peer: Option<(u32, &crate::model::View)>, bottom: El| {
+        let is_child = s.model.sessions.get(id).and_then(|x| x.parent_id.as_ref()).is_some();
+        let heading = is_child.then(|| subagent_heading(s, id, t)).unwrap_or_else(|| el().h(0.0));
+        let main = col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
+            .child(heading)
+            .child(timeline(s, k, t, dark, peer).key("timeline-box"))
+            .child(bottom);
+        if !is_child {
+            return main;
+        }
+        let parent_id = s.model.sessions.get(id).and_then(|x| x.parent_id.clone());
+        let parent_title = parent_id.as_deref()
+            .and_then(|pid| s.model.sessions.get(pid))
+            .map(|p| if p.title.is_empty() { "Untitled" } else { p.title.as_str() })
+            .unwrap_or("parent session");
+        let back_rail = el().key("session-back").w(34.0).h_full().fill(t.raised).hover_fill(t.active)
+            .center().role("button").label(format!("Back to {parent_title}"))
+            .child(glyph(&ic::ARROW_LEFT, 14.0, t.muted))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                if let Some(pid) = &parent_id {
+                    app::open_session(s, pid.clone());
+                } else {
+                    crate::commands::run(s, "nav.back", tx);
+                }
+            });
+        row().grow(1.0).min_w(0.0).min_h(0.0).w_full().child(back_rail).child(main)
+    };
     match g.active_tab() {
-        Some(Tab::Session(id)) if focused || s.model.selected() == Some(id.as_str()) => col().grow(1.0).min_h(0.0).w_full()
-            .child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
-        Some(Tab::Session(id)) => {
-            let withdrawn = peer_dock(s, gid, id, t);
-            match s.peers.get(id) {
-                Some(v) if v.loaded => col().grow(1.0).min_h(0.0).w_full()
-                    .child(timeline(s, k, t, dark, Some((g.id, v)))).child(withdrawn),
-                Some(_) => col().grow(1.0).min_h(0.0).w_full()
-                    .child(col().grow(1.0).w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k))).child(withdrawn),
-                None => col().grow(1.0).min_h(0.0).w_full()
-                    .child(col().grow(1.0).w_full().items_center().padding(24.0).child(text("Shown in the focused group.").font(BASE).color(t.muted))).child(withdrawn),
+        Some(Tab::Session(root)) => {
+            let id = app::tab_session(s, root);
+            if focused || s.model.selected() == Some(id.as_str()) {
+                session_pane(s, &id, None, dock(s, k, t, dark).key("dock"))
+            } else {
+                let withdrawn = peer_dock(s, gid, &id, t);
+                match s.peers.get(&id) {
+                    Some(v) if v.loaded => session_pane(s, &id, Some((g.id, v)), withdrawn),
+                    Some(_) => col().grow(1.0).min_h(0.0).w_full()
+                        .child(col().grow(1.0).w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k))).child(withdrawn),
+                    None => col().grow(1.0).min_h(0.0).w_full()
+                        .child(col().grow(1.0).w_full().items_center().padding(24.0).child(text("Shown in the focused group.").font(BASE).color(t.muted))).child(withdrawn),
+                }
             }
         }
         Some(Tab::File(file)) => crate::editor::view(s, &file, k, t, dark),
@@ -439,6 +468,24 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
         None if focused => col().grow(1.0).min_h(0.0).w_full().child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
         None => col().grow(1.0).w_full().items_center().justify_center().child(text("No open tabs").font(META).color(t.muted)),
     }
+}
+
+fn subagent_heading(s: &State, id: &str, t: &Tokens) -> El {
+    let Some(ses) = s.model.sessions.get(id) else { return el().h(0.0) };
+    let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
+    let agent = rows::capitalise(if ses.agent.is_empty() { "subagent" } else { &ses.agent });
+    let model_ref = if ses.model.is_empty() { "default".to_owned() } else { s.model_name(&ses.model) };
+    let provider = if ses.model.is_empty() {
+        "default".to_owned()
+    } else {
+        s.catalog.get(&ses.model).map(|c| c.provider.clone())
+            .unwrap_or_else(|| ses.model.split('/').next().unwrap_or("default").to_owned())
+    };
+    let effort = if ses.effort.is_empty() { "default".to_owned() } else { ses.effort.clone() };
+    let meta = format!("{agent} · {model_ref} · {provider} · {effort}");
+    row().key("session-heading").w_full().h(28.0).px(12.0).gap(12.0).center_y().fill(t.canvas)
+        .child(text(title).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
+        .child(text(meta).font(BASE).color(t.muted).truncate().shrink().min_w(0.0))
 }
 
 /// The composer of a session shown in a group that is not focused (NSH's `PeerComposer`): the same card
@@ -659,15 +706,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
             let name = |r: &str| s.model_name(r);
             let rows = rows::build(m, v, &name, &s.folded, s.time_format());
             let mut c = col().w_full();
-            // A sub agent's timeline opens with the way back to its parent (nav.back).
-            if let Some(parent) = m.sessions.get(&v.session_id).and_then(|x| x.parent_id.as_ref()).and_then(|p| m.sessions.get(p)) {
-                let pid = parent.id.clone();
-                c = c.child(row().key("parent").w_full().h(32.0).px(12.0).mb(8.0).gap(8.0).center_y().radius(3.0).fill(t.panel).hover_fill(t.hover)
-                    .role("button").label("Back to parent session")
-                    .child(glyph(&ic::ARROW_LEFT, 14.0, t.muted))
-                    .child(text(format!("Back to {}", if parent.title.is_empty() { "the parent session" } else { &parent.title })).font(BASE).color(t.secondary).truncate())
-                    .on_press(move |s: &mut State| app::open_session(s, pid.clone())));
-            }
+            // Subagent navigation now uses the left-side back rail and session heading above the timeline.
             // The starting context opens the session, before its first turn.
             if let Some(st) = v.starting.as_ref().filter(|_| !v.more) {
                 let window = m.sessions.get(&v.session_id).and_then(|x| s.catalog.get(&x.model)).map_or(0, |c| c.context);
@@ -1090,7 +1129,13 @@ fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> 
     card = card.child(text("Nexus asks").font(BASE_MED).color(t.text));
     if q.session_id != viewed {
         let title = s.model.sessions.get(&q.session_id).map(|x| x.title.as_str()).filter(|x| !x.is_empty()).unwrap_or("child");
-        card = card.child(text(format!("in child: {title}")).font(BASE).color(t.secondary));
+        let child_id = q.session_id.clone();
+        card = card.child(
+            el().key(format!("question-child-{child_id}")).radius(3.0).px(4.0).py(2.0).hover_fill(t.hover)
+                .role("button").label(format!("Open child {title}"))
+                .child(text(format!("in child: {title}")).font(BASE).color(t.secondary))
+                .on_press(move |s: &mut State| app::open_session(s, child_id.clone()))
+        );
     }
     let mut questions = col().w_full().gap(12.0);
     for item in &q.items {
