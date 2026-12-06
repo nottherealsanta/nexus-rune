@@ -11,7 +11,7 @@
 //! ```
 
 use rune::{El, Icon, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, ScrollBar, Spinner, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, Placement, Popover, ScrollBar, Spinner, TextArea};
 use serde_json::Value;
 
 use crate::app::{self, LeftTab, State};
@@ -38,7 +38,11 @@ const ARG: TextStyle = TextStyle::new(12.0, 400.0).lh(20.0).mono();
 const RAIL_COUNT: TextStyle = TextStyle::new(10.0, 400.0).lh(12.0).mono().features("'tnum' 1");
 
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
-    s.system_reduced_motion.set(cx.system_reduced_motion());
+    let system_reduced = cx.system_reduced_motion();
+    s.system_reduced_motion.set(system_reduced);
+    // Settings › Appearance › Animations (`ui.reduced_motion`) drives the same spring/reveal switches as
+    // the system's Reduce Motion, and activity.rs honours both.
+    cx.reduced_motion(system_reduced || crate::activity::config_reduced_motion(s.config.as_ref()));
     let dark = s.dark.unwrap_or_else(|| cx.system_dark());
     // A phone-width window (or any iPhone, or a coarse-pointer landscape phone) is the cut-down phone client,
     // not a squeezed desktop (plans/05 "Mobile scope").
@@ -50,15 +54,18 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.onboarding.open { return crate::onboarding_ui::view(s, cx, dark); }
     let k = kit(dark);
     let t = tokens(dark);
+    // One focus ring for keyboard focus everywhere: the runtime's own ring is blue, while the kit's fields
+    // already ring in the accent.
+    cx.focus_ring(2.0, 2.0, t.accent);
     let inset = cx.titlebar_inset();
+    let mut layer = Vec::new();
     let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark).key("rail"));
     if s.left_open { body = body.child(left_sidebar(s, k, t, dark).key("left")); }
-    body = body.child(centre(s, k, t, dark).key("centre"));
+    body = body.child(centre(s, k, t, dark, &mut layer).key("centre"));
     if s.right_open { body = body.child(right_sidebar(s, t).key("right")); }
     let base = col().w_full().h_full().fill(t.canvas)
         .child(top_bar(s, t, inset).key("top"))
         .child(body);
-    let mut layer = Vec::new();
     crate::panes::switcher(s, k, t, &mut layer);
     crate::commands::palette(s, k, t, &mut layer);
     crate::commands::turn_picker_dialog(s, k, t, &mut layer);
@@ -76,7 +83,25 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::image_edit::dialog(s, k, t, &mut layer);
     notifications(s, k, t, &mut layer);
     crate::usage_ui::dialog(s, k, t, &mut layer);
+    dialogs_enter_with_scale(&mut layer);
     rune_kit::root(base, layer).on_key_preview(app::ptt_key_down).on_key_up(app::ptt_key_up)
+}
+
+/// `rune-kit`'s Dialog has no transition hook, so its panel mounts on the runtime's default 0.3 s
+/// opacity fade. Each dialog's layer (`<key>-layer`) is wrapped so the panel enters over ~180 ms
+/// from 0.98 + fade and leaves in ~140 ms, with no bounce; the wrapper lands the panel whole so the
+/// two entrances do not stack.
+fn dialogs_enter_with_scale(layer: &mut Vec<El>) {
+    let springs = rune::SpringPair::new(rune::Spring::new(0.18, 0.0), rune::Spring::new(0.14, 0.0));
+    for slot in layer.iter_mut() {
+        let Some(key) = slot.key_ref().filter(|k| k.ends_with("-layer")).map(str::to_owned) else { continue };
+        let dialog = std::mem::replace(slot, el());
+        *slot = el().key(format!("{key}-motion")).absolute(0.0, 0.0).w_full().h_full()
+            .transition(rune::Transition::scale(0.98).springs(springs))
+            // Land the dialog's own panel and scrim whole inside the wrapper, so only the wrapper's
+            // 0.98 + fade plays instead of stacking two entrances.
+            .child(el().key(format!("{key}-motion-inner")).w_full().h_full().instant_entrances().child(dialog));
+    }
 }
 
 // ------------------------------------------------------------------------------------------ pieces
@@ -100,8 +125,27 @@ fn dots_full(size: f32, ink: rune::Color) -> El {
 /// A square icon button (NSH's `IconButton`): 32 px, 3 px radius, row-selected fill when selected.
 fn icon_button(i: &'static Icon, label: &str, size: f32, selected: bool, t: &Tokens) -> El {
     let b = el().size(size, size).radius(3.0).center().role("button").label(label.to_owned()).help(label.to_owned())
+        .press_scale(0.97)
+        .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
         .child(glyph(i, 16.0, if selected { t.text } else { t.muted }));
     if selected { b.fill(t.row_selected) } else { b.hover_fill(t.hover) }
+}
+
+/// Waiting approvals/questions outside the selected session's tree: the TUI's "other sessions waiting for
+/// input" banner, one session id each, most recently updated first.
+fn waiting_elsewhere(m: &crate::model::Model) -> Vec<String> {
+    let selected = m.selected();
+    let mut ids: Vec<String> = m.approvals.values().map(|a| a.session_id.clone())
+        .chain(m.questions.values().map(|q| q.session_id.clone()))
+        .filter(|id| selected.is_none_or(|sel| !m.in_tree(id, sel)))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids.sort_by(|a, b| {
+        let at = |id: &str| m.sessions.get(id).map_or(0.0, |s| s.updated);
+        at(b).total_cmp(&at(a)).then(a.cmp(b))
+    });
+    ids
 }
 
 fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
@@ -111,7 +155,7 @@ fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
     if s.left_open {
         let tab = |which: LeftTab, i: &'static Icon, label: &str| {
             icon_button(i, label, 32.0, s.left_tab == which, t).key(label.to_owned())
-                .on_press(move |s: &mut State| app::show_left(s, which))
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::show_left(s, which); tx.instant(); })
         };
         left = left.w(LEFT_W + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).child(
             row().gap(2.0).padding(2.0).radius(3.0).fill(t.raised)
@@ -127,9 +171,18 @@ fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
             .child(text("◆").font(BASE).color(t.accent))
             .child(text("waiting for you").font(BASE).color(t.accent)));
     }
-    if let Conn::Offline(_) | Conn::Connecting = s.conn {
-        let (word, c) = if s.conn == Conn::Connecting { ("connecting", t.muted) } else { ("offline", t.error) };
-        right = right.child(text(word).font(BASE).color(c).key("conn"));
+    let elsewhere = waiting_elsewhere(&s.model);
+    if let Some(first) = elsewhere.first().cloned() {
+        let n = elsewhere.len();
+        let label = format!("{n} other session{} waiting for input", if n == 1 { "" } else { "s" });
+        right = right.child(el().key("waiting-elsewhere").h(28.0).px(8.0).radius(3.0).center().hover_fill(t.hover)
+            .role("button").label(label.clone()).help(format!("{label}. Opens the waiting session."))
+            .child(text(format!("◆ {n} waiting")).font(BASE).color(t.accent))
+            .on_press(move |s: &mut State| { s.notifications_open = false; app::open_session(s, first.clone()); }));
+    }
+    if let Some((word, detail)) = s.connection_status() {
+        let c = if matches!(s.connection(), Conn::Connecting) { t.muted } else { t.error };
+        right = right.child(text(word).font(BASE).color(c).key("conn").help(detail));
     }
     // Recorder → Notifications → Manager, then the right sidebar toggle (navigation.header.order).
     let text_button = |key: &'static str, label: String, color: rune::Color, cmd: &'static str| {
@@ -200,10 +253,12 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             let menu_pid = p.id.clone();
             let mut tile = col().key(p.id.clone()).w_full().items_center().py(8.0).role("button").focusable(true)
                 .label(format!("{} · {detail}", p.name)).help(format!("{}\n{detail}", p.name)).focus_selected(current)
+                .press_scale(0.97)
+                .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
                 .child(row().w_full().px(4.0).justify_between().child(corner(0)).child(corner(1)))
                 .child(text(labels.get(&p.id).cloned().unwrap_or_default()).font(BASE_MED).color(label_color))
                 .child(row().w_full().px(4.0).justify_between().child(corner(2)).child(corner(3)))
-                .on_press(move |s: &mut State| app::press_project(s, pid.clone()))
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::press_project(s, pid.clone()); tx.instant(); })
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_project(s, menu_pid.clone(), (p.x, p.y)))
                 .drag_payload(crate::row_menu::ProjectDrag(p.id.clone()))
                 .on_payload_drop_as({
@@ -221,6 +276,8 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         let foot = |i: &'static Icon, label: &str, cmd: &'static str, on: bool| {
             el().key(label.to_owned()).w_full().h(36.0).center().fill(if on { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
                 .role("button").label(label.to_owned()).help(label.to_owned())
+                .press_scale(0.97)
+                .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
                 .child(glyph(i, 16.0, if on { t.text } else { t.muted }))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx))
         };
@@ -343,32 +400,33 @@ fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) ->
             .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if selected { t.highlight } else { t.text })
                 .truncate().grow(1.0).shrink().min_w(0.0)))
         .child(line2)
-        .on_press(move |s: &mut State| app::open_session(s, id.clone()))
+        .press_fill(if selected { t.row_selected } else { t.active })
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::open_session(s, id.clone()); tx.instant(); })
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
     if selected { r.fill(t.row_selected) } else { r.hover_fill(t.hover) }
 }
 
 // ------------------------------------------------------------------------------------------- centre
 
-fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     // The split tree takes the centre's remaining space. Without the grow/min-width wrapper the
     // full-width split panes size against the window and push their right edge past the sidebars.
     col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
-        .child(split_node(s, s.layout.root(), k, t, dark))
+        .child(split_node(s, s.layout.root(), k, t, dark, layer))
 }
 
 /// One tree node: a group box, or a split rendered as nestable two-pane dividers.
-fn split_node(s: &State, node: &crate::layout::Node, k: &Kit, t: &Tokens, dark: bool) -> El {
+fn split_node(s: &State, node: &crate::layout::Node, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     match node {
-        crate::layout::Node::Group(id) => group_box(s, *id, k, t, dark),
-        crate::layout::Node::Split { id, row, children, ratios } => build_split(s, *id, *row, children, ratios, 0, children.len(), k, t, dark),
+        crate::layout::Node::Group(id) => group_box(s, *id, k, t, dark, layer),
+        crate::layout::Node::Split { id, row, children, ratios } => build_split(s, *id, *row, children, ratios, 0, children.len(), k, t, dark, layer),
     }
 }
 
-fn build_split(s: &State, id: u32, row: bool, children: &[crate::layout::Node], ratios: &[f32], lo: usize, hi: usize, k: &Kit, t: &Tokens, dark: bool) -> El {
-    let first = split_node(s, &children[lo], k, t, dark);
+fn build_split(s: &State, id: u32, row: bool, children: &[crate::layout::Node], ratios: &[f32], lo: usize, hi: usize, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
+    let first = split_node(s, &children[lo], k, t, dark, layer);
     if hi - lo == 1 { return first; }
-    let second = build_split(s, id, row, children, ratios, lo + 1, hi, k, t, dark);
+    let second = build_split(s, id, row, children, ratios, lo + 1, hi, k, t, dark, layer);
     let total: f32 = ratios[lo..hi].iter().sum();
     let ratio = if total > 0.0 { ratios[lo] / total } else { 1.0 / (hi - lo) as f32 };
     let min_first = crate::layout::needed(&children[lo], row);
@@ -379,18 +437,20 @@ fn build_split(s: &State, id: u32, row: bool, children: &[crate::layout::Node], 
         .key(format!("split-{id}-{index}"))
         .handle_key(format!("divider-{id}-{index}"))
         .min_sizes(min_first, min_second)
-        .divider_color(t.border)
+        .divider_width(1.0)
+        .handle_size(10.0)
+        .divider_color(t.border_strong)
         .active_color(t.accent)
         .label("Resize groups")
+        .tab_stop(true)
         .on_change(move |s: &mut State, r| { s.layout.resize_split(id, index, r); crate::layout_store::save(s); })
         .build(k)
 }
 
-fn group_box(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
+fn group_box(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let focused = s.layout.is_focused(gid);
     let mut c = col().key(format!("group-{gid}")).grow(1.0).w_full().h_full().min_w(0.0).min_h(0.0).fill(t.canvas)
-        .child(tab_strip(s, gid, k, t).key("strip"));
-    if s.group_menu == Some(gid) { c = c.child(group_menu(s, t).key("menu")); }
+        .child(tab_strip(s, gid, k, t, layer).key("strip"));
     let mut body = group_body(s, gid, k, t, dark).key("body")
         .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, tx: &mut Tx| {
             let hint = match (h.phase(), h.point()) {
@@ -578,14 +638,16 @@ fn diff_tab(s: &State, path: &str, worktree: Option<&str>, t: &Tokens) -> El {
         .child(col().key(format!("diff:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
 }
 
-fn group_menu(s: &State, t: &Tokens) -> El {
+/// The group menu's rows. The `⋯` trigger ([`tab_strip`]) anchors them as a popover under the strip,
+/// so opening the menu never pushes the timeline down.
+fn group_menu_body(s: &State, t: &Tokens) -> El {
     let item = |label: &'static str, cmd: &'static str| {
         let ok = crate::commands::by_id(cmd).map(|c| crate::commands::availability(s, c).is_ok()).unwrap_or(false);
-        el().key(cmd).h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label).opacity(if ok { 1.0 } else { 0.45 })
+        el().key(cmd).w_full().h(28.0).px(8.0).center_y().radius(3.0).hover_fill(t.hover).role("button").label(label).opacity(if ok { 1.0 } else { 0.45 })
             .child(text(label).font(BASE).color(t.text))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.group_menu = None; crate::commands::run(s, cmd, tx); })
     };
-    let mut menu = row().w_full().px(8.0).py(4.0).gap(4.0).fill(t.raised).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+    let mut menu = col().w_full().gap(1.0)
         .child(item("Split right", "layout.split_right")).child(item("Split down", "layout.split_down"));
     let can_join = |dir: crate::layout::Dir| s.layout.has_neighbour(dir);
     if can_join(crate::layout::Dir::Right) { menu = menu.child(item("Join right", "layout.join_right")); }
@@ -607,7 +669,7 @@ fn terminal_status(s: &State, id: &str, looked_at: bool, t: &Tokens) -> El {
     }
 }
 
-fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens) -> El {
+fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let m = &s.model;
     let Some(g) = s.layout.group(gid) else { return row(); };
     let focused = s.layout.is_focused(gid);
@@ -645,6 +707,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens) -> El {
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     crate::layout::activate(s, gid, ti);
                     if let Some(k) = &focus_terminal { tx.focus(k.clone(), false); }
+                    tx.instant();
                 })
                 .drag_payload(crate::layout::TabDrag { group: drag_group, tab: drag_tab }))
             .child(el().w(24.0).h_full().center().role("button").label("Close tab")
@@ -678,6 +741,25 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens) -> El {
         .child(glyph(&ic::PLUS, 14.0, t.muted))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.layout.focus(gid); app::start_new(s, tx); }));
     let (end_gid, end_at) = (gid, g.tabs.len());
+    let open = s.group_menu == Some(gid);
+    let more = el().size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("Group menu")
+        .fill(if open { t.row_selected } else { rune::Color::TRANSPARENT })
+        .child(text("⋯").font(BASE).color(t.muted))
+        .on_press(move |s: &mut State| { s.layout.focus(gid); s.group_menu = if s.group_menu == Some(gid) { None } else { Some(gid) }; });
+    // The popover's key names its trigger (`tabs-menu-{gid}-trigger`); keep it out of the `group-`
+    // key prefix that group elements (and the layout tests) use.
+    let more = Popover::new(format!("tabs-menu-{gid}"))
+        .trigger(more)
+        .open(open)
+        .placement(Placement::BottomEnd)
+        .gutter(6.0)
+        .padding(4.0)
+        .min_width(190.0)
+        .max_width(240.0)
+        .label("Group menu")
+        .on_close(move |s: &mut State| { if s.group_menu == Some(gid) { s.group_menu = None; } })
+        .child(group_menu_body(s, t))
+        .build(k, layer);
     row().w_full().h(STRIP_H + 1.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
         .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, _: &mut Tx| {
             if h.phase() == rune::PayloadHoverPhase::Leave && s.strip_hint.is_some_and(|(g, _)| g == end_gid) { s.strip_hint = None; }
@@ -687,10 +769,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens) -> El {
             crate::layout::drop_tab(s, d, end_gid, Ok(end_at), tx.mods().alt);
         })
         .child(tabs.key("tabs"))
-        .child(el().key("more").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("Group menu")
-            .fill(if s.group_menu == Some(gid) { t.row_selected } else { rune::Color::TRANSPARENT })
-            .child(text("⋯").font(BASE).color(t.muted))
-            .on_press(move |s: &mut State| { s.layout.focus(gid); s.group_menu = if s.group_menu == Some(gid) { None } else { Some(gid) }; }))
+        .child(more)
 }
 
 // ----------------------------------------------------------------------------------------- timeline
@@ -801,7 +880,9 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
     let mut outer = col().w_full().grow(1.0).shrink().min_h(0.0).child(scroller);
     if let Some(r) = rail { outer = outer.child(r); }
     if let Some(b) = bar { outer = outer.child(b); }
-    outer
+    // A session or tab switch replaces every row at once. Landing the subtree in the switch's frame keeps
+    // the old rows from fading out under the new ones, so no blank frame or ghost rows appear.
+    outer.instant_changes()
 }
 
 fn empty_state(s: &State, t: &Tokens) -> El {
@@ -915,9 +996,10 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
         }
         Row::Diag { text: d, tone, .. } => {
             let c = match tone { rows::Tone::Error => t.error, rows::Tone::Warning => t.warning, rows::Tone::Info => t.info };
+            let message = diag_with_child_title(&s.model, d);
             row().w_full().px(16.0).py(4.0).gap(8.0).items_start()
                 .child(text("diagnostic").font(META).color(c).pt(2.0))
-                .child(text(d.clone()).font(BASE).color(t.secondary).wrap().shrink().min_w(0.0).selectable(true))
+                .child(text(message).font(BASE).color(t.secondary).wrap().shrink().min_w(0.0).selectable(true))
         }
         Row::Older { loading, .. } => row().w_full().px(16.0).pb(10.0).justify_center()
             .child(if *loading { text("Loading older messages…").font(META).color(t.muted) } else {
@@ -926,8 +1008,28 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                     .on_press(|s: &mut State| app::load_older(s))
             }),
         Row::Footer { text: f, .. } => row().w_full().px(16.0).pt(4.0).pb(8.0).justify_end()
-            .child(text(f.clone()).font(META).color(t.muted).truncate()),
+            .child(text(footer_shown(f)).font(META).color(t.secondary).truncate()),
     }
+}
+
+/// A stored `child finished: <id>` diagnostic names the child by its title, falling back to the id a
+/// session this client does not know still shows.
+fn diag_with_child_title(m: &crate::model::Model, text: &str) -> String {
+    let Some(id) = text.strip_prefix("child finished: ") else { return text.to_owned() };
+    let id = id.trim();
+    match m.sessions.get(id) {
+        Some(ses) if !ses.title.is_empty() => format!("child finished: {}", ses.title),
+        _ => text.to_owned(),
+    }
+}
+
+/// The reply footer without its empty fields (`0 tools`, `0i`, `0o`, `0r`, `0%c`, `0.0s`): a finished
+/// turn says what it used, not how much it did not.
+fn footer_shown(text: &str) -> String {
+    text.split(" · ")
+        .filter(|part| !matches!(*part, "0 tools" | "0i" | "0o" | "0r" | "0%c" | "0.0s" | "0s" | "~0.0s"))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// An assistant reply as NSH draws it: selectable Markdown whose fenced code blocks carry a
@@ -980,12 +1082,14 @@ fn thought_row(s: &State, th: &Thought, t: &Tokens) -> El {
 fn activity(s: &State, key: &str, items: &[Item], running: bool, summary: &str, k: &Kit, t: &Tokens) -> El {
     // NSH's default: open while running (unless detail is low), always at high detail.
     let open = s.is_open(key, s.detail == "high" || (running && s.detail != "low"));
+    // `rows::activity_summary` ends a finished group with ` · N failed`; the group reads as a failure.
+    let failed = items.iter().any(|item| matches!(item, Item::Tool(tool) if tool.state == ToolState::Error));
     let k2 = key.to_owned();
     let mut head = row().key(format!("{key}:toggle")).w_full().min_h(28.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("{summary}, {}", if open { "collapse" } else { "expand" }))
-        .child(el().w(16.0).mr(4.0).center().child(text(if open { "⏷" } else { "⏵" }).font(META).color(t.muted)))
-        .child(text(summary.to_owned()).font(BASE).color(if running { t.secondary } else { t.secondary }).truncate().shrink());
-    if running { head = head.child(el().w(8.0)).child(Spinner::new().size(10.0).color(t.muted).build(k)); }
+        .child(el().w(16.0).mr(4.0).center().child(text(if open { "⏷" } else { "⏵" }).font(META).color(if failed { t.error } else { t.muted })))
+        .child(text(summary.to_owned()).font(BASE).color(if failed { t.error } else { t.secondary }).truncate().shrink());
+    if running { head = head.child(el().w(8.0)).child(Spinner::new().size(10.0).color(if failed { t.error } else { t.muted }).build(k)); }
     let head = head.on_press(move |s: &mut State| s.toggle(&k2));
     let mut c = col().w_full().px(16.0).py(6.0).child(head);
     if open {
@@ -1123,13 +1227,16 @@ fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
     let (a1, a2, a3) = (a.clone(), a.clone(), a.clone());
     let mut buttons = row().gap(8.0)
         .child(Button::new("Allow").variant(ButtonVariant::Contrast).control_size(ControlSize::Small)
-            .on_press(move |s: &mut State| app::reply_approval(s, &a1, "allow", None)).build(k).key(format!("allow-{}", a.id)));
+            .on_press(move |s: &mut State| app::reply_approval(s, &a1, "allow", None)).build(k).key(format!("allow-{}", a.id))
+            .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP));
     if a.grantable {
         buttons = buttons.child(Button::new("Allow for session").variant(ButtonVariant::Outline).control_size(ControlSize::Small)
-            .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", Some("session"))).build(k).key(format!("grant-{}", a.id)));
+            .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", Some("session"))).build(k).key(format!("grant-{}", a.id))
+            .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP));
     }
     buttons = buttons.child(Button::new("Deny").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
-        .on_press(move |s: &mut State| app::reply_approval(s, &a3, "deny", None)).build(k).key(format!("deny-{}", a.id)));
+        .on_press(move |s: &mut State| app::reply_approval(s, &a3, "deny", None)).build(k).key(format!("deny-{}", a.id))
+        .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP));
     let mut card = col().key(format!("approval-{}", a.id)).w_full().gap(10.0).padding(14.0).radius(4.0).fill(t.raised)
         .border(1.0, t.border).border_sides([0.0, 0.0, 0.0, 3.0], t.accent)
         .child(row().gap(8.0).center_y().child(text("◆").font(BASE).color(t.accent)).child(text(title).font(BASE_MED).color(t.text)));
@@ -1184,7 +1291,8 @@ fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> 
     let ready = app::question_ready(s, q);
     card.child(col().key(format!("question-scroll-{}", q.id)).w_full().max_h(320.0).scroll(ScrollSpec::default()).focusable(true).child(questions))
         .child(row().child(Button::new("Answer").variant(ButtonVariant::Contrast).control_size(ControlSize::Small).disabled(!ready)
-        .on_press(move |s: &mut State| app::answer_question(s, &q2)).build(k).key(format!("submit-{}", q.id))))
+        .on_press(move |s: &mut State| app::answer_question(s, &q2)).build(k).key(format!("submit-{}", q.id))
+        .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)))
 }
 
 fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
@@ -1192,9 +1300,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let ses = id.and_then(|id| m.sessions.get(id));
     let busy = id.is_some_and(|id| m.busy(id));
     let empty = s.draft.text.trim().is_empty();
-    let hint = if ses.is_none() { "Message to start a new session" }
-        else if busy { "Type a message… Enter steer · Tab queue · Alt+Enter interrupt" }
-        else { "Type a message…" };
+    let hint = crate::compose::placeholder(s, ses.is_some(), busy);
     let hint = if empty && crate::compose::dictation_listening(s) { "" } else { hint };
     let display_draft = crate::compose::dictation_display(s);
     let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 9).label("Message")
@@ -1243,6 +1349,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let (mic_label, mic_color) = if recording { ("Stop dictation and insert", t.accent) } else { ("Dictate into composer", t.secondary) };
     controls = controls.child(el().key("mic").size(32.0, 32.0).radius(8.0).center().role("button").label(mic_label)
         .fill(if recording { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+        .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
         .child(glyph(&ic::MIC, 17.0, mic_color))
         .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }));
     // A quiet neutral surface in both themes; a draft only tightens it, never turns it black or white.
@@ -1251,11 +1358,13 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let send = if busy && empty {
         el().key("stop").size(40.0, 40.0).radius(10.0).center().role("button").label("Interrupt")
             .fill(quiet).child(el().size(11.0, 11.0).radius(2.0).fill(t.text))
+            .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
             .on_press(|s: &mut State| app::interrupt(s))
     } else {
-        let can = !empty && !s.sending;
+        let can = crate::compose::can_send(s);
         el().key("send").size(40.0, 40.0).radius(10.0).center().role("button").label("Send message").disabled(!can)
             .fill(if can { strong } else { quiet })
+            .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
             .child(glyph(&ic::ARROW_UP, 18.0, t.text))
             .on_press_tx(app::send_prompt)
     };
@@ -1400,4 +1509,58 @@ fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max { return s.to_owned(); }
     let cut: String = s.chars().take(max).collect();
     format!("{cut}… [{} more characters]", s.chars().count() - max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn session(id: &str, parent: Option<&str>, title: &str, updated: f64) -> crate::model::Session {
+        let mut v = json!({"id": id, "project_id": "p1", "title": title, "agent": "build", "model": "m",
+            "status": "idle", "created": 1.0, "updated": updated});
+        if let Some(p) = parent { v["parent_id"] = json!(p); }
+        crate::model::session_of(&v)
+    }
+
+    #[test]
+    fn zero_valued_footer_fields_are_hidden() {
+        assert_eq!(footer_shown("m · 0 tools · 80i · 60o · 0r · 0%c · 0.0s · 12:37"), "m · 80i · 60o · 12:37");
+        assert_eq!(footer_shown("m · 3 tools · 2.0Ki · 50o · 12r · 50%c · 12s"), "m · 3 tools · 2.0Ki · 50o · 12r · 50%c · 12s");
+    }
+
+    #[test]
+    fn child_finished_diagnostics_name_the_child() {
+        let child = session("ses_child", Some("ses_root"), "Write the release notes", 2.0);
+        let m = crate::model::Model {
+            sessions: [(child.id.clone(), child)].into(),
+            ..Default::default()
+        };
+        assert_eq!(diag_with_child_title(&m, "child finished: ses_child"), "child finished: Write the release notes");
+        assert_eq!(diag_with_child_title(&m, "child finished: ses_gone"), "child finished: ses_gone");
+        assert_eq!(diag_with_child_title(&m, "directory changed: /a → /b"), "directory changed: /a → /b");
+    }
+
+    #[test]
+    fn waits_in_the_selected_tree_are_not_elsewhere() {
+        let mut m = crate::model::Model {
+            sessions: [
+                ("ses_sel".to_owned(), session("ses_sel", None, "Selected", 3.0)),
+                ("ses_child".to_owned(), session("ses_child", Some("ses_sel"), "Child", 2.0)),
+                ("ses_other".to_owned(), session("ses_other", None, "Other", 1.0)),
+            ].into(),
+            ..Default::default()
+        };
+        m.view = Some(crate::model::View { session_id: "ses_sel".into(), ..Default::default() });
+        assert!(waiting_elsewhere(&m).is_empty());
+        m.approvals.insert("a1".into(), crate::model::Approval {
+            id: "a1".into(), session_id: "ses_child".into(), tool: "bash".into(), title: None,
+            reason: None, args: json!({}), grantable: false,
+        });
+        assert!(waiting_elsewhere(&m).is_empty(), "a child of the selected session is not elsewhere");
+        m.questions.insert("q1".into(), crate::model::Question {
+            id: "q1".into(), session_id: "ses_other".into(), items: Vec::new(),
+        });
+        assert_eq!(waiting_elsewhere(&m), ["ses_other"]);
+    }
 }

@@ -42,8 +42,12 @@ fn should_animate(s: &State) -> bool {
 }
 
 fn reduced_motion(s: &State) -> bool {
-    s.config
-        .as_ref()
+    s.system_reduced_motion.get() || config_reduced_motion(s.config.as_ref())
+}
+
+/// Settings › Appearance › Animations (`ui.reduced_motion`), read from the config snapshot.
+pub fn config_reduced_motion(config: Option<&Value>) -> bool {
+    config
         .and_then(|c| c.pointer("/values/ui/reduced_motion"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
@@ -71,19 +75,20 @@ pub fn busy_segment(clock: f64, reduced: bool) -> (f32, f32) {
     ((travel as f64 * phase) as f32, SEGMENT)
 }
 
-/// Three stacked blurred rects make the bloom: 18 px tall, wider than the segment by 24 px at
-/// each end, brightest at the core and fading to nothing at the edges. The light theme deepens
+/// Three stacked blurred rects make the bloom: 12 px tall, wider than the segment by 12 px at
+/// each end, brightest at the core and fading to nothing at the edges. It stays inside the
+/// composer's own gutter so the window's bottom edge does not crop it. The light theme deepens
 /// the accent first, because the pastel agent colours otherwise vanish on white.
 fn bloom(accent: rune::Color, light: bool, reduced: bool) -> Vec<El> {
     let colour = if light { accent.mix(rune::Color::BLACK, 0.22) } else { accent };
-    let (outer, mid, inner) = if reduced { (0.10, 0.14, 0.12) } else { (0.18, 0.25, 0.20) };
+    let (outer, mid, inner) = if reduced { (0.08, 0.12, 0.10) } else { (0.14, 0.22, 0.20) };
     vec![
-        el().key("activity-bloom-outer").pin(Some(-24.0), Some(-7.5), Some(-24.0), None)
-            .h(18.0).radius(9.0).fill(colour.alpha(outer)).blur(4.0),
-        el().key("activity-bloom-mid").pin(Some(-18.0), Some(-4.5), Some(-18.0), None)
-            .h(12.0).radius(6.0).fill(colour.alpha(mid)).blur(2.5),
-        el().key("activity-bloom-core").pin(Some(-12.0), Some(-2.5), Some(-12.0), None)
-            .h(8.0).radius(4.0).fill(colour.alpha(inner)).blur(1.5),
+        el().key("activity-bloom-outer").pin(Some(-12.0), Some(-4.5), Some(-12.0), None)
+            .h(12.0).radius(6.0).fill(colour.alpha(outer)).blur(3.0),
+        el().key("activity-bloom-mid").pin(Some(-8.0), Some(-3.0), Some(-8.0), None)
+            .h(8.0).radius(4.0).fill(colour.alpha(mid)).blur(2.0),
+        el().key("activity-bloom-core").pin(Some(-5.0), Some(-1.5), Some(-5.0), None)
+            .h(5.0).radius(2.5).fill(colour.alpha(inner)).blur(1.0),
     ]
 }
 
@@ -131,7 +136,8 @@ pub fn bar(s: &State, id: Option<&str>, agent: &str, t: &Tokens) -> El {
     }
     let tip = tooltip(s, id);
     let mut rows = tip.split('\n');
-    let activity = row().key("activity").w_full().h(10.0).px(21.0).center_y()
+    // 8 px clear of the window's bottom edge, so the bloom's soft skirt is never cropped.
+    let activity = row().key("activity").w_full().h(10.0).mb(8.0).px(21.0).center_y()
         .help(rows.next().unwrap_or_default());
     let activity = rows.fold(activity, |activity, row| activity.help_row(row));
     activity.child(rule)
@@ -235,5 +241,13 @@ mod tests {
         let download = crate::voice::Download { bytes_done: 5_000_000, bytes_total: 10_000_000 };
         assert_eq!(download_label(&download), "Downloading speech model · 50% · 5 MB / 10 MB");
         assert_eq!(download_label(&crate::voice::Download { bytes_done: 0, bytes_total: 0 }), "Downloading speech model …");
+    }
+
+    #[test]
+    fn the_animations_setting_reads_the_config_snapshot() {
+        assert!(config_reduced_motion(Some(&serde_json::json!({"values": {"ui": {"reduced_motion": true}}}))));
+        assert!(!config_reduced_motion(Some(&serde_json::json!({"values": {"ui": {"reduced_motion": false}}}))));
+        assert!(!config_reduced_motion(Some(&serde_json::json!({"values": {}}))));
+        assert!(!config_reduced_motion(None));
     }
 }

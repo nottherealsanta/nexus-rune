@@ -110,6 +110,10 @@ pub fn kit(dark: bool) -> &'static Kit {
         p.bg_accent = t.accent;
         k.ty.ui = TextStyle::new(14.0, 400.0).lh(20.0);
         k.ty.ui_medium = TextStyle::new(14.0, 500.0).lh(20.0);
+        // Anchored overlays (the group menu, pickers) move and recolour on this spring: ~190 ms, no
+        // bounce, so context menus settle rather than overshoot. The kit applies it with `token_motion`,
+        // which does not reach a Dialog's presence fade (see plans/64-rune-client.md).
+        k.motion.overlay = rune::Spring::new(0.19, 0.0);
         k
     })
 }
