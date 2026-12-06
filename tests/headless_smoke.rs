@@ -416,6 +416,22 @@ fn image_timeline_body(path: &str, d: &Deleted) -> Option<String> {
     body(path, d)
 }
 
+/// A non-zero context reading for the composer's usage figure.
+fn composer_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/session/s1/context") => Some(r#"{"used":109396,"window":1000000}"#.into()),
+        _ => body(path, d),
+    }
+}
+
+/// The composer with the viewed session running, for the busy (stop) state.
+fn busy_composer_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/session/s1/context") {
+        return Some(r#"{"used":109396,"window":1000000}"#.into());
+    }
+    body(path, d).map(|s| s.replace(r#""running":[]"#, r#""running":[{"session_id":"s1"}]"#))
+}
+
 /// Kernels, shells and browser tabs in the viewed session's tree, plus one of each from another tree.
 fn resources_body(path: &str, d: &Deleted) -> Option<String> {
     let keep = |mut items: Vec<serde_json::Value>| {
@@ -427,7 +443,7 @@ fn resources_body(path: &str, d: &Deleted) -> Option<String> {
         Some("/api/snapshot") => Some(format!(
             r#"{{"watermark":{{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0}},
                 "projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}}],
-                "sessions":[{SESSION},{{"id":"s2","project_id":"p1","title":"Scout child","agent":"scout","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":41.0,"updated":49.0,"archived":false,"parent_id":"s1","parent_call_id":"call1","directory":"/tmp/nexus-rune-smoke"}}],"running":[],"approvals":[],"questions":[]}}"#)),
+                "sessions":[{SESSION},{{"id":"s2","project_id":"p1","title":"Scout child","agent":"scout","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":41.0,"updated":49.0,"archived":false,"parent_id":"s1","parent_call_id":"call1","directory":"/tmp/nexus-rune-smoke"}},{{"id":"s4","project_id":"p1","title":"Done child","agent":"quick","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":51.0,"updated":59.0,"archived":false,"parent_id":"s1","parent_call_id":"call2","directory":"/tmp/nexus-rune-smoke"}}],"running":[],"approvals":[],"questions":[]}}"#)),
         Some("/api/kernel") => Some(serde_json::json!(keep(vec![
             serde_json::json!({"id":"k1","created_by":"s1","users":["s1"],"busy":false,"cell_count":2,"created":1.0,
              "variables":[{"name":"x","type":"int","repr":"1"}]}),
@@ -1251,7 +1267,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -2904,6 +2920,59 @@ fn rect(r: &Run, key: &str) -> [f64; 4] {
     [v[0], v[1], v[2], v[3]]
 }
 
+fn element<'a>(r: &'a Run, key: &str) -> &'a serde_json::Value {
+    r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key)).unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn inside(r: &[f64; 4], e: &serde_json::Value) -> bool {
+    e["rect"].as_array().is_some_and(|v| {
+        let [x, y, w, h]: [f64; 4] = v.iter().map(|n| n.as_f64().unwrap()).collect::<Vec<_>>().try_into().unwrap();
+        x >= r[0] && y >= r[1] && x + w <= r[0] + r[2] && y + h <= r[1] + r[3]
+    })
+}
+
+#[test]
+fn the_composer_row_orders_agent_model_provider_effort_then_usage_mic_and_send() {
+    let r = run_client("composer-row", "1200x800", Some("s1"), None, "3.2");
+    let keys = ["agent", "model", "provider", "effort", "usage", "mic", "send"];
+    let xs: Vec<f64> = keys.iter().map(|k| rect(&r, k)[0]).collect();
+    assert!(xs.windows(2).all(|w| w[0] < w[1]), "row order {keys:?} is {xs:?}");
+    let card = rect(&r, "composer-card");
+    let plus = r.elements.iter().any(|e| {
+        inside(&card, e)
+            && (e["text"].as_str() == Some("+")
+                || e["label"].as_str().is_some_and(|l| {
+                    let l = l.to_ascii_lowercase();
+                    l.contains("attach") || l == "add"
+                }))
+    });
+    assert!(!plus, "the composer has a + button");
+    let send = element(&r, "send");
+    let b = send["rect"].as_array().unwrap();
+    assert_eq!((b[2].as_f64(), b[3].as_f64()), (Some(40.0), Some(40.0)), "send is 40×40: {}", send["rect"]);
+    assert_eq!(send["radius"], 10.0, "send radius");
+}
+
+#[test]
+fn the_send_button_is_muted_empty_and_strong_with_text() {
+    let empty = run_client("composer-empty", "1200x800", Some("s1"), None, "3.2");
+    let typed = run_client("composer-text", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.6,"type":"type","text":"Build the new composer"}]"#), "3.2");
+    let (a, b) = (element(&empty, "send"), element(&typed, "send"));
+    assert_ne!(a["fill"], b["fill"], "empty and text sends share a fill: {} / {}", a["fill"], b["fill"]);
+    assert!(typed.texts().iter().any(|t| t.contains("Build the new composer")), "{:?}", typed.texts());
+    let busy = run_client("busy-composer-empty", "1200x800", Some("s1"), None, "3.2");
+    assert!(busy.keyed("stop") && !busy.keyed("send"), "busy keeps the stop button: {:?}", busy.texts());
+    assert!(busy.texts().iter().any(|t| t.starts_with("Working")), "{:?}", busy.texts());
+}
+
+#[test]
+fn a_pasted_image_shows_its_tag_in_the_draft() {
+    let r = run_client("images-tag", "1200x800", Some("s1"), None, "2.4");
+    assert!(r.keyed("attachments"), "the image did not attach");
+    assert!(r.texts().iter().any(|t| t.contains("[Image A]") && t.contains("[Image B]")), "no tags in the draft: {:?}", r.texts());
+}
+
 #[test]
 fn pasted_images_show_markers_in_the_draft_and_removal_renames_the_rest() {
     let sent = |name: &str, script: &str| {
@@ -2921,19 +2990,22 @@ fn pasted_images_show_markers_in_the_draft_and_removal_renames_the_rest() {
 fn location_chips_are_vertically_centred_on_the_line() {
     let r = run_client("resource-centre", "1200x800", Some("s1"), None, "3.5");
     let place = rect(&r, "place");
-    for key in ["location-resources", "location-background-shell", "location-browser-tabs", "location-subagents"] {
+    for key in ["location-resources", "location-background-shell", "location-browser-tabs", "location-subagents", "location-shell"] {
         let c = rect(&r, key);
-        let (chip_mid, line_mid) = (c[1] + c[3] / 2.0, place[1] + place[3] / 2.0);
+        let label = rect(&r, &format!("{key}-text"));
+        let (chip_mid, line_mid, text_mid) = (c[1] + c[3] / 2.0, place[1] + place[3] / 2.0, label[1] + label[3] / 2.0);
         assert!((chip_mid - line_mid).abs() <= 1.0, "{key} centre {chip_mid} vs line {line_mid}");
+        assert!((text_mid - chip_mid).abs() <= 1.0, "{key} text centre {text_mid} vs chip {chip_mid}");
     }
 }
 
 #[test]
 fn the_subagents_chip_counts_children_and_opens_the_list() {
     let r = run_client("resource-subagents", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"}]"#), "3.5");
-    assert!(r.texts().iter().any(|x| *x == "1 subagent"), "{:?}", r.texts());
-    assert!(r.keyed("resource-subagent-s2"), "the child is not listed");
-    assert!(r.texts().iter().any(|x| x.starts_with("Subagents (1)")));
+    assert!(r.texts().iter().any(|x| *x == "2 subagents"), "{:?}", r.texts());
+    assert!(r.keyed("resource-subagent-s2") && r.keyed("resource-subagent-s4"), "a child is not listed");
+    assert!(r.texts().iter().any(|x| x.contains("Done child")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.starts_with("Subagents (2)")));
     let r = run_client("resource-subagents-open", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"},{"t":2.6,"type":"tap","key":"resource-subagent-s2"}]"#), "4");
     assert!(!r.keyed("resources-list"), "the list stays open");
     assert!(r.texts().iter().any(|x| *x == "Scout child"), "the child did not open: {:?}", r.texts());
