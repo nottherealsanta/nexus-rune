@@ -102,6 +102,10 @@ pub struct State {
     /// The first read is in flight; a later failure leaves the last snapshot in `usage`.
     pub usage_loading: bool,
     pub usage_error: Option<String>,
+    /// The `/btw` side question, while its live modal is open.
+    pub btw: Option<crate::btw::Btw>,
+    /// The Automations list (`automations.open`): its data, selection and delete confirmation.
+    pub automations: crate::automations::Automations,
     pub voice: crate::voice::Voice,
     pub dictation_fx: crate::compose::DictationFx,
     pub system_reduced_motion: std::cell::Cell<bool>,
@@ -268,6 +272,8 @@ impl State {
             usage_open: false,
             usage_loading: false,
             usage_error: None,
+            btw: None,
+            automations: Default::default(),
             voice: Default::default(),
             dictation_fx: Default::default(),
             system_reduced_motion: std::cell::Cell::new(false),
@@ -442,6 +448,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::onboarding::poll(s);
     crate::manager::poll(s);
     crate::recorder::poll(s);
+    crate::btw::poll(s, fmt::now());
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     let n = fmt::now();
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
@@ -546,6 +553,8 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::phone::manager_event(s, &v);
             crate::manager::event(s, &v);
             crate::recorder::event(s, &v);
+            crate::btw::event(s, &v);
+            crate::automations::event(s, &v);
             if ty.starts_with("input.") { if let Some(o) = owner.map(str::to_owned) { crate::compose::load_inputs(s, &o); } }
             // Follow the end of the timeline while the open session works.
             if stuck.is_some() { tx.scroll_to_bottom("timeline"); }
@@ -1104,6 +1113,7 @@ fn leader_allowed(s: &State) -> bool {
         && s.palette.is_none() && s.switcher.is_none() && s.turn_picker.is_none() && s.picker.is_none()
         && s.inspector.is_none() && s.projects_overview.is_none() && !s.resources.open
         && s.row_menu.is_none() && !s.usage_open && !s.onboarding.open && s.image_edit.is_none()
+        && s.btw.is_none() && !s.automations.open
         && !s.recorder.open && s.manager_ui.consent.is_none() && !s.manager_ui.open
         && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
         && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
@@ -1114,6 +1124,9 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ptt_key_down(s, ev, tx) { return true; }
     // The usage popup is the top layer: Escape and `r` belong to it while it is open.
     if crate::usage_ui::key(s, ev) { return true; }
+    // The `/btw` listener and the Automations list own their modal's keys.
+    if crate::btw::key(s, ev) { return true; }
+    if crate::automations::key(s, ev) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
         if s.projects_overview.take().is_some() { return true; }
@@ -1161,6 +1174,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let modal = s.centre != Centre::Session || s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some()
         || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
+        || s.btw.is_some() || s.automations.open
         || s.recorder.open || s.worktree_info.is_some();
     if !modal && tx.focused().is_none() && !tx.text_focused() && crate::commands::dispatch_context_key(s, "timeline", ev, tx) { return true; }
     crate::commands::dispatch_key(s, ev, tx)

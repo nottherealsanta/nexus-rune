@@ -78,6 +78,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     }
     let mut layer = Vec::new();
     crate::timeline_images::dialog(s, k, &mut layer);
+    crate::btw::dialog(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, bottom), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     rune_kit::root(base, layer)

@@ -1083,6 +1083,7 @@ fn run_slash(s: &mut State, raw: &str, tx: &mut Tx) -> bool {
                 net::send(&s.handle, "PATCH", format!("/api/session/{sid}"), Some(json!({"title": arg})), |s: &mut State, r, _| { if let Err(e) = r { s.notice = Some(e); } });
             }
         }
+        "session.btw" if !arg.is_empty() => crate::btw::start(s, arg),
         _ => commands::run(s, id, tx),
     }
     true

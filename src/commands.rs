@@ -159,7 +159,7 @@ fn term(s: &State, t: &str) -> bool {
         "waiting.question" => ses.is_some_and(|x| m.questions.values().any(|q| m.in_tree(&q.session_id, &x.id))),
         "connection.lost" => s.conn != crate::model::Conn::Live,
         "view.settings" => s.centre == Centre::Settings,
-        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some(),
+        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.btw.is_some() || s.automations.open,
         "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
         "layout.tab_active" => s.layout.focused().active.is_some(),
@@ -236,7 +236,7 @@ const IMPLEMENTED: &[&str] = &[
     "file.open_editor", "file.open_external", "file.insert_mention", "files.open_system", "files.open_location",
     "files.new_file", "files.new_folder", "files.rename", "files.delete", "files.toggle_ignored", "files.root_toggle",
     "layout.open_to_side",
-    "session.resources", "session.subagents",
+    "session.resources", "session.subagents", "session.btw", "automations.open",
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
     "layout.join_right", "layout.join_down",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
@@ -246,7 +246,7 @@ const IMPLEMENTED: &[&str] = &[
     "manager.send", "manager.listen_cancel", "manager.stop",
     "manager.details_up", "manager.details_down", "manager.field_send", "manager.card_mic",
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "app.usage", "voice.dictate",
-    "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
+        "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "git.stage", "git.unstage", "git.open_diff",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
@@ -398,6 +398,8 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "session.copy_id" => if let Some(id) = sel { tx.copy(id) },
         "session.resources" => crate::resources::open(s, crate::resources::Kind::All),
         "session.subagents" => crate::resources::open(s, crate::resources::Kind::Subagents),
+        "session.btw" => s.notice = Some("Usage: /btw your question".into()),
+        "automations.open" => crate::automations::open(s),
         "session.interrupt" => app::interrupt(s),
         "session.speak" => if let Some(id) = sel.clone() { crate::voice::speak_answer(s, &id) },
         "session.speak_stop" => crate::voice::stop_speaking(s),
@@ -501,7 +503,11 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             }));
             if let Some(t) = text { tx.copy(t); }
         }
-        "overlay.close" => { s.palette = None; s.switcher = None; s.picker = None; }
+        "overlay.close" => {
+            if s.btw.is_some() { crate::btw::close(s); }
+            else if s.automations.open { crate::automations::close(s); }
+            else { s.palette = None; s.switcher = None; s.picker = None; }
+        }
         "turn.unfold_all" => { s.folded.clear(); s.ui_version += 1; }
         "turn.load_older" => app::load_older(s),
         "turn.fold_all_but_last" => {
