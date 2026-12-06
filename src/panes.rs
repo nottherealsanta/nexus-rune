@@ -139,6 +139,7 @@ pub fn switcher(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     for (i, r) in rows.iter().enumerate() {
         let glyph = if m.attention(&r.id) { text("◆").font(BASE).color(t.accent) }
             else if m.busy(&r.id) { Spinner::new().size(11.0).color(t.text).build(k) }
+            else if m.failed.contains(&r.id) { text("●").font(BASE).color(t.error) }
             else if m.unread.contains(&r.id) { text("●").font(BASE).color(t.info) }
             else { text("·").font(BASE).color(t.muted) };
         let id = r.id.clone();

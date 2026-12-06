@@ -41,6 +41,18 @@ fn icon_button(i: &'static rune::Icon, label: &'static str, t: &Tokens) -> El {
         .child(rune::icon(i, 14.0).color(t.muted))
 }
 
+/// The toolbar's status texts: a notice and an error together (NSH's terminal banners), then the
+/// read-only hint.
+pub fn banners(term: &crate::terminal::Term, t: &Tokens) -> Vec<El> {
+    let mut out = Vec::new();
+    if let Some(notice) = &term.notice { out.push(text(notice.clone()).font(META).color(t.warning).truncate().shrink().min_w(0.0).max_w(260.0).key("terminal-notice")); }
+    if let Some(error) = &term.error { out.push(text(error.clone()).font(META).color(t.error).truncate().shrink().min_w(0.0).max_w(260.0).key("terminal-error")); }
+    if term.running() && term.live && !term.controlled {
+        out.push(text("Read-only. Take control to type.").font(META).color(t.warning).truncate().shrink().min_w(0.0).max_w(260.0).key("note"));
+    }
+    out
+}
+
 pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     let Some(term) = s.terms.items.get(id) else {
         return col().grow(1.0).w_full().items_center().justify_center().child(text("Opening terminal...").font(BASE).color(t.muted));
@@ -52,18 +64,18 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     let mut bar = row().key("bar").w_full().min_h(36.0).px(12.0).gap(4.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border);
     match &term.rename {
         Some(edit) => {
-            let (sid, sid2) = (id.to_owned(), id.to_owned());
+            let (sid, sid2, sid3, cid) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
             bar = bar.child(TextInput::new(edit).label("Terminal name").text_style(BASE)
                 .on_edit(move |s: &mut State| s.terms.items.get_mut(&sid).and_then(|t| t.rename.as_mut()).expect("rename open"))
                 .on_submit(move |s: &mut State, _| terminal::commit_rename(s, &sid2))
                 .build(k).key(format!("{key}-rename")).grow(1.0).min_w(0.0));
+            bar = bar.child(button("[Rename]", t).key("rename-ok").on_press(move |s: &mut State| terminal::commit_rename(s, &sid3)));
+            bar = bar.child(button("[Cancel]", t).key("rename-cancel").on_press(move |s: &mut State| terminal::cancel_rename(s, &cid)));
         }
         None => bar = bar.child(text(format!("{}{status}", term.name)).font(META).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("title")),
     }
-    // One line in the toolbar: a notice or error must not push the screen down (the pane's size is the PTY's).
-    let note = term.error.as_ref().map(|e| (e.clone(), t.error)).or_else(|| term.notice.as_ref().map(|n| (n.clone(), t.warning)))
-        .or_else(|| (term.running() && term.live && !term.controlled).then(|| ("Read-only. Take control to type.".to_owned(), t.warning)));
-    if let Some((msg, color)) = note { bar = bar.child(text(msg).font(META).color(color).truncate().shrink().min_w(0.0).max_w(520.0).key("note")); }
+    // NSH shows a notice and an error together; both stay on the toolbar line so the PTY's size is unchanged.
+    for banner in banners(term, t) { bar = bar.child(banner); }
     let (rid, cid, yid) = (id.to_owned(), id.to_owned(), id.to_owned());
     bar = bar.child(icon_button(&ic::EDIT, "Rename terminal", t).key("rename").on_press_tx(move |s: &mut State, tx: &mut Tx| terminal::begin_rename(s, &rid, tx)));
     if term.running() {
@@ -117,6 +129,18 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notice_and_an_error_are_shown_together_with_the_read_only_hint() {
+        let mut term = crate::terminal::Term::new("Terminal");
+        term.notice = Some("Copied selection".into());
+        term.error = Some("rename failed".into());
+        term.live = true;
+        let t = crate::theme::tokens(true);
+        let rows = banners(&term, &t);
+        let keys: Vec<&str> = rows.iter().filter_map(|e| e.key_ref()).collect();
+        assert_eq!(keys, ["terminal-notice", "terminal-error", "note"]);
+    }
 
     #[test]
     fn the_probe_turns_a_laid_out_row_into_a_cell_width() {

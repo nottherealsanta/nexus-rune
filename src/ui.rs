@@ -77,6 +77,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::inspector_ui::dialog(s, k, t, &mut layer);
     crate::settings::dialog(s, k, t, h, &mut layer);
     crate::manager_ui::stage(s, k, t, (w, h), &mut layer);
+    crate::manager_ui::context_dialog(s, k, t, &mut layer);
     crate::recorder_ui::stage(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, h), &mut layer);
     crate::timeline_menu::view(s, t, (w, h), &mut layer);
@@ -1692,9 +1693,23 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
                 .child(text(if effort.is_empty() { "default".to_owned() } else { effort }).font(BASE).color(t.secondary).truncate().shrink().min_w(0.0))
                 .child(chevron(t))).key("effort"));
     let mut controls = row().w_full().min_h(40.0).center_y().gap(10.0).child(selectors.key("selectors"));
-    if let Some((used, window)) = id.and_then(|id| s.context.get(id)).filter(|c| c.0 > 0) {
-        let pct = if window > &0 { format!(" · {}%", (100.0 * *used as f64 / *window as f64).round()) } else { String::new() };
-        controls = controls.child(text(format!("{}{pct}", fmt::count(*used))).font(BASE.features("'tnum' 1")).color(t.muted).px(2.0).key("usage"));
+    let usage = match id {
+        Some(id) => s.context.get(id).filter(|c| c.0 > 0).map(|&(used, window)| (used, window, s.context_exact.get(id).copied().unwrap_or(true))),
+        None => s.draft_ctx.answer.as_ref().and_then(|a| a.get("used").and_then(Value::as_u64)).filter(|used| *used > 0)
+            .map(|used| (used, s.draft_ctx.answer.as_ref().and_then(|a| a.get("window").and_then(Value::as_u64)).unwrap_or(0), false)),
+    };
+    if let Some((used, window, exact)) = usage {
+        let pct = if window > 0 { format!(" · {}%", (100.0 * used as f64 / window as f64).round()) } else { String::new() };
+        let label = format!("{}{}{pct}", if exact { "" } else { "~" }, fmt::count(used));
+        let mut meter = el().key("composer-meter").px(2.0).h(28.0).center_y().role("button").label(label.clone())
+            .child(text(label).font(BASE.features("'tnum' 1")).color(t.muted).key("usage"));
+        // The hover card explains occupancy, the price tiers and the session's totals (NSH's usageLines).
+        let lines = crate::composer_usage::lines(s, id);
+        if let Some(first) = lines.first() {
+            meter = meter.help(first.clone()).help_above();
+            for line in &lines[1..] { meter = meter.help_row(line.clone()); }
+        }
+        controls = controls.child(meter);
     }
     // Dictation: press to record, press again to stop and insert the transcript.
     let recording = s.voice.recording.is_some();
@@ -1725,6 +1740,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let mut card = col().w_full().px(18.0).pt(14.0).pb(12.0).radius(14.0).fill(t.card).border(1.0, t.border);
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
     if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
+    if let Some(status) = crate::compose::dictation_status(s, t) { card = card.child(status); }
     card = card.child(area);
     card = card.child(el().h(8.0)).child(controls);
     #[cfg(not(target_arch = "wasm32"))]

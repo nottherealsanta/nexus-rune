@@ -10,6 +10,8 @@ use crate::net;
 
 pub struct ManagerUi {
     pub open: bool,
+    /// `manager.context`'s read-only debug text (Core formats it).
+    pub context: Option<ManagerContext>,
     pub field: TextEdit,
     pub field_focused: bool,
     pub details_scroll: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
@@ -53,7 +55,7 @@ pub struct ManagerUi {
 impl Default for ManagerUi {
     fn default() -> Self {
         ManagerUi {
-            open: false, field: TextEdit::new(""), field_focused: false, details_scroll: Default::default(), busy: false, call: None, phase: String::new(),
+            open: false, context: None, field: TextEdit::new(""), field_focused: false, details_scroll: Default::default(), busy: false, call: None, phase: String::new(),
             caption: String::new(), caption_user: false, error: None, card: None, consent: None,
             waiting_text: None, waiting_source: "typed", notice: None, client: String::new(), voice_enabled: true,
             audio_requested: false, live: false, voice_connecting: false, muted: false, listening: false,
@@ -63,6 +65,9 @@ impl Default for ManagerUi {
         }
     }
 }
+
+#[derive(Clone, Debug, Default)]
+pub struct ManagerContext { pub title: String, pub text: String }
 
 pub const VOICE_UNAVAILABLE: &str = "Voice isn't set up. Type instead, or set it up in Settings › Dictation.";
 
@@ -731,6 +736,7 @@ pub fn command(s: &mut State, id: &str, tx: &mut Tx) -> bool {
             tx.scroll_to_y("manager-details", next);
             true
         }
+        "manager.context" => { open_context(s); true }
         "manager.field_send" => { if s.manager_ui.listening { send_listening(s); } else { say(s); } true }
         "manager.card_mic" => { talk(s); true }
         "manager.header" => { toggle(s); true }
@@ -742,6 +748,22 @@ pub fn command(s: &mut State, id: &str, tx: &mut Tx) -> bool {
         }
         _ => false,
     }
+}
+
+/// `manager.context`: Core's formatted hidden context (episodes, recap, state deltas and log) in a
+/// read-only debug modal. Not a timeline and not a chat (docs/manager.md).
+pub fn open_context(s: &mut State) {
+    if s.conn != crate::model::Conn::Live { s.notice = Some("Core is not connected: the Manager is unavailable.".into()); return; }
+    net::send(&s.handle, "GET", "/api/manager/context", None, |s: &mut State, r, _| match r {
+        Ok(v) => {
+            s.manager_ui.context = Some(ManagerContext {
+                title: v["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("Manager context").to_owned(),
+                text: v["document"].as_str().filter(|t| !t.is_empty()).unwrap_or("The Manager has no context yet.").to_owned(),
+            });
+            s.model.bump();
+        }
+        Err(e) => s.notice = Some(e),
+    });
 }
 
 /// `via Manager` for a timeline message's origin (the rows render it for every non-user origin).

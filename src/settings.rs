@@ -486,6 +486,14 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         .child(text(status).font(BASE).color(t.secondary));
     if let Some(note) = p["note"].as_str() { c = c.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
     if let Some(msg) = login.and_then(|v| v["message"].as_str()) { c = c.child(text(msg.to_owned()).font(META).color(t.secondary).wrap()); }
+    if pending {
+        let has_link = login.and_then(|v| v["verification_uri"].as_str()).is_some();
+        let has_code = login.and_then(|v| v["user_code"].as_str()).is_some();
+        if has_link { c = c.child(text(if has_code { "Open the link and enter the code below." } else { "Open the link to sign in." }).font(META).color(t.muted).wrap()); }
+        if !has_link && !has_code {
+            if let Some(msg) = login.and_then(|v| v["message"].as_str()) { c = c.child(text(msg.to_owned()).font(META).color(t.muted).wrap()); }
+        }
+    }
     if let Some(url) = login.filter(|_| pending).and_then(|v| v["verification_uri"].as_str()) {
         let url = url.to_owned();
         let open = url.clone();
@@ -497,6 +505,7 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         let copy = code.clone();
         c = c.child(row().gap(8.0).child(text(format!("Code: {code}")).font(BASE_MED).color(t.text))
             .child(el().role("button").label("Copy code").child(text("Copy").font(BASE).color(t.text)).on_press_tx(move |_: &mut State, tx: &mut Tx| tx.copy(copy.clone()))));
+        c = c.child(text("Waiting for authorization…").font(META).color(t.muted));
     }
     if pending || p["connected"] == true {
         if p["connected"] == true && p["key_source"].as_str() == Some("env") {

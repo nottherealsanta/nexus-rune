@@ -348,6 +348,7 @@ mod tests {
                 input_cost: None,
                 output_cost: None,
                 cache_read_cost: None,
+                tiers: Vec::new(),
             },
         );
         s.catalog.insert(
@@ -361,6 +362,7 @@ mod tests {
                 input_cost: None,
                 output_cost: None,
                 cache_read_cost: None,
+                tiers: Vec::new(),
             },
         );
         s.draft_choice.model = "codex/gpt-6".into();
