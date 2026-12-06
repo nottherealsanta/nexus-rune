@@ -4,8 +4,8 @@
 
 use std::sync::OnceLock;
 
-use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Dialog, Kit, TextInput};
+use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Transition, Tx, col, el, row, text};
+use rune_kit::{Dialog, Kit, ScrollBar, TextInput};
 use serde_json::{Value, json};
 
 use crate::app::{self, Centre, LeftTab, State};
@@ -609,6 +609,7 @@ fn filtered_turns(s: &State) -> Vec<TurnChoice> {
 
 pub fn open_turn_picker(s: &mut State, tx: &mut Tx) {
     s.turn_picker = Some(TurnPicker { query: TextEdit::new(""), idx: 0 });
+    tx.instant();
     tx.focus("turn-picker-input", false);
 }
 
@@ -619,6 +620,7 @@ fn choose_turn(s: &mut State, key: Option<String>, tx: &mut Tx) {
         rows.get(p.idx.min(rows.len().saturating_sub(1))).map(|r| r.key.clone())
     });
     s.turn_picker = None;
+    tx.instant();
     if let (Some(key), Some(sid)) = (key, s.model.selected().map(str::to_owned)) {
         s.turn_cursor.insert(sid, key.clone());
         tx.scroll_into_view_in("timeline", key);
@@ -631,9 +633,23 @@ fn turn_picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match ev.key {
         Key::Down => { p.idx = (p.idx + 1).min(n.saturating_sub(1)); true }
         Key::Up => { p.idx = p.idx.saturating_sub(1); true }
-        Key::Escape => { s.turn_picker = None; true }
+        Key::Escape => { s.turn_picker = None; tx.instant(); true }
         Key::Enter => { choose_turn(s, None, tx); true }
         _ => false,
+    }
+}
+
+const PALETTE_HEIGHT: f32 = 440.0;
+const PALETTE_TOP_OFFSET_Y: f32 = -130.0;
+
+fn instant_palette_dialog(layer: &mut Vec<El>, start: usize, offset_y: f32) {
+    for item in layer.iter_mut().skip(start) {
+        let taken = std::mem::replace(item, el());
+        *item = taken
+            .transition(Transition::none())
+            .instant_changes()
+            .instant_entrances()
+            .offset(0.0, offset_y);
     }
 }
 
@@ -662,13 +678,15 @@ pub fn turn_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let footer = row().w_full().px(16.0).py(10.0).justify_between()
         .child(text("↑↓ move · enter jump · esc close").font(META).color(t.muted))
         .child(text(format!("{} turns", rows.len())).font(META).color(t.muted));
-    Dialog::new("turn-picker", "Go to turn").open(true).width(600.0).fit()
+    let start = layer.len();
+    Dialog::new("turn-picker", "Go to turn").open(true).width(600.0).height(PALETTE_HEIGHT)
         .on_close(|s: &mut State| s.turn_picker = None)
-        .child(col().w_full().px(16.0).gap(8.0)
+        .child(col().w_full().px(16.0).gap(8.0).grow(1.0).shrink().min_h(0.0)
             .child(col().w_full().h(40.0).justify_center().border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(input))
-            .child(col().w_full().max_h(420.0).scroll(ScrollSpec::default()).child(list)))
+            .child(col().w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec::default()).child(list).scroll_bar_styled(crate::theme::scroll_style(t))))
         .footer(footer)
         .build(k, layer);
+    instant_palette_dialog(layer, start, PALETTE_TOP_OFFSET_Y);
 }
 
 // ------------------------------------------------------------------------------------------- palette
@@ -680,6 +698,7 @@ pub struct Palette {
 
 pub fn open_palette(s: &mut State, tx: &mut Tx) {
     s.palette = Some(Palette { query: TextEdit::new(""), idx: 0 });
+    tx.instant();
     tx.focus("palette-input", false);
 }
 
@@ -698,11 +717,12 @@ fn palette_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match ev.key {
         Key::Down => { p.idx = (p.idx + 1).min(n.saturating_sub(1)); true }
         Key::Up => { p.idx = p.idx.saturating_sub(1); true }
-        Key::Escape => { s.palette = None; true }
+        Key::Escape => { s.palette = None; tx.instant(); true }
         Key::Enter => {
             let idx = p.idx;
             let id = palette_rows(s).get(idx).filter(|(_, a)| a.is_ok()).map(|(c, _)| c.id.clone());
             s.palette = None;
+            tx.instant();
             if let Some(id) = id { run(s, &id, tx); }
             true
         }
@@ -720,6 +740,9 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .on_key(palette_key)
         .build(k).key("palette-input").w_full();
     let mut list = col().w_full().gap(1.0);
+    if rows.is_empty() {
+        list = list.child(text("No commands match.").font(BASE).color(t.secondary).py(12.0).key("none"));
+    }
     for (i, (c, avail)) in rows.iter().enumerate() {
         let id = c.id.clone();
         let mut line = row().key(c.id.clone()).w_full().min_h(30.0).px(12.0).gap(8.0).center_y().radius(3.0).role("button").label(c.title.clone())
@@ -728,19 +751,21 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             Ok(()) => if let Some(kl) = &c.key { line = line.child(text(key_label(kl)).font(META).color(t.muted)); },
             Err(why) => line = line.child(text(why.clone()).font(META).color(t.faint).truncate().max_w(260.0)),
         }
-        if avail.is_ok() { line = line.on_press_tx(move |s: &mut State, tx: &mut Tx| { s.palette = None; run(s, &id, tx); }); }
+        if avail.is_ok() { line = line.on_press_tx(move |s: &mut State, tx: &mut Tx| { s.palette = None; tx.instant(); run(s, &id, tx); }); }
         list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
     let footer = row().w_full().px(16.0).py(10.0).justify_between()
         .child(text("↑↓ move · enter run · esc close").font(META).color(t.muted))
         .child(text(format!("{} commands", rows.len())).font(META).color(t.muted));
-    Dialog::new("palette", "Command palette").open(true).width(620.0).fit()
+    let start = layer.len();
+    Dialog::new("palette", "Command palette").open(true).width(620.0).height(PALETTE_HEIGHT)
         .on_close(|s: &mut State| s.palette = None)
-        .child(col().w_full().px(16.0).gap(8.0)
+        .child(col().w_full().px(16.0).gap(8.0).grow(1.0).shrink().min_h(0.0)
             .child(col().w_full().h(40.0).justify_center().border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(input))
-            .child(col().w_full().max_h(420.0).scroll(ScrollSpec::default()).child(list)))
+            .child(col().w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec::default()).child(list).scroll_bar_styled(crate::theme::scroll_style(t))))
         .footer(footer)
         .build(k, layer);
+    instant_palette_dialog(layer, start, PALETTE_TOP_OFFSET_Y);
 }
 
 // -------------------------------------------------------------------------------- rename / confirm

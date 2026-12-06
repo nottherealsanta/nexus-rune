@@ -273,6 +273,7 @@ pub struct Git {
     pub worktrees: Vec<(String, String)>,
     pub worktree_picker: bool,
     pub data: Option<Result<(String, String, Vec<GitChange>), String>>,
+    pub error_raw_open: bool,
     pub open: HashSet<String>,
     /// The checkout's branches and the remote a first push would set as upstream (`GET …/git`).
     pub branches: Vec<crate::git_actions::Branch>,
@@ -335,11 +336,37 @@ pub fn load_git(s: &mut State) {
     });
 }
 
+fn git_error_view(s: &State, e: &str, t: &Tokens) -> El {
+    let not_repo = e.to_ascii_lowercase().contains("not a git repository")
+        || e.to_ascii_lowercase().contains("not inside a git repository");
+    let mut box_ = col().w_full().px(8.0).gap(6.0).key("error");
+    if not_repo {
+        box_ = box_.child(text("Not a Git repository").font(BASE).color(t.secondary).key("not-repo"));
+    } else {
+        box_ = box_.child(text("Could not read Git status").font(BASE).color(t.secondary).key("git-error-summary"));
+    }
+    let arrow = if s.git.error_raw_open { "▾" } else { "▸" };
+    box_ = box_.child(
+        row().key("git-error-details-toggle").h(24.0).px(6.0).gap(6.0).center_y().radius(3.0).hover_fill(t.hover)
+            .role("button").label("Show details")
+            .child(text(arrow).font(META).color(t.muted))
+            .child(text("Details").font(META).color(t.muted))
+            .on_press(|s: &mut State| s.git.error_raw_open = !s.git.error_raw_open),
+    );
+    if s.git.error_raw_open {
+        box_ = box_.child(
+            col().key("git-error-raw").w_full().padding(8.0).radius(3.0).fill(t.panel).border(1.0, t.border)
+                .child(text(e.to_owned()).font(META).color(t.muted).wrap().selectable(true)),
+        );
+    }
+    box_
+}
+
 pub fn git_pane(s: &State, t: &Tokens) -> El {
     let mut c = col().w_full().padding(8.0).child(text("Git").font(BASE_MED).color(t.text).px(8.0).pb(8.0).key("title"));
     match s.git.data.as_ref().filter(|_| s.git.project == s.project) {
         None => c = c.child(text("Reading Git…").font(BASE).color(t.secondary).px(8.0).key("loading")),
-        Some(Err(e)) => c = c.child(text(e.clone()).font(BASE).color(t.secondary).px(8.0).wrap().key("error")),
+        Some(Err(e)) => c = c.child(git_error_view(s, e, t)),
         Some(Ok((worktree, branch, changes))) => {
             let folder = worktree.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
             let act = |label: &'static str, id: &'static str| el().key(id).h(24.0).px(8.0).radius(3.0).center().hover_fill(t.hover).role("button").label(label).help(label)

@@ -6,7 +6,7 @@
 //! the provider error, plus the snapshot's age.
 
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Dialog, Kit, ScrollBar};
+use rune_kit::{Button, ButtonVariant, Dialog, Kit, ScrollBar};
 use serde_json::Value;
 
 use crate::app::{self, State};
@@ -321,6 +321,21 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
                     };
                     let color = if n.starts_with("Could not read the limits:") { t.error } else { t.muted };
                     c = c.child(text(n.clone()).font(META).color(color).wrap().key(key));
+                    if n == EMPTY {
+                        c = c.child(
+                            row().key("usage-open-settings-row").pt(4.0).child(
+                                Button::new("Open Settings")
+                                    .variant(ButtonVariant::Contrast)
+                                    .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                                        s.usage_open = false;
+                                        tx.instant();
+                                        app::toggle_settings(s, Some("providers"));
+                                    })
+                                    .build(k)
+                                    .key("usage-open-settings"),
+                            ),
+                        );
+                    }
                 }
             }
         }

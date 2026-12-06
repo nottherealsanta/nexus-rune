@@ -650,6 +650,22 @@ fn usage_error_body(path: &str, d: &Deleted) -> Option<String> {
     if path.split('?').next() == Some("/api/usage") { None } else { usage_body(path, d) }
 }
 
+fn usage_empty_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/usage") {
+        Some(r#"{"fetched":1000.0,"providers":[]}"#.into())
+    } else {
+        body(path, d)
+    }
+}
+
+fn git_not_repo_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/project/p1/git") {
+        None
+    } else {
+        body(path, d)
+    }
+}
+
 fn agent_settings_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","effort":"high","builtin":true}],"problems":[]}"#.into()),
@@ -966,6 +982,11 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     }
     if path.starts_with("/api/event") {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"stream-smoke\"}\n\n");
+        return;
+    }
+    if path.split('?').next() == Some("/api/project/p1/git") && serve("/api/project/p1/git", &deleted).is_none() {
+        let err = r#"{"error":"/tmp/nexus-rune-smoke is not inside a Git repository (git worktree failed: fatal: not a git repository (or any of the parent directories): .git)"}"#;
+        let _ = write!(stream, "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", err.len(), err);
         return;
     }
     match serve(path, &deleted) {
@@ -1310,7 +1331,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -3301,4 +3322,47 @@ fn clicking_a_composer_thumbnail_edits_and_sends_the_flattened_image() {
     let orig_url = format!("data:image/png;base64,{}", nexus_rune::compose::base64(orig_bytes));
     assert_ne!(sent_url, orig_url, "sent data_url should reflect the drawn strokes");
     assert!(sent_url.starts_with("data:image/png;base64,"), "expected PNG data URL: {sent_url}");
+}
+
+#[test]
+fn palette_stays_fixed_height_and_anchored_when_filtering() {
+    let open = r#"[{"t":1.2,"type":"key","name":"p","cmd":true}]"#;
+    let r_all = run_client("palette-all", "1440x900", Some("s1"), Some(open), "2.0");
+    let full = rect(&r_all, "palette-dialog");
+    assert!((full[3] - 440.0).abs() < 2.0, "expected fixed 440px height, got {full:?}");
+    assert!(full[1] < 200.0, "expected top-anchored palette, got y={}", full[1]);
+
+    let filtered = r#"[{"t":1.2,"type":"key","name":"p","cmd":true},{"t":1.6,"type":"type","text":"terminal"}]"#;
+    let r_filt = run_client("palette-filtered", "1440x900", Some("s1"), Some(filtered), "2.4");
+    let small = rect(&r_filt, "palette-dialog");
+    assert!((small[1] - full[1]).abs() < 1.0 && (small[3] - full[3]).abs() < 1.0,
+        "palette jumped on filter: full={full:?} filtered={small:?}");
+}
+
+#[test]
+fn git_pane_shows_friendly_not_a_git_repo_with_raw_details_disclosure() {
+    let open_git = r#"[{"t":1.2,"type":"tap","key":"Git"}]"#;
+    let r1 = run_client("git-not-repo-closed", "1440x900", Some("s1"), Some(open_git), "2.2");
+    assert!(r1.keyed("not-repo"), "missing friendly not-repo text: {:?}", r1.texts());
+    assert!(r1.texts().contains(&"Not a Git repository"), "{:?}", r1.texts());
+    assert!(!r1.keyed("git-error-raw"), "raw error should be collapsed by default");
+
+    let expand = r#"[{"t":1.2,"type":"tap","key":"Git"},{"t":1.8,"type":"tap","key":"git-error-details-toggle"}]"#;
+    let r2 = run_client("git-not-repo-open", "1440x900", Some("s1"), Some(expand), "2.4");
+    assert!(r2.keyed("git-error-raw"), "raw details did not expand");
+    assert!(r2.texts().iter().any(|t| t.contains("git worktree failed")), "{:?}", r2.texts());
+}
+
+#[test]
+fn usage_empty_state_opens_settings_providers() {
+    let open_usage = r#"[{"t":1.2,"type":"key","name":"u","cmd":true,"shift":true}]"#;
+    let r1 = run_client("usage-empty-open", "1440x900", Some("s1"), Some(open_usage), "2.0");
+    assert!(r1.keyed("usage-empty"), "missing empty message: {:?}", r1.texts());
+    assert!(r1.keyed("usage-open-settings"), "missing Open Settings button: {:?}", r1.texts());
+
+    let click_settings = r#"[{"t":1.2,"type":"key","name":"u","cmd":true,"shift":true},{"t":1.7,"type":"tap","key":"usage-open-settings"}]"#;
+    let r2 = run_client("usage-empty-settings", "1440x900", Some("s1"), Some(click_settings), "2.5");
+    assert!(!r2.keyed("usage-dialog"), "usage dialog should close: {:?}", r2.texts());
+    assert!(r2.keyed("settings-dialog"), "settings dialog should open: {:?}", r2.texts());
+    assert!(r2.texts().contains(&"Providers"), "expected Providers section: {:?}", r2.texts());
 }

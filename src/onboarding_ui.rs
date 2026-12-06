@@ -2,7 +2,7 @@
 //! dots, Skip and count; the manifest's title, lines and tip; provider/agents/search/browser controls;
 //! Back, Next or Finish. The state and actions live in `onboarding.rs`.
 
-use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
+use rune::{Curve, Easing, El, Key, KeyEvent, ScrollSpec, Transition, Tx, col, el, row, text};
 use rune_kit::{Dialog, Kit, TextInput};
 use serde_json::Value;
 
@@ -11,7 +11,7 @@ use crate::onboarding::{self as ob, Onboarding};
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META};
 
-const COLUMN: f32 = 640.0;
+const COLUMN: f32 = 560.0;
 
 fn button(label: impl Into<String>, key: impl Into<String>, primary: bool, enabled: bool, t: &Tokens) -> El {
     let label = label.into();
@@ -39,10 +39,16 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn dots(s: &Onboarding, t: &Tokens) -> El {
     let all = ob::steps();
-    let mut c = row().key("onboarding-dots").gap(4.0).center_y().role("group").label(format!("Step {} of {}", s.step + 1, all.len()));
+    let mut c = row().key("onboarding-dots").gap(6.0).center_y().role("group").label(format!("Step {} of {}", s.step + 1, all.len()));
     for (i, _) in all.iter().enumerate() {
-        let (w, color) = if i == s.step { (18.0, t.accent) } else if i < s.step { (8.0, t.accent.alpha(0.6)) } else { (8.0, t.border) };
-        c = c.child(el().w(w).h(8.0).radius(4.0).fill(color));
+        let (w, h, color) = if i == s.step {
+            (24.0, 10.0, t.accent)
+        } else if i < s.step {
+            (10.0, 10.0, t.accent.alpha(0.65))
+        } else {
+            (10.0, 10.0, t.border_strong)
+        };
+        c = c.child(el().key(format!("dot-{i}")).w(w).h(h).radius(h * 0.5).fill(color));
     }
     c
 }
@@ -158,10 +164,10 @@ fn browser_step(s: &State, t: &Tokens) -> El {
     c
 }
 
-fn body(s: &State, t: &Tokens) -> El {
+fn body(s: &State, t: &Tokens, reduced: bool) -> El {
     let step = ob::current(&s.onboarding);
     let id = step["id"].as_str().unwrap_or("info");
-    let mut c = col().w(COLUMN).max_w(COLUMN).gap(14.0).py(20.0).key(format!("onboarding-step-{id}"));
+    let mut c = col().w(COLUMN).max_w(COLUMN).gap(14.0).py(24.0).key(format!("onboarding-step-{id}"));
     c = c.child(text(ob::title(&s.onboarding)).font(rune::TextStyle::new(26.0, 500.0).lh(32.0)).color(t.text).key("onboarding-title"));
     for line in ob::line_text(&s.onboarding) {
         c = c.child(text(line).font(BASE).color(t.secondary).wrap().selectable(true));
@@ -181,7 +187,13 @@ fn body(s: &State, t: &Tokens) -> El {
             .child(text("ⓘ").font(META).color(t.muted))
             .child(text(tip).font(META).color(t.muted).wrap().grow(1.0).shrink().min_w(0.0)));
     }
-    c
+    if reduced {
+        c.transition(Transition::opacity())
+    } else {
+        let ease = Easing::cubic(0.23, 1.0, 0.32, 1.0);
+        c.transition(Transition::opacity().combined(Transition::offset(0.0, 8.0)))
+            .transition_motion(Curve::tween(0.18, ease), Curve::tween(0.12, ease))
+    }
 }
 
 fn footer(s: &State, t: &Tokens) -> El {
@@ -237,10 +249,12 @@ fn pick_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 pub fn view(s: &State, cx: &mut rune::Cx<State>, dark: bool) -> El {
     let k = crate::theme::kit(dark);
     let t = crate::theme::tokens(dark);
-    let _ = cx;
+    let reduced = s.system_reduced_motion.get() || cx.system_reduced_motion()
+        || s.config.as_ref().and_then(|c| c.pointer("/values/ui/reduced_motion")).and_then(Value::as_bool).unwrap_or(false);
     let base = col().w_full().h_full().fill(t.canvas)
         .child(header(s, &t))
-        .child(col().w_full().grow(1.0).min_h(0.0).items_center().scroll(ScrollSpec::default()).child(body(s, &t)))
+        .child(col().w_full().grow(1.0).min_h(0.0).items_center().scroll(ScrollSpec::default())
+            .child(col().w_full().h_full().items_center().justify_center().child(body(s, &t, reduced))))
         .child(footer(s, &t))
         .key("onboarding").focusable(true).autofocus().on_key(on_key);
     let mut layer = Vec::new();
