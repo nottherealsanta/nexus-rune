@@ -148,3 +148,112 @@ pub fn wrap_tile(
         .child(body)
         .build(k, layer)
 }
+
+#[derive(Default)]
+pub struct UsageHover {
+    pub hovered: bool,
+    pub pending_at: Option<f64>,
+    pub open: bool,
+    pub clock: f64,
+    pub requested: bool,
+}
+
+impl UsageHover {
+    pub fn enter(&mut self, tx: &mut Tx) {
+        self.hovered = true;
+        if self.open {
+            return;
+        }
+        self.pending_at = Some(self.clock);
+        tx.wake_after(std::time::Duration::from_millis(120));
+    }
+
+    pub fn leave(&mut self) {
+        self.hovered = false;
+        self.pending_at = None;
+        self.open = false;
+    }
+
+    pub fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        self.clock = clock;
+        let Some(at) = self.pending_at else { return false };
+        if !self.hovered {
+            self.pending_at = None;
+            return false;
+        }
+        let elapsed = clock - at;
+        if elapsed >= OPEN_DELAY_S {
+            self.pending_at = None;
+            self.open = true;
+            return true;
+        }
+        let rem = ((OPEN_DELAY_S - elapsed) * 1000.0).ceil().max(1.0) as u64;
+        tx.wake_after(std::time::Duration::from_millis(rem));
+        false
+    }
+}
+
+pub fn load_usage_snapshot(s: &mut State) {
+    if s.usage_hover.requested || s.usage.is_some() {
+        return;
+    }
+    s.usage_hover.requested = true;
+    crate::net::send(&s.handle, "GET", "/api/usage", None, |s: &mut State, r, _| {
+        match r {
+            Ok(v) => {
+                s.usage = Some(v);
+                s.model.bump();
+            }
+            Err(_) => {
+                s.usage_hover.requested = false;
+            }
+        }
+    });
+}
+
+pub fn wrap_usage(
+    s: &State,
+    button: El,
+    k: &Kit,
+    t: &Tokens,
+    layer: &mut Vec<El>,
+) -> El {
+    let previews = s.usage.as_ref().map(|u| crate::usage_ui::preview(u, s.now)).unwrap_or_default();
+    let mut body = col()
+        .key("rail-usage-popup")
+        .px(8.0)
+        .py(4.0)
+        .gap(4.0)
+        .child(text("Provider usage").font(BASE_MED).color(t.text));
+    if previews.is_empty() {
+        let msg = if s.usage.is_some() { "No usage reported" } else { "Reading provider usage…" };
+        body = body.child(text(msg).font(BASE).color(t.muted));
+    } else {
+        for p in previews {
+            let mut line = row()
+                .key(format!("rail-usage-{}", p.id))
+                .gap(12.0)
+                .child(text(p.label).font(BASE).color(t.text));
+            let mut vals = row();
+            vals = vals.child(text(p.before).font(BASE).color(if p.error { t.muted } else { t.text }));
+            if let Some((rtext, level)) = p.reserve {
+                vals = vals.child(text(rtext).font(BASE).color(crate::usage_ui::reserve_color(t, level)));
+            }
+            if !p.after.is_empty() {
+                vals = vals.child(text(p.after).font(BASE).color(t.text));
+            }
+            line = line.child(vals);
+            body = body.child(line);
+        }
+    }
+    HoverCard::new("rail-usage-popup")
+        .trigger(button)
+        .open(s.usage_hover.open)
+        .placement(Placement::Right)
+        .gutter(8.0)
+        .min_width(180.0)
+        .max_width(360.0)
+        .label("Provider usage preview")
+        .child(body)
+        .build(k, layer)
+}
