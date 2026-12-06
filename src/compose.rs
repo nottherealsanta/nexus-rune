@@ -1084,6 +1084,7 @@ fn run_slash(s: &mut State, raw: &str, tx: &mut Tx) -> bool {
             }
         }
         "skills.learn" if !arg.is_empty() => crate::learn::start(s, arg),
+        "session.btw" if !arg.is_empty() => crate::btw::start(s, arg),
         _ => commands::run(s, id, tx),
     }
     true

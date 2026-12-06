@@ -3,7 +3,9 @@
 
 pub mod activity;
 pub mod app;
+pub mod automations;
 pub mod browser_ui;
+pub mod btw;
 pub mod commands;
 pub mod compose;
 pub mod context_detail;
