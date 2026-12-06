@@ -133,6 +133,9 @@ pub struct State {
     pub config: Option<Value>,
     pub settings_data: HashMap<&'static str, Value>,
     pub settings_text: HashMap<String, TextEdit>,
+    /// Settings' search field and the picker row whose menu is open.
+    pub settings_search: TextEdit,
+    pub settings_select: Option<String>,
     pub settings_confirm: Option<String>,
     pub provider_detail: Option<String>,
     pub provider_key: TextEdit,
@@ -262,6 +265,8 @@ impl State {
             config: None,
             settings_data: HashMap::new(),
             settings_text: HashMap::new(),
+            settings_search: TextEdit::new(""),
+            settings_select: None,
             settings_confirm: None,
             provider_detail: None,
             provider_key: TextEdit::new(""),
@@ -920,7 +925,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.palette = None; s.switcher = None; s.picker = None; s.rename = None; s.confirm = None;
             return true;
         }
-        if s.centre == Centre::Settings { s.centre = Centre::Session; return true; }
+        if s.centre == Centre::Settings { crate::settings::escape(s); return true; }
         if s.model.selected().and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.parent_id.is_some())
             && !s.model.selected().is_some_and(|id| s.model.busy(id))
         {

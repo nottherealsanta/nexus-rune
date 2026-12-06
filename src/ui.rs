@@ -64,6 +64,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::projects_overview::dialog(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
     crate::inspector_ui::dialog(s, k, t, &mut layer);
+    crate::settings::dialog(s, k, t, h, &mut layer);
     crate::manager_ui::stage(s, k, t, (w, h), &mut layer);
     crate::recorder_ui::stage(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, h), &mut layer);
@@ -347,7 +348,6 @@ fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) ->
 // ------------------------------------------------------------------------------------------- centre
 
 fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
-    if s.centre == app::Centre::Settings { return crate::settings::view(s, k, t); }
     // The split tree takes the centre's remaining space. Without the grow/min-width wrapper the
     // full-width split panes size against the window and push their right edge past the sidebars.
     col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
@@ -810,7 +810,7 @@ fn empty_state(s: &State, t: &Tokens) -> El {
         (Conn::Offline(_), _) => ("Nexus Core is not reachable".to_owned(), "Start it with `nexus daemon start`.".to_owned()),
     };
     col().w_full().pt(120.0).px(16.0).gap(6.0)
-        .child(text(title).font(TextStyle::new(20.0, 600.0).lh(28.0)).color(t.text))
+        .child(text(title).font(TextStyle::new(20.0, 500.0).lh(28.0)).color(t.text))
         .child(text(hint).font(BASE).color(t.muted))
         .child(if project.is_some() && s.conn == Conn::Live && !s.is_phone() { crate::draft_context::card(s, t) } else { el() })
 }

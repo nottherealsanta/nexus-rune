@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 
-use rune::{El, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Kit, TextInput};
+use rune::{El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
+use rune_kit::{Kit, Select, TextInput};
 use serde_json::{Value, json};
 
 use crate::app::{self, State};
@@ -13,7 +13,7 @@ use crate::net;
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META};
 
-const TITLE: rune::TextStyle = rune::TextStyle::new(16.0, 600.0).lh(22.0);
+const TITLE: rune::TextStyle = rune::TextStyle::new(17.0, 500.0).lh(22.0);
 /// The API version this client understands, shown in About (NSH reports its own the same way).
 const CLIENT_API: (u32, u32) = (1, 7);
 
@@ -435,6 +435,12 @@ fn provider_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut Stat
         .child(text(label).font(BASE).color(t.text)).on_press(on)
 }
 
+/// A quiet text link, as the settings design uses for row actions.
+fn link_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut State) + 'static) -> El {
+    el().key(key).w_fit().h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label.clone())
+        .child(text(label).font(BASE).color(t.accent)).on_press(on)
+}
+
 /// A provider's state as NSH and the TUI summarise it: connected (or `using $KEY`), its model count,
 /// whether an API key is one way to connect, and whether the provider is unverified.
 fn provider_status(s: &State, p: &Value) -> String {
@@ -496,9 +502,9 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         let confirm = format!("provider-disconnect:{id}");
         if !pending && !users.is_empty() && s.settings_confirm.as_deref() == Some(confirm.as_str()) {
             c = c.child(text(format!("Models for {} stay in their lists and are skipped while this provider is disconnected.", users.join(", "))).font(META).color(t.muted).wrap())
-                .child(provider_button("Confirm disconnect".into(), "provider-confirm-disconnect".into(), t, move |s| { s.settings_confirm = None; provider_disconnect(s, &id); }));
+                .child(link_button("Confirm disconnect".into(), "provider-confirm-disconnect".into(), t, move |s| { s.settings_confirm = None; provider_disconnect(s, &id); }));
         } else {
-            c = c.child(provider_button(label.into(), "provider-disconnect".into(), t, move |s| {
+            c = c.child(link_button(label.into(), "provider-disconnect".into(), t, move |s| {
                 if !pending && !users.is_empty() { s.settings_confirm = Some(confirm.clone()); } else { provider_disconnect(s, &id); }
             }));
         }
@@ -508,8 +514,8 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         c = c.child(TextInput::new(&s.provider_key).secure().label("API key").text_style(BASE)
             .on_edit(|s: &mut State| &mut s.provider_key)
             .on_submit(move |s: &mut State, _| { let key = s.provider_key.text.clone(); provider_login(s, &submit_id, "api_key", Some(key)); }).build(k).key("provider-key").w_full())
-            .child(provider_button("Save key".into(), "provider-key-save".into(), t, move |s| { let key = s.provider_key.text.clone(); provider_login(s, &save_id, "api_key", Some(key)); }));
-        c = c.child(provider_button("Cancel".into(), "provider-key-cancel".into(), t, |s| { s.provider_key = rune::TextEdit::new(""); s.provider_keying = false; }));
+            .child(link_button("Save key".into(), "provider-key-save".into(), t, move |s| { let key = s.provider_key.text.clone(); provider_login(s, &save_id, "api_key", Some(key)); }));
+        c = c.child(link_button("Cancel".into(), "provider-key-cancel".into(), t, |s| { s.provider_key = rune::TextEdit::new(""); s.provider_keying = false; }));
     } else {
         for method in p["methods"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let method = method.to_owned();
@@ -521,7 +527,7 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
                 "cli-profile" => "Use signed-in Claude Code profile (read-only)".to_owned(),
                 "local" => "Use the local server".to_owned(), _ => format!("Sign in ({method})"),
             };
-            c = c.child(provider_button(label, format!("provider-method-{method}"), t, move |s| {
+            c = c.child(link_button(label, format!("provider-method-{method}"), t, move |s| {
                 if method == "api_key" { s.provider_keying = true; s.provider_key = rune::TextEdit::new(""); }
                 else { provider_login(s, &id, &method, None); }
             }));
@@ -529,7 +535,7 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         if let Some(env) = p["key_env"].as_str() { c = c.child(text(format!("Or set ${env}")).font(META).color(t.muted)); }
         if let Some(hint) = p["key_hint"].as_str() { c = c.child(text(hint.to_owned()).font(META).color(t.muted).wrap()); }
     }
-    c.child(provider_button("Close".into(), "provider-close".into(), t, |s| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); }))
+    c.child(link_button("Close".into(), "provider-close".into(), t, |s| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); }))
 }
 
 pub fn provider_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
@@ -602,7 +608,7 @@ fn change_builtin_agent(s: &mut State, name: &str, action: &str) {
 fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
     let refs = agent_refs(s, kind, name);
     let label = if kind == "models" { "Models · one picked at random" } else { "Fallbacks · tried in order on failure" };
-    let mut c = col().w_full().gap(5.0).pt(6.0).child(text(label).font(META).color(t.secondary));
+    let mut c = col().w_full().gap(5.0).pt(10.0).px(20.0).child(text(label).font(META).color(t.secondary));
     if refs.is_empty() && kind == "models" {
         let agent = s.settings_data.get("agents").and_then(|v| v["agents"].as_array())
             .and_then(|agents| agents.iter().find(|a| a["name"] == name));
@@ -612,7 +618,7 @@ fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
         c = c.child(text(format!("None: uses {default}.")).font(META).color(t.muted));
     }
     for (i, model) in refs.iter().enumerate() {
-        let mut line = row().w_full().min_w(0.0).gap(6.0).center_y().child(text(model.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
+        let mut line = row().w_full().min_w(0.0).gap(6.0).center_y().py(6.0).child(text(model.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
         if !agent_connected(s, model) { line = line.child(text("not connected · skipped").font(META).color(t.muted)); }
         else if kind == "models" {
             let eligible = refs.iter().filter(|r| agent_connected(s, r)).count();
@@ -623,37 +629,37 @@ fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
         if !levels.is_empty() || current.is_some() {
             let n = name.to_owned(); let m = model.clone();
             let down_n = n.clone(); let down_m = m.clone();
-            line = line.child(provider_button("‹".into(), format!("agent-effort-down-{name}-{model}"), t,
+            line = line.child(link_button("‹".into(), format!("agent-effort-down-{name}-{model}"), t,
                 move |s| step_agent_effort(s, &down_n, &down_m, -1)));
             let value = current.map(str::to_owned).unwrap_or_else(|| agent_default_effort(s, name));
             let key_n = n.clone(); let key_m = m.clone();
-            line = line.child(provider_button(format!("effort {value}"), format!("agent-effort-{name}-{model}"), t,
+            line = line.child(link_button(format!("effort {value}"), format!("agent-effort-{name}-{model}"), t,
                 move |s| { s.settings_data.insert("agent_picker", json!({"name":n, "kind":"effort", "model":m})); })
                 .focusable(true).on_key(move |s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| {
                     match ev.key { rune::Key::Right => step_agent_effort(s, &key_n, &key_m, 1), rune::Key::Left => step_agent_effort(s, &key_n, &key_m, -1), _ => return false }
                     true
                 }));
             let up_n = name.to_owned(); let up_m = model.clone();
-            line = line.child(provider_button("›".into(), format!("agent-effort-up-{name}-{model}"), t,
+            line = line.child(link_button("›".into(), format!("agent-effort-up-{name}-{model}"), t,
                 move |s| step_agent_effort(s, &up_n, &up_m, 1)));
         }
         if kind == "fallbacks" {
             for (mark, target) in [("↑", i.checked_sub(1)), ("↓", (i + 1 < refs.len()).then_some(i + 1))] {
                 if let Some(target) = target { let n = name.to_owned(); let k = kind.to_owned(); let mut reordered = refs.clone(); reordered.swap(i, target);
-                    line = line.child(provider_button(mark.into(), format!("agent-{kind}-{name}-{i}-{mark}"), t, move |s| save_agent_refs(s, &k, &n, reordered.clone()))); }
+                    line = line.child(link_button(mark.into(), format!("agent-{kind}-{name}-{i}-{mark}"), t, move |s| save_agent_refs(s, &k, &n, reordered.clone()))); }
             }
         }
         let n = name.to_owned(); let k = kind.to_owned(); let m = model.clone();
-        line = line.child(provider_button("Remove".into(), format!("agent-{kind}-remove-{name}-{model}"), t, move |s| {
+        line = line.child(link_button("Remove".into(), format!("agent-{kind}-remove-{name}-{model}"), t, move |s| {
             let refs = agent_refs(s, &k, &n).into_iter().filter(|v| v != &m).collect(); save_agent_refs(s, &k, &n, refs);
         }));
         c = c.child(line);
     }
     let n = name.to_owned(); let k = kind.to_owned();
-    c.child(provider_button(if kind == "models" { "Add model" } else { "Add fallback" }.into(), format!("agent-{kind}-add-{name}"), t, move |s| {
+    c.child(row().w_full().justify_start().child(link_button(if kind == "models" { "Add model" } else { "Add fallback" }.into(), format!("agent-{kind}-add-{name}"), t, move |s| {
         s.settings_text.insert("agent.query".into(), rune::TextEdit::new(""));
         s.settings_data.insert("agent_picker", json!({"name":n, "kind":k}));
-    }))
+    })))
 }
 
 fn agent_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
@@ -774,7 +780,7 @@ fn set(s: &mut State, id: &str, value: &str) {
 
 /// Rows Rune can change; the rest show their state and note but say they are not wired.
 fn wired(id: &str) -> bool {
-    matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.show_archived" | "appearance.show_automation_runs" | "appearance.animations"
+    matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.session_scope" | "appearance.show_archived" | "appearance.show_automation_runs" | "appearance.animations"
         | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
         | "workers.antigravity" | "browser.always_allow_chrome" | "browser.show_window" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
@@ -854,7 +860,40 @@ fn info(s: &State, id: &str) -> String {
     }
 }
 
-fn control(s: &State, r: &Value, k: &Kit, t: &Tokens) -> El {
+fn display_option(raw: &str) -> String {
+    match raw {
+        "system" => "System", "light" => "Light", "dark" => "Dark",
+        "off" => "Off", "on" => "On", "allow" => "Allow", "ask" => "Ask",
+        "automatic" => "Automatic", "low" => "Low", "medium" => "Medium", "high" => "High", "xhigh" => "Extra high",
+        "this project" => "This project", "all projects" => "All projects",
+        other => return crate::rows::capitalise(other),
+    }.to_owned()
+}
+
+/// A plain value with a chevron that opens the kit's listbox, as the design asks (no boxed segments).
+fn picker(s: &State, id: &str, label: &str, options: &[String], default: Option<&str>, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
+    let current_raw = current(s, id, options);
+    let pairs: Vec<(String, String)> = options.iter().map(|o| (display_option(o), o.clone())).collect();
+    let displays: Vec<String> = pairs.iter().map(|(d, _)| d.clone()).collect();
+    let shown = current_raw.as_deref().or(default);
+    let current_display = shown.and_then(|c| pairs.iter().find(|(_, r)| r == c).map(|(d, _)| d.clone()));
+    let open = s.settings_select.as_deref() == Some(id);
+    let toggle_id = id.to_owned();
+    let choose_id = id.to_owned();
+    let choose_pairs = pairs.clone();
+    let _ = t;
+    Select::new(id, &displays).label(label.to_owned()).current(current_display.as_deref()).open(open).width(200.0)
+        .on_toggle(move |s: &mut State| s.settings_select = Some(toggle_id.clone()))
+        .on_close(|s: &mut State| s.settings_select = None)
+        .on_choose(move |s: &mut State, value: &str, _: &mut Tx| {
+            let raw = choose_pairs.iter().find(|(d, _)| d == value).map(|(_, r)| r.as_str()).unwrap_or(value).to_owned();
+            s.settings_select = None;
+            set(s, &choose_id, &raw);
+        })
+        .build(k, layer)
+}
+
+fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El>>) -> El {
     let id = r["id"].as_str().unwrap_or_default();
     let kind = r["kind"].as_str().unwrap_or_default();
     let mut options: Vec<String> = r["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
@@ -864,8 +903,9 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens) -> El {
             row().gap(6.0).center_y()
                 .child(TextInput::new(edit).label("Tools listed by name (limit)").placeholder("1–1000").text_style(BASE)
                     .on_edit(|s: &mut State| s.settings_text.get_mut("mcp.max_listed_tools").expect("MCP limit initialized"))
-                    .on_submit(|s: &mut State, _| save_mcp_limit(s)).build(k).key("mcp-max-listed-tools").w(100.0))
-                .child(provider_button("Save".into(), "mcp-max-listed-tools-save".into(), t, save_mcp_limit))
+                    .on_submit(|s: &mut State, _| save_mcp_limit(s)).build(k).key("mcp-max-listed-tools").w(390.0))
+                .child(el().h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Save")
+                    .child(text("Save").font(BASE).color(t.accent)).on_press(|s: &mut State| save_mcp_limit(s)))
         }
         ("dictation.push_to_talk", _) => {
             let label = if s.settings_confirm.as_deref() == Some("capture-ptt") { "Press a shortcut · Esc cancels".into() }
@@ -898,15 +938,15 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens) -> El {
                         .child(row().gap(6.0).child(el().h(28.0).px(8.0).center().role("button").label("Cancel").hover_fill(t.hover).child(text("Cancel").font(BASE).color(t.text)).on_press(|s: &mut State| s.settings_confirm = None))
                             .child(el().h(28.0).px(8.0).center().role("button").label("Confirm").hover_fill(t.hover).child(text("Confirm").font(BASE).color(t.text)).on_press(move |s: &mut State| perform_action(s, &confirm_id))));
                 }
-                return el().h(28.0).px(12.0).center().radius(3.0).border(1.0, t.border).hover_fill(t.hover).role("button")
-                    .label(r["label"].as_str().unwrap_or_default().to_owned()).child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE).color(t.text))
+                return el().h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover).role("button")
+                    .label(r["label"].as_str().unwrap_or_default().to_owned()).child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE).color(t.accent))
                     .on_press(move |s: &mut State| s.settings_confirm = Some(rid.clone()));
             }
             let cmd = r["command"].as_str().unwrap_or_default().to_owned();
             let ok = commands::implemented(&cmd);
-            el().key(format!("{id}-action")).h(28.0).px(12.0).center().radius(3.0).border(1.0, t.border).role("button").label(r["label"].as_str().unwrap_or_default().to_owned())
+            el().key(format!("{id}-action")).h(24.0).px(4.0).center().radius(3.0).role("button").label(r["label"].as_str().unwrap_or_default().to_owned())
                 .hover_fill(t.hover).opacity(if ok { 1.0 } else { 0.5 })
-                .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE).color(t.text))
+                .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE).color(t.accent))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| commands::run(s, &cmd, tx))
         }
         (_, "number") => stepper(s, id, t),
@@ -915,16 +955,19 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens) -> El {
             let edit_id = id.to_owned();
             let submit_id = edit_id.clone();
             let button_id = edit_id.clone();
-            row().w_full().gap(6.0).center_y()
+            row().gap(6.0).center_y()
                 .child(TextInput::new(edit).label(r["label"].as_str().unwrap_or_default().to_owned()).text_style(BASE)
                     .on_edit(move |s: &mut State| s.settings_text.get_mut(&edit_id).expect("settings text initialized"))
-                    .on_submit(move |s: &mut State, _| save_text(s, &submit_id)).build(k).grow(1.0).min_w(0.0))
-                .child(el().h(28.0).px(10.0).center().radius(3.0).border(1.0, t.border).hover_fill(t.hover)
-                    .role("button").label("Save").child(text("Save").font(BASE).color(t.text))
+                    .on_submit(move |s: &mut State, _| save_text(s, &submit_id)).build(k).w(390.0))
+                .child(el().h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover)
+                    .role("button").label("Save").child(text("Save").font(BASE).color(t.accent))
                     .on_press(move |s: &mut State| save_text(s, &button_id)))
         }
         (_, "info" | "text") => text(info(s, id)).font(BASE).color(t.secondary).wrap().max_w(360.0),
-        (_, "toggle") => segmented(s, id, &["off".into(), "on".into()], t),
+        (_, "toggle") => match popups {
+            Some(layer) => picker(s, id, r["label"].as_str().unwrap_or_default(), &["off".into(), "on".into()], r["default"].as_str(), k, t, layer),
+            None => segmented(s, id, &["off".into(), "on".into()], t),
+        },
         (_, "choice") => {
             if id == "agents.default_root" {
                 options = std::iter::once("automatic".to_owned()).chain(s.settings_data.get("agents").map(|v| v["agents"].as_array().into_iter().flatten()
@@ -932,7 +975,10 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens) -> El {
             } else if id == "agents.default_effort" {
                 options = ["automatic", "low", "medium", "high", "xhigh"].map(str::to_owned).to_vec();
             }
-            segmented(s, id, &options, t)
+            match popups {
+                Some(layer) => picker(s, id, r["label"].as_str().unwrap_or_default(), &options, r["default"].as_str(), k, t, layer),
+                None => segmented(s, id, &options, t),
+            }
         }
         _ => el(),
     }
@@ -957,7 +1003,7 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
             let source = if s.catalog_source.is_empty() { "models.dev".to_owned() } else { s.catalog_source.clone() };
             c = c.child(row().key("model-catalog").w_full().px(12.0).py(8.0).gap(10.0).center_y()
                 .child(text(format!("Model catalog: {source}")).font(META).color(t.muted).grow(1.0).key("model-catalog-source"))
-                .child(provider_button("Refresh models".into(), "setting-model-refresh".into(), t, crate::app::refresh_catalog)));
+                .child(link_button("Refresh models".into(), "setting-model-refresh".into(), t, crate::app::refresh_catalog)));
             for p in s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().filter(|p| p["id"] != "mock") {
                 let on = p["connected"].as_bool().unwrap_or(false);
                 let id = p["id"].as_str().unwrap_or_default().to_owned();
@@ -967,24 +1013,25 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     Some("failed") => "sign-in failed · open".to_owned(),
                     _ => provider_status(s, p),
                 };
-                c = c.child(row().key(id.clone()).w_full().px(12.0).py(10.0).gap(10.0).center_y().role("button").label(format!("{} connection", p["label"].as_str().unwrap_or_default()))
-                    .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+                c = c.child(row().key(id.clone()).w_full().px(20.0).py(14.0).gap(12.0).center_y().role("button").label(format!("{} connection", p["label"].as_str().unwrap_or_default()))
                     .child(text(if on { "●" } else { "○" }).font(BASE).color(if on { t.success } else { t.faint }))
-                    .child(text(p["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text).grow(1.0))
-                    .child(text(status).font(META).color(t.muted))
+                    .child(col().grow(1.0).gap(3.0)
+                        .child(text(p["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text))
+                        .child(text(status).font(META).color(t.muted)))
+                    .child(icon(&crate::icons::CHEVRON_RIGHT, 14.0).color(t.faint))
                     .on_press(move |s: &mut State| open_provider(s, id.clone())));
             }
         }
         "agents" => {
             let selected = s.settings_data.get("agent_detail").and_then(Value::as_str);
-            if selected.is_none() { c = c.child(text("Subagents").font(BASE_MED).color(t.text).px(12.0)); }
+            if selected.is_none() { c = c.child(text("Subagents").font(BASE_MED).color(t.text).px(20.0).pt(14.0).pb(4.0)); }
             for a in s.settings_data.get("agents").map(|v| v["agents"].as_array().cloned().unwrap_or_default()).unwrap_or_default() {
                 let name = a["name"].as_str().unwrap_or_default();
                 if !matches!(a["mode"].as_str(), Some("all" | "subagent")) { continue; }
                 if selected == Some(name) {
-                    c = c.child(provider_button("Back to Agents".into(), "agent-back".into(), t, |s| { s.settings_data.remove("agent_detail"); }))
-                        .child(text(name.to_owned()).font(TITLE).color(t.text).px(12.0))
-                        .child(text(a["description"].as_str().unwrap_or_default().to_owned()).font(META).color(t.muted).wrap().px(12.0))
+                    c = c.child(row().px(20.0).pt(12.0).child(link_button("‹ Back to Agents".into(), "agent-back".into(), t, |s| { s.settings_data.remove("agent_detail"); })))
+                        .child(text(name.to_owned()).font(TITLE).color(t.text).px(20.0).pt(8.0))
+                        .child(text(a["description"].as_str().unwrap_or_default().to_owned()).font(META).color(t.muted).wrap().px(20.0).pb(8.0))
                         .child(agent_pool(s, name, "models", t)).child(agent_pool(s, name, "fallbacks", t));
                 } else if selected.is_none() {
                     let pool = agent_refs(s, "models", name); let fallbacks = agent_refs(s, "fallbacks", name);
@@ -993,12 +1040,18 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     if !fallbacks.is_empty() { summary.push_str(&format!(" · {} fallback{}", fallbacks.len(), if fallbacks.len() == 1 { "" } else { "s" })); }
                     if skipped > 0 { summary.push_str(&format!(" · {skipped} skipped")); }
                     let n = name.to_owned();
-                    c = c.child(provider_button(format!("{name} · {summary}"), format!("agent-row-{name}"), t, move |s| { s.settings_data.insert("agent_detail", json!(n)); }));
+                    c = c.child(row().key(format!("agent-row-{name}")).w_full().min_h(56.0).px(20.0).py(12.0).gap(12.0).center_y().role("button")
+                        .hover_fill(t.hover)
+                        .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
+                            .child(text(name.to_owned()).font(BASE_MED).color(t.text))
+                            .child(text(summary).font(META).color(t.muted)))
+                        .child(icon(&crate::icons::CHEVRON_RIGHT, 14.0).color(t.faint))
+                        .on_press(move |s: &mut State| { s.settings_data.insert("agent_detail", json!(n)); }));
                 }
             }
             if selected.is_none() {
-                c = c.child(text(commands::ui_text("agents.builtin_heading", &[])).font(BASE_MED).color(t.text).px(12.0))
-                    .child(text(commands::ui_text("agents.builtin_note", &[])).font(META).color(t.muted).wrap().px(12.0));
+                c = c.child(text(commands::ui_text("agents.builtin_heading", &[])).font(BASE_MED).color(t.text).px(20.0).pt(14.0))
+                    .child(text(commands::ui_text("agents.builtin_note", &[])).font(META).color(t.muted).wrap().px(20.0).pb(6.0));
                 for a in s.settings_data.get("agents").and_then(|v| v["agents"].as_array()).into_iter().flatten().filter(|a| a["builtin"] == true) {
                     let name = a["name"].as_str().unwrap_or_default();
                     let customized = a["customized"] == true;
@@ -1008,9 +1061,9 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     let action = if customized { "reset" } else { "customize" };
                     let label = commands::ui_text(if customized { "agents.reset" } else { "agents.customize" }, &[]);
                     let n = name.to_owned();
-                    c = c.child(row().w_full().px(12.0).gap(8.0).center_y()
+                    c = c.child(row().w_full().px(20.0).py(12.0).gap(12.0).center_y()
                         .child(col().grow(1.0).child(text(name.to_owned()).font(BASE).color(t.text)).child(text(status).font(META).color(t.muted)))
-                        .child(provider_button(label, format!("agent-{action}-{name}"), t, move |s| change_builtin_agent(s, &n, action))));
+                        .child(link_button(label, format!("agent-{action}-{name}"), t, move |s| change_builtin_agent(s, &n, action))));
                 }
             }
         }
@@ -1043,7 +1096,7 @@ pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
             .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(if ok { t.text } else { t.muted }));
         if let Some(note) = r["note"].as_str() { b = b.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
         if !ok { b = b.child(text("Not editable in the Rune client yet.").font(META).color(t.faint)); }
-        pane = pane.child(b.child(row().w_full().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, &k, t))));
+        pane = pane.child(b.child(row().w_full().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, &k, t, None))));
     }
     if id == "providers" {
         let mut layer = Vec::new();
@@ -1052,60 +1105,216 @@ pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
     } else { pane }
 }
 
-pub fn view(s: &State, k: &Kit, t: &Tokens) -> El {
+/// A section's line icon in the navigation rail.
+fn section_icon(id: &str) -> &'static Icon {
+    match id {
+        "appearance" => &crate::icons::PALETTE,
+        "providers" => &crate::icons::SERVER,
+        "agents" => &crate::icons::SPARKLES,
+        "tools" => &crate::icons::WRENCH,
+        "workers" => &crate::icons::CPU,
+        "browser" => &crate::icons::WEB,
+        "mcp" => &crate::icons::PLUG,
+        "context" => &crate::icons::LAYERS,
+        "manager" => &crate::icons::MANAGER,
+        "dictation" => &crate::icons::MIC,
+        "keybindings" => &crate::icons::KEYBOARD,
+        "notifications" => &crate::icons::BELL,
+        "about" => &crate::icons::INFO,
+        _ => &crate::icons::SETTINGS,
+    }
+}
+
+fn settings_row(key: &str, title: String, note: Option<String>, right: El, t: &Tokens) -> El {
+    let mut left = col().grow(1.0).shrink().min_w(0.0).gap(3.0)
+        .child(text(title).font(BASE_MED).color(t.text));
+    if let Some(note) = note { left = left.child(text(note).font(META).color(t.muted).wrap()); }
+    row().key(key.to_owned()).w_full().min_h(70.0).px(20.0).py(14.0).gap(24.0).center_y()
+        .child(left)
+        .child(col().shrink().min_w(0.0).items_end().child(right))
+}
+
+fn card(t: &Tokens) -> El {
+    col().key("settings-card").w_full().radius(12.0).border(1.0, t.border).fill(t.raised)
+}
+
+fn divider(t: &Tokens) -> El {
+    row().w_full().px(20.0).child(el().h(1.0).grow(1.0).fill(t.border))
+}
+
+fn add_row(card: El, first: &mut bool, key: &str, title: String, note: Option<String>, right: El, t: &Tokens) -> El {
+    let card = if *first { card } else { card.child(divider(t)) };
+    *first = false;
+    card.child(settings_row(key, title, note, right, t))
+}
+
+fn contains(q: &str, text: &str) -> bool { !q.is_empty() && text.to_lowercase().contains(q) }
+
+fn section_matches(q: &str, sec: &Value) -> bool {
+    contains(q, sec["label"].as_str().unwrap_or_default()) || contains(q, sec["note"].as_str().unwrap_or_default())
+}
+
+fn row_matches(q: &str, row: &Value) -> bool {
+    contains(q, row["label"].as_str().unwrap_or_default()) || contains(q, row["note"].as_str().unwrap_or_default())
+        || contains(q, row["id"].as_str().unwrap_or_default())
+}
+
+/// The two-pane Settings body: the manifest's section rail and the selected section.
+fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
     let m = manifest();
     let sections: HashMap<&str, &Value> = m["settings"]["section"].as_array().into_iter().flatten()
         .filter_map(|x| Some((x["id"].as_str()?, x))).collect();
     let current_id = s.settings_section.clone();
-    let mut rail = col().w(220.0).h_full().py(16.0).px(8.0).gap(2.0).border_sides([0.0, 1.0, 0.0, 0.0], t.border).scroll(ScrollSpec::default());
+    let query = s.settings_search.text.trim().to_lowercase();
+    // Rows across every section that the search keeps; empty when the field is empty.
+    let mut results: Vec<(&Value, &Value)> = Vec::new();
+    if !query.is_empty() {
+        for sec in m["settings"]["section"].as_array().into_iter().flatten() {
+            let all = section_matches(&query, sec);
+            for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui") {
+                if all || row_matches(&query, r) { results.push((sec, r)); }
+            }
+        }
+    }
+    let filtering = !query.is_empty() && !results.is_empty();
+
+    let mut rail = col().w(240.0).h_full().py(12.0).px(12.0).gap(2.0).border_sides([0.0, 1.0, 0.0, 0.0], t.border);
+    rail = rail.child(el().key("settings-back").w_full().h(34.0).px(10.0).gap(8.0).center_y().radius(8.0)
+        .role("button").label("Back to app").hover_fill(t.hover)
+        .child(icon(&crate::icons::CHEVRON_LEFT, 16.0).color(t.muted))
+        .child(text("Back to app").font(BASE).color(t.secondary))
+        .on_press(|s: &mut State| close(s)));
+    rail = rail.child(TextInput::new(&s.settings_search).label("Search settings").placeholder("Search settings…")
+        .text_style(BASE).on_edit(|s: &mut State| &mut s.settings_search)
+        .build(k).key("settings-search").w_full().mt(6.0));
+    let mut list = col().w_full().gap(2.0).pt(6.0);
     for (gi, g) in m["settings"]["rail"].as_array().into_iter().flatten().enumerate() {
         let label = g["label"].as_str().unwrap_or_default();
-        if !label.is_empty() { rail = rail.child(text(label.to_owned()).font(META).color(t.muted).px(10.0).pt(if gi == 0 { 0.0 } else { 12.0 }).pb(4.0).key(format!("g{gi}"))); }
-        else { rail = rail.child(el().h(12.0).key(format!("g{gi}"))); }
+        let mut group = col().w_full().gap(2.0);
+        let mut any = false;
         for sid in g["sections"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let Some(sec) = sections.get(sid) else { continue };
-            let on = sid == current_id;
+            if filtering && !section_matches(&query, sec) && !results.iter().any(|(s, _)| s["id"].as_str() == Some(sid)) { continue; }
+            any = true;
+            let on = sid == current_id && query.is_empty();
             let id = sid.to_owned();
-            let r = row().key(sid.to_owned()).w_full().h(30.0).px(10.0).center_y().radius(3.0).role("tab").label(sec["label"].as_str().unwrap_or_default().to_owned())
-                .child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(if on { BASE_MED } else { BASE }).color(if on { t.text } else { t.secondary }))
-                .on_press(move |s: &mut State| s.settings_section = id.clone());
-            rail = rail.child(if on { r.fill(t.row_selected) } else { r.hover_fill(t.hover) });
+            let r = row().key(sid.to_owned()).w_full().h(38.0).px(10.0).gap(10.0).center_y().radius(8.0)
+                .role("tab").label(sec["label"].as_str().unwrap_or_default().to_owned())
+                .child(icon(section_icon(sid), 16.0).color(if on { t.text } else { t.muted }))
+                .child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(if on { BASE_MED } else { BASE })
+                    .color(if on { t.text } else { t.secondary }).grow(1.0))
+                .on_press(move |s: &mut State| { s.settings_section = id.clone(); s.settings_search = rune::TextEdit::new(""); });
+            group = group.child(if on { r.fill(t.hover) } else { r.hover_fill(t.hover) });
+        }
+        if !any { continue; }
+        if !label.is_empty() { list = list.child(col().w_full().pt(if gi == 0 { 4.0 } else { 12.0 }).pb(4.0)
+            .child(col().px(10.0).child(text(label.to_owned()).font(META).color(t.muted)))); }
+        list = list.child(group);
+    }
+    rail = rail.child(col().key("rail").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list));
+
+    // A provider's detail is a page in the modal, not a dialog over it: Back returns to the list.
+    if let Some(id) = s.provider_detail.clone() {
+        if let Some(p) = s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().find(|p| p["id"] == id.as_str()) {
+            let mut detail = col().w_full().max_w(820.0).px(24.0).py(20.0);
+            detail = detail
+                .child(col().w_full().max_w(760.0)
+                    .child(row().px(4.0).child(link_button("‹ Back to Providers".into(), "provider-back".into(), t, |s| {
+                        s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None;
+                    })))
+                    .child(text(p["label"].as_str().unwrap_or(&id).to_owned()).font(TITLE).color(t.text).px(4.0).pt(8.0))
+                    .child(text("Provider connection").font(META).color(t.muted).px(4.0).pb(14.0))
+                    .child(card(t).child(provider_detail(s, p, k, t))));
+            return row().key("settings-body").w_full().grow(1.0).min_w(0.0).min_h(0.0)
+                .child(rail.key("rail"))
+                .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default()).child(detail));
         }
     }
-    let sec = sections.get(current_id.as_str()).copied();
+
     let mut pane = col().w_full().max_w(820.0).px(24.0).py(20.0);
-    if let Some(sec) = sec {
-        pane = pane.child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(TITLE).color(t.text).px(12.0).key("title"));
-        if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().px(12.0).pt(6.0).pb(20.0).key("note")); }
-        if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, &current_id, k, t).key("page")); }
-        let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && !(current_id == "agents" && s.settings_data.contains_key("agent_detail"))).collect();
-        let n = rows.len();
-        for (i, r) in rows.into_iter().enumerate() {
+    let mut card = card(t);
+    let mut first = true;
+
+    if !query.is_empty() {
+        let subtitle = if results.is_empty() { "No settings match.".to_owned() } else { format!("{} matching settings", results.len()) };
+        pane = pane.child(text("Search results").font(TITLE).color(t.text).px(4.0).key("title"));
+        pane = pane.child(text(subtitle).font(META).color(t.muted).truncate().px(4.0).pb(16.0).key("note"));
+        for (sec, r) in &results {
             let id = r["id"].as_str().unwrap_or_default();
             let ok = wired(id);
-            let keymap = r["kind"] == "keymap" && id == "keybindings.list";
-            let mut left = col().gap(4.0).child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(if ok { t.text } else { t.muted }));
-            if let Some(note) = r["note"].as_str() { left = left.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
-            if !ok { left = left.child(text("Not editable in the Rune client yet.").font(META).color(t.faint)); }
-            let body = if keymap {
-                col().key(id.to_owned()).w_full().px(12.0).py(14.0).gap(10.0).child(left).child(control(s, r, k, t))
-            } else {
-                row().key(id.to_owned()).w_full().px(12.0).py(14.0).gap(24.0).items_start()
-                    .child(left.w_frac(0.52).shrink().min_w(0.0))
-                    .child(col().grow(1.0).min_w(0.0).items_end().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, k, t)))
-            };
-            pane = pane.child(if i + 1 < n { body.border_sides([0.0, 0.0, 1.0, 0.0], t.border) } else { body });
+            let note = r["note"].as_str().map(|n| format!("{} · {n}", sec["label"].as_str().unwrap_or_default()));
+            let mut right = control(s, r, k, t, Some(&mut *popups));
+            if !ok { right = col().gap(3.0).items_end().opacity(0.6).child(right)
+                .child(text("Not editable in the Rune client yet.").font(META).color(t.faint)); }
+            card = add_row(card, &mut first, id, r["label"].as_str().unwrap_or_default().to_owned(), note, right, t);
         }
+        if results.is_empty() { card = card.child(text("No settings match.").font(BASE).color(t.muted).px(20.0).py(20.0)); }
+        pane = pane.child(card);
+    } else if let Some(sec) = sections.get(current_id.as_str()).copied() {
+        pane = pane.child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(TITLE).color(t.text).px(4.0).key("title"));
+        if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).truncate().px(4.0).pt(4.0).pb(16.0).key("note")); }
+        if sec["page"].as_bool() == Some(true) { first = false; card = card.child(page(s, &current_id, k, t).key("page")); }
+        let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && !(current_id == "agents" && s.settings_data.contains_key("agent_detail"))).collect();
+        for r in rows {
+            let id = r["id"].as_str().unwrap_or_default();
+            let ok = wired(id);
+            let note = r["note"].as_str().map(|n| if ok { n.to_owned() } else { format!("{n}\nNot editable in the Rune client yet.") });
+            let keymap = r["kind"] == "keymap" && id == "keybindings.list";
+            if keymap {
+                let card2 = if first { card } else { card.child(divider(t)) };
+                first = false;
+                let mut left = col().w_full().gap(3.0).child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text));
+                if let Some(note) = note { left = left.child(text(note).font(META).color(t.muted).wrap()); }
+                card = card2.child(col().key(id.to_owned()).w_full().px(20.0).py(14.0).gap(10.0).child(left).child(control(s, r, k, t, Some(&mut *popups))));
+            } else {
+                let right = col().items_end().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, k, t, Some(&mut *popups)));
+                card = add_row(card, &mut first, id, r["label"].as_str().unwrap_or_default().to_owned(), note, right, t);
+            }
+        }
+        pane = pane.child(card);
     }
-    let _ = k;
-    let base = row().w_full().grow(1.0).min_w(0.0).min_h(0.0).fill(t.canvas)
+    row().key("settings-body").w_full().grow(1.0).min_w(0.0).min_h(0.0)
         .child(rail.key("rail"))
-        .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default()).child(pane));
-    let mut layer = Vec::new();
-    mcp_dialogs(s, k, t, &mut layer);
-    agent_picker_dialog(s, k, t, &mut layer);
-    provider_dialog(s, k, t, &mut layer);
-    rune_kit::root(base, layer).grow(1.0).shrink().min_w(0.0).min_h(0.0)
+        .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default()).child(pane))
+}
+
+/// Settings as a centred modal over the app (the TUI's modal): the two-pane body, its detail
+/// dialogs on top, and Escape closing the innermost layer before the modal itself.
+pub fn dialog(s: &State, k: &Kit, t: &Tokens, window_height: f32, layer: &mut Vec<El>) {
+    if s.centre != crate::app::Centre::Settings { return; }
+    let height = (window_height - 16.0).clamp(360.0, 900.0);
+    let mut popups = Vec::new();
+    let content = body(s, k, t, &mut popups).on_escape(|s: &mut State, _: &mut Tx| escape(s));
+    rune_kit::Dialog::new("settings", "Settings").open(true).width(960.0).height(height).close_button(false)
+        .on_close(close)
+        .child(content)
+        .build(k, layer);
+    layer.append(&mut popups);
+    mcp_dialogs(s, k, t, layer);
+    agent_picker_dialog(s, k, t, layer);
+}
+
+/// Escape inside the Settings modal: close the innermost layer first, then the modal.
+pub fn escape(s: &mut State) {
+    if !s.settings_search.text.is_empty() { s.settings_search = rune::TextEdit::new(""); return; }
+    if s.settings_select.take().is_some() { return; }
+    if s.settings_confirm.take().is_some() { return; }
+    if s.provider_keying { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); return; }
+    if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); return; }
+    if s.settings_data.remove("agent_detail").is_some() { return; }
+    close(s);
+}
+
+fn close(s: &mut State) {
+    s.centre = crate::app::Centre::Session;
+    s.settings_search = rune::TextEdit::new("");
+    s.settings_select = None;
+    s.settings_confirm = None;
+    s.settings_data.remove("agent_detail");
+    s.settings_data.remove("agent_picker");
+    s.provider_detail = None;
+    s.provider_keying = false;
+    s.provider_key = rune::TextEdit::new("");
 }
 
 #[cfg(test)]
