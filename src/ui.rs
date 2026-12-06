@@ -1086,14 +1086,12 @@ fn thought_row(s: &State, th: &Thought, t: &Tokens) -> El {
 fn activity(s: &State, key: &str, items: &[Item], running: bool, summary: &str, k: &Kit, t: &Tokens) -> El {
     // NSH's default: open while running (unless detail is low), always at high detail.
     let open = s.is_open(key, s.detail == "high" || (running && s.detail != "low"));
-    // `rows::activity_summary` ends a finished group with ` · N failed`; the group reads as a failure.
-    let failed = items.iter().any(|item| matches!(item, Item::Tool(tool) if tool.state == ToolState::Error));
     let k2 = key.to_owned();
     let mut head = row().key(format!("{key}:toggle")).w_full().min_h(28.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("{summary}, {}", if open { "collapse" } else { "expand" }))
-        .child(el().w(16.0).mr(4.0).center().child(text(if open { "⏷" } else { "⏵" }).font(META).color(if failed { t.error } else { t.muted })))
-        .child(text(summary.to_owned()).font(BASE).color(if failed { t.error } else { t.secondary }).truncate().shrink());
-    if running { head = head.child(el().w(8.0)).child(Spinner::new().size(10.0).color(if failed { t.error } else { t.muted }).build(k)); }
+        .child(el().w(16.0).mr(4.0).center().child(text(if open { "⏷" } else { "⏵" }).font(META).color(t.muted)))
+        .child(text(summary.to_owned()).font(BASE).color(t.secondary).truncate().shrink());
+    if running { head = head.child(el().w(8.0)).child(Spinner::new().size(10.0).color(t.muted).build(k)); }
     let head = head.on_press(move |s: &mut State| s.toggle(&k2));
     let mut c = col().w_full().px(16.0).py(6.0).child(head);
     if open {

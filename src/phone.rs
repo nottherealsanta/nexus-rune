@@ -149,9 +149,9 @@ pub fn other_waiting(s: &State) -> Option<(String, usize)> {
 
 // --------------------------------------------------------------------------------------- conversation
 
-/// The session header's status word and whether it needs attention (`warning`), is live (`info`), failed (`error`), or is quiet.
+/// The session header's status word and whether it needs attention (`warning`), is live (`info`) or is quiet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tone { Warning, Info, Error, Muted }
+pub enum Tone { Warning, Info, Muted }
 
 pub fn status(waiting: bool, running: bool, archived: bool) -> (&'static str, Tone) {
     if waiting { ("Waiting on you", Tone::Warning) }
@@ -183,23 +183,19 @@ pub fn child_status(state: ChildState) -> (&'static str, Tone) {
 }
 
 /// A tool group's summary row: counts (`3 commands, 1 read`), its `+N −M` diff, and the status word, in the
-/// order the user acts on it: waiting outranks running, which outranks failed.
+/// order the user acts on it: waiting outranks running.
 pub struct GroupSummary { pub counts: String, pub add: usize, pub del: usize, pub word: &'static str, pub tone: Tone }
 
 pub fn group_summary(items: &[Item], running: bool, waiting: bool) -> GroupSummary {
-    let (mut add, mut del, mut failed) = (0, 0, false);
+    let (mut add, mut del) = (0, 0);
     for it in items {
         if let Item::Tool(t) = it {
-            if t.state == rows::ToolState::Error { failed = true; }
             for l in t.diff.unwrap_or_default().lines() {
                 if l.starts_with('+') && !l.starts_with("+++") { add += 1; } else if l.starts_with('-') && !l.starts_with("---") { del += 1; }
             }
         }
     }
-    let (word, tone) = if waiting && running { ("Waiting", Tone::Warning) }
-        else if running { ("Working", Tone::Info) }
-        else if failed { ("Failed", Tone::Error) }
-        else { ("Done", Tone::Muted) };
+    let (word, tone) = if waiting && running { ("Waiting", Tone::Warning) } else if running { ("Working", Tone::Info) } else { ("Done", Tone::Muted) };
     GroupSummary { counts: rows::activity_summary(items), add, del, word, tone }
 }
 
@@ -944,8 +940,8 @@ mod tests {
             Item::Tool(ToolItem { key: "k2".into(), id: "i2", name: "read", args: "{}", state: rows::ToolState::Error, output: None, diff: None, media: &[], live: false }),
         ];
         let fg = group_summary(&failed, false, false);
-        assert_eq!(fg.counts, "1 command, 1 read · 1 failed");
-        assert_eq!((fg.word, fg.tone), ("Failed", Tone::Error));
+        assert_eq!(fg.counts, "1 command, 1 read");
+        assert_eq!((fg.word, fg.tone), ("Done", Tone::Muted));
     }
 
     #[test]

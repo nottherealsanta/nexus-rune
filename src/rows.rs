@@ -117,37 +117,31 @@ pub fn activity_summary(items: &[Item]) -> String {
     let mut order: Vec<&str> = Vec::new();
     let mut counts: HashMap<&str, usize> = HashMap::new();
     let mut files: HashSet<String> = HashSet::new();
-    let mut failed = 0usize;
     for item in items {
         let noun = match item {
             Item::Thought(_) => "thought",
-            Item::Tool(t) => {
-                if t.state == ToolState::Error { failed += 1; }
-                match t.name {
-                    "bash" => "command",
-                    "read" => "read",
-                    "edit" | "patch" | "write" => {
-                        let v: Value = serde_json::from_str(t.args).unwrap_or(Value::Null);
-                        files.insert(v.get("path").and_then(Value::as_str).map_or_else(|| t.id.to_owned(), str::to_owned));
-                        "edit"
-                    }
-                    "code" => "cell",
-                    "ask" => "question",
-                    "web_search" => "search",
-                    "web_fetch" | "firecrawl" => "page",
-                    "session" => "session",
-                    "fork" => "fork",
-                    _ => "tool",
+            Item::Tool(t) => match t.name {
+                "bash" => "command",
+                "read" => "read",
+                "edit" | "patch" | "write" => {
+                    let v: Value = serde_json::from_str(t.args).unwrap_or(Value::Null);
+                    files.insert(v.get("path").and_then(Value::as_str).map_or_else(|| t.id.to_owned(), str::to_owned));
+                    "edit"
                 }
-            }
+                "code" => "cell",
+                "ask" => "question",
+                "web_search" => "search",
+                "web_fetch" | "firecrawl" => "page",
+                "session" => "session",
+                "fork" => "fork",
+                _ => "tool",
+            },
         };
         if !counts.contains_key(noun) { order.push(noun); }
         *counts.entry(noun).or_default() += 1;
     }
     if let Some(n) = counts.get_mut("edit") { *n = files.len().max(1); }
-    let mut out = order.iter().map(|noun| fmt::plural(counts[noun], noun)).collect::<Vec<_>>().join(", ");
-    if failed > 0 { out.push_str(&format!(" · {failed} failed")); }
-    out
+    order.iter().map(|noun| fmt::plural(counts[noun], noun)).collect::<Vec<_>>().join(", ")
 }
 
 /// One turn's footer facts, from its messages and summaries.
@@ -617,11 +611,6 @@ mod tests {
         assert_eq!(summary, "1 thought, 1 command, 1 edit");
         assert_eq!(items.len(), 4);
         assert!(!running);
-        let failed_items = [
-            Item::Thought(Thought { key: "th".into(), text: "x", running: false }),
-            Item::Tool(ToolItem { key: "t1".into(), id: "c1", name: "read", args: "{}", state: ToolState::Error, output: None, diff: None, media: &[], live: false }),
-        ];
-        assert_eq!(activity_summary(&failed_items), "1 thought, 1 read · 1 failed");
         let Row::User { meta, .. } = &rows[0] else { panic!() };
         assert!(meta.starts_with("#1"));
         let Row::Footer { text, .. } = &rows[3] else { panic!() };

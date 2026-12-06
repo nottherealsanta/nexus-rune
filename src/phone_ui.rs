@@ -86,7 +86,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
 fn glyph(i: &'static Icon, size: f32, c: rune::Color) -> El { icon(i, size).color(c) }
 
 fn tone_color(t: &Tokens, tone: Tone) -> rune::Color {
-    match tone { Tone::Warning => t.warning, Tone::Info => t.info, Tone::Error => t.error, Tone::Muted => t.muted }
+    match tone { Tone::Warning => t.warning, Tone::Info => t.info, Tone::Muted => t.muted }
 }
 
 /// A 44 pt button holding one icon.
@@ -484,7 +484,6 @@ fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         match tone {
             Tone::Warning => sub = sub.child(text("◆").font(s_note()).color(t.warning)),
             Tone::Info => sub = sub.child(Spinner::new().size(10.0).color(t.info).build(k)),
-            Tone::Error => sub = sub.child(text("!").font(wt(NOTE, 500.0)).color(t.error)),
             Tone::Muted => {}
         }
         sub = sub.child(text(word).font(if tone == Tone::Muted { s_note() } else { wt(NOTE, 500.0) }).color(tone_color(t, tone)).key("status"));
@@ -595,11 +594,14 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
         }
         Row::Activity { items, running, .. } => {
             let g = phone::group_summary(items, *running, waiting);
-            let c = match (g.word, g.tone) { ("Done", _) => t.success, (_, tone) => tone_color(t, tone) };
+            let has_error = items.iter().any(|it| matches!(it, rows::Item::Tool(tool) if tool.state == rows::ToolState::Error));
+            let c = match (g.word, g.tone) {
+                ("Done", _) if !has_error => t.success,
+                (_, tone) => tone_color(t, tone),
+            };
             let mark = match g.word {
                 "Working" => Spinner::new().size(11.0).color(c).build(k),
                 "Waiting" => text("◆").font(s_note()).color(c),
-                "Failed" => text("!").font(wt(NOTE, 500.0)).color(c),
                 _ => text("✓").font(s_note()).color(c),
             };
             let mut line = row().w_full().min_h(32.0).gap(10.0).center_y().role("group").label(format!("Tool activity: {}. {}.", g.counts, g.word))
