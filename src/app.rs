@@ -60,6 +60,10 @@ pub struct State {
     pub terms: crate::terminal::Terms,
     /// Kernels, background shells and browser tabs (the resources view) and browser screenshots.
     pub resources: crate::resources::Resources,
+    /// Per-session browser usage/Chrome grant and the Nexus browser window state (`browser_ui`).
+    pub browser: crate::browser_ui::BrowserUi,
+    /// Project rail hover card state and 120 ms / 3 s timers (`rail_hover`).
+    pub rail_hover: crate::rail_hover::RailHover,
     /// The read-only session inspector and its inline search and event-type filters.
     pub inspector: Option<crate::inspector::Inspector>,
     pub projects_overview: Option<crate::projects_overview::Overview>,
@@ -230,6 +234,8 @@ impl State {
             group_menu: None,
             manager: None,
             resources: Default::default(),
+            browser: Default::default(),
+            rail_hover: Default::default(),
             inspector: None,
             projects_overview: None,
             onboarding: Default::default(),
@@ -399,6 +405,7 @@ pub fn start(s: &mut State) {
 /// Called every frame: keeps `now` current to the second.
 pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let activity = crate::activity::poll(s, clock, tx);
+    let rail_hover = s.rail_hover.poll(clock, tx);
     crate::settings::save_changed_prefs(s);
     crate::layout_store::save(s);
     crate::draft_context::ensure(s);
@@ -415,7 +422,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     if n.floor() != s.now.floor() { s.now = n; crate::settings::poll_provider(s); return true; }
-    dictation_changed || activity
+    dictation_changed || activity || rail_hover
 }
 
 pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
@@ -496,6 +503,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             if matches!(ty, "code.cell" | "kernel.deleted" | "bash.started" | "bash.finished" | "browser.tabs" | "browser.control") {
                 crate::resources::load(s);
             }
+            crate::browser_ui::apply_event(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
             if ty == "files.changed" { crate::editor::files_changed(s, &v); }
             if ty == "provider.login" { crate::settings::provider_event(s, &v); }
             if ty.starts_with("mcp.") { crate::settings::mcp_event(s, &v); }
@@ -613,6 +621,7 @@ fn load_selected(s: &mut State) {
     load_context(s);
     crate::compose::load_inputs(s, &id);
     load_diags(s, &id, false);
+    crate::browser_ui::load_session(s, &id);
 }
 
 /// The stored diagnostic events of a session (`session.directory_changed`, `session.notified`) for its timeline.

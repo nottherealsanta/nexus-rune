@@ -941,6 +941,9 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     if method == "PATCH" && path == "/api/config" {
         log.lock().unwrap().push(format!("CONFIG_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
     }
+    if method == "POST" && (path == "/api/browser/show" || path == "/api/browser/hide" || path.ends_with("/control") || path == "/api/browser/install" || path == "/api/browser/clear") {
+        log.lock().unwrap().push(format!("BROWSER_BODY {} {}", path, request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
+    }
     if method == "DELETE" && (path.starts_with("/api/browser/tabs/") || path.starts_with("/api/bash/")) {
         if let Some(id) = path.trim_end_matches('/').rsplit('/').next() { deleted.lock().unwrap().insert(id.to_owned()); }
     }
@@ -965,7 +968,7 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
             let bytes = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
             let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", bytes.len());
             let _ = stream.write_all(bytes);
-        } else if method == "DELETE" || path.ends_with("/front") {
+        } else if method == "DELETE" || path.ends_with("/front") || path.ends_with("/control") {
             let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
         } else {
             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
@@ -1331,7 +1334,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -3360,4 +3363,200 @@ fn usage_empty_state_opens_settings_providers() {
     assert!(!r2.keyed("usage-dialog"), "usage dialog should close: {:?}", r2.texts());
     assert!(r2.keyed("settings-dialog"), "settings dialog should open: {:?}", r2.texts());
     assert!(r2.texts().contains(&"Providers"), "expected Providers section: {:?}", r2.texts());
+}
+
+fn browser_chip_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/session/s1/browser") => Some(r#"{"browsers":["nexus","chrome"],"chrome_granted":true}"#.into()),
+        Some("/api/browser") => Some(r#"{"ok":true,"mode":"own","window":"normal","extension":true,"extension_connected":true,"browser":{"name":"Nexus Chromium","path":"/opt/chrome"},"chrome":null,"problems":[],"note":"Found.","install":{"state":"missing"}}"#.into()),
+        Some("/api/browser/tabs") => Some(serde_json::json!({"tabs":[
+            {"id":"tab1","session":"s1","browser":"nexus","mode":"own","title":"Example","url":"https://example.com","control":{"controller":"agent","since":null}},
+            {"id":"tab2","session":"s1","browser":"chrome","mode":"chrome","title":"Chrome Tab","url":"https://chrome.test","control":null}
+        ]}).to_string()),
+        Some("/api/browser/show") | Some("/api/browser/hide") | Some("/api/browser/install") | Some("/api/browser/clear") => Some(r#"{}"#.into()),
+        Some("/api/session/s1/browser/chrome") => Some(r#"{}"#.into()),
+        _ => body(path, d),
+    }
+}
+
+fn browser_chip_controlled_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/browser/tabs") => Some(serde_json::json!({"tabs":[
+            {"id":"tab1","session":"s1","browser":"nexus","mode":"own","title":"Example","url":"https://example.com","control":{"controller":"user","since":1.0}}
+        ]}).to_string()),
+        _ => browser_chip_body(path, d),
+    }
+}
+
+fn browser_chip_headless_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/browser") => Some(r#"{"ok":true,"mode":"own","window":"headless","browser":{"name":"Nexus Chromium","path":"/opt/chrome"},"chrome":null,"problems":[],"note":"Headless."}"#.into()),
+        Some("/api/session/s1/browser") => Some(r#"{"browsers":["nexus"],"chrome_granted":false}"#.into()),
+        _ => browser_chip_body(path, d),
+    }
+}
+
+fn browser_chip_stopped_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/browser") => Some(r#"{"ok":true,"mode":"own","window":"stopped","browser":{"name":"Nexus Chromium","path":"/opt/chrome"},"chrome":null,"problems":[],"note":"Stopped."}"#.into()),
+        Some("/api/session/s1/browser") => Some(r#"{"browsers":["nexus"],"chrome_granted":false}"#.into()),
+        _ => browser_chip_body(path, d),
+    }
+}
+
+fn rail_hover_body(path: &str, d: &Deleted) -> Option<String> {
+    let session = |id: &str, title: &str, status: &str| {
+        serde_json::json!({"id":id,"project_id":"p1","title":title,"agent":"build","model":"copilot/gpt-6-luna",
+            "status":status,"revision":1,"created":1.0,"updated":1.0,"archived":false})
+    };
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark":{"generation":"log_rail_hover","head":1,"head_cursor":"log_rail_hover:1","floor":0},
+            "projects":[{"id":"p1","name":"Alpha Project","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}],
+            "sessions":[session("s1", "Idle one", "idle"), session("s2", "Busy one", "busy")],
+            "running":[{"session_id":"s2"}],
+            "approvals":[{"id":"ap1","session_id":"s1","tool":"bash","title":"Run","arguments":{},"grantable":false}],
+            "questions":[]
+        }).to_string()),
+        _ => body(path, d),
+    }
+}
+
+#[test]
+fn browser_chip_renders_full_and_compact_and_drives_core_actions() {
+    // Full width (>= 1100): "Nexus browser", "Show browser", "Hide", "Take control", "Your Chrome", "Bring to front", "Revoke".
+    let full = run_client("browser-chip-full", "1280x800", Some("s1"), None, "2.0");
+    assert!(full.keyed("browser-chip"), "browser chip missing: {:?}", full.texts());
+    for expected in ["Nexus browser", "Show browser", "Hide", "Take control", "Your Chrome", "Bring to front", "Revoke"] {
+        assert!(full.texts().contains(&expected), "missing {expected:?} in {:?}", full.texts());
+    }
+
+    // Compact width (< 1100): "Nexus", "Show", "Hide", "Control", "Chrome", "Front", "Revoke".
+    let compact = run_client("browser-chip-compact", "1024x800", Some("s1"), None, "2.0");
+    for expected in ["Nexus", "Show", "Hide", "Control", "Chrome", "Front", "Revoke"] {
+        assert!(compact.texts().contains(&expected), "missing compact {expected:?} in {:?}", compact.texts());
+    }
+
+    // Actions: Show browser -> POST /api/browser/show {"tab":"tab1"}, Hide -> POST /api/browser/hide {},
+    // Bring to front -> POST /api/browser/tabs/tab2/front, Revoke -> DELETE /api/session/s1/browser/chrome.
+    let script = r#"[
+        {"t":1.5,"type":"tap","key":"browser-chip-show"},
+        {"t":2.0,"type":"tap","key":"browser-chip-hide"},
+        {"t":2.5,"type":"tap","key":"browser-chip-front"},
+        {"t":3.0,"type":"tap","key":"browser-revoke"}
+    ]"#;
+    let acted = run_client("browser-chip-actions", "1280x800", Some("s1"), Some(script), "3.6");
+    assert!(acted.log.iter().any(|l| l == "BROWSER_BODY /api/browser/show {\"tab\":\"tab1\"}"), "show: {:?}", acted.log);
+    assert!(acted.log.iter().any(|l| l == "BROWSER_BODY /api/browser/hide {}"), "hide: {:?}", acted.log);
+    assert!(acted.log.iter().any(|l| l == "POST /api/browser/tabs/tab2/front"), "front: {:?}", acted.log);
+    assert!(acted.log.iter().any(|l| l == "DELETE /api/session/s1/browser/chrome"), "revoke: {:?}", acted.log);
+    assert!(!acted.keyed("browser-revoke"), "Revoke button should disappear once revoked");
+
+    // Take control -> POST /api/browser/show {"tab":"tab1"} then POST /api/browser/tabs/tab1/control {"action":"take"}.
+    let take_script = r#"[{"t":1.5,"type":"tap","key":"browser-chip-take"}]"#;
+    let took = run_client("browser-chip-take", "1280x800", Some("s1"), Some(take_script), "2.4");
+    assert!(took.log.iter().any(|l| l == "BROWSER_BODY /api/browser/show {\"tab\":\"tab1\"}"), "take show: {:?}", took.log);
+    assert!(took.log.iter().any(|l| l == "BROWSER_BODY /api/browser/tabs/tab1/control {\"action\":\"take\"}"), "take control: {:?}", took.log);
+}
+
+#[test]
+fn browser_chip_handles_user_control_headless_and_stopped_states() {
+    // User-controlled tab -> "You have control" + "Hand back" -> POST /api/browser/tabs/tab1/control {"action":"release"}.
+    let (url_ctrl, log_ctrl) = fake_core(browser_chip_controlled_body);
+    let dir = std::env::temp_dir().join(format!("nexus-rune-browser-ctrl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let tree = dir.join("tree.json");
+    let snap = dir.join("shot.png");
+    let script = dir.join("script.json");
+    std::fs::write(&script, r#"[{"t":1.5,"type":"tap","key":"browser-chip-handback"}]"#).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
+        .args(["--realtime", "--at", "2.2", "--size", "1280x800", "--snap"]).arg(&snap).arg("--tree").arg(&tree).arg("--script").arg(&script)
+        .env("NEXUS_URL", &url_ctrl).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1")
+        .output().unwrap();
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).unwrap()).unwrap();
+    let texts: Vec<&str> = v["elements"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str()).collect();
+    assert!(texts.contains(&"You have control"), "missing control label: {texts:?}");
+    assert!(texts.contains(&"Hand back"), "missing Hand back button: {texts:?}");
+    let log = log_ctrl.lock().unwrap().clone();
+    assert!(log.iter().any(|l| l == "BROWSER_BODY /api/browser/tabs/tab1/control {\"action\":\"release\"}"), "release: {log:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Headless and stopped reasons disable Show browser and Take control with NSH's exact tooltips.
+    for (label, serve, expected_reason) in [
+        ("headless", browser_chip_headless_body as Body, "The browser runs headless on Core's machine"),
+        ("stopped", browser_chip_stopped_body as Body, "The Nexus browser is not running"),
+    ] {
+        let (url, _) = fake_core(serve);
+        let dir = std::env::temp_dir().join(format!("nexus-rune-browser-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tree = dir.join("tree.json");
+        let snap = dir.join("shot.png");
+        let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
+            .args(["--realtime", "--at", "1.8", "--size", "1280x800", "--snap"]).arg(&snap).arg("--tree").arg(&tree)
+            .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1")
+            .output().unwrap();
+        assert!(out.status.success());
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).unwrap()).unwrap();
+        let els = v["elements"].as_array().unwrap();
+        let show = els.iter().find(|e| e["key"] == "browser-chip-show").expect("show button");
+        assert_eq!(show["help"].as_str(), Some(expected_reason));
+        assert!(show["opacity"].as_f64().is_some_and(|o| (o - 0.5).abs() < 0.01), "{label}: show opacity={:?}", show["opacity"]);
+        let take = els.iter().find(|e| e["key"] == "browser-chip-take").expect("take button");
+        assert_eq!(take["help"].as_str(), Some(expected_reason));
+        assert!(take["opacity"].as_f64().is_some_and(|o| (o - 0.5).abs() < 0.01), "{label}: take opacity={:?}", take["opacity"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn project_rail_hover_card_opens_after_delay_with_counts_and_auto_hides() {
+    let probe = run_client("rail-hover-probe", "1200x800", Some("s1"), None, "1.6");
+    let tile = el_with_key(&probe, "p1").expect("project p1 tile");
+    let x = tile["rect"][0].as_f64().unwrap() + tile["rect"][2].as_f64().unwrap() / 2.0;
+    let y = tile["rect"][1].as_f64().unwrap() + tile["rect"][3].as_f64().unwrap() / 2.0;
+
+    // Immediately after hover (< 120 ms) the card is not open yet; after 120 ms it opens with the
+    // project name and four counts; after 3 s it auto-hides.
+    let early_script = format!(r#"[{{"t":1.5,"type":"move","x":{x},"y":{y}}}]"#);
+    let early = run_client("rail-hover-early", "1200x800", Some("s1"), Some(&early_script), "1.55");
+    assert!(!early.keyed("rail-popup-p1"), "hover card should wait for the 120 ms delay");
+
+    let open_script = format!(r#"[{{"t":1.5,"type":"move","x":{x},"y":{y}}}]"#);
+    let open = run_client("rail-hover-open", "1200x800", Some("s1"), Some(&open_script), "1.9");
+    assert!(open.keyed("rail-popup-p1"), "hover card missing after 120 ms: {:?}", open.texts());
+    for expected in ["Alpha Project", "1 attention", "0 unread", "1 running", "0 idle"] {
+        assert!(open.texts().contains(&expected), "missing {expected:?} in {:?}", open.texts());
+    }
+    let card_rect = rect(&open, "rail-popup-p1");
+    let tile_rect = tile["rect"].as_array().unwrap();
+    assert!(card_rect[0] > tile_rect[0].as_f64().unwrap(), "card should open to the right of the rail: card={card_rect:?}, tile={tile_rect:?}");
+
+    let hidden = run_client("rail-hover-autohide", "1200x800", Some("s1"), Some(&open_script), "5.0");
+    assert!(!hidden.keyed("rail-popup-p1"), "hover card should auto-hide after 3 s");
+}
+
+#[test]
+fn browser_download_and_clear_commands_confirm_and_post_to_core() {
+    // Open palette, run "Clear browser data", confirm -> POST /api/browser/clear.
+    let clear_script = r#"[
+        {"t":1.4,"type":"key","name":"p","cmd":true},
+        {"t":1.9,"type":"type","text":"Clear browser data"},
+        {"t":2.5,"type":"key","name":"Enter"},
+        {"t":3.1,"type":"key","name":"Enter"}
+    ]"#;
+    let cleared = run_client("browser-chip-clear", "1280x800", Some("s1"), Some(clear_script), "4.0");
+    assert!(cleared.log.iter().any(|l| l == "BROWSER_BODY /api/browser/clear {}"), "clear: {:?}", cleared.log);
+
+    // Open palette, run "Download Nexus Chromium", confirm -> POST /api/browser/install.
+    let dl_script = r#"[
+        {"t":1.4,"type":"key","name":"p","cmd":true},
+        {"t":1.9,"type":"type","text":"Download Nexus Chromium"},
+        {"t":2.5,"type":"key","name":"Enter"},
+        {"t":3.1,"type":"key","name":"Enter"}
+    ]"#;
+    let downloaded = run_client("browser-chip-download", "1280x800", Some("s1"), Some(dl_script), "4.0");
+    assert!(downloaded.log.iter().any(|l| l == "BROWSER_BODY /api/browser/install {}"), "download: {:?}", downloaded.log);
 }

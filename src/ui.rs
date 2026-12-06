@@ -60,12 +60,12 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     cx.focus_ring(2.0, 2.0, t.accent);
     let inset = cx.titlebar_inset();
     let mut layer = Vec::new();
-    let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark).key("rail"));
+    let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark, &mut layer).key("rail"));
     if s.left_open { body = body.child(left_sidebar(s, k, t, dark).key("left")); }
     body = body.child(centre(s, k, t, dark, &mut layer).key("centre"));
     if s.right_open { body = body.child(right_sidebar(s, t).key("right")); }
     let base = col().w_full().h_full().fill(t.canvas)
-        .child(top_bar(s, t, inset).key("top"))
+        .child(top_bar(s, t, inset, w).key("top"))
         .child(body);
     crate::panes::switcher(s, k, t, &mut layer);
     crate::commands::palette(s, k, t, &mut layer);
@@ -184,13 +184,22 @@ fn waiting_elsewhere(m: &crate::model::Model) -> Vec<String> {
     ids
 }
 
-fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
+fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
     let toggle = icon_button(&ic::PANEL_LEFT, "Toggle left sidebar", 32.0, false, t)
         .on_press(|s: &mut State| s.left_open = !s.left_open);
     let mut left = row().center_y().gap(2.0).child(el().w(RAIL_W).center().child(toggle));
     if s.left_open {
         let tab = |which: LeftTab, i: &'static Icon, label: &str| {
-            icon_button(i, label, 32.0, s.left_tab == which, t).key(label.to_owned())
+            let cmd = match which {
+                LeftTab::Sessions => "sidebar.sessions",
+                LeftTab::Files => "sidebar.files",
+                LeftTab::Git => "sidebar.git",
+            };
+            let tip = match crate::commands::by_id(cmd).and_then(|c| c.key.as_deref()) {
+                Some(k) => format!("{label}  {}", crate::commands::key_label(k)),
+                None => label.to_owned(),
+            };
+            icon_button(i, label, 32.0, s.left_tab == which, t).key(label.to_owned()).help(tip)
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::show_left(s, which); tx.instant(); })
         };
         left = left.w(LEFT_W + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).child(
@@ -202,6 +211,9 @@ fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
     }
     let waiting = s.model.selected().is_some_and(|id| s.model.attention(id));
     let mut right = row().center_y().gap(4.0).px(8.0);
+    if let Some(browser_chip) = crate::browser_ui::chip(s, t, window_w) {
+        right = right.child(browser_chip);
+    }
     if waiting {
         right = right.child(row().key("waiting").gap(4.0).center_y().pr(4.0)
             .child(text("◆").font(BASE).color(t.accent))
@@ -244,6 +256,7 @@ fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
         let wave = crate::manager_ui::braille_field(m.wave_t, mode, crate::manager::wave_level(s), 10);
         let mut b = el().key("manager").h(28.0).min_w(if active { 100.0 } else { 0.0 }).px(8.0).radius(3.0).center().hover_fill(t.hover)
             .role("button").label(if stop { "Stop Manager voice".to_owned() } else { "Manager".to_owned() })
+            .help("Manager: messages, cards and session")
             .on_hover_change(|s: &mut State, inside, _: &mut Tx| {
                 if s.manager_ui.indicator_hover != inside { s.manager_ui.indicator_hover = inside; s.model.bump(); }
             })
@@ -271,10 +284,11 @@ fn top_bar(s: &State, t: &Tokens, inset: f32) -> El {
 
 // ------------------------------------------------------------------------------------- project rail
 
-fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let m = &s.model;
     let minute = (s.now / 60.0) as i64;
-    memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark, s.centre), || {
+    let hovered_open = s.rail_hover.open.clone();
+    let mut rail_body = memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark, s.centre, hovered_open.clone()), || {
         let marks = m.project_marks();
         let mut tiles = col().w_full().pb(8.0);
         let order: Vec<String> = m.ordered_projects().iter().map(|p| p.id.clone()).collect();
@@ -296,16 +310,26 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             let names = ["attention", "unread", "running", "idle"];
             let detail = names.iter().enumerate().map(|(i, w)| format!("{} {w}", counts[i])).collect::<Vec<_>>().join(", ");
             let pid = p.id.clone();
+            let hover_pid = p.id.clone();
+            let focus_pid = p.id.clone();
             let menu_pid = p.id.clone();
             let mut tile = col().key(p.id.clone()).w_full().items_center().py(8.0).role("button").focusable(true)
-                .label(format!("{} · {detail}", p.name)).help(format!("{}\n{detail}", p.name)).focus_selected(current)
+                .label(format!("{} · {detail}", p.name)).focus_selected(current)
                 .press_scale(0.97)
                 .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
                 .child(row().w_full().px(4.0).justify_between().child(corner(0)).child(corner(1)))
                 .child(text(label).font(BASE_MED).color(label_color))
                 .child(row().w_full().px(4.0).justify_between().child(corner(2)).child(corner(3)))
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::press_project(s, pid.clone()); tx.instant(); })
-                .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_project(s, menu_pid.clone(), (p.x, p.y)))
+                .on_hover_change(move |s: &mut State, inside, tx: &mut Tx| {
+                    if inside { s.rail_hover.enter(hover_pid.clone(), tx); }
+                    else { s.rail_hover.leave(&hover_pid); }
+                })
+                .on_focus_change(move |s: &mut State, focused, _: &mut Tx| {
+                    if focused { s.rail_hover.show_now(focus_pid.clone()); }
+                    else { s.rail_hover.leave(&focus_pid); }
+                })
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.rail_hover.dismiss(); app::press_project(s, pid.clone()); tx.instant(); })
+                .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| { s.rail_hover.dismiss(); crate::row_menu::open_project(s, menu_pid.clone(), (p.x, p.y)); })
                 .drag_payload(crate::row_menu::ProjectDrag(p.id.clone()))
                 .on_payload_drop_as({
                     let order = order.clone();
@@ -317,6 +341,8 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 });
             if counts.iter().all(|n| *n == 0) { tile = tile.child(el().w(12.0).h(1.0).fill(t.border.alpha(0.5))); }
             tile = if current { tile.fill(t.row_selected) } else { tile.hover_fill(t.hover) };
+            let mut tile_layer = Vec::new();
+            tile = crate::rail_hover::wrap_tile(s, &p.id, &p.name, counts, tile, k, t, &mut tile_layer);
             tiles = tiles.child(tile);
         }
         let foot = |i: &'static Icon, label: &str, cmd: &'static str, on: bool| {
@@ -327,7 +353,6 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 .child(glyph(i, 16.0, if on { t.text } else { t.muted }))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx))
         };
-        let _ = k;
         col().w(RAIL_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
             .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true)
                 .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -339,7 +364,17 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 .child(foot(&ic::GAUGE, "Provider usage", "app.usage", false))
                 .child(foot(&ic::PLUS, "Add project", "project.add", false))
                 .child(foot(&ic::SETTINGS, "Settings", "app.settings", s.centre == app::Centre::Settings)))
-    })
+    });
+    if let Some(pid) = hovered_open {
+        if let Some(p) = m.projects.get(&pid) {
+            let counts = m.project_counts(&p.id);
+            let mut dummy = el().size(0.0, 0.0);
+            dummy = crate::rail_hover::wrap_tile(s, &p.id, &p.name, counts, dummy, k, t, layer);
+            let _ = dummy;
+        }
+    }
+    let _ = &mut rail_body;
+    rail_body
 }
 
 // --------------------------------------------------------------------------------- sessions sidebar
@@ -545,7 +580,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
             .map(|p| if p.title.is_empty() { "Untitled" } else { p.title.as_str() })
             .unwrap_or("parent session");
         let back_rail = el().key("session-back").w(34.0).h_full().fill(t.raised).hover_fill(t.active)
-            .center().role("button").label(format!("Back to {parent_title}"))
+            .center().role("button").label(format!("Back to {parent_title}")).help(format!("Back to {parent_title}"))
             .child(glyph(&ic::ARROW_LEFT, 14.0, t.muted))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 if let Some(pid) = &parent_id {
@@ -1492,7 +1527,7 @@ fn right_sidebar(s: &State, t: &Tokens) -> El {
                     .child(text(x.agent.clone()).font(BASE).color(agent_color(t, &x.agent))))
                 .child(field("Model", if x.model.is_empty() { "default".into() } else { x.model.clone() }))
                 .child(field("Effort", if x.effort.is_empty() { "default".into() } else { x.effort.clone() }))
-                .child(field("Directory", fmt::home_path(&x.directory, &s.home)))
+                .child(field("Directory", fmt::home_path(&x.directory, &s.home)).help(x.directory.clone()))
                 .child(field("Started", date(x.created)))
                 .child(field("Last activity", date(x.updated)))
                 .child(field("Turns", format!("{}{}", view.map_or(0, |v| v.turns.len()), if calls > 0 { format!(" · {calls} calls") } else { String::new() })));

@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod app;
+pub mod browser_ui;
 pub mod commands;
 pub mod compose;
 pub mod dictation_fx;
@@ -34,6 +35,7 @@ pub mod phone_push;
 pub mod phone_ui;
 pub mod pickers;
 pub mod projects_overview;
+pub mod rail_hover;
 pub mod recorder;
 pub mod recorder_ui;
 pub mod row_menu;
