@@ -51,7 +51,8 @@ pub struct Segment {
     pub id: i64,
     pub revision: i64,
     pub start: u64,
-    pub end: u64,
+    pub end: Option<u64>,
+    pub status: String,
     pub text: String,
     pub provisional: bool,
 }
@@ -96,6 +97,13 @@ pub struct Recorder {
     pub missing: Option<u64>,
     pub recent: Vec<Value>,
     pub selected_recent: Option<String>,
+    /// The last Core capture state seen for the shown recording (viewer states too).
+    pub core_capture: Option<String>,
+    pub core_active: bool,
+    pub core_complete: bool,
+    pub core_reason: Option<String>,
+    /// Page, focus, Recent selection, follow/scroll and the quit confirmation.
+    pub ui: crate::recorder_ui::UiState,
     pub confirm_delete: Option<String>,
     pub capture: Option<Capture>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -123,7 +131,7 @@ pub struct Recorder {
     uploads_enabled: bool,
     pub rebind_needed: bool,
     pub recoverable: bool,
-    remote_active: Option<String>,
+    pub remote_active: Option<String>,
     // Create intent and recovery.
     start_key: Option<String>,
     start_attempts: u32,
@@ -151,7 +159,8 @@ impl Default for Recorder {
             transcript: Vec::new(), transcription: String::new(), transcription_lag: 0,
             transcription_failed: 0, transcription_reason: None, durable: 0, received: 0, next_seq: 0,
             accepted: 0, final_samples: None, holes: 0, missing: None, recent: Vec::new(),
-            selected_recent: None, confirm_delete: None, capture: None,
+            selected_recent: None, core_capture: None, core_active: false, core_complete: false,
+            core_reason: None, ui: Default::default(), confirm_delete: None, capture: None,
             #[cfg(not(target_arch = "wasm32"))] spool: None,
             pending: Vec::new(), generation: 0, stream: None, queue: VecDeque::new(), in_flight: None, retry_at: 0.0,
             heartbeat_at: 0.0, heartbeat_in_flight: false, heartbeat_attempts: 0, last_audio_at: 0.0,
@@ -256,6 +265,8 @@ pub fn enabled(_s: &State) -> bool { true }
 pub fn open(s: &mut State) {
     s.recorder.open = true;
     s.recorder.minimized = false;
+    s.recorder.ui.page = crate::recorder_ui::Page::Recorder;
+    s.recorder.ui.quit_prompt = false;
     #[cfg(target_arch = "wasm32")]
     if s.recorder.web_busy && !s.recorder.web_discovering { s.recorder.web_discovering = true; discover_web_spools(s); }
     load_recent(s);
@@ -264,6 +275,8 @@ pub fn open(s: &mut State) {
 
 pub fn close(s: &mut State) {
     // Before capture this closes; during capture it minimizes without stopping.
+    if matches!(s.recorder.phase, Phase::Interrupted | Phase::Failed) { s.recorder.ui.seen_interrupted = true; }
+    s.recorder.ui.quit_prompt = false;
     if s.recorder.phase.active() { s.recorder.minimized = true; s.recorder.open = false; }
     else if s.recorder.confirm_delete.is_some() { s.recorder.confirm_delete = None; }
     else { s.recorder.open = false; }
@@ -271,7 +284,12 @@ pub fn close(s: &mut State) {
 
 pub fn toggle(s: &mut State) { if s.recorder.open { close(s); } else { open(s); } }
 
-pub fn minimize(s: &mut State) { s.recorder.open = false; s.recorder.minimized = s.recorder.phase.active(); }
+pub fn minimize(s: &mut State) {
+    if matches!(s.recorder.phase, Phase::Interrupted | Phase::Failed) { s.recorder.ui.seen_interrupted = true; }
+    s.recorder.ui.quit_prompt = false;
+    s.recorder.open = false;
+    s.recorder.minimized = s.recorder.phase.active();
+}
 
 fn fill_random(bytes: &mut [u8]) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
@@ -417,6 +435,15 @@ pub fn start(s: &mut State) {
     s.recorder.rebind_needed = false;
     s.recorder.recoverable = false;
     s.recorder.remote_active = None;
+    s.recorder.core_capture = Some("starting".into());
+    s.recorder.core_active = true;
+    s.recorder.core_complete = false;
+    s.recorder.core_reason = None;
+    s.recorder.selected_recent = None;
+    s.recorder.ui.page = crate::recorder_ui::Page::Recorder;
+    s.recorder.ui.seen_interrupted = false;
+    s.recorder.ui.follow = true;
+    s.recorder.ui.focus = String::new();
     s.recorder.stream = Some(stream);
     report_view(s);
     #[cfg(not(target_arch = "wasm32"))]
@@ -474,7 +501,9 @@ fn send_create(s: &mut State) {
                         if let Some(key) = s.recorder.start_key.clone() { s.recorder.pending_starts.push_back(key); }
                         finish_start_intent(s);
                         s.recorder.phase = Phase::Failed;
-                        s.recorder.error = Some(e.message);
+                        s.recorder.error = Some(if e.code.as_deref() == Some("recorder_busy") {
+                            crate::commands::ui_text("recorder.busy.other_client", &[])
+                        } else { e.message });
                     }
                 }
             }
@@ -513,7 +542,14 @@ fn on_created(s: &mut State, v: &Value) {
     s.recorder.final_samples = int(state, "final_sample_count");
     s.recorder.holes = int(state, "holes").unwrap_or(0);
     s.recorder.missing = int(state, "missing_samples");
+    s.recorder.core_capture = Some(state.get("capture_state").and_then(Value::as_str).unwrap_or("recording").to_owned());
+    s.recorder.core_active = !sealed;
+    s.recorder.core_complete = sealed;
+    if let Some(r) = state.get("reason").and_then(Value::as_str) { s.recorder.core_reason = Some(r.to_owned()); }
     if let Some(t) = state.get("transcription_state").and_then(Value::as_str) { s.recorder.transcription = t.to_owned(); }
+    if let Some(free) = v.get("free_seconds").and_then(Value::as_f64).filter(|f| *f < 600.0) {
+        s.notice = Some(crate::commands::ui_text("recorder.low_disk", &[("t", crate::recorder_ui::format_elapsed((free.max(0.0) as u64) * SAMPLE_RATE))]));
+    }
     #[cfg(target_arch = "wasm32")]
     { persist_web_recovery(s, generation, sealed); return; }
     #[cfg(not(target_arch = "wasm32"))]
@@ -546,6 +582,9 @@ fn finish_created(s: &mut State, sealed: bool) {
         s.recorder.phase = Phase::Interrupted;
         s.recorder.recoverable = true;
         s.recorder.uploads_enabled = false;
+        s.recorder.core_active = false;
+        s.recorder.core_capture = Some("interrupted".into());
+        s.recorder.ui.seen_interrupted = false;
         s.recorder.error = Some("The recording has no active lease; recover its saved audio.".into());
         return;
     }
@@ -553,10 +592,13 @@ fn finish_created(s: &mut State, sealed: bool) {
         s.recorder.phase = Phase::Stopping;
         s.recorder.tail_flushed = true;
         s.recorder.uploads_enabled = true;
+        s.recorder.core_capture = Some("stopping".into());
         maybe_stop(s);
         return;
     }
     s.recorder.phase = Phase::Recording;
+    s.recorder.core_capture = Some("recording".into());
+    s.recorder.core_active = true;
     s.recorder.uploads_enabled = true;
     s.recorder.heartbeat_at = s.now + HEARTBEAT_SECONDS;
     s.recorder.last_audio_at = s.now;
@@ -948,6 +990,7 @@ pub fn stop(s: &mut State) {
         if s.recorder.phase != Phase::Failed && s.recorder.phase != Phase::Interrupted { s.recorder.phase = Phase::Interrupted; }
     } else if s.recorder.phase != Phase::Interrupted {
         s.recorder.phase = Phase::Stopping;
+        s.recorder.core_capture = Some("stopping".into());
     }
     maybe_stop(s);
 }
@@ -984,6 +1027,9 @@ fn maybe_stop(s: &mut State) {
                     s.recorder.uploads_enabled = false;
                     s.recorder.lease = None;
                     s.recorder.phase = if s.recorder.failed { Phase::Failed } else if s.recorder.interrupted { Phase::Interrupted } else { Phase::Stopped };
+                    s.recorder.core_active = false;
+                    s.recorder.core_complete = s.recorder.phase == Phase::Stopped;
+                    s.recorder.core_capture = Some(if s.recorder.phase == Phase::Stopped { "stopped" } else { "interrupted" }.into());
                     #[cfg(not(target_arch = "wasm32"))]
                     if let Some(spool) = s.recorder.spool.as_mut() { let _ = spool.mark_stopped(final_count); }
                     #[cfg(target_arch = "wasm32")]
@@ -1002,6 +1048,9 @@ fn interrupt(s: &mut State) {
     if let Some(c) = s.recorder.capture.take() { c.stop.store(true, Ordering::SeqCst); }
     s.recorder.interrupted = true;
     s.recorder.phase = Phase::Interrupted;
+    s.recorder.core_active = false;
+    s.recorder.core_capture = Some("interrupted".into());
+    s.recorder.ui.seen_interrupted = false;
     if !s.recorder.stop_requested {
         s.recorder.stop_requested = true;
         s.recorder.tail_flushed = true;
@@ -1017,6 +1066,9 @@ fn abandon(s: &mut State) {
     s.recorder.abandoned = true;
     s.recorder.interrupted = true;
     s.recorder.phase = Phase::Interrupted;
+    s.recorder.core_active = false;
+    s.recorder.core_capture = Some("interrupted".into());
+    s.recorder.ui.seen_interrupted = false;
     s.recorder.uploads_enabled = false;
     s.recorder.stop_requested = false;
     s.recorder.heartbeat_in_flight = false;
@@ -1030,6 +1082,9 @@ fn fail(s: &mut State) {
     s.recorder.pending.clear();
     s.recorder.failed = true;
     s.recorder.phase = Phase::Failed;
+    s.recorder.core_active = false;
+    s.recorder.core_capture = Some("failed".into());
+    s.recorder.ui.seen_interrupted = false;
     s.recorder.uploads_enabled = false;
     s.recorder.heartbeat_in_flight = false;
     mark_spool_interrupted(s);
@@ -1049,46 +1104,67 @@ fn mark_spool_interrupted(s: &mut State) {
 
 // --------------------------------------------------------------------------------------------- recovery
 
-pub fn copy_transcript(s: &mut State, tx: &mut rune::Tx) {
-    let text = s.recorder.transcript.iter().filter(|x| !x.provisional).map(|x| x.text.clone()).collect::<Vec<_>>().join(" ");
-    if text.is_empty() {
-        s.notice = Some("The transcript is empty".into());
-    } else {
-        tx.copy(text);
-        let incomplete = s.recorder.transcription != "complete";
-        s.notice = Some(if incomplete { "Transcript copied · incomplete".into() } else { "Transcript copied".into() });
+pub fn copy_transcript(s: &mut State, _tx: &mut rune::Tx) {
+    let Some(id) = s.recorder.recording.clone() else { return };
+    net::send::<State>(&s.handle, "GET", format!("/api/recordings/{id}/transcript.json"), None,
+        |s: &mut State, r: Result<Value, String>, tx: &mut rune::Tx| {
+            let Ok(v) = r else { s.notice = Some(format!("Transcript: {}", r.unwrap_err())); return };
+            let parts: Vec<String> = v.get("segments").and_then(Value::as_array).into_iter().flatten()
+                .filter(|d| d.get("status").and_then(Value::as_str) != Some("skipped"))
+                .filter_map(|d| d.get("text").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if parts.is_empty() {
+                s.notice = Some("The transcript is empty".into());
+            } else {
+                tx.copy(parts.join(" "));
+                let incomplete = v.get("complete").and_then(Value::as_bool) == Some(false)
+                    || s.recorder.transcription != "complete";
+                s.notice = Some(if incomplete { "Transcript copied · incomplete".into() } else { "Transcript copied".into() });
+            }
+            s.model.bump();
+        });
+}
+
+fn segment_from_value(d: &Value, fallback_id: i64) -> Segment {
+    let status = d.get("status").and_then(Value::as_str).unwrap_or("final").to_owned();
+    Segment {
+        id: d.get("segment_id").or_else(|| d.get("id")).and_then(Value::as_i64).unwrap_or(fallback_id),
+        revision: d.get("revision").and_then(Value::as_i64).unwrap_or(0),
+        start: d.get("start").and_then(Value::as_u64).unwrap_or(0),
+        end: d.get("end").and_then(Value::as_u64),
+        text: d.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        provisional: status == "provisional",
+        status,
     }
 }
 
 fn load_transcript(s: &mut State) {
     let Some(id) = s.recorder.recording.clone() else { return };
-    net::send::<State>(&s.handle, "GET", format!("/api/recordings/{id}/transcript?limit=200"), None,
+    net::send::<State>(&s.handle, "GET", format!("/api/recordings/{id}/transcript?after=-1&limit=200"), None,
         |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
             let Ok(v) = r else { return };
             let mut rows = Vec::new();
             if let Some(items) = v.get("segments").and_then(Value::as_array) {
                 for d in items {
-                    rows.push(Segment {
-                        id: d.get("segment_id").or_else(|| d.get("id")).and_then(Value::as_i64).unwrap_or(0),
-                        revision: d.get("revision").and_then(Value::as_i64).unwrap_or(0),
-                        start: d.get("start").and_then(Value::as_u64).unwrap_or(0),
-                        end: d.get("end").and_then(Value::as_u64).unwrap_or(0),
-                        text: d.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                        provisional: d.get("status").and_then(Value::as_str) == Some("provisional"),
-                    });
+                    let segment = segment_from_value(d, 0);
+                    if segment.status != "provisional" { rows.push(segment); }
                 }
             }
-            if let Some(p) = v.get("provisional").filter(|p| p.is_object()) {
-                rows.push(Segment {
-                    id: p.get("segment_id").or_else(|| p.get("id")).and_then(Value::as_i64).unwrap_or(-1),
-                    revision: p.get("revision").and_then(Value::as_i64).unwrap_or(0),
-                    start: p.get("start").and_then(Value::as_u64).unwrap_or(0),
-                    end: p.get("end").and_then(Value::as_u64).unwrap_or(0),
-                    text: p.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                    provisional: true,
-                });
-            }
+            let live = v.pointer("/live/provisional").or_else(|| v.get("provisional"));
+            let provisional = match live {
+                Some(Value::Array(items)) => items.last().map(|d| segment_from_value(d, -1)),
+                Some(d) if d.is_object() => Some(segment_from_value(d, -1)),
+                _ => None,
+            };
+            if let Some(p) = provisional { rows.push(p); }
+            rows.sort_by_key(|x| (x.start, x.id));
+            let dropped = rows.len().saturating_sub(5_000);
+            if dropped > 0 { rows.drain(..dropped); }
             if !rows.is_empty() { s.recorder.transcript = rows; }
+            s.recorder.ui.dropped = dropped;
             s.model.bump();
         });
 }
@@ -1109,6 +1185,12 @@ fn apply_state(s: &mut State, v: &Value) {
     if let Some(h) = int(state, "holes") { s.recorder.holes = h; }
     if let Some(m) = int(state, "missing_samples") { s.recorder.missing = Some(m); }
     if let Some(t) = state.get("transcription_state").and_then(Value::as_str) { s.recorder.transcription = t.to_owned(); }
+    if let Some(c) = state.get("capture_state").and_then(Value::as_str) { s.recorder.core_capture = Some(c.to_owned()); }
+    if let Some(a) = state.get("active").and_then(Value::as_bool) { s.recorder.core_active = a; }
+    if let Some(c) = state.get("complete").and_then(Value::as_bool).or_else(|| state.get("sealed").and_then(Value::as_bool)) {
+        s.recorder.core_complete = c;
+    }
+    if let Some(r) = state.get("reason").and_then(Value::as_str) { s.recorder.core_reason = Some(r.to_owned()); }
     apply_transcription_progress(s, state);
     if let Some(c) = state.get("capture_state").and_then(Value::as_str) {
         match c {
@@ -1116,13 +1198,16 @@ fn apply_state(s: &mut State, v: &Value) {
                 if s.recorder.phase == Phase::Stopped || s.recorder.phase == Phase::Idle {
                     s.recorder.phase = Phase::Interrupted;
                     s.recorder.recoverable = s.recorder.pending_samples() > 0;
+                    s.recorder.ui.seen_interrupted = false;
                 }
             }
+            "stopped" => if s.recorder.phase != Phase::Stopped { s.recorder.core_complete = true; }
             _ => {}
         }
     }
     if state.get("active").and_then(Value::as_bool) == Some(false) && s.recorder.phase == Phase::Recording {
         s.recorder.phase = Phase::Stopped;
+        s.recorder.core_complete = true;
     }
 }
 
@@ -1136,17 +1221,22 @@ fn apply_segment(r: &mut Recorder, d: &Value) {
             seg.revision = rev;
             seg.text = text;
             seg.provisional = status == "provisional";
+            seg.status = status.to_owned();
             seg.start = d.get("start").and_then(Value::as_u64).unwrap_or(seg.start);
-            seg.end = d.get("end").and_then(Value::as_u64).unwrap_or(seg.end);
+            if let Some(end) = d.get("end").and_then(Value::as_u64) { seg.end = Some(end); }
         }
     } else {
         r.transcript.push(Segment {
             id: seg_id, revision: rev,
             start: d.get("start").and_then(Value::as_u64).unwrap_or(0),
-            end: d.get("end").and_then(Value::as_u64).unwrap_or(0),
+            end: d.get("end").and_then(Value::as_u64),
+            status: status.to_owned(),
             text, provisional: status == "provisional",
         });
     }
+    let dropped = r.transcript.len().saturating_sub(5_000);
+    if dropped > 0 { r.transcript.drain(..dropped); }
+    r.ui.dropped += dropped;
     r.transcript.sort_by_key(|x| (x.start, x.id));
 }
 
@@ -1440,6 +1530,9 @@ fn finish_recovery(s: &mut State) {
     s.recorder.interrupted = false;
     s.recorder.abandoned = false;
     s.recorder.phase = Phase::Stopped;
+    s.recorder.core_capture = Some("stopped".into());
+    s.recorder.core_active = false;
+    s.recorder.core_complete = true;
     s.recorder.error = None;
     #[cfg(target_arch = "wasm32")]
     {
@@ -1628,10 +1721,17 @@ pub fn event(s: &mut State, ev: &Value) {
             if let Some(f) = d.get("final_sample_count").and_then(Value::as_u64) { s.recorder.final_samples = Some(f); }
             if let Some(h) = d.get("holes").and_then(Value::as_u64) { s.recorder.holes = h; }
             if let Some(m) = d.get("missing_samples").and_then(Value::as_u64) { s.recorder.missing = Some(m); }
+            if let Some(c) = d.get("capture_state").and_then(Value::as_str) { s.recorder.core_capture = Some(c.to_owned()); }
+            if let Some(a) = d.get("active").and_then(Value::as_bool) { s.recorder.core_active = a; }
+            if let Some(c) = d.get("complete").and_then(Value::as_bool).or_else(|| d.get("sealed").and_then(Value::as_bool)) {
+                s.recorder.core_complete = c;
+            }
+            if let Some(r) = d.get("reason").and_then(Value::as_str) { s.recorder.core_reason = Some(r.to_owned()); }
             apply_transcription_progress(s, &d);
             if d.get("active").and_then(Value::as_bool) == Some(false) && s.recorder.phase == Phase::Recording {
                 s.recorder.phase = Phase::Stopped;
                 s.recorder.lease = None;
+                s.recorder.core_complete = true;
             }
             if let Some(reason) = d.get("reason").and_then(Value::as_str) {
                 if matches!(reason, "lease_expired" | "stream_detached") && s.recorder.phase.active() {
@@ -1640,7 +1740,12 @@ pub fn event(s: &mut State, ev: &Value) {
                 }
             }
         }
-        "recorder.segment" => apply_segment(&mut s.recorder, &d),
+        "recorder.segment" => {
+            let known = s.recorder.recording.as_deref().or(s.recorder.remote_active.as_deref());
+            if id.is_none() || known == id || (known.is_none() && s.recorder.phase != Phase::Idle) {
+                apply_segment(&mut s.recorder, &d);
+            }
+        }
         "recorder.deleted" => {
             if let Some(id) = id {
                 if s.recorder.recording.as_deref() == Some(id) {
@@ -1649,7 +1754,11 @@ pub fn event(s: &mut State, ev: &Value) {
                     if let Some(spool) = s.recorder.spool.take() { let _ = spool.discard(); }
                     s.recorder.recording = None;
                     s.recorder.phase = Phase::Idle;
+                    s.recorder.core_capture = None;
+                    s.recorder.core_active = false;
+                    s.recorder.core_complete = false;
                     s.recorder.transcript.clear();
+                    s.recorder.ui.seen_interrupted = false;
                     s.recorder.error = Some("The recording was deleted.".into());
                 }
                 s.recorder.recent.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
@@ -1689,21 +1798,75 @@ pub fn poll(s: &mut State) {
 
 pub fn load_recent(s: &mut State) {
     net::send::<State>(&s.handle, "GET", "/api/recordings?limit=50".to_owned(), None,
-        |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
+        |s: &mut State, r: Result<Value, String>, tx: &mut rune::Tx| {
             if let Ok(v) = r {
                 s.recorder.recent = v["recordings"].as_array().cloned().unwrap_or_default();
+                // Opening on no current recording shows the most recent one, as NSH's refresh does.
+                if s.recorder.recording.is_none() && !s.recorder.phase.active()
+                    && s.recorder.ui.page == crate::recorder_ui::Page::Recorder
+                    && let Some(row) = s.recorder.recent.first().cloned()
+                {
+                    adopt_recent_row(s, &row);
+                    refresh_state(s);
+                    load_transcript(s);
+                    crate::recorder_ui::focus_default(s, tx);
+                }
+                if s.recorder.ui.page == crate::recorder_ui::Page::Recent {
+                    let last = s.recorder.recent.len().saturating_sub(1);
+                    s.recorder.ui.recent_index = s.recorder.ui.recent_index.min(last);
+                    s.recorder.ui.focus = if s.recorder.recent.is_empty() { "recorder.start".into() }
+                        else { format!("recent.{}", s.recorder.ui.recent_index) };
+                    crate::recorder_ui::focus_default(s, tx);
+                }
                 s.model.bump();
             }
         });
 }
 
-pub fn select_recent(s: &mut State, id: &str) {
-    s.recorder.selected_recent = Some(id.to_owned());
-    s.recorder.recording = Some(id.to_owned());
+fn adopt_recent_row(s: &mut State, row: &Value) {
+    let id = row.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+    if id.is_empty() { return; }
+    s.recorder.selected_recent = Some(id.clone());
+    s.recorder.recording = Some(id);
     s.recorder.phase = Phase::Stopped;
+    s.recorder.core_capture = row.get("capture_state").and_then(Value::as_str).map(str::to_owned);
+    s.recorder.core_active = row.get("active").and_then(Value::as_bool).unwrap_or(false);
+    s.recorder.core_complete = s.recorder.core_capture.as_deref() == Some("stopped");
+    s.recorder.core_reason = row.get("reason").and_then(Value::as_str).map(str::to_owned);
+    s.recorder.durable = row.get("durable_offset").and_then(Value::as_u64).unwrap_or(0);
+    s.recorder.final_samples = row.get("final_sample_count").and_then(Value::as_u64);
+    s.recorder.holes = row.get("holes").and_then(Value::as_u64).unwrap_or(0);
+    s.recorder.missing = row.get("missing_samples").and_then(Value::as_u64);
+    if let Some(t) = row.get("transcription_state").and_then(Value::as_str) { s.recorder.transcription = t.to_owned(); }
     s.recorder.transcript.clear();
+}
+
+pub fn select_recent(s: &mut State, id: &str) {
+    let row = s.recorder.recent.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(id)).cloned()
+        .unwrap_or_else(|| serde_json::json!({"id": id}));
+    adopt_recent_row(s, &row);
+    s.recorder.ui.page = crate::recorder_ui::Page::Recorder;
     refresh_state(s);
     load_transcript(s);
+}
+
+/// Open the Recent page's row at `index` on the recorder page.
+pub fn open_recent(s: &mut State, index: usize) {
+    let Some(row) = s.recorder.recent.get(index).cloned() else { return };
+    adopt_recent_row(s, &row);
+    s.recorder.ui.page = crate::recorder_ui::Page::Recorder;
+    s.recorder.ui.recent_index = index;
+    refresh_state(s);
+    load_transcript(s);
+}
+
+/// The Recent page, with its first row selected.
+pub fn show_recent(s: &mut State) {
+    s.recorder.open = true;
+    s.recorder.ui.page = crate::recorder_ui::Page::Recent;
+    s.recorder.ui.recent_index = 0;
+    s.recorder.ui.focus = "recent.0".into();
+    load_recent(s);
 }
 
 pub fn retry_transcript(s: &mut State) {
@@ -1712,7 +1875,7 @@ pub fn retry_transcript(s: &mut State) {
     net::send::<State>(&s.handle, "POST", format!("/api/recordings/{id}/transcript/retry"), Some(body),
         |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
             match r {
-                Ok(_) => { s.notice = Some("Retrying transcription".into()); }
+                Ok(_) => { s.notice = Some("Retry requested".into()); }
                 Err(e) => { s.recorder.error = Some(e); }
             }
             s.model.bump();
@@ -1720,8 +1883,14 @@ pub fn retry_transcript(s: &mut State) {
 }
 
 pub fn request_delete(s: &mut State) {
-    let id = s.recorder.selected_recent.clone().or_else(|| s.recorder.recording.clone());
-    if let Some(id) = id { s.recorder.confirm_delete = Some(id); }
+    if !s.recorder.phase.active() {
+        let id = if s.recorder.ui.page == crate::recorder_ui::Page::Recent {
+            s.recorder.recent.get(s.recorder.ui.recent_index)
+                .and_then(|r| r.get("id").and_then(Value::as_str)).map(str::to_owned)
+        } else { s.recorder.selected_recent.clone().or_else(|| s.recorder.recording.clone()) };
+        if let Some(id) = id { s.recorder.confirm_delete = Some(id); return; }
+    }
+    s.notice = Some("Stop the recording before deleting it.".into());
 }
 
 pub fn cancel_delete(s: &mut State) { s.recorder.confirm_delete = None; }
@@ -1732,14 +1901,22 @@ pub fn confirm_delete(s: &mut State) {
         move |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
             match r {
                 Ok(_) => {
-                    if s.recorder.recording.as_deref() == Some(id.as_str()) { s.recorder.recording = None; s.recorder.phase = Phase::Idle; }
+                    if s.recorder.recording.as_deref() == Some(id.as_str()) {
+                        s.recorder.recording = None; s.recorder.phase = Phase::Idle;
+                        s.recorder.core_capture = None; s.recorder.core_active = false;
+                        s.recorder.core_complete = false; s.recorder.core_reason = None;
+                    }
                     if s.recorder.selected_recent.as_deref() == Some(id.as_str()) { s.recorder.selected_recent = None; }
                     s.recorder.recent.retain(|r| r.get("id").and_then(Value::as_str) != Some(id.as_str()));
+                    let last = s.recorder.recent.len().saturating_sub(1);
+                    s.recorder.ui.recent_index = s.recorder.ui.recent_index.min(last);
                     #[cfg(not(target_arch = "wasm32"))]
                     if let Some(store) = store() { let _ = store.remove(&id); }
                     s.notice = Some("Recording deleted".into());
                 }
-                Err(e) => s.recorder.error = Some(e),
+                Err(e) => s.notice = Some(if e.contains("recording_export_active") {
+                    crate::commands::ui_text("recorder.delete.busy", &[])
+                } else { format!("Delete recording: {e}") }),
             }
             s.model.bump();
         });
@@ -1747,15 +1924,27 @@ pub fn confirm_delete(s: &mut State) {
 
 pub fn command(s: &mut State, id: &str, tx: &mut rune::Tx) -> bool {
     match id {
-        "recorder.open" => { toggle(s); true }
-        "recorder.start" => { start(s); true }
-        "recorder.stop" => { stop(s); true }
-        "recorder.minimize" => { minimize(s); true }
+        "recorder.open" => { open(s); crate::recorder_ui::focus_default(s, tx); true }
+        "recorder.start" => {
+            if s.recorder.ui.page == crate::recorder_ui::Page::Recent {
+                s.recorder.ui.page = crate::recorder_ui::Page::Recorder;
+            }
+            start(s);
+            crate::recorder_ui::focus_default(s, tx);
+            true
+        }
+        "recorder.stop" => { stop(s); crate::recorder_ui::focus_default(s, tx); true }
+        "recorder.minimize" => { crate::recorder_ui::minimize(s, tx); true }
         "recorder.copy_transcript" => { copy_transcript(s, tx); true }
-        "recorder.recent" => { load_recent(s); true }
-        "recorder.recover" => { recover(s); true }
+        "recorder.recent" => { show_recent(s); crate::recorder_ui::focus_default(s, tx); true }
+        "recorder.recover" => { recover(s); crate::recorder_ui::focus_default(s, tx); true }
         "recorder.retry" => { retry_transcript(s); true }
-        "recorder.delete" => { request_delete(s); true }
+        "recorder.delete" => {
+            request_delete(s);
+            if s.recorder.confirm_delete.is_some() { tx.focus_when_shown("recorder-delete-cancel", true); }
+            else { crate::recorder_ui::focus_default(s, tx); }
+            true
+        }
         "recorder.delete_confirm" => { confirm_delete(s); true }
         "recorder.delete_cancel" => { cancel_delete(s); true }
         _ => false,

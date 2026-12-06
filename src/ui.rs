@@ -69,6 +69,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         .child(top_bar(s, t, inset, w).key("top"))
         .child(body);
     crate::panes::switcher(s, k, t, &mut layer);
+    // The recorder is a base modal: the command palette (and the quit confirmation it opens)
+    // draws above it, as NSH's dialog stack does.
+    crate::recorder_ui::stage(s, k, t, w, &mut layer);
     crate::commands::palette(s, k, t, &mut layer);
     crate::commands::turn_picker_dialog(s, k, t, &mut layer);
     crate::projects_overview::dialog(s, k, t, &mut layer);
@@ -79,7 +82,6 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::settings::dialog(s, k, t, h, &mut layer);
     crate::manager_ui::stage(s, k, t, (w, h), &mut layer);
     crate::manager_ui::context_dialog(s, k, t, &mut layer);
-    crate::recorder_ui::stage(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, h), &mut layer);
     crate::timeline_menu::view(s, t, (w, h), &mut layer);
     crate::panes::file_menu_view(s, t, (w, h), &mut layer);
@@ -272,9 +274,13 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
             .child(text(label).font(BASE).color(color))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx))
     };
-    let record = crate::recorder_ui::header_label(s);
-    let active = s.recorder.phase.active() || s.recorder.phase == crate::recorder::Phase::Interrupted;
-    right = right.child(text_button("record", record, if active { t.info } else { t.muted }, "recorder.open"));
+    let (record, tone) = crate::recorder_ui::header(s, if window_w < 800.0 { crate::recorder_ui::Width::Compact } else { crate::recorder_ui::Width::Wide });
+    let record_color = match tone {
+        crate::recorder_ui::Tone::Error => t.error,
+        crate::recorder_ui::Tone::Warning => t.warning,
+        crate::recorder_ui::Tone::Secondary => t.muted,
+    };
+    right = right.child(text_button("record", record, record_color, "recorder.open"));
     let unread = s.model.unread.len();
     if unread > 0 { right = right.child(text_button("notifications", format!("● {unread}"), t.info, "notifications.open")); }
     let manager_on = s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false);

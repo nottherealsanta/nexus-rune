@@ -524,6 +524,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::onboarding::poll(s);
     crate::manager::poll(s);
     crate::recorder::poll(s);
+    crate::recorder_ui::poll_quit(s, tx);
     crate::btw::poll(s, fmt::now());
     crate::voice::poll_dictation(s);
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
@@ -1248,6 +1249,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if ev.key == Key::Escape { s.retry_detail = None; }
         return true;
     }
+    if crate::recorder_ui::key(s, ev, tx) { return true; }
     // The usage popup is the top layer: Escape and `r` belong to it while it is open.
     if crate::usage_ui::key(s, ev) { return true; }
     // The `/btw` listener and the Automations list own their modal's keys.
