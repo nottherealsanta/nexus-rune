@@ -1184,8 +1184,8 @@ mod tests {
 
     #[test]
     fn offline_and_reconnecting_disable_send_and_recover_on_live() {
-        let h = rune::AppHandle::detached();
-        let mut s = State::new(h);
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
         s.draft = TextEdit::new("hello");
 
         assert!(!can_send(&s));

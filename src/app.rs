@@ -418,7 +418,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     dictation_changed || activity
 }
 
-fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
+pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
     match m {
         SyncMsg::Connecting => s.conn = Conn::Connecting,
         SyncMsg::Live(stream) => {

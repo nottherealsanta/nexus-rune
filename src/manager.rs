@@ -790,8 +790,8 @@ mod tests {
 
     #[test]
     fn sync_status_does_not_open_consent_when_manager_is_closed() {
-        let h = rune::AppHandle::detached();
-        let mut s = State::new(h);
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
         s.manager = Some(json!({
             "enabled": false,
             "consent": {"required": true, "notice": "Privacy notice", "version": "v2"}

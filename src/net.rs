@@ -540,7 +540,7 @@ mod imp {
                             data.push_str(x.strip_prefix(' ').unwrap_or(x));
                         }
                     }
-                    Err("event stream closed".into())
+                    Ok(())
                 })();
                 match r {
                     Ok(()) => std::thread::sleep(Duration::from_millis(300)),
@@ -812,7 +812,7 @@ mod imp {
                     loop {
                         if RECONNECT.load(Ordering::SeqCst) { cursor = None; let _ = reader.cancel(); return Ok(()); }
                         let chunk = JsFuture::from(reader.read()).await.map_err(|e| format!("stream broke: {}", js_err(e)))?;
-                        if Reflect::get(&chunk, &"done".into()).ok().and_then(|v| v.as_bool()).unwrap_or(true) { return Err("event stream closed".into()); }
+                        if Reflect::get(&chunk, &"done".into()).ok().and_then(|v| v.as_bool()).unwrap_or(true) { return Ok(()); }
                         let value: Uint8Array = Reflect::get(&chunk, &"value".into()).map_err(js_err)?.unchecked_into();
                         buf.extend(value.to_vec());
                         while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
