@@ -954,12 +954,8 @@ pub fn attach_selection(s: &mut State, id: &str) {
     let text = t.selection.map(|sel| selected_text(t.screen.vt(), sel)).unwrap_or_default();
     if text.is_empty() { s.notice = Some("Select terminal text first.".into()); return; }
     let payload = evidence_with_context(id, &t.name, s.project.as_deref().unwrap_or_default(), &t.workspace, t.screen.seq, &text);
-    s.confirm = Some(crate::commands::Confirm {
-        title: "Attach terminal output".into(),
-        body: payload.clone(),
-        action: "Add to draft".into(),
-        run: crate::commands::ConfirmRun::AttachTerminal(payload),
-    });
+    s.confirm = Some(crate::commands::Confirm::new("Attach terminal output", payload.clone(),
+        "Add to draft", crate::commands::ConfirmRun::AttachTerminal(payload)));
 }
 
 pub fn paste_text(s: &mut State, id: &str, text: &str) {
@@ -1052,23 +1048,26 @@ pub fn request_close(s: &mut State, id: &str) {
         let busy = r.as_ref().is_ok_and(|v| v["busy"] == true);
         if busy {
             let name = s.terms.items.get(&sid).map(|t| t.name.clone()).unwrap_or_else(|| "this terminal".into());
-            s.confirm = Some(crate::commands::Confirm {
-                title: "Close terminal".into(),
-                body: format!("A command is still running in “{name}”. Closing the terminal ends it."),
-                action: "Close".into(),
-                run: crate::commands::ConfirmRun::CloseTerminal(sid),
-            });
+            s.confirm = Some(crate::commands::Confirm::new("Close terminal",
+                format!("A command is still running in “{name}”. Closing the terminal ends it."), "Close",
+                crate::commands::ConfirmRun::CloseTerminal(sid)));
         } else {
             terminate(s, &sid);
         }
     });
 }
 
-pub fn terminate(s: &mut State, id: &str) {
+pub fn terminate(s: &mut State, id: &str) { terminate_confirm(s, id, None); }
+
+/// The confirmed close from a dialog: keep it open with the error when Core refuses.
+pub fn terminate_confirm(s: &mut State, id: &str, token: Option<u64>) {
     let sid = id.to_owned();
-    net::send(&s.handle, "DELETE", format!("/api/terminal/{id}"), None, move |s: &mut State, r, _| match r {
-        Ok(_) => { layout::remove_terminal(s, &sid); crate::resources::load(s); }
-        Err(e) => s.notice = Some(e),
+    net::send(&s.handle, "DELETE", format!("/api/terminal/{id}"), None, move |s: &mut State, r, _| {
+        match &r {
+            Ok(_) => { layout::remove_terminal(s, &sid); crate::resources::load(s); }
+            Err(e) => s.notice = Some(e.clone()),
+        }
+        if let Some(t) = token { crate::commands::confirm_done(s, t, r.map(|_| ())); }
     });
 }
 

@@ -81,6 +81,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     crate::btw::dialog(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, bottom), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
+    crate::alerts::blocking(s, k, t, &mut layer);
     rune_kit::root(base, layer)
 }
 
@@ -574,6 +575,7 @@ fn empty_state(s: &State, t: &Tokens) -> El {
         (crate::model::Conn::Live, None) => ("No project".to_owned(), "Add a project on a computer.".to_owned()),
         (crate::model::Conn::Connecting, _) => ("Connecting…".to_owned(), "Waiting for Nexus Core.".to_owned()),
         (crate::model::Conn::Offline(_), _) => ("Nexus Core is not reachable".to_owned(), "Check that Core is running and reachable.".to_owned()),
+        (crate::model::Conn::Incompatible { core, .. }, _) => ("Incompatible Nexus Core".to_owned(), format!("Core reports API {core}; this client speaks 1.x.")),
     };
     col().w_full().pt(80.0).gap(6.0).child(text(title).font(s_title()).color(t.text).wrap()).child(text(hint).font(s_secondary()).color(t.muted).wrap())
 }

@@ -1187,6 +1187,22 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     if method == "DELETE" && (path.starts_with("/api/browser/tabs/") || path.starts_with("/api/bash/")) {
         if let Some(id) = path.trim_end_matches('/').rsplit('/').next() { deleted.lock().unwrap().insert(id.to_owned()); }
     }
+    if method == "DELETE" && path == "/api/project/p1" {
+        match serve(path, &deleted).as_deref() {
+            Some("slow") => {
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                let body = r#"{"error":"Core refused the removal"}"#;
+                let _ = write!(stream, "HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+                return;
+            }
+            Some(body) => {
+                let body = body.to_owned();
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+                return;
+            }
+            None => {}
+        }
+    }
     if method == "POST" && path == "/api/restart" {
         log.lock().unwrap().push(format!("RESTART_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
         let _ = stream.write_all(b"HTTP/1.1 202 Accepted\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
@@ -1469,6 +1485,24 @@ fn phone_body(path: &str, d: &Deleted) -> Option<String> {
     })
 }
 
+/// `/api/info` reports a different API major: the handshake halts before any other request.
+fn incompat_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/info") {
+        return Some(r#"{"pid":4242,"home":"/tmp/nexus-rune-smoke/home","version":"0.10.0","api_version":{"major":2,"minor":0}}"#.into());
+    }
+    body(path, d)
+}
+
+fn confirm_slow_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/project/p1") { return Some("slow".into()); }
+    body(path, d)
+}
+
+fn confirm_ok_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/project/p1") { return Some("{}".into()); }
+    body(path, d)
+}
+
 /// `/api/info` says Core runs old code, so the restart banner shows.
 fn stale_body(path: &str, d: &Deleted) -> Option<String> {
     if path.split('?').next() == Some("/api/info") {
@@ -1647,7 +1681,7 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     /* let (url, log) = fake_core(if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body }); */
     static RUN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}-{}", std::process::id(), RUN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let (url, log) = fake_core(if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let tree = dir.join("tree.json");
@@ -4036,6 +4070,54 @@ fn browser_download_and_clear_commands_confirm_and_post_to_core() {
     ]"#;
     let downloaded = run_client("browser-chip-download", "1280x800", Some("s1"), Some(dl_script), "4.0");
     assert!(downloaded.log.iter().any(|l| l == "BROWSER_BODY /api/browser/install {}"), "download: {:?}", downloaded.log);
+}
+
+// ---------------------------------------------------------------------------------- incompatible Core
+
+#[test]
+fn an_incompatible_core_halts_requests_and_shows_the_blocking_dialog() {
+    let r = run_client("compat-major", "1200x800", Some("s1"), None, "3.0");
+    assert!(r.keyed("blocking-dialog"), "the blocking dialog is missing: {:?}", r.texts());
+    let texts = r.texts();
+    assert!(texts.iter().any(|t| t.contains("Core reports API 2.0; this client speaks 1.x. Update this app.")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("No requests are sent until this is fixed.")), "{texts:?}");
+    assert!(texts.contains(&"incompatible"), "the header status word is missing: {texts:?}");
+    assert!(r.log.iter().any(|l| l == "GET /api/info"), "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l.starts_with("GET /api/snapshot")), "a snapshot was requested: {:?}", r.log);
+    assert!(!r.log.iter().any(|l| l.contains("/api/session/")), "a session request was sent: {:?}", r.log);
+}
+
+#[test]
+fn a_confirm_dialog_shows_busy_then_the_error_and_stays_open() {
+    let script = r#"[
+        {"t":1.2,"type":"key","name":"p","cmd":true},
+        {"t":1.5,"type":"type","text":"Remove project"},
+        {"t":2.1,"type":"key","name":"Enter"},
+        {"t":2.7,"type":"tap","key":"ok"}
+    ]"#;
+    let busy = run_client("confirm-slow-busy", "1200x800", Some("s1"), Some(script), "3.2");
+    let texts = busy.texts();
+    assert!(texts.iter().any(|t| t.contains("Working…")), "the confirm spinner text is missing: {texts:?}");
+    assert!(!busy.keyed("confirm-error"), "an error showed before Core answered: {texts:?}");
+    assert!(busy.log.iter().any(|l| l == "DELETE /api/project/p1"), "{:?}", busy.log);
+
+    let failed = run_client("confirm-slow-error", "1200x800", Some("s1"), Some(script), "4.6");
+    assert!(failed.keyed("confirm-error"), "the error is not surfaced: {:?}", failed.texts());
+    assert!(failed.texts().iter().any(|t| t.contains("Core refused the removal")), "{:?}", failed.texts());
+    assert!(failed.texts().contains(&"Remove project"), "the dialog closed on error: {:?}", failed.texts());
+}
+
+#[test]
+fn a_successful_async_confirm_closes_the_dialog() {
+    let script = r#"[
+        {"t":1.2,"type":"key","name":"p","cmd":true},
+        {"t":1.5,"type":"type","text":"Remove project"},
+        {"t":2.1,"type":"key","name":"Enter"},
+        {"t":2.7,"type":"tap","key":"ok"}
+    ]"#;
+    let r = run_client("confirm-ok-success", "1200x800", Some("s1"), Some(script), "4.0");
+    assert!(r.log.iter().any(|l| l == "DELETE /api/project/p1"), "{:?}", r.log);
+    assert!(!r.texts().contains(&"Remove project"), "the confirm dialog stayed open: {:?}", r.texts());
 }
 
 // ------------------------------------------------------------------------------------------ alerts

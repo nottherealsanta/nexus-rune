@@ -22,6 +22,8 @@ pub enum SyncMsg {
     /// The stream or handshake failed; retrying after `retry_in` seconds (with `attempt` 1-based).
     Reconnecting { attempt: usize, retry_in: f64, reason: String },
     Offline(String),
+    /// `/api/info` reports a different API major; the caller holds every other request.
+    Incompatible { core: String, client_older: bool },
     Snapshot(Value),
     Event(Value),
 }
@@ -495,6 +497,12 @@ mod imp {
                     let now = info.get("pid").and_then(Value::as_i64);
                     if pid.is_some() && now != pid { cursor = None; }
                     pid = now;
+                    // A different API major halts here: only /api/info is sent until Core changes.
+                    if let crate::alerts::Compat::Incompatible { major, minor, client_older } = crate::alerts::compat_of(info.get("api_version")) {
+                        send(SyncMsg::Incompatible { core: format!("{major}.{minor}"), client_older });
+                        std::thread::sleep(Duration::from_secs(2));
+                        return Ok(());
+                    }
                     if cursor.is_none() || resync.swap(false, Ordering::SeqCst) {
                         let snap = blocking("GET", "/api/snapshot?message_limit=1", None)?;
                         cursor = snap["watermark"]["head_cursor"].as_str().map(str::to_owned);
@@ -792,6 +800,12 @@ mod imp {
                     let now = info.get("pid").and_then(Value::as_i64);
                     if pid.is_some() && now != pid { cursor = None; }
                     pid = now;
+                    // A different API major halts here: only /api/info is sent until Core changes.
+                    if let crate::alerts::Compat::Incompatible { major, minor, client_older } = crate::alerts::compat_of(info.get("api_version")) {
+                        send(SyncMsg::Incompatible { core: format!("{major}.{minor}"), client_older });
+                        sleep(2.0).await;
+                        return Ok(());
+                    }
                     if cursor.is_none() || resync.swap(false, Ordering::SeqCst) {
                         let snap = request("GET", "/api/snapshot?message_limit=1", None).await?;
                         cursor = snap["watermark"]["head_cursor"].as_str().map(str::to_owned);

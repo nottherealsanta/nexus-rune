@@ -474,6 +474,7 @@ impl State {
                 Some(("reconnecting", "Offline — reconnecting…"))
             }
             Conn::Offline(_) => Some(("offline", "Core is offline: read-only")),
+            Conn::Incompatible { .. } => Some(("incompatible", "Core speaks a different API major; nothing is sent until it changes")),
         }
     }
 }
@@ -565,6 +566,11 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             s.stream_id = None;
             crate::alerts::classify_offline(s, &why);
             s.conn = Conn::Offline(why);
+        }
+        SyncMsg::Incompatible { core, client_older } => {
+            s.stream_id = None;
+            s.conn = Conn::Incompatible { core, client_older };
+            s.model.bump();
         }
         SyncMsg::Snapshot(v) => {
             let first = s.model.generation.is_none();
@@ -1218,6 +1224,8 @@ fn leader_allowed(s: &State) -> bool {
 
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ptt_key_down(s, ev, tx) { return true; }
+    // An incompatible Core blocks every action; the dialog clears itself when Core changes.
+    if matches!(s.conn, Conn::Incompatible { .. }) { return true; }
     // The alert's full text and the retry history are top layers (`alert.dismiss` / `alert.cancel`).
     if let Some(a) = s.alerts.detail.clone() {
         match ev.key {
@@ -1266,7 +1274,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.editor.find.take().is_some() { return true; }
         if s.git_ui.input.take().is_some() || std::mem::take(&mut s.git_ui.picker) { return true; }
         if s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.rename.is_some() || s.confirm.is_some() {
-            s.palette = None; s.switcher = None; s.turn_picker = None; s.picker = None; s.rename = None; s.confirm = None;
+            s.palette = None; s.switcher = None; s.turn_picker = None; s.picker = None; s.rename = None;
+            if !s.confirm.as_ref().is_some_and(|c| c.busy) { s.confirm = None; }
             return true;
         }
         if s.centre == Centre::Settings { crate::settings::escape(s); return true; }

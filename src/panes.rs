@@ -506,23 +506,21 @@ pub fn ask_delete(s: &mut State) {
 
 fn show_delete(s: &mut State, project: String, session: Option<String>, path: String, count: Option<u64>) {
     let extra = count.map(|n| format!("\nContains {n} {}.", if n == 1 { "item" } else { "items" })).unwrap_or_default();
-    s.confirm = Some(crate::commands::Confirm {
-        title: "Delete file or folder".into(),
-        body: format!("Delete {path}?{extra}\nThis cannot be undone."),
-        action: "Delete".into(),
-        run: crate::commands::ConfirmRun::FileDelete { project, session, path },
-    });
+    s.confirm = Some(crate::commands::Confirm::new("Delete file or folder",
+        format!("Delete {path}?{extra}\nThis cannot be undone."), "Delete",
+        crate::commands::ConfirmRun::FileDelete { project, session, path }));
 }
 
 /// Run a confirmed file delete, then reread the tree.
-pub fn delete_file(s: &mut State, project: String, session: Option<String>, path: String) {
+pub fn delete_file(s: &mut State, project: String, session: Option<String>, path: String, token: Option<u64>) {
     let mut endpoint = format!("/api/project/{project}/files");
     if let Some(sid) = session { endpoint.push_str(&format!("?session={sid}")); }
     net::send_keyed(&s.handle, "POST", endpoint, Some(serde_json::json!({"action": "delete", "path": path})), move |s: &mut State, r, _| {
-        match r {
+        match &r {
             Ok(_) => { s.files.selected = None; s.notice = Some("Deleted".into()); reload(s); }
             Err(e) => s.notice = Some(format!("Delete failed: {e}")),
         }
+        if let Some(t) = token { crate::commands::confirm_done(s, t, r.map(|_| ())); }
     });
 }
 

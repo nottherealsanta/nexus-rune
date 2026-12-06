@@ -740,7 +740,10 @@ fn action_request(id: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-pub fn perform_browser_action(s: &mut State, id: &str) { perform_action(s, id); }
+pub fn perform_browser_action(s: &mut State, id: &str) { perform_action(s, id, None); }
+
+/// The same action confirmed from a dialog: keep it open with the error when Core refuses.
+pub fn perform_browser_action_confirm(s: &mut State, id: &str, token: u64) { perform_action(s, id, Some(token)); }
 
 pub fn ask_browser_download(s: &mut State) {
     let state = s.settings_data.get("browser").and_then(|b| b.pointer("/install/state")).and_then(Value::as_str);
@@ -756,30 +759,28 @@ pub fn ask_browser_download(s: &mut State) {
     if state.is_none() {
         refresh_status(s, "browser.install");
     }
-    s.confirm = Some(commands::Confirm {
-        title: "Download Nexus Chromium?".into(),
-        body: "Size: about 200 MB\nSource: Chrome for Testing\nDestination: Core's machine\n\nNexus Chromium is downloaded only after you confirm.".into(),
-        action: "Download".into(),
-        run: commands::ConfirmRun::BrowserDownload,
-    });
+    s.confirm = Some(commands::Confirm::new("Download Nexus Chromium?",
+        "Size: about 200 MB\nSource: Chrome for Testing\nDestination: Core's machine\n\nNexus Chromium is downloaded only after you confirm.",
+        "Download", commands::ConfirmRun::BrowserDownload));
 }
 
 pub fn ask_browser_clear(s: &mut State) {
-    s.confirm = Some(commands::Confirm {
-        title: "Clear browser data?".into(),
-        body: "Delete the Nexus browser's sign-ins, cookies and history?".into(),
-        action: "Clear".into(),
-        run: commands::ConfirmRun::BrowserClear,
-    });
+    s.confirm = Some(commands::Confirm::new("Clear browser data?",
+        "Delete the Nexus browser's sign-ins, cookies and history?", "Clear", commands::ConfirmRun::BrowserClear));
 }
 
-fn perform_action(s: &mut State, id: &str) {
+fn perform_action(s: &mut State, id: &str, token: Option<u64>) {
     let Some((method, path)) = action_request(id) else { return };
     let event = if id.starts_with("browser.") { "browser.install" } else { "voice.progress" };
     s.settings_confirm = None;
     net::send(&s.handle, method, path, (method == "POST").then(|| json!({})), move |s: &mut State, result, _| {
-        match result { Ok(_) => s.notice = Some("Settings action started.".into()), Err(e) => s.notice = Some(e) }
+        match (&result, token) {
+            (Ok(_), _) => s.notice = Some("Settings action started.".into()),
+            (Err(_), Some(_)) => {}
+            (Err(e), None) => s.notice = Some(e.clone()),
+        }
         refresh_status(s, event);
+        if let Some(t) = token { commands::confirm_done(s, t, result.map(|_| ())); }
     });
 }
 
@@ -1020,7 +1021,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
                     let label = if id == "browser.clear" { "Delete the Nexus browser's sign-ins, cookies and history?" } else if id == "browser.download" { "Download about 200 MB to Core's machine?" } else if id.ends_with("remove") { "Remove this model from Core's Hugging Face cache?" } else { "Download this model to Core's Hugging Face cache?" };
                     return col().gap(6.0).child(text(label).font(META).color(t.secondary).wrap())
                         .child(row().gap(6.0).child(el().h(28.0).px(8.0).center().role("button").label("Cancel").hover_fill(t.hover).child(text("Cancel").font(BASE).color(t.text)).on_press(|s: &mut State| s.settings_confirm = None))
-                            .child(el().h(28.0).px(8.0).center().role("button").label("Confirm").hover_fill(t.hover).child(text("Confirm").font(BASE).color(t.text)).on_press(move |s: &mut State| perform_action(s, &confirm_id))));
+                            .child(el().h(28.0).px(8.0).center().role("button").label("Confirm").hover_fill(t.hover).child(text("Confirm").font(BASE).color(t.text)).on_press(move |s: &mut State| perform_action(s, &confirm_id, None))));
                 }
                 return el().h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover).role("button")
                     .label(r["label"].as_str().unwrap_or_default().to_owned()).child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE).color(t.accent))

@@ -94,6 +94,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::alerts::toasts_view(s, t, w, &mut layer);
     crate::alerts::dialog(s, k, t, &mut layer);
     crate::retry_notices::dialog(s, k, t, &mut layer);
+    crate::alerts::blocking(s, k, t, &mut layer);
     if let Some(stage) = crate::connect_ui::stage(s, t, w, h) { layer.push(stage); }
     if let Some(splash) = crate::splash::view(s, t, w, h) { layer.push(splash); }
     crate::usage_ui::dialog(s, k, t, &mut layer);
@@ -250,7 +251,10 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
     if let Some((word, detail)) = s.connection_status() {
         if !crate::alerts::connection_banner_shown(s) {
             let c = if matches!(s.connection(), Conn::Connecting) { t.muted } else { t.error };
-            right = right.child(text(word).font(BASE).color(c).key("conn").help(detail));
+            let mark = match s.connection() { Conn::Connecting => "◌", Conn::Incompatible { .. } => "✕", _ => "!" };
+            right = right.child(row().key("conn").gap(4.0).center_y()
+                .child(text(mark).font(BASE).color(c))
+                .child(text(word).font(BASE).color(c).help(detail)));
         }
     }
     // A native window can change the Core it talks to (NSH's header "Core connection" button).
@@ -1071,6 +1075,7 @@ fn empty_state(s: &State, t: &Tokens) -> El {
         (Conn::Live, None) => ("No project".to_owned(), "Add a project to start.".to_owned()),
         (Conn::Connecting, _) => ("Connecting…".to_owned(), "Waiting for Nexus Core.".to_owned()),
         (Conn::Offline(_), _) => ("Nexus Core is not reachable".to_owned(), "Start it with `nexus daemon start`.".to_owned()),
+        (Conn::Incompatible { core, .. }, _) => ("Incompatible Nexus Core".to_owned(), format!("Core reports API {core}; this client speaks 1.x.")),
     };
     col().w_full().pt(120.0).px(16.0).gap(6.0)
         .child(text(title).font(TextStyle::new(20.0, 500.0).lh(28.0)).color(t.text))

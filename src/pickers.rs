@@ -173,18 +173,21 @@ pub fn apply(s: &mut State, kind: Kind, value: String) {
         // The open session may have changed while Core answered.
         if s.model.selected() != Some(sid.as_str()) { return; }
         match r.ok().as_ref().and_then(switch_warning) {
-            Some(body) => s.confirm = Some(crate::commands::Confirm {
-                title: if kind == Kind::Model { "Switch model" } else { "Switch agent" }.into(),
-                body, action: "Switch".into(),
-                run: crate::commands::ConfirmRun::Switch(kind, value),
-            }),
+            Some(body) => s.confirm = Some(crate::commands::Confirm::new(
+                if kind == Kind::Model { "Switch model" } else { "Switch agent" }, body, "Switch",
+                crate::commands::ConfirmRun::Switch(kind, value))),
             None => apply_now(s, kind, value),
         }
     });
 }
 
 /// Apply a choice to the open session (Core changes it from the next call), or to the draft.
-pub fn apply_now(s: &mut State, kind: Kind, value: String) {
+pub fn apply_now(s: &mut State, kind: Kind, value: String) { apply_now_with(s, kind, value, None); }
+
+/// The same choice confirmed from a dialog: keep it open with the error when Core refuses.
+pub fn apply_now_confirm(s: &mut State, kind: Kind, value: String, token: u64) { apply_now_with(s, kind, value, Some(token)); }
+
+fn apply_now_with(s: &mut State, kind: Kind, value: String, token: Option<u64>) {
     let Some(ses) = s.model.selected().and_then(|id| s.model.sessions.get(id)).cloned() else {
         let d = &mut s.draft_choice;
         match kind {
@@ -193,30 +196,37 @@ pub fn apply_now(s: &mut State, kind: Kind, value: String) {
             Kind::Effort => d.effort = value,
         }
         crate::draft_context::ensure(s);
+        if let Some(t) = token { crate::commands::confirm_done(s, t, Ok(())); }
         return;
     };
     let (method, path, body, word) = match kind {
         Kind::Model => ("POST", format!("/api/session/{}/model", ses.id), json!({"model": value}), "Model changed from the next call"),
         Kind::Agent => {
-            if ses.agent == value { return; }
+            if ses.agent == value {
+                if let Some(t) = token { crate::commands::confirm_done(s, t, Ok(())); }
+                return;
+            }
             ("POST", format!("/api/session/{}/agent", ses.id), json!({"agent": value}), "Agent changed from the next call")
         }
         Kind::Effort => ("PATCH", format!("/api/session/{}", ses.id), json!({"effort": value}), "Effort changed from the next call"),
     };
     let mut body = body;
     body["expected_revision"] = json!(ses.revision);
-    net::send(&s.handle, method, path, Some(body), move |s: &mut State, r, _| match r {
-        Ok(v) => {
-            // Apply the committed row too, so the composer shows it before the event arrives.
-            let row = crate::model::session_of(&v);
-            if row.id == ses.id && s.model.sessions.get(&row.id).is_none_or(|x| x.revision <= row.revision) {
-                s.model.sessions.insert(row.id.clone(), row);
-                s.model.bump();
+    net::send(&s.handle, method, path, Some(body), move |s: &mut State, r, _| {
+        match &r {
+            Ok(v) => {
+                // Apply the committed row too, so the composer shows it before the event arrives.
+                let row = crate::model::session_of(v);
+                if row.id == ses.id && s.model.sessions.get(&row.id).is_none_or(|x| x.revision <= row.revision) {
+                    s.model.sessions.insert(row.id.clone(), row);
+                    s.model.bump();
+                }
+                s.notice = None;
+                let _ = word;
             }
-            s.notice = None;
-            let _ = word;
+            Err(e) => s.notice = Some(e.clone()),
         }
-        Err(e) => s.notice = Some(e),
+        if let Some(t) = token { crate::commands::confirm_done(s, t, r.map(|_| ())); }
     });
 }
 

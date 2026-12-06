@@ -301,6 +301,8 @@ pub enum Conn {
     Connecting,
     Live,
     Offline(String),
+    /// Core reports a different API major: nothing beyond `/api/info` is sent until it changes.
+    Incompatible { core: String, client_older: bool },
 }
 
 pub enum Applied {

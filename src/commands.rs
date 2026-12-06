@@ -208,6 +208,9 @@ fn term(s: &State, t: &str) -> bool {
 
 /// `Ok` when the command can run now, else the reason the palette shows.
 pub fn availability(s: &State, c: &Cmd) -> Result<(), String> {
+    if matches!(s.conn, crate::model::Conn::Incompatible { .. }) {
+        return Err("Incompatible Core: no requests are sent until it changes.".into());
+    }
     if s.is_phone() && crate::phone::desktop_only(&c.id) { return Err(crate::phone::UNAVAILABLE.into()); }
     // Core's file/open only accepts loopback requests, so the browser build disables these up front
     // instead of offering a command that Core must refuse.
@@ -326,7 +329,10 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
                 }
             }
         }
-        "alert.cancel" => { s.confirm = None; s.alerts.detail = None; s.retry_detail = None; }
+        "alert.cancel" => {
+            if !s.confirm.as_ref().is_some_and(|c| c.busy) { s.confirm = None; }
+            s.alerts.detail = None; s.retry_detail = None;
+        }
         "sidebar.left.toggle" => s.left_open = !s.left_open,
         "sidebar.focus" => { s.left_open = true; tx.focus("list", true); }
         "timeline.focus" => tx.focus("timeline", true),
@@ -434,8 +440,8 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         },
         "session.delete" => if let Some(id) = sel {
             let title = s.model.sessions.get(&id).map(|x| x.title.clone()).unwrap_or_default();
-            s.confirm = Some(Confirm { title: "Delete session".into(), body: format!("Delete “{title}” and its sub agents? This cannot be undone."),
-                action: "Delete".into(), run: ConfirmRun::DeleteSession(id) });
+            s.confirm = Some(Confirm::new("Delete session", format!("Delete “{title}” and its sub agents? This cannot be undone."),
+                "Delete", ConfirmRun::DeleteSession(id)));
         },
         "session.copy_id" => if let Some(id) = sel { tx.copy(id) },
         "session.resources" => crate::resources::open(s, crate::resources::Kind::All),
@@ -538,8 +544,8 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "project.overview" => crate::projects_overview::open(s),
         "project.remove" => if let Some(p) = s.project.clone() {
             let name = s.model.projects.get(&p).map(|x| x.name.clone()).unwrap_or_default();
-            s.confirm = Some(Confirm { title: "Remove project".into(), body: format!("Remove “{name}” from Nexus? Its sessions stay on disk; the folder is not deleted."),
-                action: "Remove".into(), run: ConfirmRun::RemoveProject(p) });
+            s.confirm = Some(Confirm::new("Remove project", format!("Remove “{name}” from Nexus? Its sessions stay on disk; the folder is not deleted."),
+                "Remove", ConfirmRun::RemoveProject(p)));
         },
         "session.jump_latest" => tx.scroll_to_bottom("timeline"),
         "turn.prev" | "turn.next" => if let Some(sid) = sel {
@@ -932,6 +938,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // -------------------------------------------------------------------------------- rename / confirm
 
+#[derive(Clone)]
 pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String } }
 
 pub struct Confirm {
@@ -939,6 +946,35 @@ pub struct Confirm {
     pub body: String,
     pub action: String,
     pub run: ConfirmRun,
+    /// The action was sent and its answer is pending: both buttons stay disabled.
+    pub busy: bool,
+    /// Why the action failed; the dialog stays open so it can be retried or cancelled.
+    pub error: Option<String>,
+    /// Identifies this dialog's in-flight action, so a late answer cannot touch a newer dialog.
+    pub token: u64,
+}
+
+impl Confirm {
+    pub fn new(title: impl Into<String>, body: impl Into<String>, action: impl Into<String>, run: ConfirmRun) -> Confirm {
+        Confirm { title: title.into(), body: body.into(), action: action.into(), run, busy: false, error: None, token: 0 }
+    }
+}
+
+fn next_confirm_token() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// An asynchronous confirmed action finished: close the dialog on success, or keep it open
+/// with the error when it still belongs to the same dialog.
+pub fn confirm_done(s: &mut State, token: u64, result: Result<(), String>) {
+    let Some(c) = s.confirm.as_mut().filter(|c| c.token == token) else { return };
+    match result {
+        Ok(()) => s.confirm = None,
+        Err(e) => { c.busy = false; c.error = Some(e); }
+    }
+    s.model.bump();
 }
 
 pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
@@ -965,11 +1001,31 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .child(col().w_full().px(16.0).pb(8.0).child(input)).footer(buttons).build(k, layer);
     }
     if let Some(c) = &s.confirm {
+        let busy = c.busy;
+        let mut cancel = rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost);
+        if !busy { cancel = cancel.on_press(|s: &mut State| s.confirm = None); }
+        let mut ok = rune_kit::Button::new(if busy { "Working…".to_owned() } else { c.action.clone() })
+            .variant(if matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..) | ConfirmRun::BrowserDownload | ConfirmRun::VoiceDownload(..)) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger });
+        if busy {
+            ok = ok.leading(rune_kit::Spinner::new().size(14.0).color(t.text).build(k));
+        } else {
+            ok = ok.on_press(|s: &mut State| commit_confirm(s));
+        }
+        let cancel = if busy {
+            el().h(28.0).px(10.0).center().child(text("Cancel").font(BASE).color(t.muted)).key("cancel")
+        } else { cancel.build(k).key("cancel") };
         let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
-            .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.confirm = None).build(k).key("cancel"))
-            .child(rune_kit::Button::new(c.action.clone()).variant(if matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..) | ConfirmRun::BrowserDownload | ConfirmRun::VoiceDownload(..)) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger }).on_press(|s: &mut State| commit_confirm(s)).build(k).key("ok"));
-        Dialog::new("confirm", c.title.clone()).open(true).width(440.0).fit().on_close(|s: &mut State| s.confirm = None)
-            .child(col().w_full().px(16.0).pb(8.0).child(text(c.body.clone()).font(BASE).color(t.secondary).wrap())).footer(buttons).build(k, layer);
+            .child(cancel)
+            .child(ok.build(k).opacity(if busy { 0.65 } else { 1.0 }).key("ok"));
+        let mut body = col().w_full().px(16.0).pb(8.0).gap(8.0)
+            .child(text(c.body.clone()).font(BASE).color(t.secondary).wrap());
+        if let Some(e) = &c.error {
+            body = body.child(text(format!("✕ {e}")).font(BASE).color(t.error).wrap().key("confirm-error"));
+        }
+        Dialog::new("confirm", c.title.clone()).open(true).width(440.0).fit()
+            .close_button(false).click_outside(false)
+            .on_close(|s: &mut State| { if !s.confirm.as_ref().is_some_and(|c| c.busy) { s.confirm = None; } })
+            .child(body).footer(buttons).build(k, layer);
     }
     if let Some(info) = &s.worktree_info {
         let field = |key: &str, label: &str, value: String| {
@@ -1016,25 +1072,33 @@ fn commit_wait_note(s: &mut State) {
 pub fn confirm_current(s: &mut State) { commit_confirm(s); }
 
 fn commit_confirm(s: &mut State) {
-    let Some(c) = s.confirm.take() else { return };
-    match c.run {
+    let Some(c) = s.confirm.as_ref() else { return };
+    if c.busy { return; }
+    let run = c.run.clone();
+    let token = next_confirm_token();
+    if let Some(c) = s.confirm.as_mut() { c.busy = true; c.error = None; c.token = token; }
+    match run {
         ConfirmRun::DeleteSession(id) => {
-            app::close_tab(s, &id);
-            net::send(&s.handle, "DELETE", format!("/api/session/{id}"), None, report);
+            net::send(&s.handle, "DELETE", format!("/api/session/{id}"), None, move |s: &mut State, r, _| {
+                if r.is_ok() { app::close_tab(s, &id); }
+                confirm_done(s, token, r.map(|_| ()));
+            });
         }
-        ConfirmRun::RemoveProject(id) => net::send(&s.handle, "DELETE", format!("/api/project/{id}"), None, report),
-        ConfirmRun::CloseTerminal(id) => crate::terminal::terminate(s, &id),
-        ConfirmRun::BrowserDownload => crate::settings::perform_browser_action(s, "browser.download"),
-        ConfirmRun::BrowserClear => crate::settings::perform_browser_action(s, "browser.clear"),
-        ConfirmRun::VoiceDownload(target) => crate::voice::download_model(s, &target),
-        ConfirmRun::VoiceRemove(target) => crate::voice::remove_model(s, &target),
-        ConfirmRun::Switch(kind, value) => pickers::apply_now(s, kind, value),
-        ConfirmRun::Git(job) => crate::git_actions::run(s, job),
-        ConfirmRun::GitConfirm(action, value) => crate::git_actions::confirm_action(s, &action, value),
-        ConfirmRun::DiscardFile(path) => crate::layout::close_file(s, &path),
-        ConfirmRun::AttachTerminal(payload) => crate::compose::append_draft(s, &payload),
-        ConfirmRun::FileDelete { project, session, path } => crate::panes::delete_file(s, project, session, path),
-        ConfirmRun::RestartCore(force) => crate::alerts::post_restart(s, force),
+        ConfirmRun::RemoveProject(id) => net::send(&s.handle, "DELETE", format!("/api/project/{id}"), None, move |s: &mut State, r, _| {
+            confirm_done(s, token, r.map(|_| ()));
+        }),
+        ConfirmRun::CloseTerminal(id) => crate::terminal::terminate_confirm(s, &id, Some(token)),
+        ConfirmRun::BrowserDownload => crate::settings::perform_browser_action_confirm(s, "browser.download", token),
+        ConfirmRun::BrowserClear => crate::settings::perform_browser_action_confirm(s, "browser.clear", token),
+        ConfirmRun::VoiceDownload(target) => crate::voice::download_model(s, &target, Some(token)),
+        ConfirmRun::VoiceRemove(target) => crate::voice::remove_model(s, &target, Some(token)),
+        ConfirmRun::Switch(kind, value) => pickers::apply_now_confirm(s, kind, value, token),
+        ConfirmRun::Git(job) => crate::git_actions::run_confirm(s, job, Some(token)),
+        ConfirmRun::GitConfirm(action, value) => crate::git_actions::confirm_action_confirm(s, &action, value, Some(token)),
+        ConfirmRun::DiscardFile(path) => { crate::layout::close_file(s, &path); s.confirm = None; }
+        ConfirmRun::AttachTerminal(payload) => { crate::compose::append_draft(s, &payload); s.confirm = None; }
+        ConfirmRun::FileDelete { project, session, path } => crate::panes::delete_file(s, project, session, path, Some(token)),
+        ConfirmRun::RestartCore(force) => crate::alerts::post_restart(s, force, Some(token)),
     }
 }
 

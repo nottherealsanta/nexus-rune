@@ -147,12 +147,9 @@ pub fn begin_dictation(s: &mut crate::app::State) {
                 } else if state == "absent" {
                     s.voice.dictation = DictationPhase::Consent;
                     s.voice.capture_after_download = true;
-                    s.confirm = Some(crate::commands::Confirm {
-                        title: "Download speech recognition model?".into(),
-                        body: format!("Repo: {repo}\nSize: {}\n\nThis downloads the model into the Hugging Face cache. The microphone starts after the model is ready.", model_size(size)),
-                        action: "Download".into(),
-                        run: crate::commands::ConfirmRun::VoiceDownload("stt".into()),
-                    });
+                    s.confirm = Some(crate::commands::Confirm::new("Download speech recognition model?",
+                        format!("Repo: {repo}\nSize: {}\n\nThis downloads the model into the Hugging Face cache. The microphone starts after the model is ready.", model_size(size)),
+                        "Download", crate::commands::ConfirmRun::VoiceDownload("stt".into())));
                 } else if state == "downloading" {
                     s.voice.dictation = DictationPhase::Downloading;
                     s.voice.capture_after_download = true;
@@ -228,12 +225,9 @@ pub fn ask_download(s: &mut crate::app::State, target: &str) {
         let name = if target == "stt" { "speech-to-text" } else { "text-to-speech" };
         if ready(&state) { s.notice = Some(format!("The {name} model is already ready.")); return; }
         if state == "downloading" { s.notice = Some("A download is already in progress.".into()); return; }
-        s.confirm = Some(crate::commands::Confirm {
-            title: format!("Download {name} model?"),
-            body: format!("Repo: {repo}\nSize: About {}\nSource: Hugging Face\nDestination: the standard Hugging Face cache.\n\nThe model is downloaded only after you confirm.", model_size(size)),
-            action: "Download".into(),
-            run: crate::commands::ConfirmRun::VoiceDownload(id),
-        });
+        s.confirm = Some(crate::commands::Confirm::new(format!("Download {name} model?"),
+            format!("Repo: {repo}\nSize: About {}\nSource: Hugging Face\nDestination: the standard Hugging Face cache.\n\nThe model is downloaded only after you confirm.", model_size(size)),
+            "Download", crate::commands::ConfirmRun::VoiceDownload(id)));
     });
 }
 
@@ -247,20 +241,17 @@ pub fn ask_remove(s: &mut crate::app::State, target: &str) {
         let name = if target == "stt" { "speech-to-text" } else { "text-to-speech" };
         if state == "absent" { s.notice = Some(format!("The {name} model is not in the Hugging Face cache.")); return; }
         if state == "downloading" { s.notice = Some("A model cannot be removed while it is downloading.".into()); return; }
-        s.confirm = Some(crate::commands::Confirm {
-            title: format!("Remove {name} model?"),
-            body: format!("Remove only {repo} from the Hugging Face cache?\nOther cached repositories will not be changed."),
-            action: "Remove".into(),
-            run: crate::commands::ConfirmRun::VoiceRemove(id),
-        });
+        s.confirm = Some(crate::commands::Confirm::new(format!("Remove {name} model?"),
+            format!("Remove only {repo} from the Hugging Face cache?\nOther cached repositories will not be changed."),
+            "Remove", crate::commands::ConfirmRun::VoiceRemove(id)));
     });
 }
 
 /// Run a confirmed download.
-pub fn download_model(s: &mut crate::app::State, target: &str) {
+pub fn download_model(s: &mut crate::app::State, target: &str, token: Option<u64>) {
     let target = target.to_owned();
     net::send(&s.handle, "POST", format!("/api/voice/{target}/download"), Some(json!({})), move |s: &mut crate::app::State, r, _| {
-        match r {
+        match &r {
             Ok(v) => {
                 if target == "stt" && s.voice.capture_after_download {
                     s.voice.download = Some(Download {
@@ -274,22 +265,26 @@ pub fn download_model(s: &mut crate::app::State, target: &str) {
                 s.notice = Some(format!("Downloading {repo} from Hugging Face…"));
                 s.model.bump();
             }
-            Err(e) => { s.voice.dictation = DictationPhase::Idle; s.notice = Some(e); }
+            Err(e) => { s.voice.dictation = DictationPhase::Idle; s.notice = Some(e.clone()); }
         }
+        if let Some(t) = token { crate::commands::confirm_done(s, t, r.map(|_| ())); }
     });
 }
 
 /// Run a confirmed removal and report what it freed.
-pub fn remove_model(s: &mut crate::app::State, target: &str) {
+pub fn remove_model(s: &mut crate::app::State, target: &str, token: Option<u64>) {
     let name = target.to_owned();
-    net::send(&s.handle, "DELETE", format!("/api/voice/{target}"), None, move |s: &mut crate::app::State, r, _| match r {
-        Ok(v) => {
-            let repo = v["repo"].as_str().unwrap_or(&name);
-            let freed = v["freed"].as_u64().unwrap_or(0);
-            s.notice = Some(format!("Removed {repo} from the Hugging Face cache ({} freed).", model_size(freed)));
-            s.model.bump();
+    net::send(&s.handle, "DELETE", format!("/api/voice/{target}"), None, move |s: &mut crate::app::State, r, _| {
+        match &r {
+            Ok(v) => {
+                let repo = v["repo"].as_str().unwrap_or(&name);
+                let freed = v["freed"].as_u64().unwrap_or(0);
+                s.notice = Some(format!("Removed {repo} from the Hugging Face cache ({} freed).", model_size(freed)));
+                s.model.bump();
+            }
+            Err(e) => s.notice = Some(e.clone()),
         }
-        Err(e) => s.notice = Some(e),
+        if let Some(t) = token { crate::commands::confirm_done(s, t, r.map(|_| ())); }
     });
 }
 

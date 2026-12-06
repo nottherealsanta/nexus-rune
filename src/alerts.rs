@@ -249,7 +249,7 @@ pub fn banners(s: &State) -> Vec<Banner> {
             };
             out.push(Banner { key: "conn".into(), level: Level::Error, loading: false, text, sub, actions, dismissible: false });
         }
-        Conn::Live => {}
+        Conn::Live | Conn::Incompatible { .. } => {}
     }
     match s.alerts.compat {
         Compat::Unreported => out.push(Banner {
@@ -412,6 +412,26 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
+/// An incompatible Core blocks the whole app (NSH's `Blocking`): it cannot be dismissed and
+/// clears itself when Core reports a matching API major.
+pub fn blocking(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Conn::Incompatible { core, client_older } = &s.conn else { return };
+    let who = if *client_older { "Update this app." } else { "Update Nexus Core." };
+    let body = col().key("blocking-dialog").w_full().gap(12.0).px(16.0).pb(8.0)
+        .child(row().gap(8.0).center_y()
+            .child(text("✕").font(BASE).color(t.error))
+            .child(text("Incompatible Nexus Core").font(BASE_MED).color(t.text)))
+        .child(text(format!("Core reports API {core}; this client speaks 1.x. {who} No requests are sent until this is fixed."))
+            .font(BASE).color(t.secondary).wrap())
+        .child(text("This dialog cannot be dismissed; it clears itself when Core changes.")
+            .font(META).color(t.muted).wrap());
+    Dialog::new("blocking", "Incompatible Core").open(true).width(480.0).fit()
+        .close_button(false).click_outside(false)
+        .on_close(|_: &mut State| {})
+        .child(body)
+        .build(k, layer);
+}
+
 /// Dismiss the topmost alert (the manifest's `alert.dismiss`): detail, then toast, then a banner.
 pub fn dismiss_top(s: &mut State) {
     if s.alerts.detail.take().is_some() { return; }
@@ -522,30 +542,31 @@ pub fn start_daemon(s: &mut State) {
 pub fn restart_core(s: &mut State) {
     let running = s.model.running.len();
     if running > 0 {
-        s.confirm = Some(crate::commands::Confirm {
-            title: "Restart Core".into(),
-            body: format!("Core is running old code.\nRestarting interrupts {running} running turn{}. They will not resume automatically.",
-                if running == 1 { "" } else { "s" }),
-            action: "Restart".into(),
-            run: crate::commands::ConfirmRun::RestartCore(true),
-        });
+        s.confirm = Some(crate::commands::Confirm::new("Restart Core",
+            format!("Core is running old code.\nRestarting interrupts {running} running turn{}. They will not resume automatically.",
+                if running == 1 { "" } else { "s" }), "Restart",
+            crate::commands::ConfirmRun::RestartCore(true)));
         return;
     }
-    post_restart(s, false);
+    post_restart(s, false, None);
 }
 
-pub fn post_restart(s: &mut State, force: bool) {
+pub fn post_restart(s: &mut State, force: bool, token: Option<u64>) {
     crate::net::send(&s.handle, "POST", "/api/restart", Some(serde_json::json!({"force": force})), move |s: &mut State, r, _| {
-        match r {
+        match &r {
             Ok(_) => { s.alerts.toast(Level::Info, if force { "Restarting Core; running turns are interrupted" } else { "Restarting Core" }, crate::fmt::now()); }
             Err(e) if e.to_ascii_lowercase().contains("running") => {
-                s.confirm = Some(crate::commands::Confirm {
-                    title: "Restart Core".into(), body: format!("{e}\nRestart anyway? They will not resume automatically."),
-                    action: "Restart".into(), run: crate::commands::ConfirmRun::RestartCore(true),
-                });
+                s.confirm = Some(crate::commands::Confirm::new("Restart Core",
+                    format!("{e}\nRestart anyway? They will not resume automatically."), "Restart",
+                    crate::commands::ConfirmRun::RestartCore(true)));
+                s.model.bump();
+                return;
             }
-            Err(e) => { s.alerts.toast(Level::Error, format!("Core restart failed: {e}"), crate::fmt::now()); }
+            Err(e) => {
+                if token.is_some() { } else { s.alerts.toast(Level::Error, format!("Core restart failed: {e}"), crate::fmt::now()); }
+            }
         }
+        if let Some(t) = token { crate::commands::confirm_done(s, t, r.map(|_| ())); }
         s.model.bump();
     });
 }
@@ -570,7 +591,7 @@ pub fn poll_info(s: &mut State, force: bool) {
 
 const CLIENT_API: (u64, u64) = (1, 7);
 
-fn compat_of(v: Option<&Value>) -> Compat {
+pub fn compat_of(v: Option<&Value>) -> Compat {
     let (major, minor) = match v {
         None | Some(Value::Null) => return Compat::Unreported,
         Some(Value::Object(o)) => (o.get("major").and_then(Value::as_u64).unwrap_or(0), o.get("minor").and_then(Value::as_u64).unwrap_or(0)),

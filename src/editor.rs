@@ -276,12 +276,9 @@ pub fn reload(s: &mut State, id: &str) {
 pub fn may_close(s: &mut State, id: &str) -> bool {
     if !s.editor.bufs.get(id).is_some_and(FileBuf::dirty) { return true; }
     let path = s.editor.bufs.get(id).map(|b| b.file.path.clone()).unwrap_or_default();
-    s.confirm = Some(crate::commands::Confirm {
-        title: "Unsaved changes".into(),
-        body: format!("“{path}” has changes that are not saved. Closing the tab discards them."),
-        action: "Discard".into(),
-        run: crate::commands::ConfirmRun::DiscardFile(id.to_owned()),
-    });
+    s.confirm = Some(crate::commands::Confirm::new("Unsaved changes",
+        format!("“{path}” has changes that are not saved. Closing the tab discards them."), "Discard",
+        crate::commands::ConfirmRun::DiscardFile(id.to_owned())));
     false
 }
 

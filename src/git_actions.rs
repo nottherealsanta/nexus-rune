@@ -68,40 +68,52 @@ fn sessions(v: &Value, key: &str) -> Vec<(String, String)> {
 }
 
 /// Ask Core who is working in the checkout, then confirm.
-pub fn confirm_action(s: &mut State, action: &str, value: Option<String>) {
+pub fn confirm_action(s: &mut State, action: &str, value: Option<String>) { confirm_action_confirm(s, action, value, None); }
+
+/// The same live-session check from a confirm dialog: failures stay in that dialog.
+pub fn confirm_action_confirm(s: &mut State, action: &str, value: Option<String>, token: Option<u64>) {
     let Some(project) = s.project.clone() else { return };
-    confirm_at(s, action, value, project, s.git.worktree.clone());
+    confirm_at(s, action, value, project, s.git.worktree.clone(), token);
 }
 
-fn confirm_at(s: &mut State, action: &str, value: Option<String>, project: String, worktree: Option<String>) {
+fn confirm_at(s: &mut State, action: &str, value: Option<String>, project: String, worktree: Option<String>, token: Option<u64>) {
     let upstream = (action == "push").then(|| s.git.push_upstream.clone()).flatten();
     let action = action.to_owned();
     let query = worktree.as_ref().map(|w| format!("?worktree={}", crate::panes::encode(w))).unwrap_or_default();
     net::send(&s.handle, "GET", format!("/api/project/{project}/git/live{query}"), None, move |s: &mut State, r, _| {
-        let live = match r { Ok(v) => v, Err(e) => { s.notice = Some(format!("Git {action} failed: {e}")); return; } };
+        let live = match r {
+            Ok(v) => v,
+            Err(e) => {
+                if let Some(t) = token { crate::commands::confirm_done(s, t, Err(format!("Git {action} failed: {e}"))); }
+                else { s.notice = Some(format!("Git {action} failed: {e}")); }
+                return;
+            }
+        };
         let (working, idle) = (sessions(&live, "working"), sessions(&live, "idle"));
         let value = match &upstream { Some((remote, _)) => Some(remote.clone()), None => value };
         let body = confirm_text(&action, value.as_deref(), upstream.as_ref().map(|(r, b)| (r.as_str(), b.as_str())),
             &working.iter().map(|w| w.1.clone()).collect::<Vec<_>>(), &idle.iter().map(|w| w.1.clone()).collect::<Vec<_>>());
-        s.confirm = Some(Confirm {
-            title: title(&action), body, action: "Continue".into(),
-            run: ConfirmRun::Git(Job { action, value, live: working.into_iter().map(|w| w.0).collect(), project, worktree }),
-        });
+        s.confirm = Some(Confirm::new(title(&action), body, "Continue",
+            ConfirmRun::Git(Job { action, value, live: working.into_iter().map(|w| w.0).collect(), project, worktree })));
     });
 }
 
 /// The user confirmed: send it keyed, then read the pane again.
-pub fn run(s: &mut State, job: Job) {
+pub fn run(s: &mut State, job: Job) { run_confirm(s, job, None); }
+
+/// The confirmed action from a dialog: keep it open with the error when Core refuses.
+pub fn run_confirm(s: &mut State, job: Job, token: Option<u64>) {
     let project = job.project.clone();
     let what = job.action.clone();
     net::send_keyed_detailed(&s.handle, "POST", format!("/api/project/{project}/git/action"), Some(body(&job)), move |s: &mut State, r, _| {
-        match r {
-            Ok(_) => s.notice = Some(format!("Git {} done", what.replace('_', " "))),
+        let outcome = match &r {
+            Ok(_) => { s.notice = Some(format!("Git {} done", what.replace('_', " "))); Ok(()) }
             Err(e) if e.status == Some(409) && e.code.as_deref() == Some("worktree_live") => {
-                confirm_at(s, &job.action, job.value, project, job.worktree); return;
+                confirm_at(s, &job.action, job.value, project, job.worktree, None); return;
             }
-            Err(e) => s.notice = Some(format!("Git {} failed: {e}", what.replace('_', " "))),
-        }
+            Err(e) => { s.notice = Some(format!("Git {} failed: {e}", what.replace('_', " "))); Err(format!("Git {} failed: {e}", what.replace('_', " "))) }
+        };
+        if let Some(t) = token { crate::commands::confirm_done(s, t, outcome); }
         crate::panes::load_git(s);
     });
 }
@@ -131,10 +143,8 @@ fn submit(s: &mut State) {
     let value = edit.text.trim().to_owned();
     if value.is_empty() { return; }
     if action == "branch_delete_force" {
-        s.confirm = Some(Confirm {
-            title: "Force delete branch".into(), body: force_warning(&value), action: "Continue".into(),
-            run: ConfirmRun::GitConfirm(action, Some(value)),
-        });
+        s.confirm = Some(Confirm::new("Force delete branch", force_warning(&value), "Continue",
+            ConfirmRun::GitConfirm(action, Some(value))));
         return;
     }
     confirm_action(s, &action, Some(value));
