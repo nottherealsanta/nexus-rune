@@ -227,7 +227,7 @@ fn picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match ev.key {
         Key::Down => { p.idx = (p.idx + 1).min(n.saturating_sub(1)); true }
         Key::Up => { p.idx = p.idx.saturating_sub(1); true }
-        Key::Enter => { choose(s, tx, None); true }
+        Key::Tab | Key::Enter => { choose(s, tx, None); true }
         Key::Escape => { s.picker = None; tx.instant(); tx.focus("composer", false); true }
         _ => false,
     }
@@ -272,7 +272,7 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     } else if !s.is_phone() {
         let pos = format!("{} of {total}", if total == 0 { 0 } else { idx + 1 });
         card = card.child(row().key("foot").w_full().px(14.0).pt(6.0).gap(8.0).center_y()
-            .child(text("↑↓ move · enter choose · esc close").font(META).color(t.muted).grow(1.0).shrink().min_w(0.0))
+            .child(text("↑↓ move · tab/enter accept · esc close").font(META).color(t.muted).grow(1.0).shrink().min_w(0.0))
             .child(text(pos).font(META).color(t.muted)));
     }
     let card = k.elevate(card, &k.elevation.floating);
