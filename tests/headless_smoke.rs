@@ -561,6 +561,9 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     if method == "POST" && path == "/api/session" {
         log.lock().unwrap().push(format!("SESSION_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
     }
+    if method == "POST" && path.starts_with("/api/session/") && path.ends_with("/prompt") {
+        log.lock().unwrap().push(format!("PROMPT_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
+    }
     if method == "DELETE" && (path.starts_with("/api/browser/tabs/") || path.starts_with("/api/bash/")) {
         if let Some(id) = path.trim_end_matches('/').rsplit('/').next() { deleted.lock().unwrap().insert(id.to_owned()); }
     }
@@ -843,6 +846,13 @@ fn dictation_effect_has_a_listening_field_and_keeps_the_draft() {
 fn dictation_effect_mid_decode_snapshot() {
     let decoded = run_client("dictation-fx-decode-mid", "1200x800", Some("s1"), None, "2");
     assert!(decoded.keyed("composer"));
+}
+
+#[test]
+fn sending_mid_decode_sends_the_real_transcript() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"send"}]"#;
+    let sent = run_client("dictation-fx-decode-send", "1200x800", Some("s1"), Some(script), "2.5");
+    assert!(sent.log.iter().any(|line| line.starts_with("PROMPT_BODY ") && line.contains("hello from dictation")), "canonical transcript not sent: {:?}", sent.log);
 }
 
 #[test]
