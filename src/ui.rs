@@ -456,7 +456,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let minute = (s.now / 60.0) as i64;
     let sel = m.selected().map(str::to_owned);
     let q_text = s.sidebar_query.text.clone();
-    let filter_input = rune_kit::TextInput::new(&s.sidebar_query).plain().placeholder("Filter sessions…").label("Filter sessions").text_style(BASE)
+    let filter_input = rune_kit::TextInput::new(&s.sidebar_query).plain().placeholder("Search sessions").label("Search sessions").text_style(BASE)
         .on_edit(|s: &mut State| &mut s.sidebar_query)
         .on_change(|s: &mut State, _| crate::panes::search_sidebar(s))
         .build(k).key("sidebar-filter-input").grow(1.0).min_w(0.0);
@@ -496,7 +496,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         let title_matches = |ses: &Session| q_lower.is_empty() || ses.title.to_lowercase().contains(&q_lower);
         let matches_query = |ses: &Session| title_matches(ses) || snippet(ses).is_some();
         // "Sessions shown · all projects" groups by project as NSH's sidebar does; one project is a flat list.
-        let scoped: Vec<(&str, String, Vec<&crate::model::Session>)> = if s.phone.all_projects || !q_lower.is_empty() {
+        let scoped: Vec<(&str, String, Vec<&crate::model::Session>)> = if s.phone.all_projects {
             m.ordered_projects().into_iter().map(|p| {
                 let roots = m.roots_of(&p.id, s.show_archived).into_iter()
                     .filter(|session| m.automation_run_listed(session, s.show_automation_runs) && matches_query(session)).collect();
@@ -512,7 +512,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             list = list.child(text(msg).font(BASE).color(t.muted).key("empty").padding(16.0));
         }
         for (pid, name, roots) in scoped {
-            if s.phone.all_projects || !q_lower.is_empty() {
+            if s.phone.all_projects {
                 list = list.child(row().key(format!("h-{pid}")).w_full().px(14.0).pt(10.0).pb(4.0).gap(6.0).center_y()
                     .child(text(name).font(META).color(t.muted).truncate().grow(1.0))
                     .child(text(roots.len().to_string()).font(META).color(t.faint)));
@@ -558,7 +558,12 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     if let Some(b) = s.branch_of(&ses.project_id, &ses.directory) {
         line2 = line2.child(text(format!("⌥ {b}")).font(META).color(t.muted).truncate().shrink().min_w(0.0));
     }
-    line2 = line2.child(el().grow(1.0)).child(text(fmt::rel_time(ses.updated, s.now)).font(META).color(t.muted));
+    if let Some(snippet) = snippet {
+        line2 = line2.child(text(format!("· {}", snippet.replace(['[', ']'], "").replace(['\n', '\r'], " ")))
+            .font(META).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0).key("search-snippet"));
+    }
+    if snippet.is_none() { line2 = line2.child(el().grow(1.0)); }
+    line2 = line2.child(text(fmt::rel_time(ses.updated, s.now)).font(META).color(t.muted));
     let kids = m.children_of(&ses.id).len();
     if kids > 0 {
         line2 = line2.child(text(format!(" · {kids}")).font(META).color(t.muted)).child(glyph(&ic::SESSION, 12.0, t.muted));
@@ -599,9 +604,6 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             tx.instant();
         })
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
-    if let Some(snippet) = snippet {
-        r = r.child(text(snippet.replace(['[', ']'], "").replace(['\n', '\r'], " ")).font(META).color(t.muted).truncate().pl(24.0).key("search-snippet"));
-    }
     if selected { r = r.fill(t.row_selected); } else { r = r.hover_fill(t.hover); }
     r
 }

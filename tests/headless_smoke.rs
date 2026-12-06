@@ -4354,18 +4354,27 @@ fn sessions_sidebar_scope_chips_and_inline_title_filter_work() {
     let s_all = run_client("sidebar-scope-all", "1280x800", Some("s1"), Some(all_script), "2.0");
     assert!(s_all.keyed("s1") && s_all.keyed("s2"), "All projects should show both s1 and s2");
 
-    let filter_script = r#"[{"t":1.4,"type":"tap","key":"sidebar-filter-input"},{"t":1.7,"type":"type","text":"Beta"}]"#;
+    let filter_script = r#"[{"t":1.2,"type":"tap","key":"chip-all-projects"},{"t":1.4,"type":"tap","key":"sidebar-filter-input"},{"t":1.7,"type":"type","text":"Beta"}]"#;
     let s_filt = run_client("sidebar-scope-filter", "1280x800", Some("s1"), Some(filter_script), "2.2");
     assert!(s_filt.keyed("s2"), "Inline filter should include s2 (Beta task)");
     assert!(s_filt.keyed("h-p2") && !s_filt.keyed("h-p1"), "Inline filter should match Two/Beta task only: {:?}", s_filt.texts());
+    let project_filter = r#"[{"t":1.4,"type":"tap","key":"sidebar-filter-input"},{"t":1.7,"type":"type","text":"Beta"}]"#;
+    let project = run_client("sidebar-scope-project-title", "1280x800", Some("s1"), Some(project_filter), "2.2");
+    assert!(!project.keyed("s2"), "title matches must also stay in project scope");
 }
 
 #[test]
 fn sidebar_filter_finds_message_snippets() {
-    let script = r#"[{"t":1.4,"type":"tap","key":"sidebar-filter-input"},{"t":1.7,"type":"type","text":"needle"}]"#;
+    let project_script = r#"[{"t":1.4,"type":"tap","key":"sidebar-filter-input"},{"t":1.7,"type":"type","text":"needle"}]"#;
+    let project = run_client("sidebar-scope-project-hit", "1280x800", Some("s1"), Some(project_script), "2.5");
+    assert!(!project.keyed("s2") && !project.keyed("search-snippet"), "project scope leaked: {:?}", project.texts());
+    let script = r#"[{"t":1.2,"type":"tap","key":"chip-all-projects"},{"t":1.4,"type":"tap","key":"sidebar-filter-input"},{"t":1.7,"type":"type","text":"needle"}]"#;
     let r = run_client("sidebar-scope-snippet", "1280x800", Some("s1"), Some(script), "2.5");
     assert!(r.keyed("s2"), "{:?}", r.texts());
-    assert!(r.texts().contains(&"A needle in a message"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"· A needle in a message"), "{:?}", r.texts());
+    let snippet = el_with_key(&r, "search-snippet").unwrap();
+    let time = r.elements.iter().find(|e| e["text"].as_str().is_some_and(|text| text.ends_with('w') && text[..text.len() - 1].chars().all(|c| c.is_ascii_digit()))).expect("session time");
+    assert_eq!(snippet["rect"][1], time["rect"][1], "snippet and time share a line");
     assert!(r.log.iter().any(|line| line.contains("/api/search?q=needle&limit=30")), "{:?}", r.log);
 }
 
@@ -4380,8 +4389,8 @@ fn project_rail_escape_and_right_focus_the_sessions_list() {
 
 #[test]
 fn sidebar_filter_discards_a_stale_response() {
-    let script = r#"[{"t":1.2,"type":"tap","key":"sidebar-filter-input"},{"t":1.4,"type":"type","text":"slow"},{"t":1.8,"type":"key","name":"a","cmd":true},{"t":1.9,"type":"type","text":"needle"}]"#;
+    let script = r#"[{"t":1.0,"type":"tap","key":"chip-all-projects"},{"t":1.2,"type":"tap","key":"sidebar-filter-input"},{"t":1.4,"type":"type","text":"slow"},{"t":1.8,"type":"key","name":"a","cmd":true},{"t":1.9,"type":"type","text":"needle"}]"#;
     let r = run_client("sidebar-scope-stale", "1280x800", Some("s1"), Some(script), "3.0");
-    assert!(r.texts().contains(&"A needle in a message"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"· A needle in a message"), "{:?}", r.texts());
     assert!(!r.texts().contains(&"stale result"), "{:?}", r.texts());
 }
