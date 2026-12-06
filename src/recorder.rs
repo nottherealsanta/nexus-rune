@@ -132,6 +132,10 @@ pub struct Recorder {
     pending_starts: VecDeque<String>,
     pending_start_in_flight: bool,
     pub recovering: bool,
+    #[cfg(target_arch = "wasm32")]
+    web_discovering: bool,
+    #[cfg(target_arch = "wasm32")]
+    web_busy: bool,
     recovery_planned: bool,
     recovery_in_flight: bool,
     recovery_actions: VecDeque<nexus_recorder_spool::RecoveryAction>,
@@ -155,6 +159,8 @@ impl Default for Recorder {
             start_attempts: 0,
             #[cfg(not(target_arch = "wasm32"))] start_guard: None,
             pending_starts: VecDeque::new(), pending_start_in_flight: false, recovering: false, recovery_planned: false,
+            #[cfg(target_arch = "wasm32")] web_discovering: true,
+            #[cfg(target_arch = "wasm32")] web_busy: false,
             recovery_in_flight: false, recovery_actions: VecDeque::new(),
         }
     }
@@ -247,6 +253,8 @@ pub fn enabled(_s: &State) -> bool { true }
 pub fn open(s: &mut State) {
     s.recorder.open = true;
     s.recorder.minimized = false;
+    #[cfg(target_arch = "wasm32")]
+    if s.recorder.web_busy && !s.recorder.web_discovering { s.recorder.web_discovering = true; discover_web_spools(s); }
     load_recent(s);
     if s.recorder.recording.is_some() { refresh_state(s); load_transcript(s); }
 }
@@ -328,6 +336,10 @@ fn int(v: &Value, key: &str) -> Option<u64> { v.get(key).and_then(Value::as_u64)
 
 pub fn start(s: &mut State) {
     if s.recorder.phase.active() { return; }
+    #[cfg(target_arch = "wasm32")]
+    if s.recorder.web_discovering { s.recorder.error = Some("Checking for interrupted recordings…".into()); return; }
+    #[cfg(target_arch = "wasm32")]
+    if s.recorder.web_busy { s.recorder.error = Some("Recording in another tab.".into()); return; }
     if !s.recorder.queue.is_empty() || s.recorder.recoverable {
         s.recorder.error = Some("Recover the interrupted recording before starting a new one.".into());
         return;
@@ -573,6 +585,8 @@ fn persist_web_recovery(s: &mut State, generation: u64, sealed: bool) {
 }
 
 fn finish_start_intent(s: &mut State) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(key) = s.recorder.start_key.as_deref() { web_spool::unlock(&format!("nexus-rec-start:{key}")); }
     s.recorder.start_key = None;
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(guard) = s.recorder.start_guard.take() { let _ = guard.finish(); }
@@ -958,6 +972,8 @@ fn maybe_stop(s: &mut State) {
                     s.recorder.phase = if s.recorder.failed { Phase::Failed } else if s.recorder.interrupted { Phase::Interrupted } else { Phase::Stopped };
                     #[cfg(not(target_arch = "wasm32"))]
                     if let Some(spool) = s.recorder.spool.as_mut() { let _ = spool.mark_stopped(final_count); }
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(id) = s.recorder.recording.clone() { cleanup_web_spool(id); }
                     s.recorder.recoverable = s.recorder.phase == Phase::Interrupted && s.recorder.pending_samples() > 0;
                     load_transcript(s);
                 }
@@ -1131,7 +1147,7 @@ fn apply_transcription_progress(s: &mut State, d: &Value) {
 
 pub fn recover_at_launch(s: &mut State) {
     #[cfg(target_arch = "wasm32")]
-    let _ = s;
+    discover_web_spools(s);
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(store) = store() {
         if let Ok(items) = store.list() {
@@ -1167,8 +1183,70 @@ pub fn recover_at_launch(s: &mut State) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn discover_web_spools(s: &mut State) {
+    let handle = s.handle.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let store = web_spool::IndexedDbStore;
+        let result = async {
+            let starts = store.starts().await?;
+            let recoveries = store.recoveries().await?;
+            let mut selected = None;
+            let mut busy = false;
+            for record in recoveries {
+                let name = format!("nexus-rec-spool:{}", record.recording);
+                if !web_spool::lock(&name).await.map_err(|e| format!("{e:?}"))? { busy = true; continue; }
+                match store.chunks(&record.recording).await {
+                    Ok(chunks) => { selected = Some((record, chunks)); break; }
+                    Err(e) => { web_spool::unlock(&name); return Err(e); }
+                }
+            }
+            Ok::<_, String>((starts, selected, busy))
+        }.await;
+        handle.update(move |s: &mut State, _| {
+            s.recorder.web_discovering = false;
+            match &result {
+                Ok((starts, selected, busy)) => {
+                    s.recorder.web_busy = *busy;
+                    for start in starts { if !s.recorder.pending_starts.contains(&start.key) { s.recorder.pending_starts.push_back(start.key.clone()); } }
+                    if let Some((record, chunks)) = selected {
+                        if !s.recorder.phase.active() && s.recorder.recording.is_none() {
+                            s.recorder.phase = Phase::Interrupted;
+                            s.recorder.recording = Some(record.recording.clone());
+                            s.recorder.recovery = Some(record.recovery_token.clone());
+                            s.recorder.client_id = record.client_id.clone();
+                            s.recorder.final_samples = record.final_sample_count;
+                            s.recorder.queue = chunks.iter().map(|c| Chunk { seq: c.seq, start: c.start, samples: c.samples, bytes: c.bytes.clone(), sha256: c.sha256.clone(), attempts: 0, persisted: true }).collect();
+                            s.recorder.accepted = chunks.iter().map(|c| c.start.saturating_add(c.samples)).max().unwrap_or(0);
+                            s.recorder.received = s.recorder.accepted;
+                            s.recorder.recoverable = true;
+                            s.recorder.error = Some("A previous recording was interrupted. Recover its saved audio.".into());
+                        } else { web_spool::unlock(&format!("nexus-rec-spool:{}", record.recording)); }
+                    } else if *busy {
+                        s.recorder.error = Some("Recording in another tab; its audio cannot be recovered here while it is active.".into());
+                    }
+                }
+                Err(e) => s.recorder.error = Some(format!("Could not read recorder storage: {e}")),
+            }
+            s.model.bump();
+        });
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn cleanup_web_spool(id: String) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let store = web_spool::IndexedDbStore;
+        let result = async {
+            for chunk in store.chunks(&id).await? { store.delete_chunk(&id, chunk.seq).await?; }
+            store.delete_recovery(&id).await
+        }.await;
+        if result.is_ok() { web_spool::unlock(&format!("nexus-rec-spool:{id}")); }
+    });
+}
+
 #[cfg(any(test, target_arch = "wasm32"))]
-fn reconcile_queued_chunks(queue: &VecDeque<Chunk>, durable: u64, next: u64, sealed: bool,
+fn reconcile_queued_chunks(queue: &VecDeque<Chunk>, durable: u64, next: u64, sealed: bool, final_count: Option<u64>,
     id: &str, client: &str, token: &str) -> Result<VecDeque<nexus_recorder_spool::RecoveryAction>, String> {
     use nexus_recorder_spool::{RecoveryAction, Secret};
     let mut offset = durable;
@@ -1177,6 +1255,10 @@ fn reconcile_queued_chunks(queue: &VecDeque<Chunk>, durable: u64, next: u64, sea
     for chunk in queue {
         let end = chunk.start.checked_add(chunk.samples).ok_or("Invalid chunk offset")?;
         if end <= durable { continue; }
+        if !chunk.persisted { return Err("The recorder is still saving local audio; try recovery again shortly.".into()); }
+        if chunk.bytes.len() as u64 != chunk.samples.saturating_mul(2) || nexus_recorder_spool::sha256_hex(&chunk.bytes) != chunk.sha256 {
+            return Err("A local recorder chunk is corrupt; it cannot be recovered safely.".into());
+        }
         if sealed { return Err("Core sealed the recording before all local audio was saved.".into()); }
         if chunk.start != offset || chunk.seq != sequence {
             return Err("The local recorder audio has a gap or conflicts with Core; it cannot be sealed safely.".into());
@@ -1186,6 +1268,9 @@ fn reconcile_queued_chunks(queue: &VecDeque<Chunk>, durable: u64, next: u64, sea
             samples: chunk.samples, sha256: chunk.sha256.clone(), bytes: chunk.bytes.clone() });
         offset = end;
         sequence += 1;
+    }
+    if final_count.is_some_and(|count| count > offset) {
+        return Err("The local recorder audio is incomplete; it cannot be sealed safely.".into());
     }
     if !sealed {
         actions.push_back(RecoveryAction::Seal { recording_id: id.into(), client_id: client.into(),
@@ -1213,11 +1298,15 @@ pub fn recover(s: &mut State) {
 fn plan_recovery(s: &mut State, v: &Value) {
     s.recorder.recovery_planned = true;
     let state = state_object(v);
+    #[cfg(target_arch = "wasm32")]
+    if state.get("active").and_then(Value::as_bool) == Some(true) {
+        s.recorder.recovering = false;
+        s.recorder.error = Some("The recording is still active on Core; try recovery after its lease expires.".into());
+        return;
+    }
     let durable = int(state, "durable_offset").unwrap_or(0);
     let chunks = int(state, "chunks").unwrap_or(0);
     let final_count = int(state, "final_sample_count");
-    #[cfg(target_arch = "wasm32")]
-    let _ = final_count;
     let sealed = state.get("sealed").and_then(Value::as_bool).unwrap_or(false)
         || state.get("complete").and_then(Value::as_bool).unwrap_or(false);
     #[cfg(not(target_arch = "wasm32"))]
@@ -1261,7 +1350,7 @@ fn plan_recovery(s: &mut State, v: &Value) {
         let Some(id) = s.recorder.recording.clone() else { s.recorder.recovering = false; return };
         let Some(token) = s.recorder.recovery.clone() else { s.recorder.recovering = false; s.recorder.error = Some("No recovery capability is stored for this recording.".into()); return };
         let cid = client_id(s);
-        match reconcile_queued_chunks(&s.recorder.queue, durable, chunks, sealed, &id, &cid, &token) {
+        match reconcile_queued_chunks(&s.recorder.queue, durable, chunks, sealed, s.recorder.final_samples.or(final_count), &id, &cid, &token) {
             Ok(actions) => { s.recorder.recovery_actions = actions; if s.recorder.recovery_actions.is_empty() { finish_recovery(s); } }
             Err(e) => { s.recorder.recovering = false; s.recorder.error = Some(e); }
         }
@@ -1330,7 +1419,10 @@ fn finish_recovery(s: &mut State) {
     s.recorder.phase = Phase::Stopped;
     s.recorder.error = None;
     #[cfg(target_arch = "wasm32")]
-    s.recorder.queue.clear();
+    {
+        s.recorder.queue.clear();
+        if let Some(id) = s.recorder.recording.clone() { cleanup_web_spool(id); }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(spool) = s.recorder.spool.as_mut() {
         let final_count = spool.meta().final_sample_count.unwrap_or(spool.meta().accepted_samples);
@@ -1343,6 +1435,8 @@ fn finish_recovery(s: &mut State) {
 
 fn maybe_recover_pending_start(s: &mut State) {
     if s.recorder.pending_start_in_flight || s.recorder.pending_starts.is_empty() || s.recorder.phase.active() { return; }
+    #[cfg(target_arch = "wasm32")]
+    if s.recorder.web_discovering || s.recorder.recoverable { return; }
     if s.stream_id.is_none() { return; }
     let Some(key) = s.recorder.pending_starts.pop_front() else { return };
     #[cfg(not(target_arch = "wasm32"))]
@@ -1404,7 +1498,80 @@ fn maybe_recover_pending_start(s: &mut State) {
             }));
     }
     #[cfg(target_arch = "wasm32")]
-    { let _ = key; }
+    recover_web_pending_start(s, key);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn recover_web_pending_start(s: &mut State, key: String) {
+    s.recorder.pending_start_in_flight = true;
+    let handle = s.handle.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let name = format!("nexus-rec-start:{key}");
+        let result = async {
+            if !web_spool::lock(&name).await.map_err(|e| format!("{e:?}"))? { return Err("Recording start is active in another tab.".to_owned()); }
+            Ok::<_, String>(web_spool::IndexedDbStore.starts().await?.into_iter().find(|p| p.key == key))
+        }.await;
+        if !matches!(result, Ok(Some(_))) { web_spool::unlock(&name); }
+        handle.update(move |s: &mut State, _| {
+            match &result {
+                Ok(Some(record)) => {
+                    let record = record.clone();
+                    let body = json!({"mode": "resume", "client_id": record.client_id});
+                    let headers = vec![("Idempotency-Key".into(), record.key.clone()), ("X-Recorder-Recovery".into(), record.recovery.clone())];
+                    net::call_raw_detailed(&s.handle, "POST", "/api/recordings".into(), headers,
+                        Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json",
+                        Box::new(move |s: &mut State, response: Result<Value, net::ApiError>, _: &mut rune::Tx| {
+                            match response {
+                                Ok(v) => {
+                                    let state = state_object(&v);
+                                    let id = state.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+                                    if id.is_empty() { s.recorder.pending_start_in_flight = false; s.recorder.error = Some("Core did not return a recording id for the pending start.".into()); web_spool::unlock(&format!("nexus-rec-start:{}", record.key)); return; }
+                                    bind_web_pending(s, record.clone(), id, int(state, "generation"));
+                                }
+                                Err(e) => {
+                                    s.recorder.pending_start_in_flight = false;
+                                    if matches!(e.code.as_deref(), Some("create_not_found" | "create_withdrawn")) {
+                                        let key = record.key.clone();
+                                        wasm_bindgen_futures::spawn_local(async move { let _ = web_spool::IndexedDbStore.delete_start(&key).await; web_spool::unlock(&format!("nexus-rec-start:{key}")); });
+                                    } else { web_spool::unlock(&format!("nexus-rec-start:{}", record.key)); s.recorder.error = Some(e.message); }
+                                }
+                            }
+                            s.model.bump();
+                        }));
+                }
+                Ok(None) => s.recorder.pending_start_in_flight = false,
+                Err(e) => { s.recorder.pending_start_in_flight = false; s.recorder.error = Some(e.clone()); }
+            }
+            s.model.bump();
+        });
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn bind_web_pending(s: &mut State, start: web_spool::PendingStart, id: String, generation: Option<u64>) {
+    let handle = s.handle.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let name = format!("nexus-rec-spool:{id}");
+        let result = async {
+            if !web_spool::lock(&name).await.map_err(|e| format!("{e:?}"))? { return Err("Recording in another tab.".to_owned()); }
+            let store = web_spool::IndexedDbStore;
+            if !store.recoveries().await?.iter().any(|r| r.recording == id) {
+                store.put_recovery(&web_spool::Recovery { recording: id.clone(), generation, client_id: start.client_id.clone(), recovery_token: start.recovery.clone(), final_sample_count: None }).await?;
+            }
+            store.delete_start(&start.key).await?;
+            Ok::<(), String>(())
+        }.await;
+        web_spool::unlock(&name);
+        web_spool::unlock(&format!("nexus-rec-start:{}", start.key));
+        handle.update(move |s: &mut State, _| {
+            s.recorder.pending_start_in_flight = false;
+            match &result {
+                Ok(()) => { s.recorder.web_discovering = true; discover_web_spools(s); }
+                Err(e) => s.recorder.error = Some(format!("Could not recover pending recording: {e}")),
+            }
+            s.model.bump();
+        });
+    });
 }
 
 // --------------------------------------------------------------------------------------------- events
@@ -1653,15 +1820,16 @@ mod tests {
     #[test]
     fn queued_recovery_uploads_before_sealing_and_rejects_gaps() {
         use nexus_recorder_spool::RecoveryAction;
-        let chunk = |seq, start| Chunk { seq, start, samples: 10, bytes: vec![0; 20], sha256: "hash".into(), attempts: 0, persisted: true };
+        let chunk = |seq, start| Chunk { seq, start, samples: 10, bytes: vec![0; 20], sha256: nexus_recorder_spool::sha256_hex(&[0; 20]), attempts: 0, persisted: true };
         let queue = VecDeque::from([chunk(0, 0), chunk(1, 10), chunk(2, 20)]);
-        let actions = reconcile_queued_chunks(&queue, 10, 1, false, "id", "client", "token").unwrap();
+        let actions = reconcile_queued_chunks(&queue, 10, 1, false, None, "id", "client", "token").unwrap();
         assert!(matches!(&actions[0], RecoveryAction::Upload { sequence: 1, start: 10, .. }));
         assert!(matches!(&actions[1], RecoveryAction::Upload { sequence: 2, start: 20, .. }));
         assert!(matches!(&actions[2], RecoveryAction::Seal { final_sample_count: 30, .. }));
-        assert!(reconcile_queued_chunks(&queue, 15, 1, false, "id", "client", "token").is_err());
-        assert!(reconcile_queued_chunks(&queue, 10, 1, true, "id", "client", "token").is_err());
-        assert!(reconcile_queued_chunks(&queue, 30, 3, true, "id", "client", "token").unwrap().is_empty());
+        assert!(reconcile_queued_chunks(&queue, 15, 1, false, None, "id", "client", "token").is_err());
+        assert!(reconcile_queued_chunks(&queue, 10, 1, true, None, "id", "client", "token").is_err());
+        assert!(reconcile_queued_chunks(&queue, 10, 1, false, Some(40), "id", "client", "token").is_err());
+        assert!(reconcile_queued_chunks(&queue, 30, 3, true, None, "id", "client", "token").unwrap().is_empty());
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
