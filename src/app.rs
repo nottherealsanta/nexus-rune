@@ -93,8 +93,10 @@ pub struct State {
     pub rail_hover: crate::rail_hover::RailHover,
     /// Rail `Provider usage` button hover preview (`rail_hover::UsageHover`).
     pub usage_hover: crate::rail_hover::UsageHover,
-    /// Desktop sessions sidebar inline title filter (`sidebar_query`).
+    /// Desktop sessions sidebar inline filter and Core message matches.
     pub sidebar_query: TextEdit,
+    pub sidebar_hits: Option<(String, Vec<(String, String)>)>,
+    pub sidebar_search_seq: u64,
     /// The read-only session inspector and its inline search and event-type filters.
     pub inspector: Option<crate::inspector::Inspector>,
     pub projects_overview: Option<crate::projects_overview::Overview>,
@@ -305,6 +307,8 @@ impl State {
             rail_hover: Default::default(),
             usage_hover: Default::default(),
             sidebar_query: TextEdit::new(""),
+            sidebar_hits: None,
+            sidebar_search_seq: 0,
             inspector: None,
             projects_overview: None,
             onboarding: Default::default(),

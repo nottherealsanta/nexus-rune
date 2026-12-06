@@ -82,11 +82,32 @@ fn search(s: &mut State) {
     if let (false, Some(p)) = (sw.all, s.project.as_ref()) { path.push_str(&format!("&project={}", encode(p))); }
     net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
         let Some(sw) = s.switcher.as_mut().filter(|sw| sw.seq == seq) else { return };
-        let hits = r.ok().and_then(|v| v["hits"].as_array().cloned()).unwrap_or_default().iter().map(|h| (
-            h.get("session_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
-            h.get("snippet").and_then(Value::as_str).unwrap_or_default().to_owned(),
-        )).collect();
-        sw.hits = Some((q, hits));
+        sw.hits = Some((q, search_hits(r)));
+    });
+}
+
+fn search_hits(r: Result<Value, String>) -> Vec<(String, String)> {
+    r.ok().and_then(|v| v["hits"].as_array().cloned()).unwrap_or_default().iter().map(|h| (
+        h.get("session_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        h.get("snippet").and_then(Value::as_str).unwrap_or_default().to_owned(),
+    )).collect()
+}
+
+pub fn search_sidebar(s: &mut State) {
+    s.model.bump();
+    s.sidebar_search_seq += 1;
+    let seq = s.sidebar_search_seq;
+    let q = s.sidebar_query.text.trim().to_owned();
+    s.sidebar_hits = None;
+    if q.chars().count() < 2 { return; }
+    net::after(&s.handle, 0.15, move |s: &mut State, _| {
+        if s.sidebar_search_seq != seq { return; }
+        let path = format!("/api/search?q={}&limit=30", encode(&q));
+        net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
+            if s.sidebar_search_seq != seq { return; }
+            s.sidebar_hits = Some((q, search_hits(r)));
+            s.model.bump();
+        });
     });
 }
 

@@ -4284,6 +4284,10 @@ fn right_info_body(path: &str, d: &Deleted) -> Option<String> {
 }
 
 fn sidebar_scope_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.starts_with("/api/search?q=slow") {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        return Some(r#"{"hits":[{"session_id":"s1","snippet":"stale result"}]}"#.into());
+    }
     let s1 = serde_json::json!({"id":"s1","project_id":"p1","title":"Alpha task","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":10.0,"archived":false});
     let s2 = serde_json::json!({"id":"s2","project_id":"p2","title":"Beta task","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":2.0,"updated":20.0,"archived":false});
     match path.split('?').next() {
@@ -4298,6 +4302,7 @@ fn sidebar_scope_body(path: &str, d: &Deleted) -> Option<String> {
         Some("/api/session/s1/open") => Some(serde_json::json!({
             "session": s1, "messages": [], "messages_more": false, "turns": [], "starting": null
         }).to_string()),
+        Some("/api/search") => Some(r#"{"hits":[{"session_id":"s2","snippet":"A [needle] in a message"}]}"#.into()),
         _ => body(path, d),
     }
 }
@@ -4353,4 +4358,30 @@ fn sessions_sidebar_scope_chips_and_inline_title_filter_work() {
     let s_filt = run_client("sidebar-scope-filter", "1280x800", Some("s1"), Some(filter_script), "2.2");
     assert!(s_filt.keyed("s2"), "Inline filter should include s2 (Beta task)");
     assert!(s_filt.keyed("h-p2") && !s_filt.keyed("h-p1"), "Inline filter should match Two/Beta task only: {:?}", s_filt.texts());
+}
+
+#[test]
+fn sidebar_filter_finds_message_snippets() {
+    let script = r#"[{"t":1.4,"type":"tap","key":"sidebar-filter-input"},{"t":1.7,"type":"type","text":"needle"}]"#;
+    let r = run_client("sidebar-scope-snippet", "1280x800", Some("s1"), Some(script), "2.5");
+    assert!(r.keyed("s2"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"A needle in a message"), "{:?}", r.texts());
+    assert!(r.log.iter().any(|line| line.contains("/api/search?q=needle&limit=30")), "{:?}", r.log);
+}
+
+#[test]
+fn project_rail_escape_and_right_focus_the_sessions_list() {
+    for key in ["Escape", "Right"] {
+        let script = format!(r#"[{{"t":1.4,"type":"tap","key":"p1"}},{{"t":2.0,"type":"key","name":"{key}"}}]"#);
+        let r = run_client("sidebar-scope-rail", "1280x800", Some("s1"), Some(&script), "2.5");
+        assert_eq!(focused_key(&r), Some("list"), "{key}: {:?}", r.texts());
+    }
+}
+
+#[test]
+fn sidebar_filter_discards_a_stale_response() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"sidebar-filter-input"},{"t":1.4,"type":"type","text":"slow"},{"t":1.8,"type":"key","name":"a","cmd":true},{"t":1.9,"type":"type","text":"needle"}]"#;
+    let r = run_client("sidebar-scope-stale", "1280x800", Some("s1"), Some(script), "3.0");
+    assert!(r.texts().contains(&"A needle in a message"), "{:?}", r.texts());
+    assert!(!r.texts().contains(&"stale result"), "{:?}", r.texts());
 }

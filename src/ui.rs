@@ -406,9 +406,17 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         col().w(RAIL_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
             .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true)
                 .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
-                    if ev.key == rune::Key::Left && !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift {
-                        crate::projects_overview::open(s); true
-                    } else { crate::commands::dispatch_context_key(s, "sidebar.projects", ev, tx) }
+                    if !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift {
+                        match ev.key {
+                            rune::Key::Left => { crate::projects_overview::open(s); return true; }
+                            rune::Key::Right | rune::Key::Escape => {
+                                crate::commands::run(s, "sidebar.step_back", tx);
+                                return true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    crate::commands::dispatch_context_key(s, "sidebar.projects", ev, tx)
                 }).child(tiles))
             .child(col().key("foot").w_full().pb(8.0)
                 .child(usage_btn)
@@ -448,9 +456,9 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let minute = (s.now / 60.0) as i64;
     let sel = m.selected().map(str::to_owned);
     let q_text = s.sidebar_query.text.clone();
-    let filter_input = rune_kit::TextInput::new(&s.sidebar_query).plain().placeholder("Filter titles…").label("Filter session titles").text_style(BASE)
+    let filter_input = rune_kit::TextInput::new(&s.sidebar_query).plain().placeholder("Filter sessions…").label("Filter sessions").text_style(BASE)
         .on_edit(|s: &mut State| &mut s.sidebar_query)
-        .on_change(|s: &mut State, _| s.model.bump())
+        .on_change(|s: &mut State, _| crate::panes::search_sidebar(s))
         .build(k).key("sidebar-filter-input").grow(1.0).min_w(0.0);
     let filter_bar = row().key("sidebar-filter").w_full().h(30.0).px(8.0).gap(6.0).center_y().radius(3.0)
         .fill(t.panel).border(1.0, t.border.alpha(0.6))
@@ -483,7 +491,10 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
 
         let mut list = col().w_full().pb(8.0);
         let q_lower = q_text.trim().to_lowercase();
-        let matches_query = |ses: &Session| q_lower.is_empty() || ses.title.to_lowercase().contains(&q_lower);
+        let hits = s.sidebar_hits.as_ref().filter(|(q, _)| q == q_text.trim());
+        let snippet = |ses: &Session| hits.and_then(|(_, hits)| hits.iter().find(|(id, _)| id == &ses.id).map(|(_, snippet)| snippet.as_str()));
+        let title_matches = |ses: &Session| q_lower.is_empty() || ses.title.to_lowercase().contains(&q_lower);
+        let matches_query = |ses: &Session| title_matches(ses) || snippet(ses).is_some();
         // "Sessions shown · all projects" groups by project as NSH's sidebar does; one project is a flat list.
         let scoped: Vec<(&str, String, Vec<&crate::model::Session>)> = if s.phone.all_projects || !q_lower.is_empty() {
             m.ordered_projects().into_iter().map(|p| {
@@ -512,7 +523,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                     list = list.child(el().key(format!("archived-rule-{pid}")).w_full().h(1.0).my(4.0).fill(t.border));
                 }
                 was_archived = ses.archived;
-                list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), k, t));
+                list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), if title_matches(ses) { None } else { snippet(ses) }, k, t));
             }
         }
         let foot = row().key("foot").w_full().px(12.0).py(8.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
@@ -540,7 +551,7 @@ fn status_slot(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     else { glyph(&ic::SESSIONS, 14.0, t.muted) }
 }
 
-fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) -> El {
+fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, k: &Kit, t: &Tokens) -> El {
     let m = &s.model;
     let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
     let mut line2 = row().w_full().h(20.0).pl(24.0).gap(4.0).center_y();
@@ -588,6 +599,9 @@ fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) ->
             tx.instant();
         })
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
+    if let Some(snippet) = snippet {
+        r = r.child(text(snippet.replace(['[', ']'], "").replace(['\n', '\r'], " ")).font(META).color(t.muted).truncate().pl(24.0).key("search-snippet"));
+    }
     if selected { r = r.fill(t.row_selected); } else { r = r.hover_fill(t.hover); }
     r
 }
