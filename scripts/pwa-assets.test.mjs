@@ -38,6 +38,14 @@ test("the service worker owns Web Push and never caches the Core API", () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test("the worker precaches a shell versioned by its own bytes", () => {
+  const { dir, sw } = build();
+  assert.match(sw, /const SHELL = "nexus-rune-pwa-[0-9a-f]{12}"/);
+  assert.match(sw, /cache\.addAll\(SHELL_FILES\)/);
+  assert.match(sw, /const SHELL_FILES = \[\s*"\.\/"/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test("the page carries the PWA marker, manifest link and standalone meta", () => {
   const { dir, html } = build();
   assert.match(html, /window\.__NEXUS_PWA__\s*=\s*true/);
