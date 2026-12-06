@@ -108,10 +108,29 @@ export async function recorderStore(store, op, payload) {
     tx.onabort = () => reject(tx.error || new Error('Recorder storage transaction aborted'));
   });
 }
+const held = new Map();
+export async function recorderLock(name) {
+  if (!navigator.locks?.request) throw new Error('Web Locks are unavailable; recorder storage cannot be protected across tabs');
+  if (held.has(name)) return true;
+  return await new Promise((resolve, reject) => {
+    navigator.locks.request(name, {ifAvailable:true}, async lock => {
+      if (!lock) { resolve(false); return; }
+      await new Promise(release => { held.set(name, release); resolve(true); });
+    }).catch(reject);
+  });
+}
+export function recorderUnlock(name) {
+  const release = held.get(name);
+  if (release) { held.delete(name); release(); }
+}
 "#)]
     extern "C" {
         #[wasm_bindgen(catch, js_name = recorderStore)]
         async fn store(store: &str, op: &str, payload: &str) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch, js_name = recorderLock)]
+        pub async fn lock(name: &str) -> Result<bool, JsValue>;
+        #[wasm_bindgen(js_name = recorderUnlock)]
+        pub fn unlock(name: &str);
     }
     pub struct IndexedDbStore;
     async fn call<T: Serialize, R: for<'de> Deserialize<'de>>(name: &str, op: &str, value: &T) -> Result<R, String> {
@@ -135,7 +154,7 @@ export async function recorderStore(store, op, payload) {
     }
 }
 #[cfg(target_arch = "wasm32")]
-pub use indexed::IndexedDbStore;
+pub use indexed::{IndexedDbStore, lock, unlock};
 
 #[cfg(test)]
 mod tests {
