@@ -62,7 +62,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut layer = Vec::new();
     let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark, &mut layer).key("rail"));
     if s.left_open { body = body.child(left_sidebar(s, k, t, dark).key("left")); }
-    body = body.child(centre(s, k, t, dark, w, &mut layer).key("centre"));
+    let centre_w = w - RAIL_W - if s.left_open { LEFT_W } else { 0.0 } - if s.right_open { 300.0 } else { 0.0 };
+    body = body.child(centre(s, k, t, dark, centre_w, h - TOP_H, w, &mut layer).key("centre"));
     if s.right_open { body = body.child(right_sidebar(s, t).key("right")); }
     let base = col().w_full().h_full().fill(t.canvas)
         .child(top_bar(s, t, inset, w).key("top"))
@@ -574,7 +575,12 @@ fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) ->
             .child(archive).child(actions))
         .child(line2)
         .press_fill(if selected { t.row_selected } else { t.active })
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::open_session(s, id.clone()); tx.instant(); })
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            let mods = tx.mods();
+            if mods.cmd || mods.ctrl { crate::layout::open_session_to_side(s, id.clone()); }
+            else { app::open_session(s, id.clone()); }
+            tx.instant();
+        })
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
     if selected { r = r.fill(t.row_selected); } else { r = r.hover_fill(t.hover); }
     r
@@ -582,9 +588,16 @@ fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) ->
 
 // ------------------------------------------------------------------------------------------- centre
 
-fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, layer: &mut Vec<El>) -> El {
-    // The split tree takes the centre's remaining space. Without the grow/min-width wrapper the
-    // full-width split panes size against the window and push their right edge past the sidebars.
+fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, h: f32, window_w: f32, layer: &mut Vec<El>) -> El {
+    // A window too small for every split at its minimum shows only the focused group (NSH's collapsed
+    // layout); the strip then says how many groups are hidden. The split tree takes the centre's
+    // remaining space: without the grow/min-width wrapper the panes size against the window.
+    let collapsed = crate::layout::collapsed(&s.layout, w, h);
+    s.hidden_groups.set(if collapsed { s.layout.groups.len().saturating_sub(1) } else { 0 });
+    if collapsed {
+        return col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
+            .child(group_box(s, s.layout.focus_id(), k, t, dark, window_w, layer));
+    }
     col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
         .child(split_node(s, s.layout.root(), k, t, dark, window_w, layer))
 }
@@ -659,7 +672,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
     let focused = s.layout.is_focused(gid);
     let session_pane = |s: &State, id: &str, peer: Option<(u32, &crate::model::View)>, bottom: El| {
         let is_child = s.model.sessions.get(id).and_then(|x| x.parent_id.as_ref()).is_some();
-        let heading = is_child.then(|| subagent_heading(s, id, t)).unwrap_or_else(|| el().h(0.0));
+        let heading = is_child.then(|| subagent_heading(s, id, t, window_w)).unwrap_or_else(|| el().h(0.0));
         let mut main = col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
             .child(heading);
         if peer.is_none() {
@@ -711,7 +724,37 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
     }
 }
 
-fn subagent_heading(s: &State, id: &str, t: &Tokens) -> El {
+/// `room` cells, with an ellipsis when it does not fit (NSH's `headingEllipsis`).
+fn heading_ellipsis(text: &str, room: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= room { return text.to_owned(); }
+    if room == 0 { return String::new(); }
+    if room == 1 { return "…".into(); }
+    format!("{}…", chars[..room - 1].iter().collect::<String>())
+}
+
+/// Metadata room after reserving a readable title share: 40%, at least 14 cells (NSH's `headingMetaRoom`).
+fn heading_meta_room(cells: usize) -> usize {
+    cells.saturating_sub(14.max((cells as f32 * 0.4) as usize)).saturating_sub(1)
+}
+
+/// Join the heading fields in stable order, sharing the room fairly and ellipsising each (NSH's `headingMeta`).
+fn heading_meta(parts: &[String], room: usize) -> String {
+    if room == 0 || parts.is_empty() { return String::new(); }
+    let full = parts.join(" · ");
+    if full.chars().count() <= room { return full; }
+    let tight = parts.join("·");
+    if tight.chars().count() <= room { return tight; }
+    let budget = room.saturating_sub(parts.len().saturating_sub(1));
+    if budget < parts.len() { return heading_ellipsis(&tight, room); }
+    let base = budget / parts.len();
+    let extra = budget % parts.len();
+    parts.iter().enumerate()
+        .map(|(i, p)| heading_ellipsis(p, base + usize::from(i < extra)))
+        .collect::<Vec<_>>().join("·")
+}
+
+fn subagent_heading(s: &State, id: &str, t: &Tokens, window_w: f32) -> El {
     let Some(ses) = s.model.sessions.get(id) else { return el().h(0.0) };
     let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
     let agent = rows::capitalise(if ses.agent.is_empty() { "subagent" } else { &ses.agent });
@@ -723,7 +766,13 @@ fn subagent_heading(s: &State, id: &str, t: &Tokens) -> El {
             .unwrap_or_else(|| ses.model.split('/').next().unwrap_or("default").to_owned())
     };
     let effort = if ses.effort.is_empty() { "default".to_owned() } else { ses.effort.clone() };
-    let meta = format!("{agent} · {model_ref} · {provider} · {effort}");
+    // The heading spans the centre minus the docked sidebars; about 7.8 points per cell at BASE.
+    let available = window_w - RAIL_W
+        - if s.left_open { LEFT_W } else { 0.0 }
+        - if s.right_open { 300.0 } else { 0.0 }
+        - 32.0;
+    let cells = (available / 7.8).max(1.0) as usize;
+    let meta = heading_meta(&[agent, model_ref, provider, effort], heading_meta_room(cells));
     row().key("session-heading").w_full().h(28.0).px(12.0).gap(12.0).center_y().fill(t.canvas)
         .child(text(title).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
         .child(text(meta).font(BASE).color(t.muted).truncate().shrink().min_w(0.0))
@@ -879,6 +928,8 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         };
         let key = match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}") };
         let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };
+        // A press on the active session tab of the focused group renames it, as in NSH.
+        let rename_on_press = matches!(tab, Tab::Session(id) if active && focused && s.model.selected() == Some(id.as_str()));
         let (drag_group, drag_tab, drop_gid) = (gid, tab.clone(), gid);
         let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y().focusable(true)
             .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
@@ -887,6 +938,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
                 .child(el().w(14.0).center().child(status))
                 .child(text(title.clone()).font(if active { BASE_MED } else { BASE }).color(if active { t.text } else { t.muted }).truncate().shrink().min_w(0.0))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    if rename_on_press { crate::commands::run(s, "session.rename", tx); return; }
                     crate::layout::activate(s, gid, ti);
                     if let Some(k) = &focus_terminal { tx.focus(k.clone(), false); }
                     tx.instant();
@@ -922,6 +974,16 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("New session")
         .child(glyph(&ic::PLUS, 14.0, t.muted))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.layout.focus(gid); app::start_new(s, tx); }));
+    if s.hidden_groups.get() > 0 && focused {
+        let n = s.hidden_groups.get();
+        let label = if n == 1 {
+            crate::commands::ui_text("layout.hidden_groups.one", &[])
+        } else {
+            crate::commands::ui_text("layout.hidden_groups.many", &[("count", n.to_string())])
+        };
+        tabs = tabs.child(text(label.clone()).font(META).color(t.muted).px(8.0).shrink().key("hidden-groups")
+            .help(crate::commands::ui_text("layout.hidden_groups.hint", &[])));
+    }
     let (end_gid, end_at) = (gid, g.tabs.len());
     let open = s.group_menu == Some(gid);
     let more = el().size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("Group menu")
@@ -1101,7 +1163,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
             let copy_button = {
                 let text = copy_text.clone();
                 el().key(format!("user-copy:{copy_key}")).size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover)
-                    .role("button").label("Copy message").help("Copy message")
+                    .role("button").label("Copy message").help("Copy message").focusable(true).group_opacity(0.0, 1.0)
                     .child(glyph(&ic::COPY, 12.0, t.faint))
                     .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(text.clone()))
             };
@@ -1187,10 +1249,11 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                     .on_press(move |s: &mut State| s.toggle(&fk)));
             }
             let fold = el().size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Fold message").help("Fold message").key(format!("fold:{turn}"))
+                .focusable(true).group_opacity(0.0, 1.0)
                 .child(glyph(&ic::CHEVRON_DOWN, 12.0, t.faint)).on_press(toggle_fold);
             let row_key = (*key).to_owned();
             let focus_for_row = focus.clone();
-            col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0).focusable(true)
+            col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0).focusable(true).hover_group()
                 .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| {
                     if on { s.row_focus = Some(focus_for_row.clone()); }
                     if on { if let Some(id) = s.model.selected().map(str::to_owned) {
@@ -1354,6 +1417,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
             let button = |label: &str, key: &str, copy: String, enabled: bool| {
                 let mut b = el().key(key.to_owned()).h(24.0).px(6.0).center().radius(3.0)
                     .role("button").label(label.to_owned()).opacity(if enabled { 1.0 } else { 0.5 })
+                    .focusable(true).group_opacity(0.0, 1.0)
                     .child(text(label.to_owned()).font(META).color(t.secondary));
                 if enabled { b = b.hover_fill(t.hover).on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(copy.clone())); }
                 b
@@ -1362,7 +1426,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                 crate::timeline_menu::Item::new("Copy turn reply", crate::timeline_menu::Action::Copy(turn_copy)),
                 crate::timeline_menu::Item::new("Copy all turn", crate::timeline_menu::Action::CopyAll(all_copy)),
             ];
-            row().w_full().px(16.0).pt(4.0).pb(8.0).gap(8.0).center_y()
+            row().w_full().px(16.0).pt(4.0).pb(8.0).gap(8.0).center_y().hover_group()
                 .child(button("Copy", "turn-copy", copy.clone(), enabled))
                 .child(button("Copy all", "turn-copy-all", copy_all.clone(), !copy_all.is_empty()))
                 .child(el().grow(1.0))
@@ -2570,5 +2634,23 @@ mod tests {
         assert_eq!(lines[3], "│ → error: missing");
         assert_eq!(lines[4], "│ … later entries were not recorded");
         assert_eq!(lines[5], "╰ read-only; Nexus did not run these tools");
+    }
+
+    #[test]
+    fn heading_meta_compacts_fields_like_nsh() {
+        let parts = ["Build".to_owned(), "GPT-6 Luna".to_owned(), "copilot".to_owned(), "high".to_owned()];
+        assert_eq!(heading_meta(&parts, 60), "Build · GPT-6 Luna · copilot · high");
+        // Two cells short of the spaced form: the compact separators fit.
+        assert_eq!(heading_meta(&parts, 31), "Build·GPT-6 Luna·copilot·high");
+        // Tiny rooms shorten each field to an equal share.
+        let short = heading_meta(&parts, 20);
+        assert!(short.chars().count() <= 20, "{short}");
+        assert_eq!(heading_meta(&parts, 0), "");
+        assert_eq!(heading_ellipsis("abcdef", 4), "abc…");
+        assert_eq!(heading_ellipsis("abc", 4), "abc");
+        assert_eq!(heading_ellipsis("abcdef", 1), "…");
+        assert_eq!(heading_ellipsis("abcdef", 0), "");
+        assert_eq!(heading_meta_room(100), 59);
+        assert_eq!(heading_meta_room(20), 5);
     }
 }
