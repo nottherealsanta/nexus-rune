@@ -209,6 +209,12 @@ pub struct State {
     pub worktree_info: Option<WorktreeInfo>,
     /// The new-session view's starting-context preview and its switches.
     pub draft_ctx: crate::draft_context::DraftCtx,
+    /// Open entry details (starting-context cards and the Tools/Skills/MCP detail modal).
+    pub entry_ui: crate::entry_list::EntryUi,
+    /// The Tools/Skills/MCP detail modal, while open.
+    pub context_detail: Option<crate::context_detail::ContextDetail>,
+    /// `/learn`'s scope picker, fetch or checklist.
+    pub learn: Option<crate::learn::Learn>,
     /// Open files' editable buffers and the find bar.
     pub editor: crate::editor::Editor,
     pub git_ui: crate::git_actions::GitUi,
@@ -344,6 +350,9 @@ impl State {
             row_menu: None,
             worktree_info: None,
             draft_ctx: Default::default(),
+            entry_ui: Default::default(),
+            context_detail: None,
+            learn: None,
             editor: Default::default(),
             git_ui: Default::default(),
             drop_hint: None,

@@ -159,7 +159,7 @@ fn term(s: &State, t: &str) -> bool {
         "waiting.question" => ses.is_some_and(|x| m.questions.values().any(|q| m.in_tree(&q.session_id, &x.id))),
         "connection.lost" => s.conn != crate::model::Conn::Live,
         "view.settings" => s.centre == Centre::Settings,
-        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some(),
+        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.context_detail.is_some() || s.learn.is_some(),
         "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
         "layout.tab_active" => s.layout.focused().active.is_some(),
@@ -231,6 +231,7 @@ const IMPLEMENTED: &[&str] = &[
     "composer.newline", "composer.paste", "waiting.go_to",
     "session.speak", "session.speak_stop", "model.change", "model.effort", "agent.change", "agent.cycle",
     "sessions.archived_filter", "sessions.scope_toggle", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
+    "tools.configure", "skills.configure", "mcp.configure", "skills.learn",
     "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
     "session.jump_latest", "copy.final_message", "copy.file_path", "overlay.close", "turn.prev", "turn.next", "turn.unfold_all", "turn.load_older",
     "file.open_editor", "file.open_external", "file.insert_mention", "files.open_system", "files.open_location",
@@ -442,6 +443,10 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "model.effort" => pickers::open(s, Kind::Effort, tx),
         "agent.change" => pickers::open(s, Kind::Agent, tx),
         "agent.cycle" => pickers::cycle_agent(s),
+        "tools.configure" => crate::context_detail::open(s, crate::inventory::Kind::Tool, None),
+        "skills.configure" => crate::context_detail::open(s, crate::inventory::Kind::Skill, None),
+        "mcp.configure" => crate::context_detail::open(s, crate::inventory::Kind::Mcp, None),
+        "skills.learn" => crate::learn::command(s),
         "sessions.archived_filter" => { s.show_archived = !s.show_archived; s.model.bump(); }
         "sessions.scope_toggle" => { s.phone.all_projects = !s.phone.all_projects; s.model.bump(); }
         "sessions.automation_filter" => { s.show_automation_runs = !s.show_automation_runs; s.model.bump(); }
