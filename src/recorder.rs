@@ -16,6 +16,10 @@ use serde_json::{json, Value};
 use crate::app::State;
 use crate::net;
 
+#[cfg(any(test, target_arch = "wasm32"))]
+#[path = "recorder_web_spool.rs"]
+mod web_spool;
+
 pub const SAMPLE_RATE: u64 = 16_000;
 pub const CHUNK_SAMPLES: u64 = SAMPLE_RATE;
 pub const SPOOL_SAMPLES: u64 = SAMPLE_RATE * 30;
