@@ -3014,7 +3014,7 @@ fn pasted_images_show_markers_in_the_draft_and_removal_renames_the_rest() {
         r.log.iter().find(|l| l.starts_with("PROMPT_BODY ")).cloned().unwrap_or_else(|| panic!("nothing sent: {:?}", r.log))
     };
     let both = sent("images-two", r#"[{"t":2.7,"type":"tap","key":"send"}]"#);
-    assert!(both.contains("[Image A][Image B]") && both.contains("Image B"), "markers or images missing: {both}");
+    assert!(both.contains("[Image A] [Image B]") && both.contains("Image B"), "markers or images missing: {both}");
     let one = sent("images-remove", r#"[{"t":1.5,"type":"tap","key":"remove"},{"t":2.7,"type":"tap","key":"send"}]"#);
     assert!(one.contains("[Image A]") && !one.contains("[Image B]") && !one.contains("Image B"), "removal did not rename: {one}");
 }
