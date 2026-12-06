@@ -1,6 +1,6 @@
 //! Deterministic, presentation-only dictation effects shared by the two clients.
 //!
-//! The draft itself is never changed by this module. Times are seconds on a monotonic clock.
+//! The draft itself is never changed by this module. Times are seconds on the caller's clock.
 
 /// The opacity of the listening field after the microphone closes.
 pub const FADE_SECONDS: f64 = 0.45;
@@ -37,8 +37,13 @@ pub fn dot(x: f32, y: f32, time: f64, level: f32) -> f32 {
 
 /// Seeded, stable hash for a single character and animation frame.
 fn glyph(seed: u64, character: usize, frame: u64) -> char {
-    const GLYPHS: &[char] = &['ｱ', 'ｲ', 'ｳ', 'ｴ', 'ｵ', 'ｶ', 'ｷ', 'ｸ', 'ｹ', 'ｺ', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '+', '*', '/', '=', ':'];
-    let mut n = seed ^ (character as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ frame.wrapping_mul(0xbf58476d1ce4e5b9);
+    const GLYPHS: &[char] = &[
+        'ｱ', 'ｲ', 'ｳ', 'ｴ', 'ｵ', 'ｶ', 'ｷ', 'ｸ', 'ｹ', 'ｺ', '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', '+', '*', '/', '=', ':',
+    ];
+    let mut n = seed
+        ^ (character as u64).wrapping_mul(0x9e3779b97f4a7c15)
+        ^ frame.wrapping_mul(0xbf58476d1ce4e5b9);
     n ^= n >> 30;
     n = n.wrapping_mul(0xbf58476d1ce4e5b9);
     n ^= n >> 27;
@@ -51,7 +56,9 @@ fn glyph(seed: u64, character: usize, frame: u64) -> char {
 /// leading characters already resolved; words after it start in sequence. Unicode and punctuation
 /// are kept intact so display width and grapheme boundaries cannot be corrupted.
 pub fn decode(text: &str, stable: usize, elapsed: f64, seed: u64, reduced_motion: bool) -> String {
-    if reduced_motion { return text.to_owned(); }
+    if reduced_motion {
+        return text.to_owned();
+    }
     let chars: Vec<char> = text.chars().collect();
     let mut output = String::with_capacity(text.len());
     let mut i = 0;
@@ -63,13 +70,19 @@ pub fn decode(text: &str, stable: usize, elapsed: f64, seed: u64, reduced_motion
             continue;
         }
         let start = i;
-        while i < chars.len() && !chars[i].is_whitespace() { i += 1; }
+        while i < chars.len() && !chars[i].is_whitespace() {
+            i += 1;
+        }
         let count = i - start;
         let progress = ((elapsed - word as f64 * WORD_DELAY) / DECODE_SECONDS).clamp(0.0, 1.0);
         let resolved = (progress * count as f64).floor() as usize;
         let frame = (elapsed.max(0.0) * 12.0).floor() as u64;
         for (j, c) in chars[start..i].iter().copied().enumerate() {
-            output.push(if j >= resolved && c.is_ascii_alphanumeric() { glyph(seed, start + j, frame) } else { c });
+            output.push(if j >= resolved && c.is_ascii_alphanumeric() {
+                glyph(seed, start + j, frame)
+            } else {
+                c
+            });
         }
         word += 1;
     }
@@ -84,7 +97,11 @@ mod tests {
     fn field_has_soft_edges_and_responds_to_time_and_level() {
         assert_eq!(dot(0.0, 0.5, 0.0, 1.0), 0.0);
         assert!(dot(0.5, 0.5, 0.0, 0.0) > dot(0.5, 0.01, 0.0, 0.0));
-        let field = |time, level| (0..9).map(|y| dot(0.4, y as f32 / 8.0, time, level)).collect::<Vec<_>>();
+        let field = |time, level| {
+            (0..9)
+                .map(|y| dot(0.4, y as f32 / 8.0, time, level))
+                .collect::<Vec<_>>()
+        };
         assert_ne!(field(0.0, 1.0), field(1.0, 1.0));
         assert_ne!(field(0.0, 0.0), field(0.0, 1.0));
     }

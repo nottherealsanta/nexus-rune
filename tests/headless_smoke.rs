@@ -999,7 +999,8 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     if name.starts_with("manager-live") { cmd.env("NEXUS_RUNE_LIVE_MOCK", "1"); }
     if name.starts_with("manager-pipeline") { cmd.env("NEXUS_RUNE_MANAGER_TEST", "1"); }
     if name.starts_with("keys-dictation") { cmd.env("NEXUS_RUNE_DICTATION_TEST", "1"); }
-    if name == "dictation-fx-listening" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "listening"); }
+    if name.starts_with("dictation-fx-listening") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "listening"); }
+    if name == "dictation-fx-listening-light" { cmd.args(["--theme", "light"]); }
     if name.starts_with("dictation-fx-decode") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "decode"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
@@ -1042,6 +1043,19 @@ fn dictation_effect_has_a_listening_field_and_keeps_the_draft() {
 fn dictation_effect_mid_decode_snapshot() {
     let decoded = run_client("dictation-fx-decode-mid", "1200x800", Some("s1"), None, "2");
     assert!(decoded.keyed("composer"));
+}
+
+#[test]
+fn dictation_field_uses_the_light_theme() {
+    let listening = run_client("dictation-fx-listening-light", "1200x800", Some("s1"), None, "2");
+    assert!(listening.keyed("dictation-field"));
+}
+
+#[test]
+fn dictation_field_does_not_block_composer_input() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"composer"},{"t":1.2,"type":"type","text":"typed over the field"},{"t":2.7,"type":"tap","key":"send"}]"#;
+    let sent = run_client("dictation-fx-listening-type", "1200x800", Some("s1"), Some(script), "3.2");
+    assert!(sent.log.iter().any(|line| line.starts_with("PROMPT_BODY ") && line.contains("typed over the field")), "field blocked input: {:?}", sent.log);
 }
 
 #[test]
