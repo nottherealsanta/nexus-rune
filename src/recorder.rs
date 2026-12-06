@@ -1067,6 +1067,33 @@ pub fn recover_at_launch(s: &mut State) {
     }
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+fn reconcile_queued_chunks(queue: &VecDeque<Chunk>, durable: u64, next: u64, sealed: bool,
+    id: &str, client: &str, token: &str) -> Result<VecDeque<nexus_recorder_spool::RecoveryAction>, String> {
+    use nexus_recorder_spool::{RecoveryAction, Secret};
+    let mut offset = durable;
+    let mut sequence = next;
+    let mut actions = VecDeque::new();
+    for chunk in queue {
+        let end = chunk.start.checked_add(chunk.samples).ok_or("Invalid chunk offset")?;
+        if end <= durable { continue; }
+        if sealed { return Err("Core sealed the recording before all local audio was saved.".into()); }
+        if chunk.start != offset || chunk.seq != sequence {
+            return Err("The local recorder audio has a gap or conflicts with Core; it cannot be sealed safely.".into());
+        }
+        actions.push_back(RecoveryAction::Upload { recording_id: id.into(), client_id: client.into(),
+            recovery_token: Secret::new(token.to_owned()), sequence: chunk.seq, start: chunk.start,
+            samples: chunk.samples, sha256: chunk.sha256.clone(), bytes: chunk.bytes.clone() });
+        offset = end;
+        sequence += 1;
+    }
+    if !sealed {
+        actions.push_back(RecoveryAction::Seal { recording_id: id.into(), client_id: client.into(),
+            recovery_token: Secret::new(token.to_owned()), final_sample_count: offset });
+    }
+    Ok(actions)
+}
+
 pub fn recover(s: &mut State) {
     if s.recorder.phase.active() || s.recorder.recovering { return; }
     let Some(id) = s.recorder.recording.clone() else { return };
@@ -1090,7 +1117,7 @@ fn plan_recovery(s: &mut State, v: &Value) {
     let chunks = int(state, "chunks").unwrap_or(0);
     let final_count = int(state, "final_sample_count");
     #[cfg(target_arch = "wasm32")]
-    let _ = (chunks, final_count);
+    let _ = final_count;
     let sealed = state.get("sealed").and_then(Value::as_bool).unwrap_or(false)
         || state.get("complete").and_then(Value::as_bool).unwrap_or(false);
     #[cfg(not(target_arch = "wasm32"))]
@@ -1128,8 +1155,22 @@ fn plan_recovery(s: &mut State, v: &Value) {
             }
         }
     }
-    // No local spool (web or a lost spool): seal at Core's durable offset, which recovers nothing
+    // No local spool: reconcile any chunks still in memory before sealing.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(id) = s.recorder.recording.clone() else { s.recorder.recovering = false; return };
+        let Some(token) = s.recorder.recovery.clone() else { s.recorder.recovering = false; s.recorder.error = Some("No recovery capability is stored for this recording.".into()); return };
+        let cid = client_id(s);
+        match reconcile_queued_chunks(&s.recorder.queue, durable, chunks, sealed, &id, &cid, &token) {
+            Ok(actions) => { s.recorder.recovery_actions = actions; if s.recorder.recovery_actions.is_empty() { finish_recovery(s); } }
+            Err(e) => { s.recorder.recovering = false; s.recorder.error = Some(e); }
+        }
+        return;
+    }
+    // No local spool (a lost native spool): seal at Core's durable offset, which recovers nothing
     // that was not already durable.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     if sealed {
         finish_recovery(s);
         return;
@@ -1138,6 +1179,7 @@ fn plan_recovery(s: &mut State, v: &Value) {
     let Some(token) = s.recorder.recovery.clone() else { s.recorder.recovering = false; s.recorder.error = Some("No recovery capability is stored for this recording.".into()); return };
     let cid = client_id(s);
     s.recorder.recovery_actions.push_back(nexus_recorder_spool::RecoveryAction::Seal { recording_id: id, client_id: cid, recovery_token: nexus_recorder_spool::Secret::new(token), final_sample_count: durable });
+    }
 }
 
 fn run_recovery_action(s: &mut State) {
@@ -1187,6 +1229,8 @@ fn finish_recovery(s: &mut State) {
     s.recorder.abandoned = false;
     s.recorder.phase = Phase::Stopped;
     s.recorder.error = None;
+    #[cfg(target_arch = "wasm32")]
+    s.recorder.queue.clear();
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(spool) = s.recorder.spool.as_mut() {
         let final_count = spool.meta().final_sample_count.unwrap_or(spool.meta().accepted_samples);
@@ -1505,6 +1549,20 @@ impl Resampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_recovery_uploads_before_sealing_and_rejects_gaps() {
+        use nexus_recorder_spool::RecoveryAction;
+        let chunk = |seq, start| Chunk { seq, start, samples: 10, bytes: vec![0; 20], sha256: "hash".into(), attempts: 0 };
+        let queue = VecDeque::from([chunk(0, 0), chunk(1, 10), chunk(2, 20)]);
+        let actions = reconcile_queued_chunks(&queue, 10, 1, false, "id", "client", "token").unwrap();
+        assert!(matches!(&actions[0], RecoveryAction::Upload { sequence: 1, start: 10, .. }));
+        assert!(matches!(&actions[1], RecoveryAction::Upload { sequence: 2, start: 20, .. }));
+        assert!(matches!(&actions[2], RecoveryAction::Seal { final_sample_count: 30, .. }));
+        assert!(reconcile_queued_chunks(&queue, 15, 1, false, "id", "client", "token").is_err());
+        assert!(reconcile_queued_chunks(&queue, 10, 1, true, "id", "client", "token").is_err());
+        assert!(reconcile_queued_chunks(&queue, 30, 3, true, "id", "client", "token").unwrap().is_empty());
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("rune-recorder-{name}-{}", std::process::id()));
