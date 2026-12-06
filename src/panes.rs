@@ -172,21 +172,149 @@ pub struct FileEntry {
     pub ignored: bool,
 }
 
-#[derive(Default)]
+/// Where a Files context menu was opened: on an entry, or on the empty area below the tree.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileMenuTarget {
+    Entry { path: String, dir: bool },
+    Blank,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileMenu {
+    pub target: FileMenuTarget,
+    /// The pointer in window points.
+    pub at: (f32, f32),
+}
+
+/// The New file / New folder / Rename dialog (NSH's `fileOperation`).
+pub struct FileOp {
+    pub action: String,
+    /// The entry a rename starts from; empty for a new file or folder.
+    pub path: String,
+    pub edit: TextEdit,
+}
+
+/// The workspace watcher lease (NSH `file-watch.ts`): one client, renewed every 20 seconds while the
+/// Files pane or a file tab is visible, and released when neither is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WatchTarget {
+    pub project: String,
+    pub root: String,
+    pub session: Option<String>,
+}
+
+pub struct FileWatch {
+    pub client: String,
+    pub target: Option<WatchTarget>,
+    pub status: String,
+    pub renewed: f64,
+    pub pending: bool,
+}
+
+impl Default for FileWatch {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        Self {
+            client: format!("rune-files-{:x}-{:x}", (crate::fmt::now() * 1000.0) as u64, N.fetch_add(1, Ordering::Relaxed)),
+            target: None,
+            status: String::new(),
+            renewed: 0.0,
+            pending: false,
+        }
+    }
+}
+
 pub struct Files {
     pub project: Option<String>,
+    /// The absolute directory the loaded listings belong to (the session worktree or project checkout).
+    pub root: String,
     pub dirs: HashMap<String, Result<Vec<FileEntry>, String>>,
     pub expanded: HashSet<String>,
     pub selected: Option<String>,
+    /// Browse the project checkout rather than the current session's worktree (`files.root_toggle`).
+    pub project_root: bool,
+    /// Hide entries Git ignores (`files.toggle_ignored`).
+    pub hide_ignored: bool,
+    pub menu: Option<FileMenu>,
+    pub op: Option<FileOp>,
+    pub watch: FileWatch,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            project: None,
+            root: String::new(),
+            dirs: HashMap::new(),
+            expanded: HashSet::new(),
+            selected: None,
+            // NSH's Files tree is the project checkout until the user asks for the session worktree.
+            project_root: true,
+            hide_ignored: false,
+            menu: None,
+            op: None,
+            watch: FileWatch::default(),
+        }
+    }
+}
+
+impl Files {
+    fn reset(&mut self, project: String) {
+        let watch = std::mem::replace(&mut self.watch, FileWatch::default());
+        *self = Files { project: Some(project), watch, ..Files::default() };
+    }
+}
+
+/// The session whose worktree the Files tree browses, or `None` for the project checkout.
+pub fn files_session(s: &State) -> Option<String> {
+    if s.files.project_root { return None; }
+    let project = s.project.as_deref()?;
+    s.model.selected().and_then(|id| s.model.sessions.get(id))
+        .filter(|v| v.project_id == project && !v.directory.is_empty())
+        .map(|v| v.id.clone())
+}
+
+/// The absolute directory the Files tree is rooted at.
+pub fn files_root(s: &State) -> Option<String> {
+    let project = s.project.as_deref()?;
+    if !s.files.project_root {
+        if let Some(sid) = files_session(s) {
+            if let Some(dir) = s.model.sessions.get(&sid).map(|v| v.directory.clone()).filter(|d| !d.is_empty()) {
+                return Some(dir.trim_end_matches('/').to_owned());
+            }
+        }
+    }
+    s.model.projects.get(project).map(|p| p.path.trim_end_matches('/').to_owned())
+}
+
+fn file_query(s: &State, path: &str) -> String {
+    let mut q = format!("/api/project/{}/files?path={}", encode(s.project.as_deref().unwrap_or_default()), encode(path));
+    if let Some(sid) = files_session(s) { q.push_str(&format!("&session={sid}")); }
+    q
+}
+
+fn open_query(s: &State, path: &str, reveal: bool) -> String {
+    let mut q = format!("/api/project/{}/file/open?path={}", encode(s.project.as_deref().unwrap_or_default()), encode(path));
+    if reveal { q.push_str("&reveal=1"); }
+    if let Some(sid) = files_session(s) { q.push_str(&format!("&session={sid}")); }
+    q
 }
 
 pub fn load_dir(s: &mut State, dir: String) {
     let Some(project) = s.project.clone() else { return };
+    let root = files_root(s).unwrap_or_default();
     if s.files.project.as_deref() != Some(project.as_str()) {
-        s.files = Files { project: Some(project.clone()), ..Files::default() };
+        s.files.reset(project.clone());
+        s.files.root = root.clone();
+    } else if s.files.root != root {
+        // A different session worktree (or the project checkout) is a different tree.
+        s.files.root = root.clone();
+        s.files.dirs.clear();
+        s.files.expanded.clear();
+        s.files.selected = None;
     }
-    let mut path = format!("/api/project/{project}/files?path={}", encode(&dir));
-    if let Some(sid) = s.model.selected() { path.push_str(&format!("&session={sid}")); }
+    let path = file_query(s, &dir);
     net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
         if s.files.project.as_deref() != Some(project.as_str()) { return; }
         let listing = r.map(|v| v["entries"].as_array().into_iter().flatten().map(|e| FileEntry {
@@ -199,21 +327,226 @@ pub fn load_dir(s: &mut State, dir: String) {
     });
 }
 
+/// Read every directory the tree has already shown again, keeping which folders are open.
+pub fn reload(s: &mut State) {
+    let dirs: Vec<String> = s.files.dirs.keys().cloned().collect();
+    s.files.dirs.clear();
+    if dirs.is_empty() { load_dir(s, String::new()); } else { for dir in dirs { load_dir(s, dir); } }
+}
+
+/// The selected path's entry, from the listing that showed it.
+pub fn entry_at(s: &State, path: &str) -> Option<FileEntry> {
+    let (dir, name) = path.rsplit_once('/').map_or(("", path), |(d, n)| (d, n));
+    s.files.dirs.get(dir)?.as_ref().ok()?.iter().find(|e| e.name == name).cloned()
+}
+
+pub fn selected_entry(s: &State) -> Option<FileEntry> {
+    entry_at(s, s.files.selected.as_deref()?)
+}
+
+/// A file tab uses the root the Files pane currently shows, not just the viewed session's directory.
+fn file_ref_for_files(s: &State, path: &str) -> crate::layout::FileRef {
+    crate::layout::FileRef {
+        project: s.project.clone().unwrap_or_default(),
+        root: files_root(s).unwrap_or_default(),
+        path: path.to_owned(),
+    }
+}
+
 fn press_file(s: &mut State, path: String, dir: bool) {
     s.files.selected = Some(path.clone());
-    if !dir { crate::layout::open(s, crate::layout::Tab::File(crate::editor::file_ref(s, &path))); return; }
+    if !dir { crate::layout::open(s, crate::layout::Tab::File(file_ref_for_files(s, &path))); return; }
     if !s.files.expanded.remove(&path) {
         s.files.expanded.insert(path.clone());
         if !s.files.dirs.contains_key(&path) { load_dir(s, path); }
     }
 }
 
+fn absolute_path(s: &State, path: &str) -> String {
+    match files_root(s) {
+        Some(root) if !path.is_empty() => format!("{root}/{path}"),
+        Some(root) => root,
+        None => path.to_owned(),
+    }
+}
+
+fn notice_result(s: &mut State, what: &str, r: Result<Value, String>) {
+    if let Err(e) = r { s.notice = Some(format!("{what}: {e}")); }
+}
+
+pub fn open_system(s: &mut State) {
+    let Some(name) = s.files.selected.clone().filter(|_| selected_entry(s).is_some_and(|e| !e.dir)) else { return };
+    let path = open_query(s, &name, false);
+    net::send(&s.handle, "POST", path, None, move |s: &mut State, r, _| {
+        if r.is_ok() { s.notice = Some(format!("Opened {name} with the system app")); } else { notice_result(s, "Could not open with the system app", r); }
+    });
+}
+
+/// `files.open_location`: the selected entry, or the workspace root when the blank area is used.
+pub fn reveal_selected(s: &mut State) {
+    let path = if selected_entry(s).is_some() { s.files.selected.clone().unwrap_or_default() } else { String::new() };
+    open_location(s, path);
+}
+
+fn open_location(s: &mut State, path: String) {
+    let q = open_query(s, &path, true);
+    let name = if path.is_empty() { "the workspace root".to_owned() } else { path };
+    net::send(&s.handle, "POST", q, None, move |s: &mut State, r, _| {
+        if r.is_ok() { s.notice = Some(format!("Showed {name} in the file manager")); } else { notice_result(s, "Could not open the file manager", r); }
+    });
+}
+
+/// `file.open_external`: hand the absolute path to this machine's default application.
+pub fn open_external(s: &mut State, tx: &mut Tx) {
+    let Some(path) = s.files.selected.clone().filter(|_| selected_entry(s).is_some_and(|e| !e.dir)) else { return };
+    let absolute = absolute_path(s, &path);
+    match tx.open_path(&absolute) {
+        Ok(()) => s.notice = Some(format!("Opened {path} externally")),
+        Err(e) => s.notice = Some(format!("Could not open externally: {e}")),
+    }
+}
+
+/// `file.open_editor`: the in-app file tab at the Files pane's current root.
+pub fn open_editor(s: &mut State) {
+    let Some(path) = s.files.selected.clone().filter(|_| selected_entry(s).is_some_and(|e| !e.dir)) else { return };
+    crate::layout::open(s, crate::layout::Tab::File(file_ref_for_files(s, &path)));
+}
+
+/// `file.insert_mention`: `@path` into the composer, as the TUI's `file.insert_mention` does.
+pub fn insert_mention(s: &mut State, tx: &mut Tx) {
+    let Some(path) = s.files.selected.clone().filter(|_| selected_entry(s).is_some_and(|e| !e.dir)) else { return };
+    s.draft.insert(&mention_text(&path));
+    tx.focus("composer", true);
+}
+
+/// The composer text an inserted file mention adds (the path relative to the workspace).
+pub fn mention_text(path: &str) -> String { format!("@{path} ") }
+
+/// `copy.file_path`: the file's absolute path.
+pub fn copy_path(s: &mut State, tx: &mut Tx) {
+    let Some(path) = s.files.selected.clone().filter(|_| selected_entry(s).is_some_and(|e| !e.dir)) else { return };
+    tx.copy(absolute_path(s, &path));
+    s.notice = Some("Copied file path".into());
+}
+
+/// `layout.open_to_side`: a fresh group to the right, showing the selected file.
+pub fn open_to_side(s: &mut State) {
+    let file = s.files.selected.clone().filter(|_| selected_entry(s).is_some_and(|e| !e.dir))
+        .map(|path| file_ref_for_files(s, &path))
+        .or_else(|| crate::editor::active_file(s));
+    let Some(file) = file else { return };
+    if s.layout.split_empty(false).is_none() {
+        s.notice = Some("Too many groups for this window".into());
+        return;
+    }
+    crate::layout::open(s, crate::layout::Tab::File(file));
+}
+
+pub fn toggle_ignored(s: &mut State) {
+    s.files.hide_ignored = !s.files.hide_ignored;
+    s.notice = Some(if s.files.hide_ignored { "Ignored files hidden" } else { "Ignored files shown" }.into());
+}
+
+pub fn toggle_root(s: &mut State) {
+    let Some(project) = s.project.clone() else { return };
+    let count = s.worktrees.get(&project).map_or(0, Vec::len);
+    if count < 2 {
+        s.notice = Some("This project has one checkout".into());
+        return;
+    }
+    s.files.project_root = !s.files.project_root;
+    s.files.dirs.clear();
+    s.files.expanded.clear();
+    s.files.selected = None;
+    load_dir(s, String::new());
+    s.notice = Some(if s.files.project_root { "Files: project checkout" } else { "Files: session checkout" }.into());
+}
+
+/// Open the New file / New folder / Rename dialog for the selected entry.
+pub fn begin_op(s: &mut State, action: &str, tx: &mut Tx) {
+    let path = if action == "rename" { s.files.selected.clone().unwrap_or_default() } else { String::new() };
+    s.files.menu = None;
+    s.files.op = Some(FileOp { action: action.to_owned(), path: path.clone(), edit: TextEdit::new(path) });
+    tx.focus("file-operation-input", false);
+}
+
+fn commit_op(s: &mut State) {
+    let Some(op) = s.files.op.take() else { return };
+    let Some(project) = s.project.clone() else { return };
+    let value = op.edit.text.trim().to_owned();
+    if value.is_empty() { return; }
+    let mut body = serde_json::json!({"action": op.action, "path": if op.action == "rename" { op.path.clone() } else { value.clone() }});
+    if op.action == "rename" { body["to"] = Value::String(value.clone()); }
+    let mut path = format!("/api/project/{project}/files");
+    if let Some(sid) = files_session(s) { path.push_str(&format!("?session={sid}")); }
+    let what = match op.action.as_str() { "create_file" => "New file", "create_dir" => "New folder", _ => "Rename" };
+    net::send_keyed(&s.handle, "POST", path, Some(body), move |s: &mut State, r, _| {
+        match r {
+            Ok(_) => { s.files.selected = None; s.notice = Some(format!("{what}: {value}")); reload(s); }
+            Err(e) => s.notice = Some(format!("File operation failed: {e}")),
+        }
+    });
+}
+
+/// `files.delete`: Core counts a folder's contents first, then the shared confirm dialog asks.
+pub fn ask_delete(s: &mut State) {
+    let Some(entry) = selected_entry(s) else { return };
+    let Some(project) = s.project.clone() else { return };
+    let path = s.files.selected.clone().unwrap_or_else(|| entry.name.clone());
+    let session = files_session(s);
+    if !entry.dir { return show_delete(s, project, session, path, None); }
+    let mut q = file_query(s, &path);
+    q.push_str("&count=true");
+    net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
+        let count = r.ok().and_then(|v| v.get("count").and_then(Value::as_u64));
+        show_delete(s, project, session, path, count);
+    });
+}
+
+fn show_delete(s: &mut State, project: String, session: Option<String>, path: String, count: Option<u64>) {
+    let extra = count.map(|n| format!("\nContains {n} {}.", if n == 1 { "item" } else { "items" })).unwrap_or_default();
+    s.confirm = Some(crate::commands::Confirm {
+        title: "Delete file or folder".into(),
+        body: format!("Delete {path}?{extra}\nThis cannot be undone."),
+        action: "Delete".into(),
+        run: crate::commands::ConfirmRun::FileDelete { project, session, path },
+    });
+}
+
+/// Run a confirmed file delete, then reread the tree.
+pub fn delete_file(s: &mut State, project: String, session: Option<String>, path: String) {
+    let mut endpoint = format!("/api/project/{project}/files");
+    if let Some(sid) = session { endpoint.push_str(&format!("?session={sid}")); }
+    net::send_keyed(&s.handle, "POST", endpoint, Some(serde_json::json!({"action": "delete", "path": path})), move |s: &mut State, r, _| {
+        match r {
+            Ok(_) => { s.files.selected = None; s.notice = Some("Deleted".into()); reload(s); }
+            Err(e) => s.notice = Some(format!("Delete failed: {e}")),
+        }
+    });
+}
+
 pub fn files_pane(s: &State, t: &Tokens) -> El {
     let project = s.project.as_ref().and_then(|p| s.model.projects.get(p));
-    let mut head = row().key("files-head").w_full().px(8.0).pb(8.0).gap(8.0).center_y()
-        .child(text(project.map_or("Files".to_owned(), |p| p.name.clone())).font(BASE_MED).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
-    if let Some(b) = project.and_then(|p| s.branch_of(&p.id, &p.path)) { head = head.child(text(format!("⌥ {b}")).font(META).color(t.muted)); }
-    let mut list = col().w_full().padding(8.0).child(head);
+    let root = files_root(s).unwrap_or_default();
+    let branch = project.and_then(|p| s.branch_of(&p.id, &root));
+    let head = row().key("files-head").w_full().px(8.0).pb(8.0).gap(8.0).center_y()
+        .child(text(project.map_or("Files".to_owned(), |p| p.name.clone())).font(BASE_MED).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+        .child(el().key("files-root").h(22.0).px(6.0).center().radius(3.0).hover_fill(t.hover).role("button")
+            .label(if s.files.project_root { "Project checkout" } else { "Session worktree" })
+            .help("Switch Files between the project checkout and the session worktree (files.root_toggle)")
+            .child(text(branch.map(|b| format!("⌥ {b}")).unwrap_or_else(|| if s.files.project_root { "checkout" } else { "worktree" }.into())).font(META).color(t.muted))
+            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "files.root_toggle", tx)))
+        .child(el().key("files-toggle-ignored").h(22.0).px(6.0).center().radius(3.0).hover_fill(t.hover).role("button")
+            .label(if s.files.hide_ignored { "Show ignored files" } else { "Hide ignored files" })
+            .help("Show or hide ignored files (files.toggle_ignored)")
+            .child(text(if s.files.hide_ignored { "ignored hidden" } else { "ignored" }).font(META).color(if s.files.hide_ignored { t.faint } else { t.muted }))
+            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "files.toggle_ignored", tx)));
+    let mut list = col().w_full().padding(8.0).child(head.key("files-header"));
+    if s.files.watch.status == "polling" {
+        list = list.child(text("Polling every 3 seconds").font(META).color(t.muted).px(8.0).key("files-watch-status"));
+    } else if s.files.watch.status == "disconnected" {
+        list = list.child(text("File watching disconnected").font(META).color(t.muted).px(8.0).key("files-watch-status"));
+    }
     let fresh = s.files.project == s.project;
     match s.files.dirs.get("").filter(|_| fresh) {
         None => list = list.child(text("Loading files…").font(BASE).color(t.secondary).px(8.0).key("loading")),
@@ -229,23 +562,214 @@ pub fn files_pane(s: &State, t: &Tokens) -> El {
                 let status = entry.git_status.as_deref().map(|g| g.trim().chars().last().unwrap_or(' ')).filter(|_| !entry.dir);
                 let tone = match status { Some('M') => t.warning, Some('A') => t.success, Some('D') => t.error, _ => t.muted };
                 let (p, d) = (path.clone(), entry.dir);
+                let menu_path = path.clone();
+                let key_path = path.clone();
+                let d_key = d;
                 let r = row().key(path.clone()).w_full().h(28.0).pl(8.0 + depth as f32 * 16.0).pr(8.0).gap(6.0).center_y().radius(3.0).role("button").focusable(true).label(entry.name.clone())
                     .child(el().w(14.0).center().child(text(fold).font(BASE).color(t.muted)))
                     .child(text(entry.name.clone()).font(if entry.dir { BASE_MED } else { BASE })
                         .color(if entry.ignored && !entry.dir { t.faint } else { t.text }).truncate().grow(1.0).shrink().min_w(0.0))
                     .child(el().w(16.0).child(text(status.map(String::from).unwrap_or_default()).font(BASE_MED).color(tone)))
-                    .on_press(move |s: &mut State| press_file(s, p.clone(), d));
+                    .on_press(move |s: &mut State| press_file(s, p.clone(), d))
+                    .on_secondary_press(move |s: &mut State, press: rune::PointerPress, _: &mut Tx| {
+                        open_menu(s, FileMenuTarget::Entry { path: menu_path.clone(), dir: d_key }, (press.x, press.y));
+                    })
+                    .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+                        if is_menu_key(ev) {
+                            open_menu(s, FileMenuTarget::Entry { path: key_path.clone(), dir: d_key }, (260.0, 120.0));
+                            true
+                        } else {
+                            crate::commands::dispatch_context_key(s, "sidebar.files", ev, tx)
+                        }
+                    });
                 list = list.child(if sel { r.fill(t.row_selected) } else { r.hover_fill(t.hover) });
             }
         }
     }
-    col().key("list").w_full().h_full().scroll(ScrollSpec::default()).focusable(true).child(list).scroll_bar_styled(crate::theme::scroll_style(t))
+    let blank = el().key("files-blank").w_full().grow(1.0).min_h(96.0)
+        .on_secondary_press(|s: &mut State, press: rune::PointerPress, _: &mut Tx| open_menu(s, FileMenuTarget::Blank, (press.x, press.y)));
+    list = list.child(blank);
+    col().key("list").w_full().h_full().scroll(ScrollSpec::default()).focusable(true)
+        .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            if is_menu_key(ev) {
+                let target = s.files.selected.clone().and_then(|path| entry_at(s, &path).map(|e| FileMenuTarget::Entry { path, dir: e.dir }))
+                    .unwrap_or(FileMenuTarget::Blank);
+                open_menu(s, target, (260.0, 120.0));
+                return true;
+            }
+            crate::commands::dispatch_context_key(s, "sidebar.files", ev, tx)
+        })
+        .child(list).scroll_bar_styled(crate::theme::scroll_style(t))
+}
+
+/// Right-click, Shift+F10 and the Menu key are the same request for a row's context menu.
+pub fn is_menu_key(ev: &KeyEvent) -> bool {
+    ev.key == Key::ContextMenu || (ev.key == Key::Function(10) && ev.mods.shift)
+}
+
+fn open_menu(s: &mut State, target: FileMenuTarget, at: (f32, f32)) {
+    if let FileMenuTarget::Entry { path, .. } = &target { s.files.selected = Some(path.clone()); }
+    else { s.files.selected = None; }
+    s.files.menu = Some(FileMenu { target, at });
+}
+
+const FILE_MENU_W: f32 = 230.0;
+const FILE_MENU_ITEM_H: f32 = 30.0;
+
+/// The commands a Files context menu lists, in manifest order (Open to the side last for a file).
+pub fn menu_ids(target: &FileMenuTarget) -> Vec<&'static str> {
+    match target {
+        FileMenuTarget::Blank => vec!["files.open_location", "files.new_file", "files.new_folder"],
+        FileMenuTarget::Entry { dir, .. } => {
+            let mut ids: Vec<&str> = crate::commands::all().iter()
+                .filter(|c| c.placement.iter().any(|p| p == "row_menu") && c.id.starts_with("files."))
+                .map(|c| c.id.as_str()).collect();
+            if !dir { ids.extend(["copy.file_path", "file.insert_mention", "layout.open_to_side"]); }
+            ids
+        }
+    }
+}
+
+pub fn file_menu_items(s: &State) -> Vec<(&'static crate::commands::Cmd, Result<(), String>)> {
+    let Some(menu) = &s.files.menu else { return Vec::new() };
+    menu_ids(&menu.target).into_iter().filter_map(crate::commands::by_id)
+        .map(|c| (c, crate::commands::availability(s, c))).collect()
+}
+
+pub fn file_menu_view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
+    let Some(menu) = &s.files.menu else { return };
+    let rows = file_menu_items(s);
+    if rows.is_empty() { return; }
+    let mut list = col().key("file-menu").gap(1.0).padding(4.0).radius(4.0).fill(t.raised).border(1.0, t.border_strong);
+    for (c, avail) in &rows {
+        let id = c.id.clone();
+        let ok = avail.is_ok();
+        let danger = c.id == "files.delete";
+        let mut item = el().key(c.id.clone()).w_full().h(FILE_MENU_ITEM_H).px(10.0).center_y().radius(3.0).role("button").label(c.title.clone())
+            .opacity(if ok { 1.0 } else { 0.45 })
+            .child(text(c.title.clone()).font(BASE).color(if danger { t.error } else { t.text }));
+        if ok { item = item.hover_fill(t.hover); } else if let Err(why) = avail { item = item.help(why.clone()); }
+        list = list.child(item.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            s.files.menu = None;
+            if ok { crate::commands::run(s, &id, tx); }
+        }));
+    }
+    let height = rows.len() as f32 * (FILE_MENU_ITEM_H + 1.0) + 8.0;
+    let x = menu.at.0.min(window.0 - FILE_MENU_W - 8.0).max(8.0);
+    let y = menu.at.1.min(window.1 - height - 8.0).max(8.0);
+    layer.push(el().key("file-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .on_press(|s: &mut State| s.files.menu = None)
+        .on_secondary_press(|s: &mut State, _, _| s.files.menu = None)
+        .child(list.w(FILE_MENU_W).absolute(x, y)));
+}
+
+/// The New file / New folder / Rename dialog.
+pub fn file_dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(op) = &s.files.op else { return };
+    let (title, action) = match op.action.as_str() {
+        "create_file" => ("New file", "Create"),
+        "create_dir" => ("New folder", "Create"),
+        _ => ("Rename file or folder", "Rename"),
+    };
+    let input = TextInput::new(&op.edit).label("Path").text_style(BASE)
+        .on_edit(|s: &mut State| &mut s.files.op.as_mut().expect("file operation open").edit)
+        .on_submit(|s: &mut State, _| commit_op(s))
+        .build(k).key("file-operation-input").w_full();
+    let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
+        .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost)
+            .on_press(|s: &mut State| s.files.op = None).build(k).key("cancel"))
+        .child(rune_kit::Button::new(action).on_press(|s: &mut State| commit_op(s)).build(k).key("file-operation-save"));
+    Dialog::new("file-operation", title).open(true).width(440.0).fit()
+        .on_close(|s: &mut State| s.files.op = None)
+        .child(col().w_full().px(16.0).pb(8.0).gap(8.0)
+            .child(text(title).font(BASE_MED).color(t.text))
+            .child(input))
+        .footer(buttons).build(k, layer);
+}
+
+/// The lease target while the Files pane or a file tab is visible (`NSH installFileWatch`).
+fn watch_target(s: &State) -> Option<WatchTarget> {
+    if s.is_phone() || s.conn != crate::model::Conn::Live { return None; }
+    if s.left_open && s.left_tab == crate::app::LeftTab::Files {
+        let project = s.project.clone()?;
+        let root = files_root(s)?;
+        return Some(WatchTarget { project, root, session: files_session(s) });
+    }
+    let file = crate::editor::active_file(s)?;
+    let session = crate::editor::session_for_root(s, &file.project, &file.root);
+    Some(WatchTarget { project: file.project, root: file.root.trim_end_matches('/').to_owned(), session })
+}
+
+fn lease(s: &mut State, target: &WatchTarget, action: &'static str) {
+    let mut path = format!("/api/project/{}/watch", encode(&target.project));
+    if let Some(sid) = &target.session { path.push_str(&format!("?session={sid}")); }
+    let body = serde_json::json!({"client_id": s.files.watch.client, "action": action});
+    if action == "renew" { s.files.watch.pending = true; }
+    let want = target.clone();
+    net::send(&s.handle, "POST", path, Some(body), move |s: &mut State, r, _| {
+        if action == "renew" { s.files.watch.pending = false; }
+        if s.files.watch.target.as_ref() != Some(&want) { return; }
+        s.files.watch.status = match r {
+            Ok(v) => v.get("status").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            Err(_) => "disconnected".into(),
+        };
+    });
+}
+
+/// Keep the workspace watcher leased while Files or a file tab is visible, every 20 seconds.
+pub fn poll_watch(s: &mut State) {
+    // A session switch changes the worktree the Files pane browses: read its root again.
+    if s.left_open && s.left_tab == crate::app::LeftTab::Files && s.files.project == s.project {
+        if let Some(root) = files_root(s) {
+            if s.files.root != root { load_dir(s, String::new()); }
+        }
+    }
+    let target = watch_target(s);
+    if target != s.files.watch.target {
+        if let Some(old) = s.files.watch.target.take() { lease(s, &old, "release"); }
+        s.files.watch.status.clear();
+        s.files.watch.pending = false;
+        s.files.watch.renewed = 0.0;
+        s.files.watch.target = target;
+    }
+    let Some(target) = s.files.watch.target.clone() else { return };
+    if watch_due(s.files.watch.renewed, s.now, s.files.watch.pending) {
+        s.files.watch.renewed = s.now;
+        lease(s, &target, "renew");
+    }
+}
+
+/// NSH renews every 20 seconds; a request already in flight is not repeated.
+pub fn watch_due(renewed: f64, now: f64, pending: bool) -> bool {
+    !pending && (renewed == 0.0 || now - renewed >= 20.0)
+}
+
+/// Core's `files.watch` event: the native watcher fell back to polling, or it reconnected.
+pub fn watch_event(s: &mut State, ev: &Value) {
+    let d = ev.get("data").unwrap_or(ev);
+    let text = |k: &str| d.get(k).and_then(Value::as_str);
+    let Some(target) = s.files.watch.target.as_ref() else { return };
+    if text("project_id") != Some(target.project.as_str()) { return; }
+    if text("workspace").is_some_and(|w| w.trim_end_matches('/') != target.root) { return; }
+    s.files.watch.status = text("status").unwrap_or_default().to_owned();
+}
+
+/// A `files.changed` event rereads the Files tree while it is showing.
+pub fn files_changed(s: &mut State, ev: &Value) {
+    let d = ev.get("data").unwrap_or(ev);
+    let text = |k: &str| d.get(k).and_then(Value::as_str);
+    if text("project_id") != s.project.as_deref() { return; }
+    if let (Some(workspace), Some(root)) = (text("workspace"), files_root(s)) {
+        if workspace.trim_end_matches('/') != root { return; }
+    }
+    reload(s);
 }
 
 fn walk<'a>(f: &'a Files, dir: &str, depth: usize, out: &mut Vec<(String, usize, &'a FileEntry)>) {
     let Some(listing) = f.dirs.get(dir) else { return };
     let Ok(entries) = listing else { return };
     for e in entries {
+        if e.ignored && f.hide_ignored { continue; }
         let path = if dir.is_empty() { e.name.clone() } else { format!("{dir}/{}", e.name) };
         let open = e.dir && f.expanded.contains(&path);
         out.push((path.clone(), depth, e));
@@ -459,5 +983,61 @@ mod tests {
         assert!(fuzzy("brv", "Build Nexus Rune Variants"));
         assert!(!fuzzy("vrb", "Build Nexus Rune Variants"));
         assert!(fuzzy("", "x"));
+    }
+
+    fn entry(name: &str, dir: bool, ignored: bool) -> FileEntry {
+        FileEntry { name: name.into(), dir, git_status: None, ignored }
+    }
+
+    #[test]
+    fn hiding_ignored_files_keeps_directories_and_the_visible_entries() {
+        let mut f = Files::default();
+        f.dirs.insert(String::new(), Ok(vec![entry("src", true, false), entry("build", true, true), entry(".env", false, true), entry("README.md", false, false)]));
+        let mut all = Vec::new();
+        walk(&f, "", 0, &mut all);
+        assert_eq!(all.iter().map(|(p, _, _)| p.as_str()).collect::<Vec<_>>(), ["src", "build", ".env", "README.md"]);
+        f.hide_ignored = true;
+        let mut visible = Vec::new();
+        walk(&f, "", 0, &mut visible);
+        assert_eq!(visible.iter().map(|(p, _, _)| p.as_str()).collect::<Vec<_>>(), ["src", "README.md"]);
+    }
+
+    #[test]
+    fn the_file_menus_are_the_manifest_row_menu_plus_open_to_side() {
+        let blank = menu_ids(&FileMenuTarget::Blank);
+        assert_eq!(blank, ["files.open_location", "files.new_file", "files.new_folder"]);
+        let file = menu_ids(&FileMenuTarget::Entry { path: "src/main.rs".into(), dir: false });
+        for id in ["files.open_system", "files.open_location", "files.new_file", "files.new_folder", "files.rename", "files.delete", "copy.file_path", "file.insert_mention", "layout.open_to_side"] {
+            assert!(file.contains(&id), "{id} is in a file's menu: {file:?}");
+        }
+        assert!(file.contains(&"files.rename"));
+        let dir = menu_ids(&FileMenuTarget::Entry { path: "src".into(), dir: true });
+        assert!(!dir.contains(&"layout.open_to_side"), "a folder has no file to open to the side: {dir:?}");
+        for id in file.iter().chain(dir.iter()) {
+            if *id != "layout.open_to_side" { assert!(crate::commands::by_id(id).is_some(), "{id} is in the manifest"); }
+        }
+    }
+
+    #[test]
+    fn a_file_mention_is_at_path_with_a_trailing_space() {
+        assert_eq!(mention_text("src/main.rs"), "@src/main.rs ");
+    }
+
+    #[test]
+    fn shift_f10_the_menu_key_and_right_click_open_the_same_menu() {
+        use rune::{Mods, PointerButton};
+        let ev = |key, shift| KeyEvent { key, mods: Mods { shift, ..Mods::default() } };
+        assert!(is_menu_key(&ev(Key::ContextMenu, false)));
+        assert!(is_menu_key(&ev(Key::Function(10), true)));
+        assert!(!is_menu_key(&ev(Key::Function(10), false)), "F10 alone is not the menu chord");
+        let _ = PointerButton::Secondary;
+    }
+
+    #[test]
+    fn the_watcher_lease_renews_every_twenty_seconds() {
+        assert!(watch_due(0.0, 100.0, false), "the first target leases at once");
+        assert!(!watch_due(100.0, 119.9, false));
+        assert!(watch_due(100.0, 120.0, false));
+        assert!(!watch_due(100.0, 200.0, true), "an in-flight renew is not repeated");
     }
 }

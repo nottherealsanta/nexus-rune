@@ -411,6 +411,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::draft_context::ensure(s);
     crate::compose::load_history(s);
     crate::compose::refresh_mention(s);
+    crate::panes::poll_watch(s);
     crate::timeline_images::poll(s);
     crate::resources::poll(s);
     crate::inspector::poll(s);
@@ -504,7 +505,11 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 crate::resources::load(s);
             }
             crate::browser_ui::apply_event(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
-            if ty == "files.changed" { crate::editor::files_changed(s, &v); }
+            if ty == "files.changed" {
+                crate::editor::files_changed(s, &v);
+                if s.left_open && s.left_tab == LeftTab::Files { crate::panes::files_changed(s, &v); }
+            }
+            if ty == "files.watch" { crate::panes::watch_event(s, &v); }
             if ty == "provider.login" { crate::settings::provider_event(s, &v); }
             if ty.starts_with("mcp.") { crate::settings::mcp_event(s, &v); }
             if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); }
