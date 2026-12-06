@@ -28,6 +28,7 @@ pub struct PickItem {
     pub id: String,
     pub label: String,
     pub hint: String,
+    pub current: bool,
     pub detail: Vec<String>,
 }
 
@@ -65,8 +66,8 @@ fn remember_model(s: &mut State) {
 }
 
 pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
-    if s.picker.as_ref().is_some_and(|p| p.kind == kind) { s.picker = None; tx.focus("composer", false); return; }
-    let (agent, model, _) = current(s);
+    if s.picker.as_ref().is_some_and(|p| p.kind == kind) { s.picker = None; tx.instant(); tx.focus("composer", false); return; }
+    let (agent, model, effort) = current(s);
     let mut p = Picker { kind, query: TextEdit::new(""), idx: 0, items: Vec::new(), note: None };
     match kind {
         Kind::Model => {
@@ -76,12 +77,9 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
                 p.items.push(PickItem {
                     id: r.clone(),
                     label: c.name.clone(),
-                    hint: format!("{}{}", c.provider, if *r == model { " · current" } else { "" }),
-                    detail: vec![
-                        r.clone(),
-                        format!("Context: {}", if c.context > 0 { format!("{} tokens", thousands(c.context)) } else { "unknown".into() }),
-                        format!("Efforts: {}", if c.efforts.is_empty() { "none listed".into() } else { c.efforts.join(" / ") }),
-                    ],
+                    hint: c.provider.clone(),
+                    current: *r == model,
+                    detail: Vec::new(),
                 });
             }
             if p.items.is_empty() { p.note = Some("Nothing to choose from.".into()); }
@@ -90,8 +88,9 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
         Kind::Effort => {
             let efforts = s.catalog.get(&model).map(|c| c.efforts.clone()).filter(|e| !e.is_empty())
                 .unwrap_or_else(|| vec!["low".into(), "medium".into(), "high".into()]);
-            p.items = efforts.into_iter().map(|e| PickItem { id: e.clone(), label: e, hint: "reasoning effort".into(), detail: vec![] }).collect();
-            p.items.push(PickItem { id: String::new(), label: "(default)".into(), hint: "follow the agent/provider".into(), detail: vec![] });
+            p.items = efforts.into_iter().map(|e| PickItem { current: e == effort, id: e.clone(), label: e, hint: "reasoning effort".into(), detail: vec![] }).collect();
+            p.items.push(PickItem { id: String::new(), label: "(default)".into(), hint: "follow the agent/provider".into(), current: effort.is_empty(), detail: vec![] });
+            p.idx = p.items.iter().position(|i| i.current).unwrap_or(0);
         }
         Kind::Agent => {
             p.note = Some("loading…".into());
@@ -105,7 +104,7 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
                             let st = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
                             let name = st("name");
                             PickItem { hint: [st("source"), st("mode")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "),
-                                detail: vec![st("description")], label: name.clone(), id: name }
+                                current: name == agent, detail: vec![st("description")], label: name.clone(), id: name }
                         }).collect();
                         p.idx = p.items.iter().position(|i| i.id == agent).unwrap_or(0);
                         p.note = p.items.is_empty().then(|| "Nothing to choose from.".into());
@@ -116,6 +115,7 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
         }
     }
     s.picker = Some(p);
+    tx.instant();
     tx.focus("picker-input", false);
 }
 
@@ -142,12 +142,13 @@ pub fn cycle_agent(s: &mut State) {
 
 fn shown(p: &Picker) -> Vec<&PickItem> {
     let q = p.query.text.trim();
-    p.items.iter().filter(|i| fuzzy(q, &i.label) || fuzzy(q, &i.id)).collect()
+    p.items.iter().filter(|i| fuzzy(q, &i.label) || fuzzy(q, &i.id) || fuzzy(q, &i.hint)).collect()
 }
 
 fn choose(s: &mut State, tx: &mut Tx, id: Option<String>) {
     let Some(p) = s.picker.take() else { return };
     let id = id.or_else(|| { let v = shown(&p); v.get(p.idx.min(v.len().saturating_sub(1))).map(|i| i.id.clone()) });
+    tx.instant();
     tx.focus("composer", false);
     if let Some(id) = id { apply(s, p.kind, id); }
 }
@@ -227,44 +228,54 @@ fn picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Down => { p.idx = (p.idx + 1).min(n.saturating_sub(1)); true }
         Key::Up => { p.idx = p.idx.saturating_sub(1); true }
         Key::Enter => { choose(s, tx, None); true }
-        Key::Escape => { s.picker = None; tx.focus("composer", false); true }
+        Key::Escape => { s.picker = None; tx.instant(); tx.focus("composer", false); true }
         _ => false,
     }
 }
 
-/// The inline list over the composer: a filter line, the items, the selected item's details.
+/// The inline list over the composer: filter header, scannable rows, and footer/detail when present.
 pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     let p = s.picker.as_ref()?;
     let items = shown(p);
-    let idx = p.idx.min(items.len().saturating_sub(1));
+    let total = items.len();
+    let idx = p.idx.min(total.saturating_sub(1));
     let title = match p.kind { Kind::Model => "Change model", Kind::Agent => "Change agent", Kind::Effort => "Reasoning effort" };
     let input = TextInput::new(&p.query).plain().placeholder("type to filter").label(title).text_style(BASE)
         .on_edit(|s: &mut State| &mut s.picker.as_mut().expect("picker open").query)
         .on_change(|s: &mut State, _| { if let Some(p) = s.picker.as_mut() { p.idx = 0; } })
         .on_key(picker_key)
         .build(k).key("picker-input").grow(1.0).shrink().min_w(0.0);
-    let rh = if s.is_phone() { 44.0 } else { 30.0 };
-    let mut list = col().w_full();
+    let rh = if s.is_phone() { 44.0 } else { 32.0 };
+    let mut list = col().w_full().gap(1.0);
     if let Some(n) = &p.note { list = list.child(text(n.clone()).font(BASE).color(t.muted).px(12.0).py(8.0).key("note")); }
     else if items.is_empty() { list = list.child(text("No match.").font(BASE).color(t.muted).px(12.0).py(8.0).key("none")); }
     for (i, it) in items.iter().enumerate() {
         let id = it.id.clone();
-        let line = row().key(format!("item-{}", it.id)).w_full().h(rh).px(12.0).gap(8.0).center_y().radius(3.0).role("button").label(it.label.clone())
-            .child(text(it.label.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+        let on = i == idx;
+        let line = row().key(format!("item-{}", it.id)).w_full().h(rh).px(10.0).gap(8.0).center_y().radius(6.0).role("button").label(it.label.clone())
+            .child(text(if it.current { "✓" } else { "" }).font(BASE_MED).color(t.accent).w(14.0))
+            .child(text(it.label.clone()).font(if on { BASE_MED } else { BASE }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
             .child(text(it.hint.clone()).font(META).color(t.muted))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| choose(s, tx, Some(id.clone())));
-        list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
+        list = list.child(if on { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
-    let mut card = col().w_full().radius(4.0).fill(t.raised).border(1.0, t.border).py(6.0)
-        .child(row().key("head").w_full().px(12.0).pb(4.0).gap(8.0).center_y()
+    let matches = format!("{total} {}", if total == 1 { "match" } else { "matches" });
+    let mut card = col().w_full().radius(10.0).fill(t.raised).py(6.0)
+        .child(row().key("head").w_full().px(14.0).pb(6.0).gap(10.0).center_y()
             .child(text(title).font(BASE_MED).color(t.text))
             .child(input)
-            .child(text(if s.is_phone() { "" } else { "↑↓ move · enter choose · esc close" }).font(META).color(t.muted)))
+            .child(text(matches).font(META).color(t.muted)))
         .child(col().key("items").w_full().px(4.0).max_h(260.0).scroll(ScrollSpec::default()).child(list));
-    if let Some(sel) = items.get(idx).filter(|i| !i.detail.is_empty()) {
-        card = card.child(col().key("detail").w_full().px(12.0).pt(6.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+    if let Some(sel) = items.get(idx).filter(|i| !i.detail.is_empty() && !i.detail[0].is_empty()) {
+        card = card.child(col().key("detail").w_full().px(14.0).pt(6.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
             .child(text(sel.detail.join(" · ")).font(META).color(t.muted).wrap()));
+    } else if !s.is_phone() {
+        let pos = format!("{} of {total}", if total == 0 { 0 } else { idx + 1 });
+        card = card.child(row().key("foot").w_full().px(14.0).pt(6.0).gap(8.0).center_y()
+            .child(text("↑↓ move · enter choose · esc close").font(META).color(t.muted).grow(1.0).shrink().min_w(0.0))
+            .child(text(pos).font(META).color(t.muted)));
     }
+    let card = k.elevate(card, &k.elevation.floating);
     Some(card)
 }
 
@@ -388,17 +399,78 @@ mod tests {
     }
 
     #[test]
-    fn a_model_picker_filters_on_the_ref_as_well_as_the_name() {
-        let item = |id: &str, label: &str| PickItem { id: id.into(), label: label.into(), hint: String::new(), detail: Vec::new() };
+    fn a_model_picker_filters_on_the_ref_and_provider_as_well_as_the_name() {
+        let item = |id: &str, label: &str, hint: &str, current: bool| PickItem {
+            id: id.into(),
+            label: label.into(),
+            hint: hint.into(),
+            current,
+            detail: Vec::new(),
+        };
         let mut p = Picker {
             kind: Kind::Model,
             query: TextEdit::new("claude-sonnet-5.5"),
             idx: 0,
-            items: vec![item("copilot/claude-sonnet-5.5", "Claude Sonnet 5.5"), item("copilot/gpt-6-luna", "GPT-6 Luna")],
+            items: vec![
+                item("copilot/claude-sonnet-5.5", "Claude Sonnet 5.5", "copilot", true),
+                item("openrouter/gpt-6-luna", "GPT-6 Luna", "openrouter", false),
+            ],
             note: None,
         };
         assert_eq!(shown(&p).iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["copilot/claude-sonnet-5.5"]);
         p.query = TextEdit::new("luna");
-        assert_eq!(shown(&p).iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["copilot/gpt-6-luna"]);
+        assert_eq!(shown(&p).iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["openrouter/gpt-6-luna"]);
+        p.query = TextEdit::new("openrouter");
+        assert_eq!(shown(&p).iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["openrouter/gpt-6-luna"]);
+    }
+
+    #[test]
+    fn model_picker_renders_scannable_rows_without_model_info() {
+        fn picker_only(s: &State, _: &mut rune::Cx<State>) -> El {
+            let body = picker_view(s, crate::theme::kit(true), crate::theme::tokens(true)).expect("picker view");
+            col().w_full().h_full().child(body)
+        }
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.catalog_order = vec!["codex/gpt-6".into(), "claude/sonnet".into()];
+        s.catalog.insert(
+            "codex/gpt-6".into(),
+            crate::app::CatalogModel {
+                name: "GPT 6".into(),
+                provider: "codex".into(),
+                context: 400_000,
+                efforts: vec!["low".into(), "medium".into(), "high".into()],
+                zmx: false,
+            },
+        );
+        s.catalog.insert(
+            "claude/sonnet".into(),
+            crate::app::CatalogModel {
+                name: "Sonnet".into(),
+                provider: "claude".into(),
+                context: 200_000,
+                efforts: vec![],
+                zmx: false,
+            },
+        );
+        s.draft_choice.model = "codex/gpt-6".into();
+        let mut tx = rune::Tx::default();
+        open(&mut s, Kind::Model, &mut tx);
+        let p = s.picker.as_ref().expect("model picker opened");
+        assert_eq!(p.items.len(), 2);
+        assert!(p.items[0].current);
+        assert!(!p.items[1].current);
+        assert!(p.items.iter().all(|i| i.detail.is_empty()));
+        let mut rt = rune::Runtime::new(s, picker_only, (800.0, 600.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let elems = rt.elements();
+        let texts: Vec<&str> = elems.iter().filter_map(|e| e.text.as_deref()).collect();
+        assert!(texts.contains(&"Change model"), "{texts:?}");
+        assert!(texts.contains(&"GPT 6"), "{texts:?}");
+        assert!(texts.contains(&"codex"), "{texts:?}");
+        assert!(texts.contains(&"✓"), "{texts:?}");
+        assert!(texts.contains(&"2 matches"), "{texts:?}");
+        assert!(texts.contains(&"1 of 2"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("codex/gpt-6") || t.contains("Context:") || t.contains("Efforts:")), "{texts:?}");
     }
 }
