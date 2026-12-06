@@ -361,11 +361,11 @@ fn manager_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     if let Some(x) = end { title = title.child(x); }
 
     let mut log = col().w_full().px(16.0).pt(8.0).pb(16.0).gap(10.0);
-    if let Some(why) = blocker {
+    if let Some(_why) = blocker {
         log = col().key("blocked").w_full().grow(1.0).justify_center().items_center().px(24.0).gap(14.0)
-            .child(col().w_full().max_w(320.0).items_center().gap(6.0)
-                .child(text("Manager is off").font(s_title()).color(t.text))
-                .child(text(why.to_owned()).font(s_secondary()).color(t.muted).wrap().center()))
+            .child(col().w_full().max_w(300.0).items_center().gap(6.0)
+                .child(text("Manager is off").font(s_title()).color(t.text).align(rune::Align::Center))
+                .child(text("Turn it on in Settings to talk to it here.").font(s_secondary()).color(t.muted).wrap().align(rune::Align::Center)))
             .child(el().key("open-manager-settings").h(TARGET).px(20.0).radius(12.0).center().fill(t.text).role("button")
                 .label("Open Manager settings")
                 .child(text("Manager settings").font(wt(LABEL, 500.0)).color(t.canvas))
@@ -376,8 +376,8 @@ fn manager_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     } else if m.lines.is_empty() && m.consent.is_none() && !m.live && !m.voice_connecting && !m.audio_requested && m.call.is_none() {
         // The intro is only the resting state: once a call or the voice is open, the live caption/state takes over.
         log = col().key("hint").w_full().grow(1.0).justify_center().items_center().px(24.0).gap(6.0)
-            .child(text("Talk to the Manager").font(s_title()).color(t.text))
-            .child(text("Type a message. It can tell you what is going on and ask sessions to show you things. Nothing starts until you send.").font(s_secondary()).color(t.muted).wrap().center());
+            .child(text("Talk to the Manager").font(s_title()).color(t.text).align(rune::Align::Center))
+            .child(text("Type a message. It can tell you what is going on and ask sessions to show you things. Nothing starts until you send.").font(s_secondary()).color(t.muted).wrap().align(rune::Align::Center));
     } else {
         if m.live || m.voice_connecting {
             let word = if m.voice_connecting { "Connecting…" } else if m.muted { "Muted" } else if m.speaking { "Speaking" } else { "Listening" };
@@ -421,7 +421,7 @@ fn manager_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
             .child(el().size(32.0, 32.0).radius(16.0).center().fill(t.text).child(el().size(11.0, 11.0).radius(3.0).fill(t.canvas)))
             .on_press(|s: &mut State| phone::manager_cancel(s))
     } else {
-        el().key("send").size(TARGET, TARGET).center().role("button").label("Send to the Manager").disabled(!can)
+        el().key("send").size(TARGET, TARGET).center().role("button").label("Send to the Manager").disabled(!can).opacity(if can || enabled { 1.0 } else { 0.4 })
             .child(el().size(32.0, 32.0).radius(16.0).center().fill(if can { t.text } else { t.raised })
                 .child(glyph(&ic::ARROW_UP, 18.0, if can { t.canvas } else { t.secondary })))
             .on_press(|s: &mut State| phone::manager_say(s))
@@ -433,7 +433,7 @@ fn manager_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
             .on_press(move |s: &mut State| cmd(s))
     };
     let mic = &ic::MIC;
-    let connect_glyph = if voice_connected { &ic::X } else { &ic::MIC };
+    let connect_glyph = if voice_connected { &ic::X } else { &ic::MANAGER };
     let input = row().key("input-row").w_full().px(12.0).pt(8.0).pb(8.0).gap(4.0).items_end().border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(col().grow(1.0).shrink().min_w(0.0).px(14.0).py(6.0).radius(20.0).fill(t.card).border(1.0, t.border)
             .child(TextArea::new(&m.input).plain().placeholder(if enabled { "Message the Manager" } else { "Manager is off" }).read_only(!enabled).auto_grow(1, 5).label("Message the Manager")
