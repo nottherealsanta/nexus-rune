@@ -538,7 +538,7 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
             }
             line.child(text(g.word).font(wt(NOTE, 600.0)).color(c).key("word"))
         }
-        Row::Child { child, agent, title, state, meta, .. } => {
+        Row::Child { child, agent, title, state, background, meta, outcome, .. } => {
             let (word, tone) = phone::child_status(*state);
             let c = if *state == ChildState::Done { t.success } else if *state == ChildState::Failed { t.error } else { tone_color(t, tone) };
             let mark = match state {
@@ -550,17 +550,28 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
             };
             let name = rows::capitalise(agent);
             let task = if title.is_empty() { "Subagent".to_owned() } else { title.clone() };
+            let sub = if *state == ChildState::Failed && !outcome.is_empty() {
+                outcome.clone()
+            } else {
+                meta.clone()
+            };
             // NSH's phone child row has no card: the badge, agent and title sit on the text edge.
+            let mut head = row().w_full().gap(6.0).center_y()
+                .child(text(name.to_uppercase()).font(s_section()).color(agent_color(t, agent)));
+            if *background {
+                head = head.child(text("· background").font(s_note()).color(t.muted));
+            }
+            head = head.child(el().grow(1.0)).child(text(word).font(wt(NOTE, 600.0)).color(c));
+            let mut body = col().grow(1.0).shrink().min_w(0.0)
+                .child(head)
+                .child(text(task.clone()).font(s_label()).color(t.text).truncate());
+            if !sub.is_empty() {
+                body = body.child(text(sub.clone()).font(s_note()).color(if *state == ChildState::Failed { t.error } else { t.muted }).truncate());
+            }
             let mut card = row().w_full().min_h(56.0).px(12.0).py(8.0).gap(10.0).items_start().radius(10.0)
-                .role("button").label(format!("Subagent {name}: {task}. {word}{}", if meta.is_empty() { String::new() } else { format!(", {meta}") }))
+                .role("button").label(format!("Subagent {name}: {task}. {word}{}", if sub.is_empty() { String::new() } else { format!(", {sub}") }))
                 .child(el().pt(1.0).child(badge(mark, c)))
-                .child(col().grow(1.0).shrink().min_w(0.0)
-                    .child(row().w_full().gap(8.0).center_y()
-                        .child(text(name.to_uppercase()).font(s_section()).color(agent_color(t, agent)))
-                        .child(el().grow(1.0))
-                        .child(text(word).font(wt(NOTE, 600.0)).color(c)))
-                    .child(text(task).font(s_label()).color(t.text).truncate())
-                    .child(text(meta.clone()).font(s_note()).color(t.muted).truncate()));
+                .child(body);
             if let Some(id) = child.clone() {
                 card = card.child(el().h(40.0).items_center().justify_center().child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted)))
                     .on_press(move |s: &mut State| phone::open(s, id.clone()));
