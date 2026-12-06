@@ -851,7 +851,7 @@ fn info(s: &State, id: &str) -> String {
         "about.versions" => {
             let core = d("info").and_then(|v| v["version"].as_str().map(str::to_owned)).unwrap_or_else(|| "?".into());
             let api = d("info").and_then(|v| v.get("api_version")).filter(|v| !v.is_null())
-                .map(Value::to_string).unwrap_or_else(|| "not reported".into());
+                .map(api_version).unwrap_or_else(|| "not reported".into());
             format!("Rune client {} (API {}.{}) · Core {core} · API {api}",
                 env!("CARGO_PKG_VERSION"), CLIENT_API.0, CLIENT_API.1)
         }
@@ -864,6 +864,14 @@ fn info(s: &State, id: &str) -> String {
         }).unwrap_or_default(),
         "manager.privacy" => "See the note.".into(),
         _ => String::new(),
+    }
+}
+
+/// `/api/info` reports `{"major":1,"minor":7}`; About shows it the way the TUI does (`1.7`).
+fn api_version(v: &Value) -> String {
+    match (v["major"].as_u64(), v["minor"].as_u64()) {
+        (Some(major), Some(minor)) => format!("{major}.{minor}"),
+        _ => v.to_string(),
     }
 }
 
@@ -910,7 +918,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
             row().gap(6.0).center_y()
                 .child(TextInput::new(edit).label("Tools listed by name (limit)").placeholder("1–1000").text_style(BASE)
                     .on_edit(|s: &mut State| s.settings_text.get_mut("mcp.max_listed_tools").expect("MCP limit initialized"))
-                    .on_submit(|s: &mut State, _| save_mcp_limit(s)).build(k).key("mcp-max-listed-tools").w(390.0))
+                    .on_submit(|s: &mut State, _| save_mcp_limit(s)).build(k).key("mcp-max-listed-tools").w(300.0))
                 .child(el().h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Save")
                     .child(text("Save").font(BASE).color(t.accent)).on_press(|s: &mut State| save_mcp_limit(s)))
         }
@@ -921,7 +929,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
         }
         ("tools.defaults", _) => {
             let off: Vec<String> = config_value(s, "tools.disabled").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-            let mut wrap = row().gap(2.0).flex_wrap().justify_end();
+            let mut wrap = row().w_full().gap(2.0).flex_wrap().justify_start();
             for name in ["read", "grep", "glob", "ls", "bash", "edit", "patch", "write", "web_search", "web_fetch", "firecrawl", "ask", "code"] {
                 let is_off = off.iter().any(|x| x == name);
                 let list = off.clone();
@@ -965,12 +973,12 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
             row().gap(6.0).center_y()
                 .child(TextInput::new(edit).label(r["label"].as_str().unwrap_or_default().to_owned()).text_style(BASE)
                     .on_edit(move |s: &mut State| s.settings_text.get_mut(&edit_id).expect("settings text initialized"))
-                    .on_submit(move |s: &mut State, _| save_text(s, &submit_id)).build(k).w(390.0))
+                    .on_submit(move |s: &mut State, _| save_text(s, &submit_id)).build(k).w(300.0))
                 .child(el().h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover)
                     .role("button").label("Save").child(text("Save").font(BASE).color(t.accent))
                     .on_press(move |s: &mut State| save_text(s, &button_id)))
         }
-        (_, "info" | "text") => text(info(s, id)).font(BASE).color(t.secondary).wrap().max_w(360.0),
+        (_, "info" | "text") => text(info(s, id)).font(BASE).color(t.secondary).wrap().max_w(340.0),
         (_, "toggle") => match popups {
             Some(layer) => picker(s, id, r["label"].as_str().unwrap_or_default(), &["off".into(), "on".into()], r["default"].as_str(), k, t, layer),
             None => segmented(s, id, &["off".into(), "on".into()], t),
@@ -997,10 +1005,34 @@ fn keymap_table(t: &Tokens) -> El {
         && (crate::commands::implemented(&c.id) || (c.context != "inspector" && !c.context.starts_with("manager")))) {
         c = c.child(row().key(cmd.id.clone()).w_full().h(22.0).gap(12.0).center_y()
             .child(text(cmd.title.clone()).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
-            .child(text(cmd.context.clone()).font(META).color(t.faint))
+            .child(text(context_label(&cmd.context)).font(META).color(t.faint))
             .child(el().w(110.0).child(text(key_label(cmd.key.as_deref().unwrap_or_default())).font(META).color(t.text))));
     }
     c
+}
+
+/// The manifest's key contexts, in the words a person reads. The raw id stays searchable.
+fn context_label(context: &str) -> String {
+    match context {
+        "global" => "Anywhere",
+        "composer" | "composer_busy" => "Message box",
+        "timeline" | "turn" | "tool" => "Timeline",
+        "card" => "Card",
+        "waiting" => "Waiting prompt",
+        "sidebar" => "Sidebar",
+        "sidebar.sessions" => "Sessions",
+        "sidebar.files" => "Files",
+        "sidebar.projects" => "Projects",
+        "sidebar.git" => "Git",
+        "editor" => "Editor",
+        "drawer" => "Drawer",
+        "dialog" => "Dialog",
+        "manager.listening" | "manager.field" | "manager.card" | "manager.focused" => "Manager",
+        "inspector" => "Inspector",
+        "terminal" => "Terminal",
+        "escape_chain" => "Escape",
+        other => return other.to_owned(),
+    }.to_owned()
 }
 
 fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
@@ -1132,13 +1164,27 @@ fn section_icon(id: &str) -> &'static Icon {
     }
 }
 
-fn settings_row(key: &str, title: String, note: Option<String>, right: El, t: &Tokens) -> El {
-    let mut left = col().grow(1.0).shrink().min_w(0.0).gap(3.0)
-        .child(text(title).font(BASE_MED).color(t.text));
-    if let Some(note) = note { left = left.child(text(note).font(META).color(t.muted).wrap()); }
-    row().key(key.to_owned()).w_full().min_h(70.0).px(20.0).py(14.0).gap(24.0).center_y()
-        .child(left)
-        .child(col().shrink().min_w(0.0).items_end().child(right))
+/// Rows whose control needs the card's whole width: a wrapping chip set reads as a sentence,
+/// not as one word per line beside its note, and the keymap table is a full-width list.
+fn wide_control(id: &str) -> bool { matches!(id, "tools.defaults" | "keybindings.list") }
+
+fn settings_row(key: &str, title: String, note: Option<String>, right: El, wide: bool, t: &Tokens) -> El {
+    let label = |flex: bool| {
+        let mut left = col().gap(3.0);
+        if flex { left = left.grow(1.0).shrink().min_w(280.0); }
+        left = left.child(text(title.clone()).font(BASE_MED).color(t.text));
+        if let Some(note) = note.clone() { left = left.child(text(note).font(META).color(t.muted).wrap()); }
+        left
+    };
+    if wide {
+        col().key(key.to_owned()).w_full().px(20.0).py(14.0).gap(12.0)
+            .child(label(false))
+            .child(right)
+    } else {
+        row().key(key.to_owned()).w_full().min_h(70.0).px(20.0).py(14.0).gap(24.0).center_y()
+            .child(label(true))
+            .child(col().shrink().min_w(0.0).max_w(340.0).items_end().child(right))
+    }
 }
 
 fn card(t: &Tokens) -> El {
@@ -1152,7 +1198,7 @@ fn divider(t: &Tokens) -> El {
 fn add_row(card: El, first: &mut bool, key: &str, title: String, note: Option<String>, right: El, t: &Tokens) -> El {
     let card = if *first { card } else { card.child(divider(t)) };
     *first = false;
-    card.child(settings_row(key, title, note, right, t))
+    card.child(settings_row(key, title, note, right, wide_control(key), t))
 }
 
 fn contains(q: &str, text: &str) -> bool { !q.is_empty() && text.to_lowercase().contains(q) }
@@ -1164,6 +1210,9 @@ fn section_matches(q: &str, sec: &Value) -> bool {
 fn row_matches(q: &str, row: &Value) -> bool {
     contains(q, row["label"].as_str().unwrap_or_default()) || contains(q, row["note"].as_str().unwrap_or_default())
         || contains(q, row["id"].as_str().unwrap_or_default())
+        || (row["id"] == "keybindings.list" && all().iter().any(|c| {
+            contains(q, &c.id) || contains(q, &c.title) || contains(q, &c.context) || contains(q, &context_label(&c.context))
+        }))
 }
 
 /// The two-pane Settings body: the manifest's section rail and the selected section.
@@ -1247,7 +1296,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
     if !query.is_empty() {
         let subtitle = if results.is_empty() { "No settings match.".to_owned() } else { format!("{} matching settings", results.len()) };
         pane = pane.child(text("Search results").font(TITLE).color(t.text).px(4.0).key("title"));
-        pane = pane.child(text(subtitle).font(META).color(t.muted).truncate().px(4.0).pb(16.0).key("note"));
+        pane = pane.child(text(subtitle).font(META).color(t.muted).wrap().px(4.0).pb(16.0).key("note"));
         for (sec, r) in &results {
             let id = r["id"].as_str().unwrap_or_default();
             let ok = wired(id);
@@ -1261,7 +1310,9 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
         pane = pane.child(card);
     } else if let Some(sec) = sections.get(current_id.as_str()).copied() {
         pane = pane.child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(TITLE).color(t.text).px(4.0).key("title"));
-        if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).truncate().px(4.0).pt(4.0).pb(16.0).key("note")); }
+        if let Some(note) = sec["note"].as_str() {
+            pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().px(4.0).pt(4.0).pb(16.0).key("note"));
+        }
         if sec["page"].as_bool() == Some(true) { first = false; card = card.child(page(s, &current_id, k, t).key("page")); }
         let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && !(current_id == "agents" && s.settings_data.contains_key("agent_detail"))).collect();
         for r in rows {
@@ -1436,5 +1487,42 @@ mod tests {
         assert_eq!(mcp_add_body("example.com"), None);
         assert_eq!(mcp_toggle_body(true), json!({"entry":{"enabled":false}}));
         assert_eq!(mcp_toggle_body(false), json!({"entry":{"enabled":null}}));
+    }
+
+    #[test]
+    fn about_shows_the_api_version_as_major_minor() {
+        assert_eq!(api_version(&json!({"major":1,"minor":7})), "1.7");
+        assert_eq!(api_version(&json!({"major":0,"minor":12})), "0.12");
+        assert_eq!(api_version(&json!({"major":1})), "{\"major\":1}");
+    }
+
+    #[test]
+    fn key_contexts_read_as_the_places_they_name() {
+        assert_eq!(context_label("global"), "Anywhere");
+        assert_eq!(context_label("composer_busy"), "Message box");
+        assert_eq!(context_label("sidebar.sessions"), "Sessions");
+        assert_eq!(context_label("timeline"), "Timeline");
+        assert_eq!(context_label("manager.field"), "Manager");
+        assert_eq!(context_label("inspector"), "Inspector");
+        assert_eq!(context_label("escape_chain"), "Escape");
+        assert_eq!(context_label("future.context"), "future.context");
+    }
+
+    #[test]
+    fn keybinding_search_matches_command_ids_contexts_and_labels() {
+        let row = json!({"id":"keybindings.list","label":"Command keys","note":"Every command."});
+        let cmd = all().first().expect("the manifest has commands");
+        assert!(row_matches(&cmd.id.to_lowercase(), &row));
+        assert!(row_matches("escape_chain", &row));
+        assert!(row_matches("anywhere", &row));
+        assert!(!row_matches("zzz-no-command", &row));
+    }
+
+    #[test]
+    fn only_wrapping_controls_take_the_whole_row() {
+        assert!(wide_control("tools.defaults"));
+        assert!(wide_control("keybindings.list"));
+        assert!(!wide_control("manager.model"));
+        assert!(!wide_control("about.versions"));
     }
 }

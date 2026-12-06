@@ -2661,7 +2661,8 @@ fn about_versions_show_the_client_and_core_api_versions() {
     let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"about"}]"#;
     let r = run_client("settings-about", "1440x900", Some("s1"), Some(script), "3.2");
     let t = r.texts();
-    assert!(t.iter().any(|x| x.contains("Core 0.10.0") && x.contains("API {\"major\":1,\"minor\":7}")), "{t:?}");
+    assert!(t.iter().any(|x| x.contains("Core 0.10.0") && x.contains("API 1.7")), "{t:?}");
+    assert!(!t.iter().any(|x| x.contains("{\"major\"")), "About shows the raw version object: {t:?}");
     assert!(t.iter().any(|x| x.starts_with("Rune client ") && x.contains("(API 1.7)")), "{t:?}");
 }
 
