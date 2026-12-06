@@ -1352,9 +1352,8 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     if name.starts_with("dictation-fx-listening") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "listening"); }
     if name.ends_with("-light") { cmd.args(["--theme", "light"]); }
     if name == "dictation-fx-silence" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "silence").args(["--theme", "light"]); }
-    if name == "dictation-fx-text" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "text").args(["--theme", "light"]); }
+    if name == "dictation-fx-text" || name == "dictation-fx-text-send" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "text").args(["--theme", "light"]); }
     if name.contains("images") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
-    if name.starts_with("dictation-fx-decode") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "decode"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
         cmd.env("NEXUS10_HOME", dir.join("home"));
@@ -1389,14 +1388,9 @@ fn dictation_effect_has_a_listening_field_and_keeps_the_draft() {
     let listening = run_client("dictation-fx-listening", "1200x800", Some("s1"), None, "2");
     assert!(listening.keyed("dictation-field"), "listening field missing");
     assert!(!listening.texts().iter().any(|t| t.starts_with("Type a message")), "placeholder overlaps the field");
-    let decoded = run_client("dictation-fx-decode-final", "1200x800", Some("s1"), None, "3");
-    assert!(decoded.keyed("composer"), "the draft editor is missing");
-}
-
-#[test]
-fn dictation_effect_mid_decode_snapshot() {
-    let decoded = run_client("dictation-fx-decode-mid", "1200x800", Some("s1"), None, "2");
-    assert!(decoded.keyed("composer"));
+    let text = run_client("dictation-fx-text", "1200x800", Some("s1"), None, "3");
+    assert!(text.keyed("composer"), "the draft editor is missing");
+    assert!(text.texts().iter().any(|t| t.contains("hello from dictation")), "the transcript is missing");
 }
 
 #[test]
@@ -1421,9 +1415,9 @@ fn dictation_field_does_not_block_composer_input() {
 }
 
 #[test]
-fn sending_mid_decode_sends_the_real_transcript() {
+fn sending_the_dictated_text_sends_the_real_transcript() {
     let script = r#"[{"t":2.0,"type":"tap","key":"send"}]"#;
-    let sent = run_client("dictation-fx-decode-send", "1200x800", Some("s1"), Some(script), "2.5");
+    let sent = run_client("dictation-fx-text-send", "1200x800", Some("s1"), Some(script), "2.5");
     assert!(sent.log.iter().any(|line| line.starts_with("PROMPT_BODY ") && line.contains("hello from dictation")), "canonical transcript not sent: {:?}", sent.log);
 }
 

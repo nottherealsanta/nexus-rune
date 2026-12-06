@@ -742,27 +742,8 @@ fn usage_result(s: &mut State, r: Result<Value, String>, _: &mut Tx) {
 /// `voice.dictate`: the first press records, the next stops and transcribes into the composer.
 pub fn dictate(s: &mut State) {
     if s.voice.busy { s.notice = Some("Transcribing…".into()); return; }
-    if let Some(rec) = s.voice.recording.take() {
-        let wav = crate::voice::wav(&rec);
-        if wav.len() <= 44 { return; }
-        s.voice.busy = true;
-        s.notice = Some("Transcribing…".into());
-        net::send_bytes(&s.handle, "POST", "/api/voice/transcribe".to_owned(), "audio/wav", wav, |s: &mut State, r, tx| {
-            s.voice.busy = false;
-            match r {
-                Ok(v) => {
-                    s.notice = None;
-                    if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
-                        let sep = if s.draft.text.trim().is_empty() || s.draft.text.ends_with(' ') { "" } else { " " };
-                        let at = s.draft.anchor.min(s.draft.focus);
-                        s.draft.insert(&format!("{sep}{t}"));
-                        crate::compose::decode_dictation(s, at + sep.len(), t);
-                        tx.focus("composer", true);
-                    }
-                }
-                Err(e) => s.notice = Some(format!("Transcription failed: {e}")),
-            }
-        });
+    if s.voice.recording.is_some() {
+        crate::compose::dictation_stopped(s);
         return;
     }
     match crate::voice::start_capture(s) {

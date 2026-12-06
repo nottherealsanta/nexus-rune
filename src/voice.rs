@@ -1,7 +1,7 @@
 //! Dictation (`voice.dictate`): the microphone's samples become a 16 kHz mono PCM16 WAV, Core
 //! transcribes it (`POST /api/voice/transcribe`), and the text lands in the composer.
 //!
-//! Native only: the browser build would need `getUserMedia`, which Rune does not expose here yet.
+//! Native and web capture; while recording, partial transcripts preview the words in the composer.
 
 use serde_json::{Value, json};
 
@@ -376,6 +376,8 @@ pub fn start_capture(s: &mut crate::app::State) -> Result<Option<Recorder>, Stri
         let rec = start().map_err(|e| { if s.voice.accepts(ticket) { s.voice.capture_pending = None; } e })?;
         if !s.voice.accepts(ticket) { return Err("microphone request was superseded".into()); }
         s.voice.capture_pending = None;
+        let at = s.draft.anchor.min(s.draft.focus);
+        crate::compose::dictation_started(s, at);
         Ok(Some(rec))
     }
     #[cfg(target_arch = "wasm32")]
@@ -420,7 +422,11 @@ fn install_capture(s: &mut crate::app::State, ticket: CaptureTicket, rec: Record
     if !s.voice.accepts(ticket) { return false; }
     s.voice.capture_pending = None;
     match ticket.owner {
-        CaptureOwner::Dictation => s.voice.recording = Some(rec),
+        CaptureOwner::Dictation => {
+            let at = s.draft.anchor.min(s.draft.focus);
+            crate::compose::dictation_started(s, at);
+            s.voice.recording = Some(rec);
+        }
         CaptureOwner::Manager => {
             s.manager_ui.capture = Some(rec);
             s.manager_ui.mic = crate::manager::Mic::Listening;
@@ -507,6 +513,23 @@ impl Recorder {
         #[cfg(target_os = "ios")]
         { 0.0 }
     }
+    /// Recorded seconds so far, without stopping capture.
+    pub fn seconds(&self) -> f64 {
+        #[cfg(not(target_os = "ios"))]
+        {
+            let len = self.samples.try_lock().map(|samples| samples.len()).unwrap_or(0);
+            len as f64 / self.rate.max(1) as f64
+        }
+        #[cfg(target_os = "ios")]
+        { 0.0 }
+    }
+    /// A copy of the samples and the device's rate; capture keeps running.
+    fn snapshot(&self) -> (Vec<f32>, u32) {
+        #[cfg(not(target_os = "ios"))]
+        { (self.samples.try_lock().map(|v| v.clone()).unwrap_or_default(), self.rate) }
+        #[cfg(target_os = "ios")]
+        { (Vec::new(), 48_000) }
+    }
     /// The recorded samples and the device's rate.
     pub fn take(&self) -> (Vec<f32>, u32) {
         #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
@@ -530,6 +553,12 @@ impl Recorder {
 /// The recorder's samples as the WAV Core transcribes.
 pub fn wav(rec: &Recorder) -> Vec<u8> {
     let (samples, rate) = rec.take();
+    wav_bytes(&samples, rate)
+}
+
+/// The recording so far as a WAV, leaving capture running for the next preview.
+pub fn wav_snapshot(rec: &Recorder) -> Vec<u8> {
+    let (samples, rate) = rec.snapshot();
     wav_bytes(&samples, rate)
 }
 
@@ -571,6 +600,22 @@ mod tests {
         let one = wav_bytes(&[0.5, -0.5], 16_000);
         assert_eq!(one[44..46], ((0.5f32 * i16::MAX as f32) as i16).to_le_bytes());
         assert_eq!(one[46..48], ((-0.5f32 * i16::MAX as f32) as i16).to_le_bytes());
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn a_wav_snapshot_leaves_capture_running() {
+        let rec = Recorder {
+            _stream: None,
+            samples: std::sync::Arc::new(std::sync::Mutex::new(vec![0.5f32; 32])),
+            rate: 16_000,
+            started: 0.0,
+        };
+        assert!((rec.seconds() - 32.0 / 16_000.0).abs() < 1e-9);
+        let first = wav_snapshot(&rec);
+        assert_eq!(first, wav_snapshot(&rec));
+        assert_eq!(first.len(), 44 + 32 * 2);
+        assert_eq!(wav(&rec).len(), first.len());
     }
 
     #[test]

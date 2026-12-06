@@ -18,27 +18,60 @@ use crate::ui::{BASE, META, MONO};
 const COLLAPSE_CHARS: usize = 500;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
-/// Presentation state only: the canonical draft is never scrambled.
+/// Presentation state only: the canonical draft is never changed by a preview.
 #[derive(Default)]
 pub struct DictationFx {
     listening: bool,
     stopped: Option<f64>,
     time: f64,
     level: f32,
-    transcript: Option<DictationDecode>,
+    /// The cursor where recording began; the final transcript lands there and previews show there.
+    anchor: Option<usize>,
+    /// The draft the anchor was last mapped against, so edits during capture keep it true.
+    draft: String,
+    /// The latest partial transcript, drawn transiently at `anchor`.
+    preview: Option<String>,
+    pacer: PreviewPacer,
+    /// The stopped recording's WAV waits here while a partial request is in flight.
+    pending_final: Option<Vec<u8>>,
     #[cfg(debug_assertions)]
     fixture_level: Option<f32>,
     #[cfg(debug_assertions)]
-    fixture_decode_pending: bool,
+    fixture_text_pending: bool,
     #[cfg(debug_assertions)]
     fixture_images: usize,
 }
 
-struct DictationDecode {
-    start: usize,
-    text: String,
-    draft: String,
-    at: f64,
+/// How much new audio a preview needs, and the single in-flight request.
+pub const PREVIEW_STEP_SECONDS: f64 = 0.4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PreviewPacer {
+    last_request_seconds: f64,
+    in_flight: bool,
+}
+
+impl PreviewPacer {
+    pub fn can_request(&self, captured_seconds: f64) -> bool {
+        !self.in_flight && captured_seconds - self.last_request_seconds >= PREVIEW_STEP_SECONDS
+    }
+
+    pub fn begin(&mut self, captured_seconds: f64) -> bool {
+        if !self.can_request(captured_seconds) {
+            return false;
+        }
+        self.last_request_seconds = captured_seconds;
+        self.in_flight = true;
+        true
+    }
+
+    pub fn finish(&mut self) {
+        self.in_flight = false;
+    }
+
+    pub fn in_flight(&self) -> bool {
+        self.in_flight
+    }
 }
 
 fn reduced_motion(s: &State) -> bool {
@@ -57,35 +90,37 @@ pub fn poll_dictation_fx(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     #[cfg(debug_assertions)]
-    if s.dictation_fx.fixture_decode_pending && s.model.view.is_some() {
-        s.dictation_fx.fixture_decode_pending = false;
-        let text = "hello from dictation";
-        s.draft.replace_text(text);
-        if s.dictation_fx.fixture_level.is_none() {
-            decode_dictation(s, 0, text);
-            if let Some(d) = &mut s.dictation_fx.transcript { d.at = now + 1.65; }
-        }
+    if s.dictation_fx.fixture_text_pending && s.model.view.is_some() {
+        s.dictation_fx.fixture_text_pending = false;
+        s.draft.replace_text("hello from dictation");
+    }
+    // A preview is drawn at the recording-start cursor: follow that offset while the draft is edited.
+    if let Some(anchor) = s.dictation_fx.anchor
+        && s.dictation_fx.draft != s.draft.text
+    {
+        s.dictation_fx.anchor = Some(map_anchor(anchor, &s.dictation_fx.draft, &s.draft.text));
+        s.dictation_fx.draft.clone_from(&s.draft.text);
     }
     let recording = s.voice.recording.is_some() || cfg!(debug_assertions) && fixture_listening(&s.dictation_fx);
     let reduced = reduced_motion(s);
-    let fx = &mut s.dictation_fx;
-    let changed = recording != fx.listening;
-    if changed {
-        fx.listening = recording;
-        fx.stopped = if recording || reduced { None } else { Some(now) };
-    }
-    if recording {
-        fx.level = s.voice.recording.as_ref().map_or_else(|| fixture_level(fx), |r| r.level());
-    }
-    if fx.transcript.as_ref().is_some_and(|d| {
-        d.draft != s.draft.text || reduced || now - d.at >= crate::dictation_fx::DECODE_SECONDS
-            + d.text.split_whitespace().count().saturating_sub(1) as f64 * crate::dictation_fx::WORD_DELAY
-    }) { fx.transcript = None; }
-    if fx.stopped.is_some_and(|at| now - at >= crate::dictation_fx::FADE_SECONDS) { fx.stopped = None; }
-    let moving = !reduced && (recording || fx.stopped.is_some() || fx.transcript.is_some());
-    let tick = moving && now - fx.time >= 0.075;
-    if tick { fx.time = now; }
+    let (changed, tick, moving) = {
+        let fx = &mut s.dictation_fx;
+        let changed = recording != fx.listening;
+        if changed {
+            fx.listening = recording;
+            fx.stopped = if recording || reduced { None } else { Some(now) };
+        }
+        if recording {
+            fx.level = s.voice.recording.as_ref().map_or_else(|| fixture_level(fx), |r| r.level());
+        }
+        if fx.stopped.is_some_and(|at| now - at >= crate::dictation_fx::FADE_SECONDS) { fx.stopped = None; }
+        let moving = !reduced && (recording || fx.stopped.is_some());
+        let tick = moving && now - fx.time >= 0.075;
+        if tick { fx.time = now; }
+        (changed, tick, moving)
+    };
     if moving { tx.wake_after(std::time::Duration::from_millis(80)); }
+    if recording { request_preview(s); }
     changed || tick
 }
 
@@ -105,36 +140,143 @@ pub fn dictation_test_fixture(s: &mut State) {
     match std::env::var("NEXUS_RUNE_DICTATION_FX_TEST").as_deref() {
         Ok("listening") => s.dictation_fx.fixture_level = Some(0.65),
         Ok("silence") => s.dictation_fx.fixture_level = Some(0.0),
-        Ok("text") => { s.dictation_fx.fixture_level = Some(0.65); s.dictation_fx.fixture_decode_pending = true; },
-        Ok("decode") => s.dictation_fx.fixture_decode_pending = true,
+        Ok("text") => { s.dictation_fx.fixture_level = Some(0.65); s.dictation_fx.fixture_text_pending = true; },
         _ => {}
     }
 }
 
 pub fn dictation_listening(s: &State) -> bool { s.dictation_fx.listening }
 
-/// Schedule a final-only Rune transcript, after it has been inserted into the real draft.
-pub fn decode_dictation(s: &mut State, start: usize, text: &str) {
-    if reduced_motion(s) { return; }
-    s.dictation_fx.transcript = Some(DictationDecode {
-        start, text: text.to_owned(), draft: s.draft.text.clone(), at: crate::fmt::now(),
+/// Recording began at `anchor`: previews and the final transcript land there.
+pub fn dictation_started(s: &mut State, anchor: usize) {
+    let fx = &mut s.dictation_fx;
+    fx.anchor = Some(anchor.min(s.draft.text.len()));
+    fx.draft.clone_from(&s.draft.text);
+    fx.preview = None;
+    fx.pacer = PreviewPacer::default();
+    fx.pending_final = None;
+}
+
+/// The microphone stopped: send the final WAV once any partial request has finished.
+pub fn dictation_stopped(s: &mut State) {
+    let Some(rec) = s.voice.recording.take() else { return };
+    let wav = crate::voice::wav(&rec);
+    if wav.len() <= 44 {
+        s.dictation_fx = DictationFx::default();
+        return;
+    }
+    s.dictation_fx.pending_final = Some(wav);
+    s.voice.busy = true;
+    s.notice = Some("Transcribing…".into());
+    send_final(s);
+}
+
+/// A best-effort partial transcription of the recording so far, about every 0.4 s of new audio.
+fn request_preview(s: &mut State) {
+    let Some(seconds) = s.voice.recording.as_ref().map(|r| r.seconds()) else { return };
+    if !s.dictation_fx.pacer.begin(seconds) { return; }
+    let Some(wav) = s.voice.recording.as_ref().map(crate::voice::wav_snapshot) else {
+        s.dictation_fx.pacer.finish();
+        return;
+    };
+    if wav.len() <= 44 {
+        s.dictation_fx.pacer.finish();
+        return;
+    }
+    let handle = s.handle.clone();
+    net::send_bytes(&handle, "POST", "/api/voice/transcribe?partial=1".to_owned(), "audio/wav", wav, |s: &mut State, r, tx| {
+        s.dictation_fx.pacer.finish();
+        if let Ok(v) = r
+            && let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())
+        {
+            s.dictation_fx.preview = Some(t.to_owned());
+        }
+        // Partials are best effort; a busy model or a failed preview is simply skipped.
+        if s.dictation_fx.pending_final.is_some() {
+            send_final(s);
+        } else {
+            request_preview(s);
+        }
+        s.model.bump();
+        tx.instant();
     });
 }
 
-/// Replace only the display of unresolved characters, preserving edit, clipboard and send text.
-pub fn dictation_display(s: &State) -> TextEdit {
-    display_dictation(&s.draft, s.dictation_fx.transcript.as_ref(), s.dictation_fx.time, reduced_motion(s))
+/// Send the stopped recording after the in-flight partial, then commit the transcript.
+fn send_final(s: &mut State) {
+    if s.dictation_fx.pacer.in_flight() { return; }
+    let Some(wav) = s.dictation_fx.pending_final.take() else { return };
+    s.voice.busy = true;
+    s.notice = Some("Transcribing…".into());
+    let handle = s.handle.clone();
+    net::send_bytes(&handle, "POST", "/api/voice/transcribe".to_owned(), "audio/wav", wav, |s: &mut State, r, tx| {
+        s.voice.busy = false;
+        match r {
+            Ok(v) => {
+                s.notice = None;
+                if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+                    insert_transcript(s, t);
+                }
+            }
+            Err(e) => s.notice = Some(format!("Transcription failed: {e}")),
+        }
+        s.dictation_fx = DictationFx::default();
+        s.model.bump();
+        tx.focus("composer", true);
+        tx.instant();
+    });
 }
 
-fn display_dictation(draft: &TextEdit, decoding: Option<&DictationDecode>, now: f64, reduced: bool) -> TextEdit {
+fn insert_transcript(s: &mut State, text: &str) {
+    let at = s.dictation_fx.anchor.unwrap_or(s.draft.text.len());
+    s.draft.set_selection(at, at);
+    let at = s.draft.focus;
+    let prefix = s.draft.text[..at].chars().next_back().is_some_and(|c| !c.is_whitespace());
+    let suffix = s.draft.text[at..].chars().next().is_some_and(|c| !c.is_whitespace());
+    let addition = format!("{}{}{}", if prefix { " " } else { "" }, text, if suffix { " " } else { "" });
+    s.draft.insert(&addition);
+}
+
+/// Map `anchor` through the edit from `before` to `edited`; an insertion at the anchor stays before it.
+fn map_anchor(anchor: usize, before: &str, edited: &str) -> usize {
+    let start: usize = before
+        .chars()
+        .zip(edited.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let suffix: usize = before[start..]
+        .chars()
+        .rev()
+        .zip(edited[start.min(edited.len())..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let old_end = before.len() - suffix;
+    let end = edited.len() - suffix;
+    if anchor <= start {
+        anchor
+    } else {
+        end + anchor.saturating_sub(old_end)
+    }
+}
+
+/// The draft as drawn: a partial transcript sits transiently at the recording-start cursor.
+pub fn dictation_display(s: &State) -> TextEdit {
+    display_dictation(&s.draft, s.dictation_fx.preview.as_deref(), s.dictation_fx.anchor)
+}
+
+fn display_dictation(draft: &TextEdit, preview: Option<&str>, anchor: Option<usize>) -> TextEdit {
     let mut edit = draft.clone();
-    let Some(d) = decoding else { return edit };
-    if d.draft != edit.text || reduced { return edit; }
-    let decoded = crate::dictation_fx::decode(&d.text, 0, (now - d.at).max(0.0), 0x4e45585553, false);
-    let replacements = d.text.char_indices().zip(decoded.chars()).filter_map(|((offset, original), shown)| {
-        (original != shown).then(|| (d.start + offset..d.start + offset + original.len_utf8(), shown.to_string()))
-    }).collect::<Vec<_>>();
-    edit.set_replacements(replacements);
+    let Some(text) = preview.map(str::trim).filter(|t| !t.is_empty()) else { return edit };
+    let at = anchor.unwrap_or(edit.text.len()).min(edit.text.len());
+    if !edit.text.is_char_boundary(at) { return edit; }
+    let prefix = edit.text[..at].chars().next_back().is_some_and(|c| !c.is_whitespace());
+    let suffix = edit.text[at..].chars().next().is_some_and(|c| !c.is_whitespace());
+    let addition = format!("{}{}{}", if prefix { " " } else { "" }, text.replace('\n', " "), if suffix { " " } else { "" });
+    edit.text.insert_str(at, &addition);
+    if edit.anchor >= at { edit.anchor += addition.len(); }
+    if edit.focus >= at { edit.focus += addition.len(); }
     edit
 }
 
@@ -1075,16 +1217,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dictation_is_only_a_display_transform() {
-        let original = TextEdit::new("before hello world after");
-        let d = DictationDecode { start: 7, text: "hello world".into(), draft: original.text.clone(), at: 10.0 };
-        let mid = display_dictation(&original, Some(&d), 10.2, false);
-        assert_eq!(mid.text, original.text);
-        assert!(!mid.replacements().is_empty());
-        assert!(display_dictation(&original, Some(&d), 12.0, false).replacements().is_empty());
-        assert!(display_dictation(&original, Some(&d), 10.2, true).replacements().is_empty());
-        let changed = TextEdit::new("user changed the draft");
-        assert!(display_dictation(&changed, Some(&d), 10.2, false).replacements().is_empty());
+    fn dictation_previews_are_a_transient_insertion() {
+        let original = TextEdit::new("before  after");
+        let shown = display_dictation(&original, Some("hello world"), Some(7));
+        assert_eq!(shown.text, "before hello world after");
+        assert_eq!(original.text, "before  after", "the canonical draft must not change");
+        assert_eq!(display_dictation(&original, None, Some(7)).text, original.text);
+        assert_eq!(display_dictation(&original, Some("   "), Some(7)).text, original.text);
+
+        let end = TextEdit::new("hello");
+        assert_eq!(display_dictation(&end, Some("world"), Some(5)).text, "hello world");
+        let middle = TextEdit::new("a b");
+        assert_eq!(display_dictation(&middle, Some("x"), Some(1)).text, "a x b");
+    }
+
+    #[test]
+    fn previews_are_single_flight_and_need_four_tenths_new_audio() {
+        let mut pacer = PreviewPacer::default();
+        assert!(!pacer.can_request(0.399));
+        assert!(pacer.begin(0.4));
+        assert!(!pacer.begin(10.0), "never overlap a preview");
+        pacer.finish();
+        assert!(!pacer.can_request(0.799));
+        assert!(pacer.can_request(0.8));
+    }
+
+    #[test]
+    fn the_recording_anchor_follows_draft_edits() {
+        assert_eq!(map_anchor(5, "hello world", "oh hello world"), 8);
+        assert_eq!(map_anchor(5, "hello world", "hello brave world"), 5);
+        assert_eq!(map_anchor(11, "hello world", "hello world!"), 11);
     }
 
     #[test]
