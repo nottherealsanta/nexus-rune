@@ -195,6 +195,7 @@ const IMPLEMENTED: &[&str] = &[
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
     "notifications.mark_all_read", "manager.header", "manager.open_session", "manager.card_dismiss",
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel",
+    "manager.send", "manager.listen_cancel", "manager.stop",
     "manager.details_up", "manager.details_down", "manager.field_send", "manager.card_mic",
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "app.usage", "voice.dictate",
     "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
@@ -291,6 +292,9 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "manager.audio_toggle" => crate::manager::toggle_audio(s),
         "manager.mute_toggle" => crate::manager::toggle_mute(s),
         "manager.talk" => crate::manager::talk(s),
+        "manager.send" => crate::manager::send_listening(s),
+        "manager.listen_cancel" => crate::manager::cancel_listening(s),
+        "manager.stop" => crate::manager::stop_call(s),
         "manager.speech_stop" => crate::manager::stop_speech(s),
         "manager.turn_cancel" => crate::manager::cancel_turn(s),
         "recorder.open" | "recorder.start" | "recorder.stop" | "recorder.minimize" | "recorder.copy_transcript" | "recorder.recent" | "recorder.recover" | "recorder.retry" | "recorder.delete" => { crate::recorder::command(s, id, tx); }
