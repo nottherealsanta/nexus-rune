@@ -118,6 +118,37 @@ fn keys_tab_body(path: &str, d: &Deleted) -> Option<String> {
     else { keys_body(path, d) }
 }
 
+/// A child asks a multi-select question and a separate free-text question.
+fn ask_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/snapshot") => {
+            let mut snap: serde_json::Value = serde_json::from_str(&keys_body(path, d)?).unwrap();
+            if !d.lock().unwrap().contains("ask-answered") {
+                snap["questions"] = serde_json::json!([{"id":"q1", "session_id":"s2", "call_id":"ask-call", "questions":[
+                    {"id":"features", "question":"Which features?", "multiple":true, "options":[{"id":"a", "label":"Alpha"},{"id":"b", "label":"Beta"}]},
+                    {"id":"reason", "question":"Why?", "options":[]}
+                ]}]);
+            }
+            Some(snap.to_string())
+        }
+        Some("/api/session/s2/question/q1") => Some("ask-success".into()),
+        _ => keys_body(path, d),
+    }
+}
+
+fn ask_fail_body(path: &str, d: &Deleted) -> Option<String> {
+    if path == "/api/session/s2/question/q1" && !d.lock().unwrap().contains("ask-failed") { Some("ask-fail".into()) } else { ask_body(path, d) }
+}
+
+fn ask_single_body(path: &str, d: &Deleted) -> Option<String> {
+    let response = ask_body(path, d)?;
+    if path.split('?').next() == Some("/api/snapshot") {
+        let mut snap: serde_json::Value = serde_json::from_str(&response).unwrap();
+        if !snap["questions"].as_array().unwrap().is_empty() { snap["questions"][0]["questions"][0]["multiple"] = false.into(); }
+        Some(snap.to_string())
+    } else { Some(response) }
+}
+
 /// Core's draft context and switch-cost answers for the new-session preview and the switch confirmation.
 fn ctx_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -524,6 +555,19 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
         .unwrap_or("/");
     let method = request.split_whitespace().next().unwrap_or("GET");
     log.lock().unwrap().push(format!("{method} {path}"));
+    if method == "POST" && path == "/api/session/s2/question/q1" {
+        let body = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        log.lock().unwrap().push(format!("ASK_BODY {body}"));
+        if serve(path, &deleted).as_deref() == Some("ask-success") {
+            deleted.lock().unwrap().insert("ask-answered".into());
+            let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+        } else {
+            deleted.lock().unwrap().insert("ask-failed".into());
+            let body = r#"{"detail":"Please retry"}"#;
+            let _ = write!(stream, "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+        }
+        return;
+    }
     if path.starts_with("/api/recordings") {
         for line in request.lines().skip(1) {
             let lower = line.to_ascii_lowercase();
@@ -781,9 +825,121 @@ impl Run {
     }
 }
 
+#[test]
+fn ask_child_is_visible_in_parent_and_child_on_desktop_and_phone() {
+    for (name, size, session) in [("ask-parent", "1200x800", "s1"), ("ask-child", "1200x800", "s2"), ("ask-phone", "390x844", "s1")] {
+        let r = run_client(name, size, Some(session), None, "3");
+        assert!(r.keyed("question-q1"), "{name}: {:?}", r.texts());
+        assert!(r.texts().contains(&"Which features?"));
+        assert!(r.texts().contains(&"Alpha"));
+        assert!(r.keyed("answer-q1-reason"));
+        assert_eq!(r.texts().contains(&"in child: Child session"), session == "s1");
+    }
+}
+
+const ASK_SCRIPT: &str = r#"[
+ {"t":1.5,"type":"tap","key":"opt-q1-features-a"},
+ {"t":1.8,"type":"tap","key":"opt-q1-features-b"},
+ {"t":2.1,"type":"tap","key":"answer-q1-reason"},
+ {"t":2.4,"type":"type","text":"because it works"},
+ {"t":4.0,"type":"tap","key":"submit-q1"}
+]"#;
+
+#[test]
+fn ask_child_answer_posts_every_item_to_child_and_clears_wait() {
+    let r = run_client("ask-post", "1200x800", Some("s1"), Some(ASK_SCRIPT), "5");
+    assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "{:?}", r.log);
+    let body = r.log.iter().find_map(|l| l.strip_prefix("ASK_BODY ")).expect("answer body");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["answers"], serde_json::json!([
+        {"question_id":"features", "selected":["a","b"], "text":null},
+        {"question_id":"reason", "selected":[], "text":"because it works"}
+    ]));
+    assert!(!r.keyed("question-q1"), "question did not clear");
+    assert!(!r.texts().iter().any(|t| t.to_lowercase().contains("waiting for you")), "waiting indicator did not clear: {:?}", r.texts());
+}
+
+#[test]
+fn ask_failure_keeps_the_question_and_draft() {
+    let r = run_client("ask-fail", "1200x800", Some("s1"), Some(ASK_SCRIPT), "5");
+    assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "{:?}", r.log);
+    assert!(r.keyed("question-q1"));
+    assert!(r.texts().iter().any(|s| s.contains("Answer failed")), "{:?}", r.texts());
+    assert!(r.elements.iter().any(|e| e.to_string().contains("because it works")), "draft lost: {:?}", r.elements);
+}
+
+#[test]
+fn ask_incomplete_request_cannot_be_submitted() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"opt-q1-features-a"},{"t":2.0,"type":"tap","key":"submit-q1"}]"#;
+    let r = run_client("ask-incomplete", "1200x800", Some("s1"), Some(script), "3");
+    assert!(!r.log.iter().any(|l| l.starts_with("POST /api/session/s2/question/")), "{:?}", r.log);
+    assert!(r.keyed("question-q1"));
+}
+
+#[test]
+fn ask_child_can_also_answer_and_failure_can_be_retried() {
+    let r = run_client("ask-child-post", "1200x800", Some("s2"), Some(ASK_SCRIPT), "5");
+    assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "{:?}", r.log);
+    assert!(!r.keyed("question-q1"));
+
+    let retry = r#"[
+     {"t":1.5,"type":"tap","key":"opt-q1-features-a"},
+     {"t":1.8,"type":"tap","key":"answer-q1-reason"},
+     {"t":2.1,"type":"type","text":"retry text"},
+     {"t":3.5,"type":"tap","key":"submit-q1"},
+     {"t":4.5,"type":"tap","key":"submit-q1"}
+    ]"#;
+    let r = run_client("ask-fail-retry", "1200x800", Some("s1"), Some(retry), "5.5");
+    let bodies: Vec<_> = r.log.iter().filter(|l| l.starts_with("ASK_BODY ")).collect();
+    assert_eq!(bodies.len(), 2, "{:?}", r.log);
+    assert_eq!(bodies[0], bodies[1], "retry did not keep the answer");
+    assert!(!r.keyed("question-q1"));
+}
+
+#[test]
+fn ask_phone_answers_child_question() {
+    let r = run_client("ask-phone-post", "390x844", Some("s1"), Some(ASK_SCRIPT), "5");
+    assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "{:?}", r.log);
+    assert!(!r.keyed("question-q1"));
+}
+
+#[test]
+fn ask_single_select_replaces_the_previous_choice() {
+    let r = run_client("ask-single", "1200x800", Some("s1"), Some(ASK_SCRIPT), "5");
+    let body = r.log.iter().find_map(|l| l.strip_prefix("ASK_BODY ")).expect("answer body");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["answers"][0]["selected"], serde_json::json!(["b"]));
+    assert_eq!(body["answers"][1]["text"], "because it works");
+}
+
+#[test]
+fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
+    let (url, _) = fake_core(ask_body);
+    let dir = std::env::temp_dir().join(format!("nexus-rune-ask-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tree = dir.join("tree.json");
+    let script = dir.join("script.json");
+    std::fs::write(&script, ASK_SCRIPT).unwrap();
+    let run = |with_script: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexus-rune"));
+        cmd.args(["--realtime", "--at", if with_script { "5" } else { "2" }, "--size", "1200x800", "--tree"]).arg(&tree)
+            .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1");
+        if with_script { cmd.arg("--script").arg(&script); }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let tree: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).unwrap()).unwrap();
+        tree["elements"].as_array().unwrap().iter().any(|e| e["key"] == "question-q1")
+    };
+    assert!(run(false), "pending question missing on initial load");
+    assert!(run(false), "pending question missing after reload");
+    assert!(!run(true), "question did not clear after answer");
+    assert!(!run(false), "answered question returned after reload");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");

@@ -601,6 +601,19 @@ impl Model {
         ss
     }
 
+    /// Whether `id` is the viewed session or a descendant of it.
+    pub fn in_tree(&self, id: &str, root: &str) -> bool {
+        let mut current = id;
+        for _ in 0..64 {
+            if current == root { return true; }
+            match self.sessions.get(current).and_then(|s| s.parent_id.as_deref()) {
+                Some(parent) => current = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
     /// A waiting approval or question in the session or anywhere below it.
     pub fn attention(&self, id: &str) -> bool {
         self.waiting(id) || self.sessions.values().any(|c| c.parent_id.as_deref() == Some(id) && self.attention(&c.id))
@@ -715,6 +728,27 @@ mod tests {
         m.questions.insert("q".into(), Question { id:"q".into(), session_id:"child".into(), items: vec![] });
         assert!(m.automation_run_listed(&root, false));
         assert!(m.automation_run_listed(&Session::default(), false));
+    }
+
+    #[test]
+    fn descendant_question_survives_snapshot_and_reply_clears_attention() {
+        let mut snapshot = snap();
+        snapshot["sessions"] = json!([
+            {"id":"s1", "project_id":"p1"},
+            {"id":"child", "project_id":"p1", "parent_id":"s1"},
+            {"id":"grandchild", "project_id":"p1", "parent_id":"child"},
+            {"id":"other", "project_id":"p1"}
+        ]);
+        snapshot["questions"] = json!([{"id":"q", "session_id":"grandchild", "questions":[{"id":"one", "question":"Why?"}]}]);
+        let mut m = Model::default();
+        m.apply_snapshot(&snapshot);
+        assert!(m.in_tree("grandchild", "s1"));
+        assert!(m.in_tree("grandchild", "child"));
+        assert!(!m.in_tree("grandchild", "other"));
+        assert!(m.attention("s1"));
+        m.apply(&json!({"id":11, "cursor":"log_a:11", "type":"question.replied", "session_id":"grandchild", "data":{"id":"q"}}));
+        assert!(!m.attention("s1"));
+        assert!(!m.waiting("grandchild"));
     }
 
     #[test]
