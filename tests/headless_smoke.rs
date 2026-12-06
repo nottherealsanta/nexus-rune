@@ -479,6 +479,24 @@ fn manager_live_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// Pipeline Manager voice: `GET /api/voice` says STT is ready, the transcript comes back as `text`,
+/// and `/api/manager/start` opens a pipeline call.
+fn manager_pipeline(path: &str, d: &Deleted, text: &str) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/manager") => Some(r#"{"enabled":true,"session_id":"mgr1","consent":{"provider":"copilot","version":"v2","required":false,"accepted_at":1.0,"notice":""},"call":null}"#.into()),
+        Some("/api/voice") => Some(r#"{"stt":{"state":"ready"}}"#.into()),
+        Some("/api/voice/transcribe") => Some(serde_json::json!({"text": text}).to_string()),
+        Some("/api/manager/start") => Some(r#"{"call_id":"call1","holder":"rune","mode":"pipeline"}"#.into()),
+        Some("/api/manager/say") => Some(r#"{}"#.into()),
+        Some("/api/manager/stop") => Some(r#"{}"#.into()),
+        _ => manager_body(path, d),
+    }
+}
+
+fn manager_pipeline_say_body(path: &str, d: &Deleted) -> Option<String> { manager_pipeline(path, d, "hello from speech") }
+fn manager_pipeline_end_body(path: &str, d: &Deleted) -> Option<String> { manager_pipeline(path, d, "that's all") }
+fn manager_pipeline_empty_body(path: &str, d: &Deleted) -> Option<String> { manager_pipeline(path, d, "") }
+
 /// A Core recorder that grants one recording and acknowledges chunks and stop.
 fn recorder_body(path: &str, d: &Deleted) -> Option<String> {
     let full = path;
@@ -960,7 +978,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -976,6 +994,7 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     }
     cmd.env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir);
     if name.starts_with("manager-live") { cmd.env("NEXUS_RUNE_LIVE_MOCK", "1"); }
+    if name.starts_with("manager-pipeline") { cmd.env("NEXUS_RUNE_MANAGER_TEST", "1"); }
     if name.starts_with("keys-dictation") { cmd.env("NEXUS_RUNE_DICTATION_TEST", "1"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
@@ -2139,6 +2158,44 @@ fn typing_to_the_manager_starts_the_typed_call_and_says_the_line() {
     assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
     assert!(r.log.iter().any(|l| l == "POST /api/manager/say"), "{:?}", r.log);
     assert!(r.texts().iter().any(|x| x.contains("hello manager")), "{:?}", r.texts());
+}
+
+#[test]
+fn manager_pipeline_records_transcribes_and_says_the_words() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":"Enter"}]"#;
+    let r = run_client("manager-pipeline-say", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "GET /api/voice"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "POST /api/voice/transcribe"), "{:?} texts {:?}", r.log, r.texts());
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/say"), "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l == "POST /api/manager/stop"), "the call ended: {:?}", r.log);
+    assert!(r.texts().iter().any(|x| x.contains("hello from speech")), "{:?}", r.texts());
+}
+
+#[test]
+fn manager_pipeline_space_also_sends_while_listening() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":" "}]"#;
+    let r = run_client("manager-pipeline-space", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "POST /api/voice/transcribe"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/say"), "{:?}", r.log);
+}
+
+#[test]
+fn manager_pipeline_spoken_end_ends_the_call_without_saying_it() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":"Enter"}]"#;
+    let r = run_client("manager-pipeline-end", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "POST /api/voice/transcribe"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/stop"), "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l == "POST /api/manager/say"), "the end phrase was sent: {:?}", r.log);
+}
+
+#[test]
+fn manager_pipeline_empty_transcript_is_not_sent() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":"Enter"}]"#;
+    let r = run_client("manager-pipeline-empty", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "POST /api/voice/transcribe"), "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l == "POST /api/manager/say"), "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l == "POST /api/manager/stop"), "{:?}", r.log);
+    assert!(r.texts().iter().any(|x| x.contains("I didn't catch that.")), "{:?}", r.texts());
 }
 
 #[test]

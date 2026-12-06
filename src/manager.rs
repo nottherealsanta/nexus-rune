@@ -22,6 +22,7 @@ pub struct ManagerUi {
     pub card: Option<Value>,
     pub consent: Option<Value>,
     pub waiting_text: Option<String>,
+    pub waiting_source: &'static str,
     pub notice: Option<String>,
     pub client: String,
     /// The voice is enabled unless the user pressed Disconnect / Stop.
@@ -32,6 +33,14 @@ pub struct ManagerUi {
     pub muted: bool,
     pub listening: bool,
     pub speaking: bool,
+    /// Pipeline voice: the Manager's own capture, its state and the request that owns it.
+    pub mic: Mic,
+    pub mic_token: u64,
+    pub capture: Option<crate::voice::Recorder>,
+    /// The transcript is on its way to `/api/manager/say`.
+    pub sending: bool,
+    /// The call's mode from `/api/manager/start` (`live` or Core's default `pipeline`).
+    pub mode: String,
     /// A speech sentence waiting for the previous `/api/voice/speak` to finish.
     pub speech_q: std::collections::VecDeque<String>,
     pub pending_audio: bool,
@@ -46,12 +55,29 @@ impl Default for ManagerUi {
         ManagerUi {
             open: false, field: TextEdit::new(""), field_focused: false, details_scroll: Default::default(), busy: false, call: None, phase: String::new(),
             caption: String::new(), caption_user: false, error: None, card: None, consent: None,
-            waiting_text: None, notice: None, client: String::new(), voice_enabled: true,
+            waiting_text: None, waiting_source: "typed", notice: None, client: String::new(), voice_enabled: true,
             audio_requested: false, live: false, voice_connecting: false, muted: false, listening: false,
-            speaking: false, speech_q: std::collections::VecDeque::new(), pending_audio: false,
+            speaking: false, mic: Mic::Off, mic_token: 0, capture: None, sending: false, mode: String::new(),
+            speech_q: std::collections::VecDeque::new(), pending_audio: false,
             indicator_hover: false, wave_t: 0.0, wave_ticking: false,
         }
     }
+}
+
+pub const VOICE_UNAVAILABLE: &str = "Voice isn't set up. Type instead, or set it up in Settings › Dictation.";
+
+/// Where the pipeline microphone is in its life (the TUI's `Mic`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mic {
+    #[default]
+    Off,
+    /// Asking `GET /api/voice` whether speech recognition is ready.
+    Checking,
+    /// Capture was asked for and has not reported yet (the browser's permission answer).
+    Opening,
+    Listening,
+    /// The recording is with Core's speech-to-text.
+    Transcribing,
 }
 
 /// The header wave's drawing mode (NSH's `WaveMode`).
@@ -111,6 +137,7 @@ pub fn sync_status(s: &mut State) {
     let ours = !s.manager_ui.client.is_empty() && call["holder"].as_str() == Some(s.manager_ui.client.as_str());
     s.manager_ui.call = ours.then(|| call["call_id"].as_str().map(str::to_owned)).flatten();
     if let Some(phase) = call["phase"].as_str() { s.manager_ui.phase = phase.to_owned(); }
+    if let Some(mode) = call["mode"].as_str() { s.manager_ui.mode = mode.to_owned(); }
     if let Some(err) = call.get("error").filter(|e| !e.is_null()) {
         s.manager_ui.error = Some(err["message"].as_str().or_else(|| err.as_str()).unwrap_or("Manager error").to_owned());
     }
@@ -130,7 +157,12 @@ pub fn toggle(s: &mut State) {
     ensure_wave_tick(s);
 }
 
-pub fn close(s: &mut State) { s.manager_ui.open = false; s.manager_ui.field_focused = false; }
+/// Closing the dropdown drops a recording; the call and typed field stay. Esc reaches here.
+pub fn close(s: &mut State) {
+    cancel_listening(s);
+    s.manager_ui.open = false;
+    s.manager_ui.field_focused = false;
+}
 
 /// Start GPT-Live (or the pipeline voice) when the voice is enabled and no local socket is open.
 pub fn ensure_voice(s: &mut State) {
@@ -153,6 +185,7 @@ pub fn toggle_audio(s: &mut State) {
 
 /// Stop the audio only (header Stop, Disconnect). Never ends the control call.
 pub fn stop_voice(s: &mut State) {
+    cancel_listening(s);
     s.manager_ui.audio_requested = false;
     s.manager_ui.live = false;
     s.manager_ui.voice_connecting = false;
@@ -185,9 +218,15 @@ pub fn talk(s: &mut State) {
         sync_status(s);
     }
     if s.manager_ui.muted { toggle_mute(s); }
+    // In pipeline mode talk toggles: while it listens, the same key sends what was said.
+    if s.manager_ui.listening { send_listening(s); ensure_wave_tick(s); return; }
+    if s.manager_ui.mic == Mic::Transcribing { ensure_wave_tick(s); return; }
     if s.manager_ui.speaking || s.manager_ui.phase != "idle" { cancel_turn(s); }
     s.manager_ui.voice_enabled = true;
-    if !s.manager_ui.live { ensure_voice(s); }
+    if !s.manager_ui.live {
+        if s.manager_ui.call.is_some() && s.manager_ui.mode != "live" { open_mic(s); }
+        else { ensure_voice(s); }
+    }
     ensure_wave_tick(s);
 }
 
@@ -224,7 +263,10 @@ fn start_call(s: &mut State, audio: bool) {
         }
     }
     if s.manager_ui.call.is_some() {
-        if audio { start_live(s); }
+        if audio {
+            if s.manager_ui.mode == "live" { start_live(s); }
+            else { open_mic(s); }
+        }
         return;
     }
     s.manager_ui.busy = true;
@@ -235,10 +277,11 @@ fn start_call(s: &mut State, audio: bool) {
         match r {
             Ok(v) => {
                 s.manager_ui.call = v.get("call_id").and_then(Value::as_str).map(str::to_owned);
+                s.manager_ui.mode = v.get("mode").and_then(Value::as_str).unwrap_or("pipeline").to_owned();
                 if audio {
                     s.manager_ui.audio_requested = true;
-                    if v.get("mode").and_then(Value::as_str) == Some("live") { start_live(s); }
-                    else { s.manager_ui.voice_connecting = false; s.manager_ui.listening = true; }
+                    if s.manager_ui.mode == "live" { start_live(s); }
+                    else { s.manager_ui.voice_connecting = false; open_mic(s); }
                 }
             }
             Err(e) => {
@@ -268,6 +311,143 @@ fn start_live(s: &mut State) {
         }
         Err(e) => live_lost(s, e),
     });
+}
+
+/// Open the pipeline microphone: check `GET /api/voice`, then start the Manager's own capture.
+pub fn open_mic(s: &mut State) {
+    if s.manager_ui.call.is_none() || s.manager_ui.live || s.manager_ui.mode == "live" { return; }
+    if matches!(s.manager_ui.mic, Mic::Opening | Mic::Listening | Mic::Transcribing) { return; }
+    // Manager voice preempts dictation and never a recorder.
+    crate::voice::cancel_capture(s, crate::voice::CaptureOwner::Dictation);
+    s.manager_ui.mic = Mic::Checking;
+    s.manager_ui.listening = true;
+    s.manager_ui.notice = None;
+    s.manager_ui.mic_token += 1;
+    let token = s.manager_ui.mic_token;
+    net::send(&s.handle, "GET", "/api/voice", None, move |s: &mut State, r, _| {
+        if token != s.manager_ui.mic_token || s.manager_ui.mic != Mic::Checking { return; }
+        let ready = r.as_ref().ok().is_some_and(|v| matches!(v["stt"]["state"].as_str(), Some("ready" | "loaded")));
+        if ready { launch_mic(s); }
+        else {
+            s.manager_ui.mic = Mic::Off;
+            s.manager_ui.listening = false;
+            s.manager_ui.notice = Some(VOICE_UNAVAILABLE.into());
+            s.model.bump();
+        }
+    });
+}
+
+fn launch_mic(s: &mut State) {
+    s.manager_ui.mic = Mic::Opening;
+    match crate::voice::start_manager_capture(s) {
+        Ok(()) => {
+            s.manager_ui.listening = true;
+            s.manager_ui.notice = None;
+        }
+        Err(e) => {
+            s.manager_ui.mic = Mic::Off;
+            s.manager_ui.listening = false;
+            s.manager_ui.notice = Some(format!("Microphone: {e}"));
+        }
+    }
+    s.model.bump();
+}
+
+/// `manager.send`: stop the pipeline recording, transcribe it, then say it or end the call.
+pub fn send_listening(s: &mut State) {
+    match s.manager_ui.mic {
+        Mic::Listening => {
+            let Some(rec) = crate::voice::take_capture(s, crate::voice::CaptureOwner::Manager) else {
+                cancel_listening(s);
+                return;
+            };
+            let wav = crate::voice::wav(&rec);
+            s.manager_ui.mic = Mic::Transcribing;
+            s.manager_ui.listening = false;
+            s.manager_ui.notice = None;
+            s.manager_ui.mic_token += 1;
+            let token = s.manager_ui.mic_token;
+            if wav.len() <= 44 {
+                s.manager_ui.mic = Mic::Off;
+                s.manager_ui.notice = Some("I didn't catch that.".into());
+                s.model.bump();
+                return;
+            }
+            net::send_bytes(&s.handle, "POST", "/api/voice/transcribe".to_owned(), "audio/wav", wav, move |s: &mut State, r, _| {
+                if token != s.manager_ui.mic_token || s.manager_ui.mic != Mic::Transcribing { return; }
+                s.manager_ui.mic = Mic::Off;
+                match r {
+                    Ok(v) => {
+                        let text = v.get("text").and_then(Value::as_str).unwrap_or_default().trim().to_owned();
+                        if text.is_empty() {
+                            s.manager_ui.notice = Some("I didn't catch that.".into());
+                        } else if ends_call(&text) {
+                            stop_call(s);
+                        } else {
+                            say_text(s, text, "speech");
+                        }
+                    }
+                    Err(e) => {
+                        s.manager_ui.mic = Mic::Off;
+                        s.manager_ui.error = Some(format!("Transcription failed: {e}"));
+                    }
+                }
+                s.model.bump();
+            });
+        }
+        Mic::Checking | Mic::Opening => cancel_listening(s),
+        _ => {}
+    }
+    s.model.bump();
+}
+
+/// Drop the pipeline recording; nothing is sent. The call stays open.
+pub fn cancel_listening(s: &mut State) {
+    if s.manager_ui.mic == Mic::Off { return; }
+    crate::voice::cancel_capture(s, crate::voice::CaptureOwner::Manager);
+    s.manager_ui.mic = Mic::Off;
+    s.manager_ui.listening = false;
+    s.manager_ui.mic_token += 1;
+    s.model.bump();
+}
+
+/// End the control call (the spoken End, `/manager stop`), locally and in Core.
+pub fn stop_call(s: &mut State) {
+    let stream = s.stream_id.clone();
+    cancel_listening(s);
+    s.manager_ui.sending = false;
+    s.manager_ui.speaking = false;
+    s.manager_ui.speech_q.clear();
+    s.manager_ui.audio_requested = false;
+    s.manager_ui.live = false;
+    s.manager_ui.voice_connecting = false;
+    s.manager_ui.muted = false;
+    s.manager_ui.listening = false;
+    s.manager_ui.call = None;
+    s.manager_ui.phase = "idle".into();
+    s.manager_ui.error = None;
+    crate::manager_live::stop();
+    crate::voice::stop_speaking(s);
+    if let Some(stream) = stream {
+        net::send(&s.handle, "POST", "/api/manager/stop", Some(json!({"stream_id": stream})), |_: &mut State, _, _| {});
+    }
+    s.model.bump();
+}
+
+/// A spoken "that's all" ends the call, like the End button and the stop key (the TUI's list).
+pub fn ends_call(text: &str) -> bool {
+    let words: String = text
+        .to_lowercase()
+        .replace(['\'', '\u{2019}'], "")
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    matches!(words.as_str(),
+        "thats all" | "that is all" | "thats all for now" | "that is all for now"
+        | "end the call" | "hang up" | "goodbye" | "bye")
 }
 
 /// The socket and both devices are open.
@@ -361,6 +541,12 @@ fn wave_tick(s: &mut State) {
 /// Send the typed line: the first one starts a control call with `audio: false`, after consent if Core asks.
 pub fn say(s: &mut State) {
     let text = s.manager_ui.field.text.trim().to_owned();
+    say_text(s, text, "typed");
+}
+
+/// One utterance, typed or the transcript of speech: the first line starts a control call quietly.
+fn say_text(s: &mut State, text: String, source: &'static str) {
+    let text = text.trim().to_owned();
     if text.is_empty() || s.manager_ui.busy { return; }
     if let Some(why) = blocker(s) { s.manager_ui.error = Some(why.into()); return; }
     let Some(stream) = s.stream_id.clone() else { s.manager_ui.error = Some("Core is not connected: the Manager is unavailable.".into()); return; };
@@ -370,15 +556,19 @@ pub fn say(s: &mut State) {
         }
     }
     if s.manager_ui.consent.is_some() {
+        s.manager_ui.sending = false;
         s.manager_ui.waiting_text = Some(text);
+        s.manager_ui.waiting_source = source;
         s.manager_ui.field.clear();
         return;
     }
     s.manager_ui.field.clear();
     s.manager_ui.error = None;
+    s.manager_ui.notice = None;
+    s.manager_ui.sending = source == "speech";
     s.manager_ui.caption = text.clone();
     s.manager_ui.caption_user = true;
-    if s.manager_ui.call.is_some() { post_say(s, stream, text); return; }
+    if s.manager_ui.call.is_some() { post_say(s, stream, text, source); return; }
     s.manager_ui.busy = true;
     let body = json!({"stream_id": stream, "client_id": client_id(s), "audio": false});
     net::send(&s.handle, "POST", "/api/manager/start", Some(body), move |s: &mut State, r, _| {
@@ -386,15 +576,17 @@ pub fn say(s: &mut State) {
         match r {
             Ok(v) => {
                 s.manager_ui.call = v.get("call_id").and_then(Value::as_str).map(str::to_owned);
-                post_say(s, stream, text);
+                if let Some(mode) = v.get("mode").and_then(Value::as_str) { s.manager_ui.mode = mode.to_owned(); }
+                post_say(s, stream, text, source);
             }
-            Err(e) => { s.manager_ui.error = Some(e); s.manager_ui.field = TextEdit::new(text); }
+            Err(e) => { s.manager_ui.sending = false; s.manager_ui.error = Some(e); if source == "typed" { s.manager_ui.field = TextEdit::new(text); } }
         }
     });
 }
 
-fn post_say(s: &mut State, stream: String, text: String) {
-    net::send(&s.handle, "POST", "/api/manager/say", Some(json!({"stream_id": stream, "text": text, "source": "typed"})), |s: &mut State, r, _| {
+fn post_say(s: &mut State, stream: String, text: String, source: &'static str) {
+    net::send(&s.handle, "POST", "/api/manager/say", Some(json!({"stream_id": stream, "text": text, "source": source})), |s: &mut State, r, _| {
+        s.manager_ui.sending = false;
         if let Err(e) = r { s.manager_ui.error = Some(e); }
     });
 }
@@ -403,6 +595,8 @@ fn post_say(s: &mut State, stream: String, text: String) {
 pub fn consent_answer(s: &mut State, accept: bool) {
     let Some(c) = s.manager_ui.consent.take() else { return };
     let text = s.manager_ui.waiting_text.take();
+    let source = s.manager_ui.waiting_source;
+    s.manager_ui.waiting_source = "typed";
     if !accept { return; }
     let mut body = json!({"accept": true, "version": c["version"].clone()});
     if c["provider"].as_str() == Some("codex") { body["provider"] = json!("codex"); }
@@ -413,8 +607,7 @@ pub fn consent_answer(s: &mut State, accept: bool) {
                 s.manager_ui.pending_audio = false;
                 start_call(s, true);
             } else if let Some(t) = text {
-                s.manager_ui.field = TextEdit::new(t);
-                say(s);
+                say_text(s, t, source);
             }
         }
         Err(e) => s.manager_ui.error = Some(e),
@@ -532,7 +725,7 @@ pub fn command(s: &mut State, id: &str, tx: &mut Tx) -> bool {
             tx.scroll_to_y("manager-details", next);
             true
         }
-        "manager.field_send" => { say(s); true }
+        "manager.field_send" => { if s.manager_ui.listening { send_listening(s); } else { say(s); } true }
         "manager.card_mic" => { talk(s); true }
         "manager.header" => { toggle(s); true }
         "manager.card_dismiss" => { dismiss_card(s); true }
@@ -567,6 +760,15 @@ mod tests {
         assert_eq!(wave_mode(true, false, false, false, false, "idle", true), WaveMode::Settling);
         // A muted microphone is never Listening, even if the last listening flag says so.
         assert_eq!(wave_mode(true, false, true, true, false, "idle", true), WaveMode::Muted);
+    }
+
+    #[test]
+    fn spoken_end_phrases_match_the_tui_list() {
+        for phrase in ["that's all", "That is all for now", "end the call", "hang up", "Goodbye", "bye"] {
+            assert!(ends_call(phrase), "{phrase}");
+        }
+        assert!(!ends_call("that's all right, keep going"));
+        assert!(!ends_call(""));
     }
 
     #[test]
