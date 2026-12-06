@@ -72,11 +72,14 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::commands::turn_picker_dialog(s, k, t, &mut layer);
     crate::projects_overview::dialog(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
+    crate::context_detail::dialog(s, k, t, &mut layer);
+    crate::learn::dialog(s, k, t, &mut layer);
     crate::inspector_ui::dialog(s, k, t, &mut layer);
     crate::settings::dialog(s, k, t, h, &mut layer);
     crate::manager_ui::stage(s, k, t, (w, h), &mut layer);
     crate::recorder_ui::stage(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, h), &mut layer);
+    crate::timeline_menu::view(s, t, (w, h), &mut layer);
     crate::panes::file_menu_view(s, t, (w, h), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     crate::panes::file_dialogs(s, k, t, &mut layer);
@@ -91,6 +94,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if let Some(stage) = crate::connect_ui::stage(s, t, w, h) { layer.push(stage); }
     if let Some(splash) = crate::splash::view(s, t, w, h) { layer.push(splash); }
     crate::usage_ui::dialog(s, k, t, &mut layer);
+    crate::btw::dialog(s, k, t, &mut layer);
+    crate::automations::dialog(s, k, t, &mut layer);
     dialogs_enter_with_scale(&mut layer, reduced);
     rune_kit::root(base, layer).on_key_preview(app::ptt_key_down).on_key_up(app::ptt_key_up)
 }
@@ -305,7 +310,8 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let m = &s.model;
     let minute = (s.now / 60.0) as i64;
     let hovered_open = s.rail_hover.open.clone();
-    let mut rail_body = memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark, s.centre, hovered_open.clone()), || {
+    let usage_open = s.usage_hover.open;
+    let mut rail_body = memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark, s.centre, hovered_open.clone(), usage_open), || {
         let marks = m.project_marks();
         let mut tiles = col().w_full().pb(8.0);
         let order: Vec<String> = m.ordered_projects().iter().map(|p| p.id.clone()).collect();
@@ -362,14 +368,27 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
             tile = crate::rail_hover::wrap_tile(s, &p.id, &p.name, counts, tile, k, t, &mut tile_layer);
             tiles = tiles.child(tile);
         }
-        let foot = |i: &'static Icon, label: &str, cmd: &'static str, on: bool| {
-            el().key(label.to_owned()).w_full().h(36.0).center().fill(if on { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
-                .role("button").label(label.to_owned()).help(label.to_owned())
+        let foot = |i: &'static Icon, label: &str, cmd: &'static str, on: bool, with_help: bool| {
+            let mut b = el().key(label.to_owned()).w_full().h(36.0).center().fill(if on { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+                .role("button").label(label.to_owned())
                 .press_scale(0.97)
                 .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
                 .child(glyph(i, 16.0, if on { t.text } else { t.muted }))
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx))
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx));
+            if with_help { b = b.help(label.to_owned()); }
+            b
         };
+        let mut usage_btn = foot(&ic::GAUGE, "Provider usage", "app.usage", false, false)
+            .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
+                if inside {
+                    crate::rail_hover::load_usage_snapshot(s);
+                    s.usage_hover.enter(tx);
+                } else {
+                    s.usage_hover.leave();
+                }
+            });
+        let mut usage_layer = Vec::new();
+        usage_btn = crate::rail_hover::wrap_usage(s, usage_btn, k, t, &mut usage_layer);
         col().w(RAIL_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
             .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true)
                 .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -378,9 +397,9 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                     } else { crate::commands::dispatch_context_key(s, "sidebar.projects", ev, tx) }
                 }).child(tiles))
             .child(col().key("foot").w_full().pb(8.0)
-                .child(foot(&ic::GAUGE, "Provider usage", "app.usage", false))
-                .child(foot(&ic::PLUS, "Add project", "project.add", false))
-                .child(foot(&ic::SETTINGS, "Settings", "app.settings", s.centre == app::Centre::Settings)))
+                .child(usage_btn)
+                .child(foot(&ic::PLUS, "Add project", "project.add", false, true))
+                .child(foot(&ic::SETTINGS, "Settings", "app.settings", s.centre == app::Centre::Settings, true)))
     });
     if let Some(pid) = hovered_open {
         if let Some(p) = m.projects.get(&pid) {
@@ -389,6 +408,11 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
             dummy = crate::rail_hover::wrap_tile(s, &p.id, &p.name, counts, dummy, k, t, layer);
             let _ = dummy;
         }
+    }
+    if usage_open {
+        let mut dummy = el().size(0.0, 0.0);
+        dummy = crate::rail_hover::wrap_usage(s, dummy, k, t, layer);
+        let _ = dummy;
     }
     let _ = &mut rail_body;
     rail_body
@@ -409,7 +433,26 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let m = &s.model;
     let minute = (s.now / 60.0) as i64;
     let sel = m.selected().map(str::to_owned);
-    memo("sessions", (m.version, s.project.clone(), sel.clone(), s.show_archived, s.phone.all_projects, minute, s.worktrees.len(), dark), || {
+    let q_text = s.sidebar_query.text.clone();
+    let filter_input = rune_kit::TextInput::new(&s.sidebar_query).plain().placeholder("Filter titles…").label("Filter session titles").text_style(BASE)
+        .on_edit(|s: &mut State| &mut s.sidebar_query)
+        .on_change(|s: &mut State, _| s.model.bump())
+        .build(k).key("sidebar-filter-input").grow(1.0).min_w(0.0);
+    let filter_bar = row().key("sidebar-filter").w_full().h(30.0).px(8.0).gap(6.0).center_y().radius(3.0)
+        .fill(t.panel).border(1.0, t.border.alpha(0.6))
+        .child(glyph(&ic::SEARCH, 14.0, t.muted))
+        .child(filter_input);
+    let body = memo("sessions", (m.version, s.project.clone(), sel.clone(), s.show_archived, s.phone.all_projects, minute, s.worktrees.len(), dark, q_text.clone()), || {
+        let scope_chip = |label: &'static str, key: &'static str, on: bool, target_all: bool| {
+            el().key(key).h(24.0).px(8.0).center().radius(3.0)
+                .fill(if on { t.row_selected } else { rune::Color::TRANSPARENT })
+                .hover_fill(t.hover).role("button").label(label).focus_selected(on)
+                .child(text(label).font(META).color(if on { t.text } else { t.muted }))
+                .on_press(move |s: &mut State| { s.phone.all_projects = target_all; s.model.bump(); })
+        };
+        let scope_bar = row().key("sessions-scope").w_full().gap(4.0).center_y()
+            .child(scope_chip("Project", "chip-project", !s.phone.all_projects, false))
+            .child(scope_chip("All projects", "chip-all-projects", s.phone.all_projects, true));
         let new_row = row().key("new").w_full().h(32.0).px(10.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover)
             .role("button").label("New session")
             .child(glyph(&ic::PLUS, 16.0, t.muted))
@@ -422,26 +465,29 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             .child(text("⌘K").font(META).color(t.muted))
             .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::open_switcher(s, tx));
         let head = col().key("head").w_full().px(12.0).py(8.0).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-            .child(new_row).child(search);
+            .child(scope_bar).child(new_row).child(search);
 
         let mut list = col().w_full().pb(8.0);
+        let q_lower = q_text.trim().to_lowercase();
+        let matches_query = |ses: &Session| q_lower.is_empty() || ses.title.to_lowercase().contains(&q_lower);
         // "Sessions shown · all projects" groups by project as NSH's sidebar does; one project is a flat list.
-        let scoped: Vec<(&str, String, Vec<&crate::model::Session>)> = if s.phone.all_projects {
+        let scoped: Vec<(&str, String, Vec<&crate::model::Session>)> = if s.phone.all_projects || !q_lower.is_empty() {
             m.ordered_projects().into_iter().map(|p| {
                 let roots = m.roots_of(&p.id, s.show_archived).into_iter()
-                    .filter(|session| m.automation_run_listed(session, s.show_automation_runs)).collect();
+                    .filter(|session| m.automation_run_listed(session, s.show_automation_runs) && matches_query(session)).collect();
                 (p.id.as_str(), p.name.clone(), roots)
             }).filter(|(_, _, roots): &(&str, String, Vec<&crate::model::Session>)| !roots.is_empty()).collect()
         } else {
             let roots: Vec<&crate::model::Session> = s.project.as_deref().map(|p| m.roots_of(p, s.show_archived)).unwrap_or_default().into_iter()
-                .filter(|session| m.automation_run_listed(session, s.show_automation_runs)).collect();
+                .filter(|session| m.automation_run_listed(session, s.show_automation_runs) && matches_query(session)).collect();
             if roots.is_empty() { Vec::new() } else { vec![(s.project.as_deref().unwrap_or_default(), String::new(), roots)] }
         };
         if scoped.is_empty() {
-            list = list.child(text(if s.show_archived { "No archived sessions" } else { "No sessions yet" }).font(BASE).color(t.muted).key("empty").padding(16.0));
+            let msg = if !q_lower.is_empty() { "No matching sessions" } else if s.show_archived { "No archived sessions" } else { "No sessions yet" };
+            list = list.child(text(msg).font(BASE).color(t.muted).key("empty").padding(16.0));
         }
         for (pid, name, roots) in scoped {
-            if s.phone.all_projects {
+            if s.phone.all_projects || !q_lower.is_empty() {
                 list = list.child(row().key(format!("h-{pid}")).w_full().px(14.0).pt(10.0).pb(4.0).gap(6.0).center_y()
                     .child(text(name).font(META).color(t.muted).truncate().grow(1.0))
                     .child(text(roots.len().to_string()).font(META).color(t.faint)));
@@ -467,7 +513,10 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "sidebar.sessions", ev, tx))
                 .child(list).scroll_bar_styled(crate::theme::scroll_style(t)))
             .child(foot)
-    })
+    });
+    col().w_full().h_full()
+        .child(col().w_full().px(12.0).pt(8.0).child(filter_bar))
+        .child(body.grow(1.0).min_h(0.0))
 }
 
 fn status_slot(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
@@ -899,7 +948,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
             // The starting context opens the session, before its first turn.
             if let Some(st) = v.starting.as_ref().filter(|_| !v.more) {
                 let window = m.sessions.get(&v.session_id).and_then(|x| s.catalog.get(&x.model)).map_or(0, |c| c.context);
-                c = c.child(memo(format!("{scope}starting"), (m.version, s.ui_version, window, dark), || pickers::starting_card(s, st, window, t)).key("starting"));
+                c = c.child(memo(format!("{scope}starting"), (m.version, s.ui_version, window, dark), || pickers::starting_card(s, &v.session_id, st, window, t)).key("starting"));
             }
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             if rows.is_empty() && v.error.is_none() {
@@ -964,7 +1013,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
     let rail = crate::timeline_rail::view(s, &scroll_key, &scroll_key, &rail_users, t);
     let bar = if rail.is_none() { crate::timeline_rail::bar(s, &scroll_key, t) } else { None };
     let scroller = col().key(scroll_key).w_full().grow(1.0).shrink().min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: true }).scroll_edge_fade(12.0).focusable(true)
+        .scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().scroll_edge_fade(12.0).focusable(true)
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "timeline", ev, tx))
         .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
             let tops = s.sticky_viewport_tops.insert(viewport_key.clone(), y) == Some(y);
@@ -1017,8 +1066,25 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
             let fold_key = turn.clone();
             let cursor_fold = turn.clone();
             let toggle_fold = move |s: &mut State| { if !s.folded.remove(&fold_key) { s.folded.insert(fold_key.clone()); } };
+            let copy_text = body.clone();
+            let focus = crate::timeline_menu::Focus::user(copy_text.clone(), turn.clone());
+            let copy_key = (*key).to_owned();
+            let copy_button = {
+                let text = copy_text.clone();
+                el().key(format!("user-copy:{copy_key}")).size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover)
+                    .role("button").label("Copy message").help("Copy message")
+                    .child(glyph(&ic::COPY, 12.0, t.faint))
+                    .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(text.clone()))
+            };
+            let menu_items = vec![
+                crate::timeline_menu::Item::new("Copy message", crate::timeline_menu::Action::Copy(copy_text.clone())),
+                crate::timeline_menu::Item::new(if folded.is_some() { "Show message" } else { "Fold message" },
+                    crate::timeline_menu::Action::Fold(turn.clone())),
+            ];
             if let Some(summary) = folded {
                 let line = if body.is_empty() { pasted.join(" ") } else { fmt::first_line(body).to_owned() };
+                let focus = focus.clone();
+                let menu = menu_items.clone();
                 return col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0)
                     .child(row().w_full().min_h(36.0).px(16.0).gap(8.0).center_y().radius(3.0).fill(t.band).hover_fill(t.hover)
                         .role("button").label(format!("{meta} folded, show"))
@@ -1026,7 +1092,12 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                         .child(text(line).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
                         .child(text(summary.clone()).font(META).color(t.muted))
                         .child(text(meta.clone()).font(META).color(t.muted))
-                        .on_press(toggle_fold));
+                        .on_press(toggle_fold))
+                    .focusable(true)
+                    .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| if on { s.row_focus = Some(focus.clone()); })
+                    .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
+                        crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
+                    });
             }
             let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
             if !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
@@ -1041,23 +1112,36 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
             let fold = el().size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Fold message").help("Fold message").key(format!("fold:{turn}"))
                 .child(glyph(&ic::CHEVRON_DOWN, 12.0, t.faint)).on_press(toggle_fold);
             let row_key = (*key).to_owned();
+            let focus_for_row = focus.clone();
             col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0).focusable(true)
                 .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| {
+                    if on { s.row_focus = Some(focus_for_row.clone()); }
                     if on { if let Some(id) = s.model.selected().map(str::to_owned) {
                         s.turn_cursor.insert(id.clone(), row_key.clone());
                         s.fold_cursor.insert(id, cursor_fold.clone());
                     } }
                 })
                 .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "turn", ev, tx))
+                .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
+                    crate::timeline_menu::open(s, menu_items.clone(), (p.x, p.y));
+                })
                 .child(row().w_full().px(16.0).py(10.0).gap(12.0).items_start().fill(t.band).border_sides([0.0, 0.0, 0.0, 2.0], t.border_strong)
                     .child(content)
-                    .child(row().gap(4.0).center_y().child(text(meta.clone()).font(META).color(t.muted)).child(fold)))
+                    .child(row().gap(4.0).center_y().child(text(meta.clone()).font(META).color(t.muted)).child(copy_button).child(fold)))
         }
         Row::Notice { text: body, .. } => row().w_full().px(16.0).py(6.0).gap(8.0)
             .child(text("ⓘ").font(BASE).color(t.info))
             .child(text(fmt::preview(fmt::first_line(body), 200)).font(BASE).color(t.muted).truncate().shrink().min_w(0.0)),
         Row::Text { text: body, live, .. } => {
-            col().w_full().px(16.0).py(6.0).child(assistant_markdown(body, *live, dark, k, t))
+            let focus = crate::timeline_menu::Focus::assistant((*body).to_owned());
+            let menu = vec![crate::timeline_menu::Item::new("Copy message", crate::timeline_menu::Action::Copy((*body).to_owned()))];
+            col().w_full().px(16.0).py(6.0)
+                .focusable(true)
+                .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| if on { s.row_focus = Some(focus.clone()); })
+                .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
+                    crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
+                })
+                .child(assistant_markdown(body, *live, dark, k, t))
         }
         Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
         Row::Activity { key, items, running, summary, .. } => activity(s, key, items, *running, summary, k, t),
@@ -1100,6 +1184,43 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
             }
             col().w_full().px(16.0).py(4.0).child(card)
         }
+        Row::Handoff { key, from, summary, time, origin } => {
+            let open_key = format!("handoff:{key}");
+            let expanded = s.toggled.contains(&open_key);
+            let name = origin.as_ref().and_then(|id| s.model.sessions.get(id))
+                .filter(|ses| !ses.title.is_empty())
+                .map_or_else(|| from.clone(), |ses| format!("“{}”", ses.title));
+            let mut lines: Vec<String> = summary.lines()
+                .map(|l| l.trim_start_matches('#').trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect();
+            if !expanded { lines.truncate(3); }
+            let toggle = open_key.clone();
+            let mut card = col().key(format!("handoff:{key}")).w_full().gap(4.0).padding(12.0).radius(4.0).fill(t.raised)
+                .on_press(move |s: &mut State| s.toggle(&toggle));
+            card = card.child(row().w_full().gap(12.0).center_y()
+                .child(text(format!("Continued from {name}")).font(BASE_MED).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+                .child(text(["handoff".to_owned(), time.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")).font(META).color(t.muted)));
+            let preview = lines.join("\n");
+            if !preview.is_empty() {
+                card = card.child(text(preview).font(BASE).color(t.text).wrap().selectable(true).key("handoff-preview"));
+            }
+            let mut actions = row().w_full().gap(12.0);
+            actions = actions.child(el().key("handoff-show-all").role("button").label(if expanded { "Show less" } else { "Show all" })
+                .child(text(if expanded { "Show less" } else { "Show all" }).font(META).color(t.muted)).on_press({
+                    let key = open_key.clone();
+                    move |s: &mut State| s.toggle(&key)
+                }));
+            if origin.is_some() {
+                actions = actions.child(el().key("handoff-open-original").role("button").label("Open the original session")
+                    .child(text("Open the original session").font(META).color(t.secondary))
+                    .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.open_origin", tx)));
+            }
+            card.child(actions)
+        }
+        Row::Compacting { text: message, .. } => row().w_full().px(16.0).py(6.0).gap(8.0).center_y().key("compacting-row")
+            .child(Spinner::new().size(11.0).color(t.accent).build(k))
+            .child(text(message.clone()).font(BASE).color(t.secondary).key("compacting-text")),
         Row::Diag { text: d, tone, .. } => {
             let c = match tone { rows::Tone::Error => t.error, rows::Tone::Warning => t.warning, rows::Tone::Info => t.info };
             let message = diag_with_child_title(&s.model, d);
@@ -1107,14 +1228,35 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                 .child(text("diagnostic").font(META).color(c).pt(2.0))
                 .child(text(message).font(BASE).color(t.secondary).wrap().shrink().min_w(0.0).selectable(true))
         }
-        Row::Older { loading, .. } => row().w_full().px(16.0).pb(10.0).justify_center()
+        Row::Older { loading, .. } => row().w_full().px(16.0).pb(10.0).justify_center().no_scroll_anchor()
             .child(if *loading { text("Loading older messages…").font(META).color(t.muted) } else {
                 el().key("load-older").h(28.0).px(12.0).center().radius(3.0).border(1.0, t.border).hover_fill(t.hover).role("button").label("Load older messages")
                     .child(text("Load older messages").font(BASE).color(t.secondary))
                     .on_press(|s: &mut State| app::load_older(s))
             }),
-        Row::Footer { text: f, .. } => row().w_full().px(16.0).pt(4.0).pb(8.0).justify_end()
-            .child(text(footer_shown(f)).font(META).color(t.secondary).truncate()),
+        Row::Footer { text: f, copy, copy_all, .. } => {
+            let (turn_copy, all_copy) = (copy.clone(), copy_all.clone());
+            let enabled = !copy.is_empty();
+            let button = |label: &str, key: &str, copy: String, enabled: bool| {
+                let mut b = el().key(key.to_owned()).h(24.0).px(6.0).center().radius(3.0)
+                    .role("button").label(label.to_owned()).opacity(if enabled { 1.0 } else { 0.5 })
+                    .child(text(label.to_owned()).font(META).color(t.secondary));
+                if enabled { b = b.hover_fill(t.hover).on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(copy.clone())); }
+                b
+            };
+            let menu = vec![
+                crate::timeline_menu::Item::new("Copy turn reply", crate::timeline_menu::Action::Copy(turn_copy)),
+                crate::timeline_menu::Item::new("Copy all turn", crate::timeline_menu::Action::CopyAll(all_copy)),
+            ];
+            row().w_full().px(16.0).pt(4.0).pb(8.0).gap(8.0).center_y()
+                .child(button("Copy", "turn-copy", copy.clone(), enabled))
+                .child(button("Copy all", "turn-copy-all", copy_all.clone(), !copy_all.is_empty()))
+                .child(el().grow(1.0))
+                .child(text(footer_shown(f)).font(META).color(t.secondary).truncate())
+                .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
+                    crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
+                })
+        }
     }
 }
 
@@ -1147,9 +1289,14 @@ pub(crate) fn assistant_markdown(body: &str, live: bool, dark: bool, k: &Kit, t:
         .selectable(true)
         .wrap_code(true)
         .streaming(live)
+        .on_link_tx(|s: &mut State, url, tx: &mut Tx| crate::markdown_links::open_link(s, tx, url))
         .code_frame(move |card, c| {
             let source = c.source.to_owned();
+            let focus_source = source.clone();
             let language = c.language.unwrap_or_default().to_owned();
+            let card = card.focusable(true).on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| {
+                if on { s.row_focus = Some(crate::timeline_menu::Focus::code(focus_source.clone())); }
+            });
             col().w_full().my(4.0).gap(2.0)
                 .child(row().w_full().h(24.0).gap(6.0).center_y()
                     .child(text(language).font(META).color(tt.muted).grow(1.0).truncate().shrink().min_w(0.0))
@@ -1226,6 +1373,107 @@ fn verb_icon(name: &str) -> &'static Icon {
     }
 }
 
+fn detail_lines(value: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = value.split('\n').collect();
+    if lines.last() == Some(&"") { lines.pop(); }
+    lines
+}
+
+/// The code from a bash result's `[exit code N]` status line (after an optional cwd line).
+fn bash_exit(output: &str) -> Option<i32> {
+    output.lines().take(2).find_map(|line| {
+        line.strip_prefix("[exit code ").and_then(|rest| rest.strip_suffix(']')).and_then(|n| n.parse().ok())
+    })
+}
+
+/// Added and removed line counts, from the result's exact diff or the call's arguments (NSH's `diffCounts`).
+fn diff_counts(name: &str, args: &str, diff: Option<&str>) -> Option<(usize, usize)> {
+    if let Some(d) = diff {
+        let (mut add, mut del) = (0, 0);
+        for line in d.lines() {
+            if line.starts_with('+') && !line.starts_with("+++") { add += 1; }
+            else if line.starts_with('-') && !line.starts_with("---") { del += 1; }
+        }
+        return Some((add, del));
+    }
+    let v: Value = serde_json::from_str(args).ok()?;
+    if let Some(lines) = v.get("lines").and_then(Value::as_array) {
+        let mut add = 0;
+        let mut del = 0;
+        for r in lines {
+            add += detail_lines(r.get("text").and_then(Value::as_str).unwrap_or_default()).len();
+            let (start, end) = (r.get("start").and_then(Value::as_i64).unwrap_or(0), r.get("end").and_then(Value::as_i64).unwrap_or(0));
+            del += (end - start + 1).max(0) as usize;
+        }
+        return Some((add, del));
+    }
+    if let Some(patch) = v.get("patch").and_then(Value::as_str) {
+        let (mut add, mut del) = (0, 0);
+        for line in patch.lines() {
+            if line.starts_with('+') && !line.starts_with("+++") { add += 1; }
+            else if line.starts_with('-') && !line.starts_with("---") { del += 1; }
+        }
+        return Some((add, del));
+    }
+    if name == "write" {
+        return Some((detail_lines(v.get("content").and_then(Value::as_str).unwrap_or_default()).len(), 0));
+    }
+    let old = v.get("old_string").or_else(|| v.get("old")).and_then(Value::as_str).unwrap_or_default();
+    let new = v.get("new_string").or_else(|| v.get("new")).and_then(Value::as_str).unwrap_or_default();
+    if old.is_empty() && new.is_empty() { None } else { Some((detail_lines(new).len(), detail_lines(old).len())) }
+}
+
+/// A diff made from a call that has no result diff yet: edit lines, a patch, old/new, or a written file.
+fn synthesized_diff(name: &str, args: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(args).ok()?;
+    let mut out = String::new();
+    let mut push = |line: String| { out.push_str(&line); out.push('\n'); };
+    if name == "write" {
+        push(format!("+ {}", v.get("path").and_then(Value::as_str).unwrap_or_default()));
+        for line in detail_lines(v.get("content").and_then(Value::as_str).unwrap_or_default()) { push(format!("+{line}")); }
+        return Some(out);
+    }
+    if let Some(lines) = v.get("lines").and_then(Value::as_array) {
+        for r in lines {
+            let (start, end) = (r.get("start").and_then(Value::as_i64).unwrap_or(0), r.get("end").and_then(Value::as_i64).unwrap_or(0));
+            push(format!("@@ {start}-{end}"));
+            for line in detail_lines(r.get("text").and_then(Value::as_str).unwrap_or_default()) { push(format!("+{line}")); }
+        }
+        return Some(out);
+    }
+    if let Some(patch) = v.get("patch").and_then(Value::as_str) {
+        return Some(patch.to_owned());
+    }
+    let old = v.get("old_string").or_else(|| v.get("old")).and_then(Value::as_str).unwrap_or_default();
+    let new = v.get("new_string").or_else(|| v.get("new")).and_then(Value::as_str).unwrap_or_default();
+    if old.is_empty() && new.is_empty() { return None; }
+    push(format!("@@ {}", v.get("path").and_then(Value::as_str).unwrap_or_default()));
+    for line in detail_lines(old) { push(format!("-{line}")); }
+    for line in detail_lines(new) { push(format!("+{line}")); }
+    Some(out)
+}
+
+/// The one-line result summary NSH shows after a tool's argument: line counts, edit deltas, questions, media.
+fn tool_summary(name: &str, args: &str, output: Option<&str>, diff: Option<&str>, state: ToolState, media: usize) -> String {
+    if state == ToolState::Error { return String::new(); }
+    let v: Value = serde_json::from_str(args).unwrap_or(Value::Null);
+    let mut summary = match name {
+        "edit" | "patch" => diff_counts(name, args, diff).map(|(a, d)| format!("+{a} −{d}")).unwrap_or_default(),
+        "write" => {
+            let n = detail_lines(v.get("content").and_then(Value::as_str).unwrap_or_default()).len();
+            if n > 0 { format!("+{n}") } else { String::new() }
+        }
+        "read" => output.map(|o| { let n = detail_lines(o).len(); format!("{n} line{}", if n == 1 { "" } else { "s" }) }).unwrap_or_default(),
+        "ask" => if v.get("questions").and_then(Value::as_array).is_some_and(|q| !q.is_empty()) { "question".into() } else { String::new() },
+        _ => String::new(),
+    };
+    if media > 0 {
+        let m = format!("{media} image{}", if media == 1 { "" } else { "s" });
+        summary = if summary.is_empty() { m } else { format!("{summary} · {m}") };
+    }
+    summary
+}
+
 fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
     let open = s.open_tools.contains(&tool.key) != (s.detail == "high");
     let mark = match tool.state {
@@ -1234,15 +1482,32 @@ fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
         ToolState::Done => glyph(verb_icon(tool.name), 12.0, t.muted),
     };
     let arg = rows::tool_arg(tool.name, tool.args);
+    let summary = tool_summary(tool.name, tool.args, tool.output, tool.diff, tool.state, tool.media.len());
     let key = tool.key.clone();
+    let focus = crate::timeline_menu::Focus::tool(tool.args.to_owned(), tool.output.unwrap_or_default().to_owned());
+    let mut menu = vec![crate::timeline_menu::Item::new("Copy tool input", crate::timeline_menu::Action::Copy(tool.args.to_owned()))];
+    if let Some(out) = tool.output.filter(|o| !o.is_empty()) {
+        menu.push(crate::timeline_menu::Item::new("Copy tool output", crate::timeline_menu::Action::Copy(out.to_owned())));
+    }
     let mut head = row().key(format!("{}:toggle", tool.key)).w_full().min_h(24.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("{} {}", tool.name, match tool.state { ToolState::Running => "running", ToolState::Error => "failed", ToolState::Done => "done" }))
         .child(el().w(16.0).mr(4.0).center().child(mark))
         .child(text(rows::verb(tool.name)).font(BASE).color(t.secondary));
     if !arg.is_empty() { head = head.child(el().w(8.0)).child(text(arg).font(ARG).color(t.secondary).truncate_middle().shrink().min_w(0.0)); }
-    if tool.state == ToolState::Error { head = head.child(el().grow(1.0)).child(text("failed").font(MONO).color(t.muted).pr(8.0)); }
+    if !summary.is_empty() { head = head.child(el().w(8.0)).child(text(summary).font(META).color(t.secondary)); }
+    if tool.name == "bash" && tool.state != ToolState::Error
+        && let Some(code) = tool.output.and_then(|o| bash_exit(o)).filter(|code| *code != 0)
+    {
+        head = head.child(el().grow(1.0)).child(text(format!("exit {code}")).font(MONO).color(t.error).pr(8.0));
+    } else if tool.state == ToolState::Error {
+        head = head.child(el().grow(1.0)).child(text("failed").font(MONO).color(t.muted).pr(8.0));
+    }
     let head = head.on_press(move |s: &mut State| { if !s.open_tools.remove(&key) { s.open_tools.insert(key.clone()); } })
         .focusable(true)
+        .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| if on { s.row_focus = Some(focus.clone()); })
+        .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
+            crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
+        })
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "tool", ev, tx));
     let mut c = col().w_full().child(head);
     if open {
@@ -1257,18 +1522,26 @@ fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
             let body = serde_json::to_string_pretty(&serde_json::json!({"arguments": tool.args, "output": tool.output.unwrap_or_default()})).unwrap_or_default();
             return c.child(detail.child(text(clip(&body, 40_000)).font(MONO).color(t.secondary).wrap().selectable(true)));
         }
-        if tool.name == "bash" {
+        let is_edit = matches!(tool.name, "edit" | "patch" | "write");
+        if tool.name == "bash" || tool.name == "code" || tool.name == "fork" {
+            let src = match tool.name { "bash" => "command", "code" => "code", _ => "prompt" };
             let v: Value = serde_json::from_str(tool.args).unwrap_or(Value::Null);
-            let cmd = v.get("command").and_then(Value::as_str).unwrap_or_default();
-            detail = detail.child(text(format!("$ {cmd}")).font(MONO).color(t.text).wrap().selectable(true));
-        } else if tool.diff.is_none() {
-            detail = detail.child(text(clip(&pretty(tool.args), 4000)).font(MONO).color(t.secondary).wrap().selectable(true));
+            let source_text = v.get(src).and_then(Value::as_str).unwrap_or_default();
+            let lines = detail_lines(source_text);
+            for (i, line) in lines.iter().take(2).enumerate() {
+                let prefix = if i == 0 && tool.name == "bash" { "$ " } else { "  " };
+                let more = if i + 1 == 2 && lines.len() > 2 { " …" } else { "" };
+                detail = detail.child(text(format!("{prefix}{line}{more}")).font(MONO).color(t.text).wrap().selectable(true));
+            }
         }
         if let Some(d) = tool.diff { detail = detail.child(diff_view(d, t)); }
+        else if is_edit && let Some(d) = synthesized_diff(tool.name, tool.args) { detail = detail.child(diff_view(&d, t)); }
         if !tool.media.is_empty() { detail = detail.child(crate::timeline_images::thumbnails(s, tool.media, t)); }
-        if let Some(out) = tool.output.filter(|o| !o.is_empty() && tool.diff.is_none()) {
+        if tool.name == "code" {
+            if tool.output.is_some_and(|o| !o.is_empty()) { detail = detail.child(text("Output hidden · raw to view").font(MONO).color(t.muted)); }
+        } else if let Some(out) = tool.output.filter(|o| !o.is_empty() && tool.diff.is_none() && !is_edit) {
             // Output keeps its last lines; the rest is one press away, as NSH's show-all.
-            const TAIL: usize = 30;
+            const TAIL: usize = 8;
             let lines: Vec<&str> = out.lines().collect();
             let all = s.toggled.contains(&all_key);
             let hidden = if all { 0 } else { lines.len().saturating_sub(TAIL) };
@@ -1503,8 +1776,16 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         let word = since.map_or("Working".to_owned(), |at| format!("Working · {}", fmt::duration((s.now - at).max(0.0))));
         meta = meta.child(text(word).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key("working"));
     }
+    let mut place_row = row().grow(1.0).shrink().min_w(140.0).gap(6.0).center_y().key("place-row")
+        .child(text(place).font(MONO).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0).key("place"));
+    if app::linked_worktree(s) {
+        place_row = place_row.child(el().key("place-worktree").size(22.0, 22.0).center().radius(3.0)
+            .hover_fill(t.hover).role("button").label("Worktree details").help("Worktree details")
+            .child(icon(&ic::BRANCH, 13.0).color(t.secondary))
+            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.worktree_info", tx)));
+    }
     let line = row().w_full().h(28.0).px(21.0).center_y()
-        .child(text(place).font(MONO).color(t.muted).truncate().grow(1.0).shrink().min_w(140.0).key("place"))
+        .child(place_row)
         .child(meta);
     col().w_full().child(card).child(line).child(crate::activity::bar(s, id, &agent, t))
 }
@@ -1529,11 +1810,69 @@ fn right_sidebar(s: &State, t: &Tokens) -> El {
                 for ch in m.children_of(&p) { stack.push(ch.id.clone()); kids.push(ch.id.clone()); }
             }
             let running = kids.iter().filter(|k| m.busy(k)).count();
+            let failed_kids = kids.iter().filter(|k| m.failed.contains(*k) || m.sessions.get(*k).is_some_and(|c| c.status == "failed")).count();
             let view = m.view.as_ref().filter(|v| v.session_id == x.id);
             let (mut input, mut cached, mut output, mut reasoning, mut calls) = (0u64, 0u64, 0u64, 0u64, 0usize);
+            let mut unknown = 0usize;
             let mut tools: Vec<(String, usize)> = Vec::new();
+            let mut usd = 0.0f64;
+            let mut priced = false;
+            let mut partial_cost = false;
+            let mut last_input: Option<u64> = None;
+            let mut last_model: Option<String> = None;
+            let mut reported = false;
             if let Some(v) = view {
-                for tr in &v.turns { for r in &tr.requests { calls += 1; if let Some(u) = r.usage { input += u.input; cached += u.cached; output += u.output; reasoning += u.reasoning; } } }
+                if !v.usage_models.is_empty() {
+                    reported = true;
+                    for (mref, row) in &v.usage_models {
+                        calls += row.requests as usize;
+                        input += row.input;
+                        cached += row.cached;
+                        output += row.output;
+                        reasoning += row.reasoning;
+                        if let Some(cat) = s.catalog.get(mref) {
+                            if let (Some(ic), Some(oc)) = (cat.input_cost, cat.output_cost) {
+                                let cc = cat.cache_read_cost.unwrap_or(ic);
+                                usd += (row.input.saturating_sub(row.cached) as f64 * ic
+                                    + row.cached as f64 * cc
+                                    + row.output as f64 * oc) / 1_000_000.0;
+                                priced = true;
+                            } else {
+                                partial_cost = true;
+                            }
+                        } else {
+                            partial_cost = true;
+                        }
+                    }
+                } else {
+                    for tr in &v.turns {
+                        for r in &tr.requests {
+                            calls += 1;
+                            if let Some(u) = r.usage {
+                                reported = true;
+                                input += u.input; cached += u.cached; output += u.output; reasoning += u.reasoning;
+                            } else if !r.running {
+                                unknown += 1;
+                            }
+                        }
+                    }
+                }
+                if v.usage_models.is_empty() {
+                    // Already counted above; still compute unknown from turns either way.
+                } else {
+                    for tr in &v.turns {
+                        for r in &tr.requests {
+                            if r.usage.is_none() && !r.running { unknown += 1; }
+                        }
+                    }
+                }
+                for tr in v.turns.iter().rev() {
+                    if let Some(r) = tr.requests.iter().rev().find(|r| r.usage.is_some()) {
+                        last_input = r.usage.map(|u| u.input);
+                        if !r.model.is_empty() { last_model = Some(r.model.clone()); }
+                        break;
+                    }
+                }
                 for msg in &v.messages {
                     for p in &msg.parts {
                         if let crate::model::Part::ToolCall { name, .. } = p {
@@ -1542,14 +1881,28 @@ fn right_sidebar(s: &State, t: &Tokens) -> El {
                     }
                 }
             }
-            tools.sort_by(|a, b| b.1.cmp(&a.1));
+            tools.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
             let date = |secs: f64| if secs > 0.0 { format!("{} · {}", fmt::clock_with(secs, s.time_format()), fmt::rel_time(secs, s.now)) } else { "—".into() };
+            let model_str = format!(
+                "{}{}",
+                if x.model.is_empty() { "default" } else { x.model.as_str() },
+                if x.model_source.is_empty() { String::new() } else { format!(" ({})", x.model_source) }
+            );
+            let copy_btn = el().key("copy-session-id").size(20.0, 20.0).radius(3.0).center().hover_fill(t.hover)
+                .role("button").label("Copy session id").help("Copy session id")
+                .child(glyph(&ic::COPY, 12.0, t.muted))
+                .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.copy_id", tx));
+            let id_row = row().key("Id").w_full().min_h(24.0).gap(8.0).items_start()
+                .child(text("Id").font(BASE).color(t.muted).w(96.0))
+                .child(row().grow(1.0).shrink().min_w(0.0).gap(4.0).center_y()
+                    .child(text(x.id.clone()).font(MONO).color(t.text).truncate().grow(1.0).shrink().min_w(0.0).selectable(true))
+                    .child(copy_btn));
             c = c.child(field("Title", if x.title.is_empty() { "Untitled".into() } else { x.title.clone() }))
-                .child(field("Id", x.id.clone()))
+                .child(id_row)
                 .child(field("Status", state.into()))
                 .child(row().key("agent").w_full().min_h(24.0).gap(8.0).child(text("Agent").font(BASE).color(t.muted).w(96.0))
                     .child(text(x.agent.clone()).font(BASE).color(agent_color(t, &x.agent))))
-                .child(field("Model", if x.model.is_empty() { "default".into() } else { x.model.clone() }))
+                .child(field("Model", model_str))
                 .child(field("Effort", if x.effort.is_empty() { "default".into() } else { x.effort.clone() }))
                 .child(field("Directory", fmt::home_path(&x.directory, &s.home)).help(x.directory.clone()))
                 .child(field("Started", date(x.created)))
@@ -1559,12 +1912,48 @@ fn right_sidebar(s: &State, t: &Tokens) -> El {
                 let used = tools.iter().take(2).map(|(n, c)| format!("{n} {c}")).collect::<Vec<_>>().join(" · ");
                 c = c.child(field("Used", if tools.len() > 2 { format!("{used} · +{}", tools.len() - 2) } else { used }));
             }
-            c = c.child(field("Children", if kids.is_empty() { "none".into() } else { format!("{} ({running} running)", kids.len()) }))
-                .child(text("Context").font(META).color(t.muted).pt(16.0).pb(8.0).key("ctx-title"))
-                .child(field("Input", fmt::count(input))).child(field("Cached", fmt::count(cached)))
-                .child(field("Output", fmt::count(output))).child(field("Reasoning", fmt::count(reasoning)));
-            if let Some((used, window)) = s.context.get(&x.id) {
-                c = c.child(field("In use", if *window > 0 { format!("{} of {} · {}%", fmt::count(*used), fmt::count(*window), (100.0 * *used as f64 / *window as f64).round()) } else { fmt::count(*used) }));
+            if !x.tools.is_empty() {
+                let off = x.disabled_tools.len();
+                let on = x.tools.len().saturating_sub(off);
+                let tools_val = if off > 0 { format!("{on} on · {off} off") } else { format!("{on} on") };
+                c = c.child(field("Tools", tools_val));
+            }
+            c = c.child(field("Children", if kids.is_empty() { "none".into() } else { format!("{} ({running} running, {failed_kids} failed)", kids.len()) }))
+                .child(text("Context").font(META).color(t.muted).pt(16.0).pb(8.0).key("ctx-title"));
+            if reported {
+                c = c.child(field("Input", fmt::count(input))).child(field("Cached", fmt::count(cached)))
+                    .child(field("Output", fmt::count(output))).child(field("Reasoning", fmt::count(reasoning)));
+                let budget = s.context.get(&x.id).copied();
+                let used = budget.map(|(u, _)| u).filter(|&u| u > 0).or(last_input).unwrap_or(0);
+                let cat_ctx = last_model.as_deref().or(Some(x.model.as_str()))
+                    .and_then(|r| s.catalog.get(r))
+                    .map(|cat| cat.context)
+                    .filter(|&w| w > 0);
+                let window = budget.map(|(_, w)| w).filter(|&w| w > 0).or(cat_ctx);
+                if let Some(w) = window {
+                    let pct = (used as f64 / w as f64) * 100.0;
+                    let shown = pct.clamp(0.0, 100.0) as f32 / 100.0;
+                    let tone = if pct >= 95.0 { t.error } else if pct >= 80.0 { t.warning } else { t.accent };
+                    c = c.child(row().key("session-context").w_full().py(4.0).gap(8.0).center_y()
+                        .child(el().h(4.0).grow(1.0).min_w(32.0).radius(2.0).fill(t.border)
+                            .child(el().h(4.0).w_frac(shown).radius(2.0).fill(tone)))
+                        .child(text(format!("{pct:.0}%")).font(BASE).color(t.secondary).w(40.0)));
+                }
+                if priced {
+                    let money = if usd < 0.01 { "<$0.01".to_owned() } else { format!("${usd:.2}") };
+                    c = c.child(field("Cost", format!("{money}{}", if partial_cost { "+" } else { "" })));
+                }
+                if let (Some(since), Some(first)) = (view.and_then(|v| v.usage_since), view.and_then(|v| v.messages.first()).map(|m| m.created)) {
+                    if since > first + 60.0 {
+                        c = c.child(text(format!("Totals since {}", date(since))).font(META).color(t.muted).pt(4.0).key("usage-since"));
+                    }
+                }
+            } else {
+                c = c.child(field("Tokens", "not reported".into()));
+            }
+            if unknown > 0 {
+                c = c.child(text(format!("{unknown} request{} reported no usage (unknown, not zero)", if unknown == 1 { "" } else { "s" }))
+                    .font(META).color(t.muted).wrap().pt(4.0).key("usage-unknown"));
             }
         }
     }
@@ -1596,10 +1985,6 @@ fn notifications(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .child(col().w_full().px(12.0).max_h(420.0).scroll(ScrollSpec::default()).child(list))
         .footer(footer)
         .build(k, layer);
-}
-
-fn pretty(args: &str) -> String {
-    serde_json::from_str::<Value>(args).ok().and_then(|v| serde_json::to_string_pretty(&v).ok()).unwrap_or_else(|| args.to_owned())
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -1713,5 +2098,23 @@ mod tests {
             id: "q1".into(), session_id: "ses_other".into(), items: Vec::new(),
         });
         assert_eq!(waiting_elsewhere(&m), ["ses_other"]);
+    }
+
+    #[test]
+    fn tool_details_match_nshs_per_tool_rendering() {
+        // A bash call keeps its command rows and reports a non-zero exit; no argument JSON is drawn.
+        let args = json!({"command": "cargo test\ncargo check"}).to_string();
+        let out = "test one\n[exit code 3]";
+        assert_eq!(bash_exit(out), Some(3));
+        assert_eq!(tool_summary("bash", &args, Some(out), None, ToolState::Done, 0), "");
+        // A read reports its line count of output; an edit its added/removed counts from old/new.
+        assert_eq!(tool_summary("read", "{\"path\":\"a.rs\"}", Some("one\ntwo\n"), None, ToolState::Done, 0), "2 lines");
+        let edit = json!({"path": "a.rs", "old_string": "old", "new_string": "new\nline"}).to_string();
+        assert_eq!(tool_summary("edit", &edit, None, None, ToolState::Done, 0), "+2 −1");
+        let diff = synthesized_diff("edit", &edit).unwrap();
+        assert!(diff.contains("@@ a.rs") && diff.contains("-old") && diff.contains("+new"), "{diff}");
+        // A write renders its content as additions; a code cell hides its output behind raw.
+        let write = json!({"path": "b.rs", "content": "fn main() {}\n"}).to_string();
+        assert!(synthesized_diff("write", &write).unwrap().contains("+fn main() {}"));
     }
 }

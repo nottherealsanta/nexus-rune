@@ -210,8 +210,7 @@ fn waiting_elsewhere(s: &State) -> Vec<String> {
     ids
 }
 
-/// The first other session waiting for input (the banner's "go").
-pub fn first_other_wait(s: &State) -> Option<String> { waiting_elsewhere(s).first().cloned() }
+
 
 /// Every banner that applies now, most severe first (NSH's `currentAlerts`).
 pub fn banners(s: &State) -> Vec<Banner> {

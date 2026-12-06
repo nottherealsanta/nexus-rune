@@ -18,6 +18,28 @@ pub struct Project {
     pub created: f64,
 }
 
+/// One skill of a session's frozen inventory (Core's `skills` rows).
+#[derive(Clone, Debug, Default)]
+pub struct SkillRow {
+    pub name: String,
+    pub description: String,
+    pub scope: String,
+    pub state: String,
+    pub locked: bool,
+}
+
+/// One MCP server of a session's frozen inventory (Core's `mcp` rows).
+#[derive(Clone, Debug, Default)]
+pub struct McpRow {
+    pub server: String,
+    pub tools: Option<u64>,
+    pub state: String,
+    pub locked: bool,
+    pub error: Option<String>,
+    pub scope: String,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Session {
     pub id: String,
@@ -26,6 +48,14 @@ pub struct Session {
     pub agent: String,
     pub model: String,
     pub effort: String,
+    pub model_source: String,
+    pub tools: Vec<String>,
+    pub disabled_tools: Vec<String>,
+    /// What the session started with and may switch (see Core's `session_json`).
+    pub skills: Vec<SkillRow>,
+    pub mcp: Vec<McpRow>,
+    /// A session started with the worktree switch: `requested`, `entered` or `not_entered`.
+    pub worktree_request: Option<Value>,
     pub parent_id: Option<String>,
     pub status: String,
     pub archived: bool,
@@ -37,6 +67,11 @@ pub struct Session {
     /// The tool call in the parent that started this session (`session` or `fork`).
     pub parent_call_id: String,
     pub launched_by: String,
+    /// The session whose handoff summary this one starts from, and the one it was continued into.
+    pub continued_from: Option<String>,
+    pub continued_to: Option<String>,
+    /// A handoff summary is being written: the session takes no new messages until the new one opens.
+    pub handing_off: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -125,6 +160,18 @@ pub struct View {
     /// Live retry and error events (`retry_scheduled`, `retry_started`, `retry_exhausted`, `session.error`),
     /// raw and in order, for the retry notices.
     pub retries: Vec<Value>,
+    /// Core's usage ledger (`GET …/open` `usage`): per-model totals and `since` timestamp.
+    pub usage_since: Option<f64>,
+    pub usage_models: BTreeMap<String, LedgerRow>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LedgerRow {
+    pub requests: u64,
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+    pub reasoning: u64,
 }
 
 /// A stored diagnostic event, worded once (NSH's `diag()`), placed in the timeline by its time.
@@ -292,6 +339,26 @@ pub fn session_of(v: &Value) -> Session {
         agent: s(v, "agent"),
         model: s(v, "model"),
         effort: s(v, "effort"),
+        model_source: s(v, "model_source"),
+        tools: v["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        disabled_tools: v["disabled_tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        skills: v["skills"].as_array().into_iter().flatten().map(|r| SkillRow {
+            name: s(r, "name"),
+            description: s(r, "description"),
+            scope: s(r, "scope"),
+            state: opt(r, "state").unwrap_or_else(|| "off".into()),
+            locked: r.get("locked").and_then(Value::as_bool).unwrap_or(false),
+        }).collect(),
+        mcp: v["mcp"].as_array().into_iter().flatten().map(|r| McpRow {
+            server: s(r, "server"),
+            tools: r.get("tools").and_then(Value::as_u64),
+            state: opt(r, "state").unwrap_or_else(|| "off".into()),
+            locked: r.get("locked").and_then(Value::as_bool).unwrap_or(false),
+            error: opt(r, "error"),
+            scope: s(r, "scope"),
+            warnings: r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        }).collect(),
+        worktree_request: v.get("worktree_request").filter(|x| x.is_object()).cloned(),
         parent_id: opt(v, "parent_id"),
         status: opt(v, "status").unwrap_or_else(|| "idle".into()),
         archived,
@@ -302,6 +369,9 @@ pub fn session_of(v: &Value) -> Session {
         created: f(v, "created"),
         parent_call_id: s(v, "parent_call_id"),
         launched_by: s(v, "launched_by"),
+        continued_from: opt(v, "continued_from"),
+        handing_off: v.get("handing_off").and_then(Value::as_bool).unwrap_or(false),
+        continued_to: opt(v, "continued_to"),
     }
 }
 
@@ -456,6 +526,20 @@ impl Model {
         }
         v.starting = bundle.get("starting").filter(|x| x.is_object()).cloned();
         v.retries.clear();
+        v.usage_since = bundle.pointer("/usage/since").and_then(Value::as_f64);
+        v.usage_models.clear();
+        if let Some(models) = bundle.pointer("/usage/models").and_then(Value::as_object) {
+            for (model, row) in models {
+                let n = |k: &str| row.get(k).and_then(Value::as_u64).unwrap_or(0);
+                v.usage_models.insert(model.clone(), LedgerRow {
+                    requests: n("requests"),
+                    input: n("input"),
+                    cached: n("cached"),
+                    output: n("output"),
+                    reasoning: n("reasoning"),
+                });
+            }
+        }
         if let Some(row) = bundle.get("session") {
             let ses = session_of(row);
             if !ses.id.is_empty() { self.sessions.insert(ses.id.clone(), ses); }
@@ -539,6 +623,11 @@ impl Model {
                     if let Some(ses) = self.sessions.get_mut(sid) { ses.status = st.clone(); }
                     let finished = d.get("turn_finished").and_then(Value::as_bool).unwrap_or(false);
                     if st == "busy" && !finished { self.running.insert(sid.clone()); } else { self.running.remove(sid); self.streaming.remove(sid); }
+                }
+            }
+            "session.handoff_started" | "session.handoff" | "session.handoff_failed" => {
+                if let Some(ses) = sid.as_ref().and_then(|sid| self.sessions.get_mut(sid)) {
+                    ses.handing_off = ty == "session.handoff_started";
                 }
             }
             "session.directory_changed" | "session.notified" => {

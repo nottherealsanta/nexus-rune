@@ -60,9 +60,13 @@ pub enum Row<'a> {
     Activity { key: String, items: Vec<Item<'a>>, running: bool, live: bool, summary: String },
     /// A sub agent the turn started or messaged (`session`, `message_session`).
     Child { key: String, child: Option<String>, agent: String, title: String, state: ChildState, background: bool, stale: bool, meta: String, outcome: String },
+    /// A continued session's first user message: the handoff summary it starts from.
+    Handoff { key: &'a str, from: String, summary: String, time: String, origin: Option<String> },
     /// A diagnostic: a turn's error, a recovery, a live provider error.
     Diag { key: String, text: String, tone: Tone },
-    Footer { key: String, text: String },
+    Footer { key: String, text: String, copy: String, copy_all: String },
+    /// A handoff summary is being written; a new session opens soon.
+    Compacting { key: String, text: String },
     /// Older messages exist before the first loaded one.
     Older { key: String, loading: bool },
 }
@@ -72,7 +76,8 @@ impl Row<'_> {
         match self {
             Row::User { key, .. } | Row::Notice { key, .. } => key,
             Row::Text { key, .. } | Row::Activity { key, .. } | Row::Footer { key, .. } | Row::Child { key, .. }
-            | Row::Diag { key, .. } | Row::Older { key, .. } => key,
+            | Row::Diag { key, .. } | Row::Older { key, .. } | Row::Compacting { key, .. } => key,
+            Row::Handoff { key, .. } => key,
             Row::Thought(t) => &t.key,
         }
     }
@@ -95,6 +100,65 @@ pub fn error_text(kind: &str, message: &str) -> String {
 
 fn is_notice(text: &str) -> bool {
     ["[Nexus notice", "[Nexus recovery", "[Notification", "→ Background Shell Done:"].iter().any(|p| text.starts_with(p))
+}
+
+/// `[Handoff from session ses_x]` and the summary after it (NSH's `handoffParts`).
+pub fn handoff_parts(body: &str) -> (String, String) {
+    const HEAD: &str = "[Handoff from session ";
+    if let Some(rest) = body.strip_prefix(HEAD)
+        && let Some((id, summary)) = rest.split_once(']')
+    {
+        return (id.chars().take(12).collect(), summary.trim_start().to_owned());
+    }
+    ("an earlier session".to_owned(), body.to_owned())
+}
+
+/// One turn's copy format, shared with the terminal client (NSH's `copyTurn`): the last assistant
+/// reply, and the whole turn with its tool arguments and outputs fenced.
+pub fn copy_turn(messages: &[Message]) -> (String, String) {
+    use std::collections::HashMap as Map;
+    let results: Map<&str, &str> = messages.iter().flat_map(|m| &m.parts).filter_map(|p| match p {
+        Part::ToolResult { call_id, output, .. } => Some((call_id.as_str(), output.as_str())),
+        _ => None,
+    }).collect();
+    let fence = |body: &str| {
+        let mut run = 0usize;
+        let mut longest = 0usize;
+        for c in body.chars() {
+            if c == '`' { run += 1; longest = longest.max(run); } else { run = 0; }
+        }
+        let marks = "`".repeat(3.max(longest + 1));
+        format!("{marks}\n{body}\n{marks}")
+    };
+    let mut sections: Vec<String> = Vec::new();
+    let mut copy = String::new();
+    for m in messages {
+        let body = m.parts.iter().filter_map(|p| match p { Part::Text { text, .. } => Some(text.as_str()), _ => None })
+            .collect::<Vec<_>>().join("\n");
+        if m.role == "user" {
+            if !body.is_empty() { sections.push(format!("## User\n\n{body}")); }
+        } else if m.role == "assistant" {
+            if !body.is_empty() { copy = body; }
+            let mut pending: Vec<&str> = Vec::new();
+            for p in &m.parts {
+                match p {
+                    Part::Text { text, .. } if !text.is_empty() => pending.push(text),
+                    Part::ToolCall { id, name, arguments } => {
+                        if !pending.is_empty() {
+                            sections.push(format!("## Assistant\n\n{}", pending.join("\n")));
+                            pending.clear();
+                        }
+                        let name = if name.is_empty() { "tool" } else { name.as_str() };
+                        let output = results.get(id.as_str()).copied().unwrap_or("");
+                        sections.push(format!("## Tool: {name}\n\n### Arguments\n\n{}\n\n### Output\n\n{}", fence(arguments), fence(output)));
+                    }
+                    _ => {}
+                }
+            }
+            if !pending.is_empty() { sections.push(format!("## Assistant\n\n{}", pending.join("\n"))); }
+        }
+    }
+    (copy, sections.join("\n\n"))
 }
 
 /// A user message's text, and its attachments as chips: paste markers and image names.
@@ -273,6 +337,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
     let mut flat: Vec<Row<'a>> = Vec::new();
     if v.more { flat.push(Row::Older { key: format!("older:{sid}"), loading: v.loading_older }); }
     let mut turn_at = 0usize;
+    let mut turn_start = 0usize;
     let mut hide = false;
     let mut diags = v.diags.iter().peekable();
     // With older messages not loaded, an older diagnostic belongs to the page above.
@@ -285,7 +350,13 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
         match msg.role.as_str() {
             "user" => {
                 let (text, pasted) = user_text(msg);
-                if is_notice(&text) {
+                if msg.delivery.as_deref() == Some("handoff") {
+                    // A continued session opens with its handoff summary inside the turn around it.
+                    let (from, summary) = handoff_parts(&text);
+                    let time = fmt::clock_with(msg.created, time_format);
+                    let origin = model.sessions.get(sid).and_then(|s| s.continued_from.clone());
+                    flat.push(Row::Handoff { key: &msg.id, from, summary, time, origin });
+                } else if is_notice(&text) {
                     if !hide {
                         if let Some(Part::Text { text, .. }) = msg.parts.iter().find(|p| matches!(p, Part::Text { .. })) {
                             flat.push(Row::Notice { key: &msg.id, text });
@@ -294,7 +365,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
                 } else {
                     let steer = msg.delivery.as_deref() == Some("steer") && turn_at > 0;
                     let n = if steer { turn_at - 1 } else { turn_at };
-                    if !steer && starts.contains(&mi) { turn_at += 1; }
+                    if !steer && starts.contains(&mi) { turn_at += 1; turn_start = mi; }
                     let turn = format!("turn:{n}");
                     if steer && hide { continue; }
                     let mut meta: Vec<String> = Vec::new();
@@ -347,7 +418,10 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
         if turn_at > 0 && next_starts && !hide {
             let meta = &metas[turn_at - 1];
             for (key, text, tone) in &meta.diags { flat.push(Row::Diag { key: key.clone(), text: text.clone(), tone: *tone }); }
-            if !meta.running { flat.push(Row::Footer { key: format!("footer:{sid}:{turn_at}"), text: footer_text(meta, &fallback, time_format) }); }
+            if !meta.running {
+                let (copy, copy_all) = copy_turn(&msgs[turn_start..=mi]);
+                flat.push(Row::Footer { key: format!("footer:{sid}:{turn_at}"), text: footer_text(meta, &fallback, time_format), copy, copy_all });
+            }
         }
     }
     for d in diags {
@@ -366,6 +440,9 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
     }
     if let Some((k, m)) = &v.live_error {
         flat.push(Row::Diag { key: format!("live-error:{sid}"), text: error_text(k, m), tone: if k == "interrupted" { Tone::Warning } else { Tone::Error } });
+    }
+    if model.sessions.get(sid).is_some_and(|s| s.handing_off) {
+        flat.push(Row::Compacting { key: format!("compacting:{sid}"), text: "Compacting · a new session opens soon".to_owned() });
     }
     group(flat, busy)
 }
@@ -599,6 +676,7 @@ mod tests {
             Row::User { .. } => "user", Row::Activity { .. } => "activity", Row::Text { .. } => "text",
             Row::Footer { .. } => "footer", Row::Thought(_) => "thought", Row::Notice { .. } => "notice",
             Row::Child { .. } => "child", Row::Diag { .. } => "diag", Row::Older { .. } => "older",
+            Row::Handoff { .. } => "handoff", Row::Compacting { .. } => "compacting",
         }).collect();
         // Folding the turn leaves only its band, with the turn's summary.
         let folded: HashSet<String> = ["turn:0".to_owned()].into();
@@ -628,6 +706,53 @@ mod tests {
         let Row::Activity { summary, running, .. } = &rows[1] else { panic!() };
         assert!(running);
         assert_eq!(summary, "Working");
+    }
+
+    #[test]
+    fn a_handoff_message_is_a_card_inside_the_turn_not_a_user_band() {
+        let m = model_with(json!([
+            {"id": "u1", "seq": 1, "role": "user", "created": 100.0, "parts": [{"type": "text", "text": "continue"}]},
+            {"id": "h1", "seq": 2, "role": "user", "delivery": "handoff", "created": 101.0,
+             "parts": [{"type": "text", "text": "[Handoff from session ses_parent_123] # Summary\n\nDid the work."}]},
+            {"id": "a1", "seq": 3, "role": "assistant", "created": 102.0, "parts": [{"type": "text", "text": "Hello"}]}
+        ]), false);
+        let v = m.view.as_ref().unwrap();
+        let rows = build(&m, v, &|r: &str| r.to_owned(), &HashSet::new(), "24h");
+        assert!(!rows.iter().any(|r| matches!(r, Row::User { key, .. } if *key == "h1")));
+        let Row::Handoff { from, summary, .. } = rows.iter().find(|r| matches!(r, Row::Handoff { .. })).unwrap() else { panic!() };
+        assert_eq!(from, "ses_parent_1");
+        assert!(summary.starts_with("# Summary"), "{summary}");
+        assert!(rows.iter().any(|r| matches!(r, Row::Footer { .. })));
+    }
+
+    #[test]
+    fn a_handoff_in_progress_adds_the_compacting_row() {
+        let mut m = model_with(json!([
+            {"id": "u1", "seq": 1, "role": "user", "created": 100.0, "parts": [{"type": "text", "text": "go"}]}
+        ]), true);
+        m.sessions.get_mut("s").unwrap().handing_off = true;
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r: &str| r.to_owned(), &HashSet::new(), "24h");
+        let Row::Compacting { text, .. } = rows.last().unwrap() else { panic!("{rows:?}") };
+        assert_eq!(text, "Compacting · a new session opens soon");
+    }
+
+    #[test]
+    fn copy_turn_writes_the_reply_and_the_whole_turn_with_fenced_tools() {
+        let msgs = vec![
+            Message { id: "u1".into(), seq: 1, role: "user".into(), origin: None, delivery: None, created: 1.0,
+                parts: vec![Part::Text { text: "do it".into(), collapsed: false }] },
+            Message { id: "a1".into(), seq: 2, role: "assistant".into(), origin: None, delivery: None, created: 2.0,
+                parts: vec![Part::Text { text: "the reply".into(), collapsed: false },
+                    Part::ToolCall { id: "c1".into(), name: "bash".into(), arguments: "{\"command\":\"ls\"}".into() }] },
+            Message { id: "t1".into(), seq: 3, role: "tool".into(), origin: None, delivery: None, created: 3.0,
+                parts: vec![Part::ToolResult { call_id: "c1".into(), output: "a.txt".into(), is_error: false, diff: None, media: Vec::new() }] },
+        ];
+        let (copy, all) = copy_turn(&msgs);
+        assert_eq!(copy, "the reply");
+        assert!(all.contains("## User\n\ndo it"), "{all}");
+        assert!(all.contains("## Assistant\n\nthe reply"), "{all}");
+        assert!(all.contains("## Tool: bash\n\n### Arguments\n\n```\n{\"command\":\"ls\"}\n```"), "{all}");
+        assert!(all.contains("### Output\n\n```\na.txt\n```"), "{all}");
     }
 
     #[test]

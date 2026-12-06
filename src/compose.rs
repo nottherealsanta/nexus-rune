@@ -211,16 +211,23 @@ fn send_final(s: &mut State) {
     let handle = s.handle.clone();
     net::send_bytes(&handle, "POST", "/api/voice/transcribe".to_owned(), "audio/wav", wav, |s: &mut State, r, tx| {
         s.voice.busy = false;
+        let mut finished = false;
         match r {
             Ok(v) => {
                 s.notice = None;
                 if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
                     insert_transcript(s, t);
+                    finished = true;
                 }
             }
             Err(e) => s.notice = Some(format!("Transcription failed: {e}")),
         }
         s.dictation_fx = DictationFx::default();
+        // A send pressed during the recording waits for this transcript, then goes.
+        let pending = s.send_after_dictation.take();
+        if finished {
+            if let Some(mode) = pending { send(s, &mode, tx); }
+        }
         s.model.bump();
         tx.focus("composer", true);
         tx.instant();
@@ -509,7 +516,7 @@ pub fn drop_handles(s: &mut State, files: &[rune::FileHandle]) {
 /// Whether the composer can send right now (connected to Core and not already sending).
 pub fn can_send(s: &State) -> bool {
     let empty = s.draft.text.trim().is_empty() && s.images.is_empty();
-    s.is_live() && !empty && !s.sending
+    s.is_live() && !empty && !s.sending && s.send_after_dictation.is_none() && !commands::question_locked(s)
 }
 
 /// Composer placeholder text, reflecting Core connection status before session state.
@@ -528,6 +535,21 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
         s.notice = Some(s.connection_status().map_or("Core is not connected: the view is read-only.", |(_, msg)| msg).into());
         return;
     }
+    // The waiting card's question owns the composer: a prompt cannot be sent until it is answered.
+    if commands::question_locked(s) {
+        s.notice = Some("Answer the question above".into());
+        return;
+    }
+    // Dictation's final transcript commits into the draft before a send: wait for it, as NSH does.
+    if dictation_pending(s) {
+        if s.send_after_dictation.is_some() { return; }
+        s.send_after_dictation = Some(mode.to_owned());
+        if s.voice.recording.is_some() { dictation_stopped(s); }
+        if !dictation_pending(s) {
+            if let Some(mode) = s.send_after_dictation.take() { send(s, &mode, tx); }
+        }
+        return;
+    }
     let raw = s.draft.text.trim().to_owned();
     if raw.is_empty() && s.images.is_empty() || s.sending { return; }
     if s.is_phone() { crate::phone_device::impact(crate::phone_device::Impact::Medium); }
@@ -544,6 +566,14 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
     let id = s.model.selected().unwrap_or_default().to_owned();
     let busy = s.model.busy(&id);
     let mode = match mode { "send" if busy => "steer", "queue" | "interrupt" if !busy => "send", m => m }.to_owned();
+    // A send that starts a turn gets the same pending row as /continue, until Core's events show it.
+    if mode == "send" && !busy {
+        s.pending_failed.remove(&id);
+        s.pending.insert(id.clone(), crate::alerts::PendingTurn {
+            started: crate::fmt::now(), queued: false, accepted: false, busy_seen: false,
+        });
+        s.model.bump();
+    }
     let pastes: Vec<Value> = s.pastes.iter().filter(|p| raw.contains(&p.marker)).map(|p| json!({"marker": p.marker, "text": p.text})).collect();
     let images: Vec<Value> = s.images.iter().map(|i| json!({"id": i.id, "name": i.name, "data_url": i.data_url})).collect();
     let (draft, kept_pastes, kept_images) = (s.draft.text.clone(), std::mem::take(&mut s.pastes), std::mem::take(&mut s.images));
@@ -560,6 +590,7 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
         match r {
             Ok(_) => if mode != "send" { load_inputs(s, &id) },
             Err(e) => {
+                s.pending.remove(&id);
                 s.notice = Some(format!("Not sent: {e}"));
                 if s.draft.text.is_empty() { s.draft = TextEdit::new(draft); s.pastes = kept_pastes; s.images = kept_images; }
             }
@@ -567,9 +598,15 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
     });
 }
 
+/// Recorded audio or a final transcript still on its way into the draft.
+fn dictation_pending(s: &State) -> bool {
+    s.voice.recording.is_some() || s.voice.busy || s.dictation_fx.pending_final.is_some() || s.dictation_fx.pacer.in_flight()
+}
+
 fn any_overlay(s: &State) -> bool {
     s.palette.is_some() || s.switcher.is_some() || s.picker.is_some() || s.rename.is_some()
         || s.confirm.is_some() || s.usage_open || s.notifications_open || s.history_search.is_some()
+        || s.worktree_info.is_some()
 }
 
 fn draft_empty(s: &State) -> bool { s.draft.text.is_empty() && s.images.is_empty() }
@@ -1013,7 +1050,12 @@ fn slash_names() -> Vec<(String, &'static str, &'static str)> {
     let mut out = Vec::new();
     for c in commands::manifest()["command"].as_array().into_iter().flatten() {
         let (Some(slash), Some(id)) = (c.get("slash").and_then(Value::as_str), c.get("id").and_then(Value::as_str)) else { continue };
-        if let Some(cmd) = all().iter().find(|x| x.id == id) { out.push((slash.to_owned(), cmd.id.as_str(), cmd.title.as_str())); }
+        if let Some(cmd) = all().iter().find(|x| x.id == id) {
+            out.push((slash.to_owned(), cmd.id.as_str(), cmd.title.as_str()));
+            for alias in c.get("slash_aliases").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                if alias != slash { out.push((alias.to_owned(), cmd.id.as_str(), cmd.title.as_str())); }
+            }
+        }
     }
     out
 }
@@ -1050,6 +1092,8 @@ fn run_slash(s: &mut State, raw: &str, tx: &mut Tx) -> bool {
                 net::send(&s.handle, "PATCH", format!("/api/session/{sid}"), Some(json!({"title": arg})), |s: &mut State, r, _| { if let Err(e) = r { s.notice = Some(e); } });
             }
         }
+        "skills.learn" if !arg.is_empty() => crate::learn::start(s, arg),
+        "session.btw" if !arg.is_empty() => crate::btw::start(s, arg),
         _ => commands::run(s, id, tx),
     }
     true
@@ -1090,6 +1134,82 @@ pub fn load_inputs(s: &mut State, id: &str) {
     });
 }
 
+fn is_image_marker(text: &str) -> bool {
+    text.starts_with("[Image ") && text.ends_with(']') && !text[7..text.len().saturating_sub(1)].contains(']')
+}
+
+/// Put removed pending input back in the draft: its text above the draft on a new line, its images
+/// attached, its collapsed pastes as markers (NSH's `restorePendingParts`).
+pub fn restore_pending_parts(s: &mut State, parts: &[Value]) {
+    let mut texts: Vec<String> = Vec::new();
+    let mut images: Vec<Image> = Vec::new();
+    for p in parts {
+        match p["type"].as_str() {
+            Some("text") => {
+                let t = p["text"].as_str().unwrap_or_default();
+                if p["collapsed"].as_bool() == Some(true) {
+                    let marker = paste_label(t);
+                    texts.push(marker.clone());
+                    s.pastes.push(Paste { marker, text: t.to_owned() });
+                } else if !is_image_marker(t) {
+                    texts.push(t.to_owned());
+                }
+            }
+            Some("image") => {
+                let Some(data_url) = p["data_url"].as_str().filter(|d| !d.is_empty()) else { continue };
+                let n = s.images.len() + images.len();
+                images.push(Image {
+                    id: format!("restored-{n}"),
+                    name: p["name"].as_str().filter(|n| !n.is_empty()).map_or_else(|| image_name(n), str::to_owned),
+                    data_url: data_url.to_owned(),
+                    preview: None,
+                });
+            }
+            _ => {}
+        }
+    }
+    let text = texts.join("\n");
+    if !text.is_empty() {
+        let joined = if s.draft.text.is_empty() { text } else { format!("{text}\n{}", s.draft.text) };
+        s.draft.replace_text(joined);
+    }
+    if !images.is_empty() {
+        images.append(&mut s.images);
+        s.images = images;
+    }
+    s.model.bump();
+}
+
+/// Interrupt left Core's pending queue behind: take every item back into the draft, oldest first.
+pub fn reclaim_pending(s: &mut State, id: &str) {
+    let sid = id.to_owned();
+    net::send(&s.handle, "GET", format!("/api/session/{id}/input"), None, move |s: &mut State, r, tx| {
+        let Ok(v) = r else { return };
+        let ids: Vec<String> = v["inputs"].as_array().into_iter().flatten()
+            .filter_map(|i| i["id"].as_str().map(str::to_owned)).collect();
+        take_pending(s, &sid, ids, 0, Vec::new(), tx);
+    });
+}
+
+fn take_pending(s: &mut State, sid: &str, ids: Vec<String>, at: usize, parts: Vec<Value>, tx: &mut Tx) {
+    if at >= ids.len() {
+        if !parts.is_empty() {
+            restore_pending_parts(s, &parts);
+            tx.focus("composer", true);
+        }
+        load_inputs(s, sid);
+        return;
+    }
+    let owner = sid.to_owned();
+    net::send(&s.handle, "DELETE", format!("/api/session/{sid}/input/{}", ids[at]), None, move |s: &mut State, r, tx| {
+        let mut parts = parts;
+        if let Ok(v) = r {
+            if let Some(p) = v["parts"].as_array() { parts.extend(p.iter().cloned()); }
+        }
+        take_pending(s, &owner, ids, at + 1, parts, tx);
+    });
+}
+
 fn input_action(s: &mut State, id: &str, action: &str) {
     let Some(sid) = s.model.selected().map(str::to_owned) else { return };
     let ids: Vec<String> = s.inputs.by_session.get(&sid).map(|(v, _)| v.iter().filter(|i| i.mode == "queue").map(|i| i.id.clone()).collect()).unwrap_or_default();
@@ -1105,20 +1225,7 @@ fn input_action(s: &mut State, id: &str, action: &str) {
             net::send(&s.handle, "DELETE", format!("/api/session/{sid}/input/{id}"), None, move |s: &mut State, r, tx| {
                 if let Ok(v) = &r {
                     let parts = v["parts"].as_array().or_else(|| v.pointer("/input/parts").and_then(Value::as_array)).cloned().unwrap_or_default();
-                    let mut text = String::new();
-                    for p in parts {
-                        match p["type"].as_str() {
-                            Some("text") if p["collapsed"] == true => {
-                                let t = p["text"].as_str().unwrap_or_default().to_owned();
-                                let marker = paste_label(&t);
-                                text.push_str(&marker);
-                                s.pastes.push(Paste { marker, text: t });
-                            }
-                            Some("text") => text.push_str(p["text"].as_str().unwrap_or_default()),
-                            _ => {}
-                        }
-                    }
-                    s.draft = TextEdit::new(text);
+                    restore_pending_parts(s, &parts);
                     tx.focus("composer", true);
                 }
                 reload(s, r.map(|_| Value::Null), tx);
@@ -1378,5 +1485,50 @@ mod tests {
         assert!(can_send(&s));
         assert_eq!(s.connection_status(), None);
         assert_eq!(placeholder(&s, true, false), "Type a message…");
+    }
+
+    #[test]
+    fn removed_pending_parts_are_restored_above_the_draft_with_images_and_pastes() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.draft = TextEdit::new("current draft");
+        let parts = vec![
+            json!({"type": "text", "text": "queued text"}),
+            json!({"type": "text", "text": "a pasted block", "collapsed": true}),
+            json!({"type": "text", "text": "[Image A]"}),
+            json!({"type": "image", "name": "restored.png", "data_url": "data:image/png;base64,AA=="}),
+        ];
+        restore_pending_parts(&mut s, &parts);
+        assert_eq!(s.draft.text, "queued text\n[Pasted ~3 tokens]\ncurrent draft");
+        assert_eq!(s.pastes.len(), 1);
+        assert_eq!(s.pastes[0].marker, "[Pasted ~3 tokens]");
+        assert_eq!(s.images.len(), 1);
+        assert_eq!(s.images[0].name, "restored.png");
+        assert_eq!(s.images[0].data_url, "data:image/png;base64,AA==", "the image marker alone is not restored as text");
+    }
+
+    #[test]
+    fn slash_aliases_from_the_manifest_are_offered() {
+        let names = slash_names();
+        assert!(names.iter().any(|(name, id, _)| name == "compact" && *id == "session.handoff"));
+        assert!(names.iter().any(|(name, id, _)| name == "handoff" && *id == "session.handoff"));
+        assert_eq!(slash_items_in("/han", &names).iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["handoff"]);
+    }
+
+    #[test]
+    fn a_send_waits_for_the_final_dictation_transcript() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        crate::app::on_sync(&mut s, net::SyncMsg::Live(Some("stream-1".into())), &mut rune::Tx::default());
+        s.draft = TextEdit::new("hello");
+        s.voice.busy = true;
+        let mut tx = rune::Tx::default();
+        send(&mut s, "send", &mut tx);
+        assert_eq!(s.send_after_dictation.as_deref(), Some("send"));
+        assert_eq!(s.draft.text, "hello", "the draft stays until the transcript commits");
+        assert!(!s.sending, "nothing is posted while dictation finishes");
+        // A second press does not replace the mode already waiting.
+        send(&mut s, "queue", &mut tx);
+        assert_eq!(s.send_after_dictation.as_deref(), Some("send"));
     }
 }

@@ -30,6 +30,14 @@ pub struct Worktree {
     pub main: bool,
 }
 
+/// The worktree details modal (`session.worktree_info`): the linked checkout, its branch and the main checkout.
+#[derive(Clone, Debug)]
+pub struct WorktreeInfo {
+    pub path: String,
+    pub branch: String,
+    pub main: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct CatalogModel {
     pub name: String,
@@ -39,6 +47,9 @@ pub struct CatalogModel {
     pub efforts: Vec<String>,
     /// An external worker's model: subagents only.
     pub zmx: bool,
+    pub input_cost: Option<f64>,
+    pub output_cost: Option<f64>,
+    pub cache_read_cost: Option<f64>,
 }
 
 pub struct State {
@@ -64,6 +75,10 @@ pub struct State {
     pub browser: crate::browser_ui::BrowserUi,
     /// Project rail hover card state and 120 ms / 3 s timers (`rail_hover`).
     pub rail_hover: crate::rail_hover::RailHover,
+    /// Rail `Provider usage` button hover preview (`rail_hover::UsageHover`).
+    pub usage_hover: crate::rail_hover::UsageHover,
+    /// Desktop sessions sidebar inline title filter (`sidebar_query`).
+    pub sidebar_query: TextEdit,
     /// The read-only session inspector and its inline search and event-type filters.
     pub inspector: Option<crate::inspector::Inspector>,
     pub projects_overview: Option<crate::projects_overview::Overview>,
@@ -87,6 +102,10 @@ pub struct State {
     /// The first read is in flight; a later failure leaves the last snapshot in `usage`.
     pub usage_loading: bool,
     pub usage_error: Option<String>,
+    /// The `/btw` side question, while its live modal is open.
+    pub btw: Option<crate::btw::Btw>,
+    /// The Automations list (`automations.open`): its data, selection and delete confirmation.
+    pub automations: crate::automations::Automations,
     pub voice: crate::voice::Voice,
     pub dictation_fx: crate::compose::DictationFx,
     pub system_reduced_motion: std::cell::Cell<bool>,
@@ -98,6 +117,8 @@ pub struct State {
     /// The measured width of each group's peer composer (the provider joins the row at 560 px).
     pub peer_widths: HashMap<u32, f32>,
     pub sending: bool,
+    /// A send waiting for dictation's final transcript: the composer mode to send once it commits.
+    pub send_after_dictation: Option<String>,
     pub notice: Option<String>,
     /// Toasts, notification history, banners and the last `/api/info` state (see `alerts.rs`).
     pub alerts: crate::alerts::Alerts,
@@ -199,8 +220,19 @@ pub struct State {
     pub rail_on: bool,
     /// The sidebar row menu (right-click), while open.
     pub row_menu: Option<crate::row_menu::RowMenu>,
+    /// The timeline row menu (right-click) and the last focused row's copy actions.
+    pub timeline_menu: Option<crate::timeline_menu::Menu>,
+    pub row_focus: Option<crate::timeline_menu::Focus>,
+    /// The worktree details modal, while open.
+    pub worktree_info: Option<WorktreeInfo>,
     /// The new-session view's starting-context preview and its switches.
     pub draft_ctx: crate::draft_context::DraftCtx,
+    /// Open entry details (starting-context cards and the Tools/Skills/MCP detail modal).
+    pub entry_ui: crate::entry_list::EntryUi,
+    /// The Tools/Skills/MCP detail modal, while open.
+    pub context_detail: Option<crate::context_detail::ContextDetail>,
+    /// `/learn`'s scope picker, fetch or checklist.
+    pub learn: Option<crate::learn::Learn>,
     /// Open files' editable buffers and the find bar.
     pub editor: crate::editor::Editor,
     pub git_ui: crate::git_actions::GitUi,
@@ -247,6 +279,8 @@ impl State {
             resources: Default::default(),
             browser: Default::default(),
             rail_hover: Default::default(),
+            usage_hover: Default::default(),
+            sidebar_query: TextEdit::new(""),
             inspector: None,
             projects_overview: None,
             onboarding: Default::default(),
@@ -258,6 +292,8 @@ impl State {
             usage_open: false,
             usage_loading: false,
             usage_error: None,
+            btw: None,
+            automations: Default::default(),
             voice: Default::default(),
             dictation_fx: Default::default(),
             system_reduced_motion: std::cell::Cell::new(false),
@@ -267,6 +303,7 @@ impl State {
             drafts: HashMap::new(),
             peer_widths: HashMap::new(),
             sending: false,
+            send_after_dictation: None,
             notice: None,
             alerts: Default::default(),
             pending: HashMap::new(),
@@ -337,7 +374,13 @@ impl State {
             rail: HashMap::new(),
             rail_on: true,
             row_menu: None,
+            timeline_menu: None,
+            row_focus: None,
+            worktree_info: None,
             draft_ctx: Default::default(),
+            entry_ui: Default::default(),
+            context_detail: None,
+            learn: None,
             editor: Default::default(),
             git_ui: Default::default(),
             drop_hint: None,
@@ -439,6 +482,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let alerts = before != (s.alerts.toasts.len(), s.alerts.detail.is_some(), s.alerts.dismissed.len(), s.retry_detail.is_some());
     let activity = crate::activity::poll(s, clock, tx);
     let rail_hover = s.rail_hover.poll(clock, tx);
+    let usage_hover = s.usage_hover.poll(clock, tx);
     crate::settings::save_changed_prefs(s);
     crate::layout_store::save(s);
     crate::draft_context::ensure(s);
@@ -451,12 +495,13 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::onboarding::poll(s);
     crate::manager::poll(s);
     crate::recorder::poll(s);
+    crate::btw::poll(s, fmt::now());
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     let n = fmt::now();
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     if n.floor() != s.now.floor() { s.now = n; crate::settings::poll_provider(s); return true; }
-    dictation_changed || activity || rail_hover || alerts || splash
+    dictation_changed || activity || rail_hover || usage_hover || alerts || splash
 }
 
 pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
@@ -572,6 +617,8 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::phone::manager_event(s, &v);
             crate::manager::event(s, &v);
             crate::recorder::event(s, &v);
+            crate::btw::event(s, &v);
+            crate::automations::event(s, &v);
             if ty.starts_with("input.") { if let Some(o) = owner.map(str::to_owned) { crate::compose::load_inputs(s, &o); } }
             // Follow the end of the timeline while the open session works.
             if stuck.is_some() { tx.scroll_to_bottom("timeline"); }
@@ -609,7 +656,13 @@ fn fetch_catalog(s: &mut State, notice: bool) {
             let context = m.get("context").and_then(Value::as_u64).unwrap_or(0);
             let efforts = m["efforts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
             let zmx = m.get("zmx").is_some_and(|z| !z.is_null() && z != &Value::Bool(false));
-            s.catalog.insert(r.to_owned(), CatalogModel { name, provider, context, efforts, zmx });
+            let cost = |k: &str| m.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+            s.catalog.insert(r.to_owned(), CatalogModel {
+                name, provider, context, efforts, zmx,
+                input_cost: cost("input_cost"),
+                output_cost: cost("output_cost"),
+                cache_read_cost: cost("cache_read_cost"),
+            });
             s.catalog_order.push(r.to_owned());
         }
         if notice { s.notice = Some("Model catalog refreshed.".into()); }
@@ -647,6 +700,52 @@ fn load_worktrees(s: &mut State, project: &str) {
                 .filter(|d| !d.is_empty()).or_else(|| s.model.projects.get(&pid).map(|p| p.path.clone())).unwrap_or_default();
             if crate::layout_store::switch(s, &pid, &directory) { crate::layout::follow(s); }
         }
+        s.model.bump();
+    });
+}
+
+/// Whether the viewed session's directory is a linked worktree rather than the project checkout.
+pub fn linked_worktree(s: &State) -> bool {
+    let Some(ses) = s.model.selected().and_then(|id| s.model.sessions.get(id)) else { return false };
+    let dir = ses.directory.trim_end_matches('/');
+    if dir.is_empty() { return false; }
+    if let Some(tree) = s.worktrees.get(&ses.project_id).and_then(|trees| trees.iter()
+        .filter(|t| dir == t.path.trim_end_matches('/') || dir.starts_with(&format!("{}/", t.path.trim_end_matches('/'))))
+        .max_by_key(|t| t.path.len()))
+    {
+        return !tree.main;
+    }
+    s.model.projects.get(&ses.project_id).is_some_and(|p| {
+        let root = p.path.trim_end_matches('/');
+        dir != root && !dir.starts_with(&format!("{root}/"))
+    })
+}
+
+/// `session.worktree_info`: read the repository's worktrees and show the viewed session's checkout.
+pub fn open_worktree_info(s: &mut State) {
+    let Some(id) = s.model.selected().map(str::to_owned) else { return };
+    let directory = s.model.sessions.get(&id).map(|x| x.directory.clone()).unwrap_or_default();
+    let sid = id.clone();
+    net::send(&s.handle, "GET", format!("/api/session/{id}/worktrees"), None, move |s: &mut State, r, _| {
+        let v = match r {
+            Ok(v) => v,
+            Err(e) => { s.notice = Some(format!("Could not read the worktree: {e}")); return; }
+        };
+        let dir = v["session_directory"].as_str().filter(|d| !d.is_empty()).map(str::to_owned)
+            .or_else(|| s.model.sessions.get(&sid).map(|x| x.directory.clone())).unwrap_or(directory);
+        let trees = v["worktrees"].as_array().cloned().unwrap_or_default();
+        let current = trees.iter()
+            .filter(|t| {
+                let path = t["path"].as_str().unwrap_or_default().trim_end_matches('/');
+                !path.is_empty() && (dir.trim_end_matches('/') == path || dir.starts_with(&format!("{path}/")))
+            })
+            .max_by_key(|t| t["path"].as_str().unwrap_or_default().len());
+        let path = current.and_then(|t| t["path"].as_str()).filter(|p| !p.is_empty()).unwrap_or(&dir).to_owned();
+        let branch = current.and_then(|t| t["branch"].as_str()).unwrap_or_default().to_owned();
+        let main = v["main"].as_str().or_else(|| v["repository"].as_str())
+            .or_else(|| trees.iter().find(|t| t["main"].as_bool() == Some(true)).and_then(|t| t["path"].as_str()))
+            .unwrap_or_default().to_owned();
+        s.worktree_info = Some(WorktreeInfo { path, branch, main });
         s.model.bump();
     });
 }
@@ -730,6 +829,8 @@ pub fn select_session(s: &mut State, id: String) {
     s.recall = None;
     s.pending_sel = None;
     s.mention = None;
+    s.send_after_dictation = None;
+    s.worktree_info = None;
     s.folded.clear();
     s.open_tools.clear();
     s.notice = None;
@@ -856,11 +957,17 @@ pub fn set_config(s: &mut State, path: &str, value: Value) {
 pub fn load_older(s: &mut State) {
     let Some(v) = s.model.view.as_mut().filter(|v| v.more && !v.loading_older) else { return };
     let Some(first) = v.messages.first().map(|m| m.seq) else { return };
+    // Keep the first loaded row where it shows while the older page is inserted above it (NSH's
+    // older-page anchor); the load-older row itself is not a real anchor.
+    let anchor = v.messages.first().map(|m| if m.role == "user" { m.id.clone() } else { format!("{}-0", m.id) });
     v.loading_older = true;
     let id = v.session_id.clone();
     s.model.bump();
-    net::send(&s.handle, "GET", format!("/api/session/{id}/message?limit=200&before={first}&turns=1"), None, move |s: &mut State, r, _| match r {
-        Ok(page) => s.model.prepend_history(&id, &page),
+    net::send(&s.handle, "GET", format!("/api/session/{id}/message?limit=200&before={first}&turns=1"), None, move |s: &mut State, r, tx| match r {
+        Ok(page) => {
+            s.model.prepend_history(&id, &page);
+            if let Some(key) = &anchor { tx.keep_on_screen(key.clone()); }
+        }
         Err(e) => {
             if let Some(v) = s.model.view.as_mut().filter(|v| v.session_id == id) { v.loading_older = false; }
             s.notice = Some(format!("Older messages failed to load: {e}"));
@@ -891,13 +998,37 @@ pub fn send_prompt(s: &mut State, tx: &mut Tx) { crate::compose::send(s, "send",
 
 pub fn interrupt(s: &mut State) {
     let Some(id) = s.model.selected().map(str::to_owned) else { return };
-    net::send(&s.handle, "POST", format!("/api/session/{id}/interrupt"), Some(json!({})), |s: &mut State, r, _| {
-        if let Err(e) = r { s.notice = Some(format!("Could not stop: {e}")); }
+    net::send(&s.handle, "POST", format!("/api/session/{id}/interrupt"), Some(json!({})), move |s: &mut State, r, _| {
+        if let Err(e) = r { s.notice = Some(format!("Could not stop: {e}")); return; }
+        // Core holds a queue an interrupt leaves behind; take it back instead, so nothing is stranded
+        // and the user can send it again (NSH's interrupt).
+        crate::compose::reclaim_pending(s, &id);
     });
 }
 
+/// A new session's first message while the session is created: its text and attachments.
+struct FirstDraft {
+    text: String,
+    images: Vec<crate::compose::Image>,
+    pastes: Vec<crate::compose::Paste>,
+}
+
+fn take_first(s: &mut State, text: String) -> FirstDraft {
+    s.sending = true;
+    s.draft.clear();
+    FirstDraft { text, images: std::mem::take(&mut s.images), pastes: std::mem::take(&mut s.pastes) }
+}
+
+fn restore_first(s: &mut State, d: FirstDraft) {
+    s.draft = TextEdit::new(d.text);
+    s.images = d.images;
+    s.pastes = d.pastes;
+}
+
 pub fn new_session(s: &mut State, project: String, first: Option<String>) {
-    if first.is_some() { s.sending = true; s.draft.clear(); }
+    // The first message is not lost when either Core call fails: its text, images and pastes are held
+    // aside and put back, or sent with the new session.
+    let first_draft = first.map(|text| take_first(s, text));
     let mut body = json!({"project": project});
     if s.draft_ctx.worktree { body["worktree"] = json!(true); }
     if !s.draft_ctx.disabled.is_empty() { body["disabled_tools"] = json!(s.draft_ctx.disabled); }
@@ -914,9 +1045,16 @@ pub fn new_session(s: &mut State, project: String, first: Option<String>) {
             open_session(s, id);
             tx.focus("composer", false);
             s.sending = false;
-            if let Some(text) = first { s.draft = TextEdit::new(text); send_prompt(s, tx); }
+            if let Some(draft) = first_draft {
+                restore_first(s, draft);
+                send_prompt(s, tx);
+            }
         }
-        Err(e) => { s.sending = false; s.notice = Some(format!("Could not create a session: {e}")); }
+        Err(e) => {
+            s.sending = false;
+            s.notice = Some(format!("Could not create a session: {e}"));
+            if let Some(draft) = first_draft { restore_first(s, draft); }
+        }
     });
 }
 
@@ -930,6 +1068,8 @@ pub fn start_new(s: &mut State, tx: &mut Tx) {
     s.recall = None;
     s.pending_sel = None;
     s.mention = None;
+    s.send_after_dictation = None;
+    s.worktree_info = None;
     crate::pickers::reset_draft(s);
     crate::draft_context::reset(s);
     crate::draft_context::ensure(s);
@@ -1043,10 +1183,11 @@ fn leader_allowed(s: &State) -> bool {
         && s.palette.is_none() && s.switcher.is_none() && s.turn_picker.is_none() && s.picker.is_none()
         && s.inspector.is_none() && s.projects_overview.is_none() && !s.resources.open
         && s.row_menu.is_none() && !s.usage_open && !s.onboarding.open && s.image_edit.is_none()
+        && s.btw.is_none() && !s.automations.open
         && !s.recorder.open && s.manager_ui.consent.is_none() && !s.manager_ui.open
         && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
         && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
-        && s.editor.find.is_none() && s.history_search.is_none()
+        && s.editor.find.is_none() && s.history_search.is_none() && s.worktree_info.is_none()
 }
 
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1072,6 +1213,9 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // The usage popup is the top layer: Escape and `r` belong to it while it is open.
     if crate::usage_ui::key(s, ev) { return true; }
+    // The `/btw` listener and the Automations list own their modal's keys.
+    if crate::btw::key(s, ev) { return true; }
+    if crate::automations::key(s, ev) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
         if s.projects_overview.take().is_some() { return true; }
@@ -1089,6 +1233,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.settings_data.remove("mcp_ui").is_some() || s.settings_data.remove("agent_picker").is_some() { s.settings_confirm = None; return true; }
         if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; return true; }
         if s.row_menu.take().is_some() { return true; }
+        if s.worktree_info.take().is_some() { return true; }
         if s.editor.find.take().is_some() { return true; }
         if s.git_ui.input.take().is_some() || std::mem::take(&mut s.git_ui.picker) { return true; }
         if s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.rename.is_some() || s.confirm.is_some() {
@@ -1118,7 +1263,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let modal = s.centre != Centre::Session || s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some()
         || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
-        || s.recorder.open;
+        || s.btw.is_some() || s.automations.open
+        || s.recorder.open || s.worktree_info.is_some();
     if !modal && tx.focused().is_none() && !tx.text_focused() && crate::commands::dispatch_context_key(s, "timeline", ev, tx) { return true; }
     crate::commands::dispatch_key(s, ev, tx)
 }
@@ -1158,6 +1304,23 @@ pub fn ptt_key_up(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
 mod tests {
     use super::*;
     use crate::model::{QuestionItem, QuestionOption};
+
+    #[test]
+    fn a_new_sessions_first_message_keeps_its_text_images_and_pastes() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.draft = TextEdit::new("first message");
+        s.images.push(crate::compose::Image { id: "img1".into(), name: "Image A".into(), data_url: "data:image/png;base64,AA==".into(), preview: None });
+        s.pastes.push(crate::compose::Paste { marker: "[Pasted ~2 tokens]".into(), text: "a long paste".into() });
+        let draft = take_first(&mut s, "first message".into());
+        assert!(s.draft.text.is_empty() && s.images.is_empty() && s.pastes.is_empty());
+        restore_first(&mut s, draft);
+        assert_eq!(s.draft.text, "first message");
+        assert_eq!(s.images.len(), 1);
+        assert_eq!(s.images[0].data_url, "data:image/png;base64,AA==");
+        assert_eq!(s.pastes.len(), 1);
+        assert_eq!(s.pastes[0].marker, "[Pasted ~2 tokens]");
+    }
 
     #[test]
     fn approval_and_question_replies_build_the_wire_bodies() {
