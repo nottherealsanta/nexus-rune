@@ -81,6 +81,8 @@ pub struct State {
     pub usage: Option<Value>,
     pub usage_open: bool,
     pub voice: crate::voice::Voice,
+    pub dictation_fx: crate::compose::DictationFx,
+    pub system_reduced_motion: std::cell::Cell<bool>,
     pub show_archived: bool,
     pub show_automation_runs: bool,
     pub draft: TextEdit,
@@ -213,6 +215,8 @@ impl State {
             usage: None,
             usage_open: false,
             voice: Default::default(),
+            dictation_fx: Default::default(),
+            system_reduced_motion: std::cell::Cell::new(false),
             show_archived: false,
             show_automation_runs: false,
             draft: TextEdit::new(""),
@@ -286,6 +290,8 @@ impl State {
             stream_id: None,
         };
         crate::settings::restore_prefs(&mut state);
+        #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+        crate::compose::dictation_test_fixture(&mut state);
         // iOS with no bundled or saved address opens the phone Connect screen first.
         if crate::net::needs_connect() { state.phone.connect.open = true; }
         state
@@ -348,9 +354,10 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     crate::recorder::poll(s);
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     let n = fmt::now();
+    let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     if n.floor() != s.now.floor() { s.now = n; crate::settings::poll_provider(s); return true; }
-    false
+    dictation_changed
 }
 
 fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
@@ -626,7 +633,9 @@ pub fn dictate(s: &mut State) {
                     s.notice = None;
                     if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
                         let sep = if s.draft.text.trim().is_empty() || s.draft.text.ends_with(' ') { "" } else { " " };
+                        let at = s.draft.anchor.min(s.draft.focus);
                         s.draft.insert(&format!("{sep}{t}"));
+                        crate::compose::decode_dictation(s, at + sep.len(), t);
                         tx.focus("composer", true);
                     }
                 }

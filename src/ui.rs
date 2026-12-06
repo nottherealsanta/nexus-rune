@@ -38,6 +38,7 @@ const ARG: TextStyle = TextStyle::new(12.0, 400.0).lh(20.0).mono();
 const RAIL_COUNT: TextStyle = TextStyle::new(10.0, 400.0).lh(12.0).mono().features("'tnum' 1");
 
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
+    s.system_reduced_motion.set(cx.system_reduced_motion());
     let dark = s.dark.unwrap_or_else(|| cx.system_dark());
     // A phone-width window (or any iPhone, or a coarse-pointer landscape phone) is the cut-down phone client,
     // not a squeezed desktop (plans/05 "Mobile scope").
@@ -1086,7 +1087,8 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let hint = if ses.is_none() { "Message to start a new session" }
         else if busy { "Type a message… Enter steer · Tab queue · Alt+Enter interrupt" }
         else { "Type a message…" };
-    let area = TextArea::new(&s.draft).plain().placeholder(hint).auto_grow(1, 9).label("Message")
+    let display_draft = crate::compose::dictation_display(s);
+    let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 9).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)
         .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| crate::compose::key(s, ev, tx))
         .on_change(|s: &mut State, _| s.slash_idx = 0)
@@ -1139,6 +1141,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     controls = controls.child(send);
 
     let mut card = col().w_full().px(20.0).pt(16.0).pb(10.0).radius(4.0).fill(t.card).border(1.0, t.border);
+    if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
     card = card.child(area).child(el().h(10.0)).child(controls);
     #[cfg(not(target_arch = "wasm32"))]

@@ -689,7 +689,8 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let asking = id.is_some_and(|id| m.approvals.values().any(|a| a.session_id == id));
     let hint = if ses.is_none() { "Message to start a new session" } else if asking { "Or tell it what to do instead…" } else if busy { "Steer or queue…" } else { "Message" };
     // Return inserts a newline: no key handler sends, only the Send button.
-    let area = TextArea::new(&s.draft).plain().placeholder(hint).auto_grow(1, 6).label("Message")
+    let display_draft = crate::compose::dictation_display(s);
+    let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 6).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)
         .on_change(|s: &mut State, _| s.slash_idx = 0)
         .on_input_paste(crate::compose::on_paste)
@@ -721,6 +722,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     };
     let controls = row().w_full().gap(6.0).center_y().child(agent_pill).child(model_pill).child(effort_pill).child(send);
     let mut card = col().w_full().px(14.0).pt(10.0).pb(4.0).radius(20.0).fill(t.card).border(1.0, t.border);
+    if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
     card.child(area).child(el().h(6.0)).child(controls)
 }

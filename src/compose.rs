@@ -18,6 +18,136 @@ use crate::ui::{BASE, META, MONO};
 const COLLAPSE_CHARS: usize = 500;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
+/// Presentation state only: the canonical draft is never scrambled.
+#[derive(Default)]
+pub struct DictationFx {
+    listening: bool,
+    stopped: Option<f64>,
+    time: f64,
+    level: f32,
+    transcript: Option<DictationDecode>,
+    #[cfg(debug_assertions)]
+    fixture_level: Option<f32>,
+    #[cfg(debug_assertions)]
+    fixture_decode_pending: bool,
+}
+
+struct DictationDecode {
+    start: usize,
+    text: String,
+    draft: String,
+    at: f64,
+}
+
+fn reduced_motion(s: &State) -> bool {
+    s.system_reduced_motion.get() || s.config.as_ref()
+        .and_then(|c| c.pointer("/values/ui/reduced_motion"))
+        .and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Called from the app's existing poll; wakes only while an effect is visible.
+pub fn poll_dictation_fx(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(debug_assertions)]
+    if s.dictation_fx.fixture_decode_pending && s.model.view.is_some() {
+        s.dictation_fx.fixture_decode_pending = false;
+        let text = "hello from dictation";
+        s.draft.replace_text(text);
+        decode_dictation(s, 0, text);
+        if let Some(d) = &mut s.dictation_fx.transcript { d.at = now + 1.65; }
+    }
+    let recording = s.voice.recording.is_some() || cfg!(debug_assertions) && fixture_listening(&s.dictation_fx);
+    let reduced = reduced_motion(s);
+    let fx = &mut s.dictation_fx;
+    let changed = recording != fx.listening;
+    if changed {
+        fx.listening = recording;
+        fx.stopped = if recording || reduced { None } else { Some(now) };
+    }
+    if recording {
+        fx.level = s.voice.recording.as_ref().map_or_else(|| fixture_level(fx), |r| r.level());
+    }
+    if fx.transcript.as_ref().is_some_and(|d| {
+        d.draft != s.draft.text || reduced || now - d.at >= crate::dictation_fx::DECODE_SECONDS
+            + d.text.split_whitespace().count().saturating_sub(1) as f64 * crate::dictation_fx::WORD_DELAY
+    }) { fx.transcript = None; }
+    if fx.stopped.is_some_and(|at| now - at >= crate::dictation_fx::FADE_SECONDS) { fx.stopped = None; }
+    let moving = !reduced && (recording || fx.stopped.is_some() || fx.transcript.is_some());
+    let tick = moving && now - fx.time >= 0.075;
+    if tick { fx.time = now; }
+    if moving { tx.wake_after(std::time::Duration::from_millis(80)); }
+    changed || tick
+}
+
+#[cfg(debug_assertions)]
+fn fixture_level(fx: &DictationFx) -> f32 { fx.fixture_level.unwrap_or(0.0) }
+#[cfg(not(debug_assertions))]
+fn fixture_level(_: &DictationFx) -> f32 { 0.0 }
+#[cfg(debug_assertions)]
+fn fixture_listening(fx: &DictationFx) -> bool { fx.fixture_level.is_some() }
+#[cfg(not(debug_assertions))]
+fn fixture_listening(_: &DictationFx) -> bool { false }
+
+/// Seed deterministic headless screenshots without requesting a real microphone.
+#[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+pub fn dictation_test_fixture(s: &mut State) {
+    match std::env::var("NEXUS_RUNE_DICTATION_FX_TEST").as_deref() {
+        Ok("listening") => s.dictation_fx.fixture_level = Some(0.65),
+        Ok("decode") => s.dictation_fx.fixture_decode_pending = true,
+        _ => {}
+    }
+}
+
+/// Schedule a final-only Rune transcript, after it has been inserted into the real draft.
+pub fn decode_dictation(s: &mut State, start: usize, text: &str) {
+    if reduced_motion(s) { return; }
+    s.dictation_fx.transcript = Some(DictationDecode {
+        start, text: text.to_owned(), draft: s.draft.text.clone(), at: crate::fmt::now(),
+    });
+}
+
+/// Replace only the display of unresolved characters, preserving edit, clipboard and send text.
+pub fn dictation_display(s: &State) -> TextEdit {
+    display_dictation(&s.draft, s.dictation_fx.transcript.as_ref(), s.dictation_fx.time, reduced_motion(s))
+}
+
+fn display_dictation(draft: &TextEdit, decoding: Option<&DictationDecode>, now: f64, reduced: bool) -> TextEdit {
+    let mut edit = draft.clone();
+    let Some(d) = decoding else { return edit };
+    if d.draft != edit.text || reduced { return edit; }
+    let decoded = crate::dictation_fx::decode(&d.text, 0, (now - d.at).max(0.0), 0x4e45585553, false);
+    let replacements = d.text.char_indices().zip(decoded.chars()).filter_map(|((offset, original), shown)| {
+        (original != shown).then(|| (d.start + offset..d.start + offset + original.len_utf8(), shown.to_string()))
+    }).collect::<Vec<_>>();
+    edit.set_replacements(replacements);
+    edit
+}
+
+/// One GPU canvas behind the editable text: a nine-row, vignetted dot ribbon.
+pub fn dictation_field(s: &State, t: &Tokens) -> Option<El> {
+    let fx = &s.dictation_fx;
+    if !fx.listening && fx.stopped.is_none() { return None; }
+    let reduced = reduced_motion(s);
+    let opacity = if fx.listening { 1.0 } else { crate::dictation_fx::fade(fx.time, fx.stopped) };
+    let time = if reduced { 0.0 } else { fx.time };
+    let level = if reduced { 0.0 } else { fx.level };
+    let color = t.text;
+    Some(rune::canvas_with(move |size, _| {
+        let mut shape = rune::Shape::new();
+        let cols = (size[0] / 6.0).floor().max(1.0) as usize;
+        for x in 0..cols {
+            for y in 0..9 {
+                let strength = crate::dictation_fx::dot((x as f32 + 0.5) / cols as f32, y as f32 / 8.0, time, level);
+                let radius = 1.0 + strength * 0.55;
+                let px = (x as f32 + 0.5) * size[0] / cols as f32;
+                let py = 3.0 + y as f32 * 5.25;
+                shape = shape.rounded_rect([px - radius, py - radius, radius * 2.0, radius * 2.0], radius,
+                    color.alpha(strength * opacity * 0.8));
+            }
+        }
+        shape
+    }).key("dictation-field").pin(Some(0.0), Some(0.0), Some(0.0), None).h(48.0))
+}
+
 #[derive(Clone, Debug)]
 pub struct Paste { pub marker: String, pub text: String }
 
@@ -846,6 +976,19 @@ pub fn attachments(s: &State, t: &Tokens) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dictation_is_only_a_display_transform() {
+        let original = TextEdit::new("before hello world after");
+        let d = DictationDecode { start: 7, text: "hello world".into(), draft: original.text.clone(), at: 10.0 };
+        let mid = display_dictation(&original, Some(&d), 10.2, false);
+        assert_eq!(mid.text, original.text);
+        assert!(!mid.replacements().is_empty());
+        assert!(display_dictation(&original, Some(&d), 12.0, false).replacements().is_empty());
+        assert!(display_dictation(&original, Some(&d), 10.2, true).replacements().is_empty());
+        let changed = TextEdit::new("user changed the draft");
+        assert!(display_dictation(&changed, Some(&d), 10.2, false).replacements().is_empty());
+    }
 
     #[test]
     fn base64_and_paste_labels() {

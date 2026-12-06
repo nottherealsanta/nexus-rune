@@ -4,6 +4,7 @@
 pub mod app;
 pub mod commands;
 pub mod compose;
+pub mod dictation_fx;
 pub mod draft_context;
 pub mod editor;
 pub mod settings;

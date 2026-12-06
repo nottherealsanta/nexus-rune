@@ -24,7 +24,7 @@ pub fn dot(x: f32, y: f32, time: f64, level: f32) -> f32 {
     let y = y.clamp(0.0, 1.0);
     let vignette = (std::f32::consts::PI * x).sin().max(0.0).sqrt()
         * (std::f32::consts::PI * y).sin().max(0.0).sqrt();
-    let phase = time as f32 * 1.15;
+    let phase = (time % 10_000.0) as f32 * 1.15;
     let envelope = (0.5 + 0.5 * (x * 9.0 - phase * 0.45).cos()).powi(2);
     let amplitude = (0.025 + 0.32 * level.clamp(0.0, 1.0).sqrt()) * envelope;
     let mut ribbon: f32 = 0.0;

@@ -800,6 +800,8 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     cmd.env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir);
     if name.starts_with("manager-live") { cmd.env("NEXUS_RUNE_LIVE_MOCK", "1"); }
     if name.starts_with("keys-dictation") { cmd.env("NEXUS_RUNE_DICTATION_TEST", "1"); }
+    if name == "dictation-fx-listening" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "listening"); }
+    if name.starts_with("dictation-fx-decode") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "decode"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
         cmd.env("NEXUS10_HOME", dir.join("home"));
@@ -827,6 +829,20 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     let log = log.lock().unwrap().clone();
     let _ = std::fs::remove_dir_all(&dir);
     Run { elements, log }
+}
+
+#[test]
+fn dictation_effect_has_a_listening_field_and_keeps_the_draft() {
+    let listening = run_client("dictation-fx-listening", "1200x800", Some("s1"), None, "2");
+    assert!(listening.keyed("dictation-field"), "listening field missing");
+    let decoded = run_client("dictation-fx-decode-final", "1200x800", Some("s1"), None, "3");
+    assert!(decoded.keyed("composer"), "the draft editor is missing");
+}
+
+#[test]
+fn dictation_effect_mid_decode_snapshot() {
+    let decoded = run_client("dictation-fx-decode-mid", "1200x800", Some("s1"), None, "2");
+    assert!(decoded.keyed("composer"));
 }
 
 #[test]
