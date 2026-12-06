@@ -1481,8 +1481,16 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         let word = since.map_or("Working".to_owned(), |at| format!("Working · {}", fmt::duration((s.now - at).max(0.0))));
         meta = meta.child(text(word).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key("working"));
     }
+    let mut place_row = row().grow(1.0).shrink().min_w(140.0).gap(6.0).center_y().key("place-row")
+        .child(text(place).font(MONO).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0).key("place"));
+    if app::linked_worktree(s) {
+        place_row = place_row.child(el().key("place-worktree").size(22.0, 22.0).center().radius(3.0)
+            .hover_fill(t.hover).role("button").label("Worktree details").help("Worktree details")
+            .child(icon(&ic::BRANCH, 13.0).color(t.secondary))
+            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.worktree_info", tx)));
+    }
     let line = row().w_full().h(28.0).px(21.0).center_y()
-        .child(text(place).font(MONO).color(t.muted).truncate().grow(1.0).shrink().min_w(140.0).key("place"))
+        .child(place_row)
         .child(meta);
     col().w_full().child(card).child(line).child(crate::activity::bar(s, id, &agent, t))
 }

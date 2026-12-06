@@ -298,6 +298,145 @@ fn ask_single_body(path: &str, d: &Deleted) -> Option<String> {
     } else { Some(response) }
 }
 
+fn handoff_session(id: &str, title: &str, continued_from: Option<&str>) -> serde_json::Value {
+    serde_json::json!({
+        "id": id, "project_id": "p1", "title": title, "agent": "build", "model": "copilot/gpt-6-luna",
+        "effort": "medium", "status": "idle", "revision": 1, "created": 1.0, "updated": 2.0,
+        "archived": false, "directory": "/tmp/nexus-rune-smoke", "continued_from": continued_from
+    })
+}
+
+fn message_bundle(session: serde_json::Value, text: &str) -> String {
+    serde_json::json!({
+        "session": session,
+        "messages": [
+            {"id": "u1", "seq": 1, "role": "user", "created": 2.0, "parts": [{"type": "text", "text": text}]},
+            {"id": "a1", "seq": 2, "role": "assistant", "created": 3.0, "parts": [{"type": "text", "text": format!("Reply to {text}")}]}
+        ],
+        "messages_more": false, "turns": [], "starting": null
+    }).to_string()
+}
+
+/// A continued session with its origin and its next handoff target.
+fn handoff_body(path: &str, d: &Deleted) -> Option<String> {
+    let path = path.split('?').next().unwrap_or(path);
+    match path {
+        "/api/snapshot" => Some(serde_json::json!({
+            "watermark": {"generation": "log_handoff", "head": 1, "head_cursor": "log_handoff:1", "floor": 0},
+            "projects": [{"id": "p1", "name": "smoke", "path": "/tmp/nexus-rune-smoke", "position": 0, "status": "current", "created": 1.0}],
+            "sessions": [
+                handoff_session("s0", "Earlier session", None),
+                handoff_session("s1", "Continued session", Some("s0")),
+                handoff_session("s2", "Next session", Some("s1"))
+            ],
+            "running": [], "approvals": [], "questions": []
+        }).to_string()),
+        "/api/session/s0/open" => Some(message_bundle(handoff_session("s0", "Earlier session", None), "Earlier prompt")),
+        "/api/session/s1/open" => Some(message_bundle(handoff_session("s1", "Continued session", Some("s0")), "Continued prompt")),
+        "/api/session/s2/open" => Some(message_bundle(handoff_session("s2", "Next session", Some("s1")), "Next prompt")),
+        "/api/session/s1/handoff" => Some(r#"{"to":"s2"}"#.into()),
+        "/api/session/s0/handoff" => Some(r#"{"to":"s1"}"#.into()),
+        _ => body(path, d),
+    }
+}
+
+/// A queued steer and a queued image that an interrupt must take back into the draft.
+fn interrupt_body(path: &str, d: &Deleted) -> Option<String> {
+    let path = path.split('?').next().unwrap_or(path);
+    match path {
+        "/api/snapshot" => Some(format!(
+            r#"{{"watermark":{{"generation":"log_interrupt","head":1,"head_cursor":"log_interrupt:1","floor":0}},
+                "projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}}],
+                "sessions":[{SESSION}],"running":[{{"session_id":"s1"}}],"approvals":[],"questions":[]}}"#
+        )),
+        "/api/session/s1/interrupt" => Some("{}".into()),
+        "/api/session/s1/input" => {
+            if d.lock().unwrap().contains("taken") {
+                Some(r#"{"inputs":[],"held":false}"#.into())
+            } else {
+                Some(r#"{"inputs":[{"id":"p1","mode":"queue","parts":[{"type":"text","text":"queued one"}]},{"id":"p2","mode":"queue","parts":[{"type":"text","text":"queued two"},{"type":"image","name":"restored.png","data_url":"data:image/png;base64,AA=="}]}],"held":false}"#.into())
+            }
+        }
+        p if p.starts_with("/api/session/s1/input/") => {
+            d.lock().unwrap().insert("taken".into());
+            Some(if p.ends_with("/p1") {
+                r#"{"id":"p1","parts":[{"type":"text","text":"queued one"}]}"#.into()
+            } else {
+                r#"{"id":"p2","parts":[{"type":"text","text":"queued two"},{"type":"image","name":"restored.png","data_url":"data:image/png;base64,AA=="}]}"#.into()
+            })
+        }
+        _ => body(path, d),
+    }
+}
+
+/// A linked-worktree session, its repository listing and the dialog's data.
+fn worktree_info_body(path: &str, d: &Deleted) -> Option<String> {
+    let path = path.split('?').next().unwrap_or(path);
+    let dir = "/tmp/nexus-rune-smoke-wt/feature";
+    let session = || serde_json::json!({"id":"s1","project_id":"p1","title":"Worktree session","agent":"build",
+        "model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":2.0,"archived":false,"directory":dir});
+    match path {
+        "/api/snapshot" => Some(serde_json::json!({
+            "watermark": {"generation": "log_worktree", "head": 1, "head_cursor": "log_worktree:1", "floor": 0},
+            "projects": [{"id": "p1", "name": "smoke", "path": "/tmp/nexus-rune-smoke", "position": 0, "status": "current", "created": 1.0}],
+            "sessions": [session()], "running": [], "approvals": [], "questions": []
+        }).to_string()),
+        "/api/project/p1/worktrees" => Some(serde_json::json!({
+            "main": "/tmp/nexus-rune-smoke",
+            "worktrees": [
+                {"path": "/tmp/nexus-rune-smoke", "branch": "main", "main": true},
+                {"path": dir, "branch": "feature/composer", "main": false}
+            ]
+        }).to_string()),
+        "/api/session/s1/worktrees" => Some(serde_json::json!({
+            "repository": "/tmp/nexus-rune-smoke",
+            "main": "/tmp/nexus-rune-smoke",
+            "session_directory": dir,
+            "worktrees": [
+                {"path": "/tmp/nexus-rune-smoke", "branch": "main", "main": true},
+                {"path": dir, "branch": "feature/composer", "main": false}
+            ]
+        }).to_string()),
+        "/api/session/s1/open" => Some(message_bundle(session(), "Worktree prompt")),
+        _ => body(path, d),
+    }
+}
+
+/// No sessions yet; creating one fails, so the first message must come back to the draft.
+fn new_session_body(path: &str, d: &Deleted) -> Option<String> {
+    let path = path.split('?').next().unwrap_or(path);
+    match path {
+        "/api/snapshot" => Some(r#"{"watermark":{"generation":"log_new","head":1,"head_cursor":"log_new:1","floor":0},
+            "projects":[{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}],
+            "sessions":[],"running":[],"approvals":[],"questions":[]}"#.into()),
+        "/api/model/last" => Some(r#"{"model":"copilot/gpt-6-luna"}"#.into()),
+        _ => body(path, d),
+    }
+}
+
+/// A question waiting in a different session, for `waiting.go_to`.
+fn waiting_body(path: &str, d: &Deleted) -> Option<String> {
+    let path = path.split('?').next().unwrap_or(path);
+    let session = |id: &str, title: &str| serde_json::json!({"id":id,"project_id":"p1","title":title,"agent":"build",
+        "model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":2.0,"archived":false,
+        "directory":"/tmp/nexus-rune-smoke"});
+    match path {
+        "/api/snapshot" => Some(serde_json::json!({
+            "watermark": {"generation": "log_waiting", "head": 1, "head_cursor": "log_waiting:1", "floor": 0},
+            "projects": [{"id": "p1", "name": "smoke", "path": "/tmp/nexus-rune-smoke", "position": 0, "status": "current", "created": 1.0}],
+            "sessions": [session("s1", "Viewed session"), session("s2", "Other waiting session")],
+            "running": [],
+            "approvals": [],
+            "questions": [{"id":"q2","session_id":"s2","questions":[{"id":"why","question":"Why?","options":[]}]}]
+        }).to_string()),
+        "/api/session/s1/open" => Some(message_bundle(session("s1", "Viewed session"), "Viewed prompt")),
+        "/api/session/s2/open" => Some(message_bundle(session("s2", "Other waiting session"), "Other prompt")),
+        "/api/session/s2/input" => Some(r#"{"inputs":[],"held":false}"#.into()),
+        "/api/session/s2/seen" => Some(String::new()),
+        _ => body(path, d),
+    }
+}
+
 /// Core's draft context and switch-cost answers for the new-session preview and the switch confirmation.
 fn ctx_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -1334,7 +1473,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1422,6 +1561,76 @@ fn sending_the_dictated_text_sends_the_real_transcript() {
     let script = r#"[{"t":2.0,"type":"tap","key":"send"}]"#;
     let sent = run_client("dictation-fx-text-send", "1200x800", Some("s1"), Some(script), "2.5");
     assert!(sent.log.iter().any(|line| line.starts_with("PROMPT_BODY ") && line.contains("hello from dictation")), "canonical transcript not sent: {:?}", sent.log);
+}
+
+#[test]
+fn a_failed_new_session_keeps_the_first_message_in_the_draft() {
+    let script = r#"[{"t":1.2,"type":"key","name":"n","cmd":true},{"t":2.2,"type":"tap","key":"composer"},{"t":2.5,"type":"type","text":"first message"},{"t":3.0,"type":"tap","key":"send"}]"#;
+    let r = run_client("new-fail-message", "1200x800", None, Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "POST /api/session"), "no session was attempted: {:?}", r.log);
+    assert!(r.texts().iter().any(|t| t.contains("first message")), "the first message was lost: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("Could not create a session")), "{:?}", r.texts());
+}
+
+#[test]
+fn interrupt_restores_the_pending_queue_into_the_draft() {
+    let script = r#"[{"t":2.0,"type":"key","name":"Escape"}]"#;
+    let r = run_client("interrupt-queue", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "POST /api/session/s1/interrupt"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "GET /api/session/s1/input"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "DELETE /api/session/s1/input/p1"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "DELETE /api/session/s1/input/p2"), "{:?}", r.log);
+    assert!(r.texts().iter().any(|t| t.contains("queued one") && t.contains("queued two")),
+        "the queue was not restored into the draft: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("restored.png")), "the queued image was not attached: {:?}", r.texts());
+}
+
+#[test]
+fn a_question_in_view_blocks_the_prompt_send() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"should not send"},{"t":2.5,"type":"key","name":"Enter"}]"#;
+    let r = run_client("ask-lock", "1200x800", Some("s1"), Some(script), "3.5");
+    assert!(!r.log.iter().any(|l| l.starts_with("PROMPT_BODY ")), "a prompt was sent past the question: {:?}", r.log);
+    assert!(r.texts().iter().any(|t| t.contains("Answer the question above")), "{:?}", r.texts());
+}
+
+#[test]
+fn the_handoff_alias_is_offered_and_hands_the_session_off() {
+    let offered = run_client("handoff-menu", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/han"}]"#), "3");
+    assert!(offered.texts().iter().any(|t| t.contains("/handoff")), "the alias is not offered: {:?}", offered.texts());
+
+    let handed = run_client("handoff-run", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/handoff "},{"t":2.5,"type":"tap","key":"send"}]"#), "4.5");
+    assert!(handed.log.iter().any(|l| l == "POST /api/session/s1/handoff"), "{:?}", handed.log);
+    assert!(handed.log.iter().any(|l| l.starts_with("GET /api/session/s2/open")), "the new session was not opened: {:?}", handed.log);
+    assert!(handed.texts().iter().any(|t| *t == "Next session"), "{:?}", handed.texts());
+}
+
+#[test]
+fn open_origin_opens_the_session_this_one_continued_from() {
+    let r = run_client("handoff-origin", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/origin "},{"t":2.5,"type":"tap","key":"send"}]"#), "4.5");
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s0/open")), "the origin was not opened: {:?}", r.log);
+    assert!(r.texts().iter().any(|t| *t == "Earlier session"), "{:?}", r.texts());
+}
+
+#[test]
+fn worktree_details_show_the_path_branch_and_main_checkout() {
+    let r = run_client("worktree-info-open", "1200x800", Some("s1"),
+        Some(r#"[{"t":2.0,"type":"tap","key":"place-worktree"}]"#), "4.5");
+    assert!(r.keyed("worktree-path") && r.keyed("worktree-branch") && r.keyed("worktree-main-path"),
+        "the worktree dialog is missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("/tmp/nexus-rune-smoke-wt/feature")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|t| *t == "feature/composer"), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|t| *t == "/tmp/nexus-rune-smoke"), "{:?}", r.texts());
+}
+
+#[test]
+fn waiting_go_to_opens_the_other_session_that_needs_an_answer() {
+    let script = r#"[{"t":1.5,"type":"key","name":"p","cmd":true},{"t":2.0,"type":"type","text":"Go to waiting session"},{"t":2.6,"type":"key","name":"Enter"}]"#;
+    let r = run_client("waiting-go-other", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s2/open")), "{:?}", r.log);
+    assert!(r.texts().iter().any(|t| *t == "Other waiting session"), "{:?}", r.texts());
 }
 
 #[test]

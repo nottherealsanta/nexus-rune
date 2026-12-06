@@ -37,6 +37,9 @@ pub struct Session {
     /// The tool call in the parent that started this session (`session` or `fork`).
     pub parent_call_id: String,
     pub launched_by: String,
+    /// The session whose handoff summary this one starts from, and the one it was continued into.
+    pub continued_from: Option<String>,
+    pub continued_to: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -277,6 +280,8 @@ pub fn session_of(v: &Value) -> Session {
         created: f(v, "created"),
         parent_call_id: s(v, "parent_call_id"),
         launched_by: s(v, "launched_by"),
+        continued_from: opt(v, "continued_from"),
+        continued_to: opt(v, "continued_to"),
     }
 }
 

@@ -13,7 +13,7 @@ use crate::net;
 use crate::panes::fuzzy;
 use crate::pickers::{self, Kind};
 use crate::theme::Tokens;
-use crate::ui::{BASE, META};
+use crate::ui::{BASE, META, MONO};
 
 pub const MANIFEST: &str = include_str!("../../interface/manifest.toml");
 
@@ -152,7 +152,9 @@ fn term(s: &State, t: &str) -> bool {
         "timeline.scrolled_up" => s.rail.get("timeline").is_some_and(|x| x.offset() + x.view_h < x.content_h - 0.5),
         "composer.has_text" => !s.draft.text.trim().is_empty(),
         "composer.empty" => s.draft.text.trim().is_empty(),
-        "has_waiting" => ses.is_some_and(|x| m.attention(&x.id)),
+        "has_waiting" => !m.approvals.is_empty() || !m.questions.is_empty(),
+        "session.continued" => ses.is_some_and(|x| x.continued_from.is_some()),
+        "session.linked_worktree" => app::linked_worktree(s),
         "waiting.approval" => ses.is_some_and(|x| m.approvals.values().any(|a| a.session_id == x.id)),
         "waiting.question" => ses.is_some_and(|x| m.questions.values().any(|q| m.in_tree(&q.session_id, &x.id))),
         "connection.lost" => s.conn != crate::model::Conn::Live,
@@ -186,6 +188,7 @@ fn term(s: &State, t: &str) -> bool {
         "panel.file" => crate::editor::active_file(s).is_some(),
         "editor.dirty" => crate::editor::active_file(s).is_some_and(|f| s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty())),
         "editor.markdown" => crate::editor::active_file(s).is_some_and(|f| crate::editor::is_markdown(&f.path)),
+        "focus.git_file" => s.git.selected.is_some(),
         "terminal.open" => crate::terminal::any_open(s),
         "terminal.selected" => crate::terminal::active_id(s).is_some(),
         "terminal.controlled" => crate::terminal::active_id(s).is_some_and(|id| s.terms.items.get(&id).is_some_and(|t| t.controlled)),
@@ -223,7 +226,10 @@ const IMPLEMENTED: &[&str] = &[
     "composer.history_search",
     "session.new", "session.switch", "session.search", "session.tab_close", "layout.tab_close", "session.tab_next",
     "session.tab_prev", "session.rename", "session.archive", "session.unarchive", "session.delete", "session.copy_id",
-    "session.interrupt", "session.continue", "session.speak", "session.speak_stop", "model.change", "model.effort", "agent.change", "agent.cycle",
+    "session.interrupt", "session.continue", "session.handoff", "session.open_origin", "session.export",
+    "session.worktree_info", "session.send", "composer.steer", "composer.queue", "composer.interrupt_send",
+    "composer.newline", "composer.paste", "waiting.go_to",
+    "session.speak", "session.speak_stop", "model.change", "model.effort", "agent.change", "agent.cycle",
     "sessions.archived_filter", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
     "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
     "session.jump_latest", "copy.final_message", "copy.file_path", "overlay.close", "turn.prev", "turn.next", "turn.unfold_all", "turn.load_older",
@@ -242,6 +248,7 @@ const IMPLEMENTED: &[&str] = &[
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "app.usage", "voice.dictate",
     "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
+    "git.stage", "git.unstage", "git.open_diff",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
     "app.open_inspector", "session.open_inspector", "tool.open_inspector", "app.onboarding", "onboarding.back",
     "inspector.view_timing", "inspector.view_conversation", "inspector.view_steps", "inspector.view_requests",
@@ -397,6 +404,40 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "session.continue" => if let Some(id) = sel {
             net::send(&s.handle, "POST", format!("/api/session/{id}/continue"), Some(json!({})), report);
         },
+        "session.handoff" => if let Some(id) = sel {
+            net::send(&s.handle, "POST", format!("/api/session/{id}/handoff"), Some(json!({})), |s: &mut State, r, _| match r {
+                Ok(v) => match v["to"].as_str().filter(|t| !t.is_empty()) {
+                    Some(to) => app::open_session(s, to.to_owned()),
+                    None => s.notice = Some("Core did not name the continued session".into()),
+                },
+                Err(e) => s.notice = Some(format!("Hand-off failed: {e}")),
+            });
+        },
+        "session.open_origin" => if let Some(origin) = sel.as_ref()
+            .and_then(|id| s.model.sessions.get(id)).and_then(|x| x.continued_from.clone())
+        {
+            if s.model.sessions.contains_key(&origin) { app::open_session(s, origin); }
+            else { s.notice = Some("That session is no longer in the list (deleted or archived)".into()); }
+        },
+        "session.export" => if let Some(id) = sel {
+            match export_url(&id) {
+                Some(url) => if let Err(e) = tx.open_url(&url) { s.notice = Some(format!("Could not open the export: {e}")); },
+                None => s.notice = Some(format!("Export is served at /api/session/{id}/export on the host.")),
+            }
+        },
+        "session.worktree_info" => app::open_worktree_info(s),
+        "waiting.go_to" => if let Some(id) = other_waits(s).first().cloned() { app::open_session(s, id); },
+        "session.send" => crate::compose::send(s, "send", tx),
+        "composer.steer" => crate::compose::send(s, "steer", tx),
+        "composer.queue" => crate::compose::send(s, "queue", tx),
+        "composer.interrupt_send" => crate::compose::send(s, "interrupt", tx),
+        "composer.newline" => s.draft.insert("\n"),
+        "composer.paste" => tx.read_clipboard(|s: &mut State, c: &rune::ClipboardContent, tx: &mut Tx| {
+            if !crate::compose::on_paste(s, c, tx) {
+                let text = c.text().to_owned();
+                if !text.is_empty() { s.draft.insert(&text); }
+            }
+        }),
         "model.change" => pickers::open(s, Kind::Model, tx),
         "model.effort" => pickers::open(s, Kind::Effort, tx),
         "agent.change" => pickers::open(s, Kind::Agent, tx),
@@ -412,6 +453,12 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         }
         "git.refresh" => crate::panes::load_git(s),
         "git.commit" | "git.switch" | "git.branch_create" | "git.branch_delete" | "git.branch_delete_force" | "git.fetch" | "git.pull" | "git.push" | "git.discard" => crate::git_actions::command(s, id, tx),
+        "git.stage" | "git.unstage" => if let Some(path) = s.git.selected.clone() {
+            crate::panes::git_action(s, if id == "git.stage" { "stage" } else { "unstage" }, path);
+        },
+        "git.open_diff" => if let Some(path) = s.git.selected.clone() {
+            crate::layout::open(s, crate::layout::Tab::Diff(path, s.git.worktree.clone()));
+        },
         "project.status.current" | "project.status.passive" | "project.status.inactive" => if let Some(p) = s.project.clone() {
             let status = id.rsplit('.').next().unwrap_or("current");
             net::send(&s.handle, "PATCH", format!("/api/project/{p}"), Some(json!({"status": status})), report);
@@ -474,6 +521,15 @@ fn report(s: &mut State, r: Result<Value, String>, _: &mut Tx) {
     if let Err(e) = r { s.notice = Some(e); }
 }
 
+/// `session.export`'s Markdown transcript URL, on the Core this client is talking to.
+fn export_url(id: &str) -> Option<String> {
+    net::current_core_url().map(|base| export_url_at(&base, id))
+}
+
+fn export_url_at(base: &str, id: &str) -> String {
+    format!("{}/api/session/{id}/export?format=markdown&scope=session", base.trim_end_matches('/'))
+}
+
 /// The manifest command bound to a key in one `key_context` (its `nsh` key or aliases).
 pub fn binding_for(context: &str, ev: &KeyEvent) -> Option<&'static Cmd> {
     all().iter().find(|c| c.context == context && c.key.iter().chain(&c.aliases).any(|k| chord_matches(k, ev)))
@@ -511,6 +567,24 @@ fn waits(s: &State) -> Vec<Wait> {
 fn current_wait(s: &State) -> Option<Wait> {
     let list = waits(s);
     (!list.is_empty()).then(|| list[s.wait_idx % list.len()].clone())
+}
+
+/// The selected waiting card shows a question: the composer and prompt sends are locked
+/// (NSH's `questionLocked`).
+pub fn question_locked(s: &State) -> bool {
+    matches!(current_wait(s), Some(Wait::Question(_)))
+}
+
+/// Sessions with a waiting approval or question outside the viewed session's tree, for `waiting.go_to`.
+pub fn other_waits(s: &State) -> Vec<String> {
+    let Some(viewed) = s.model.selected() else { return Vec::new() };
+    let mut ids: Vec<String> = s.model.approvals.values().map(|a| a.session_id.clone())
+        .chain(s.model.questions.values().map(|q| q.session_id.clone()))
+        .filter(|sid| !s.model.in_tree(sid, viewed) && s.model.sessions.contains_key(sid))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 fn focus_wait(tx: &mut Tx, w: &Wait) {
@@ -836,6 +910,30 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         Dialog::new("confirm", c.title.clone()).open(true).width(440.0).fit().on_close(|s: &mut State| s.confirm = None)
             .child(col().w_full().px(16.0).pb(8.0).child(text(c.body.clone()).font(BASE).color(t.secondary).wrap())).footer(buttons).build(k, layer);
     }
+    if let Some(info) = &s.worktree_info {
+        let field = |key: &str, label: &str, value: String| {
+            let copy = value.clone();
+            row().key(key).w_full().gap(8.0).items_start()
+                .child(text(label.to_owned()).font(META).color(t.muted).w(120.0))
+                .child(col().grow(1.0).shrink().min_w(0.0).gap(6.0)
+                    .child(text(if value.is_empty() { "unavailable".to_owned() } else { value.clone() })
+                        .font(MONO).color(if value.is_empty() { t.muted } else { t.text }).wrap().selectable(true))
+                    .child(rune_kit::Button::new("Copy").variant(rune_kit::ButtonVariant::Ghost)
+                        .on_press_tx(move |_: &mut State, tx: &mut Tx| { if !copy.is_empty() { tx.copy(copy.clone()); } })
+                        .build(k).key(format!("{key}-copy"))))
+        };
+        let body = col().w_full().px(16.0).pb(12.0).gap(12.0)
+            .child(text("This session is in a worktree.").font(BASE).color(t.secondary))
+            .child(field("worktree-path", "Worktree path", info.path.clone()))
+            .child(field("worktree-branch", "Branch", info.branch.clone()))
+            .child(field("worktree-main-path", "Main checkout", info.main.clone()));
+        let footer = row().w_full().px(16.0).py(10.0).justify_end()
+            .child(rune_kit::Button::new("Close").variant(rune_kit::ButtonVariant::Ghost)
+                .on_press(|s: &mut State| s.worktree_info = None).build(k).key("close"));
+        Dialog::new("worktree-info", "Worktree").open(true).width(560.0).fit()
+            .on_close(|s: &mut State| s.worktree_info = None)
+            .child(body).footer(footer).build(k, layer);
+    }
     let _ = el;
 }
 
@@ -938,6 +1036,33 @@ mod tests {
         for c in all().iter().filter(|c| !c.leader.is_empty()) {
             assert!(implemented(&c.id), "{} has leader keys but is not implemented", c.id);
         }
+    }
+
+    #[test]
+    fn session_exports_the_markdown_transcript_url_and_new_commands_are_implemented() {
+        assert_eq!(export_url_at("http://127.0.0.1:9/", "s1"), "http://127.0.0.1:9/api/session/s1/export?format=markdown&scope=session");
+        for id in ["session.export", "session.handoff", "session.open_origin", "session.worktree_info",
+            "waiting.go_to", "session.send", "composer.steer", "composer.queue", "composer.interrupt_send",
+            "composer.newline", "composer.paste", "git.stage", "git.unstage", "git.open_diff"] {
+            assert!(implemented(id), "{id} is not implemented");
+        }
+    }
+
+    #[test]
+    fn question_waits_lock_the_composer_and_other_session_waits_are_listed() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        let session = |id: &str| crate::model::Session { id: id.into(), project_id: "p1".into(), ..Default::default() };
+        s.model.sessions.insert("s1".into(), session("s1"));
+        s.model.sessions.insert("s2".into(), session("s2"));
+        s.model.select(Some("s1".into()));
+        let question = |id: &str, sid: &str| crate::model::Question { id: id.into(), session_id: sid.into(), items: Vec::new() };
+        s.model.questions.insert("q1".into(), question("q1", "s2"));
+        assert!(!question_locked(&s), "a question in another tree does not lock this composer");
+        assert_eq!(other_waits(&s), ["s2"], "the other waiting session is reachable");
+        s.model.questions.insert("q2".into(), question("q2", "s1"));
+        s.wait_idx = waits(&s).iter().position(|w| matches!(w, Wait::Question(id) if id == "q2")).unwrap();
+        assert!(question_locked(&s));
     }
 
     #[test]
