@@ -235,7 +235,7 @@ fn when_ok(when: &[String], mut term: impl FnMut(&str) -> bool) -> bool {
 const IMPLEMENTED: &[&str] = &[
     "palette.open", "app.settings", "app.theme", "app.help_keys", "app.reconnect", "app.reload_window",
     "app.sign_in", "app.sign_out",
-    "sidebar.left.toggle", "sidebar.tab.sessions", "sidebar.tab.files", "sidebar.tab.git", "composer.focus",
+    "sidebar.left.toggle", "sidebar.step_back", "sidebar.tab.sessions", "sidebar.tab.files", "sidebar.tab.git", "composer.focus",
     "composer.history_search",
     "session.new", "session.switch", "session.search", "session.tab_close", "layout.tab_close", "session.tab_next",
     "session.tab_prev", "session.rename", "session.archive", "session.unarchive", "session.delete", "session.copy_id",
@@ -335,6 +335,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         }
         "sidebar.left.toggle" => s.left_open = !s.left_open,
         "sidebar.focus" => { s.left_open = true; tx.focus("list", true); }
+        "sidebar.step_back" => { s.left_open = true; app::show_left(s, LeftTab::Sessions); s.rail_hover.dismiss(); tx.focus("list", true); }
         "timeline.focus" => tx.focus("timeline", true),
         "project.switch" => crate::projects_overview::open(s),
         "sidebar.tab.sessions" => app::show_left(s, LeftTab::Sessions),
