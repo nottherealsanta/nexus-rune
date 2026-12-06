@@ -404,6 +404,7 @@ pub fn stop_speaking(s: &mut crate::app::State) {
     s.voice.playback_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
     s.voice.speaking = false;
     s.notice = None;
+    s.alerts.clear_text("Speaking");
     #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     if let Some(out) = s.voice.playback.take() { out.flush(); out.pause(); }
     #[cfg(target_arch = "wasm32")]

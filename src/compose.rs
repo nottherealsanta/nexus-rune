@@ -579,6 +579,14 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
     let id = s.model.selected().unwrap_or_default().to_owned();
     let busy = s.model.busy(&id);
     let mode = match mode { "send" if busy => "steer", "queue" | "interrupt" if !busy => "send", m => m }.to_owned();
+    // A send that starts a turn gets the same pending row as /continue, until Core's events show it.
+    if mode == "send" && !busy {
+        s.pending_failed.remove(&id);
+        s.pending.insert(id.clone(), crate::alerts::PendingTurn {
+            started: crate::fmt::now(), queued: false, accepted: false, busy_seen: false,
+        });
+        s.model.bump();
+    }
     let pastes: Vec<Value> = s.pastes.iter().filter(|p| raw.contains(&p.marker)).map(|p| json!({"marker": p.marker, "text": p.text})).collect();
     let images: Vec<Value> = s.images.iter().map(|i| json!({"id": i.id, "name": i.name, "data_url": i.data_url})).collect();
     let (draft, kept_pastes, kept_images) = (s.draft.text.clone(), std::mem::take(&mut s.pastes), std::mem::take(&mut s.images));
@@ -595,6 +603,7 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
         match r {
             Ok(_) => if mode != "send" { load_inputs(s, &id) },
             Err(e) => {
+                s.pending.remove(&id);
                 s.notice = Some(format!("Not sent: {e}"));
                 if s.draft.text.is_empty() { s.draft = TextEdit::new(draft); s.pastes = kept_pastes; s.images = kept_images; }
             }

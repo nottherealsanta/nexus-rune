@@ -91,6 +91,11 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     text_detail_dialog(s, k, t, &mut layer);
     subagent_done_dialog(s, k, t, &mut layer);
     notifications(s, k, t, &mut layer);
+    crate::alerts::toasts_view(s, t, w, &mut layer);
+    crate::alerts::dialog(s, k, t, &mut layer);
+    crate::retry_notices::dialog(s, k, t, &mut layer);
+    if let Some(stage) = crate::connect_ui::stage(s, t, w, h) { layer.push(stage); }
+    if let Some(splash) = crate::splash::view(s, t, w, h) { layer.push(splash); }
     crate::usage_ui::dialog(s, k, t, &mut layer);
     crate::btw::dialog(s, k, t, &mut layer);
     crate::automations::dialog(s, k, t, &mut layer);
@@ -243,8 +248,18 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
             .on_press(move |s: &mut State| { s.notifications_open = false; app::open_session(s, first.clone()); }));
     }
     if let Some((word, detail)) = s.connection_status() {
-        let c = if matches!(s.connection(), Conn::Connecting) { t.muted } else { t.error };
-        right = right.child(text(word).font(BASE).color(c).key("conn").help(detail));
+        if !crate::alerts::connection_banner_shown(s) {
+            let c = if matches!(s.connection(), Conn::Connecting) { t.muted } else { t.error };
+            right = right.child(text(word).font(BASE).color(c).key("conn").help(detail));
+        }
+    }
+    // A native window can change the Core it talks to (NSH's header "Core connection" button).
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        right = right.child(el().key("core-connect").h(28.0).px(8.0).center().radius(3.0).hover_fill(t.hover)
+            .role("button").label(format!("Core connection, {}", crate::net::current_core_url().unwrap_or_default()))
+            .child(text("Core").font(BASE).color(t.muted))
+            .on_press(|s: &mut State| crate::connect_ui::open(s)));
     }
     // Recorder → Notifications → Manager, then the right sidebar toggle (navigation.header.order).
     let text_button = |key: &'static str, label: String, color: rune::Color, cmd: &'static str| {
@@ -641,10 +656,14 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
     let session_pane = |s: &State, id: &str, peer: Option<(u32, &crate::model::View)>, bottom: El| {
         let is_child = s.model.sessions.get(id).and_then(|x| x.parent_id.as_ref()).is_some();
         let heading = is_child.then(|| subagent_heading(s, id, t)).unwrap_or_else(|| el().h(0.0));
-        let main = col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
-            .child(heading)
-            .child(timeline(s, k, t, dark, window_w, peer).key("timeline-box"))
-            .child(bottom);
+        let mut main = col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
+            .child(heading);
+        if peer.is_none() {
+            if let Some(banner) = crate::alerts::banner_view(s, t) { main = main.child(banner); }
+            if let Some(status) = crate::alerts::session_status(s, t) { main = main.child(status); }
+            if let Some(retry) = crate::retry_notices::view(s, t) { main = main.child(retry); }
+        }
+        main = main.child(timeline(s, k, t, dark, window_w, peer).key("timeline-box")).child(bottom);
         if !is_child {
             return main;
         }
@@ -679,7 +698,11 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
         Some(Tab::Diff(path, worktree)) => diff_tab(s, path, worktree.as_deref(), t, window_w),
         Some(Tab::Terminal(id)) => crate::terminal_ui::view(s, id, k, t, dark),
         Some(Tab::Browser(id)) => crate::browser_pane::view(s, id, k, t, dark),
-        None if focused => col().grow(1.0).min_h(0.0).w_full().child(timeline(s, k, t, dark, window_w, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
+        None if focused => {
+            let mut c = col().grow(1.0).min_h(0.0).w_full();
+            if let Some(banner) = crate::alerts::banner_view(s, t) { c = c.child(banner); }
+            c.child(timeline(s, k, t, dark, window_w, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock"))
+        }
         None => col().grow(1.0).w_full().items_center().justify_center().child(text("No open tabs").font(META).color(t.muted)),
     }
 }
@@ -1876,7 +1899,6 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { waiting = waiting.child(question_card(s, q, id, k, t)); any = true; }
         if any { c = c.child(waiting); }
     }
-    if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
     if let Some(p) = crate::pickers::picker_view(s, k, t) { c = c.child(p.key("picker")); }
     if let Some(p) = crate::compose::mention_view(s, t) { c = c.child(p.key("mention-card")); }
     if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(p.key("slash")); }
@@ -2267,26 +2289,20 @@ fn right_sidebar(s: &State, t: &Tokens) -> El {
         .child(c).scroll_bar_styled(crate::theme::scroll_style(t))
 }
 
-/// The notifications list (`notifications.open`): sessions that finished unseen or wait for you, newest first.
+/// The notifications drawer (`notifications.open`): toasts and alerts, newest first (NSH's list).
 fn notifications(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if !s.notifications_open { return; }
-    let m = &s.model;
-    let mut items: Vec<&crate::model::Session> = m.sessions.values()
-        .filter(|x| m.unread.contains(&x.id) || m.waiting(&x.id)).collect();
-    items.sort_by(|a, b| b.updated.total_cmp(&a.updated));
     let mut list = col().w_full().gap(2.0);
-    if items.is_empty() { list = list.child(text("Nothing new.").font(BASE).color(t.muted).py(12.0).key("none")); }
-    for x in items {
-        let id = x.id.clone();
-        let waiting = m.waiting(&x.id);
-        let project = m.projects.get(&x.project_id).map(|p| p.name.clone()).unwrap_or_default();
-        list = list.child(row().key(x.id.clone()).w_full().min_h(36.0).px(10.0).gap(10.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
-            .label(x.title.clone())
-            .child(text(if waiting { "◆" } else { "●" }).font(BASE).color(if waiting { t.accent } else { t.info }))
-            .child(col().grow(1.0).shrink().min_w(0.0)
-                .child(text(if x.title.is_empty() { "Untitled".into() } else { x.title.clone() }).font(BASE).color(t.text).truncate())
-                .child(text(format!("{} · {project} · {}", if waiting { "needs your input" } else { "finished" }, fmt::rel_time(x.updated, s.now))).font(META).color(t.muted)))
-            .on_press(move |s: &mut State| { s.notifications_open = false; app::open_session(s, id.clone()); }));
+    if s.alerts.history.is_empty() {
+        list = list.child(text("No notifications. Toasts and alerts are kept here, newest first.").font(BASE).color(t.muted).py(12.0).wrap().key("none"));
+    }
+    for n in &s.alerts.history {
+        let id = n.id;
+        list = list.child(row().key(format!("notification-{id}")).w_full().min_h(36.0).px(10.0).gap(10.0).items_start().py(6.0).radius(3.0)
+            .hover_fill(t.hover).role("button").label(format!("{}: {}", n.level.word(), n.text))
+            .child(text(n.level.glyph()).font(BASE).color(n.level.color(t)).pt(1.0))
+            .child(text(n.text.clone()).font(BASE).color(t.text).wrap().grow(1.0).shrink().min_w(0.0))
+            .on_press(move |s: &mut State| { s.notifications_open = false; s.alerts.open(id); }));
     }
     let footer = row().w_full().px(16.0).py(10.0).justify_end()
         .child(el().h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Mark all read")

@@ -160,6 +160,9 @@ pub struct View {
     pub loading_older: bool,
     /// Stored `session.directory_changed` and `session.notified` events, by event id: diagnostic rows between messages.
     pub diags: Vec<StoredDiag>,
+    /// Live retry and error events (`retry_scheduled`, `retry_started`, `retry_exhausted`, `session.error`),
+    /// raw and in order, for the retry notices.
+    pub retries: Vec<Value>,
     /// Core's usage ledger (`GET …/open` `usage`): per-model totals and `since` timestamp.
     pub usage_since: Option<f64>,
     pub usage_models: BTreeMap<String, LedgerRow>,
@@ -215,6 +218,19 @@ pub struct Request {
     pub usage: Option<Usage>,
     pub running: bool,
     pub time: f64,
+    pub status: String,
+    pub attempts: Vec<Attempt>,
+}
+
+/// One provider request attempt (`attempts` in a turn summary): retry notices read these.
+#[derive(Clone, Debug, Default)]
+pub struct Attempt {
+    pub n: u64,
+    pub status: String,
+    pub delay: Option<f64>,
+    pub started: Option<f64>,
+    pub finished: Option<f64>,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -261,6 +277,15 @@ pub fn turn_of(v: &Value) -> Turn {
             usage: usage_of(&r["usage"]),
             running: r.get("status").and_then(Value::as_str) == Some("running"),
             time: r.get("finished").and_then(Value::as_f64).or_else(|| r.get("started").and_then(Value::as_f64)).unwrap_or(started),
+            status: s(r, "status"),
+            attempts: r["attempts"].as_array().into_iter().flatten().map(|a| Attempt {
+                n: a.get("n").and_then(Value::as_u64).unwrap_or(0),
+                status: s(a, "status"),
+                delay: a.get("delay").and_then(Value::as_f64),
+                started: a.get("started").and_then(Value::as_f64),
+                finished: a.get("finished").and_then(Value::as_f64),
+                error: a.get("error").and_then(Value::as_str).map(str::to_owned),
+            }).collect(),
         }).collect(),
         tools: v["tools"].as_array().into_iter().flatten().map(|t| ToolTrace {
             call_id: s(t, "call_id"),
@@ -528,6 +553,7 @@ impl Model {
             else { self.failed.remove(&v.session_id); }
         }
         v.starting = bundle.get("starting").filter(|x| x.is_object()).cloned();
+        v.retries.clear();
         v.usage_since = bundle.pointer("/usage/since").and_then(Value::as_f64);
         v.usage_models.clear();
         if let Some(models) = bundle.pointer("/usage/models").and_then(Value::as_object) {
@@ -636,6 +662,11 @@ impl Model {
                 if let Some(v) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref()) { v.add_diag(e); }
             }
             "turn.recovered" => if let Some(sid) = &sid { self.running.remove(sid); self.streaming.remove(sid); },
+            "retry_scheduled" | "retry_started" | "retry_exhausted" => {
+                if let Some(v) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref()) {
+                    v.retries.push(e.clone());
+                }
+            }
             "message.added" => {
                 let m = message_of(&d);
                 let owner = sid.clone().unwrap_or_default();
@@ -700,6 +731,7 @@ impl Model {
             "question.replied" => { self.questions.remove(&s(&d, "id")); }
             "session.error" => {
                 let owner = sid.clone().unwrap_or_default();
+                if let Some(v) = self.view.as_mut().filter(|v| v.session_id == owner) { v.retries.push(e.clone()); }
                 if d["kind"].as_str() != Some("interrupted") && !owner.is_empty() { self.failed.insert(owner.clone()); }
                 if let Some(v) = self.view.as_mut().filter(|v| v.session_id == owner) { v.live_error = Some((s(&d, "kind"), s(&d, "message"))); }
             }

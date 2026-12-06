@@ -239,7 +239,7 @@ fn recent_path() -> Option<std::path::PathBuf> {
     }
 }
 
-fn load_recent() -> Vec<RecentCore> {
+pub(crate) fn load_recent() -> Vec<RecentCore> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let Some(path) = recent_path() else { return Vec::new() };
@@ -258,7 +258,7 @@ fn load_recent() -> Vec<RecentCore> {
     }
 }
 
-fn save_recent(list: &[RecentCore]) {
+pub(crate) fn save_recent(list: &[RecentCore]) {
     let Ok(raw) = serde_json::to_string(list) else { return };
     #[cfg(not(target_arch = "wasm32"))]
     {
