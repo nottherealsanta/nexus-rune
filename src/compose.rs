@@ -51,7 +51,10 @@ fn reduced_motion(s: &State) -> bool {
 pub fn poll_dictation_fx(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     #[cfg(debug_assertions)]
     if s.dictation_fx.fixture_images > 0 && s.model.view.is_some() {
-        for _ in 0..std::mem::take(&mut s.dictation_fx.fixture_images) { add_image(s, String::new(), "image/png", &[0x89, b'P', b'N', b'G']); }
+        let png = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
+        for _ in 0..std::mem::take(&mut s.dictation_fx.fixture_images) {
+            add_image(s, String::new(), "image/png", png);
+        }
     }
     #[cfg(debug_assertions)]
     if s.dictation_fx.fixture_decode_pending && s.model.view.is_some() {
@@ -237,13 +240,49 @@ pub fn base64(bytes: &[u8]) -> String {
 
 fn image_name(n: usize) -> String { format!("Image {}", (b'A' + (n % 26) as u8) as char) }
 
+/// Insert a marker at the caret with a space where it would touch existing text, and one after it
+/// unless whitespace already follows. The trailing space separates the next typed text and image.
+fn insert_marker(draft: &mut TextEdit, marker: &str) {
+    let (start, end) = draft.range();
+    let before = draft.text[..start].chars().next_back();
+    let after = draft.text[end..].chars().next();
+    let mut insertion = String::new();
+    if before.is_some_and(|c| !c.is_whitespace()) { insertion.push(' '); }
+    insertion.push_str(marker);
+    if after.is_none_or(|c| !c.is_whitespace()) { insertion.push(' '); }
+    draft.insert(&insertion);
+}
+
+/// Remove one marker and one space against it, so no double space is left where it sat.
+fn remove_marker(text: &mut String, marker: &str) {
+    let Some(at) = text.find(marker) else { return };
+    let end = at + marker.len();
+    if text[end..].starts_with(' ') {
+        text.replace_range(at..end + 1, "");
+    } else if at > 0 && text[..at].ends_with(' ') {
+        text.replace_range(at - 1..end, "");
+    } else {
+        text.replace_range(at..end, "");
+    }
+}
+
+/// Drop an image's marker and rename the markers after it in order.
+fn text_without_image(text: &str, old: &[String], at: usize) -> String {
+    let mut text = text.to_owned();
+    remove_marker(&mut text, &format!("[{}]", old[at]));
+    for (n, name) in old.iter().enumerate().skip(at + 1) {
+        text = text.replacen(&format!("[{name}]"), &format!("[{}]", image_name(n - 1)), 1);
+    }
+    text
+}
+
 fn add_image(s: &mut State, _name: String, mime: &str, bytes: &[u8]) {
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES { s.notice = Some("Images must be at most 8 MiB".into()); return; }
     if s.images.len() >= 8 { s.notice = Some("At most eight images per message".into()); return; }
     let id = format!("img{}", s.images.len() + 1 + s.images.iter().map(|i| i.id.len()).sum::<usize>());
     let preview = s.image_cache.as_ref().map(|cache| cache.load(bytes));
     let name = image_name(s.images.len());
-    s.draft.insert(&format!("[{name}]"));
+    insert_marker(&mut s.draft, &format!("[{name}]"));
     s.images.push(Image { id, name, data_url: format!("data:{mime};base64,{}", base64(bytes)), preview });
 }
 
@@ -251,13 +290,11 @@ fn add_image(s: &mut State, _name: String, mime: &str, bytes: &[u8]) {
 /// markers: Core labels images by attachment order, so a gap would make the draft's letters lie.
 pub fn remove_image(s: &mut State, id: &str) {
     let Some(at) = s.images.iter().position(|i| i.id == id) else { return };
-    let mut text = s.draft.text.replacen(&format!("[{}]", s.images[at].name), "", 1);
     let old: Vec<String> = s.images.iter().map(|i| i.name.clone()).collect();
+    let text = text_without_image(&s.draft.text, &old, at);
     s.images.remove(at);
     for (n, image) in s.images.iter_mut().enumerate().skip(at) {
-        let (from, to) = (format!("[{}]", old[n + 1]), image_name(n));
-        text = text.replacen(&from, &format!("[{to}]"), 1);
-        image.name = to;
+        image.name = image_name(n);
     }
     if text != s.draft.text { s.draft.replace_text(text); }
 }
@@ -996,9 +1033,10 @@ pub fn attachments(s: &State, t: &Tokens) -> Option<El> {
     for img in &s.images {
         let id = img.id.clone();
         let tile = col().key(img.id.clone()).w(72.0).gap(3.0);
-        let mut thumb = el().w_full().h(56.0).radius(3.0).border(1.0, t.border).fill(t.panel);
+        let mut thumb = el().key(format!("thumb-{}", img.id)).w_full().h(56.0).radius(3.0).border(1.0, t.border).fill(t.panel);
         if let Some(preview) = &img.preview { thumb = thumb.pixels_fit(preview.pixels(), rune::SurfaceFit::Fill); }
-        thumb = thumb.child(el().key("remove").size(20.0, 20.0).radius(3.0).center().role("button").label("Remove image")
+        thumb = thumb.role("button").label(format!("Mark up {}", img.name)).on_press({ let id = id.clone(); move |s: &mut State| crate::image_edit::open_for(s, &id) });
+        thumb = thumb.child(el().key("remove").pin(None, Some(2.0), Some(2.0), None).size(20.0, 20.0).radius(3.0).center().role("button").label("Remove image")
             .fill(t.raised).hover_fill(t.hover)
             .child(icon(&ic::X, 11.0).color(t.muted))
             .on_press({ let id = id.clone(); move |s: &mut State| remove_image(s, &id) }));
@@ -1027,6 +1065,31 @@ mod tests {
         assert!(display_dictation(&original, Some(&d), 10.2, true).replacements().is_empty());
         let changed = TextEdit::new("user changed the draft");
         assert!(display_dictation(&changed, Some(&d), 10.2, false).replacements().is_empty());
+    }
+
+    #[test]
+    fn pasted_image_markers_are_space_separated() {
+        let mut draft = TextEdit::new("");
+        insert_marker(&mut draft, "[Image A]");
+        insert_marker(&mut draft, "[Image B]");
+        assert_eq!(draft.text, "[Image A] [Image B] ");
+    }
+
+    #[test]
+    fn pasted_image_after_text_gets_a_leading_space() {
+        let mut draft = TextEdit::new("hello");
+        draft.set_caret(5);
+        insert_marker(&mut draft, "[Image A]");
+        assert_eq!(draft.text, "hello [Image A] ");
+    }
+
+    #[test]
+    fn removing_an_image_leaves_no_double_space_and_renames() {
+        let old = vec!["Image A".to_owned(), "Image B".to_owned()];
+        assert_eq!(
+            text_without_image("[Image A] [Image B] ", &old, 0),
+            "[Image A] "
+        );
     }
 
     #[test]

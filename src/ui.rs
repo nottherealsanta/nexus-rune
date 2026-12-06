@@ -73,6 +73,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::git_actions::dialogs(s, k, t, &mut layer);
     crate::compose::history_dialog(s, k, t, &mut layer);
     crate::timeline_images::dialog(s, k, &mut layer);
+    crate::image_edit::dialog(s, k, t, &mut layer);
     notifications(s, k, t, &mut layer);
     crate::usage_ui::dialog(s, k, t, &mut layer);
     rune_kit::root(base, layer).on_key_preview(app::ptt_key_down).on_key_up(app::ptt_key_up)

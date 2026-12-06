@@ -12,6 +12,7 @@ pub mod settings;
 pub mod fmt;
 pub mod git_actions;
 pub mod icons;
+pub mod image_edit;
 pub mod inspector;
 pub mod inspector_ui;
 #[cfg(target_os = "ios")]
