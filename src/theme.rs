@@ -166,6 +166,15 @@ pub fn prose(dark: bool) -> &'static MarkdownStyle {
     })
 }
 
+/// The agent slots used for rail collision colours, in assignment order: blue, teal, rose, gold,
+/// violet and green (indices into `Tokens::agents`).
+pub const RAIL_COLLISION_SLOTS: [usize; 6] = [1, 4, 5, 7, 2, 3];
+
+/// A rail collision colour by slot, cycling past the palette.
+pub fn rail_color(t: &Tokens, slot: usize) -> Color {
+    t.agents[RAIL_COLLISION_SLOTS[slot % RAIL_COLLISION_SLOTS.len()]]
+}
+
 /// NSH's agent colour: a pinned slot, else a hash of the name over the slots no pin takes.
 pub fn agent_color(t: &Tokens, name: &str) -> Color {
     const SLOTS: [&str; 8] = ["amber", "blue", "violet", "green", "teal", "rose", "sky", "gold"];

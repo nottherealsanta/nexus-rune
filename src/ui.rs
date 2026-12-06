@@ -239,13 +239,19 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let m = &s.model;
     let minute = (s.now / 60.0) as i64;
     memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark, s.centre), || {
-        let labels = m.project_labels();
+        let marks = m.project_marks();
         let mut tiles = col().w_full().pb(8.0);
         let order: Vec<String> = m.ordered_projects().iter().map(|p| p.id.clone()).collect();
         for (index, p) in m.ordered_projects().into_iter().enumerate() {
             let counts = m.project_counts(&p.id);
             let current = s.project.as_deref() == Some(p.id.as_str());
-            let label_color = if current { t.highlight } else if m.project_active(&p.id, s.now) { t.text.alpha(0.7) } else { t.muted.alpha(0.6) };
+            let (label, colour) = marks.get(&p.id).cloned().unwrap_or_else(|| ("?".to_owned(), None));
+            let label_color = match colour {
+                Some(slot) => crate::theme::rail_color(t, slot),
+                None if current => t.highlight,
+                None if m.project_active(&p.id, s.now) => t.text.alpha(0.7),
+                None => t.muted.alpha(0.6),
+            };
             let tones = [t.violet, t.info, t.success, t.text];
             let corner = |i: usize| {
                 let n = counts[i];
@@ -260,7 +266,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 .press_scale(0.97)
                 .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
                 .child(row().w_full().px(4.0).justify_between().child(corner(0)).child(corner(1)))
-                .child(text(labels.get(&p.id).cloned().unwrap_or_default()).font(BASE_MED).color(label_color))
+                .child(text(label).font(BASE_MED).color(label_color))
                 .child(row().w_full().px(4.0).justify_between().child(corner(2)).child(corner(3)))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::press_project(s, pid.clone()); tx.instant(); })
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_project(s, menu_pid.clone(), (p.x, p.y)))
