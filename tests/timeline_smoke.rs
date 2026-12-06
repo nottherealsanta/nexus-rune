@@ -90,6 +90,13 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
                 "sessions":[{SESSION},{CHILD},{FORK}],
                 "running":[],"approvals":[],"questions":[]}}"#
         )),
+        ("table", "/api/session/s1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages": [
+                {"id":"u1", "seq":1, "role":"user", "created":1.0, "parts":[{"type":"text","text":"Show a table"}]},
+                {"id":"a1", "seq":2, "role":"assistant", "created":2.0, "parts":[{"type":"text","text":"Before.\n\n| **Name** | Value |\n| --- | --- |\n| a\\|b | [link](https://example.com) |\n\nAfter."}]}
+            ], "messages_more":false, "turns":[], "starting":null
+        }).to_string()),
         ("full", "/api/session/s1/open") => {
             let long_user = (1..=50).map(|i| format!("Line {i} of a very long user prompt that exceeds forty lines.")).collect::<Vec<_>>().join("\n");
             let diff = "\
@@ -252,6 +259,14 @@ fn snap_dir() -> PathBuf {
     let d = std::env::temp_dir().join("nexus-rune-timeline2-snaps");
     std::fs::create_dir_all(&d).unwrap();
     d
+}
+
+#[test]
+fn table_copy_control_is_present() {
+    let snap = snap_dir().join("table-copy.png");
+    let r = run_client("table-copy", "table", "1280x800", None, "2.0", Some(&snap));
+    assert!(r.elements.iter().any(|e| e.get("label").and_then(|v| v.as_str()) == Some("Copy table")), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Timeline parity"), "tab title is missing: {:?}", r.texts());
 }
 
 #[test]

@@ -262,6 +262,7 @@ pub struct State {
     pub drop_hint: Option<(u32, crate::layout::Zone)>,
     /// Where a dragged tab would be inserted in a group's strip (group id, index), while it hovers.
     pub strip_hint: Option<(u32, usize)>,
+    pub tab_marquee: crate::tab_marquee::Marquee,
     pub scrollbar_on: bool,
     /// For each open root session tab (by root session id), the currently viewed session in that tab
     /// (either the root itself or a descendant subagent).
@@ -412,6 +413,7 @@ impl State {
             git_ui: Default::default(),
             drop_hint: None,
             strip_hint: None,
+            tab_marquee: Default::default(),
             scrollbar_on: true,
             tab_views: HashMap::new(),
             phone: Default::default(),
@@ -512,6 +514,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let activity = crate::activity::poll(s, clock, tx);
     let rail_hover = s.rail_hover.poll(clock, tx);
     let usage_hover = s.usage_hover.poll(clock, tx);
+    let marquee = s.tab_marquee.poll(clock, tx);
     crate::settings::save_changed_prefs(s);
     crate::layout_store::save(s);
     crate::draft_context::ensure(s);
@@ -532,7 +535,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     if n.floor() != s.now.floor() { s.now = n; crate::settings::poll_provider(s); return true; }
-    dictation_changed || activity || rail_hover || usage_hover || alerts || splash
+    dictation_changed || activity || rail_hover || usage_hover || marquee || alerts || splash
 }
 
 pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
