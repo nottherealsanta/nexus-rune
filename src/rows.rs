@@ -59,7 +59,7 @@ pub enum Row<'a> {
     Thought(Thought<'a>),
     Activity { key: String, items: Vec<Item<'a>>, running: bool, live: bool, summary: String },
     /// A sub agent the turn started or messaged (`session`, `message_session`).
-    Child { key: String, child: Option<String>, agent: String, title: String, state: ChildState, meta: String },
+    Child { key: String, child: Option<String>, agent: String, title: String, state: ChildState, background: bool, stale: bool, meta: String, outcome: String },
     /// A diagnostic: a turn's error, a recovery, a live provider error.
     Diag { key: String, text: String, tone: Tone },
     Footer { key: String, text: String },
@@ -236,7 +236,8 @@ fn footer_text(m: &TurnMeta, fallback_model: &str, time_format: &str) -> String 
 
 /// The timeline rows of the open session, live stream included. `name` gives a model ref's display name;
 /// `folded` holds the turn keys (`turn:<n>`) the user folded; `time_format` is `ui.time_format`.
-pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, folded: &HashSet<String>, time_format: &str) -> Vec<Row<'a>> {
+pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String, folded: &HashSet<String>, time_format: &str) -> Vec<Row<'a>> {
+    let name = name_fn;
     let sid = v.session_id.as_str();
     let busy = model.busy(sid);
     let msgs = &v.messages;
@@ -320,7 +321,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, f
                         Part::Text { text, .. } if !text.trim().is_empty() => flat.push(Row::Text { key, text, live: false }),
                         Part::Reasoning(text) => flat.push(Row::Thought(Thought { key, text, running: false })),
                         Part::ToolCall { id, name, arguments } if name == "session" || name == "message_session" => {
-                            flat.push(child_row(model, sid, id, name, arguments, results.get(id.as_str()).map(|r| (r.0, r.1, r.2)), &followups));
+                            flat.push(child_row(model, sid, id, name, arguments, results.get(id.as_str()).map(|r| (r.0, r.1, r.2)), &followups, time_format, name_fn));
                         }
                         Part::ToolCall { id, name, arguments } => {
                             let res = results.get(id.as_str());
@@ -369,8 +370,24 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name: &dyn Fn(&str) -> String, f
     group(flat, busy)
 }
 
+/// Whether a `session` tool result is Core's `_child_report` failure string.
+fn is_child_report_error(output: &str) -> bool {
+    let first = fmt::first_line(output);
+    first.starts_with("Sub agent ") && first.contains(") failed:")
+}
+
 /// A sub agent's card: who it is, what it was asked, and where it stands (NSH's child row).
-fn child_row<'a>(model: &'a Model, sid: &str, call: &str, name: &str, args: &str, res: Option<(&str, bool, Option<&str>)>, followups: &HashMap<String, &str>) -> Row<'a> {
+fn child_row<'a>(
+    model: &'a Model,
+    sid: &str,
+    call: &str,
+    name: &str,
+    args: &str,
+    res: Option<(&str, bool, Option<&str>)>,
+    followups: &HashMap<String, &str>,
+    _time_format: &str,
+    model_name: &dyn Fn(&str) -> String,
+) -> Row<'a> {
     let a: Value = serde_json::from_str(args).unwrap_or(Value::Null);
     let follow = name == "message_session";
     let child = if follow { a["session"].as_str().and_then(|c| model.sessions.get(c)) }
@@ -380,19 +397,57 @@ fn child_row<'a>(model: &'a Model, sid: &str, call: &str, name: &str, args: &str
     let waiting = child.is_some_and(|c| model.attention(&c.id));
     let background = follow || a["wait"] == false || res.is_some_and(|r| r.0.starts_with("Started sub agent "));
     let done = res.filter(|r| !(background && running && !r.1));
-    let state = if waiting && done.is_none() { ChildState::Waiting }
+    let report_failed = done.is_some_and(|r| r.1 || is_child_report_error(r.0));
+    let child_failed = child.is_some_and(|c| model.failed.contains(&c.id) || c.status == "failed");
+    let failed = report_failed || (!running && !waiting && child_failed);
+    let state = if waiting && (done.is_none() || background) && !failed { ChildState::Waiting }
         else if running && done.is_none() { ChildState::Running }
-        else if done.is_some_and(|r| r.1) { ChildState::Failed }
+        else if failed { ChildState::Failed }
         else if done.is_some() { ChildState::Done } else { ChildState::Idle };
     let title = if follow { String::new() } else { a["title"].as_str().map(str::to_owned).or_else(|| a["prompt"].as_str().map(|p| fmt::first_line(p).to_owned())).unwrap_or_default() };
     let title = if title.is_empty() { child.map(|c| c.title.clone()).unwrap_or_default() } else { title };
-    let agent = child.map(|c| c.agent.clone()).or_else(|| a["agent"].as_str().map(str::to_owned)).unwrap_or_else(|| "child".into());
+    let agent = if child.is_some_and(|c| c.agent == "fork") || a["agent"].as_str() == Some("fork") {
+        "fork".to_owned()
+    } else {
+        child.map(|c| c.agent.clone()).or_else(|| a["agent"].as_str().map(str::to_owned)).unwrap_or_else(|| "child".into())
+    };
     let mut meta = Vec::new();
     if follow { meta.push("message".to_owned()); }
-    if let Some(c) = child { if !c.model.is_empty() { meta.push(c.model.rsplit('/').next().unwrap_or_default().to_owned()); } }
-    if let Some(c) = child.filter(|_| !running && done.is_some()) { if c.updated > c.created && c.created > 0.0 { meta.push(fmt::duration(c.updated - c.created)); } }
-    if let Some(r) = done.filter(|r| r.1) { meta.push(fmt::preview(fmt::first_line(r.0), 60)); }
-    Row::Child { key: format!("child:{call}"), child: child.map(|c| c.id.clone()), agent, title: fmt::preview(&title, 60), state, meta: meta.join(" · ") }
+    if let Some(c) = child {
+        if !c.model.is_empty() && c.model != "default" {
+            let mut m = model_name(&c.model);
+            if !c.effort.is_empty() && c.effort != "none" && c.effort != "default" {
+                m = format!("{m}/{}", c.effort);
+            }
+            meta.push(m);
+        }
+        if !running && c.created > 0.0 && c.updated >= c.created {
+            meta.push(fmt::duration(c.updated - c.created));
+        }
+    }
+    let outcome = if state == ChildState::Failed {
+        let detail = done.filter(|r| r.1 || is_child_report_error(r.0)).map(|r| {
+            let line = fmt::first_line(r.0);
+            let reason = line.split_once("failed:").map_or(line, |(_, rest)| rest).trim();
+            fmt::preview(reason, 60)
+        }).unwrap_or_default();
+        if detail.is_empty() { "failed".to_owned() } else { format!("failed {detail}") }
+    } else if state == ChildState::Waiting {
+        "waiting for input".to_owned()
+    } else {
+        String::new()
+    };
+    Row::Child {
+        key: format!("child:{call}"),
+        child: child.map(|c| c.id.clone()),
+        agent,
+        title: fmt::preview(&title, 48),
+        state,
+        background: background && !follow,
+        stale,
+        meta: meta.join(" · "),
+        outcome,
+    }
 }
 
 /// Runs of tool calls and thoughts become one activity row; a run of only thoughts stays as thought rows.
@@ -592,5 +647,66 @@ mod tests {
         let l = m.project_labels();
         assert_eq!((l["a"].as_str(), l["b"].as_str(), l["c"].as_str()), ("N", "NT", "N2"));
         assert_eq!(m.project_counts("a"), [1, 0, 1, 1]);
+    }
+}
+
+#[cfg(test)]
+mod subagent_tests {
+    use super::*;
+    use crate::model::Model;
+    use serde_json::json;
+
+    #[test]
+    fn child_row_covers_background_running_done_and_failed_states() {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0}],
+            "sessions": [
+                {"id": "s", "project_id": "p", "title": "Parent", "status": "idle", "model": "x/m"},
+                {"id": "c_bg", "project_id": "p", "parent_id": "s", "parent_call_id": "call_bg", "title": "Background scan", "agent": "scout", "model": "codex/gpt-6.1-terra", "effort": "high", "status": "busy", "created": 100.0, "updated": 104.2},
+                {"id": "c_fg", "project_id": "p", "parent_id": "s", "parent_call_id": "call_fg", "title": "Foreground run", "agent": "build", "model": "codex/gpt-6.1-terra", "status": "busy", "created": 100.0, "updated": 102.0},
+                {"id": "c_done", "project_id": "p", "parent_id": "s", "parent_call_id": "call_done", "title": "Done task", "agent": "quick", "model": "codex/gpt-6.1-terra", "status": "idle", "created": 100.0, "updated": 103.5},
+                {"id": "c_fail_429", "project_id": "p", "parent_id": "s", "parent_call_id": "call_fail_429", "title": "Rate limited", "agent": "build", "model": "codex/gpt-6.1-terra", "status": "idle", "created": 100.0, "updated": 101.2},
+                {"id": "c_fail_status", "project_id": "p", "parent_id": "s", "parent_call_id": "call_fail_status", "title": "Status failed", "agent": "build", "model": "codex/gpt-6.1-terra", "status": "failed", "created": 100.0, "updated": 105.0}
+            ],
+            "running": [{"session_id": "c_bg"}, {"session_id": "c_fg"}],
+            "approvals": [], "questions": []
+        }));
+        m.select(Some("s".into()));
+        m.apply_history("s", &json!({
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 99.0, "parts": [{"type": "text", "text": "go"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "created": 100.0, "parts": [
+                    {"type": "tool_call", "id": "call_bg", "name": "session", "arguments": json!({"agent": "scout", "prompt": "Scan", "wait": false}).to_string()},
+                    {"type": "tool_call", "id": "call_fg", "name": "session", "arguments": json!({"agent": "build", "prompt": "Build"}).to_string()},
+                    {"type": "tool_call", "id": "call_done", "name": "session", "arguments": json!({"agent": "quick", "prompt": "Check"}).to_string()},
+                    {"type": "tool_call", "id": "call_fail_429", "name": "session", "arguments": json!({"agent": "build", "prompt": "Fail"}).to_string()},
+                    {"type": "tool_call", "id": "call_fail_status", "name": "session", "arguments": json!({"agent": "build", "prompt": "Fail status"}).to_string()}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "created": 104.0, "parts": [
+                    {"type": "tool_result", "call_id": "call_bg", "output": "Started sub agent c_bg (agent scout).", "is_error": false},
+                    {"type": "tool_result", "call_id": "call_done", "output": "Sub agent c_done (agent quick) finished.\n\nAll good.", "is_error": false},
+                    {"type": "tool_result", "call_id": "call_fail_429", "output": "Sub agent c_fail_429 (agent build) failed: anthropic: HTTP 429.", "is_error": false},
+                    {"type": "tool_result", "call_id": "call_fail_status", "output": "Started sub agent c_fail_status (agent build).", "is_error": false}
+                ]}
+            ],
+            "turns": []
+        }));
+
+        let v = m.view.as_ref().unwrap();
+        let name = |r: &str| r.rsplit('/').next().unwrap_or(r).to_owned();
+        let rows = build(&m, v, &name, &HashSet::new(), "24h");
+        let children: Vec<_> = rows.iter().filter_map(|r| match r {
+            Row::Child { key, state, background, meta, outcome, .. } => Some((key.as_str(), *state, *background, meta.as_str(), outcome.as_str())),
+            _ => None,
+        }).collect();
+
+        assert_eq!(children.len(), 5);
+        assert_eq!(children[0], ("child:call_bg", ChildState::Running, true, "gpt-6.1-terra/high", ""));
+        assert_eq!(children[1], ("child:call_fg", ChildState::Running, false, "gpt-6.1-terra", ""));
+        assert_eq!(children[2], ("child:call_done", ChildState::Done, false, "gpt-6.1-terra · 3.5s", ""));
+        assert_eq!(children[3], ("child:call_fail_429", ChildState::Failed, false, "gpt-6.1-terra · 1.2s", "failed anthropic: HTTP 429."));
+        assert_eq!(children[4], ("child:call_fail_status", ChildState::Failed, true, "gpt-6.1-terra · 5.0s", "failed"));
     }
 }

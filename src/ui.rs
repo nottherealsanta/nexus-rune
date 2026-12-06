@@ -38,6 +38,7 @@ const ARG: TextStyle = TextStyle::new(12.0, 400.0).lh(20.0).mono();
 const RAIL_COUNT: TextStyle = TextStyle::new(10.0, 400.0).lh(12.0).mono().features("'tnum' 1");
 
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
+    s.system_reduced_motion.set(cx.system_reduced_motion());
     let dark = s.dark.unwrap_or_else(|| cx.system_dark());
     // A phone-width window (or any iPhone, or a coarse-pointer landscape phone) is the cut-down phone client,
     // not a squeezed desktop (plans/05 "Mobile scope").
@@ -72,13 +73,27 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::compose::history_dialog(s, k, t, &mut layer);
     crate::timeline_images::dialog(s, k, &mut layer);
     notifications(s, k, t, &mut layer);
-    usage_popup(s, k, t, &mut layer);
+    crate::usage_ui::dialog(s, k, t, &mut layer);
     rune_kit::root(base, layer).on_key_preview(app::ptt_key_down).on_key_up(app::ptt_key_up)
 }
 
 // ------------------------------------------------------------------------------------------ pieces
 
 fn glyph(i: &'static Icon, size: f32, c: rune::Color) -> El { icon(i, size).color(c) }
+
+fn dots_full(size: f32, ink: rune::Color) -> El {
+    let u = size / 16.0;
+    let side = 2.0 * u;
+    let mut e = el().size(size, size).pixel_snap(false);
+    for gy in -2..=2 {
+        for gx in -2..=2 {
+            let x = (8.0 + f32::from(gx as i8) * 3.0 - 1.0) * u;
+            let y = (8.0 + f32::from(gy as i8) * 3.0 - 1.0) * u;
+            e = e.child(el().absolute(x, y).size(side, side).radius(side * 0.24).fill(ink).a11y_hidden());
+        }
+    }
+    e
+}
 
 /// A square icon button (NSH's `IconButton`): 32 px, 3 px radius, row-selected fill when selected.
 fn icon_button(i: &'static Icon, label: &str, size: f32, selected: bool, t: &Tokens) -> El {
@@ -405,18 +420,47 @@ fn group_box(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
 fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
     let Some(g) = s.layout.group(gid) else { return col(); };
     let focused = s.layout.is_focused(gid);
+    let session_pane = |s: &State, id: &str, peer: Option<(u32, &crate::model::View)>, bottom: El| {
+        let is_child = s.model.sessions.get(id).and_then(|x| x.parent_id.as_ref()).is_some();
+        let heading = is_child.then(|| subagent_heading(s, id, t)).unwrap_or_else(|| el().h(0.0));
+        let main = col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
+            .child(heading)
+            .child(timeline(s, k, t, dark, peer).key("timeline-box"))
+            .child(bottom);
+        if !is_child {
+            return main;
+        }
+        let parent_id = s.model.sessions.get(id).and_then(|x| x.parent_id.clone());
+        let parent_title = parent_id.as_deref()
+            .and_then(|pid| s.model.sessions.get(pid))
+            .map(|p| if p.title.is_empty() { "Untitled" } else { p.title.as_str() })
+            .unwrap_or("parent session");
+        let back_rail = el().key("session-back").w(34.0).h_full().fill(t.raised).hover_fill(t.active)
+            .center().role("button").label(format!("Back to {parent_title}"))
+            .child(glyph(&ic::ARROW_LEFT, 14.0, t.muted))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                if let Some(pid) = &parent_id {
+                    app::open_session(s, pid.clone());
+                } else {
+                    crate::commands::run(s, "nav.back", tx);
+                }
+            });
+        row().grow(1.0).min_w(0.0).min_h(0.0).w_full().child(back_rail).child(main)
+    };
     match g.active_tab() {
-        Some(Tab::Session(id)) if focused || s.model.selected() == Some(id.as_str()) => col().grow(1.0).min_h(0.0).w_full()
-            .child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
-        Some(Tab::Session(id)) => {
-            let withdrawn = peer_dock(s, gid, id, t);
-            match s.peers.get(id) {
-                Some(v) if v.loaded => col().grow(1.0).min_h(0.0).w_full()
-                    .child(timeline(s, k, t, dark, Some((g.id, v)))).child(withdrawn),
-                Some(_) => col().grow(1.0).min_h(0.0).w_full()
-                    .child(col().grow(1.0).w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k))).child(withdrawn),
-                None => col().grow(1.0).min_h(0.0).w_full()
-                    .child(col().grow(1.0).w_full().items_center().padding(24.0).child(text("Shown in the focused group.").font(BASE).color(t.muted))).child(withdrawn),
+        Some(Tab::Session(root)) => {
+            let id = app::tab_session(s, root);
+            if focused || s.model.selected() == Some(id.as_str()) {
+                session_pane(s, &id, None, dock(s, k, t, dark).key("dock"))
+            } else {
+                let withdrawn = peer_dock(s, gid, &id, t);
+                match s.peers.get(&id) {
+                    Some(v) if v.loaded => session_pane(s, &id, Some((g.id, v)), withdrawn),
+                    Some(_) => col().grow(1.0).min_h(0.0).w_full()
+                        .child(col().grow(1.0).w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k))).child(withdrawn),
+                    None => col().grow(1.0).min_h(0.0).w_full()
+                        .child(col().grow(1.0).w_full().items_center().padding(24.0).child(text("Shown in the focused group.").font(BASE).color(t.muted))).child(withdrawn),
+                }
             }
         }
         Some(Tab::File(file)) => crate::editor::view(s, &file, k, t, dark),
@@ -425,6 +469,24 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
         None if focused => col().grow(1.0).min_h(0.0).w_full().child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock")),
         None => col().grow(1.0).w_full().items_center().justify_center().child(text("No open tabs").font(META).color(t.muted)),
     }
+}
+
+fn subagent_heading(s: &State, id: &str, t: &Tokens) -> El {
+    let Some(ses) = s.model.sessions.get(id) else { return el().h(0.0) };
+    let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
+    let agent = rows::capitalise(if ses.agent.is_empty() { "subagent" } else { &ses.agent });
+    let model_ref = if ses.model.is_empty() { "default".to_owned() } else { s.model_name(&ses.model) };
+    let provider = if ses.model.is_empty() {
+        "default".to_owned()
+    } else {
+        s.catalog.get(&ses.model).map(|c| c.provider.clone())
+            .unwrap_or_else(|| ses.model.split('/').next().unwrap_or("default").to_owned())
+    };
+    let effort = if ses.effort.is_empty() { "default".to_owned() } else { ses.effort.clone() };
+    let meta = format!("{agent} · {model_ref} · {provider} · {effort}");
+    row().key("session-heading").w_full().h(28.0).px(12.0).gap(12.0).center_y().fill(t.canvas)
+        .child(text(title).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
+        .child(text(meta).font(BASE).color(t.muted).truncate().shrink().min_w(0.0))
 }
 
 /// The composer of a session shown in a group that is not focused (NSH's `PeerComposer`): the same card
@@ -585,6 +647,8 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens) -> El {
             .child(el().w(24.0).h_full().center().role("button").label("Close tab")
                 .child(glyph(&ic::X, 14.0, t.muted))
                 .on_press(move |s: &mut State| crate::layout::close(s, gid, ti)))
+            // A middle click anywhere on the tab closes it, as in NSH and browsers.
+            .on_middle_press(move |s: &mut State, _: &mut Tx| crate::layout::close(s, gid, ti))
             // The insertion marker follows the half of a tab the drag is over, as NSH's strip does.
             .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, tx: &mut Tx| {
                 let hint = match (h.phase(), h.point()) {
@@ -643,15 +707,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
             let name = |r: &str| s.model_name(r);
             let rows = rows::build(m, v, &name, &s.folded, s.time_format());
             let mut c = col().w_full();
-            // A sub agent's timeline opens with the way back to its parent (nav.back).
-            if let Some(parent) = m.sessions.get(&v.session_id).and_then(|x| x.parent_id.as_ref()).and_then(|p| m.sessions.get(p)) {
-                let pid = parent.id.clone();
-                c = c.child(row().key("parent").w_full().h(32.0).px(12.0).mb(8.0).gap(8.0).center_y().radius(3.0).fill(t.panel).hover_fill(t.hover)
-                    .role("button").label("Back to parent session")
-                    .child(glyph(&ic::ARROW_LEFT, 14.0, t.muted))
-                    .child(text(format!("Back to {}", if parent.title.is_empty() { "the parent session" } else { &parent.title })).font(BASE).color(t.secondary).truncate())
-                    .on_press(move |s: &mut State| app::open_session(s, pid.clone())));
-            }
+            // Subagent navigation now uses the left-side back rail and session heading above the timeline.
             // The starting context opens the session, before its first turn.
             if let Some(st) = v.starting.as_ref().filter(|_| !v.more) {
                 let window = m.sessions.get(&v.session_id).and_then(|x| s.catalog.get(&x.model)).map_or(0, |c| c.context);
@@ -810,24 +866,42 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
         }
         Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
         Row::Activity { key, items, running, summary, .. } => activity(s, key, items, *running, summary, k, t),
-        Row::Child { key, child, agent, title, state, meta, .. } => {
-            // NSH's child row is a plain row (no card, no border) that tints on hover.
-
+        Row::Child { key, child, agent, title, state, background, stale, meta, outcome } => {
+            // TUI/NSH two-line child card:
+            // line 1: glyph (18px) + agent (capitalised, agent colour) + title (secondary) + optional Background pill
+            // line 2 (indented 18px): meta (model[/effort] · duration)
+            // line 3 (indented 18px): outcome ("failed …" in error colour, or "waiting for input" in muted/accent)
+            let mark_color = if *stale { t.muted } else if *state == rows::ChildState::Failed { t.error } else { agent_color(t, agent) };
             let mark = match state {
-                rows::ChildState::Running => Spinner::new().size(11.0).color(t.text).build(k),
-                rows::ChildState::Waiting => text("◆").font(BASE).color(t.accent),
-                rows::ChildState::Done => text("✓").font(BASE).color(t.success),
-                rows::ChildState::Failed => text("✕").font(BASE).color(t.error),
+                rows::ChildState::Running => Spinner::new().size(11.0).color(mark_color).build(k),
+                rows::ChildState::Waiting => text("◆").font(BASE).color(if *stale { t.muted } else { t.accent }),
+                rows::ChildState::Done | rows::ChildState::Failed => dots_full(11.0, mark_color),
                 rows::ChildState::Idle => text("·").font(BASE).color(t.muted),
             };
-            let mut card = row().w_full().min_h(36.0).px(12.0).py(6.0).gap(10.0).center_y().radius(4.0).hover_fill(t.hover)
+            let agent_text_color = if *stale { t.muted } else { agent_color(t, agent) };
+            let title_color = if *stale { t.muted } else { t.secondary };
+            let mut line1 = row().w_full().gap(6.0).center_y()
                 .child(el().w(14.0).center().child(mark))
-                .child(text(agent.clone()).font(BASE_MED).color(agent_color(t, agent)))
-                .child(text(if title.is_empty() { "Sub agent".to_owned() } else { title.clone() }).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
-            if !meta.is_empty() { card = card.child(text(meta.clone()).font(META).color(t.muted).truncate().max_w(280.0)); }
+                .child(text(rows::capitalise(agent)).font(BASE_MED).color(agent_text_color))
+                .child(text(if title.is_empty() { "Sub agent".to_owned() } else { title.clone() }).font(BASE).color(title_color).truncate().shrink().min_w(0.0));
+            if *background {
+                line1 = line1.child(
+                    el().px(6.0).py(1.0).radius(3.0).fill(t.sidebar)
+                        .child(text("Background").font(MONO).color(t.secondary))
+                );
+            }
+            let mut inner = col().w_full().gap(2.0).child(line1);
+            if !meta.is_empty() {
+                inner = inner.child(el().pl(20.0).child(text(meta.clone()).font(BASE).color(t.muted).truncate()));
+            }
+            if !outcome.is_empty() {
+                let outcome_color = if *state == rows::ChildState::Failed { t.error } else { t.muted };
+                inner = inner.child(el().pl(20.0).child(text(outcome.clone()).font(BASE).color(outcome_color).truncate()));
+            }
+            let mut card = el().w_full().px(8.0).py(4.0).radius(4.0).hover_fill(t.hover).child(inner);
             if let Some(id) = child.clone() {
-                card = card.child(text("open ↗").font(MONO).color(t.accent).key(format!("{key}:open")).hover_fill(t.hover).role("button").label("Open sub agent")
-                    .on_press(move |s: &mut State| app::open_session(s, id.clone())));
+                card = card.key(format!("{key}:open")).role("button").label(format!("{} {}", rows::capitalise(agent), title))
+                    .on_press(move |s: &mut State| app::open_session(s, id.clone()));
             }
             col().w_full().px(16.0).py(4.0).child(card)
         }
@@ -1056,7 +1130,13 @@ fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> 
     card = card.child(text("Nexus asks").font(BASE_MED).color(t.text));
     if q.session_id != viewed {
         let title = s.model.sessions.get(&q.session_id).map(|x| x.title.as_str()).filter(|x| !x.is_empty()).unwrap_or("child");
-        card = card.child(text(format!("in child: {title}")).font(BASE).color(t.secondary));
+        let child_id = q.session_id.clone();
+        card = card.child(
+            el().key(format!("question-child-{child_id}")).radius(3.0).px(4.0).py(2.0).hover_fill(t.hover)
+                .role("button").label(format!("Open child {title}"))
+                .child(text(format!("in child: {title}")).font(BASE).color(t.secondary))
+                .on_press(move |s: &mut State| app::open_session(s, child_id.clone()))
+        );
     }
     let mut questions = col().w_full().gap(12.0);
     for item in &q.items {
@@ -1101,7 +1181,9 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let hint = if ses.is_none() { "Message to start a new session" }
         else if busy { "Type a message… Enter steer · Tab queue · Alt+Enter interrupt" }
         else { "Type a message…" };
-    let area = TextArea::new(&s.draft).plain().placeholder(hint).auto_grow(1, 9).label("Message")
+    let hint = if empty && crate::compose::dictation_listening(s) { "" } else { hint };
+    let display_draft = crate::compose::dictation_display(s);
+    let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 9).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)
         .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| crate::compose::key(s, ev, tx))
         .on_change(|s: &mut State, _| s.slash_idx = 0)
@@ -1154,6 +1236,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     controls = controls.child(send);
 
     let mut card = col().w_full().px(20.0).pt(16.0).pb(10.0).radius(4.0).fill(t.card).border(1.0, t.border);
+    if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
     card = card.child(area).child(el().h(10.0)).child(controls);
     #[cfg(not(target_arch = "wasm32"))]
@@ -1275,48 +1358,6 @@ fn notifications(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .child(col().w_full().px(12.0).max_h(420.0).scroll(ScrollSpec::default()).child(list))
         .footer(footer)
         .build(k, layer);
-}
-
-/// Provider usage (`app.usage`): each provider's plan windows and when they reset.
-fn usage_popup(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
-    if !s.usage_open { return; }
-    let mut c = col().w_full().gap(10.0);
-    match &s.usage {
-        None => c = c.child(text("Reading provider usage…").font(BASE).color(t.muted).key("loading")),
-        Some(v) => {
-            for p in v["providers"].as_array().into_iter().flatten() {
-                let mut row_ = col().key(p["id"].as_str().unwrap_or_default().to_owned()).w_full().gap(4.0)
-                    .child(row().w_full().gap(8.0).center_y()
-                        .child(text(p["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text))
-                        .child(text(p["plan"].as_str().unwrap_or_default().to_owned()).font(META).color(t.muted).grow(1.0))
-                        .child(text(p["error"].as_str().map(str::to_owned).unwrap_or_default()).font(META).color(t.error)));
-                for w in p["windows"].as_array().into_iter().flatten() {
-                    let pct = w["used_percent"].as_f64().unwrap_or(0.0);
-                    let resets = w["resets_at"].as_f64().map(|r| fmt::until(r, s.now)).unwrap_or_default();
-                    let tone = if pct >= 90.0 { t.error } else if pct >= 70.0 { t.warning } else { t.success };
-                    row_ = row_.child(row().w_full().h(24.0).gap(8.0).center_y()
-                        .child(text(w["label"].as_str().unwrap_or_default().to_owned()).font(BASE).color(t.secondary).w(120.0))
-                        .child(el().key("bar").h(4.0).grow(1.0).radius(2.0).fill(t.panel)
-                            .child(el().h(4.0).radius(2.0).w_frac((pct / 100.0) as f32).fill(tone)))
-                        .child(text(format!("{pct:.0}%", )).font(META).color(t.text).w(44.0))
-                        .child(text(if resets.is_empty() { String::new() } else { format!("resets {resets}") }).font(META).color(t.muted)));
-                }
-                if !p["notes"].as_array().is_none_or(|n| n.is_empty()) {
-                    let notes: Vec<&str> = p["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                    row_ = row_.child(text(notes.join(" · ")).font(META).color(t.muted).wrap());
-                }
-                c = c.child(row_);
-            }
-            if v["providers"].as_array().is_none_or(|a| a.is_empty()) { c = c.child(text("No usage reported.").font(BASE).color(t.muted)); }
-        }
-    }
-    let refresh = row().w_full().px(16.0).py(10.0).justify_end()
-        .child(el().h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Refresh")
-            .child(text("Refresh").font(BASE).color(t.secondary)).on_press(|s: &mut State| app::load_usage(s)));
-    rune_kit::Dialog::new("usage", "Provider usage").open(true).width(560.0).fit()
-        .on_close(|s: &mut State| s.usage_open = false)
-        .child(col().w_full().px(16.0).max_h(460.0).scroll(ScrollSpec::default()).child(c))
-        .footer(refresh).build(k, layer);
 }
 
 fn pretty(args: &str) -> String {

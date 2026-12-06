@@ -470,6 +470,18 @@ fn start_browser(s: &mut crate::app::State, ticket: CaptureTicket) {
 }
 
 impl Recorder {
+    /// Recent microphone RMS without stopping capture or copying the recording.
+    pub fn level(&self) -> f32 {
+        #[cfg(not(target_os = "ios"))]
+        {
+            let Ok(samples) = self.samples.try_lock() else { return 0.0 };
+            let tail = &samples[samples.len().saturating_sub(2048)..];
+            if tail.is_empty() { return 0.0; }
+            (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt().mul_add(5.0, 0.0).clamp(0.0, 1.0)
+        }
+        #[cfg(target_os = "ios")]
+        { 0.0 }
+    }
     /// The recorded samples and the device's rate.
     pub fn take(&self) -> (Vec<f32>, u32) {
         #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]

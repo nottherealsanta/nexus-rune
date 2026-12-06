@@ -78,6 +78,112 @@ fn rail_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// Nested subagent navigation: root -> child -> grandchild, in-tab without opening new tabs.
+fn subagent_nav_body(path: &str, d: &Deleted) -> Option<String> {
+    let session = |id: &str, title: &str, agent: &str, parent: Option<&str>, call: Option<&str>| {
+        serde_json::json!({
+            "id": id, "project_id": "p1", "title": title, "agent": agent, "model": "codex/gpt-6.1-terra",
+            "effort": "high", "status": "idle", "revision": 1, "created": 100.0, "updated": 103.0,
+            "archived": false, "parent_id": parent, "parent_call_id": call
+        })
+    };
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark": {"generation": "log_nav", "head": 1, "head_cursor": "log_nav:1", "floor": 0},
+            "projects": [{"id": "p1", "name": "smoke", "path": "/tmp/nexus-rune-smoke", "position": 0, "status": "current", "created": 1.0}],
+            "sessions": [
+                session("s1", "Root session", "build", None, None),
+                session("c1", "First child", "scout", Some("s1"), Some("call_1")),
+                session("c2", "Second grandchild", "quick", Some("c1"), Some("call_2"))
+            ],
+            "running": [], "approvals": [], "questions": []
+        }).to_string()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session": session("s1", "Root session", "build", None, None),
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 99.0, "parts": [{"type": "text", "text": "Start root"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "created": 100.0, "parts": [
+                    {"type": "tool_call", "id": "call_1", "name": "session", "arguments": serde_json::json!({"agent": "scout", "prompt": "First child"}).to_string()}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "created": 101.0, "parts": [
+                    {"type": "tool_result", "call_id": "call_1", "output": "Sub agent c1 (agent scout) finished.\n\nDone.", "is_error": false}
+                ]}
+            ],
+            "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        Some("/api/session/c1/open") => Some(serde_json::json!({
+            "session": session("c1", "First child", "scout", Some("s1"), Some("call_1")),
+            "messages": [
+                {"id": "cu1", "seq": 1, "role": "user", "created": 100.0, "parts": [{"type": "text", "text": "First child"}]},
+                {"id": "ca1", "seq": 2, "role": "assistant", "created": 101.0, "parts": [
+                    {"type": "tool_call", "id": "call_2", "name": "session", "arguments": serde_json::json!({"agent": "quick", "prompt": "Second grandchild"}).to_string()}
+                ]},
+                {"id": "ct1", "seq": 3, "role": "tool", "created": 102.0, "parts": [
+                    {"type": "tool_result", "call_id": "call_2", "output": "Sub agent c2 (agent quick) finished.\n\nDone.", "is_error": false}
+                ]}
+            ],
+            "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        Some("/api/session/c2/open") => Some(serde_json::json!({
+            "session": session("c2", "Second grandchild", "quick", Some("c1"), Some("call_2")),
+            "messages": [
+                {"id": "gu1", "seq": 1, "role": "user", "created": 101.0, "parts": [{"type": "text", "text": "Second grandchild"}]},
+                {"id": "ga1", "seq": 2, "role": "assistant", "created": 102.0, "parts": [{"type": "text", "text": "Grandchild reply"}]}
+            ],
+            "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        Some("/api/session/c1/context") | Some("/api/session/c2/context") => Some(r#"{"used":0,"window":0}"#.into()),
+        Some("/api/session/c1/input") | Some("/api/session/c2/input") => Some(r#"{"inputs":[],"held":false}"#.into()),
+        Some("/api/session/c1/seen") | Some("/api/session/c2/seen") => Some(String::new()),
+        _ => body(path, d),
+    }
+}
+
+/// Subagent timeline row states: background running, foreground running, done, and failed.
+fn subagent_states_body(path: &str, d: &Deleted) -> Option<String> {
+    let session = |id: &str, title: &str, agent: &str, parent: Option<&str>, call: Option<&str>, status: &str, created: f64, updated: f64| {
+        serde_json::json!({
+            "id": id, "project_id": "p1", "title": title, "agent": agent, "model": "codex/gpt-6.1-terra",
+            "status": status, "revision": 1, "created": created, "updated": updated, "archived": false,
+            "parent_id": parent, "parent_call_id": call
+        })
+    };
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark": {"generation": "log_subagent", "head": 1, "head_cursor": "log_subagent:1", "floor": 0},
+            "projects": [{"id": "p1", "name": "smoke", "path": "/tmp/nexus-rune-smoke", "position": 0, "status": "current", "created": 1.0}],
+            "sessions": [
+                session("s1", "Parent session", "build", None, None, "busy", 1.0, 120.0),
+                session("c_bg", "Background scan", "scout", Some("s1"), Some("call_bg"), "busy", 100.0, 102.0),
+                session("c_fg", "Foreground run", "build", Some("s1"), Some("call_fg"), "busy", 100.0, 102.0),
+                session("c_done", "Done task", "quick", Some("s1"), Some("call_done"), "idle", 100.0, 103.5),
+                session("c_fail", "Rate limited", "build", Some("s1"), Some("call_fail"), "idle", 100.0, 101.2)
+            ],
+            "running": [{"session_id": "c_bg"}, {"session_id": "c_fg"}],
+            "approvals": [], "questions": []
+        }).to_string()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session": session("s1", "Parent session", "build", None, None, "busy", 1.0, 120.0),
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 99.0, "parts": [{"type": "text", "text": "Run subagents"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "created": 100.0, "parts": [
+                    {"type": "tool_call", "id": "call_bg", "name": "session", "arguments": serde_json::json!({"agent": "scout", "prompt": "Background scan", "wait": false}).to_string()},
+                    {"type": "tool_call", "id": "call_fg", "name": "session", "arguments": serde_json::json!({"agent": "build", "prompt": "Foreground run"}).to_string()},
+                    {"type": "tool_call", "id": "call_done", "name": "session", "arguments": serde_json::json!({"agent": "quick", "prompt": "Done task"}).to_string()},
+                    {"type": "tool_call", "id": "call_fail", "name": "session", "arguments": serde_json::json!({"agent": "build", "prompt": "Rate limited"}).to_string()}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "created": 104.0, "parts": [
+                    {"type": "tool_result", "call_id": "call_bg", "output": "Started sub agent c_bg (agent scout).", "is_error": false},
+                    {"type": "tool_result", "call_id": "call_done", "output": "Sub agent c_done (agent quick) finished.\n\nAll good.", "is_error": false},
+                    {"type": "tool_result", "call_id": "call_fail", "output": "Sub agent c_fail (agent build) failed: anthropic: HTTP 429.", "is_error": false}
+                ]}
+            ],
+            "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        _ => body(path, d),
+    }
+}
+
 /// Two projects, a root session with a tool call and its child session, for the focus-target keys.
 fn keys_body(path: &str, d: &Deleted) -> Option<String> {
     let session = |id: &str, title: &str, project: &str, parent: Option<&str>| {
@@ -376,6 +482,48 @@ fn settings_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// Core's cached provider snapshot, with the scenario's `fetched: 1` timestamps moved to the test
+/// process's clock (the TUI's own usage test shifts them the same way). The scenario carries every
+/// provider shape the TUI filters; a few seconds of headroom keep the countdown text stable.
+fn usage_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() != Some("/api/usage") { return body(path, d); }
+    fn shift(v: &mut serde_json::Value, by: f64) {
+        match v {
+            serde_json::Value::Object(map) => {
+                for (k, v) in map.iter_mut() {
+                    if matches!(k.as_str(), "resets_at" | "fetched") {
+                        if let Some(n) = v.as_f64() { *v = serde_json::json!(n + by); }
+                    } else if k == "expires_at" {
+                        if let Some(list) = v.as_array_mut() {
+                            for e in list { *e = serde_json::json!(e.as_f64().unwrap_or(0.0) + by); }
+                        }
+                    } else {
+                        shift(v, by);
+                    }
+                }
+            }
+            serde_json::Value::Array(list) => list.iter_mut().for_each(|v| shift(v, by)),
+            _ => {}
+        }
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let mut v: serde_json::Value =
+        serde_json::from_str(include_str!("../../interface/scenarios/provider-usage.json")).unwrap();
+    shift(&mut v, now - 1.0);
+    for p in v["providers"].as_array_mut().into_iter().flatten() {
+        for w in p["windows"].as_array_mut().into_iter().flatten() {
+            if let Some(at) = w["resets_at"].as_f64() {
+                w["resets_at"] = serde_json::json!(at + 4.0);
+            }
+        }
+    }
+    Some(v.to_string())
+}
+
+fn usage_error_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/usage") { None } else { usage_body(path, d) }
+}
+
 fn agent_settings_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","effort":"high","builtin":true}],"problems":[]}"#.into()),
@@ -640,6 +788,9 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     }
     if method == "POST" && path == "/api/session" {
         log.lock().unwrap().push(format!("SESSION_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
+    }
+    if method == "POST" && path.starts_with("/api/session/") && path.ends_with("/prompt") {
+        log.lock().unwrap().push(format!("PROMPT_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
     }
     if method == "PATCH" && path == "/api/config" {
         log.lock().unwrap().push(format!("CONFIG_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
@@ -995,7 +1146,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1013,6 +1164,11 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     if name.starts_with("manager-live") { cmd.env("NEXUS_RUNE_LIVE_MOCK", "1"); }
     if name.starts_with("manager-pipeline") { cmd.env("NEXUS_RUNE_MANAGER_TEST", "1"); }
     if name.starts_with("keys-dictation") { cmd.env("NEXUS_RUNE_DICTATION_TEST", "1"); }
+    if name.starts_with("dictation-fx-listening") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "listening"); }
+    if name == "dictation-fx-listening-light" { cmd.args(["--theme", "light"]); }
+    if name == "dictation-fx-silence" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "silence").args(["--theme", "light"]); }
+    if name == "dictation-fx-text" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "text").args(["--theme", "light"]); }
+    if name.starts_with("dictation-fx-decode") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "decode"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
         cmd.env("NEXUS10_HOME", dir.join("home"));
@@ -1043,12 +1199,98 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
 }
 
 #[test]
+fn dictation_effect_has_a_listening_field_and_keeps_the_draft() {
+    let listening = run_client("dictation-fx-listening", "1200x800", Some("s1"), None, "2");
+    assert!(listening.keyed("dictation-field"), "listening field missing");
+    assert!(!listening.texts().iter().any(|t| t.starts_with("Type a message")), "placeholder overlaps the field");
+    let decoded = run_client("dictation-fx-decode-final", "1200x800", Some("s1"), None, "3");
+    assert!(decoded.keyed("composer"), "the draft editor is missing");
+}
+
+#[test]
+fn dictation_effect_mid_decode_snapshot() {
+    let decoded = run_client("dictation-fx-decode-mid", "1200x800", Some("s1"), None, "2");
+    assert!(decoded.keyed("composer"));
+}
+
+#[test]
+fn dictation_field_uses_the_light_theme() {
+    let listening = run_client("dictation-fx-listening-light", "1200x800", Some("s1"), None, "2");
+    assert!(listening.keyed("dictation-field"));
+}
+
+#[test]
+fn dictation_field_silence_and_text_snapshots() {
+    for name in ["dictation-fx-silence", "dictation-fx-text"] {
+        let r = run_client(name, "1200x800", Some("s1"), None, "2");
+        assert!(r.keyed("dictation-field"));
+    }
+}
+
+#[test]
+fn dictation_field_does_not_block_composer_input() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"composer"},{"t":1.2,"type":"type","text":"typed over the field"},{"t":2.7,"type":"tap","key":"send"}]"#;
+    let sent = run_client("dictation-fx-listening-type", "1200x800", Some("s1"), Some(script), "3.2");
+    assert!(sent.log.iter().any(|line| line.starts_with("PROMPT_BODY ") && line.contains("typed over the field")), "field blocked input: {:?}", sent.log);
+}
+
+#[test]
+fn sending_mid_decode_sends_the_real_transcript() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"send"}]"#;
+    let sent = run_client("dictation-fx-decode-send", "1200x800", Some("s1"), Some(script), "2.5");
+    assert!(sent.log.iter().any(|line| line.starts_with("PROMPT_BODY ") && line.contains("hello from dictation")), "canonical transcript not sent: {:?}", sent.log);
+}
+
+#[test]
 fn sticky_user_header_follows_a_scrolled_turn() {
     let script = r#"[{"t":1.5,"type":"scroll","x":700,"y":400,"dy":500,"dur":0.3}]"#;
     let r = run_client("sticky-mid-turn", "1200x800", Some("s1"), Some(script), "3");
     let sticky = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("sticky:u1")).expect("sticky header");
     assert!(sticky["stuck"].as_f64().unwrap_or_default() > 0.0, "header is not pinned: {sticky}");
     assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Scroll to message: Find the current turn")));
+}
+
+#[test]
+fn the_usage_panel_shows_every_provider_window_reset_and_state() {
+    let script = r#"[{"t":1.5,"type":"key","name":"u","cmd":true,"shift":true}]"#;
+    let r = run_client("usage-panel", "1200x800", Some("s1"), Some(script), "3");
+    assert!(r.keyed("usage-header"), "the usage table did not open: {:?}", r.texts());
+    assert!(r.log.iter().any(|l| l == "GET /api/usage"), "{:?}", r.log);
+    let t = r.texts();
+    for text in [
+        "Provider usage", "Window", "Progress", "Left", "Reserve", "Expires",
+        "ChatGPT (Codex)", "Claude (Agent SDK)", "Plus", "Pro",
+        "Unavailable provider", "Could not read the limits: timed out",
+    ] {
+        assert!(t.contains(&text), "missing {text:?}: {t:?}");
+    }
+    assert!(t.iter().any(|x| x.starts_with("Limit resets") && x.contains("2 available") && x.contains("expires 3d 4h +1")), "{t:?}");
+    assert!(t.contains(&"2h 0m") && t.contains(&"3d 12h"), "reset countdowns missing: {t:?}");
+    assert!(t.contains(&"+26%") && t.contains(&"-25%"), "reserve levels missing: {t:?}");
+    assert!(t.iter().any(|x| x.starts_with("Updated ") && x.ends_with(" ago")), "{t:?}");
+    for hidden in ["Weekly (Breakdown)", "Limit reached", "Prepaid credits: $2.50"] {
+        assert!(!t.iter().any(|x| x.contains(hidden)), "{hidden} leaked: {t:?}");
+    }
+    assert!(r.elements.iter().any(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("usage-bar-") && k.ends_with("-fill"))),
+        "GPU bars are missing: {:?}", r.elements);
+}
+
+#[test]
+fn the_usage_panel_refreshes_on_r_with_a_post() {
+    let script = r#"[{"t":1.5,"type":"key","name":"u","cmd":true,"shift":true},{"t":2.3,"type":"key","name":"r"}]"#;
+    let r = run_client("usage-refresh", "1200x800", Some("s1"), Some(script), "4");
+    assert!(r.log.iter().any(|l| l == "POST /api/usage"), "r did not refresh: {:?}", r.log);
+    assert_eq!(r.log.iter().filter(|l| l.as_str() == "GET /api/usage").count(), 1, "{:?}", r.log);
+    assert!(r.keyed("usage-header"), "the table disappeared after refresh: {:?}", r.texts());
+    assert!(r.texts().contains(&"Claude (Agent SDK)"), "{:?}", r.texts());
+}
+
+#[test]
+fn a_failed_usage_read_is_shown_in_the_panel() {
+    let script = r#"[{"t":1.5,"type":"key","name":"u","cmd":true,"shift":true}]"#;
+    let r = run_client("usage-error", "1200x800", Some("s1"), Some(script), "3");
+    assert!(r.keyed("usage-load-error"), "no error state: {:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.contains("Could not load provider usage")), "{:?}", r.texts());
 }
 
 #[test]
@@ -1419,6 +1661,15 @@ fn dragging_a_tab_to_a_body_edge_splits_it_into_its_own_group() {
     let groups: Vec<&str> = r.elements.iter().filter_map(|e| e.get("key").and_then(|k| k.as_str())).filter(|k| k.starts_with("group-")).collect();
     assert_eq!(groups.len(), 2, "the tab split into a second group: {groups:?}");
     assert!(!r.keyed("drop-marker"), "the insertion marker clears after the drop");
+}
+
+#[test]
+fn a_middle_click_on_a_tab_closes_it() {
+    let tabs = |r: &Run| r.elements.iter().filter(|e| e.get("role").and_then(|v| v.as_str()) == Some("tab")).count();
+    let before = run_client("menu-middle-before", "1200x800", Some("s1"), Some(r#"[{"t":1.5,"type":"tap","key":"s3"}]"#), "3");
+    let after = run_client("menu-middle", "1200x800", Some("s1"), Some(r#"[{"t":1.5,"type":"tap","key":"s3"},{"t":2.3,"type":"tap","x":600,"y":64,"button":"middle"}]"#), "3");
+    assert_eq!(tabs(&before), 2, "two session tabs open before the middle click");
+    assert_eq!(tabs(&after), 1, "the middle-clicked tab closed");
 }
 
 #[test]
@@ -2426,4 +2677,52 @@ fn stop_speaking_calls_core_and_clears_the_notice() {
     let r = run_client("speak-stop", "1200x800", Some("s1"), Some(script), "5");
     assert!(r.log.iter().any(|l| l == "POST /api/voice/speak/stop"), "{:?}", r.log);
     assert!(!r.texts().iter().any(|x| x.contains("Speaking…")), "{:?}", r.texts());
+}
+
+#[test]
+fn subagent_rows_render_background_running_done_and_failed_states() {
+    let r = run_client("subagent-desktop", "1200x800", Some("s1"), None, "2");
+    let t = r.texts();
+    assert!(t.contains(&"Scout") && t.contains(&"Background scan") && t.contains(&"Background"), "{t:?}");
+    assert!(t.contains(&"Build") && t.contains(&"Foreground run"), "{t:?}");
+    assert!(t.contains(&"Quick") && t.contains(&"Done task") && t.iter().any(|x| x.contains("GPT-6.1 Terra") || x.contains("gpt-6.1-terra")), "{t:?}");
+    assert!(t.contains(&"Rate limited") && t.contains(&"failed anthropic: HTTP 429."), "{t:?}");
+    assert!(!t.contains(&"open ↗"), "open ↗ should not be rendered: {t:?}");
+
+    let p = run_client("subagent-phone", "390x844", Some("s1"), None, "2");
+    let pt = p.texts();
+    assert!(pt.contains(&"· background"), "phone background marker missing: {pt:?}");
+    assert!(pt.contains(&"Failed") && pt.contains(&"failed anthropic: HTTP 429."), "phone failed line missing: {pt:?}");
+}
+
+#[test]
+fn opening_subagents_keeps_one_tab_with_back_bar_and_nests_two_levels() {
+    let tab_count = |r: &Run| r.elements.iter().filter(|e| e.get("role").and_then(|v| v.as_str()) == Some("tab")).count();
+
+    // Open child from root timeline row -> still 1 tab, back bar visible, child heading shown.
+    let open_child = r#"[{"t":1.2,"type":"tap","key":"child:call_1:open"}]"#;
+    let r1 = run_client("subnav-child", "1200x800", Some("s1"), Some(open_child), "2.2");
+    assert_eq!(tab_count(&r1), 1, "expected 1 tab when viewing child: {:?}", r1.texts());
+    assert!(r1.keyed("session-back"), "left back bar missing in child view");
+    assert!(r1.keyed("session-heading"), "subagent heading missing in child view");
+    assert!(r1.texts().contains(&"Root session") && r1.texts().contains(&"First child"), "{:?}", r1.texts());
+
+    // Open grandchild from child -> still 1 tab, back bar goes up to c1, then again to s1.
+    let nested = r#"[{"t":1.2,"type":"tap","key":"child:call_1:open"},{"t":2.0,"type":"tap","key":"child:call_2:open"}]"#;
+    let r2 = run_client("subnav-grandchild", "1200x800", Some("s1"), Some(nested), "3.0");
+    assert_eq!(tab_count(&r2), 1, "expected 1 tab when viewing grandchild");
+    assert!(r2.keyed("session-back"), "left back bar missing in grandchild view");
+    assert!(r2.texts().contains(&"Grandchild reply"), "grandchild timeline missing: {:?}", r2.texts());
+
+    let back_once = r#"[{"t":1.2,"type":"tap","key":"child:call_1:open"},{"t":2.0,"type":"tap","key":"child:call_2:open"},{"t":2.8,"type":"tap","key":"session-back"}]"#;
+    let r3 = run_client("subnav-back-once", "1200x800", Some("s1"), Some(back_once), "3.8");
+    assert_eq!(tab_count(&r3), 1);
+    assert!(r3.keyed("session-back"), "back bar should still be visible on child level 1");
+    assert!(r3.texts().contains(&"Second grandchild") && !r3.texts().contains(&"Grandchild reply"), "expected child c1 after 1 back: {:?}", r3.texts());
+
+    let back_twice = r#"[{"t":1.2,"type":"tap","key":"child:call_1:open"},{"t":2.0,"type":"tap","key":"child:call_2:open"},{"t":2.8,"type":"tap","key":"session-back"},{"t":3.6,"type":"tap","key":"session-back"}]"#;
+    let r4 = run_client("subnav-back-root", "1200x800", Some("s1"), Some(back_twice), "4.6");
+    assert_eq!(tab_count(&r4), 1);
+    assert!(!r4.keyed("session-back"), "back bar should disappear on root");
+    assert!(r4.texts().contains(&"Start root"), "expected root session s1 after 2 backs: {:?}", r4.texts());
 }

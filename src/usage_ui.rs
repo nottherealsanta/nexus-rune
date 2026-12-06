@@ -1,0 +1,421 @@
+//! Provider usage (`app.usage`): the TUI's `/usage` table in Rune.
+//!
+//! Core caches one snapshot (`GET /api/usage`), refreshes it on `POST /api/usage` and on its own
+//! `usage.refresh_minutes` cadence. The rows below mirror `nexus-tui/src/usage.rs`: provider groups,
+//! their plan and reset credits, each limit window's bar, remaining budget and reserve, notes and
+//! the provider error, plus the snapshot's age.
+
+use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::{Dialog, Kit};
+use serde_json::Value;
+
+use crate::app::{self, State};
+use crate::theme::Tokens;
+use crate::ui::{BASE, BASE_MED, META};
+
+const WEEK: f64 = 604_800.0;
+
+pub const EMPTY: &str = "No provider is connected. Connect one in Settings.";
+
+/// Remaining budget of a window: 100 minus the clamped used percentage.
+pub fn percent_left(used: Option<f64>) -> String {
+    let Some(used) = used.filter(|v| v.is_finite()) else { return "—".into() };
+    let left = 100.0 - used.clamp(0.0, 100.0);
+    if left.fract() != 0.0 && !(10.0..=90.0).contains(&left) {
+        format!("{left:.1}%")
+    } else {
+        format!("{left:.0}%")
+    }
+}
+
+/// What a window has left over its period, in whole percent (the TUI's weekly reserve).
+pub fn reserve(used: Option<f64>, reset: Option<f64>, period: Option<f64>, now: f64) -> Option<f64> {
+    let (used, reset, period) = (used?, reset?, period?);
+    if !used.is_finite() || !reset.is_finite() || !period.is_finite() || period < WEEK || reset <= now {
+        return None;
+    }
+    Some(100.0 * (1.0 - (reset - now) / period) - used.clamp(0.0, 100.0))
+}
+
+pub fn reserve_text(value: Option<f64>) -> String {
+    match value.filter(|v| v.is_finite()).map(f64::round_ties_even) {
+        Some(v) if v > 0.0 => format!("+{v:.0}%"),
+        Some(v) if v < 0.0 => format!("{v:.0}%"),
+        Some(_) => "0%".into(),
+        None => "—".into(),
+    }
+}
+
+/// Duration to a reset, at minute precision, with the two largest units.
+pub fn duration(at: Option<f64>, now: f64) -> String {
+    let Some(at) = at.filter(|v| v.is_finite()) else { return "—".into() };
+    let secs = (at - now).max(0.0) as u64;
+    let (d, h, m) = (secs / 86_400, secs % 86_400 / 3600, secs % 3600 / 60);
+    match (d, h, m) {
+        (0, 0, 0) => "now".into(),
+        (0, 0, m) => format!("{m}m"),
+        (0, h, m) => format!("{h}h {m}m"),
+        (d, h, _) => format!("{d}d {h}h"),
+    }
+}
+
+fn age(at: f64, now: f64) -> String {
+    let secs = (now - at).max(0.0) as u64;
+    if secs < 60 { format!("{secs}s") } else { duration(Some(now), at) }
+}
+
+/// The four reserve levels: red (well behind), orange (moderately behind), gray (on pace), green (ahead).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Red,
+    Orange,
+    Gray,
+    Green,
+}
+
+pub const RESERVE_AHEAD: f64 = 3.0;
+pub const RESERVE_BEHIND: f64 = -3.0;
+pub const RESERVE_FAR_BEHIND: f64 = -15.0;
+
+pub fn reserve_level(value: Option<f64>) -> Level {
+    match value.filter(|v| v.is_finite()).map(f64::round_ties_even) {
+        Some(v) if v >= RESERVE_AHEAD => Level::Green,
+        Some(v) if v > RESERVE_BEHIND => Level::Gray,
+        Some(v) if v > RESERVE_FAR_BEHIND => Level::Orange,
+        Some(_) => Level::Red,
+        None => Level::Gray,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Row {
+    Header,
+    Provider {
+        id: String,
+        name: String,
+        plan: String,
+        url: String,
+    },
+    /// `Limit resets  N available · expires 3d 4h`; the link opens the provider's usage page.
+    Resets {
+        text: String,
+        url: String,
+    },
+    Window {
+        label: String,
+        used: Option<f64>,
+        kind: String,
+        left: String,
+        reserve: String,
+        level: Level,
+        expires: String,
+    },
+    Note(String),
+    Gap,
+}
+
+fn dashboard_url(p: &Value) -> String {
+    p["dashboard_url"].as_str().unwrap_or_default().to_owned()
+}
+
+/// Stale cached snapshots may still carry Claude's breakdown row, which has no usage data.
+fn hidden_window(w: &Value) -> bool {
+    let label = w["label"].as_str().unwrap_or_default();
+    label.starts_with("Weekly (Breakdown)")
+        || (w["kind"].as_str() == Some("other") && w["used_percent"].as_f64().is_none())
+}
+
+fn resets_text(p: &Value, now: f64) -> Option<String> {
+    let credits = p.get("reset_credits").filter(|c| c.is_object())?;
+    let available = credits["available"].as_f64().filter(|n| *n > 0.0)? as u64;
+    let mut at: Vec<f64> = credits["expires_at"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_f64)
+        .collect();
+    at.sort_by(f64::total_cmp);
+    at.dedup();
+    let mut text = format!("Limit resets   {available} available");
+    if let Some(first) = at.first() {
+        text += &format!(" · expires {}", duration(Some(*first), now));
+        if at.len() > 1 {
+            text += &format!(" +{}", at.len() - 1);
+        }
+    }
+    Some(text)
+}
+
+fn notes(p: &Value, id: &str) -> Vec<String> {
+    p["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|n| !n.is_empty())
+        .filter(|_| id != "codex")
+        .filter(|n| !(id == "grok" && (n.starts_with("Prepaid credits:") || n.ends_with(" of credits"))))
+        .filter(|n| {
+            !(id == "copilot"
+                && (n.starts_with("AI credits used this period:")
+                    || n.starts_with("Chat: ")
+                    || n.starts_with("Completions: ")))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The TUI's table rows: one provider group per connected provider, then the snapshot's age.
+pub fn rows(usage: &Value, now: f64) -> Vec<Row> {
+    if usage.get("fetched").is_some_and(Value::is_null) {
+        return vec![Row::Note("No usage snapshot yet. Press r to refresh.".into())];
+    }
+    let mut out = Vec::new();
+    for p in usage["providers"].as_array().into_iter().flatten() {
+        let id = p["id"].as_str().unwrap_or_default();
+        if out.is_empty() {
+            out.push(Row::Header);
+        } else {
+            out.push(Row::Gap);
+        }
+        out.push(Row::Provider {
+            id: id.to_owned(),
+            name: p["label"].as_str().or(p["id"].as_str()).unwrap_or("provider").to_owned(),
+            plan: p["plan"].as_str().unwrap_or_default().to_owned(),
+            url: dashboard_url(p),
+        });
+        if let Some(text) = resets_text(p, now) {
+            out.push(Row::Resets { text, url: dashboard_url(p) });
+        }
+        if let Some(error) = p["error"].as_str().filter(|s| !s.is_empty()) {
+            out.push(Row::Note(format!("Could not read the limits: {error}")));
+            continue;
+        }
+        let windows: Vec<_> = p["windows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| {
+                let label = w["label"].as_str().unwrap_or_default();
+                !hidden_window(w)
+                    && (id != "copilot"
+                        || !(label == "Chat (monthly)" || label == "Completions (monthly)"))
+            })
+            .collect();
+        for w in &windows {
+            let used = w["used_percent"].as_f64().map(|u| u.clamp(0.0, 100.0));
+            let reset = w["resets_at"].as_f64();
+            let value = reserve(used, reset, w["period_seconds"].as_f64(), now);
+            out.push(Row::Window {
+                label: w["label"].as_str().unwrap_or("window").to_owned(),
+                used,
+                kind: w["kind"].as_str().unwrap_or_default().to_owned(),
+                left: percent_left(used),
+                reserve: reserve_text(value),
+                level: reserve_level(value),
+                expires: duration(reset, now),
+            });
+        }
+        let notes = notes(p, id);
+        if windows.is_empty() && notes.is_empty() {
+            out.push(Row::Note("No limit windows reported.".into()));
+        }
+        out.extend(notes.into_iter().map(Row::Note));
+    }
+    if out.is_empty() {
+        out.push(Row::Note(EMPTY.into()));
+    }
+    if let Some(fetched) = usage["fetched"].as_f64() {
+        out.push(Row::Gap);
+        out.push(Row::Note(format!("Updated {} ago", age(fetched, now))));
+    }
+    out
+}
+
+fn level_color(t: &Tokens, level: Level) -> rune::Color {
+    match level {
+        Level::Green => t.success,
+        Level::Gray => t.muted,
+        Level::Orange => t.warning,
+        Level::Red => t.error,
+    }
+}
+
+fn tone(t: &Tokens, used: Option<f64>) -> rune::Color {
+    match used {
+        Some(u) if u >= 90.0 => t.error,
+        Some(u) if u >= 70.0 => t.warning,
+        _ => t.success,
+    }
+}
+
+fn link(id: &str, url: &str, t: &Tokens) -> El {
+    let url = url.to_owned();
+    el().key(format!("usage-link-{id}")).h(20.0).px(6.0).radius(3.0).center().hover_fill(t.hover)
+        .role("button").label("Open usage page").help("Open usage page")
+        .child(text("↗").font(BASE).color(t.accent))
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            if let Err(e) = tx.open_url(&url) { s.notice = Some(e.to_string()); }
+        })
+}
+
+fn column(label: &str, width: f32, t: &Tokens) -> El {
+    row().w(width).justify_end().child(text(label.to_owned()).font(META).color(t.muted))
+}
+
+/// The popup itself, as a rune-kit dialog below the shell.
+pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    if !s.usage_open { return; }
+    let mut c = col().w_full().gap(6.0);
+    if s.usage_loading {
+        c = c.child(text("Reading provider usage…").font(BASE).color(t.muted).key("usage-loading"));
+    } else if let Some(v) = &s.usage {
+        if let Some(error) = &s.usage_error {
+            c = c.child(text(format!("Could not refresh provider usage: {error}")).font(META).color(t.error).key("usage-refresh-error"));
+        }
+        let rows = rows(v, s.now);
+        for (i, r) in rows.iter().enumerate() {
+            match r {
+                Row::Gap => c = c.child(el().h(6.0)),
+                Row::Header => {
+                    c = c.child(row().w_full().gap(8.0).center_y().key("usage-header")
+                        .child(text("Window").font(META).color(t.muted).w(190.0))
+                        .child(text("Progress").font(META).color(t.muted).grow(1.0))
+                        .child(column("Left", 56.0, t))
+                        .child(column("Reserve", 64.0, t))
+                        .child(text("Expires").font(META).color(t.muted).w(76.0)));
+                }
+                Row::Provider { id, name, plan, url } => {
+                    let mut line = row().w_full().gap(8.0).center_y().key(format!("usage-provider-{id}"))
+                        .child(text(name.clone()).font(BASE_MED).color(t.text))
+                        .child(text(plan.clone()).font(META).color(t.muted));
+                    if !url.is_empty() { line = line.child(link(id, url, t)); }
+                    c = c.child(line);
+                }
+                Row::Resets { text: t_text, url } => {
+                    let mut line = row().w_full().gap(6.0).center_y().key(format!("usage-resets-{i}"))
+                        .child(text(t_text.clone()).font(META).color(t.success));
+                    if !url.is_empty() { line = line.child(link(&format!("resets-{i}"), url, t)); }
+                    c = c.child(line);
+                }
+                Row::Window { label, used, kind, left, reserve, level, expires } => {
+                    let frac = (*used).filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 100.0) as f32 / 100.0;
+                    let bar_key = format!("usage-bar-{i}-{kind}");
+                    c = c.child(row().w_full().gap(8.0).center_y().key(format!("usage-window-{i}"))
+                        .child(text(label.clone()).font(BASE).color(t.secondary).w(190.0).truncate().shrink().min_w(0.0))
+                        .child(el().key(bar_key.clone()).h(8.0).grow(1.0).radius(4.0).fill(t.panel)
+                            .child(el().key(format!("{bar_key}-fill")).h(8.0).radius(4.0).w_frac(frac).fill(tone(t, *used))))
+                        .child(column(left, 56.0, t))
+                        .child(row().w(64.0).justify_end().child(text(reserve.clone()).font(META).color(level_color(t, *level))))
+                        .child(text(expires.clone()).font(META).color(if expires.as_str() == "—" { t.muted } else { t.text }).w(76.0)));
+                }
+                Row::Note(n) => {
+                    let key = if n == EMPTY {
+                        "usage-empty"
+                    } else if n.starts_with("Could not read the limits:") {
+                        "usage-provider-error"
+                    } else if n.starts_with("Updated ") {
+                        "usage-updated"
+                    } else {
+                        "usage-note"
+                    };
+                    let color = if n.starts_with("Could not read the limits:") { t.error } else { t.muted };
+                    c = c.child(text(n.clone()).font(META).color(color).wrap().key(key));
+                }
+            }
+        }
+    } else if let Some(error) = &s.usage_error {
+        c = c.child(text(format!("Could not load provider usage: {error}")).font(BASE).color(t.error).key("usage-load-error"));
+    } else {
+        c = c.child(text("Reading provider usage…").font(BASE).color(t.muted).key("usage-loading"));
+    }
+    let footer = row().w_full().px(16.0).py(10.0).justify_between()
+        .child(text("r refresh · esc close").font(META).color(t.muted))
+        .child(el().key("usage-refresh").h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover)
+            .role("button").label("Refresh")
+            .child(text("Refresh").font(BASE).color(t.secondary))
+            .on_press(|s: &mut State| app::refresh_usage(s)));
+    Dialog::new("usage", "Provider usage").open(true).width(760.0).fit()
+        .on_close(|s: &mut State| s.usage_open = false)
+        .child(col().w_full().px(16.0).max_h(540.0).scroll(ScrollSpec::default()).child(c))
+        .footer(footer).build(k, layer);
+}
+
+/// While the popup is open it owns Escape and `r` (the TUI's close and refresh keys).
+pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
+    if !s.usage_open { return false; }
+    match &ev.key {
+        Key::Escape => { s.usage_open = false; true }
+        Key::Text(k) if k.eq_ignore_ascii_case("r") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt => {
+            app::refresh_usage(s);
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn usage_gauge_left_reserve_and_duration_match_the_tui() {
+        assert_eq!(percent_left(Some(24.0)), "76%");
+        assert_eq!(percent_left(Some(100.0)), "0%");
+        assert_eq!(percent_left(Some(0.2)), "99.8%");
+        assert_eq!(percent_left(Some(99.8)), "0.2%");
+        assert_eq!(percent_left(None), "—");
+        assert_eq!(reserve_text(Some(8.5)), "+8%");
+        assert_eq!(reserve_text(reserve(Some(41.5), Some(WEEK / 2.0), Some(WEEK), 0.0)), "+8%");
+        assert_eq!(reserve_text(Some(-8.5)), "-8%");
+        assert_eq!(reserve_text(Some(0.0)), "0%");
+        assert_eq!(reserve(Some(10.), Some(302_400.), Some(WEEK), 0.), Some(40.));
+        assert!(reserve(Some(10.), Some(100.), Some(18_000.), 0.).is_none());
+        assert!(reserve(Some(10.), Some(100.), None, 0.).is_none());
+        assert_eq!(reserve_level(Some(10.)), Level::Green);
+        assert_eq!(reserve_level(Some(0.)), Level::Gray);
+        assert_eq!(reserve_level(Some(-8.)), Level::Orange);
+        assert_eq!(reserve_level(Some(-20.)), Level::Red);
+        assert_eq!(duration(None, 0.), "—");
+        assert_eq!(duration(Some(59.), 0.), "now");
+        assert_eq!(duration(Some(11_400.), 0.), "3h 10m");
+        assert_eq!(duration(Some(187_200.), 0.), "2d 4h");
+    }
+
+    #[test]
+    fn usage_rows_keep_provider_groups_windows_notes_and_errors() {
+        let data: Value = serde_json::from_str(include_str!("../../interface/scenarios/provider-usage.json")).unwrap();
+        let rows = rows(&data, 1.0);
+        assert!(matches!(rows[0], Row::Header));
+        let debug = format!("{rows:?}");
+        for hidden in ["Weekly (Breakdown)", "Limit reached", "of credits", "of 300 left", "Prepaid credits: $2.50", "AI credits used this period"] {
+            assert!(!debug.contains(hidden), "{debug}");
+        }
+        assert!(debug.contains("Other xAI note"));
+        assert!(debug.contains("Prepaid credits: $1.00"));
+        assert!(debug.contains("Could not read the limits: timed out"));
+        assert!(debug.contains("Limit resets   2 available · expires 3d 4h +1"));
+        assert!(debug.contains("expires: \"3d 12h\""));
+        assert!(debug.contains("Updated 0s ago") || debug.contains("Updated 1s ago"));
+        let providers = rows.iter().filter(|r| matches!(r, Row::Provider { .. })).count();
+        assert_eq!(providers, 8);
+    }
+
+    #[test]
+    fn unavailable_providers_and_empty_snapshots_have_their_own_rows() {
+        let empty = rows(&json!({"fetched": null, "providers": []}), 1.0);
+        assert_eq!(empty, vec![Row::Note("No usage snapshot yet. Press r to refresh.".into())]);
+        let none = rows(&json!({"fetched": 1.0, "providers": []}), 1.0);
+        assert!(none.contains(&Row::Note(EMPTY.into())));
+        assert!(none.iter().any(|r| matches!(r, Row::Note(n) if n == "Updated 0s ago")));
+        let error = rows(&json!({"fetched": 1.0, "providers": [
+            {"id": "bad", "label": "Unavailable", "plan": "Plus", "windows": [], "error": "timed out"}
+        ]}), 1.0);
+        assert!(error.contains(&Row::Note("Could not read the limits: timed out".into())));
+        let quiet = rows(&json!({"fetched": 1.0, "providers": [
+            {"id": "quiet", "label": "Quiet", "windows": [], "notes": []}
+        ]}), 1.0);
+        assert!(quiet.contains(&Row::Note("No limit windows reported.".into())));
+    }
+}

@@ -4,6 +4,7 @@
 pub mod app;
 pub mod commands;
 pub mod compose;
+pub mod dictation_fx;
 pub mod draft_context;
 pub mod editor;
 pub mod settings;
@@ -42,6 +43,7 @@ pub mod timeline_rail;
 pub mod terminal_ui;
 pub mod theme;
 pub mod timeline_images;
+pub mod usage_ui;
 pub mod voice;
 pub mod ui;
 

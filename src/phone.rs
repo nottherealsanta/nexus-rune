@@ -949,7 +949,7 @@ mod tests {
         assert!(keeps(&Row::Activity { key: "g".into(), items: vec![tool("bash", None)], running: false, live: false, summary: String::new() }));
         let only_thoughts = Row::Activity { key: "g".into(), items: vec![Item::Thought(rows::Thought { key: "t".into(), text: "x", running: false })], running: false, live: false, summary: String::new() };
         assert!(!keeps(&only_thoughts));
-        assert!(keeps(&Row::Child { key: "c".into(), child: None, agent: "build".into(), title: String::new(), state: ChildState::Done, meta: String::new() }));
+        assert!(keeps(&Row::Child { key: "c".into(), child: None, agent: "build".into(), title: String::new(), state: ChildState::Done, background: false, stale: false, meta: String::new(), outcome: String::new() }));
         assert_eq!(child_status(ChildState::Waiting).0, "Needs you");
         assert_eq!(child_status(ChildState::Running).0, "Working");
     }

@@ -80,7 +80,12 @@ pub struct State {
     /// Provider usage (`GET /api/usage`) while the popup is open, and dictation's microphone.
     pub usage: Option<Value>,
     pub usage_open: bool,
+    /// The first read is in flight; a later failure leaves the last snapshot in `usage`.
+    pub usage_loading: bool,
+    pub usage_error: Option<String>,
     pub voice: crate::voice::Voice,
+    pub dictation_fx: crate::compose::DictationFx,
+    pub system_reduced_motion: std::cell::Cell<bool>,
     pub show_archived: bool,
     pub show_automation_runs: bool,
     pub draft: TextEdit,
@@ -180,6 +185,9 @@ pub struct State {
     /// Where a dragged tab would be inserted in a group's strip (group id, index), while it hovers.
     pub strip_hint: Option<(u32, usize)>,
     pub scrollbar_on: bool,
+    /// For each open root session tab (by root session id), the currently viewed session in that tab
+    /// (either the root itself or a descendant subagent).
+    pub tab_views: HashMap<String, String>,
     /// The phone client's state, and whether the last frame was phone-width (set by the view).
     pub phone: crate::phone::Phone,
     pub phone_layout: std::cell::Cell<bool>,
@@ -216,7 +224,11 @@ impl State {
             inspector_types: TextEdit::new(""),
             usage: None,
             usage_open: false,
+            usage_loading: false,
+            usage_error: None,
             voice: Default::default(),
+            dictation_fx: Default::default(),
+            system_reduced_motion: std::cell::Cell::new(false),
             show_archived: false,
             show_automation_runs: false,
             draft: TextEdit::new(""),
@@ -288,11 +300,14 @@ impl State {
             drop_hint: None,
             strip_hint: None,
             scrollbar_on: true,
+            tab_views: HashMap::new(),
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),
             stream_id: None,
         };
         crate::settings::restore_prefs(&mut state);
+        #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+        crate::compose::dictation_test_fixture(&mut state);
         // iOS with no bundled or saved address opens the phone Connect screen first.
         if crate::net::needs_connect() { state.phone.connect.open = true; }
         state
@@ -355,9 +370,10 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     crate::recorder::poll(s);
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     let n = fmt::now();
+    let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     if n.floor() != s.now.floor() { s.now = n; crate::settings::poll_provider(s); return true; }
-    false
+    dictation_changed
 }
 
 fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
@@ -551,7 +567,25 @@ pub fn load_diags(s: &mut State, id: &str, peer: bool) {
 }
 
 /// Open a session in a tab of the focused group (or show its tab there).
-pub fn open_session(s: &mut State, id: String) { crate::layout::open(s, crate::layout::Tab::Session(id)); }
+/// Subagents stay inside their root session's tab rather than opening a separate tab.
+pub fn open_session(s: &mut State, id: String) {
+    let root = s.model.root_of(&id).to_owned();
+    if root != id {
+        s.tab_views.insert(root.clone(), id.clone());
+    } else {
+        s.tab_views.remove(&root);
+    }
+    crate::layout::open(s, crate::layout::Tab::Session(root));
+}
+
+/// The session currently shown inside a `Tab::Session(root)` tab.
+pub fn tab_session(s: &State, root: &str) -> String {
+    s.tab_views
+        .get(root)
+        .filter(|id| s.model.sessions.contains_key(*id))
+        .cloned()
+        .unwrap_or_else(|| root.to_owned())
+}
 
 /// Make a session the selected one (the focused group's session): its history, context and inputs.
 pub fn select_session(s: &mut State, id: String) {
@@ -609,13 +643,38 @@ pub fn press_project(s: &mut State, id: String) {
     }
 }
 
-/// Settings in the centre column (at a section), or back to the session.
+/// Provider usage popup (`app.usage`): open on the cached snapshot and read it.
 pub fn load_usage(s: &mut State) {
     s.usage_open = true;
-    net::send(&s.handle, "GET", "/api/usage", None, |s: &mut State, r, _| match r {
-        Ok(v) => { s.usage = Some(v); s.model.bump(); }
-        Err(e) => s.notice = Some(format!("Usage: {e}")),
-    });
+    s.usage_loading = true;
+    s.usage_error = None;
+    // Like the TUI's `/usage`, open on the cached snapshot and fill it when the read lands.
+    s.usage = None;
+    net::send(&s.handle, "GET", "/api/usage", None, usage_result);
+}
+
+/// Ask Core to poll the providers now (`POST /api/usage`), keeping the snapshot on screen if it fails.
+pub fn refresh_usage(s: &mut State) {
+    s.usage_open = true;
+    s.usage_loading = s.usage.is_none();
+    s.usage_error = None;
+    net::send(&s.handle, "POST", "/api/usage", Some(json!({})), usage_result);
+}
+
+fn usage_result(s: &mut State, r: Result<Value, String>, _: &mut Tx) {
+    s.usage_loading = false;
+    match r {
+        Ok(v) => {
+            s.usage = Some(v);
+            s.usage_error = None;
+            s.model.bump();
+        }
+        Err(e) => {
+            s.usage_error = Some(e.clone());
+            s.notice = Some(format!("Usage: {e}"));
+            s.model.bump();
+        }
+    }
 }
 
 /// `voice.dictate`: the first press records, the next stops and transcribes into the composer.
@@ -633,7 +692,9 @@ pub fn dictate(s: &mut State) {
                     s.notice = None;
                     if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
                         let sep = if s.draft.text.trim().is_empty() || s.draft.text.ends_with(' ') { "" } else { " " };
+                        let at = s.draft.anchor.min(s.draft.focus);
                         s.draft.insert(&format!("{sep}{t}"));
+                        crate::compose::decode_dictation(s, at + sep.len(), t);
                         tx.focus("composer", true);
                     }
                 }
@@ -831,6 +892,8 @@ pub fn answer_question(s: &mut State, q: &Question) {
 
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ptt_key_down(s, ev, tx) { return true; }
+    // The usage popup is the top layer: Escape and `r` belong to it while it is open.
+    if crate::usage_ui::key(s, ev) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
         if s.projects_overview.take().is_some() { return true; }
@@ -854,6 +917,12 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.centre == Centre::Settings { crate::settings::escape(s); return true; }
+        if s.model.selected().and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.parent_id.is_some())
+            && !s.model.selected().is_some_and(|id| s.model.busy(id))
+        {
+            crate::commands::run(s, "nav.back", tx);
+            return true;
+        }
         if s.model.selected().is_some_and(|id| s.model.busy(id)) { interrupt(s); return true; }
         return false;
     }
