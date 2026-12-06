@@ -675,9 +675,10 @@ pub fn turn_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .on_press_tx(move |s: &mut State, tx: &mut Tx| choose_turn(s, Some(key.clone()), tx));
         list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
+    let count = rows.len();
     let footer = row().w_full().px(16.0).py(10.0).justify_between()
         .child(text("↑↓ move · enter jump · esc close").font(META).color(t.muted))
-        .child(text(format!("{} turns", rows.len())).font(META).color(t.muted));
+        .child(text(format!("{count} {}", if count == 1 { "turn" } else { "turns" })).font(META).color(t.muted));
     let start = layer.len();
     Dialog::new("turn-picker", "Go to turn").open(true).width(600.0).height(PALETTE_HEIGHT)
         .on_close(|s: &mut State| s.turn_picker = None)
@@ -754,9 +755,10 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         if avail.is_ok() { line = line.on_press_tx(move |s: &mut State, tx: &mut Tx| { s.palette = None; tx.instant(); run(s, &id, tx); }); }
         list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
+    let count = rows.len();
     let footer = row().w_full().px(16.0).py(10.0).justify_between()
         .child(text("↑↓ move · enter run · esc close").font(META).color(t.muted))
-        .child(text(format!("{} commands", rows.len())).font(META).color(t.muted));
+        .child(text(format!("{count} {}", if count == 1 { "command" } else { "commands" })).font(META).color(t.muted));
     let start = layer.len();
     Dialog::new("palette", "Command palette").open(true).width(620.0).height(PALETTE_HEIGHT)
         .on_close(|s: &mut State| s.palette = None)
