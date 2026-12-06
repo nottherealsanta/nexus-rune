@@ -2652,6 +2652,8 @@ fn the_subagents_chip_counts_children_and_opens_the_list() {
     let r = run_client("resource-subagents-open", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"},{"t":2.6,"type":"tap","key":"resource-subagent-s2"}]"#), "4");
     assert!(!r.keyed("resources-list"), "the list stays open");
     assert!(r.texts().iter().any(|x| *x == "Scout child"), "the child did not open: {:?}", r.texts());
+}
+
 #[test]
 fn subagent_rows_render_background_running_done_and_failed_states() {
     let r = run_client("subagent-desktop", "1200x800", Some("s1"), None, "2");
