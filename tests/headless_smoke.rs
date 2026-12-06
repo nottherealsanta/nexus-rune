@@ -426,8 +426,17 @@ fn composer_body(path: &str, d: &Deleted) -> Option<String> {
 
 /// The composer with the viewed session running, for the busy (stop) state.
 fn busy_composer_body(path: &str, d: &Deleted) -> Option<String> {
-    if path.split('?').next() == Some("/api/session/s1/context") {
-        return Some(r#"{"used":109396,"window":1000000}"#.into());
+    match path.split('?').next() {
+        Some("/api/session/s1/context") => return Some(r#"{"used":109396,"window":1000000}"#.into()),
+        Some("/api/session/s1/open") => {
+            let mut value: serde_json::Value = serde_json::from_str(&body(path, d)?).ok()?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            value["turns"] = serde_json::json!([{
+                "id": "turn_busy", "status": "running", "started": now - 6.3, "start_seq": 0, "requests": []
+            }]);
+            return Some(value.to_string());
+        }
+        _ => {}
     }
     body(path, d).map(|s| s.replace(r#""running":[]"#, r#""running":[{"session_id":"s1"}]"#))
 }
@@ -460,6 +469,40 @@ fn resources_body(path: &str, d: &Deleted) -> Option<String> {
             serde_json::json!({"id":"tab9","session":"s9","browser":"nexus","mode":"own","title":"Other tree page","url":"https://other.test/","control":null})
         ])}).to_string()),
         _ => body(path, d),
+    }
+}
+
+/// The location line under pressure: kernel, shell, browser and 21 subagent chips beside a
+/// long-running `Working · 2m 35s` timer.
+fn location_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/snapshot") => {
+            let mut value: serde_json::Value = serde_json::from_str(&resources_body(path, d)?).ok()?;
+            value["running"] = serde_json::json!([{"session_id": "s1"}]);
+            let sessions = value["sessions"].as_array_mut()?;
+            sessions.retain(|s| s["id"] == "s1");
+            if let Some(root) = sessions.first_mut() { root["status"] = serde_json::json!("busy"); }
+            for n in 1..=21 {
+                sessions.push(serde_json::json!({
+                    "id": format!("child{n}"), "project_id": "p1", "title": format!("Child {n}"),
+                    "agent": "scout", "model": "copilot/gpt-6-luna", "status": "idle",
+                    "revision": 1, "created": 10.0 + n as f64, "updated": 20.0 + n as f64,
+                    "archived": false, "parent_id": "s1", "parent_call_id": format!("call{n}"),
+                    "directory": "/tmp/nexus-rune-smoke"
+                }));
+            }
+            Some(value.to_string())
+        }
+        Some("/api/session/s1/open") => {
+            let mut value: serde_json::Value = serde_json::from_str(&body(path, d)?).ok()?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            // Roughly 2m 35s by the time the client renders (the harness lives a few seconds).
+            value["turns"] = serde_json::json!([{
+                "id": "turn_long", "status": "running", "started": now - 152.0, "start_seq": 0, "requests": []
+            }]);
+            Some(value.to_string())
+        }
+        _ => resources_body(path, d),
     }
 }
 
@@ -1267,7 +1310,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1286,11 +1329,10 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     if name.starts_with("manager-pipeline") { cmd.env("NEXUS_RUNE_MANAGER_TEST", "1"); }
     if name.starts_with("keys-dictation") { cmd.env("NEXUS_RUNE_DICTATION_TEST", "1"); }
     if name.starts_with("dictation-fx-listening") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "listening"); }
-    if name == "dictation-fx-listening-light" { cmd.args(["--theme", "light"]); }
+    if name.ends_with("-light") { cmd.args(["--theme", "light"]); }
     if name == "dictation-fx-silence" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "silence").args(["--theme", "light"]); }
     if name == "dictation-fx-text" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "text").args(["--theme", "light"]); }
-    if name.starts_with("images-edit-light") { cmd.args(["--theme", "light"]); }
-    if name.starts_with("images-") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
+    if name.contains("images") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
     if name.starts_with("dictation-fx-decode") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "decode"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
@@ -3001,6 +3043,54 @@ fn the_send_button_is_muted_empty_and_strong_with_text() {
 }
 
 #[test]
+fn send_and_stop_surfaces_stay_neutral_in_both_themes() {
+    let empty_dark = run_client("composer-neutral-empty", "1200x800", Some("s1"), None, "3.2");
+    let typed_dark = run_client("composer-neutral-typed", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.6,"type":"type","text":"Build it"}]"#), "3.2");
+    let stop_dark = run_client("busy-composer-neutral", "1200x800", Some("s1"), None, "3.2");
+    let empty_light = run_client("composer-neutral-empty-light", "1200x800", Some("s1"), None, "3.2");
+    let typed_light = run_client("composer-neutral-typed-light", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.6,"type":"type","text":"Build it"}]"#), "3.2");
+    let stop_light = run_client("busy-composer-neutral-light", "1200x800", Some("s1"), None, "3.2");
+    let fill = |r: &Run, key: &str| element(r, key)["fill"].clone();
+    for (theme, empty, typed, stop) in [
+        ("dark", &empty_dark, &typed_dark, &stop_dark),
+        ("light", &empty_light, &typed_light, &stop_light),
+    ] {
+        let (a, b, s) = (fill(empty, "send"), fill(typed, "send"), fill(stop, "stop"));
+        assert_ne!(a, b, "{theme}: empty and typed sends share a fill");
+        assert_eq!(a, s, "{theme}: stop does not use the quiet send surface");
+        let black = serde_json::json!("#000000");
+        let white = serde_json::json!("#ffffff");
+        for (name, colour) in [("empty send", &a), ("typed send", &b), ("stop", &s)] {
+            assert_ne!(colour, &black, "{theme}: {name} is black");
+            assert_ne!(colour, &white, "{theme}: {name} is white");
+        }
+    }
+}
+
+#[test]
+fn composer_polish_snapshots_render_in_both_themes() {
+    let typing = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.6,"type":"type","text":"Drafting a reply"}]"#;
+    for light in [false, true] {
+        let suffix = if light { "-light" } else { "" };
+        let idle = run_client(&format!("composer-idle{suffix}"), "1200x800", Some("s1"), None, "2");
+        assert!(idle.keyed("send") && idle.keyed("activity-rule"));
+        let typed = run_client(&format!("composer-typing{suffix}"), "1200x800", Some("s1"), Some(typing), "3.2");
+        assert!(typed.keyed("send") && typed.texts().iter().any(|t| t.contains("Drafting a reply")));
+        for (frame, at) in [("glow-a", "2"), ("glow-b", "3.1"), ("glow-c", "4.2")] {
+            let busy = run_client(&format!("busy-composer-{frame}{suffix}"), "1200x800", Some("s1"), None, at);
+            assert!(busy.keyed("stop") && busy.keyed("activity-segment"), "{frame}: no busy segment");
+        }
+        let images = run_client(&format!("composer-images-two{suffix}"), "1200x800", Some("s1"), None, "2.4");
+        assert!(images.keyed("attachments"), "two-image strip missing");
+        let strip = rect(&images, "attachments");
+        let card = rect(&images, "composer-card");
+        assert!(strip[1] - card[1] < 40.0, "attachments are not at the top of the card");
+    }
+}
+
+#[test]
 fn a_pasted_image_shows_its_tag_in_the_draft() {
     let r = run_client("images-tag", "1200x800", Some("s1"), None, "2.4");
     assert!(r.keyed("attachments"), "the image did not attach");
@@ -3030,6 +3120,36 @@ fn location_chips_are_vertically_centred_on_the_line() {
         let (chip_mid, line_mid, text_mid) = (c[1] + c[3] / 2.0, place[1] + place[3] / 2.0, label[1] + label[3] / 2.0);
         assert!((chip_mid - line_mid).abs() <= 1.0, "{key} centre {chip_mid} vs line {line_mid}");
         assert!((text_mid - chip_mid).abs() <= 1.0, "{key} text centre {text_mid} vs chip {chip_mid}");
+    }
+}
+
+#[test]
+fn location_chips_and_working_share_a_centre_and_never_overlap() {
+    for width in [1000.0, 1440.0] {
+        let name = format!("location-long-{}", width as u32);
+        let r = run_client(&name, &format!("{}x900", width as u32), Some("s1"), None, "3.2");
+        assert!(r.texts().iter().any(|t| *t == "21 subagents"), "{name}: no 21-subagent chip: {:?}", r.texts());
+        assert!(r.texts().iter().any(|t| t.starts_with("Working · 2m ")), "{name}: no long working timer: {:?}", r.texts());
+        let place = rect(&r, "place");
+        let place_mid = place[1] + place[3] / 2.0;
+        let working = rect(&r, "working");
+        let indicators = rect(&r, "location-indicators");
+        let chip_keys = ["location-resources", "location-background-shell", "location-browser-tabs", "location-subagents", "location-shell"];
+        let mut chips: Vec<(&str, [f64; 4])> = chip_keys.iter().filter(|k| r.keyed(k)).map(|k| (*k, rect(&r, k))).collect();
+        chips.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+        for (key, c) in chips.iter().copied().chain(std::iter::once(("working", working))) {
+            let mid = c[1] + c[3] / 2.0;
+            assert!((mid - place_mid).abs() <= 1.0, "{name}: {key} centre {mid} vs place {place_mid}");
+        }
+        let mut row: Vec<(&str, [f64; 4])> = chips.clone();
+        row.push(("working", working));
+        row.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+        for pair in row.windows(2) {
+            let (a, b) = (pair[0].1, pair[1].1);
+            assert!(a[0] + a[2] <= b[0] + 0.5, "{name}: {} overlaps {}", pair[0].0, pair[1].0);
+        }
+        let gap = working[0] - indicators[0] - indicators[2];
+        assert!((gap - 8.0).abs() < 1.0, "{name}: chips-to-status gap is {gap}, not 8");
     }
 }
 
