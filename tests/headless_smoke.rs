@@ -197,7 +197,7 @@ fn keys_body(path: &str, d: &Deleted) -> Option<String> {
                 {"id":"p1","name":"one","path":"/tmp/nexus-rune-keys","position":0,"status":"current","created":1.0},
                 {"id":"p2","name":"two","path":"/tmp/nexus-rune-keys-two","position":1,"status":"passive","created":2.0}
             ],
-            "sessions":[session("s1", "Root session", "p1", None), session("s2", "Child session", "p1", Some("s1"))],
+            "sessions":[session("s1", "Root session", "p1", None), session("s2", "Child session", "p1", Some("s1")), session("s3", "Other session", "p1", None)],
             "running":[],"approvals":[],"questions":[]}).to_string()),
         Some("/api/session/s1/open") => Some(serde_json::json!({
             "session": session("s1", "Root session", "p1", None),
@@ -222,6 +222,49 @@ fn keys_body(path: &str, d: &Deleted) -> Option<String> {
 fn keys_tab_body(path: &str, d: &Deleted) -> Option<String> {
     if path.split('?').next() == Some("/api/config") { Some(r#"{"values":{"ui":{"detail":"high","onboarded":true}},"revision":"rev1"}"#.into()) }
     else { keys_body(path, d) }
+}
+
+/// The focus-target keys scenario with one pending approval.
+fn keys_approval_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/snapshot") => {
+            let mut snap: serde_json::Value = serde_json::from_str(&keys_body(path, d)?).unwrap();
+            if !d.lock().unwrap().contains("approved") {
+                snap["approvals"] = serde_json::json!([{"id":"perm1","session_id":"s1","tool":"bash","title":"Run bash?","args":{"command":"echo hi"},"grantable":true}]);
+            }
+            Some(snap.to_string())
+        }
+        Some(p) if p.starts_with("/api/session/s1/permission/perm1") => {
+            d.lock().unwrap().insert("approved".into());
+            Some("ok".into())
+        }
+        _ => keys_body(path, d),
+    }
+}
+
+/// The focus-target keys scenario with an approval and a question, for waiting.next/prev.
+fn keys_wait_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/snapshot") => {
+            let mut snap: serde_json::Value = serde_json::from_str(&keys_approval_body(path, d)?).unwrap();
+            if !d.lock().unwrap().contains("answered") {
+                snap["questions"] = serde_json::json!([{"id":"q1","session_id":"s1","questions":[{"id":"one","question":"Pick","options":[{"id":"a","label":"A"}]}]}]);
+            }
+            Some(snap.to_string())
+        }
+        Some("/api/session/s1/question/q1") => { d.lock().unwrap().insert("answered".into()); Some("ok".into()) }
+        _ => keys_approval_body(path, d),
+    }
+}
+
+/// The tool call with forty output lines, for tool.show_all_output.
+fn keys_tool_long_body(path: &str, d: &Deleted) -> Option<String> {
+    let response = keys_body(path, d)?;
+    if path.split('?').next() != Some("/api/session/s1/open") { return Some(response); }
+    let mut v: serde_json::Value = serde_json::from_str(&response).ok()?;
+    let out = (0..40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+    v["messages"][2]["parts"][0]["output"] = serde_json::json!(out);
+    Some(v.to_string())
 }
 
 /// A child asks a multi-select question and a separate free-text question.
@@ -779,6 +822,10 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
         .unwrap_or("/");
     let method = request.split_whitespace().next().unwrap_or("GET");
     log.lock().unwrap().push(format!("{method} {path}"));
+    if method == "POST" && path.starts_with("/api/session/s1/permission/") {
+        let body = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        log.lock().unwrap().push(format!("PERMISSION_BODY {body}"));
+    }
     if method == "POST" && path == "/api/session/s2/question/q1" {
         let body = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
         log.lock().unwrap().push(format!("ASK_BODY {body}"));
@@ -1220,7 +1267,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1613,6 +1660,16 @@ fn turn_keys_step_previous_and_next_through_the_message_rail() {
 }
 
 #[test]
+fn command_g_opens_the_turn_picker_and_jumps_to_a_turn() {
+    let script = r#"[{"t":1.4,"type":"key","name":"g","cmd":true},{"t":2.0,"type":"type","text":"5"},{"t":2.5,"type":"key","name":"Enter"}]"#;
+    let r = run_client("rail-turn-picker", "1200x800", Some("s1"), Some(script), "3.5");
+    let vp = el_with_key(&r, "timeline").expect("timeline viewport")["rect"].as_array().unwrap().clone();
+    let row = el_with_key(&r, "u4").expect("fifth user row")["rect"].as_array().unwrap().clone();
+    let (top, h, y) = (vp[1].as_f64().unwrap(), vp[3].as_f64().unwrap(), row[1].as_f64().unwrap());
+    assert!(y >= top - 1.0 && y < top + h, "⌘G jumps to turn 5: {row:?}, viewport {vp:?}");
+}
+
+#[test]
 fn a_focused_tool_row_opens_the_inspector_with_i() {
     let script = r#"[{"t":1.4,"type":"tap","key":"group:tool:call1:toggle"},{"t":2.2,"type":"tap","key":"tool:call1:toggle"},{"t":2.8,"type":"key","name":"i"}]"#;
     let r = run_client("keys-tool", "1200x800", Some("s1"), Some(script), "3.6");
@@ -1650,6 +1707,132 @@ fn alt_down_in_the_focused_project_rail_moves_the_project() {
     let script = r#"[{"t":1.5,"type":"tap","key":"p1"},{"t":2.2,"type":"key","name":"Down","alt":true}]"#;
     let r = run_client("keys-project", "1200x800", Some("s1"), Some(script), "3");
     assert!(r.log.iter().any(|l| l.contains("POST /api/project/p1/move")), "Alt+Down moves the focused project: {:?}", r.log);
+}
+
+fn focused_key(r: &Run) -> Option<&str> {
+    r.elements.iter().find(|e| e["focused"] == true).and_then(|e| e["key"].as_str())
+}
+
+#[test]
+fn sidebar_and_timeline_focus_keys_reach_their_regions() {
+    let r = run_client("keys-focus-sidebar", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.4,"type":"key","name":"0","cmd":true}]"#), "2.6");
+    assert_eq!(focused_key(&r), Some("list"), "⌘0 focuses the left list");
+    let r = run_client("keys-focus-timeline", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.4,"type":"key","name":"j","cmd":true}]"#), "2.6");
+    assert_eq!(focused_key(&r), Some("timeline"), "⌘J focuses the timeline");
+}
+
+#[test]
+fn tool_rows_toggle_expand_raw_and_show_all_from_the_manifest_keys() {
+    let r = run_client("keys-tool-long-raw", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.3,"type":"tap","key":"group:tool:call1:toggle"},{"t":1.9,"type":"tap","key":"tool:call1:toggle"},{"t":2.5,"type":"key","name":"r"}]"#), "3.4");
+    assert!(r.texts().iter().any(|t| t.contains("\"arguments\"")), "r shows the raw tool payload: {:?}", r.texts());
+
+    // Enter on the focused tool head closes the detail it opened.
+    let r = run_client("keys-tool-long-enter", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.3,"type":"tap","key":"group:tool:call1:toggle"},{"t":1.9,"type":"tap","key":"tool:call1:toggle"},{"t":2.5,"type":"key","name":"Enter"}]"#), "3.4");
+    assert!(!r.texts().contains(&"file text"), "Enter folds the open tool row: {:?}", r.texts());
+
+    let r = run_client("keys-tool-long-all", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.3,"type":"tap","key":"group:tool:call1:toggle"},{"t":1.9,"type":"tap","key":"tool:call1:toggle"},{"t":2.5,"type":"key","name":"o"}]"#), "3.4");
+    assert!(r.texts().iter().any(|t| t.contains("line 0")), "o shows every output line: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("show less")), "the show-all control flips: {:?}", r.texts());
+}
+
+#[test]
+fn space_folds_the_focused_turn() {
+    let r = run_client("keys-turn-fold", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.4,"type":"tap","key":"u1"},{"t":2.0,"type":"key","name":" "}]"#), "3.0");
+    assert!(r.elements.iter().any(|e| e.get("label").and_then(|v| v.as_str()).is_some_and(|l| l.contains("folded, show"))),
+        "Space folds the focused turn: {:?}", r.texts());
+}
+
+#[test]
+fn waiting_keys_allow_deny_and_note_the_pending_approval() {
+    let allow = run_client("keys-approval-once", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.4,"type":"key","name":"Enter"}]"#), "2.8");
+    assert!(allow.log.iter().any(|l| l.contains("PERMISSION_BODY") && l.contains("\"reply\":\"allow\"")), "{:?}", allow.log);
+
+    let session = run_client("keys-approval-session", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.4,"type":"key","name":"Enter","cmd":true,"shift":true}]"#), "2.8");
+    assert!(session.log.iter().any(|l| l.contains("PERMISSION_BODY") && l.contains("\"scope\":\"session\"")), "{:?}", session.log);
+
+    let deny = run_client("keys-approval-deny", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.4,"type":"key","name":"Backspace","cmd":true}]"#), "2.8");
+    assert!(deny.log.iter().any(|l| l.contains("PERMISSION_BODY") && l.contains("\"reply\":\"deny\"")), "{:?}", deny.log);
+
+    let note = run_client("keys-approval-note", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.4,"type":"key","name":"Backspace","cmd":true,"shift":true},{"t":2.0,"type":"type","text":"use ls"},{"t":2.6,"type":"key","name":"Enter"}]"#), "3.6");
+    assert!(note.log.iter().any(|l| l.contains("PERMISSION_BODY") && l.contains("\"note\":\"use ls\"")), "{:?}", note.log);
+}
+
+#[test]
+fn waiting_next_previous_and_submit_answers_follow_the_manifest() {
+    let r = run_client("keys-wait-next", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.4,"type":"key","name":"]","cmd":true,"shift":true},{"t":2.0,"type":"key","name":"[","cmd":true,"shift":true}]"#), "3.0");
+    assert_eq!(focused_key(&r), Some("allow-perm1"), "next moved to the question and prev back to the approval");
+
+    let r = run_client("keys-wait-focus", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.4,"type":"key","name":"w","cmd":true,"alt":true}]"#), "2.8");
+    assert_eq!(focused_key(&r), Some("allow-perm1"), "⌘⌥W focuses the waiting card");
+
+    let r = run_client("keys-wait-scroll", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.4,"type":"key","name":"PageDown"},{"t":2.0,"type":"key","name":"PageUp"}]"#), "2.8");
+    assert!(r.keyed("question-q1") && r.keyed("approval-perm1"), "PageUp/Down stay with the waiting card");
+
+    let script = r#"[{"t":1.3,"type":"tap","key":"opt-q1-features-a"},{"t":1.7,"type":"tap","key":"answer-q1-reason"},{"t":2.0,"type":"type","text":"because"},{"t":2.6,"type":"key","name":"Enter","cmd":true}]"#;
+    let r = run_client("ask-key-submit", "1200x800", Some("s1"), Some(script), "3.6");
+    assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "⌘Enter submits the answers: {:?}", r.log);
+    assert!(!r.keyed("question-q1"));
+}
+
+#[test]
+fn enter_confirms_the_open_confirm_dialog() {
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Delete session"},{"t":2.5,"type":"key","name":"Enter"},{"t":3.1,"type":"key","name":"Enter"}]"#;
+    let r = run_client("keys-confirm-enter", "1200x800", Some("s1"), Some(script), "4.0");
+    assert!(r.log.iter().any(|l| l.starts_with("DELETE /api/session/s1")), "Enter confirms the dialog: {:?}", r.log);
+}
+
+#[test]
+fn settings_slash_focuses_search_inside_the_modal() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"agents"},{"t":2.4,"type":"key","name":"/"}]"#;
+    let r = run_client("settings-search-key", "1200x800", Some("s1"), Some(script), "3.2");
+    assert_eq!(focused_key(&r), Some("input"), "/ moves the caret into Settings' search field");
+}
+
+#[test]
+fn settings_left_and_down_navigate_the_rail_and_right_enters_the_pane() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"agents"},{"t":2.4,"type":"key","name":"Left"},{"t":3.0,"type":"key","name":"Down"},{"t":3.6,"type":"key","name":"Right"}]"#;
+    let r = run_client("settings-nav-rail", "1200x800", Some("s1"), Some(script), "4.4");
+    assert_eq!(focused_key(&r), Some("settings-pane"), "Right enters the pane after Down stepped the rail");
+    // The rail moved from Agents to Workers, so the pane shows Workers' note.
+    assert!(r.texts().iter().any(|t| t.contains("Workers") || t.contains("workers")), "{:?}", r.texts());
+}
+
+#[test]
+fn settings_left_handles_the_section_rail_from_a_setting_control() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"appearance"},{"t":2.4,"type":"key","name":"Right"},{"t":2.9,"type":"key","name":"Tab"},{"t":3.4,"type":"key","name":"Left"}]"#;
+    let r = run_client("settings-nav-left", "1200x800", Some("s1"), Some(script), "4.0");
+    assert_eq!(focused_key(&r), Some("appearance"), "Left hands the keys to the section rail");
+}
+
+#[test]
+fn settings_shift_right_steps_a_value_back() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"},{"t":2.9,"type":"tap","key":"agent-effort-scout-copilot/gpt-6-luna"},{"t":3.4,"type":"key","name":"Escape"},{"t":3.8,"type":"key","name":"Right"},{"t":4.5,"type":"key","name":"Right"},{"t":5.2,"type":"key","name":"Right","shift":true}]"#;
+    let r = run_client("agents-effort-shift-key", "1440x900", Some("s1"), Some(script), "6.2");
+    assert!(r.log.iter().any(|l| l.starts_with("CONFIG_BODY ") && l.contains(r#""agents.efforts""#) && l.contains("low")), "{:?}", r.log);
+}
+
+#[test]
+fn project_switch_and_terminal_focus_list_keys_open_their_surfaces() {
+    let r = run_client("keys-project-switch", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.4,"type":"key","name":"k","cmd":true,"shift":true}]"#), "2.8");
+    assert!(r.texts().iter().any(|t| t.contains("one · Current")), "⌘⇧K opens the project chooser: {:?}", r.texts());
+
+    let script = r#"[{"t":1.3,"type":"key","name":"`","ctrl":true},{"t":2.2,"type":"key","name":"]","ctrl":true}]"#;
+    let r = run_client("layout-terminal-keys", "1200x800", Some("s1"), Some(script), "3.2");
+    assert_eq!(focused_key(&r), Some("t:live"), "Ctrl+] hands the keys to the terminal's tab");
 }
 
 #[test]
@@ -2523,6 +2706,16 @@ fn the_browser_step_shows_core_status_and_retry() {
 }
 
 // ------------------------------------------------------------------------------------------- manager
+
+#[test]
+fn sidebar_rows_open_their_session_and_project_with_enter() {
+    let r = run_client("keys-session-open", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.4,"type":"tap","key":"s3"},{"t":2.0,"type":"key","name":"Enter"}]"#), "2.8");
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s3/open")), "Enter opens the focused session row: {:?}", r.log);
+    let r = run_client("keys-project-open", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.4,"type":"tap","key":"p2"},{"t":2.0,"type":"key","name":"Enter"}]"#), "2.8");
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/project/p2/worktrees")), "Enter opens the focused project tile: {:?}", r.log);
+}
 
 #[test]
 fn projects_overview_reaches_and_restores_a_hidden_project() {

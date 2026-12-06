@@ -229,7 +229,7 @@ pub fn files_pane(s: &State, t: &Tokens) -> El {
                 let status = entry.git_status.as_deref().map(|g| g.trim().chars().last().unwrap_or(' ')).filter(|_| !entry.dir);
                 let tone = match status { Some('M') => t.warning, Some('A') => t.success, Some('D') => t.error, _ => t.muted };
                 let (p, d) = (path.clone(), entry.dir);
-                let r = row().key(path.clone()).w_full().h(28.0).pl(8.0 + depth as f32 * 16.0).pr(8.0).gap(6.0).center_y().radius(3.0).role("button").label(entry.name.clone())
+                let r = row().key(path.clone()).w_full().h(28.0).pl(8.0 + depth as f32 * 16.0).pr(8.0).gap(6.0).center_y().radius(3.0).role("button").focusable(true).label(entry.name.clone())
                     .child(el().w(14.0).center().child(text(fold).font(BASE).color(t.muted)))
                     .child(text(entry.name.clone()).font(if entry.dir { BASE_MED } else { BASE })
                         .color(if entry.ignored && !entry.dir { t.faint } else { t.text }).truncate().grow(1.0).shrink().min_w(0.0))
@@ -239,7 +239,7 @@ pub fn files_pane(s: &State, t: &Tokens) -> El {
             }
         }
     }
-    col().w_full().h_full().scroll(ScrollSpec::default()).child(list)
+    col().key("list").w_full().h_full().scroll(ScrollSpec::default()).focusable(true).child(list)
 }
 
 fn walk<'a>(f: &'a Files, dir: &str, depth: usize, out: &mut Vec<(String, usize, &'a FileEntry)>) {
@@ -400,7 +400,7 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
                             let action = if g == "Staged" { "unstage" } else { "stage" };
                             let selected = s.git.selected.as_deref() == Some(ch.path.as_str());
                             c = c.child(row().key(format!("{g}-{}", ch.path)).w_full().h(28.0).pl(20.0).pr(4.0).gap(8.0).center_y().radius(3.0).fill(if selected { t.row_selected } else { t.panel }).hover_fill(t.hover)
-                                .role("button").label(format!("Open diff of {}", ch.path))
+                                .role("button").focusable(true).label(format!("Open diff of {}", ch.path))
                                 .child(el().w(12.0).center().child(text(mark.to_string()).font(META).color(t.muted)))
                                 .child(text(ch.path.clone()).font(BASE).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0))
                                 .child(el().key("act").size(22.0, 22.0).center().radius(3.0).hover_fill(t.row_selected).role("button").label(crate::rows::capitalise(action)).help(crate::rows::capitalise(action))
@@ -413,7 +413,7 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
             }
         }
     }
-    col().w_full().h_full().scroll(ScrollSpec::default()).child(c)
+    col().key("list").w_full().h_full().scroll(ScrollSpec::default()).focusable(true).child(c)
 }
 
 #[cfg(test)]

@@ -61,6 +61,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut layer = Vec::new();
     crate::panes::switcher(s, k, t, &mut layer);
     crate::commands::palette(s, k, t, &mut layer);
+    crate::commands::turn_picker_dialog(s, k, t, &mut layer);
     crate::projects_overview::dialog(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
     crate::inspector_ui::dialog(s, k, t, &mut layer);
@@ -334,7 +335,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) ->
     let id = ses.id.clone();
     let state = if m.attention(&ses.id) { "needs your input" } else if m.busy(&ses.id) { "running" } else { "idle" };
     let menu_id = ses.id.clone();
-    let r = col().key(ses.id.clone()).w_full().min_h(44.0).px(14.0).py(6.0).role("button").label(format!("{title}, {state}")).focus_selected(selected)
+    let r = col().key(ses.id.clone()).w_full().min_h(44.0).px(14.0).py(6.0).role("button").focusable(true).label(format!("{title}, {state}")).focus_selected(selected)
         .child(row().w_full().h(20.0).gap(8.0).center_y()
             .child(el().w(16.0).center().child(status_slot(s, &ses.id, k, t)))
             .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if selected { t.highlight } else { t.text })
@@ -633,7 +634,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens) -> El {
         let key = match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::Terminal(id) => format!("t:{id}") };
         let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };
         let (drag_group, drag_tab, drop_gid) = (gid, tab.clone(), gid);
-        let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y()
+        let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y().focusable(true)
             .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
             .border_sides([0.0, 0.0, if active && focused && s.layout.groups.len() > 1 { 2.0 } else { 0.0 }, 0.0], t.accent)
             .child(row().grow(1.0).min_w(0.0).h_full().px(10.0).gap(6.0).center_y().role("tab").label(title.clone()).focus_selected(active)
@@ -825,6 +826,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
     match r {
         Row::User { key, text: body, pasted, images, meta, turn, folded, .. } => {
             let fold_key = turn.clone();
+            let cursor_fold = turn.clone();
             let toggle_fold = move |s: &mut State| { if !s.folded.remove(&fold_key) { s.folded.insert(fold_key.clone()); } };
             if let Some(summary) = folded {
                 let line = if body.is_empty() { pasted.join(" ") } else { fmt::first_line(body).to_owned() };
@@ -852,8 +854,12 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
             let row_key = (*key).to_owned();
             col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0).focusable(true)
                 .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| {
-                    if on { if let Some(id) = s.model.selected().map(str::to_owned) { s.turn_cursor.insert(id, row_key.clone()); } }
+                    if on { if let Some(id) = s.model.selected().map(str::to_owned) {
+                        s.turn_cursor.insert(id.clone(), row_key.clone());
+                        s.fold_cursor.insert(id, cursor_fold.clone());
+                    } }
                 })
+                .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "turn", ev, tx))
                 .child(row().w_full().px(16.0).py(10.0).gap(12.0).items_start().fill(t.band).border_sides([0.0, 0.0, 0.0, 2.0], t.border_strong)
                     .child(content)
                     .child(row().gap(4.0).center_y().child(text(meta.clone()).font(META).color(t.muted)).child(fold)))
@@ -1088,8 +1094,14 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let id = m.selected().map(str::to_owned);
     let mut c = col().w_full().max_w(COLUMN).gap(10.0);
     if let Some(id) = &id {
-        for a in m.approvals.values().filter(|a| &a.session_id == id) { c = c.child(approval_card(a, k, t)); }
-        for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { c = c.child(question_card(s, q, id, k, t)); }
+        // The waiting keys preview over the cards, so a modified waiting chord works while the
+        // free-text answer has the caret. Bare keys still stay with that field.
+        let mut waiting = col().w_full().gap(10.0)
+            .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| crate::commands::dispatch_waiting_key(s, ev, tx));
+        let mut any = false;
+        for a in m.approvals.values().filter(|a| &a.session_id == id) { waiting = waiting.child(approval_card(a, k, t)); any = true; }
+        for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { waiting = waiting.child(question_card(s, q, id, k, t)); any = true; }
+        if any { c = c.child(waiting); }
     }
     if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
     if let Some(p) = crate::pickers::picker_view(s, k, t) { c = c.child(p.key("picker")); }
@@ -1168,7 +1180,7 @@ fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> 
     }
     let q2 = q.clone();
     let ready = app::question_ready(s, q);
-    card.child(col().key(format!("question-scroll-{}", q.id)).w_full().max_h(320.0).scroll(ScrollSpec::default()).child(questions))
+    card.child(col().key(format!("question-scroll-{}", q.id)).w_full().max_h(320.0).scroll(ScrollSpec::default()).focusable(true).child(questions))
         .child(row().child(Button::new("Answer").variant(ButtonVariant::Contrast).control_size(ControlSize::Small).disabled(!ready)
         .on_press(move |s: &mut State| app::answer_question(s, &q2)).build(k).key(format!("submit-{}", q.id))))
 }

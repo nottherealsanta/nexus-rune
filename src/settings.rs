@@ -636,7 +636,11 @@ fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
             line = line.child(link_button(format!("effort {value}"), format!("agent-effort-{name}-{model}"), t,
                 move |s| { s.settings_data.insert("agent_picker", json!({"name":n, "kind":"effort", "model":m})); })
                 .focusable(true).on_key(move |s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| {
-                    match ev.key { rune::Key::Right => step_agent_effort(s, &key_n, &key_m, 1), rune::Key::Left => step_agent_effort(s, &key_n, &key_m, -1), _ => return false }
+                    match (&ev.key, ev.mods.shift) {
+                        (rune::Key::Right, false) => step_agent_effort(s, &key_n, &key_m, 1),
+                        (rune::Key::Right, true) => step_agent_effort(s, &key_n, &key_m, -1),
+                        _ => return false,
+                    }
                     true
                 }));
             let up_n = name.to_owned(); let up_m = model.clone();
@@ -1199,7 +1203,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
             let on = sid == current_id && query.is_empty();
             let id = sid.to_owned();
             let r = row().key(sid.to_owned()).w_full().h(38.0).px(10.0).gap(10.0).center_y().radius(8.0)
-                .role("tab").label(sec["label"].as_str().unwrap_or_default().to_owned())
+                .role("tab").focusable(true).label(sec["label"].as_str().unwrap_or_default().to_owned())
                 .child(icon(section_icon(sid), 16.0).color(if on { t.text } else { t.muted }))
                 .child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(if on { BASE_MED } else { BASE })
                     .color(if on { t.text } else { t.secondary }).grow(1.0))
@@ -1275,7 +1279,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
     }
     row().key("settings-body").w_full().grow(1.0).min_w(0.0).min_h(0.0)
         .child(rail.key("rail"))
-        .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default()).child(pane))
+        .child(col().key("settings-pane").focusable(true).grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default()).child(pane))
 }
 
 /// Settings as a centred modal over the app (the TUI's modal): the two-pane body, its detail
@@ -1284,7 +1288,16 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, window_height: f32, layer: &mut Ve
     if s.centre != crate::app::Centre::Settings { return; }
     let height = (window_height - 16.0).clamp(360.0, 900.0);
     let mut popups = Vec::new();
-    let content = body(s, k, t, &mut popups).on_escape(|s: &mut State, _: &mut Tx| escape(s));
+    let content = body(s, k, t, &mut popups).on_escape(|s: &mut State, _: &mut Tx| escape(s))
+        .on_key_preview(|_s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
+            // `settings.navigation.search_key` ("/") focuses Search while no field has the caret.
+            if !tx.text_focused() && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt
+                && matches!(&ev.key, rune::Key::Text(x) if x == "/") {
+                tx.focus("settings-search", false);
+                return true;
+            }
+            false
+        });
     rune_kit::Dialog::new("settings", "Settings").open(true).width(960.0).height(height).close_button(false)
         .on_close(close)
         .child(content)
@@ -1292,6 +1305,44 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, window_height: f32, layer: &mut Ve
     layer.append(&mut popups);
     mcp_dialogs(s, k, t, layer);
     agent_picker_dialog(s, k, t, layer);
+}
+
+/// The sections the manifest's rail lists, in order.
+fn nav_sections() -> Vec<String> {
+    manifest()["settings"]["rail"].as_array().into_iter().flatten()
+        .flat_map(|g| g["sections"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned))
+        .collect()
+}
+
+/// `settings.navigation`: `/` focuses Search, Left hands the keys to the section rail, Up/Down/Home/End
+/// step the rail (as the TUI/NSH do), and Right or Enter enters the pane.
+pub fn nav_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if s.centre != crate::app::Centre::Settings || tx.text_focused() { return false; }
+    if s.provider_detail.is_some() || s.settings_confirm.is_some() || s.settings_select.is_some()
+        || s.settings_data.contains_key("agent_detail") || s.settings_data.contains_key("agent_picker") { return false; }
+    let ids = nav_sections();
+    if ids.is_empty() { return false; }
+    let focused = tx.focused().map(str::to_owned);
+    let on_rail = focused.as_deref().is_some_and(|k| ids.iter().any(|id| id == k));
+    let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift;
+    match (&ev.key, plain, on_rail) {
+        (rune::Key::Text(t), true, _) if t == "/" => { tx.focus("settings-search", false); true }
+        (rune::Key::Left, true, _) => { tx.focus(s.settings_section.clone(), false); true }
+        (rune::Key::Right | rune::Key::Enter, true, true) => { tx.focus("settings-pane", false); true }
+        (rune::Key::Up | rune::Key::Down | rune::Key::Home | rune::Key::End, true, true) => {
+            let at = ids.iter().position(|id| *id == s.settings_section).unwrap_or(0);
+            let next = match ev.key {
+                rune::Key::Up => at.saturating_sub(1),
+                rune::Key::Down => (at + 1).min(ids.len() - 1),
+                rune::Key::Home => 0,
+                _ => ids.len() - 1,
+            };
+            s.settings_section = ids[next].clone();
+            tx.focus(ids[next].clone(), false);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Escape inside the Settings modal: close the innermost layer first, then the modal.

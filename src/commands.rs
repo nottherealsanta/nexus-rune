@@ -122,10 +122,10 @@ fn term(s: &State, t: &str) -> bool {
         "composer.empty" => s.draft.text.trim().is_empty(),
         "has_waiting" => ses.is_some_and(|x| m.attention(&x.id)),
         "waiting.approval" => ses.is_some_and(|x| m.approvals.values().any(|a| a.session_id == x.id)),
-        "waiting.question" => ses.is_some_and(|x| m.questions.values().any(|q| q.session_id == x.id)),
+        "waiting.question" => ses.is_some_and(|x| m.questions.values().any(|q| m.in_tree(&q.session_id, &x.id))),
         "connection.lost" => s.conn != crate::model::Conn::Live,
         "view.settings" => s.centre == Centre::Settings,
-        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open,
+        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open,
         "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
         "layout.tab_active" => s.layout.focused().active.is_some(),
@@ -208,7 +208,11 @@ const IMPLEMENTED: &[&str] = &[
     "inspector.filter_status", "inspector.filter_type", "inspector.filter_clear", "inspector.select_next",
     "inspector.select_prev", "inspector.expand", "inspector.load_full", "inspector.older", "inspector.newer",
     "inspector.copy", "inspector.cache_info", "inspector.zoom_in", "inspector.zoom_out", "inspector.pan_left",
-    "inspector.pan_right", "inspector.fit",
+    "inspector.pan_right", "inspector.fit", "sidebar.focus", "timeline.focus", "project.switch",
+    "waiting.allow_once", "waiting.allow_session", "waiting.deny", "waiting.deny_note",
+    "waiting.submit_answers", "waiting.next", "waiting.prev", "waiting.scroll_up", "waiting.scroll_down",
+    "waiting.focus", "tool.expand_toggle", "tool.raw_toggle", "tool.show_all_output", "turn.fold_toggle",
+    "turn.go_to", "terminal.focus_list",
 ];
 
 pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
@@ -234,6 +238,9 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "app.help_keys" => app::toggle_settings(s, Some("keybindings")),
         "app.reconnect" | "app.reload_window" => s.resync.store(true, std::sync::atomic::Ordering::SeqCst),
         "sidebar.left.toggle" => s.left_open = !s.left_open,
+        "sidebar.focus" => { s.left_open = true; tx.focus("list", true); }
+        "timeline.focus" => tx.focus("timeline", true),
+        "project.switch" => crate::projects_overview::open(s),
         "sidebar.tab.sessions" => app::show_left(s, LeftTab::Sessions),
         "sidebar.tab.files" => app::show_left(s, LeftTab::Files),
         "sidebar.tab.git" => app::show_left(s, LeftTab::Git),
@@ -266,6 +273,17 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "terminal.acquire" | "terminal.release" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::control(s, &t, id == "terminal.acquire") },
         "terminal.copy" => if let Some(t) = crate::terminal::active_id(s).and_then(|t| s.terms.items.get(&t).map(|x| crate::terminal::plain(x.screen.vt()))) { tx.copy(t) },
         "terminal.attach" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::attach_selection(s, &t) },
+        "terminal.focus_list" => if let Some(t) = crate::terminal::active_id(s) { tx.focus(format!("t:{t}"), false) },
+        "waiting.allow_once" | "waiting.allow_session" | "waiting.deny" | "waiting.deny_note"
+        | "waiting.submit_answers" | "waiting.next" | "waiting.prev" | "waiting.scroll_up"
+        | "waiting.scroll_down" | "waiting.focus" => waiting_command(s, id, tx),
+        "tool.expand_toggle" | "tool.raw_toggle" | "tool.show_all_output" => tool_command(s, id, tx),
+        "turn.go_to" => open_turn_picker(s, tx),
+        "turn.fold_toggle" => if let (Some(sid), Some(key)) = (sel.as_ref(), sel.as_ref().and_then(|x| s.fold_cursor.get(x)).cloned()) {
+            if !s.folded.remove(&key) { s.folded.insert(key); }
+            let _ = sid;
+            s.ui_version += 1;
+        },
         "layout.split_right" => crate::layout::split(s, false),
         "layout.split_down" => crate::layout::split(s, true),
         "layout.join_right" => crate::layout::join(s, crate::layout::Dir::Right),
@@ -420,6 +438,101 @@ pub fn reserved_in_terminal(ev: &KeyEvent) -> bool {
     ev.mods.ctrl && all().iter().any(|c| c.context == "global" && implemented(&c.id) && c.key.iter().chain(&c.aliases).any(|k| k.split('+').any(|p| p == "ctrl") && chord_matches(k, ev)))
 }
 
+#[derive(Clone)]
+enum Wait { Approval(String), Question(String) }
+
+/// The approval and question cards the dock is showing, in drawing order.
+fn waits(s: &State) -> Vec<Wait> {
+    let Some(viewed) = s.model.selected() else { return Vec::new() };
+    let mut out: Vec<Wait> = s.model.approvals.values()
+        .filter(|a| a.session_id == viewed).map(|a| Wait::Approval(a.id.clone())).collect();
+    out.extend(s.model.questions.values()
+        .filter(|q| s.model.in_tree(&q.session_id, viewed)).map(|q| Wait::Question(q.id.clone())));
+    out
+}
+
+fn current_wait(s: &State) -> Option<Wait> {
+    let list = waits(s);
+    (!list.is_empty()).then(|| list[s.wait_idx % list.len()].clone())
+}
+
+fn focus_wait(tx: &mut Tx, w: &Wait) {
+    match w {
+        Wait::Approval(id) => tx.focus(format!("allow-{id}"), false),
+        Wait::Question(id) => tx.focus(format!("question-scroll-{id}"), false),
+    }
+}
+
+fn waiting_command(s: &mut State, id: &str, tx: &mut Tx) {
+    let list = waits(s);
+    if list.is_empty() { return; }
+    if id == "waiting.next" || id == "waiting.prev" {
+        let n = list.len();
+        s.wait_idx = if id == "waiting.next" { (s.wait_idx + 1) % n } else { (s.wait_idx + n - 1) % n };
+        focus_wait(tx, &list[s.wait_idx]);
+        return;
+    }
+    let current = current_wait(s);
+    if id == "waiting.focus" {
+        if let Some(w) = current { focus_wait(tx, &w); }
+        return;
+    }
+    if id == "waiting.scroll_up" || id == "waiting.scroll_down" {
+        let key = current.as_ref().and_then(|w| match w { Wait::Question(q) => Some(q.clone()), _ => None })
+            .or_else(|| list.iter().find_map(|w| match w { Wait::Question(q) => Some(q.clone()), _ => None }));
+        if let Some(q) = key { tx.scroll_page(format!("question-scroll-{q}"), if id == "waiting.scroll_up" { -1 } else { 1 }); }
+        return;
+    }
+    let approval = current.as_ref().and_then(|w| match w { Wait::Approval(a) => Some(a.clone()), _ => None })
+        .or_else(|| list.iter().find_map(|w| match w { Wait::Approval(a) => Some(a.clone()), _ => None }));
+    match id {
+        "waiting.allow_once" | "waiting.allow_session" | "waiting.deny" | "waiting.deny_note" => {
+            let Some(aid) = approval else { return };
+            let Some(a) = s.model.approvals.get(&aid).cloned() else { return };
+            match id {
+                "waiting.allow_once" => app::reply_approval(s, &a, "allow", None),
+                "waiting.allow_session" if a.grantable => app::reply_approval(s, &a, "allow", Some("session")),
+                "waiting.deny" => app::reply_approval(s, &a, "deny", None),
+                "waiting.deny_note" => { s.wait_note = Some((aid, TextEdit::new(""))); tx.focus("wait-note-input", false); }
+                _ => {}
+            }
+        }
+        "waiting.submit_answers" => {
+            let qid = current.as_ref().and_then(|w| match w { Wait::Question(q) => Some(q.clone()), _ => None })
+                .or_else(|| list.iter().find_map(|w| match w { Wait::Question(q) => Some(q.clone()), _ => None }));
+            if let Some(q) = qid.and_then(|q| s.model.questions.get(&q).cloned()).filter(|q| app::question_ready(s, q)) {
+                app::answer_question(s, &q);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `tool.expand_toggle`, `tool.raw_toggle` and `tool.show_all_output` on the focused tool row.
+fn tool_command(s: &mut State, id: &str, tx: &mut Tx) {
+    let Some(key) = tx.focused().and_then(|k| k.strip_suffix(":toggle")).map(str::to_owned) else { return };
+    match id {
+        "tool.expand_toggle" => { if !s.open_tools.remove(&key) { s.open_tools.insert(key); } }
+        "tool.raw_toggle" => { s.open_tools.insert(key.clone()); s.toggle(&format!("{key}:raw")); }
+        "tool.show_all_output" => { s.toggle(&format!("{key}:all")); }
+        _ => return,
+    }
+    s.ui_version += 1;
+}
+
+/// A `key_context = "waiting"` chord while the dock shows a waiting card. Bare keys stay with a
+/// focused text field (the free-text answer), as NSH's `notEditing` bindings do.
+pub fn dispatch_waiting_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if waits(s).is_empty() { return false; }
+    let Some(c) = binding_for("waiting", ev) else { return false; };
+    if !implemented(&c.id) || availability(s, c).is_err() { return false; }
+    let modified = ev.mods.cmd || ev.mods.ctrl || ev.mods.alt;
+    if !modified && tx.text_focused() { return false; }
+    let id = c.id.clone();
+    run(s, &id, tx);
+    true
+}
+
 /// A global key from the manifest's `nsh` column, when no overlay or field took it first.
 pub fn dispatch_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // The editor's keys (save, find, preview) act while a file tab is the focused group's.
@@ -429,6 +542,101 @@ pub fn dispatch_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Some(c) if implemented(&c.id) => { let id = c.id.clone(); run(s, &id, tx); true }
         _ => false,
     }
+}
+
+// ------------------------------------------------------------------------------------------ turn picker
+
+pub struct TurnPicker {
+    pub query: TextEdit,
+    pub idx: usize,
+}
+
+struct TurnChoice { key: String, label: String, hint: String }
+
+/// The timeline's user turns, oldest first, as `#n · first line` (the TUI's `PaletteMode::Turns`).
+fn turn_choices(s: &State) -> Vec<TurnChoice> {
+    let Some(v) = s.model.view.as_ref() else { return Vec::new() };
+    let name = |r: &str| s.model_name(r);
+    let rows = crate::rows::build(&s.model, v, &name, &s.folded, s.time_format());
+    let mut out: Vec<TurnChoice> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for r in &rows {
+        let crate::rows::Row::User { key, text, turn, meta, .. } = r else { continue };
+        if !seen.insert(turn.clone()) { continue; }
+        let n = turn.strip_prefix("turn:").and_then(|x| x.parse::<usize>().ok()).map_or(0, |n| n + 1);
+        let line = crate::fmt::first_line(text);
+        out.push(TurnChoice { key: (*key).to_owned(), label: format!("#{n} · {line}"), hint: meta.clone() });
+    }
+    out
+}
+
+fn filtered_turns(s: &State) -> Vec<TurnChoice> {
+    let q = s.turn_picker.as_ref().map(|p| p.query.text.trim().to_owned()).unwrap_or_default();
+    turn_choices(s).into_iter().filter(|t| fuzzy(&q, &t.label)).collect()
+}
+
+pub fn open_turn_picker(s: &mut State, tx: &mut Tx) {
+    s.turn_picker = Some(TurnPicker { query: TextEdit::new(""), idx: 0 });
+    tx.focus("turn-picker-input", false);
+}
+
+fn choose_turn(s: &mut State, key: Option<String>, tx: &mut Tx) {
+    let key = key.or_else(|| {
+        let p = s.turn_picker.as_ref()?;
+        let rows = filtered_turns(s);
+        rows.get(p.idx.min(rows.len().saturating_sub(1))).map(|r| r.key.clone())
+    });
+    s.turn_picker = None;
+    if let (Some(key), Some(sid)) = (key, s.model.selected().map(str::to_owned)) {
+        s.turn_cursor.insert(sid, key.clone());
+        tx.scroll_into_view_in("timeline", key);
+    }
+}
+
+fn turn_picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let n = filtered_turns(s).len();
+    let Some(p) = s.turn_picker.as_mut() else { return false };
+    match ev.key {
+        Key::Down => { p.idx = (p.idx + 1).min(n.saturating_sub(1)); true }
+        Key::Up => { p.idx = p.idx.saturating_sub(1); true }
+        Key::Escape => { s.turn_picker = None; true }
+        Key::Enter => { choose_turn(s, None, tx); true }
+        _ => false,
+    }
+}
+
+pub fn turn_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(p) = &s.turn_picker else { return };
+    let rows = filtered_turns(s);
+    let idx = p.idx.min(rows.len().saturating_sub(1));
+    let input = TextInput::new(&p.query).plain().placeholder("type a turn number or words").label("Go to turn").text_style(BASE)
+        .on_edit(|s: &mut State| &mut s.turn_picker.as_mut().expect("turn picker open").query)
+        .on_change(|s: &mut State, _| { if let Some(p) = s.turn_picker.as_mut() { p.idx = 0; } })
+        .on_key(turn_picker_key)
+        .build(k).key("turn-picker-input").w_full();
+    let mut list = col().w_full().gap(1.0);
+    if rows.is_empty() {
+        list = list.child(text("No turns match.").font(BASE).color(t.secondary).py(12.0).key("none"));
+    }
+    for (i, r) in rows.iter().enumerate() {
+        let key = r.key.clone();
+        let line = row().key(format!("turn-choice:{}", r.key)).w_full().min_h(32.0).px(12.0).gap(8.0).center_y().radius(3.0)
+            .role("button").label(r.label.clone())
+            .child(text(r.label.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text(r.hint.clone()).font(META).color(t.muted).truncate().max_w(200.0))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| choose_turn(s, Some(key.clone()), tx));
+        list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
+    }
+    let footer = row().w_full().px(16.0).py(10.0).justify_between()
+        .child(text("↑↓ move · enter jump · esc close").font(META).color(t.muted))
+        .child(text(format!("{} turns", rows.len())).font(META).color(t.muted));
+    Dialog::new("turn-picker", "Go to turn").open(true).width(600.0).fit()
+        .on_close(|s: &mut State| s.turn_picker = None)
+        .child(col().w_full().px(16.0).gap(8.0)
+            .child(col().w_full().h(40.0).justify_center().border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(input))
+            .child(col().w_full().max_h(420.0).scroll(ScrollSpec::default()).child(list)))
+        .footer(footer)
+        .build(k, layer);
 }
 
 // ------------------------------------------------------------------------------------------- palette
@@ -526,6 +734,17 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         Dialog::new("rename", "Rename session").open(true).width(440.0).fit().on_close(|s: &mut State| s.rename = None)
             .child(col().w_full().px(16.0).pb(8.0).child(input)).footer(buttons).build(k, layer);
     }
+    if let Some((_, edit)) = &s.wait_note {
+        let input = TextInput::new(edit).label("Deny with a note").text_style(BASE)
+            .on_edit(|s: &mut State| &mut s.wait_note.as_mut().expect("wait note open").1)
+            .on_submit(|s: &mut State, _| commit_wait_note(s))
+            .build(k).key("wait-note-input").w_full();
+        let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
+            .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.wait_note = None).build(k).key("cancel"))
+            .child(rune_kit::Button::new("Deny").variant(rune_kit::ButtonVariant::Danger).on_press(|s: &mut State| commit_wait_note(s)).build(k).key("ok"));
+        Dialog::new("wait-note", "Deny with a note").open(true).width(440.0).fit().on_close(|s: &mut State| s.wait_note = None)
+            .child(col().w_full().px(16.0).pb(8.0).child(input)).footer(buttons).build(k, layer);
+    }
     if let Some(c) = &s.confirm {
         let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
             .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.confirm = None).build(k).key("cancel"))
@@ -542,6 +761,16 @@ fn commit_rename(s: &mut State) {
     if title.is_empty() { return; }
     net::send(&s.handle, "PATCH", format!("/api/session/{id}"), Some(json!({"title": title})), report);
 }
+
+fn commit_wait_note(s: &mut State) {
+    let Some((id, edit)) = s.wait_note.take() else { return };
+    let note = edit.text.trim().to_owned();
+    if note.is_empty() { return; }
+    if let Some(a) = s.model.approvals.get(&id).cloned() { app::reply_approval_note(s, &a, &note); }
+}
+
+/// `alert.confirm`: Enter in a confirm dialog when no control claimed it.
+pub fn confirm_current(s: &mut State) { commit_confirm(s); }
 
 fn commit_confirm(s: &mut State) {
     let Some(c) = s.confirm.take() else { return };
@@ -627,6 +856,7 @@ mod tests {
         }
         // The remaining `nsh` contexts Rune now dispatches by focus target.
         let chord = |c: char, m: Mods| KeyEvent { key: Key::Command(c), mods: m };
+        assert_eq!(binding_for("global", &chord('g', Mods { cmd: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("turn.go_to"));
         assert_eq!(binding_for("timeline", &plain(Key::Left)).map(|c| c.id.as_str()), Some("nav.root"));
         assert_eq!(binding_for("timeline", &chord(']', Mods { cmd: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("turn.next"));
         assert_eq!(binding_for("timeline", &chord('[', Mods { cmd: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("turn.prev"));
@@ -635,7 +865,18 @@ mod tests {
         assert_eq!(binding_for("sidebar.projects", &KeyEvent { key: Key::Up, mods: Mods { alt: true, ..Mods::default() } }).map(|c| c.id.as_str()), Some("project.move_up"));
         assert_eq!(binding_for("composer", &chord('d', Mods { cmd: true, shift: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("voice.dictate"));
         assert_eq!(binding_for("tool", &plain(Key::Text("i".into()))).map(|c| c.id.as_str()), Some("tool.open_inspector"));
-        for id in ["nav.root", "session.search", "session.jump_latest", "project.move_up", "project.move_down", "voice.dictate", "tool.open_inspector", "turn.prev", "turn.next"] {
+        assert_eq!(binding_for("tool", &plain(Key::Enter)).map(|c| c.id.as_str()), Some("tool.expand_toggle"));
+        assert_eq!(binding_for("tool", &plain(Key::Text("r".into()))).map(|c| c.id.as_str()), Some("tool.raw_toggle"));
+        assert_eq!(binding_for("tool", &plain(Key::Text("o".into()))).map(|c| c.id.as_str()), Some("tool.show_all_output"));
+        assert_eq!(binding_for("turn", &plain(Key::Text(" ".into()))).map(|c| c.id.as_str()), Some("turn.fold_toggle"));
+        assert_eq!(binding_for("waiting", &plain(Key::Enter)).map(|c| c.id.as_str()), Some("waiting.allow_once"));
+        assert_eq!(binding_for("waiting", &chord(']', Mods { cmd: true, shift: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("waiting.next"));
+        assert_eq!(binding_for("waiting", &chord('[', Mods { cmd: true, shift: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("waiting.prev"));
+        for id in ["nav.root", "session.search", "session.jump_latest", "project.move_up", "project.move_down", "voice.dictate",
+            "tool.open_inspector", "tool.expand_toggle", "tool.raw_toggle", "tool.show_all_output", "turn.fold_toggle",
+            "waiting.allow_once", "waiting.allow_session", "waiting.deny", "waiting.deny_note", "waiting.submit_answers",
+            "waiting.next", "waiting.prev", "waiting.scroll_up", "waiting.scroll_down", "waiting.focus", "terminal.focus_list",
+            "turn.prev", "turn.next", "turn.go_to"] {
             assert!(implemented(id), "{id} is bound by context but not implemented");
         }
     }

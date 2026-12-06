@@ -841,6 +841,12 @@ pub fn on_key(s: &mut State, id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let m = ev.mods;
     // The manifest's global chords (terminal.open's Ctrl+`) never reach the shell.
     if crate::commands::reserved_in_terminal(ev) { return false; }
+    // `terminal.focus_list`: Ctrl+] hands the keys back to the group strip (manifest `terminal`).
+    let close_bracket = matches!(&ev.key, Key::Command(']')) || matches!(&ev.key, Key::Text(t) if t == "]");
+    if m.ctrl && !m.shift && !m.alt && close_bracket {
+        crate::commands::run(s, "terminal.focus_list", tx);
+        return true;
+    }
     let paste = match &ev.key {
         Key::Command('v') if m.cmd && !m.ctrl => true,
         Key::Command('v') if m.ctrl && m.shift => true,

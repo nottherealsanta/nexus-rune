@@ -167,6 +167,14 @@ pub struct State {
     pub folded: HashSet<String>,
     /// The user row `turn.prev`/`turn.next` step from, by session id.
     pub turn_cursor: HashMap<String, String>,
+    /// The fold key (`turn:<n>`) of the focused user row, by session id.
+    pub fold_cursor: HashMap<String, String>,
+    /// The waiting card's selected approval/question (`waiting.next`/`prev`).
+    pub wait_idx: usize,
+    /// A deny-with-note prompt: the approval id and its note.
+    pub wait_note: Option<(String, TextEdit)>,
+    /// The `turn.go_to` picker, while open.
+    pub turn_picker: Option<crate::commands::TurnPicker>,
     pub sticky_viewport_tops: HashMap<String, f32>,
     pub sticky_pinned: HashSet<String>,
     /// Each timeline's measured layout for the message rail and scroll bar, by scroll key.
@@ -291,6 +299,10 @@ impl State {
             timeline_images: Default::default(),
             folded: HashSet::new(),
             turn_cursor: HashMap::new(),
+            fold_cursor: HashMap::new(),
+            wait_idx: 0,
+            wait_note: None,
+            turn_picker: None,
             sticky_viewport_tops: HashMap::new(),
             sticky_pinned: HashSet::new(),
             rail: HashMap::new(),
@@ -921,8 +933,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.row_menu.take().is_some() { return true; }
         if s.editor.find.take().is_some() { return true; }
         if s.git_ui.input.take().is_some() || std::mem::take(&mut s.git_ui.picker) { return true; }
-        if s.palette.is_some() || s.switcher.is_some() || s.picker.is_some() || s.rename.is_some() || s.confirm.is_some() {
-            s.palette = None; s.switcher = None; s.picker = None; s.rename = None; s.confirm = None;
+        if s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.rename.is_some() || s.confirm.is_some() {
+            s.palette = None; s.switcher = None; s.turn_picker = None; s.picker = None; s.rename = None; s.confirm = None;
             return true;
         }
         if s.centre == Centre::Settings { crate::settings::escape(s); return true; }
@@ -935,8 +947,21 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.model.selected().is_some_and(|id| s.model.busy(id)) { interrupt(s); return true; }
         return false;
     }
-    // With no control focused, the timeline's keys act (NSH's `timelineKeysActive`).
-    if tx.focused().is_none() && !tx.text_focused() && crate::commands::dispatch_context_key(s, "timeline", ev, tx) { return true; }
+    if s.centre == Centre::Settings && crate::settings::nav_key(s, ev, tx) { return true; }
+    // `dialog` context: Enter confirms a dialog when nothing inside it claimed the key.
+    if s.confirm.is_some() && ev.key == Key::Enter && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift {
+        crate::commands::confirm_current(s);
+        return true;
+    }
+    // The waiting card's modified keys and its bare keys while no text field has the caret.
+    if crate::commands::dispatch_waiting_key(s, ev, tx) { return true; }
+    // With no control focused and no overlay or Settings in the way, the timeline's keys act
+    // (NSH's `timelineKeysActive`).
+    let modal = s.centre != Centre::Session || s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some()
+        || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
+        || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open
+        || s.recorder.open;
+    if !modal && tx.focused().is_none() && !tx.text_focused() && crate::commands::dispatch_context_key(s, "timeline", ev, tx) { return true; }
     crate::commands::dispatch_key(s, ev, tx)
 }
 
