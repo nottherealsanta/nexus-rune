@@ -258,6 +258,8 @@ pub struct State {
     /// The phone client's state, and whether the last frame was phone-width (set by the view).
     pub phone: crate::phone::Phone,
     pub phone_layout: std::cell::Cell<bool>,
+    /// How many split groups the centre is hiding because the window is below the layout's minimum size.
+    pub hidden_groups: std::cell::Cell<usize>,
     /// The id Core issued the open event stream; the Manager's call is held by it.
     pub stream_id: Option<String>,
     /// The composer activity rule's frame clock.
@@ -397,6 +399,7 @@ impl State {
             tab_views: HashMap::new(),
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),
+            hidden_groups: std::cell::Cell::new(0),
             stream_id: None,
             activity: Default::default(),
             leader_until: None,

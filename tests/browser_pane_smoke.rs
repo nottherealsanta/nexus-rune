@@ -120,19 +120,29 @@ impl Run {
         self.elements.iter().filter_map(|e| e.get("text").and_then(|t| t.as_str())).collect()
     }
     fn logged(&self, start: &str) -> bool { self.log.iter().any(|l| l.starts_with(start)) }
+    fn keyed_keys(&self) -> Vec<&str> {
+        self.elements.iter().filter_map(|e| e.get("key").and_then(|k| k.as_str())).collect()
+    }
 }
 
 fn run_client(name: &str, script: &str, at: &str) -> Run {
+    run_client_sized(name, script, at, "1200x800", None)
+}
+
+fn run_client_sized(name: &str, script: &str, at: &str, size: &str, layout: Option<&str>) -> Run {
     let (url, log) = fake_core();
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
+    if let Some(layout) = layout {
+        std::fs::write(dir.join("rune-layouts.json"), layout).unwrap();
+    }
     let tree = dir.join("tree.json");
     let snap = dir.join("shot.png");
     let script_file = dir.join("script.json");
     std::fs::write(&script_file, script).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
-        .args(["--realtime", "--at", at, "--size", "1200x800", "--snap"]).arg(&snap).arg("--tree").arg(&tree)
+        .args(["--realtime", "--at", at, "--size", size, "--snap"]).arg(&snap).arg("--tree").arg(&tree)
         .arg("--script").arg(&script_file)
         .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1")
         .output().expect("run the Rune binary");
@@ -198,4 +208,65 @@ fn the_group_menu_offers_a_new_terminal_as_nsh_does() {
     let r = run_client("group-menu-terminal", script, "3.0");
     assert!(r.keyed("layout.terminal.split"), "New terminal is missing: {:?}", r.texts());
     assert!(r.texts().iter().any(|t| t == &"New terminal"), "{:?}", r.texts());
+}
+
+#[test]
+fn timeline_copy_controls_are_hover_only() {
+    let opacity = |r: &Run, key: &str| r.elements.iter()
+        .find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key))
+        .and_then(|e| e.get("opacity").and_then(|o| o.as_f64())).unwrap_or(-1.0);
+    let rect = |r: &Run, key: &str| {
+        let e = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key)).expect(key);
+        let r = e["rect"].as_array().unwrap();
+        (r[0].as_f64().unwrap(), r[1].as_f64().unwrap(), r[2].as_f64().unwrap(), r[3].as_f64().unwrap())
+    };
+    let rest = run_client("copy-rest", "[]", "2.2");
+    for key in ["user-copy:u1", "turn-copy", "turn-copy-all"] {
+        assert_eq!(opacity(&rest, key), 0.0, "{key} should be hidden at rest");
+    }
+    // Hovering the user row reveals its copy control, not the reply footer's.
+    let (x, y, w, h) = rect(&rest, "u1");
+    let hover_user = format!(r#"[{{"t":1.6,"type":"move","x":{:.1},"y":{:.1}}}]"#, x + w / 2.0, y + h / 2.0);
+    let user = run_client("copy-hover-user", &hover_user, "2.4");
+    assert_eq!(opacity(&user, "user-copy:u1"), 1.0, "the user row copy control should show on hover");
+    assert_eq!(opacity(&user, "turn-copy"), 0.0, "the footer stays hidden while the user row is hovered");
+    // Hovering the copy footer reveals Copy and Copy all.
+    let (x, y, w, h) = rect(&rest, "turn-copy");
+    let hover_footer = format!(r#"[{{"t":1.6,"type":"move","x":{:.1},"y":{:.1}}}]"#, x + w / 2.0, y + h / 2.0);
+    let footer = run_client("copy-hover-footer", &hover_footer, "2.4");
+    assert_eq!(opacity(&footer, "turn-copy"), 1.0, "Copy should show when the footer is hovered");
+    assert_eq!(opacity(&footer, "turn-copy-all"), 1.0, "Copy all should show when the footer is hovered");
+}
+
+#[test]
+fn a_too_narrow_window_shows_only_the_focused_group_and_says_how_many_are_hidden() {
+    use nexus_rune::layout::{Layout, Tab};
+    let mut layout = Layout::default();
+    layout.groups[0].tabs = vec![Tab::Session("s1".into())];
+    layout.groups[0].active = Some(0);
+    let second = layout.split_group(false).unwrap();
+    if let Some(g) = layout.groups.iter_mut().find(|g| g.id == second) {
+        g.tabs = vec![Tab::Session("s1".into())];
+        g.active = Some(0);
+    }
+    let key = serde_json::to_string(&("p1", "main")).unwrap();
+    let saved = serde_json::to_string(&std::collections::HashMap::from([
+        (key, serde_json::to_string(&layout).unwrap()),
+    ])).unwrap();
+    let groups = |r: &Run| r.elements.iter().filter(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("group-"))).count();
+
+    let narrow = run_client_sized("hidden-groups-narrow", "[]", "3.0", "640x700", Some(&saved));
+    assert_eq!(groups(&narrow), 1, "only the focused group should show: {:?}", narrow.texts());
+    assert!(narrow.keyed("hidden-groups"), "the hidden-groups hint is missing: {:?}", narrow.texts());
+    assert!(narrow.texts().contains(&"1 group hidden"), "{:?}", narrow.texts());
+
+    let wide = run_client_sized("hidden-groups-wide", "[]", "3.0", "1200x800", Some(&saved));
+    assert_eq!(groups(&wide), 2, "both groups should show at the wider size: {:?}", wide.texts());
+    assert!(!wide.keyed("hidden-groups"), "no hint is needed at the wider size: {:?}", wide.texts());
+}
+
+#[test]
+fn pressing_the_active_session_tab_opens_the_rename_field() {
+    let r = run_client("tab-rename", r#"[{"t":1.6,"type":"tap","x":450,"y":64}]"#, "2.4");
+    assert!(r.keyed("rename-input"), "the active tab press did not open rename: {:?}", r.keyed_keys());
 }

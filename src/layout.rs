@@ -506,6 +506,12 @@ pub fn needed(node: &Node, horizontal: bool) -> f32 {
     }
 }
 
+/// True when a split layout is too small for every group at its minimum: the centre then shows only
+/// the focused group and the strip says how many are hidden (NSH's `collapsed`).
+pub fn collapsed(layout: &Layout, w: f32, h: f32) -> bool {
+    layout.groups.len() > 1 && (w < needed(&layout.root, true) || h < needed(&layout.root, false))
+}
+
 /// A tab being dragged: where it started and what it is (the payload of Rune's in-app drag).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabDrag {
@@ -553,6 +559,17 @@ pub fn open(s: &mut State, tab: Tab) {
     };
     g.active = Some(at);
     follow(s);
+}
+
+/// Modifier-click on a session row: open the session in a new group to the right (NSH's
+/// `openSessionTab(id, true)`); a window without room says so instead.
+pub fn open_session_to_side(s: &mut State, id: String) {
+    let root = s.model.root_of(&id).to_owned();
+    if s.layout.split_empty(false).is_none() {
+        s.notice = Some("Too many groups for this window".into());
+        return;
+    }
+    open(s, Tab::Session(root));
 }
 
 /// A dragged tab dropped on a strip (`index`) or a body (`zone`); the layout then follows its new focus.
@@ -778,6 +795,22 @@ mod tests {
     use super::*;
 
     fn tabs(n: usize) -> Vec<Tab> { (0..n).map(|i| Tab::Session(format!("s{i}"))).collect() }
+    #[test]
+    fn a_layout_collapses_below_the_size_every_group_needs() {
+        let mut l = Layout::default();
+        l.groups[0].tabs = tabs(1);
+        l.groups[0].active = Some(0);
+        assert!(!collapsed(&l, 100.0, 100.0), "one group always shows");
+        l.split_group(false).unwrap();
+        assert_eq!(needed(&l.root, true), MIN_W * 2.0);
+        assert!(collapsed(&l, MIN_W * 2.0 - 1.0, 500.0), "too narrow for both groups");
+        assert!(!collapsed(&l, MIN_W * 2.0, 500.0), "exactly enough for both groups");
+        let mut down = Layout::default();
+        down.groups[0].tabs = tabs(1);
+        down.groups[0].active = Some(0);
+        down.split_group(true).unwrap();
+        assert!(collapsed(&down, 500.0, MIN_H * 2.0 - 1.0), "too short for both groups");
+    }
 
     fn set_group(l: &mut Layout, id: u32, tabs: Vec<Tab>, active: usize) {
         let g = l.group_mut(id).unwrap();
