@@ -441,6 +441,9 @@ mod tests {
                 context: 400_000,
                 efforts: vec!["low".into(), "medium".into(), "high".into()],
                 zmx: false,
+                input_cost: None,
+                output_cost: None,
+                cache_read_cost: None,
             },
         );
         s.catalog.insert(
@@ -451,6 +454,9 @@ mod tests {
                 context: 200_000,
                 efforts: vec![],
                 zmx: false,
+                input_cost: None,
+                output_cost: None,
+                cache_read_cost: None,
             },
         );
         s.draft_choice.model = "codex/gpt-6".into();

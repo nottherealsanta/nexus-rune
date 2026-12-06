@@ -227,26 +227,6 @@ fn session_json(id: &str, title: &str, continued_from: Option<&str>, handing_off
     v
 }
 
-/// A continued session: the handoff summary card and the original session it names.
-fn handoff_body(path: &str, d: &Deleted) -> Option<String> {
-    match path.split('?').next() {
-        Some("/api/snapshot") => Some(serde_json::json!({
-            "watermark":{"generation":"log_handoff","head":1,"head_cursor":"log_handoff:1","floor":0},
-            "projects":[{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}],
-            "sessions":[session_json("s1", "Continued session", Some("s0"), false), session_json("s0", "Earlier work", None, false)],
-            "running":[],"approvals":[],"questions":[]}).to_string()),
-        Some("/api/session/s1/open") => Some(serde_json::json!({
-            "session": session_json("s1", "Continued session", Some("s0"), false),
-            "messages":[
-                {"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"continue"}]},
-                {"id":"h1","seq":2,"role":"user","delivery":"handoff","created":3.0,"parts":[{"type":"text",
-                    "text":"[Handoff from session s0] # Summary\n\nWe shipped the parser.\n\nNext: tests."}]},
-                {"id":"a1","seq":3,"role":"assistant","created":4.0,"parts":[{"type":"text","text":"Picking up from there."}]}
-            ],"messages_more":false,"turns":[],"starting":null}).to_string()),
-        _ => body(path, d),
-    }
-}
-
 /// A session whose handoff summary is being written.
 fn compacting_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -406,6 +386,153 @@ fn ask_single_body(path: &str, d: &Deleted) -> Option<String> {
         if !snap["questions"].as_array().unwrap().is_empty() { snap["questions"][0]["questions"][0]["multiple"] = false.into(); }
         Some(snap.to_string())
     } else { Some(response) }
+}
+
+fn handoff_session(id: &str, title: &str, continued_from: Option<&str>) -> serde_json::Value {
+    serde_json::json!({
+        "id": id, "project_id": "p1", "title": title, "agent": "build", "model": "copilot/gpt-6-luna",
+        "effort": "medium", "status": "idle", "revision": 1, "created": 1.0, "updated": 2.0,
+        "archived": false, "directory": "/tmp/nexus-rune-smoke", "continued_from": continued_from
+    })
+}
+
+fn message_bundle(session: serde_json::Value, text: &str) -> String {
+    serde_json::json!({
+        "session": session,
+        "messages": [
+            {"id": "u1", "seq": 1, "role": "user", "created": 2.0, "parts": [{"type": "text", "text": text}]},
+            {"id": "a1", "seq": 2, "role": "assistant", "created": 3.0, "parts": [{"type": "text", "text": format!("Reply to {text}")}]}
+        ],
+        "messages_more": false, "turns": [], "starting": null
+    }).to_string()
+}
+
+/// A continued session with its origin and its next handoff target.
+fn handoff_body(path: &str, d: &Deleted) -> Option<String> {
+    let path = path.split('?').next().unwrap_or(path);
+    match path {
+        "/api/snapshot" => Some(serde_json::json!({
+            "watermark": {"generation": "log_handoff", "head": 1, "head_cursor": "log_handoff:1", "floor": 0},
+            "projects": [{"id": "p1", "name": "smoke", "path": "/tmp/nexus-rune-smoke", "position": 0, "status": "current", "created": 1.0}],
+            "sessions": [
+                handoff_session("s0", "Earlier session", None),
+                handoff_session("s1", "Continued session", Some("s0")),
+                handoff_session("s2", "Next session", Some("s1"))
+            ],
+            "running": [], "approvals": [], "questions": []
+        }).to_string()),
+        "/api/session/s0/open" => Some(message_bundle(handoff_session("s0", "Earlier session", None), "Earlier prompt")),
+        "/api/session/s1/open" => Some(serde_json::json!({
+            "session": handoff_session("s1", "Continued session", Some("s0")),
+            "messages": [
+                {"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"continue"}]},
+                {"id":"h1","seq":2,"role":"user","delivery":"handoff","created":3.0,"parts":[{"type":"text",
+                    "text":"[Handoff from session s0] # Summary\n\nWe shipped the parser.\n\nNext: tests."}]},
+                {"id":"a1","seq":3,"role":"assistant","created":4.0,"parts":[{"type":"text","text":"Picking up from there."}]}
+            ], "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        "/api/session/s2/open" => Some(message_bundle(handoff_session("s2", "Next session", Some("s1")), "Next prompt")),
+        "/api/session/s1/handoff" => Some(r#"{"to":"s2"}"#.into()),
+        "/api/session/s0/handoff" => Some(r#"{"to":"s1"}"#.into()),
+        _ => body(path, d),
+    }
+}
+
+/// A queued steer and a queued image that an interrupt must take back into the draft.
+fn interrupt_body(path: &str, d: &Deleted) -> Option<String> {
+    let path = path.split('?').next().unwrap_or(path);
+    match path {
+        "/api/snapshot" => Some(format!(
+            r#"{{"watermark":{{"generation":"log_interrupt","head":1,"head_cursor":"log_interrupt:1","floor":0}},
+                "projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}}],
+                "sessions":[{SESSION}],"running":[{{"session_id":"s1"}}],"approvals":[],"questions":[]}}"#
+        )),
+        "/api/session/s1/interrupt" => Some("{}".into()),
+        "/api/session/s1/input" => {
+            if d.lock().unwrap().contains("taken") {
+                Some(r#"{"inputs":[],"held":false}"#.into())
+            } else {
+                Some(r#"{"inputs":[{"id":"p1","mode":"queue","parts":[{"type":"text","text":"queued one"}]},{"id":"p2","mode":"queue","parts":[{"type":"text","text":"queued two"},{"type":"image","name":"restored.png","data_url":"data:image/png;base64,AA=="}]}],"held":false}"#.into())
+            }
+        }
+        p if p.starts_with("/api/session/s1/input/") => {
+            d.lock().unwrap().insert("taken".into());
+            Some(if p.ends_with("/p1") {
+                r#"{"id":"p1","parts":[{"type":"text","text":"queued one"}]}"#.into()
+            } else {
+                r#"{"id":"p2","parts":[{"type":"text","text":"queued two"},{"type":"image","name":"restored.png","data_url":"data:image/png;base64,AA=="}]}"#.into()
+            })
+        }
+        _ => body(path, d),
+    }
+}
+
+/// A linked-worktree session, its repository listing and the dialog's data.
+fn worktree_info_body(path: &str, d: &Deleted) -> Option<String> {
+    let path = path.split('?').next().unwrap_or(path);
+    let dir = "/tmp/nexus-rune-smoke-wt/feature";
+    let session = || serde_json::json!({"id":"s1","project_id":"p1","title":"Worktree session","agent":"build",
+        "model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":2.0,"archived":false,"directory":dir});
+    match path {
+        "/api/snapshot" => Some(serde_json::json!({
+            "watermark": {"generation": "log_worktree", "head": 1, "head_cursor": "log_worktree:1", "floor": 0},
+            "projects": [{"id": "p1", "name": "smoke", "path": "/tmp/nexus-rune-smoke", "position": 0, "status": "current", "created": 1.0}],
+            "sessions": [session()], "running": [], "approvals": [], "questions": []
+        }).to_string()),
+        "/api/project/p1/worktrees" => Some(serde_json::json!({
+            "main": "/tmp/nexus-rune-smoke",
+            "worktrees": [
+                {"path": "/tmp/nexus-rune-smoke", "branch": "main", "main": true},
+                {"path": dir, "branch": "feature/composer", "main": false}
+            ]
+        }).to_string()),
+        "/api/session/s1/worktrees" => Some(serde_json::json!({
+            "repository": "/tmp/nexus-rune-smoke",
+            "main": "/tmp/nexus-rune-smoke",
+            "session_directory": dir,
+            "worktrees": [
+                {"path": "/tmp/nexus-rune-smoke", "branch": "main", "main": true},
+                {"path": dir, "branch": "feature/composer", "main": false}
+            ]
+        }).to_string()),
+        "/api/session/s1/open" => Some(message_bundle(session(), "Worktree prompt")),
+        _ => body(path, d),
+    }
+}
+
+/// No sessions yet; creating one fails, so the first message must come back to the draft.
+fn new_session_body(path: &str, d: &Deleted) -> Option<String> {
+    let path = path.split('?').next().unwrap_or(path);
+    match path {
+        "/api/snapshot" => Some(r#"{"watermark":{"generation":"log_new","head":1,"head_cursor":"log_new:1","floor":0},
+            "projects":[{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}],
+            "sessions":[],"running":[],"approvals":[],"questions":[]}"#.into()),
+        "/api/model/last" => Some(r#"{"model":"copilot/gpt-6-luna"}"#.into()),
+        _ => body(path, d),
+    }
+}
+
+/// A question waiting in a different session, for `waiting.go_to`.
+fn waiting_body(path: &str, d: &Deleted) -> Option<String> {
+    let path = path.split('?').next().unwrap_or(path);
+    let session = |id: &str, title: &str| serde_json::json!({"id":id,"project_id":"p1","title":title,"agent":"build",
+        "model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":2.0,"archived":false,
+        "directory":"/tmp/nexus-rune-smoke"});
+    match path {
+        "/api/snapshot" => Some(serde_json::json!({
+            "watermark": {"generation": "log_waiting", "head": 1, "head_cursor": "log_waiting:1", "floor": 0},
+            "projects": [{"id": "p1", "name": "smoke", "path": "/tmp/nexus-rune-smoke", "position": 0, "status": "current", "created": 1.0}],
+            "sessions": [session("s1", "Viewed session"), session("s2", "Other waiting session")],
+            "running": [],
+            "approvals": [],
+            "questions": [{"id":"q2","session_id":"s2","questions":[{"id":"why","question":"Why?","options":[]}]}]
+        }).to_string()),
+        "/api/session/s1/open" => Some(message_bundle(session("s1", "Viewed session"), "Viewed prompt")),
+        "/api/session/s2/open" => Some(message_bundle(session("s2", "Other waiting session"), "Other prompt")),
+        "/api/session/s2/input" => Some(r#"{"inputs":[],"held":false}"#.into()),
+        "/api/session/s2/seen" => Some(String::new()),
+        _ => body(path, d),
+    }
 }
 
 /// Core's draft context and switch-cost answers for the new-session preview and the switch confirmation.
@@ -1051,6 +1178,9 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     if method == "PATCH" && path == "/api/config" {
         log.lock().unwrap().push(format!("CONFIG_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
     }
+    if method == "POST" && (path == "/api/browser/show" || path == "/api/browser/hide" || path.ends_with("/control") || path == "/api/browser/install" || path == "/api/browser/clear") {
+        log.lock().unwrap().push(format!("BROWSER_BODY {} {}", path, request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
+    }
     if method == "DELETE" && (path.starts_with("/api/browser/tabs/") || path.starts_with("/api/bash/")) {
         if let Some(id) = path.trim_end_matches('/').rsplit('/').next() { deleted.lock().unwrap().insert(id.to_owned()); }
     }
@@ -1075,7 +1205,7 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
             let bytes = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
             let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", bytes.len());
             let _ = stream.write_all(bytes);
-        } else if method == "DELETE" || path.ends_with("/front") {
+        } else if method == "DELETE" || path.ends_with("/front") || path.ends_with("/control") {
             let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
         } else {
             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
@@ -1441,7 +1571,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-") { link_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1529,6 +1659,76 @@ fn sending_the_dictated_text_sends_the_real_transcript() {
     let script = r#"[{"t":2.0,"type":"tap","key":"send"}]"#;
     let sent = run_client("dictation-fx-text-send", "1200x800", Some("s1"), Some(script), "2.5");
     assert!(sent.log.iter().any(|line| line.starts_with("PROMPT_BODY ") && line.contains("hello from dictation")), "canonical transcript not sent: {:?}", sent.log);
+}
+
+#[test]
+fn a_failed_new_session_keeps_the_first_message_in_the_draft() {
+    let script = r#"[{"t":1.2,"type":"key","name":"n","cmd":true},{"t":2.2,"type":"tap","key":"composer"},{"t":2.5,"type":"type","text":"first message"},{"t":3.0,"type":"tap","key":"send"}]"#;
+    let r = run_client("new-fail-message", "1200x800", None, Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "POST /api/session"), "no session was attempted: {:?}", r.log);
+    assert!(r.texts().iter().any(|t| t.contains("first message")), "the first message was lost: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("Could not create a session")), "{:?}", r.texts());
+}
+
+#[test]
+fn interrupt_restores_the_pending_queue_into_the_draft() {
+    let script = r#"[{"t":2.0,"type":"key","name":"Escape"}]"#;
+    let r = run_client("interrupt-queue", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "POST /api/session/s1/interrupt"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "GET /api/session/s1/input"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "DELETE /api/session/s1/input/p1"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "DELETE /api/session/s1/input/p2"), "{:?}", r.log);
+    assert!(r.texts().iter().any(|t| t.contains("queued one") && t.contains("queued two")),
+        "the queue was not restored into the draft: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("restored.png")), "the queued image was not attached: {:?}", r.texts());
+}
+
+#[test]
+fn a_question_in_view_blocks_the_prompt_send() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"should not send"},{"t":2.5,"type":"key","name":"Enter"}]"#;
+    let r = run_client("ask-lock", "1200x800", Some("s1"), Some(script), "3.5");
+    assert!(!r.log.iter().any(|l| l.starts_with("PROMPT_BODY ")), "a prompt was sent past the question: {:?}", r.log);
+    assert!(r.texts().iter().any(|t| t.contains("Answer the question above")), "{:?}", r.texts());
+}
+
+#[test]
+fn the_handoff_alias_is_offered_and_hands_the_session_off() {
+    let offered = run_client("handoff-menu", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/han"}]"#), "3");
+    assert!(offered.texts().iter().any(|t| t.contains("/handoff")), "the alias is not offered: {:?}", offered.texts());
+
+    let handed = run_client("handoff-run", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/handoff "},{"t":2.5,"type":"tap","key":"send"}]"#), "4.5");
+    assert!(handed.log.iter().any(|l| l == "POST /api/session/s1/handoff"), "{:?}", handed.log);
+    assert!(handed.log.iter().any(|l| l.starts_with("GET /api/session/s2/open")), "the new session was not opened: {:?}", handed.log);
+    assert!(handed.texts().iter().any(|t| *t == "Next session"), "{:?}", handed.texts());
+}
+
+#[test]
+fn open_origin_opens_the_session_this_one_continued_from() {
+    let r = run_client("handoff-origin", "1200x800", Some("s1"),
+        Some(r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/origin "},{"t":2.5,"type":"tap","key":"send"}]"#), "4.5");
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s0/open")), "the origin was not opened: {:?}", r.log);
+    assert!(r.texts().iter().any(|t| *t == "Earlier session"), "{:?}", r.texts());
+}
+
+#[test]
+fn worktree_details_show_the_path_branch_and_main_checkout() {
+    let r = run_client("worktree-info-open", "1200x800", Some("s1"),
+        Some(r#"[{"t":2.0,"type":"tap","key":"place-worktree"}]"#), "4.5");
+    assert!(r.keyed("worktree-path") && r.keyed("worktree-branch") && r.keyed("worktree-main-path"),
+        "the worktree dialog is missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("/tmp/nexus-rune-smoke-wt/feature")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|t| *t == "feature/composer"), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|t| *t == "/tmp/nexus-rune-smoke"), "{:?}", r.texts());
+}
+
+#[test]
+fn waiting_go_to_opens_the_other_session_that_needs_an_answer() {
+    let script = r#"[{"t":1.5,"type":"key","name":"p","cmd":true},{"t":2.0,"type":"type","text":"Go to waiting session"},{"t":2.6,"type":"key","name":"Enter"}]"#;
+    let r = run_client("waiting-go-other", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s2/open")), "{:?}", r.log);
+    assert!(r.texts().iter().any(|t| *t == "Other waiting session"), "{:?}", r.texts());
 }
 
 #[test]
@@ -3476,7 +3676,7 @@ fn usage_empty_state_opens_settings_providers() {
 fn a_handoff_message_renders_as_a_card_with_the_original_session() {
     let r = run_client("handoff-card", "1200x800", Some("s1"), None, "2");
     assert!(r.keyed("handoff-preview") && r.keyed("handoff-show-all"), "handoff card missing: {:?}", r.texts());
-    assert!(r.texts().iter().any(|t| t == &"Continued from “Earlier work”"), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t == &"Continued from “Earlier session”"), "{:?}", r.texts());
     assert!(r.keyed("handoff-preview"), "handoff preview missing");
     assert!(r.keyed("handoff-open-original"), "open-original action missing");
     assert!(r.texts().iter().any(|t| t.contains("We shipped the parser")), "{:?}", r.texts());
@@ -3562,4 +3762,319 @@ fn tool_rows_render_like_nsh_bash_read_edit_write_code_and_fetch() {
     assert!(all.contains("Output hidden · raw to view"), "code cell hid its output: {all}");
     assert!(all.contains("page body"), "fetch output missing: {all}");
     assert!(!all.contains(r#"{"path""#), "raw argument JSON leaked into a tool detail: {all}");
+}
+
+fn browser_chip_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/session/s1/browser") => Some(r#"{"browsers":["nexus","chrome"],"chrome_granted":true}"#.into()),
+        Some("/api/browser") => Some(r#"{"ok":true,"mode":"own","window":"normal","extension":true,"extension_connected":true,"browser":{"name":"Nexus Chromium","path":"/opt/chrome"},"chrome":null,"problems":[],"note":"Found.","install":{"state":"missing"}}"#.into()),
+        Some("/api/browser/tabs") => Some(serde_json::json!({"tabs":[
+            {"id":"tab1","session":"s1","browser":"nexus","mode":"own","title":"Example","url":"https://example.com","control":{"controller":"agent","since":null}},
+            {"id":"tab2","session":"s1","browser":"chrome","mode":"chrome","title":"Chrome Tab","url":"https://chrome.test","control":null}
+        ]}).to_string()),
+        Some("/api/browser/show") | Some("/api/browser/hide") | Some("/api/browser/install") | Some("/api/browser/clear") => Some(r#"{}"#.into()),
+        Some("/api/session/s1/browser/chrome") => Some(r#"{}"#.into()),
+        _ => body(path, d),
+    }
+}
+
+fn browser_chip_controlled_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/browser/tabs") => Some(serde_json::json!({"tabs":[
+            {"id":"tab1","session":"s1","browser":"nexus","mode":"own","title":"Example","url":"https://example.com","control":{"controller":"user","since":1.0}}
+        ]}).to_string()),
+        _ => browser_chip_body(path, d),
+    }
+}
+
+fn browser_chip_headless_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/browser") => Some(r#"{"ok":true,"mode":"own","window":"headless","browser":{"name":"Nexus Chromium","path":"/opt/chrome"},"chrome":null,"problems":[],"note":"Headless."}"#.into()),
+        Some("/api/session/s1/browser") => Some(r#"{"browsers":["nexus"],"chrome_granted":false}"#.into()),
+        _ => browser_chip_body(path, d),
+    }
+}
+
+fn browser_chip_stopped_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/browser") => Some(r#"{"ok":true,"mode":"own","window":"stopped","browser":{"name":"Nexus Chromium","path":"/opt/chrome"},"chrome":null,"problems":[],"note":"Stopped."}"#.into()),
+        Some("/api/session/s1/browser") => Some(r#"{"browsers":["nexus"],"chrome_granted":false}"#.into()),
+        _ => browser_chip_body(path, d),
+    }
+}
+
+fn rail_hover_body(path: &str, d: &Deleted) -> Option<String> {
+    let session = |id: &str, title: &str, status: &str| {
+        serde_json::json!({"id":id,"project_id":"p1","title":title,"agent":"build","model":"copilot/gpt-6-luna",
+            "status":status,"revision":1,"created":1.0,"updated":1.0,"archived":false})
+    };
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark":{"generation":"log_rail_hover","head":1,"head_cursor":"log_rail_hover:1","floor":0},
+            "projects":[{"id":"p1","name":"Alpha Project","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}],
+            "sessions":[session("s1", "Idle one", "idle"), session("s2", "Busy one", "busy")],
+            "running":[{"session_id":"s2"}],
+            "approvals":[{"id":"ap1","session_id":"s1","tool":"bash","title":"Run","arguments":{},"grantable":false}],
+            "questions":[]
+        }).to_string()),
+        _ => body(path, d),
+    }
+}
+
+#[test]
+fn browser_chip_renders_full_and_compact_and_drives_core_actions() {
+    // Full width (>= 1100): "Nexus browser", "Show browser", "Hide", "Take control", "Your Chrome", "Bring to front", "Revoke".
+    let full = run_client("browser-chip-full", "1280x800", Some("s1"), None, "2.0");
+    assert!(full.keyed("browser-chip"), "browser chip missing: {:?}", full.texts());
+    for expected in ["Nexus browser", "Show browser", "Hide", "Take control", "Your Chrome", "Bring to front", "Revoke"] {
+        assert!(full.texts().contains(&expected), "missing {expected:?} in {:?}", full.texts());
+    }
+
+    // Compact width (< 1100): "Nexus", "Show", "Hide", "Control", "Chrome", "Front", "Revoke".
+    let compact = run_client("browser-chip-compact", "1024x800", Some("s1"), None, "2.0");
+    for expected in ["Nexus", "Show", "Hide", "Control", "Chrome", "Front", "Revoke"] {
+        assert!(compact.texts().contains(&expected), "missing compact {expected:?} in {:?}", compact.texts());
+    }
+
+    // Actions: Show browser -> POST /api/browser/show {"tab":"tab1"}, Hide -> POST /api/browser/hide {},
+    // Bring to front -> POST /api/browser/tabs/tab2/front, Revoke -> DELETE /api/session/s1/browser/chrome.
+    let script = r#"[
+        {"t":1.5,"type":"tap","key":"browser-chip-show"},
+        {"t":2.0,"type":"tap","key":"browser-chip-hide"},
+        {"t":2.5,"type":"tap","key":"browser-chip-front"},
+        {"t":3.0,"type":"tap","key":"browser-revoke"}
+    ]"#;
+    let acted = run_client("browser-chip-actions", "1280x800", Some("s1"), Some(script), "3.6");
+    assert!(acted.log.iter().any(|l| l == "BROWSER_BODY /api/browser/show {\"tab\":\"tab1\"}"), "show: {:?}", acted.log);
+    assert!(acted.log.iter().any(|l| l == "BROWSER_BODY /api/browser/hide {}"), "hide: {:?}", acted.log);
+    assert!(acted.log.iter().any(|l| l == "POST /api/browser/tabs/tab2/front"), "front: {:?}", acted.log);
+    assert!(acted.log.iter().any(|l| l == "DELETE /api/session/s1/browser/chrome"), "revoke: {:?}", acted.log);
+    assert!(!acted.keyed("browser-revoke"), "Revoke button should disappear once revoked");
+
+    // Take control -> POST /api/browser/show {"tab":"tab1"} then POST /api/browser/tabs/tab1/control {"action":"take"}.
+    let take_script = r#"[{"t":1.5,"type":"tap","key":"browser-chip-take"}]"#;
+    let took = run_client("browser-chip-take", "1280x800", Some("s1"), Some(take_script), "2.4");
+    assert!(took.log.iter().any(|l| l == "BROWSER_BODY /api/browser/show {\"tab\":\"tab1\"}"), "take show: {:?}", took.log);
+    assert!(took.log.iter().any(|l| l == "BROWSER_BODY /api/browser/tabs/tab1/control {\"action\":\"take\"}"), "take control: {:?}", took.log);
+}
+
+#[test]
+fn browser_chip_handles_user_control_headless_and_stopped_states() {
+    // User-controlled tab -> "You have control" + "Hand back" -> POST /api/browser/tabs/tab1/control {"action":"release"}.
+    let (url_ctrl, log_ctrl) = fake_core(browser_chip_controlled_body);
+    let dir = std::env::temp_dir().join(format!("nexus-rune-browser-ctrl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let tree = dir.join("tree.json");
+    let snap = dir.join("shot.png");
+    let script = dir.join("script.json");
+    std::fs::write(&script, r#"[{"t":1.5,"type":"tap","key":"browser-chip-handback"}]"#).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
+        .args(["--realtime", "--at", "2.2", "--size", "1280x800", "--snap"]).arg(&snap).arg("--tree").arg(&tree).arg("--script").arg(&script)
+        .env("NEXUS_URL", &url_ctrl).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1")
+        .output().unwrap();
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).unwrap()).unwrap();
+    let texts: Vec<&str> = v["elements"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str()).collect();
+    assert!(texts.contains(&"You have control"), "missing control label: {texts:?}");
+    assert!(texts.contains(&"Hand back"), "missing Hand back button: {texts:?}");
+    let log = log_ctrl.lock().unwrap().clone();
+    assert!(log.iter().any(|l| l == "BROWSER_BODY /api/browser/tabs/tab1/control {\"action\":\"release\"}"), "release: {log:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Headless and stopped reasons disable Show browser and Take control with NSH's exact tooltips.
+    for (label, serve, expected_reason) in [
+        ("headless", browser_chip_headless_body as Body, "The browser runs headless on Core's machine"),
+        ("stopped", browser_chip_stopped_body as Body, "The Nexus browser is not running"),
+    ] {
+        let (url, _) = fake_core(serve);
+        let dir = std::env::temp_dir().join(format!("nexus-rune-browser-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tree = dir.join("tree.json");
+        let snap = dir.join("shot.png");
+        let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
+            .args(["--realtime", "--at", "1.8", "--size", "1280x800", "--snap"]).arg(&snap).arg("--tree").arg(&tree)
+            .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1")
+            .output().unwrap();
+        assert!(out.status.success());
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).unwrap()).unwrap();
+        let els = v["elements"].as_array().unwrap();
+        let show = els.iter().find(|e| e["key"] == "browser-chip-show").expect("show button");
+        assert_eq!(show["help"].as_str(), Some(expected_reason));
+        assert!(show["opacity"].as_f64().is_some_and(|o| (o - 0.5).abs() < 0.01), "{label}: show opacity={:?}", show["opacity"]);
+        let take = els.iter().find(|e| e["key"] == "browser-chip-take").expect("take button");
+        assert_eq!(take["help"].as_str(), Some(expected_reason));
+        assert!(take["opacity"].as_f64().is_some_and(|o| (o - 0.5).abs() < 0.01), "{label}: take opacity={:?}", take["opacity"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn project_rail_hover_card_opens_after_delay_with_counts_and_auto_hides() {
+    let probe = run_client("rail-hover-probe", "1200x800", Some("s1"), None, "1.6");
+    let tile = el_with_key(&probe, "p1").expect("project p1 tile");
+    let x = tile["rect"][0].as_f64().unwrap() + tile["rect"][2].as_f64().unwrap() / 2.0;
+    let y = tile["rect"][1].as_f64().unwrap() + tile["rect"][3].as_f64().unwrap() / 2.0;
+
+    // Immediately after hover (< 120 ms) the card is not open yet; after 120 ms it opens with the
+    // project name and four counts; after 3 s it auto-hides.
+    let early_script = format!(r#"[{{"t":1.5,"type":"move","x":{x},"y":{y}}}]"#);
+    let early = run_client("rail-hover-early", "1200x800", Some("s1"), Some(&early_script), "1.55");
+    assert!(!early.keyed("rail-popup-p1"), "hover card should wait for the 120 ms delay");
+
+    let open_script = format!(r#"[{{"t":1.5,"type":"move","x":{x},"y":{y}}}]"#);
+    let open = run_client("rail-hover-open", "1200x800", Some("s1"), Some(&open_script), "1.9");
+    assert!(open.keyed("rail-popup-p1"), "hover card missing after 120 ms: {:?}", open.texts());
+    for expected in ["Alpha Project", "1 attention", "0 unread", "1 running", "0 idle"] {
+        assert!(open.texts().contains(&expected), "missing {expected:?} in {:?}", open.texts());
+    }
+    let card_rect = rect(&open, "rail-popup-p1");
+    let tile_rect = tile["rect"].as_array().unwrap();
+    assert!(card_rect[0] > tile_rect[0].as_f64().unwrap(), "card should open to the right of the rail: card={card_rect:?}, tile={tile_rect:?}");
+
+    let hidden = run_client("rail-hover-autohide", "1200x800", Some("s1"), Some(&open_script), "5.0");
+    assert!(!hidden.keyed("rail-popup-p1"), "hover card should auto-hide after 3 s");
+}
+
+#[test]
+fn browser_download_and_clear_commands_confirm_and_post_to_core() {
+    // Open palette, run "Clear browser data", confirm -> POST /api/browser/clear.
+    let clear_script = r#"[
+        {"t":1.4,"type":"key","name":"p","cmd":true},
+        {"t":1.9,"type":"type","text":"Clear browser data"},
+        {"t":2.5,"type":"key","name":"Enter"},
+        {"t":3.1,"type":"key","name":"Enter"}
+    ]"#;
+    let cleared = run_client("browser-chip-clear", "1280x800", Some("s1"), Some(clear_script), "4.0");
+    assert!(cleared.log.iter().any(|l| l == "BROWSER_BODY /api/browser/clear {}"), "clear: {:?}", cleared.log);
+
+    // Open palette, run "Download Nexus Chromium", confirm -> POST /api/browser/install.
+    let dl_script = r#"[
+        {"t":1.4,"type":"key","name":"p","cmd":true},
+        {"t":1.9,"type":"type","text":"Download Nexus Chromium"},
+        {"t":2.5,"type":"key","name":"Enter"},
+        {"t":3.1,"type":"key","name":"Enter"}
+    ]"#;
+    let downloaded = run_client("browser-chip-download", "1280x800", Some("s1"), Some(dl_script), "4.0");
+    assert!(downloaded.log.iter().any(|l| l == "BROWSER_BODY /api/browser/install {}"), "download: {:?}", downloaded.log);
+}
+
+fn right_info_body(path: &str, d: &Deleted) -> Option<String> {
+    let ses = serde_json::json!({
+        "id":"s1","project_id":"p1","title":"Right info session","agent":"build",
+        "model":"copilot/gpt-6-luna","model_source":"session","effort":"high",
+        "tools":["read","bash","edit","grep"],"disabled_tools":["bash"],
+        "status":"idle","revision":1,"created":100.0,"updated":200.0,"archived":false
+    });
+    let child_run = serde_json::json!({
+        "id":"c1","project_id":"p1","parent_id":"s1","title":"Child run","agent":"scout",
+        "model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":110.0,"updated":150.0,"archived":false
+    });
+    let child_fail = serde_json::json!({
+        "id":"c2","project_id":"p1","parent_id":"s1","title":"Child fail","agent":"scout",
+        "model":"copilot/gpt-6-luna","status":"failed","revision":1,"created":120.0,"updated":160.0,"archived":false
+    });
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark":{"generation":"log_right","head":1,"head_cursor":"log_right:1","floor":0},
+            "projects":[{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}],
+            "sessions":[ses, child_run, child_fail],
+            "running":[{"session_id":"c1"}],"approvals":[],"questions":[]
+        }).to_string()),
+        Some("/api/model") => Some(serde_json::json!({"models":[{
+            "ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":200_000,
+            "efforts":["low","medium","high"],"input_cost":3.0,"output_cost":15.0,"cache_read_cost":0.3
+        }]}).to_string()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session": ses,
+            "messages":[
+                {"id":"u1","seq":1,"role":"user","created":100.0,"parts":[{"type":"text","text":"hi"}]},
+                {"id":"a1","seq":2,"role":"assistant","created":105.0,"parts":[{"type":"text","text":"ok"}]}
+            ],
+            "messages_more":false,
+            "turns":[
+                {"id":"t1","status":"completed","started":101.0,"finished":105.0,"start_seq":1,"requests":[
+                    {"model":"copilot/gpt-6-luna","usage":{"input":100_000,"cached":20_000,"output":2_000,"reasoning":0},"status":"done"},
+                    {"model":"copilot/gpt-6-luna","usage":null,"status":"done"}
+                ]}
+            ],
+            "usage":{"since":200.0,"models":{"copilot/gpt-6-luna":{"requests":2,"input":100_000,"cached":20_000,"output":2_000,"reasoning":0}}},
+            "starting":null
+        }).to_string()),
+        Some("/api/session/s1/context") => Some(r#"{"used":100000,"window":200000}"#.into()),
+        _ => body(path, d),
+    }
+}
+
+fn sidebar_scope_body(path: &str, d: &Deleted) -> Option<String> {
+    let s1 = serde_json::json!({"id":"s1","project_id":"p1","title":"Alpha task","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":10.0,"archived":false});
+    let s2 = serde_json::json!({"id":"s2","project_id":"p2","title":"Beta task","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":2.0,"updated":20.0,"archived":false});
+    match path.split('?').next() {
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark":{"generation":"log_scope","head":1,"head_cursor":"log_scope:1","floor":0},
+            "projects":[
+                {"id":"p1","name":"One","path":"/tmp/one","position":0,"status":"current","created":1.0},
+                {"id":"p2","name":"Two","path":"/tmp/two","position":1,"status":"current","created":2.0}
+            ],
+            "sessions":[s1, s2],"running":[],"approvals":[],"questions":[]
+        }).to_string()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session": s1, "messages": [], "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        _ => body(path, d),
+    }
+}
+
+#[test]
+fn right_sidebar_session_info_matches_nsh_fields() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"right"}]"#;
+    let r = run_client("right-info-open", "1400x900", Some("s1"), Some(script), "2.3");
+    assert!(r.keyed("copy-session-id"), "missing copy-session-id button");
+    assert!(r.keyed("session-context"), "missing ContextBar");
+    assert!(r.keyed("usage-since"), "missing Totals since note: {:?}", r.texts());
+    assert!(r.keyed("usage-unknown"), "missing unknown requests note: {:?}", r.texts());
+    let texts = r.texts();
+    for expected in [
+        "copilot/gpt-6-luna (session)",
+        "3 on · 1 off",
+        "2 (1 running, 1 failed)",
+        "50%",
+        "$0.28",
+    ] {
+        assert!(texts.contains(&expected), "missing {expected:?} in {texts:?}");
+    }
+    assert!(texts.iter().any(|t| t.contains("1 request reported no usage")), "{texts:?}");
+}
+
+#[test]
+fn rail_usage_button_previews_cached_usage_on_hover() {
+    let probe = run_client("usage-hover-probe", "1280x800", Some("s1"), None, "1.6");
+    let btn = el_with_key(&probe, "Provider usage").expect("Provider usage rail button");
+    let x = btn["rect"][0].as_f64().unwrap() + btn["rect"][2].as_f64().unwrap() / 2.0;
+    let y = btn["rect"][1].as_f64().unwrap() + btn["rect"][3].as_f64().unwrap() / 2.0;
+    let script = format!(r#"[{{"t":1.5,"type":"move","x":{x},"y":{y}}}]"#);
+    let r = run_client("usage-hover-open", "1280x800", Some("s1"), Some(&script), "2.0");
+    assert!(r.keyed("rail-usage-popup"), "usage hover popup missing: {:?}", r.texts());
+    assert!(r.log.iter().any(|l| l == "GET /api/usage"), "should GET /api/usage on hover: {:?}", r.log);
+    assert!(!r.log.iter().any(|l| l == "POST /api/usage"), "hover must never POST /api/usage");
+    assert!(r.texts().iter().any(|t| t.contains("5h 0% · wk 76%")), "expected 5h 0% · wk 76% in {:?}", r.texts());
+}
+
+#[test]
+fn sessions_sidebar_scope_chips_and_inline_title_filter_work() {
+    // Initially Project scope shows s1 only; clicking All projects shows s2 too; typing "Beta"
+    // filters inline to Beta task only.
+    let s_one = run_client("sidebar-scope-one", "1280x800", Some("s1"), None, "1.8");
+    assert!(s_one.keyed("chip-project") && s_one.keyed("chip-all-projects") && s_one.keyed("sidebar-filter"));
+    assert!(s_one.keyed("s1") && !s_one.keyed("s2"), "Project scope should hide s2");
+
+    let all_script = r#"[{"t":1.4,"type":"tap","key":"chip-all-projects"}]"#;
+    let s_all = run_client("sidebar-scope-all", "1280x800", Some("s1"), Some(all_script), "2.0");
+    assert!(s_all.keyed("s1") && s_all.keyed("s2"), "All projects should show both s1 and s2");
+
+    let filter_script = r#"[{"t":1.4,"type":"tap","key":"sidebar-filter-input"},{"t":1.7,"type":"type","text":"Beta"}]"#;
+    let s_filt = run_client("sidebar-scope-filter", "1280x800", Some("s1"), Some(filter_script), "2.2");
+    assert!(s_filt.keyed("s2"), "Inline filter should include s2 (Beta task)");
+    assert!(s_filt.keyed("h-p2") && !s_filt.keyed("h-p1"), "Inline filter should match Two/Beta task only: {:?}", s_filt.texts());
 }

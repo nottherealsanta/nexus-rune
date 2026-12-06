@@ -26,6 +26,9 @@ pub struct Session {
     pub agent: String,
     pub model: String,
     pub effort: String,
+    pub model_source: String,
+    pub tools: Vec<String>,
+    pub disabled_tools: Vec<String>,
     pub parent_id: Option<String>,
     pub status: String,
     pub archived: bool,
@@ -37,8 +40,9 @@ pub struct Session {
     /// The tool call in the parent that started this session (`session` or `fork`).
     pub parent_call_id: String,
     pub launched_by: String,
-    /// The session whose handoff summary this one starts from.
+    /// The session whose handoff summary this one starts from, and the one it was continued into.
     pub continued_from: Option<String>,
+    pub continued_to: Option<String>,
     /// A handoff summary is being written: the session takes no new messages until the new one opens.
     pub handing_off: bool,
 }
@@ -126,6 +130,18 @@ pub struct View {
     pub loading_older: bool,
     /// Stored `session.directory_changed` and `session.notified` events, by event id: diagnostic rows between messages.
     pub diags: Vec<StoredDiag>,
+    /// Core's usage ledger (`GET …/open` `usage`): per-model totals and `since` timestamp.
+    pub usage_since: Option<f64>,
+    pub usage_models: BTreeMap<String, LedgerRow>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LedgerRow {
+    pub requests: u64,
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+    pub reasoning: u64,
 }
 
 /// A stored diagnostic event, worded once (NSH's `diag()`), placed in the timeline by its time.
@@ -271,6 +287,9 @@ pub fn session_of(v: &Value) -> Session {
         agent: s(v, "agent"),
         model: s(v, "model"),
         effort: s(v, "effort"),
+        model_source: s(v, "model_source"),
+        tools: v["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        disabled_tools: v["disabled_tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
         parent_id: opt(v, "parent_id"),
         status: opt(v, "status").unwrap_or_else(|| "idle".into()),
         archived,
@@ -283,6 +302,7 @@ pub fn session_of(v: &Value) -> Session {
         launched_by: s(v, "launched_by"),
         continued_from: opt(v, "continued_from"),
         handing_off: v.get("handing_off").and_then(Value::as_bool).unwrap_or(false),
+        continued_to: opt(v, "continued_to"),
     }
 }
 
@@ -436,6 +456,20 @@ impl Model {
             else { self.failed.remove(&v.session_id); }
         }
         v.starting = bundle.get("starting").filter(|x| x.is_object()).cloned();
+        v.usage_since = bundle.pointer("/usage/since").and_then(Value::as_f64);
+        v.usage_models.clear();
+        if let Some(models) = bundle.pointer("/usage/models").and_then(Value::as_object) {
+            for (model, row) in models {
+                let n = |k: &str| row.get(k).and_then(Value::as_u64).unwrap_or(0);
+                v.usage_models.insert(model.clone(), LedgerRow {
+                    requests: n("requests"),
+                    input: n("input"),
+                    cached: n("cached"),
+                    output: n("output"),
+                    reasoning: n("reasoning"),
+                });
+            }
+        }
         if let Some(row) = bundle.get("session") {
             let ses = session_of(row);
             if !ses.id.is_empty() { self.sessions.insert(ses.id.clone(), ses); }

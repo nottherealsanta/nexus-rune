@@ -232,6 +232,58 @@ pub fn rows(usage: &Value, now: f64) -> Vec<Row> {
     out
 }
 
+pub struct PreviewLine {
+    pub id: String,
+    pub label: String,
+    pub before: String,
+    pub reserve: Option<(String, Level)>,
+    pub after: String,
+    pub error: bool,
+}
+
+/// One compact line per provider for the rail's Usage preview (`usagePreview` in NSH's `usage-format.ts`).
+pub fn preview(usage: &Value, now: f64) -> Vec<PreviewLine> {
+    let mut out = Vec::new();
+    for p in usage["providers"].as_array().into_iter().flatten() {
+        let id = p["id"].as_str().unwrap_or_default().to_owned();
+        let label = p["label"].as_str().or(p["id"].as_str()).unwrap_or("provider").to_owned();
+        if let Some(error) = p["error"].as_str().filter(|s| !s.is_empty()) {
+            let clipped: String = error.chars().take(40).collect();
+            out.push(PreviewLine { id, label, before: clipped, reserve: None, after: String::new(), error: true });
+            continue;
+        }
+        let windows: Vec<&Value> = p["windows"].as_array().into_iter().flatten().collect();
+        let mut parts: Vec<String> = Vec::new();
+        let mut weekly: Option<usize> = None;
+        let mut res: Option<(String, Level)> = None;
+        for (kind, tag) in [("five_hour", "5h"), ("weekly", "wk"), ("monthly", "mo")] {
+            let Some(w) = windows.iter().copied().find(|x| !hidden_window(x) && x["kind"].as_str() == Some(kind) && x["used_percent"].as_f64().is_some()) else { continue };
+            let used = w["used_percent"].as_f64();
+            parts.push(format!("{tag} {}", percent_left(used)));
+            if kind == "weekly" {
+                if let Some(v) = reserve(used, w["resets_at"].as_f64(), w["period_seconds"].as_f64(), now) {
+                    weekly = Some(parts.len());
+                    res = Some((format!(" {}", reserve_text(Some(v))), reserve_level(Some(v))));
+                }
+            }
+        }
+        let resets = p["reset_credits"]["available"].as_u64().unwrap_or(0);
+        if resets > 0 {
+            parts.push(format!("{resets} resets"));
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        let split = weekly.unwrap_or(parts.len());
+        let before = parts[..split].join(" · ");
+        let after = if split < parts.len() { format!(" · {}", parts[split..].join(" · ")) } else { String::new() };
+        out.push(PreviewLine { id, label, before, reserve: res, after, error: false });
+    }
+    out
+}
+
+pub fn reserve_color(t: &Tokens, level: Level) -> rune::Color { level_color(t, level) }
+
 fn level_color(t: &Tokens, level: Level) -> rune::Color {
     match level {
         Level::Green => t.success,
