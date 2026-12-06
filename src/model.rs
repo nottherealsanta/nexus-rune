@@ -18,6 +18,28 @@ pub struct Project {
     pub created: f64,
 }
 
+/// One skill of a session's frozen inventory (Core's `skills` rows).
+#[derive(Clone, Debug, Default)]
+pub struct SkillRow {
+    pub name: String,
+    pub description: String,
+    pub scope: String,
+    pub state: String,
+    pub locked: bool,
+}
+
+/// One MCP server of a session's frozen inventory (Core's `mcp` rows).
+#[derive(Clone, Debug, Default)]
+pub struct McpRow {
+    pub server: String,
+    pub tools: Option<u64>,
+    pub state: String,
+    pub locked: bool,
+    pub error: Option<String>,
+    pub scope: String,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Session {
     pub id: String,
@@ -29,6 +51,11 @@ pub struct Session {
     pub model_source: String,
     pub tools: Vec<String>,
     pub disabled_tools: Vec<String>,
+    /// What the session started with and may switch (see Core's `session_json`).
+    pub skills: Vec<SkillRow>,
+    pub mcp: Vec<McpRow>,
+    /// A session started with the worktree switch: `requested`, `entered` or `not_entered`.
+    pub worktree_request: Option<Value>,
     pub parent_id: Option<String>,
     pub status: String,
     pub archived: bool,
@@ -290,6 +317,23 @@ pub fn session_of(v: &Value) -> Session {
         model_source: s(v, "model_source"),
         tools: v["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
         disabled_tools: v["disabled_tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        skills: v["skills"].as_array().into_iter().flatten().map(|r| SkillRow {
+            name: s(r, "name"),
+            description: s(r, "description"),
+            scope: s(r, "scope"),
+            state: opt(r, "state").unwrap_or_else(|| "off".into()),
+            locked: r.get("locked").and_then(Value::as_bool).unwrap_or(false),
+        }).collect(),
+        mcp: v["mcp"].as_array().into_iter().flatten().map(|r| McpRow {
+            server: s(r, "server"),
+            tools: r.get("tools").and_then(Value::as_u64),
+            state: opt(r, "state").unwrap_or_else(|| "off".into()),
+            locked: r.get("locked").and_then(Value::as_bool).unwrap_or(false),
+            error: opt(r, "error"),
+            scope: s(r, "scope"),
+            warnings: r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        }).collect(),
+        worktree_request: v.get("worktree_request").filter(|x| x.is_object()).cloned(),
         parent_id: opt(v, "parent_id"),
         status: opt(v, "status").unwrap_or_else(|| "idle".into()),
         archived,

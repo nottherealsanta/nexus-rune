@@ -72,6 +72,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::commands::turn_picker_dialog(s, k, t, &mut layer);
     crate::projects_overview::dialog(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
+    crate::context_detail::dialog(s, k, t, &mut layer);
+    crate::learn::dialog(s, k, t, &mut layer);
     crate::inspector_ui::dialog(s, k, t, &mut layer);
     crate::settings::dialog(s, k, t, h, &mut layer);
     crate::manager_ui::stage(s, k, t, (w, h), &mut layer);
@@ -921,7 +923,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
             // The starting context opens the session, before its first turn.
             if let Some(st) = v.starting.as_ref().filter(|_| !v.more) {
                 let window = m.sessions.get(&v.session_id).and_then(|x| s.catalog.get(&x.model)).map_or(0, |c| c.context);
-                c = c.child(memo(format!("{scope}starting"), (m.version, s.ui_version, window, dark), || pickers::starting_card(s, st, window, t)).key("starting"));
+                c = c.child(memo(format!("{scope}starting"), (m.version, s.ui_version, window, dark), || pickers::starting_card(s, &v.session_id, st, window, t)).key("starting"));
             }
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             if rows.is_empty() && v.error.is_none() {

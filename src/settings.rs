@@ -274,6 +274,14 @@ fn mcp_page(s: &State, _k: &Kit, t: &Tokens) -> El {
             }));
         }
     }
+    // The empty state says what a server needs, not just that there are none (NSH's McpPage).
+    let loaded = s.settings_data.contains_key("mcp") && (s.project.is_none() || s.settings_data.contains_key("mcp_project"));
+    let any = ["mcp", "mcp_project"].iter().filter_map(|k| s.settings_data.get(*k))
+        .any(|d| d["servers"].as_array().is_some_and(|list| list.iter().any(|v| v["server"] != "(file)")));
+    if loaded && !any {
+        c = c.child(text("No MCP servers yet. A remote one needs only its address; local ones are added with `nexus config import-mcp`.")
+            .font(META).color(t.muted).wrap().key("mcp-empty"));
+    }
     c
 }
 
