@@ -13,16 +13,16 @@ use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META, MONO};
 
 fn chip(label: String, key: &'static str, t: &Tokens, kind: Kind) -> El {
-    el().key(key).h(24.0).px(8.0).radius(3.0).center().fill(t.raised).hover_fill(t.hover)
+    el().key(key).h(24.0).px(8.0).radius(3.0).center().shrink().min_w(0.0).fill(t.raised).hover_fill(t.hover)
         .role("button").label(label.clone())
-        .child(text(label).font(MONO).color(t.secondary).key(format!("{key}-text")))
+        .child(text(label).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key(format!("{key}-text")))
         .on_press(move |s: &mut State| resources::open(s, kind))
 }
 
 /// The location line's counts; empty when the tree has none.
 pub fn indicators(s: &State, t: &Tokens) -> El {
     let (kernels, shells, tabs) = resources::counts(s);
-    let mut line = row().gap(6.0).center_y().key("location-indicators");
+    let mut line = row().gap(6.0).center_y().shrink().min_w(0.0).key("location-indicators");
     if kernels > 0 { line = line.child(chip("kernel".into(), "location-resources", t, Kind::Kernels)); }
     if shells > 0 { line = line.child(chip(format!("{shells} shell"), "location-background-shell", t, Kind::Shells)); }
     if tabs > 0 { line = line.child(chip(format!("{tabs} {}", if tabs == 1 { "tab" } else { "tabs" }), "location-browser-tabs", t, Kind::Browser)); }
@@ -33,9 +33,9 @@ pub fn indicators(s: &State, t: &Tokens) -> El {
     let terminals = s.resources.terminal_shells;
     if terminals > 0 {
         let label = format!("{terminals} terminal shell");
-        line = line.child(el().key("location-shell").h(24.0).px(8.0).radius(3.0).center().fill(t.raised).hover_fill(t.hover)
+        line = line.child(el().key("location-shell").h(24.0).px(8.0).radius(3.0).center().shrink().min_w(0.0).fill(t.raised).hover_fill(t.hover)
             .role("button").label(label.clone())
-            .child(text(label).font(MONO).color(t.secondary).key("location-shell-text"))
+            .child(text(label).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key("location-shell-text"))
             .on_press_tx(|s: &mut State, tx: &mut Tx| crate::terminal::open(s, tx)));
     }
     line

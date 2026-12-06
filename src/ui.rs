@@ -1244,23 +1244,26 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .fill(if recording { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
         .child(glyph(&ic::MIC, 17.0, mic_color))
         .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }));
+    // A quiet neutral surface in both themes; a draft only tightens it, never turns it black or white.
+    let quiet = t.text.mix(t.card, 0.9);
+    let strong = t.text.mix(t.card, 0.76);
     let send = if busy && empty {
         el().key("stop").size(40.0, 40.0).radius(10.0).center().role("button").label("Interrupt")
-            .fill(t.text).child(el().size(11.0, 11.0).radius(2.0).fill(t.canvas))
+            .fill(quiet).child(el().size(11.0, 11.0).radius(2.0).fill(t.text))
             .on_press(|s: &mut State| app::interrupt(s))
     } else {
         let can = !empty && !s.sending;
         el().key("send").size(40.0, 40.0).radius(10.0).center().role("button").label("Send message").disabled(!can)
-            .fill(if can { t.text } else { t.panel })
-            .child(glyph(&ic::ARROW_UP, 18.0, if can { t.canvas } else { t.muted }))
+            .fill(if can { strong } else { quiet })
+            .child(glyph(&ic::ARROW_UP, 18.0, t.text))
             .on_press_tx(app::send_prompt)
     };
     controls = controls.child(send);
 
     let mut card = col().w_full().px(18.0).pt(14.0).pb(12.0).radius(14.0).fill(t.card).border(1.0, t.border);
+    if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
     if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
     card = card.child(area);
-    if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments").pt(8.0)); }
     card = card.child(el().h(8.0)).child(controls);
     #[cfg(not(target_arch = "wasm32"))]
     { card = card.on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _| crate::compose::drop_files(s, files)); }
@@ -1274,8 +1277,9 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     if let Some(b) = ses.and_then(|x| s.branch_of(&x.project_id, &x.directory)).or_else(|| project.and_then(|p| s.branch_of(&p.id, &p.path))) {
         place = format!("{place} ⌥ {b}");
     }
-    let mut line = row().w_full().h(28.0).px(21.0).center_y().child(text(place).font(MONO).color(t.muted).truncate().shrink().min_w(0.0).key("place"))
-        .child(el().grow(1.0).key("gap"))
+    // One right-hand group, so the chips and the timer share a centre line and a fixed gap, and
+    // shrink together instead of drawing over each other when the path is long.
+    let mut meta = row().gap(8.0).center_y().shrink().min_w(0.0).key("location-meta")
         .child(crate::resources_ui::indicators(s, t));
     if busy {
         // The running turn's start, else the last user message (NSH's WorkingRow).
@@ -1284,8 +1288,11 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
                 .or_else(|| v.messages.iter().rev().find(|x| x.role == "user").map(|x| x.created))
         });
         let word = since.map_or("Working".to_owned(), |at| format!("Working · {}", fmt::duration((s.now - at).max(0.0))));
-        line = line.child(text(word).font(MONO).color(t.secondary).key("working"));
+        meta = meta.child(text(word).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key("working"));
     }
+    let line = row().w_full().h(28.0).px(21.0).center_y()
+        .child(text(place).font(MONO).color(t.muted).truncate().grow(1.0).shrink().min_w(140.0).key("place"))
+        .child(meta);
     col().w_full().child(card).child(line).child(crate::activity::bar(s, id, &agent, t))
 }
 

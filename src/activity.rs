@@ -11,8 +11,9 @@ use serde_json::Value;
 use crate::app::State;
 use crate::theme::Tokens;
 
-/// One full back-and-forth sweep of the busy segment, as in the TUI's 90-frame loop at 60 fps.
-const PERIOD: f64 = 1.5;
+/// One full back-and-forth sweep of the busy segment. The TUI's loop is shorter; the desktop
+/// composer lets the glow travel more slowly so it reads as ambient, not as progress.
+const PERIOD: f64 = 3.25;
 /// The busy segment is one fifth of the rule's width.
 const SEGMENT: f32 = 0.2;
 
@@ -64,9 +65,20 @@ pub fn busy_segment(clock: f64, reduced: bool) -> (f32, f32) {
         0.5
     } else {
         let t = clock.rem_euclid(PERIOD) / PERIOD;
+        // Cosine is the ease-in-out curve: still at both ends, fastest through the middle.
         (1.0 - (t * std::f64::consts::TAU).cos()) / 2.0
     };
     ((travel as f64 * phase) as f32, SEGMENT)
+}
+
+/// The moving segment's soft halo: same accent colour, blurred past both ends of the segment.
+fn glow(accent: rune::Color, reduced: bool) -> rune::Shadow {
+    rune::Shadow {
+        blur: if reduced { 8.0 } else { 12.0 },
+        spread: if reduced { 1.0 } else { 2.0 },
+        color: accent.alpha(if reduced { 0.18 } else { 0.30 }),
+        ..rune::Shadow::default()
+    }
 }
 
 /// The rule under the composer's location line, or the speech download line in its place.
@@ -92,7 +104,8 @@ pub fn bar(s: &State, id: Option<&str>, agent: &str, t: &Tokens) -> El {
         if start > 0.0 {
             rule = rule.child(el().w_frac(start).h(2.0));
         }
-        rule = rule.child(el().key("activity-segment").w_frac(length).h(2.0).radius(1.0).fill(accent));
+        rule = rule.child(el().key("activity-segment").w_frac(length).h(2.0).radius(1.0).fill(accent)
+            .box_shadow(glow(accent, reduced_motion(s))));
         rule = rule.child(el().grow(1.0).h(2.0));
     } else if fill > 0.0 {
         rule = rule.child(el().key("activity-fill").w_frac(fill).h(2.0).radius(1.0).fill(accent));
@@ -170,10 +183,10 @@ mod tests {
 
     #[test]
     fn busy_segment_moves_between_two_times() {
-        let (early, width) = busy_segment(0.25, false);
-        let (late, _) = busy_segment(0.75, false);
+        let (early, width) = busy_segment(PERIOD * 0.1, false);
+        let (late, _) = busy_segment(PERIOD * 0.5, false);
         assert!((width - 0.2).abs() < 0.0001);
-        assert!(early < 0.25, "early segment starts late: {early}");
+        assert!(early < 0.1, "early segment starts late: {early}");
         assert!(late > 0.75, "late segment does not reach the end: {late}");
         assert!(early < late);
     }
@@ -185,6 +198,20 @@ mod tests {
         assert_eq!(still, busy_segment(3.2, true));
         assert!((still.0 - 0.4).abs() < 0.0001, "not centred: {still:?}");
         assert_eq!(still.1, 0.2);
+    }
+
+    #[test]
+    fn the_sweep_is_slow_and_eases_through_the_middle() {
+        assert!((3.0..=3.5).contains(&PERIOD), "period is {PERIOD}");
+        let (start, _) = busy_segment(0.0, false);
+        let (eighth, _) = busy_segment(PERIOD / 8.0, false);
+        let (quarter, _) = busy_segment(PERIOD / 4.0, false);
+        let (middle, _) = busy_segment(PERIOD / 2.0, false);
+        assert!((start - 0.0).abs() < 0.001);
+        assert!((middle - 0.8).abs() < 0.001);
+        assert!((quarter - 0.4).abs() < 0.001);
+        // Ease-in-out: the first eighth covers less than half the first quarter's ground.
+        assert!(eighth < 0.2, "start of the sweep is not eased: {eighth}");
     }
 
     #[test]
