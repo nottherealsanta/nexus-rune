@@ -195,6 +195,22 @@ fn reconcile(s: &mut State, project: &str, generation: u64) {
             s.model.bump();
         });
     }
+    let has_browser = s.layout.groups.iter().any(|g| g.tabs.iter().any(|t| matches!(t, Tab::Browser(_))));
+    if has_browser {
+        net::send(&s.handle, "GET", "/api/browser/tabs", None, move |s: &mut State, result, _| {
+            if s.layout_store.generation != generation { return; }
+            if let Ok(value) = result {
+                s.resources.tabs = crate::resources::parse_tabs(&value);
+            }
+            let keep: std::collections::HashSet<String> = s.resources.tabs.iter().map(|t| t.id.clone()).collect();
+            s.layout.retain_tabs(|t| match t {
+                Tab::Browser(id) => keep.contains(id),
+                _ => true,
+            });
+            crate::layout::follow(s);
+            s.model.bump();
+        });
+    }
 }
 
 #[cfg(test)]

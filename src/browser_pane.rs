@@ -1,0 +1,186 @@
+//! A browser tab in a tab group: the agent's live browser page as a refreshing screenshot, with the
+//! same Core controls as the header chip (show/hide the Nexus window, bring a Chrome tab to the front,
+//! take or hand back control, close the tab). Core owns the browser; this pane never hosts a page, it
+//! shows the screenshot Core captures and forwards the user's choices. NSH's `groups.tsx` reserves the
+//! tab kind (`The browser is not available yet.`); Rune fills it in from `browser_ui` and `resources`.
+
+use rune::{El, col, el, row, text};
+use rune_kit::{Kit, ScrollBar};
+use crate::app::State;
+use crate::browser_ui::{self, BrowserWindowState};
+use crate::layout::Tab;
+use crate::resources;
+use crate::theme::Tokens;
+use crate::ui::{BASE, BASE_MED, META, MONO};
+
+/// Open (or show) the pane for a Core browser tab.
+pub fn open(s: &mut State, id: &str) {
+    if !s.resources.tabs.iter().any(|t| t.id == id) {
+        resources::load(s);
+    }
+    crate::layout::open(s, Tab::Browser(id.to_owned()));
+}
+
+/// Close a pane without touching Core's tab (the tab strip's ×).
+pub fn close_pane(s: &mut State, id: &str) {
+    s.layout.retain_tabs(|t| t != &Tab::Browser(id.to_owned()));
+    crate::layout::follow(s);
+    s.model.bump();
+}
+
+/// Close Core's browser tab and every pane showing it.
+fn close_tab(s: &mut State, id: &str) {
+    s.layout.retain_tabs(|t| t != &Tab::Browser(id.to_owned()));
+    crate::layout::follow(s);
+    resources::close_tab(s, id);
+    s.model.bump();
+}
+
+fn button(label: &'static str, key: String, enabled: bool, t: &Tokens, run: impl Fn(&mut State) + 'static) -> El {
+    let color = if enabled { t.secondary } else { t.faint };
+    let mut b = el().key(key).h(26.0).px(9.0).center().radius(3.0).role("button").label(label).opacity(if enabled { 1.0 } else { 0.5 });
+    if enabled { b = b.hover_fill(t.hover).on_press(move |s: &mut State| run(s)); }
+    b.child(text(label).font(BASE).color(color))
+}
+
+fn tab_of<'a>(s: &'a State, id: &str) -> Option<&'a resources::BrowserTab> {
+    s.resources.tabs.iter().find(|t| t.id == id)
+}
+
+fn window_label(window: Option<BrowserWindowState>) -> &'static str {
+    match window {
+        Some(BrowserWindowState::Normal) => "Nexus browser window: open",
+        Some(BrowserWindowState::Minimized) => "Nexus browser window: minimized",
+        Some(BrowserWindowState::Headless) => "Nexus browser window: headless on Core's machine",
+        Some(BrowserWindowState::Stopped) => "Nexus browser window: stopped",
+        None => "Nexus browser window: unknown",
+    }
+}
+
+/// The controls that make sense for this tab and browser.
+fn controls(s: &State, tab: &resources::BrowserTab, id: &str, t: &Tokens) -> El {
+    let nexus = tab.browser == "nexus";
+    let chrome = tab.browser == "chrome" || tab.mode == "chrome";
+    let headless = matches!(s.browser.window, Some(BrowserWindowState::Headless));
+    let stopped = matches!(s.browser.window, Some(BrowserWindowState::Stopped));
+    let busy = s.browser.busy.is_some();
+    let show_id = id.to_owned();
+    let close_id = id.to_owned();
+    let mut bar = row().key("browser-pane-controls").w_full().gap(6.0).center_y().py(8.0);
+    if nexus {
+        let can_show = !headless && !stopped && !busy;
+        bar = bar.child(button("Show browser", format!("browser-pane-show-{id}"), can_show, t,
+            move |s| browser_ui::show_window(s, Some(show_id.clone()))));
+        if s.browser.window == Some(BrowserWindowState::Normal) {
+            bar = bar.child(button("Hide", format!("browser-pane-hide-{id}"), !busy, t, browser_ui::hide_window));
+        }
+        if tab.user_has_control() {
+            let back_id = id.to_owned();
+            bar = bar.child(button("Hand back", format!("browser-pane-handback-{id}"), !busy, t,
+                move |s| browser_ui::hand_back(s, back_id.clone())));
+        } else {
+            let take_id = id.to_owned();
+            bar = bar.child(button("Take control", format!("browser-pane-take-{id}"), !headless && !stopped && !busy, t,
+                move |s| browser_ui::take_control(s, take_id.clone())));
+        }
+    }
+    if chrome {
+        let front_id = id.to_owned();
+        bar = bar.child(button("Bring to front", format!("browser-pane-front-{id}"), !busy, t,
+            move |s| browser_ui::bring_front(s, front_id.clone())));
+    }
+    bar = bar.child(button("Close tab", format!("browser-pane-close-{id}"), !busy, t,
+        move |s| close_tab(s, &close_id)));
+    bar
+}
+
+fn preview(s: &State, id: &str, t: &Tokens) -> El {
+    if let Some(error) = resources::shot_error(s, id) {
+        return col().key("browser-pane-preview-error").w_full().h_full().items_center().justify_center().padding(24.0)
+            .child(text(format!("Preview unavailable: {error}")).font(BASE).color(t.warning).wrap());
+    }
+    match resources::shot(s, id) {
+        Some(image) => el().key("browser-pane-shot").w_full().h_full()
+            .pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
+        None => col().key("browser-pane-preview-loading").w_full().h_full().items_center().justify_center()
+            .child(text("Loading browser preview…").font(BASE).color(t.muted)),
+    }
+}
+
+/// Draw the pane for `id` in its group.
+pub fn view(s: &State, id: &str, _k: &Kit, t: &Tokens, _dark: bool) -> El {
+    let Some(tab) = tab_of(s, id) else {
+        return col().key("browser-pane").w_full().h_full().items_center().justify_center().gap(10.0)
+            .child(text("This browser tab has closed.").font(BASE_MED).color(t.secondary))
+            .child(text("Close it from the tab strip, or reopen it from the browser chip.").font(META).color(t.muted));
+    };
+    let title = tab.label();
+    let url = if tab.url.trim().is_empty() { String::new() } else { tab.url.clone() };
+    let browser = tab.browser_label();
+    let control = match tab.controller.as_str() {
+        "user" => "You have control",
+        "agent" => "The agent has control",
+        _ => "",
+    };
+    let mut header = col().key("browser-pane-header").w_full().px(16.0).pt(12.0).gap(2.0);
+    header = header.child(row().w_full().gap(10.0).center_y()
+        .child(text(title).font(BASE_MED).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+        .child(text(browser.to_owned()).font(META).color(if tab.browser == "chrome" { t.warning } else { t.muted }))
+        .child(text(if control.is_empty() { String::new() } else { format!("· {control}") }).font(META)
+            .color(if tab.user_has_control() { t.info } else { t.muted })));
+    if !url.is_empty() {
+        header = header.child(text(url).font(MONO).color(t.muted).truncate_middle());
+    }
+    header = header.child(text(window_label(s.browser.window)).font(META).color(t.muted));
+    let footer = row().key("browser-pane-footer").w_full().px(16.0).py(8.0).justify_between()
+        .child(text("Screenshot of Core's browser, refreshed every 2 s.").font(META).color(t.muted))
+        .child(text(format!("{} · {id}", tab.session)).font(META).color(t.faint));
+    let body = col().key("browser-pane").w_full().h_full().min_h(0.0).fill(t.canvas)
+        .child(header)
+        .child(col().w_full().px(16.0).child(controls(s, tab, id, t)))
+        .child(col().key("browser-pane-preview").w_full().grow(1.0).min_h(0.0).px(16.0).pb(8.0).radius(4.0)
+            .fill(t.panel).border(1.0, t.border)
+            .child(preview(s, id, t)))
+        .child(footer);
+    // The pane body scrolls when the preview is taller than the group; the screenshot itself fits.
+    col().key("browser-pane-scroll").w_full().h_full().min_h(0.0).scroll(rune::ScrollSpec::default())
+        .child(body).scroll_bar_styled(crate::theme::scroll_style(t))
+}
+
+/// The pane's tab title (the tab strip uses this too).
+pub fn title(s: &State, id: &str) -> String { title_for(tab_of(s, id)) }
+
+fn title_for(tab: Option<&resources::BrowserTab>) -> String {
+    tab.map_or_else(|| "Browser".to_owned(), resources::BrowserTab::label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resources::BrowserTab;
+
+    fn tab(browser: &str, controller: &str) -> BrowserTab {
+        BrowserTab {
+            id: "t1".into(), session: "s1".into(), browser: browser.into(), title: "Example".into(),
+            url: "https://example.com".into(), mode: "own".into(), controller: controller.into(),
+        }
+    }
+
+    #[test]
+    fn titles_fall_back_from_title_to_url_to_id() {
+        assert_eq!(title_for(Some(&tab("nexus", "agent"))), "Example");
+        assert_eq!(title_for(None), "Browser");
+        let mut empty = tab("nexus", "agent");
+        empty.title = String::new();
+        empty.url = "https://x.test/".into();
+        assert_eq!(title_for(Some(&empty)), "https://x.test/");
+    }
+
+    #[test]
+    fn window_and_control_wording_matches_the_chip() {
+        assert!(window_label(Some(BrowserWindowState::Headless)).contains("headless"));
+        assert!(tab("nexus", "user").user_has_control());
+        assert!(!tab("nexus", "agent").user_has_control());
+        assert_eq!(tab("chrome", "").browser_label(), "your Chrome");
+    }
+}
