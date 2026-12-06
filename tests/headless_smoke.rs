@@ -1829,6 +1829,17 @@ fn settings_opens_as_a_modal_with_search_and_sections() {
     let open_script = r#"[{"t":1.2,"type":"tap","key":"Settings"}]"#;
     let open = run_client("settings-modal-open", "1440x900", Some("s1"), Some(open_script), "2.2");
     assert!(open.keyed("settings-dialog") && open.keyed("settings-card"), "the Settings modal did not open: {:?}", open.texts());
+    let narrow_script = r#"[{"t":1.2,"type":"tap","key":"Settings"}]"#;
+    let narrow = run_client("settings-modal-1000", "1000x900", Some("s1"), Some(narrow_script), "2.2");
+    assert!(narrow.keyed("settings-card"), "the Settings modal did not fit at 1000 px: {:?}", narrow.texts());
+    let right = |run: &Run, key: &str| run.elements.iter()
+        .find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key))
+        .and_then(|e| e["rect"].as_array())
+        .map(|r| r[0].as_f64().unwrap_or_default() + r[2].as_f64().unwrap_or_default());
+    for run in [&open, &narrow] {
+        let (Some(dialog), Some(card)) = (right(run, "settings-dialog"), right(run, "settings-card")) else { panic!("Settings bounds are missing") };
+        assert!(dialog - card >= 16.0 && dialog - card <= 48.0, "the card does not fit the content column: dialog right {dialog}, card right {card}");
+    }
     let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"settings-search"},{"t":2.1,"type":"type","text":"archived"}]"#;
     let r = run_client("settings-modal-search", "1440x900", Some("s1"), Some(script), "2.8");
     for key in ["settings-dialog", "settings-scrim", "settings-body", "settings-search", "settings-back", "settings-card", "appearance.show_archived"] {

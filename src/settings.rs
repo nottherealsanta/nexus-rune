@@ -1138,7 +1138,9 @@ fn card(t: &Tokens) -> El {
     col().key("settings-card").w_full().radius(12.0).border(1.0, t.border).fill(t.raised)
 }
 
-fn divider(t: &Tokens) -> El { el().w_full().h(1.0).mx(20.0).fill(t.border) }
+fn divider(t: &Tokens) -> El {
+    row().w_full().px(20.0).child(el().h(1.0).grow(1.0).fill(t.border))
+}
 
 fn add_row(card: El, first: &mut bool, key: &str, title: String, note: Option<String>, right: El, t: &Tokens) -> El {
     let card = if *first { card } else { card.child(divider(t)) };
@@ -1283,7 +1285,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, window_height: f32, layer: &mut Ve
     let height = (window_height - 16.0).clamp(360.0, 900.0);
     let mut popups = Vec::new();
     let content = body(s, k, t, &mut popups).on_escape(|s: &mut State, _: &mut Tx| escape(s));
-    rune_kit::Dialog::new("settings", "Settings").open(true).width(960.0).height(height)
+    rune_kit::Dialog::new("settings", "Settings").open(true).width(960.0).height(height).close_button(false)
         .on_close(close)
         .child(content)
         .build(k, layer);
