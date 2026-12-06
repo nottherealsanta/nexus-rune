@@ -181,6 +181,8 @@ fn term(s: &State, t: &str) -> bool {
         "manager.engaged" => s.manager_ui.open,
         "manager.field" => s.manager_ui.open && s.manager_ui.field_focused,
         "manager.card_focused" => s.manager_ui.open && s.manager_ui.card.is_some() && !s.manager_ui.field_focused,
+        "focus.file" => crate::panes::selected_entry(s).is_some_and(|e| !e.dir),
+        "focus.file_entry" => crate::panes::selected_entry(s).is_some(),
         "panel.file" => crate::editor::active_file(s).is_some(),
         "editor.dirty" => crate::editor::active_file(s).is_some_and(|f| s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty())),
         "editor.markdown" => crate::editor::active_file(s).is_some_and(|f| crate::editor::is_markdown(&f.path)),
@@ -195,6 +197,11 @@ fn term(s: &State, t: &str) -> bool {
 /// `Ok` when the command can run now, else the reason the palette shows.
 pub fn availability(s: &State, c: &Cmd) -> Result<(), String> {
     if s.is_phone() && crate::phone::desktop_only(&c.id) { return Err(crate::phone::UNAVAILABLE.into()); }
+    // Core's file/open only accepts loopback requests, so the browser build disables these up front
+    // instead of offering a command that Core must refuse.
+    if cfg!(target_arch = "wasm32") && matches!(c.id.as_str(), "files.open_system" | "files.open_location" | "file.open_external") {
+        return Err("Open with the system only works from the machine Core runs on.".into());
+    }
     match c.status.as_deref() {
         Some("blocked_core") => return Err(c.reason.clone().unwrap_or_else(|| "Not in Core yet.".into())),
         Some("deferred") => return Err(format!("Deferred: {}", c.reason.clone().unwrap_or_else(|| "not built yet".into()))),
@@ -219,7 +226,10 @@ const IMPLEMENTED: &[&str] = &[
     "session.interrupt", "session.continue", "session.speak", "session.speak_stop", "model.change", "model.effort", "agent.change", "agent.cycle",
     "sessions.archived_filter", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
     "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
-    "session.jump_latest", "copy.final_message", "overlay.close", "turn.prev", "turn.next", "turn.unfold_all", "turn.load_older",
+    "session.jump_latest", "copy.final_message", "copy.file_path", "overlay.close", "turn.prev", "turn.next", "turn.unfold_all", "turn.load_older",
+    "file.open_editor", "file.open_external", "file.insert_mention", "files.open_system", "files.open_location",
+    "files.new_file", "files.new_folder", "files.rename", "files.delete", "files.toggle_ignored", "files.root_toggle",
+    "layout.open_to_side",
     "session.resources", "session.subagents",
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
     "layout.join_right", "layout.join_down",
@@ -298,6 +308,19 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "editor.reload" => if let Some(f) = crate::editor::active_file(s) { crate::editor::reload(s, &f.id()) },
         "editor.preview" => if let Some(f) = crate::editor::active_file(s) { s.toggle(&format!("source:{}", f.id())); s.editor.find = None; },
         "editor.close" => { let g = s.layout.focus_id(); if let Some(t) = s.layout.focused().active { crate::layout::close(s, g, t); } }
+        "file.open_editor" => crate::panes::open_editor(s),
+        "file.open_external" => crate::panes::open_external(s, tx),
+        "file.insert_mention" => crate::panes::insert_mention(s, tx),
+        "copy.file_path" => crate::panes::copy_path(s, tx),
+        "files.open_system" => crate::panes::open_system(s),
+        "files.open_location" => crate::panes::reveal_selected(s),
+        "files.new_file" => crate::panes::begin_op(s, "create_file", tx),
+        "files.new_folder" => crate::panes::begin_op(s, "create_dir", tx),
+        "files.rename" => crate::panes::begin_op(s, "rename", tx),
+        "files.delete" => crate::panes::ask_delete(s),
+        "files.toggle_ignored" => crate::panes::toggle_ignored(s),
+        "files.root_toggle" => crate::panes::toggle_root(s),
+        "layout.open_to_side" => crate::panes::open_to_side(s),
         "terminal.open" => crate::terminal::open(s, tx),
         "terminal.new" => crate::terminal::new_tab(s, tx),
         "terminal.rename" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::begin_rename(s, &t, tx) },
@@ -772,7 +795,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // -------------------------------------------------------------------------------- rename / confirm
 
-pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String) }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), FileDelete { project: String, session: Option<String>, path: String } }
 
 pub struct Confirm {
     pub title: String,
@@ -845,6 +868,7 @@ fn commit_confirm(s: &mut State) {
         ConfirmRun::GitConfirm(action, value) => crate::git_actions::confirm_action(s, &action, value),
         ConfirmRun::DiscardFile(path) => crate::layout::close_file(s, &path),
         ConfirmRun::AttachTerminal(payload) => crate::compose::append_draft(s, &payload),
+        ConfirmRun::FileDelete { project, session, path } => crate::panes::delete_file(s, project, session, path),
     }
 }
 
