@@ -1289,6 +1289,7 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     if name == "dictation-fx-listening-light" { cmd.args(["--theme", "light"]); }
     if name == "dictation-fx-silence" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "silence").args(["--theme", "light"]); }
     if name == "dictation-fx-text" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "text").args(["--theme", "light"]); }
+    if name.starts_with("images-edit-light") { cmd.args(["--theme", "light"]); }
     if name.starts_with("images-") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
     if name.starts_with("dictation-fx-decode") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "decode"); }
     if name.starts_with("recorder-") {
@@ -3090,4 +3091,46 @@ fn opening_subagents_keeps_one_tab_with_back_bar_and_nests_two_levels() {
     assert_eq!(tab_count(&r4), 1);
     assert!(!r4.keyed("session-back"), "back bar should disappear on root");
     assert!(r4.texts().contains(&"Start root"), "expected root session s1 after 2 backs: {:?}", r4.texts());
+}
+
+#[test]
+fn clicking_a_composer_thumbnail_edits_and_sends_the_flattened_image() {
+    let base = run_client("images-edit-base", "1200x800", Some("s1"), None, "2.0");
+    let thumb = rect(&base, "thumb-img1");
+    let tx = thumb[0] + thumb[2] * 0.25;
+    let ty = thumb[1] + thumb[3] * 0.5;
+    let open = format!(r#"[{{"t":1.3,"type":"tap","x":{tx:.1},"y":{ty:.1}}}]"#);
+    let r_open = run_client("images-edit-open", "1200x800", Some("s1"), Some(&open), "2.0");
+    assert!(r_open.keyed("image-edit-body"), "editor dialog did not open; texts={:?}", r_open.texts());
+    assert!(r_open.keyed("image-edit-picture"), "editor canvas missing");
+    let pic = rect(&r_open, "image-edit-picture");
+    let sx = pic[0] + pic[2] * 0.2;
+    let sy = pic[1] + pic[3] * 0.5;
+    let dx = pic[2] * 0.6;
+    let dy = pic[3] * 0.1;
+
+    let drawn_script = format!(
+        r#"[{{"t":1.3,"type":"tap","x":{tx:.1},"y":{ty:.1}}},{{"t":1.8,"type":"drag","x":{sx:.1},"y":{sy:.1},"dx":{dx:.1},"dy":{dy:.1},"dur":0.25}}]"#
+    );
+    let r_drawn = run_client("images-edit-drawn", "1200x800", Some("s1"), Some(&drawn_script), "2.5");
+    assert!(r_drawn.keyed("image-edit-body"), "editor should stay open after drawing");
+    let r_light_open = run_client("images-edit-light-open", "1200x800", Some("s1"), Some(&open), "2.0");
+    assert!(r_light_open.keyed("image-edit-body"), "light editor dialog did not open");
+    let r_light_drawn = run_client("images-edit-light-drawn", "1200x800", Some("s1"), Some(&drawn_script), "2.5");
+    assert!(r_light_drawn.keyed("image-edit-body"), "light editor should stay open after drawing");
+
+    let save_and_send = format!(
+        r#"[{{"t":1.3,"type":"tap","x":{tx:.1},"y":{ty:.1}}},{{"t":1.8,"type":"drag","x":{sx:.1},"y":{sy:.1},"dx":{dx:.1},"dy":{dy:.1},"dur":0.25}},{{"t":2.4,"type":"tap","key":"image-edit-done"}},{{"t":2.9,"type":"tap","key":"send"}}]"#
+    );
+    let r_sent = run_client("images-edit-send", "1200x800", Some("s1"), Some(&save_and_send), "3.5");
+    assert!(!r_sent.keyed("image-edit-body"), "editor should close on Done");
+    let body = r_sent.log.iter().find_map(|l| l.strip_prefix("PROMPT_BODY ")).expect("prompt body");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    let images = body["images"].as_array().expect("images array");
+    assert_eq!(images[0]["name"], "Image A");
+    let sent_url = images[0]["data_url"].as_str().expect("sent data_url");
+    let orig_bytes = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
+    let orig_url = format!("data:image/png;base64,{}", nexus_rune::compose::base64(orig_bytes));
+    assert_ne!(sent_url, orig_url, "sent data_url should reflect the drawn strokes");
+    assert!(sent_url.starts_with("data:image/png;base64,"), "expected PNG data URL: {sent_url}");
 }

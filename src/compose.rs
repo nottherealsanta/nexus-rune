@@ -51,7 +51,10 @@ fn reduced_motion(s: &State) -> bool {
 pub fn poll_dictation_fx(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     #[cfg(debug_assertions)]
     if s.dictation_fx.fixture_images > 0 && s.model.view.is_some() {
-        for _ in 0..std::mem::take(&mut s.dictation_fx.fixture_images) { add_image(s, String::new(), "image/png", &[0x89, b'P', b'N', b'G']); }
+        let png = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
+        for _ in 0..std::mem::take(&mut s.dictation_fx.fixture_images) {
+            add_image(s, String::new(), "image/png", png);
+        }
     }
     #[cfg(debug_assertions)]
     if s.dictation_fx.fixture_decode_pending && s.model.view.is_some() {
@@ -1030,9 +1033,10 @@ pub fn attachments(s: &State, t: &Tokens) -> Option<El> {
     for img in &s.images {
         let id = img.id.clone();
         let tile = col().key(img.id.clone()).w(72.0).gap(3.0);
-        let mut thumb = el().w_full().h(56.0).radius(3.0).border(1.0, t.border).fill(t.panel);
+        let mut thumb = el().key(format!("thumb-{}", img.id)).w_full().h(56.0).radius(3.0).border(1.0, t.border).fill(t.panel);
         if let Some(preview) = &img.preview { thumb = thumb.pixels_fit(preview.pixels(), rune::SurfaceFit::Fill); }
-        thumb = thumb.child(el().key("remove").size(20.0, 20.0).radius(3.0).center().role("button").label("Remove image")
+        thumb = thumb.role("button").label(format!("Mark up {}", img.name)).on_press({ let id = id.clone(); move |s: &mut State| crate::image_edit::open_for(s, &id) });
+        thumb = thumb.child(el().key("remove").pin(None, Some(2.0), Some(2.0), None).size(20.0, 20.0).radius(3.0).center().role("button").label("Remove image")
             .fill(t.raised).hover_fill(t.hover)
             .child(icon(&ic::X, 11.0).color(t.muted))
             .on_press({ let id = id.clone(); move |s: &mut State| remove_image(s, &id) }));
