@@ -164,7 +164,7 @@ fn term(s: &State, t: &str) -> bool {
             || crate::alerts::banners(s).iter().any(|b| b.dismissible),
         "dialog.open" => s.confirm.is_some() || s.alerts.detail.is_some() || s.retry_detail.is_some(),
         "view.settings" => s.centre == Centre::Settings,
-        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.context_detail.is_some() || s.learn.is_some() || s.btw.is_some() || s.automations.open,
+        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.learn.is_some() || s.btw.is_some() || s.automations.open,
         "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
         "layout.tab_active" => s.layout.focused().active.is_some(),
@@ -1119,7 +1119,7 @@ mod tests {
         s.model.sessions.insert("s1".into(), session("s1"));
         s.model.sessions.insert("s2".into(), session("s2"));
         s.model.select(Some("s1".into()));
-        let question = |id: &str, sid: &str| crate::model::Question { id: id.into(), session_id: sid.into(), items: Vec::new() };
+        let question = |id: &str, sid: &str| crate::model::Question { id: id.into(), session_id: sid.into(), call_id: String::new(), items: Vec::new() };
         s.model.questions.insert("q1".into(), question("q1", "s2"));
         assert!(!question_locked(&s), "a question in another tree does not lock this composer");
         assert_eq!(other_waits(&s), ["s2"], "the other waiting session is reachable");

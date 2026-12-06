@@ -580,16 +580,22 @@ fn empty_state(s: &State, t: &Tokens) -> El {
 
 fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     match r {
-        Row::User { text: body, pasted, images, .. } => {
+        Row::User { text: body, pasted, inline, images, .. } => {
             let mut content = col().gap(6.0).max_w((w * 0.84).max(200.0));
             if !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
             if !pasted.is_empty() {
                 let mut chips = row().gap(6.0).flex_wrap();
                 for (i, c) in pasted.iter().enumerate() {
-                    chips = chips.child(el().key(format!("chip{i}")).px(8.0).py(2.0).radius(6.0).fill(t.panel).child(text(c.clone()).font(MONO).color(t.text)));
+                    let title = "Pasted text".to_owned();
+                    let detail = c.text.clone();
+                    chips = chips.child(el().key(format!("chip{i}")).px(8.0).py(2.0).radius(6.0).fill(t.panel)
+                        .hover_fill(t.hover).role("button").label(format!("Open pasted text, {}", c.marker))
+                        .child(text(c.marker.clone()).font(MONO).color(t.text))
+                        .on_press(move |s: &mut State| s.text_detail = Some(crate::app::TextDetail { title: title.clone(), detail: detail.clone() })));
                 }
                 content = content.child(chips);
             }
+            let _ = inline;
             if !body.is_empty() { content = content.child(text(body.clone()).font(s_prose()).color(t.text).wrap().selectable(true)); }
             row().w_full().pt(10.0).justify_end().child(el().px(14.0).py(10.0).radius(16.0).fill(t.raised).child(content))
         }

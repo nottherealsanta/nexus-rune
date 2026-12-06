@@ -10,7 +10,7 @@ use crate::app::State;
 use crate::model::{ImagePart, Part};
 use crate::net::{self, StreamMsg};
 use crate::theme::Tokens;
-use crate::ui::{BASE, META};
+use crate::ui::META;
 
 const LIMIT: usize = 16 * 1024 * 1024;
 
@@ -93,10 +93,16 @@ pub fn thumbnails(s: &State, images: &[ImagePart], t: &Tokens) -> El {
 
 pub fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let Some((id, name)) = &s.timeline_images.preview else { return };
+    let t = crate::theme::tokens(s.dark.unwrap_or(true));
     let mut image = if s.is_phone() { el().size(300.0, 300.0) } else { el().size(560.0, 440.0) };
     if let Some(pixels) = s.timeline_images.loaded.get(id) { image = image.pixels_fit(pixels.pixels(), rune::SurfaceFit::Fit); }
+    let footer = row().w_full().gap(12.0).center_y()
+        .child(text("esc close").font(META).color(t.muted).grow(1.0))
+        .child(rune_kit::Button::new("Close").variant(rune_kit::ButtonVariant::Ghost).control_size(rune_kit::ControlSize::Small)
+            .on_press(|s: &mut State| s.timeline_images.preview = None).build(k).key("image-preview-close"));
     rune_kit::Dialog::new("image-preview", name.clone()).open(true).width(if s.is_phone() { 340.0 } else { 620.0 }).fit()
         .on_close(|s: &mut State| s.timeline_images.preview = None)
-        .child(col().w_full().items_center().child(image).child(text(name.clone()).font(BASE)))
+        .child(col().w_full().items_center().padding(8.0).radius(4.0).fill(t.card).child(image))
+        .footer(footer)
         .build(k, layer);
 }

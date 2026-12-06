@@ -10,7 +10,7 @@ use crate::fmt;
 use crate::model::{ImagePart, Message, Model, Part, Turn, View};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ToolState { Running, Done, Error }
+pub enum ToolState { Running, Waiting, Denied, Done, Error }
 
 #[derive(Debug)]
 pub struct ToolItem<'a> {
@@ -22,6 +22,9 @@ pub struct ToolItem<'a> {
     pub output: Option<&'a str>,
     pub diff: Option<&'a str>,
     pub media: &'a [ImagePart],
+    pub sidechain: Option<&'a Value>,
+    pub duration: Option<f64>,
+    pub fork_id: Option<String>,
     /// Still arriving on the stream (not a stored message yet).
     pub live: bool,
 }
@@ -50,14 +53,37 @@ pub enum Tone { Error, Warning, Info }
 #[derive(Clone, Copy, Debug, PartialEq, Hash)]
 pub enum ChildState { Running, Waiting, Done, Failed, Idle }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct PasteChip {
+    pub marker: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineSegment {
+    pub text: String,
+    pub label: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubagentNotice {
+    pub session_id: String,
+    pub agent: String,
+    pub title: String,
+    pub model: String,
+    pub duration: String,
+    pub state: String,
+    pub known: bool,
+}
+
 #[derive(Debug)]
 pub enum Row<'a> {
     /// A user message. `turn` is its turn's fold key; `folded` carries the folded row's summary.
-    User { key: &'a str, text: String, pasted: Vec<String>, images: Vec<ImagePart>, meta: String, turn: String, folded: Option<String> },
-    Notice { key: &'a str, text: &'a str },
+    User { key: &'a str, text: String, pasted: Vec<PasteChip>, inline: Vec<InlineSegment>, images: Vec<ImagePart>, meta: String, turn: String, folded: Option<String> },
+    Notice { key: &'a str, text: &'a str, subagent: Option<SubagentNotice> },
     Text { key: String, text: &'a str, live: bool },
     Thought(Thought<'a>),
-    Activity { key: String, items: Vec<Item<'a>>, running: bool, live: bool, summary: String },
+    Activity { key: String, items: Vec<Item<'a>>, running: bool, waiting: bool, live: bool, summary: String, diff: Option<(usize, usize)>, denied: usize },
     /// A sub agent the turn started or messaged (`session`, `message_session`).
     Child { key: String, child: Option<String>, agent: String, title: String, state: ChildState, background: bool, stale: bool, meta: String, outcome: String },
     /// A continued session's first user message: the handoff summary it starts from.
@@ -161,19 +187,96 @@ pub fn copy_turn(messages: &[Message]) -> (String, String) {
     (copy, sections.join("\n\n"))
 }
 
-/// A user message's text, and its attachments as chips: paste markers and image names.
-fn user_text(m: &Message) -> (String, Vec<String>) {
+const DECLINED: &str = "the user declined this tool call";
+
+/// `[Image A]` synthetic label inserted immediately before an image part when no labelled chip is present.
+fn is_image_placeholder(p: &Part, next: Option<&Part>, labelled: bool) -> bool {
+    if labelled { return false; }
+    let Part::Text { text, .. } = p else { return false };
+    let Some(rest) = text.strip_prefix("[Image ") else { return false };
+    let Some(letter) = rest.strip_suffix(']') else { return false };
+    letter.len() == 1 && letter.chars().all(|c| c.is_ascii_uppercase()) && matches!(next, Some(Part::Image { .. }))
+}
+
+/// A user message's text, its collapsed pastes (with full text for opening), and inline segments
+/// (plain text or labelled collapsed chips such as browser pins/regions).
+fn user_parts(m: &Message) -> (String, Vec<PasteChip>, Vec<InlineSegment>) {
+    let labelled = m.parts.iter().any(|p| matches!(p, Part::Text { collapsed: true, label: Some(_), .. }));
     let mut text = String::new();
     let mut chips = Vec::new();
-    for p in &m.parts {
+    let mut inline: Vec<InlineSegment> = Vec::new();
+    for (i, p) in m.parts.iter().enumerate() {
         match p {
-            Part::Text { text: t, collapsed: true } => chips.push(crate::compose::paste_label(t)),
-            Part::Text { text: t, .. } => { if !text.is_empty() { text.push('\n'); } text.push_str(t); }
-            Part::Image { .. } => {},
+            Part::Text { text: t, collapsed: true, label: None } => {
+                chips.push(PasteChip { marker: crate::compose::paste_label(t), text: t.clone() });
+            }
+            Part::Text { text: t, collapsed: true, label: Some(lbl) } => {
+                text.push('[');
+                text.push_str(lbl);
+                text.push(']');
+                inline.push(InlineSegment { text: t.clone(), label: Some(lbl.clone()) });
+            }
+            Part::Text { text: t, .. } => {
+                if is_image_placeholder(p, m.parts.get(i + 1), labelled) { continue; }
+                text.push_str(t);
+                inline.push(InlineSegment { text: t.clone(), label: None });
+            }
             _ => {}
         }
     }
-    (text, chips)
+    (text, chips, inline)
+}
+
+fn user_text(m: &Message) -> String {
+    user_parts(m).0
+}
+
+pub fn parse_subagent_notice(text: &str) -> Option<(String, String, String)> {
+    let body = text.strip_prefix("[Notification: sub agent finished]")?;
+    let line = body.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let rest = line.strip_prefix("Sub agent ")?;
+    let (session_id, rest) = rest.split_once(" (")?;
+    let (label, outcome) = rest.split_once(") ")?;
+    let state = if outcome.starts_with("finished") {
+        "finished"
+    } else if outcome.starts_with("failed") {
+        "failed"
+    } else if outcome.starts_with("was interrupted by the user") {
+        "interrupted"
+    } else {
+        return None;
+    };
+    let agent = label.strip_prefix("agent ").unwrap_or(label);
+    Some((session_id.to_owned(), agent.to_owned(), state.to_owned()))
+}
+
+pub fn subagent_notice_of(model: &Model, m: &Message, text: &str) -> Option<SubagentNotice> {
+    let meta = m.notices.iter().find(|n| n.get("kind").and_then(Value::as_str) == Some("subagent"));
+    let parsed = if meta.is_some() { None } else { parse_subagent_notice(text) };
+    if meta.is_none() && parsed.is_none() { return None; }
+    let session_id = meta.and_then(|n| n.get("session_id").and_then(Value::as_str)).map(str::to_owned)
+        .or_else(|| parsed.as_ref().map(|p| p.0.clone())).unwrap_or_default();
+    let agent = meta.and_then(|n| n.get("agent").and_then(Value::as_str)).map(str::to_owned)
+        .or_else(|| parsed.as_ref().map(|p| p.1.clone())).unwrap_or_default();
+    let state = meta.and_then(|n| n.get("state").and_then(Value::as_str)).map(str::to_owned)
+        .or_else(|| parsed.as_ref().map(|p| p.2.clone())).unwrap_or_default();
+    let child = model.sessions.get(&session_id);
+    let title = meta.and_then(|n| n.get("title").and_then(Value::as_str)).filter(|s| !s.is_empty()).map(str::to_owned)
+        .or_else(|| child.map(|c| c.title.clone())).unwrap_or_default();
+    let model_id = meta.and_then(|n| n.get("model").and_then(Value::as_str)).filter(|s| !s.is_empty()).map(str::to_owned)
+        .or_else(|| child.map(|c| c.model.clone())).unwrap_or_default();
+    let effort = meta.and_then(|n| n.get("effort").and_then(Value::as_str)).filter(|s| !s.is_empty()).map(str::to_owned)
+        .or_else(|| child.map(|c| c.effort.clone())).unwrap_or_default();
+    let model_ref = if !effort.is_empty() && effort != "default" && effort != "none" && !model_id.is_empty() {
+        format!("{model_id}/{effort}")
+    } else {
+        model_id
+    };
+    let duration = meta.and_then(|n| n.get("duration").and_then(Value::as_f64))
+        .or_else(|| child.map(|c| (c.updated - c.created).max(0.0)))
+        .map(fmt::duration)
+        .unwrap_or_default();
+    Some(SubagentNotice { session_id, agent, title, model: model_ref, duration, state, known: child.is_some() })
 }
 
 /// Count nouns in first-seen order; edits count the files they touch.
@@ -305,17 +408,27 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
     let sid = v.session_id.as_str();
     let busy = model.busy(sid);
     let msgs = &v.messages;
-    let mut results: HashMap<&str, (&str, bool, Option<&str>, &[ImagePart])> = HashMap::new();
+    let mut results: HashMap<&str, (&str, bool, Option<&str>, &[ImagePart], Option<&Value>)> = HashMap::new();
     for m in msgs {
         for p in &m.parts {
-            if let Part::ToolResult { call_id, output, is_error, diff, media } = p { results.insert(call_id.as_str(), (output, *is_error, diff.as_deref(), media)); }
+            if let Part::ToolResult { call_id, output, is_error, diff, media, sidechain } = p {
+                results.insert(call_id.as_str(), (output, *is_error, diff.as_deref(), media, sidechain.as_ref()));
+            }
         }
     }
+    let mut traces: HashMap<&str, &crate::model::ToolTrace> = HashMap::new();
+    for t in &v.turns {
+        for tr in &t.tools { traces.insert(tr.call_id.as_str(), tr); }
+    }
+    for (cid, tr) in &v.live_tools { traces.insert(cid.as_str(), tr); }
+    let waiting_calls: HashSet<&str> = model.approvals.values().filter_map(|a| (!a.call_id.is_empty()).then_some(a.call_id.as_str()))
+        .chain(model.questions.values().filter_map(|q| (!q.call_id.is_empty()).then_some(q.call_id.as_str())))
+        .collect();
     // Turn starts: user messages that are not notices, handoffs or steers inside a turn.
     let mut starts = Vec::new();
     for (i, m) in msgs.iter().enumerate() {
         if m.role != "user" { continue; }
-        let (text, _) = user_text(m);
+        let text = user_text(m);
         let d = m.delivery.as_deref();
         if is_notice(&text) || d == Some("handoff") || (d == Some("steer") && !starts.is_empty()) { continue; }
         starts.push(i);
@@ -349,7 +462,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
         }
         match msg.role.as_str() {
             "user" => {
-                let (text, pasted) = user_text(msg);
+                let (text, pasted, inline) = user_parts(msg);
                 if msg.delivery.as_deref() == Some("handoff") {
                     // A continued session opens with its handoff summary inside the turn around it.
                     let (from, summary) = handoff_parts(&text);
@@ -359,7 +472,8 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
                 } else if is_notice(&text) {
                     if !hide {
                         if let Some(Part::Text { text, .. }) = msg.parts.iter().find(|p| matches!(p, Part::Text { .. })) {
-                            flat.push(Row::Notice { key: &msg.id, text });
+                            let subagent = subagent_notice_of(model, msg, text);
+                            flat.push(Row::Notice { key: &msg.id, text, subagent });
                         }
                     }
                 } else {
@@ -382,7 +496,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
                         format!("{} · {}", s.join(" · "), m.glyph)
                     }).unwrap_or_default());
                     let images = msg.parts.iter().filter_map(|p| match p { Part::Image { name, data_url, artifact, mime } => Some(ImagePart { name: name.clone(), data_url: data_url.clone(), artifact: artifact.clone(), mime: mime.clone() }), _ => None }).collect();
-                    flat.push(Row::User { key: &msg.id, text, pasted, images, meta: meta.join(" · "), turn, folded: summary });
+                    flat.push(Row::User { key: &msg.id, text, pasted, inline, images, meta: meta.join(" · "), turn, folded: summary });
                 }
             }
             "assistant" if !hide => {
@@ -396,16 +510,34 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
                         }
                         Part::ToolCall { id, name, arguments } => {
                             let res = results.get(id.as_str());
-                            let state = match res {
-                                Some((_, true, _, _)) => ToolState::Error,
-                                Some(_) => ToolState::Done,
-                                None if busy => ToolState::Running,
-                                None => ToolState::Done,
+                            let tr = traces.get(id.as_str()).copied();
+                            let is_denied = v.denied_calls.contains(id.as_str())
+                                || res.is_some_and(|r| r.1 && r.0 == DECLINED);
+                            let state = if waiting_calls.contains(id.as_str()) {
+                                ToolState::Waiting
+                            } else if is_denied {
+                                ToolState::Denied
+                            } else if res.is_some_and(|r| r.1) || tr.is_some_and(|t| t.is_error) {
+                                ToolState::Error
+                            } else if res.is_some() || tr.is_some_and(|t| t.finished.is_some()) || !busy {
+                                ToolState::Done
+                            } else {
+                                ToolState::Running
                             };
+                            let duration = tr.and_then(|t| {
+                                let s = t.started?;
+                                let e = t.finished?;
+                                let d = (e - s).max(0.0);
+                                (name == "bash" && d >= 1.0).then_some(d)
+                            });
+                            let fork_id = (name == "fork")
+                                .then(|| model.sessions.values().find(|s| s.parent_id.as_deref() == Some(sid) && s.parent_call_id == *id).map(|s| s.id.clone()))
+                                .flatten();
                             flat.push(Row::Activity { key: format!("tool:{id}"), items: vec![Item::Tool(ToolItem {
                                 key: format!("tool:{id}"), id, name, args: arguments, state,
-                                output: res.map(|r| r.0), diff: res.and_then(|r| r.2), media: res.map_or(&[], |r| r.3), live: false,
-                            })], running: false, live: false, summary: String::new() });
+                                output: res.map(|r| r.0), diff: res.and_then(|r| r.2), media: res.map_or(&[], |r| r.3),
+                                sidechain: res.and_then(|r| r.4), duration, fork_id, live: false,
+                            })], running: false, waiting: false, live: false, summary: String::new(), diff: None, denied: 0 });
                         }
                         _ => {}
                     }
@@ -433,9 +565,11 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
         }
         if !st.text.is_empty() { flat.push(Row::Text { key: format!("stream-t:{sid}"), text: &st.text, live: true }); }
         for (id, name, args) in &st.tools {
+            let state = if waiting_calls.contains(id.as_str()) { ToolState::Waiting } else { ToolState::Running };
             flat.push(Row::Activity { key: format!("tool:{id}"), items: vec![Item::Tool(ToolItem {
-                key: format!("tool:{id}"), id, name, args, state: ToolState::Running, output: None, diff: None, media: &[], live: true,
-            })], running: true, live: true, summary: String::new() });
+                key: format!("tool:{id}"), id, name, args, state, output: None, diff: None, media: &[],
+                sidechain: None, duration: None, fork_id: None, live: true,
+            })], running: true, waiting: state == ToolState::Waiting, live: true, summary: String::new(), diff: None, denied: 0 });
         }
     }
     if let Some((k, m)) = &v.live_error {
@@ -527,6 +661,49 @@ fn child_row<'a>(
     }
 }
 
+fn detail_lines_count(value: &str) -> usize {
+    let mut n = value.split('\n').count();
+    if value.ends_with('\n') && n > 0 { n -= 1; }
+    n
+}
+
+/// Added and removed line counts for an edit/patch/write tool (shared by activity group totals and tool summaries).
+pub fn diff_counts(name: &str, args: &str, diff: Option<&str>) -> Option<(usize, usize)> {
+    if let Some(d) = diff {
+        let (mut add, mut del) = (0, 0);
+        for line in d.lines() {
+            if line.starts_with('+') && !line.starts_with("+++") { add += 1; }
+            else if line.starts_with('-') && !line.starts_with("---") { del += 1; }
+        }
+        return Some((add, del));
+    }
+    let v: Value = serde_json::from_str(args).ok()?;
+    if let Some(lines) = v.get("lines").and_then(Value::as_array) {
+        let mut add = 0;
+        let mut del = 0;
+        for r in lines {
+            add += detail_lines_count(r.get("text").and_then(Value::as_str).unwrap_or_default());
+            let (start, end) = (r.get("start").and_then(Value::as_i64).unwrap_or(0), r.get("end").and_then(Value::as_i64).unwrap_or(0));
+            del += (end - start + 1).max(0) as usize;
+        }
+        return Some((add, del));
+    }
+    if let Some(patch) = v.get("patch").and_then(Value::as_str) {
+        let (mut add, mut del) = (0, 0);
+        for line in patch.lines() {
+            if line.starts_with('+') && !line.starts_with("+++") { add += 1; }
+            else if line.starts_with('-') && !line.starts_with("---") { del += 1; }
+        }
+        return Some((add, del));
+    }
+    if name == "write" {
+        return Some((detail_lines_count(v.get("content").and_then(Value::as_str).unwrap_or_default()), 0));
+    }
+    let old = v.get("old_string").or_else(|| v.get("old")).and_then(Value::as_str).unwrap_or_default();
+    let new = v.get("new_string").or_else(|| v.get("new")).and_then(Value::as_str).unwrap_or_default();
+    if old.is_empty() && new.is_empty() { None } else { Some((detail_lines_count(new), detail_lines_count(old))) }
+}
+
 /// Runs of tool calls and thoughts become one activity row; a run of only thoughts stays as thought rows.
 fn group(flat: Vec<Row<'_>>, busy: bool) -> Vec<Row<'_>> {
     let mut out = Vec::new();
@@ -537,13 +714,38 @@ fn group(flat: Vec<Row<'_>>, busy: bool) -> Vec<Row<'_>> {
             out.extend(items.drain(..).map(|i| match i { Item::Thought(t) => Row::Thought(t), Item::Tool(_) => unreachable!() }));
             return;
         }
+        let waiting = items.iter().any(|i| matches!(i, Item::Tool(t) if t.state == ToolState::Waiting));
         let running = running_tail || items.iter().any(|i| match i {
             Item::Thought(t) => t.running,
-            Item::Tool(t) => t.state == ToolState::Running,
+            Item::Tool(t) => t.state == ToolState::Running || t.state == ToolState::Waiting,
         });
         let summary = if running { "Working".to_owned() } else { activity_summary(items) };
         let live = items.iter().any(Item::live);
-        out.push(Row::Activity { key: format!("group:{}", items[0].key()), items: std::mem::take(items), running, live, summary });
+        let denied = items.iter().filter(|i| matches!(i, Item::Tool(t) if t.state == ToolState::Denied)).count();
+        let mut has_diff = false;
+        let (mut add, mut del) = (0usize, 0usize);
+        for item in items.iter() {
+            if let Item::Tool(t) = item
+                && matches!(t.name, "edit" | "patch" | "write")
+                && !matches!(t.state, ToolState::Error | ToolState::Denied)
+                && let Some((a, d)) = diff_counts(t.name, t.args, t.diff)
+            {
+                add += a;
+                del += d;
+                has_diff = true;
+            }
+        }
+        let diff = has_diff.then_some((add, del));
+        out.push(Row::Activity {
+            key: format!("group:{}", items[0].key()),
+            items: std::mem::take(items),
+            running,
+            waiting,
+            live,
+            summary,
+            diff,
+            denied,
+        });
     }
     for row in flat {
         match row {
@@ -740,12 +942,12 @@ mod tests {
     fn copy_turn_writes_the_reply_and_the_whole_turn_with_fenced_tools() {
         let msgs = vec![
             Message { id: "u1".into(), seq: 1, role: "user".into(), origin: None, delivery: None, created: 1.0,
-                parts: vec![Part::Text { text: "do it".into(), collapsed: false }] },
+                parts: vec![Part::Text { text: "do it".into(), collapsed: false, label: None }], notices: Vec::new() },
             Message { id: "a1".into(), seq: 2, role: "assistant".into(), origin: None, delivery: None, created: 2.0,
-                parts: vec![Part::Text { text: "the reply".into(), collapsed: false },
-                    Part::ToolCall { id: "c1".into(), name: "bash".into(), arguments: "{\"command\":\"ls\"}".into() }] },
+                parts: vec![Part::Text { text: "the reply".into(), collapsed: false, label: None },
+                    Part::ToolCall { id: "c1".into(), name: "bash".into(), arguments: "{\"command\":\"ls\"}".into() }], notices: Vec::new() },
             Message { id: "t1".into(), seq: 3, role: "tool".into(), origin: None, delivery: None, created: 3.0,
-                parts: vec![Part::ToolResult { call_id: "c1".into(), output: "a.txt".into(), is_error: false, diff: None, media: Vec::new() }] },
+                parts: vec![Part::ToolResult { call_id: "c1".into(), output: "a.txt".into(), is_error: false, diff: None, media: Vec::new(), sidechain: None }], notices: Vec::new() },
         ];
         let (copy, all) = copy_turn(&msgs);
         assert_eq!(copy, "the reply");
@@ -835,5 +1037,133 @@ mod subagent_tests {
         assert_eq!(children[2], ("child:call_done", ChildState::Done, false, "gpt-6.1-terra · 3.5s", ""));
         assert_eq!(children[3], ("child:call_fail_429", ChildState::Failed, false, "gpt-6.1-terra · 1.2s", "failed anthropic: HTTP 429."));
         assert_eq!(children[4], ("child:call_fail_status", ChildState::Failed, true, "gpt-6.1-terra · 5.0s", "failed"));
+    }
+}
+
+#[cfg(test)]
+mod timeline_parity_tests {
+    use super::*;
+    use crate::model::Model;
+    use serde_json::json;
+
+    #[test]
+    fn user_parts_collects_pasted_markers_and_inline_labelled_chips() {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({"watermark": {"generation": "g", "head": 1}, "projects": [], "sessions": [{"id": "s", "project_id": "p"}], "running": [], "approvals": [], "questions": []}));
+        m.select(Some("s".into()));
+        m.apply_history("s", &json!({
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 10.0, "parts": [
+                    {"type": "text", "text": "Look at ", "collapsed": false},
+                    {"type": "text", "text": "pasted-body-here", "collapsed": true},
+                    {"type": "text", "text": "[element 1: button]", "collapsed": true, "label": "element: button"}
+                ]}
+            ],
+            "turns": []
+        }));
+        let v = m.view.as_ref().unwrap();
+        let rows = build(&m, v, &|r| r.to_owned(), &HashSet::new(), "24h");
+        let Row::User { text, pasted, inline, .. } = &rows[0] else { panic!("{rows:?}") };
+        assert_eq!(text, "Look at [element: button]");
+        assert_eq!(pasted.len(), 1);
+        assert_eq!(pasted[0].text, "pasted-body-here");
+        assert!(pasted[0].marker.starts_with("[Pasted "));
+        assert_eq!(inline.len(), 2);
+        assert_eq!(inline[1].label.as_deref(), Some("element: button"));
+        assert_eq!(inline[1].text, "[element 1: button]");
+    }
+
+    #[test]
+    fn subagent_notice_parses_structured_metadata_and_legacy_text() {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [],
+            "sessions": [
+                {"id": "s", "project_id": "p"},
+                {"id": "c1", "project_id": "p", "parent_id": "s", "title": "Inspect parser", "model": "anthropic/claude-opus", "effort": "high", "created": 10.0, "updated": 15.0}
+            ],
+            "running": [], "approvals": [], "questions": []
+        }));
+        m.select(Some("s".into()));
+        m.apply_history("s", &json!({
+            "messages": [
+                {"id": "n1", "seq": 1, "role": "user", "created": 16.0,
+                 "parts": [{"type": "text", "text": "[Notification: sub agent finished]\nSub agent c1 (agent build) finished."}],
+                 "notices": [{"kind": "subagent", "session_id": "c1", "agent": "build", "state": "finished", "title": "Inspect parser", "duration": 5.2}]},
+                {"id": "n2", "seq": 2, "role": "user", "created": 17.0,
+                 "parts": [{"type": "text", "text": "[Notification: sub agent finished]\nSub agent c_gone (agent quick) failed: boom"}]}
+            ],
+            "turns": []
+        }));
+        let v = m.view.as_ref().unwrap();
+        let rows = build(&m, v, &|r| r.to_owned(), &HashSet::new(), "24h");
+        let Row::Notice { subagent: Some(s1), .. } = &rows[0] else { panic!() };
+        assert_eq!(s1.session_id, "c1");
+        assert_eq!(s1.agent, "build");
+        assert_eq!(s1.title, "Inspect parser");
+        assert_eq!(s1.duration, "5.2s");
+        assert!(s1.known);
+        let Row::Notice { subagent: Some(s2), .. } = &rows[1] else { panic!() };
+        assert_eq!(s2.session_id, "c_gone");
+        assert_eq!(s2.state, "failed");
+        assert!(!s2.known);
+    }
+
+    #[test]
+    fn tool_states_waiting_denied_duration_fork_sidechain_and_group_totals() {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [],
+            "sessions": [
+                {"id": "s", "project_id": "p", "status": "busy"},
+                {"id": "f1", "project_id": "p", "parent_id": "s", "parent_call_id": "c_fork"}
+            ],
+            "running": [{"session_id": "s"}],
+            "approvals": [{"id": "ap1", "session_id": "s", "call_id": "c_wait", "tool": "bash", "args": {}}],
+            "questions": []
+        }));
+        m.select(Some("s".into()));
+        m.apply_history("s", &json!({
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "parts": [{"type": "text", "text": "go"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "created": 2.0, "parts": [
+                    {"type": "tool_call", "id": "c_wait", "name": "bash", "arguments": "{\"command\":\"rm -rf\"}"},
+                    {"type": "tool_call", "id": "c_deny", "name": "bash", "arguments": "{\"command\":\"ls\"}"},
+                    {"type": "tool_call", "id": "c_edit", "name": "edit", "arguments": "{\"path\":\"a.rs\",\"old_string\":\"a\",\"new_string\":\"b\\nc\"}"},
+                    {"type": "tool_call", "id": "c_bash", "name": "bash", "arguments": "{\"command\":\"sleep 2\"}"},
+                    {"type": "tool_call", "id": "c_fork", "name": "fork", "arguments": "{\"prompt\":\"check\"}"},
+                    {"type": "tool_call", "id": "c_side", "name": "Agent", "arguments": "{}"}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "created": 5.0, "parts": [
+                    {"type": "tool_result", "call_id": "c_deny", "output": "the user declined this tool call", "is_error": true},
+                    {"type": "tool_result", "call_id": "c_edit", "output": "ok", "is_error": false},
+                    {"type": "tool_result", "call_id": "c_bash", "output": "ok", "is_error": false},
+                    {"type": "tool_result", "call_id": "c_fork", "output": "done", "is_error": false},
+                    {"type": "tool_result", "call_id": "c_side", "output": "done", "is_error": false,
+                     "raw": {"sidechain": {"agent_type": "Explore", "finished": true, "entries": [{"kind": "tool", "name": "Read", "input": "a.rs"}]}}}
+                ]}
+            ],
+            "turns": [{"id": "t1", "status": "running", "started": 1.0, "start_seq": 1, "requests": [], "tools": [
+                {"call_id": "c_bash", "name": "bash", "state": "done", "started": 2.0, "finished": 4.5, "is_error": false}
+            ]}]
+        }));
+        let v = m.view.as_ref().unwrap();
+        let rows = build(&m, v, &|r| r.to_owned(), &HashSet::new(), "24h");
+        let Row::Activity { items, waiting, diff, denied, .. } = &rows[1] else { panic!("{rows:?}") };
+        assert!(*waiting);
+        assert_eq!(*denied, 1);
+        assert_eq!(*diff, Some((2, 1)));
+        let Item::Tool(t_wait) = &items[0] else { panic!() };
+        assert_eq!(t_wait.state, ToolState::Waiting);
+        let Item::Tool(t_deny) = &items[1] else { panic!() };
+        assert_eq!(t_deny.state, ToolState::Denied);
+        let Item::Tool(t_bash) = &items[3] else { panic!() };
+        assert_eq!(t_bash.duration, Some(2.5));
+        let Item::Tool(t_fork) = &items[4] else { panic!() };
+        assert_eq!(t_fork.fork_id.as_deref(), Some("f1"));
+        let Item::Tool(t_side) = &items[5] else { panic!() };
+        assert!(t_side.sidechain.is_some());
     }
 }

@@ -810,7 +810,7 @@ mod tests {
     use crate::rows::ToolItem;
 
     fn approval(tool: &str, args: Value, reason: Option<&str>) -> Approval {
-        Approval { id: "a".into(), session_id: "s".into(), tool: tool.into(), title: None, reason: reason.map(str::to_owned), args, grantable: true }
+        Approval { id: "a".into(), session_id: "s".into(), call_id: String::new(), tool: tool.into(), title: None, reason: reason.map(str::to_owned), args, grantable: true }
     }
 
     #[test]
@@ -924,7 +924,7 @@ mod tests {
     }
 
     fn tool<'a>(name: &'a str, diff: Option<&'a str>) -> Item<'a> {
-        Item::Tool(ToolItem { key: "k".into(), id: "i", name, args: "{}", state: rows::ToolState::Done, output: None, diff, media: &[], live: false })
+        Item::Tool(ToolItem { key: "k".into(), id: "i", name, args: "{}", state: rows::ToolState::Done, output: None, diff, media: &[], sidechain: None, duration: None, fork_id: None, live: false })
     }
 
     #[test]
@@ -938,7 +938,7 @@ mod tests {
         assert_eq!(group_summary(&items, true, false).word, "Working");
         let failed = [
             tool("bash", None),
-            Item::Tool(ToolItem { key: "k2".into(), id: "i2", name: "read", args: "{}", state: rows::ToolState::Error, output: None, diff: None, media: &[], live: false }),
+            Item::Tool(ToolItem { key: "k2".into(), id: "i2", name: "read", args: "{}", state: rows::ToolState::Error, output: None, diff: None, media: &[], sidechain: None, duration: None, fork_id: None, live: false }),
         ];
         let fg = group_summary(&failed, false, false);
         assert_eq!(fg.counts, "1 command, 1 read");
@@ -950,12 +950,12 @@ mod tests {
         let t = Row::Thought(rows::Thought { key: "t".into(), text: "x", running: false });
         assert!(!keeps(&t));
         assert!(!keeps(&Row::Footer { key: "f".into(), text: "x".into(), copy: String::new(), copy_all: String::new() }));
-        assert!(!keeps(&Row::Notice { key: "n", text: "x" }));
+        assert!(!keeps(&Row::Notice { key: "n", text: "x", subagent: None }));
         assert!(keeps(&Row::Text { key: "a".into(), text: "hi", live: false }));
         assert!(keeps(&Row::Diag { key: "d".into(), text: "x".into(), tone: rows::Tone::Error }));
         assert!(!keeps(&Row::Diag { key: "d".into(), text: "x".into(), tone: rows::Tone::Warning }));
-        assert!(keeps(&Row::Activity { key: "g".into(), items: vec![tool("bash", None)], running: false, live: false, summary: String::new() }));
-        let only_thoughts = Row::Activity { key: "g".into(), items: vec![Item::Thought(rows::Thought { key: "t".into(), text: "x", running: false })], running: false, live: false, summary: String::new() };
+        assert!(keeps(&Row::Activity { key: "g".into(), items: vec![tool("bash", None)], running: false, waiting: false, live: false, summary: String::new(), diff: None, denied: 0 }));
+        let only_thoughts = Row::Activity { key: "g".into(), items: vec![Item::Thought(rows::Thought { key: "t".into(), text: "x", running: false })], running: false, waiting: false, live: false, summary: String::new(), diff: None, denied: 0 };
         assert!(!keeps(&only_thoughts));
         assert!(keeps(&Row::Child { key: "c".into(), child: None, agent: "build".into(), title: String::new(), state: ChildState::Done, background: false, stale: false, meta: String::new(), outcome: String::new() }));
         assert_eq!(child_status(ChildState::Waiting).0, "Needs you");
@@ -963,10 +963,10 @@ mod tests {
     }
 
     fn msg(role: &str, parts: Vec<Part>) -> Message {
-        Message { id: String::new(), seq: 0, role: role.into(), origin: None, delivery: None, created: 0.0, parts }
+        Message { id: String::new(), seq: 0, role: role.into(), origin: None, delivery: None, created: 0.0, parts, notices: Vec::new() }
     }
     fn call(id: &str, name: &str, args: Value) -> Part { Part::ToolCall { id: id.into(), name: name.into(), arguments: args.to_string() } }
-    fn result(id: &str, err: bool) -> Part { Part::ToolResult { call_id: id.into(), output: String::new(), is_error: err, diff: None, media: Vec::new() } }
+    fn result(id: &str, err: bool) -> Part { Part::ToolResult { call_id: id.into(), output: String::new(), is_error: err, diff: None, media: Vec::new(), sidechain: None } }
 
     #[test]
     fn changed_files_come_from_successful_edits_writes_and_patches() {

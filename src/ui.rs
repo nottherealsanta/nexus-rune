@@ -62,7 +62,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut layer = Vec::new();
     let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark, &mut layer).key("rail"));
     if s.left_open { body = body.child(left_sidebar(s, k, t, dark).key("left")); }
-    body = body.child(centre(s, k, t, dark, &mut layer).key("centre"));
+    body = body.child(centre(s, k, t, dark, w, &mut layer).key("centre"));
     if s.right_open { body = body.child(right_sidebar(s, t).key("right")); }
     let base = col().w_full().h_full().fill(t.canvas)
         .child(top_bar(s, t, inset, w).key("top"))
@@ -87,6 +87,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::compose::history_dialog(s, k, t, &mut layer);
     crate::timeline_images::dialog(s, k, &mut layer);
     crate::image_edit::dialog(s, k, t, &mut layer);
+    text_detail_dialog(s, k, t, &mut layer);
+    subagent_done_dialog(s, k, t, &mut layer);
     notifications(s, k, t, &mut layer);
     crate::alerts::toasts_view(s, t, w, &mut layer);
     crate::alerts::dialog(s, k, t, &mut layer);
@@ -555,25 +557,25 @@ fn session_row(s: &State, ses: &Session, selected: bool, k: &Kit, t: &Tokens) ->
 
 // ------------------------------------------------------------------------------------------- centre
 
-fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
+fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, layer: &mut Vec<El>) -> El {
     // The split tree takes the centre's remaining space. Without the grow/min-width wrapper the
     // full-width split panes size against the window and push their right edge past the sidebars.
     col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
-        .child(split_node(s, s.layout.root(), k, t, dark, layer))
+        .child(split_node(s, s.layout.root(), k, t, dark, window_w, layer))
 }
 
 /// One tree node: a group box, or a split rendered as nestable two-pane dividers.
-fn split_node(s: &State, node: &crate::layout::Node, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
+fn split_node(s: &State, node: &crate::layout::Node, k: &Kit, t: &Tokens, dark: bool, window_w: f32, layer: &mut Vec<El>) -> El {
     match node {
-        crate::layout::Node::Group(id) => group_box(s, *id, k, t, dark, layer),
-        crate::layout::Node::Split { id, row, children, ratios } => build_split(s, *id, *row, children, ratios, 0, children.len(), k, t, dark, layer),
+        crate::layout::Node::Group(id) => group_box(s, *id, k, t, dark, window_w, layer),
+        crate::layout::Node::Split { id, row, children, ratios } => build_split(s, *id, *row, children, ratios, 0, children.len(), k, t, dark, window_w, layer),
     }
 }
 
-fn build_split(s: &State, id: u32, row: bool, children: &[crate::layout::Node], ratios: &[f32], lo: usize, hi: usize, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
-    let first = split_node(s, &children[lo], k, t, dark, layer);
+fn build_split(s: &State, id: u32, row: bool, children: &[crate::layout::Node], ratios: &[f32], lo: usize, hi: usize, k: &Kit, t: &Tokens, dark: bool, window_w: f32, layer: &mut Vec<El>) -> El {
+    let first = split_node(s, &children[lo], k, t, dark, window_w, layer);
     if hi - lo == 1 { return first; }
-    let second = build_split(s, id, row, children, ratios, lo + 1, hi, k, t, dark, layer);
+    let second = build_split(s, id, row, children, ratios, lo + 1, hi, k, t, dark, window_w, layer);
     let total: f32 = ratios[lo..hi].iter().sum();
     let ratio = if total > 0.0 { ratios[lo] / total } else { 1.0 / (hi - lo) as f32 };
     let min_first = crate::layout::needed(&children[lo], row);
@@ -594,11 +596,11 @@ fn build_split(s: &State, id: u32, row: bool, children: &[crate::layout::Node], 
         .build(k)
 }
 
-fn group_box(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
+fn group_box(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f32, layer: &mut Vec<El>) -> El {
     let focused = s.layout.is_focused(gid);
     let mut c = col().key(format!("group-{gid}")).grow(1.0).w_full().h_full().min_w(0.0).min_h(0.0).fill(t.canvas)
         .child(tab_strip(s, gid, k, t, layer).key("strip"));
-    let mut body = group_body(s, gid, k, t, dark).key("body")
+    let mut body = group_body(s, gid, k, t, dark, window_w).key("body")
         .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, tx: &mut Tx| {
             let hint = match (h.phase(), h.point()) {
                 (rune::PayloadHoverPhase::Leave, _) | (_, None) => None,
@@ -627,7 +629,7 @@ fn group_box(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, layer: &mut V
     c
 }
 
-fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
+fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
     let Some(g) = s.layout.group(gid) else { return col(); };
     let focused = s.layout.is_focused(gid);
     let session_pane = |s: &State, id: &str, peer: Option<(u32, &crate::model::View)>, bottom: El| {
@@ -640,7 +642,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
             if let Some(status) = crate::alerts::session_status(s, t) { main = main.child(status); }
             if let Some(retry) = crate::retry_notices::view(s, t) { main = main.child(retry); }
         }
-        main = main.child(timeline(s, k, t, dark, peer).key("timeline-box")).child(bottom);
+        main = main.child(timeline(s, k, t, dark, window_w, peer).key("timeline-box")).child(bottom);
         if !is_child {
             return main;
         }
@@ -677,13 +679,13 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool) -> El {
                 }
             }
         }
-        Some(Tab::File(file)) => crate::editor::view(s, &file, k, t, dark),
-        Some(Tab::Diff(path, worktree)) => diff_tab(s, path, worktree.as_deref(), t),
+        Some(Tab::File(file)) => crate::editor::view(s, &file, k, t, dark, window_w),
+        Some(Tab::Diff(path, worktree)) => diff_tab(s, path, worktree.as_deref(), t, window_w),
         Some(Tab::Terminal(id)) => crate::terminal_ui::view(s, id, k, t, dark),
         None if focused => {
             let mut c = col().grow(1.0).min_h(0.0).w_full();
             if let Some(banner) = crate::alerts::banner_view(s, t) { c = c.child(banner); }
-            c.child(timeline(s, k, t, dark, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock"))
+            c.child(timeline(s, k, t, dark, window_w, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock"))
         }
         None => col().grow(1.0).w_full().items_center().justify_center().child(text("No open tabs").font(META).color(t.muted)),
     }
@@ -774,7 +776,7 @@ fn peer_dock(s: &State, gid: u32, id: &str, t: &Tokens) -> El {
     c
 }
 
-fn diff_tab(s: &State, path: &str, worktree: Option<&str>, t: &Tokens) -> El {
+fn diff_tab(s: &State, path: &str, worktree: Option<&str>, t: &Tokens, window_w: f32) -> El {
     let mut body = col().w_full().padding(16.0).gap(12.0);
     match s.docs.diffs.get(&crate::layout::diff_key(path, worktree)) {
         None => body = body.child(text("Loading…").font(BASE).color(t.muted)),
@@ -782,7 +784,7 @@ fn diff_tab(s: &State, path: &str, worktree: Option<&str>, t: &Tokens) -> El {
         Some(Ok((staged, unstaged))) => {
             for (label, d) in [("Staged", staged), ("Unstaged", unstaged)] {
                 if d.trim().is_empty() { continue; }
-                body = body.child(text(label).font(BASE_MED).color(t.secondary).key(label)).child(diff_view(d, t).key(format!("{label}-diff")));
+                body = body.child(text(label).font(BASE_MED).color(t.secondary).key(label)).child(diff_view(d, window_w, t).key(format!("{label}-diff")));
             }
             if staged.trim().is_empty() && unstaged.trim().is_empty() { body = body.child(text("No changes (an untracked file shows no diff).").font(BASE).color(t.muted)); }
         }
@@ -930,7 +932,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
 // ----------------------------------------------------------------------------------------- timeline
 
 /// A session's timeline: the selected one (`peer: None`), or another group's session.
-fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crate::model::View)>) -> El {
+fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Option<(u32, &crate::model::View)>) -> El {
     let m = &s.model;
     let (view, scope, scroll_key) = match peer {
         Some((gid, v)) => (Some(v), format!("g{gid}:"), format!("timeline-{gid}")),
@@ -954,7 +956,8 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
             if rows.is_empty() && v.error.is_none() {
                 c = c.child(text("No messages yet. Say what you want done.").font(PROSE).color(t.muted).key("empty").px(16.0).wrap());
             }
-            let base = (m.version, s.ui_version, s.open_tools.len(), dark, s.folded.len());
+            let split = window_w >= SPLIT_MIN_WIDTH;
+            let base = (m.version, s.ui_version, s.open_tools.len(), dark, s.folded.len(), split);
             let mut section = None;
             for (i, r) in rows.iter().enumerate() {
                 if let Row::User { key, text: body, meta, .. } = r {
@@ -967,7 +970,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, peer: Option<(u32, &crat
                 }
                 let live = if r.live() { m.stream_version } else { 0 };
                 let first = i == 0;
-                let mut element = memo(format!("{scope}row:{}", r.key()), (base, live, first), || row_view(s, r, first, k, t, dark)).key(r.key().to_owned());
+                let mut element = memo(format!("{scope}row:{}", r.key()), (base, live, first), || row_view(s, r, first, k, t, dark, window_w)).key(r.key().to_owned());
                 if let Row::User { key, .. } = r {
                     let (rail_scope, user_key) = (scroll_key.clone(), (*key).to_owned());
                     element = element.on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
@@ -1060,9 +1063,9 @@ fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {
         .child(text(msg).font(BASE).color(t.text).wrap().shrink())
 }
 
-fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) -> El {
+fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
     match r {
-        Row::User { key, text: body, pasted, images, meta, turn, folded, .. } => {
+        Row::User { key, text: body, pasted, inline, images, meta, turn, folded, .. } => {
             let fold_key = turn.clone();
             let cursor_fold = turn.clone();
             let toggle_fold = move |s: &mut State| { if !s.folded.remove(&fold_key) { s.folded.insert(fold_key.clone()); } };
@@ -1082,7 +1085,11 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                     crate::timeline_menu::Action::Fold(turn.clone())),
             ];
             if let Some(summary) = folded {
-                let line = if body.is_empty() { pasted.join(" ") } else { fmt::first_line(body).to_owned() };
+                let line = if body.is_empty() {
+                    pasted.iter().map(|p| p.marker.as_str()).collect::<Vec<_>>().join(" ")
+                } else {
+                    fmt::first_line(body).to_owned()
+                };
                 let focus = focus.clone();
                 let menu = menu_items.clone();
                 return col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0)
@@ -1099,16 +1106,60 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                         crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
                     });
             }
+            let has_labelled = inline.iter().any(|part| part.label.is_some());
             let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
-            if !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
+            if !has_labelled && !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
             if !pasted.is_empty() {
                 let mut chips = row().gap(6.0).flex_wrap();
                 for (i, c) in pasted.iter().enumerate() {
-                    chips = chips.child(el().key(format!("chip{i}")).px(8.0).py(2.0).radius(3.0).fill(t.raised).child(text(c.clone()).font(MONO).color(t.text)));
+                    let detail = c.text.clone();
+                    let marker = c.marker.clone();
+                    chips = chips.child(el().key(format!("chip{i}")).px(8.0).py(2.0).radius(3.0).fill(t.raised)
+                        .hover_fill(t.hover).role("button").label(format!("Open pasted text, {marker}"))
+                        .child(text(marker).font(MONO).color(t.text))
+                        .on_press(move |s: &mut State| {
+                            s.text_detail = Some(crate::app::TextDetail { title: "Pasted text".to_owned(), detail: detail.clone() });
+                        }));
                 }
                 content = content.child(chips);
             }
-            if !body.is_empty() { content = content.child(text(body.clone()).font(PROSE).color(t.text).wrap().selectable(true)); }
+            let big = body.len() > 4096 || body.split('\n').count() > 40;
+            let full_key = format!("user:{key}");
+            let full = s.toggled.contains(&full_key);
+            if !body.is_empty() {
+                if has_labelled {
+                    let mut flow = row().w_full().gap(4.0).flex_wrap().items_end();
+                    for (i, part) in inline.iter().enumerate() {
+                        if let Some(lbl) = &part.label {
+                            let detail = part.text.clone();
+                            let title = lbl.clone();
+                            flow = flow.child(el().key(format!("inline-chip-{i}")).px(6.0).py(1.0).radius(3.0).fill(t.raised)
+                                .hover_fill(t.hover).role("button").label(format!("Open {lbl}"))
+                                .child(text(format!("[{lbl}]")).font(MONO).color(t.text))
+                                .on_press(move |s: &mut State| {
+                                    s.text_detail = Some(crate::app::TextDetail { title: title.clone(), detail: detail.clone() });
+                                }));
+                        } else if !part.text.is_empty() {
+                            let mut txt = text(part.text.clone()).font(PROSE).color(t.text).wrap().selectable(true);
+                            if big && !full { txt = txt.max_lines(6); }
+                            flow = flow.child(txt);
+                        }
+                    }
+                    content = content.child(flow);
+                } else {
+                    let mut txt = text(body.clone()).font(PROSE).color(t.text).wrap().selectable(true);
+                    if big && !full { txt = txt.max_lines(6); }
+                    content = content.child(txt);
+                }
+            }
+            if has_labelled && !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
+            if big {
+                let fk = full_key.clone();
+                content = content.child(el().key(format!("user-full:{key}")).pt(2.0).radius(3.0).hover_fill(t.hover)
+                    .role("button").label(if full { "collapse message" } else { "show full message (sent whole)" })
+                    .child(text(if full { "▾ collapse message" } else { "▸ show full message (sent whole)" }).font(META).color(t.muted))
+                    .on_press(move |s: &mut State| s.toggle(&fk)));
+            }
             let fold = el().size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Fold message").help("Fold message").key(format!("fold:{turn}"))
                 .child(glyph(&ic::CHEVRON_DOWN, 12.0, t.faint)).on_press(toggle_fold);
             let row_key = (*key).to_owned();
@@ -1129,9 +1180,46 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                     .child(content)
                     .child(row().gap(4.0).center_y().child(text(meta.clone()).font(META).color(t.muted)).child(copy_button).child(fold)))
         }
-        Row::Notice { text: body, .. } => row().w_full().px(16.0).py(6.0).gap(8.0)
-            .child(text("ⓘ").font(BASE).color(t.info))
-            .child(text(fmt::preview(fmt::first_line(body), 200)).font(BASE).color(t.muted).truncate().shrink().min_w(0.0)),
+        Row::Notice { key, text: body, subagent } => {
+            if let Some(n) = subagent.clone() {
+                let outcome = match n.state.as_str() {
+                    "failed" => "failed",
+                    "interrupted" => "interrupted",
+                    _ => "",
+                };
+                let label = if n.title.is_empty() {
+                    rows::capitalise(&n.agent)
+                } else {
+                    format!("{} · {}", rows::capitalise(&n.agent), n.title)
+                };
+                let body_text = (*body).to_owned();
+                let notice = n.clone();
+                let mut r = row().key(format!("notice:{key}")).w_full().px(16.0).py(6.0).gap(6.0).center_y()
+                    .radius(3.0).hover_fill(t.hover).role("button")
+                    .label(if outcome.is_empty() { label.clone() } else { format!("{label}, {outcome}") })
+                    .child(el().w(16.0).center().child(text("⣿").font(BASE).color(agent_color(t, &n.agent))))
+                    .child(text(label).font(BASE).color(t.muted).truncate().shrink().min_w(0.0));
+                if !outcome.is_empty() {
+                    r = r.child(text(format!("· {outcome}")).font(BASE).color(t.error));
+                }
+                r.on_press(move |s: &mut State| {
+                    s.subagent_done = Some(crate::app::SubagentDoneModal { text: body_text.clone(), notice: notice.clone() });
+                })
+            } else {
+                let shell = body.starts_with("→ Background Shell Done:") || body.starts_with("[Notification: background bash");
+                let head = fmt::first_line(body).trim_start_matches("→ ").trim_start_matches('[').trim_end_matches(']');
+                let label = if shell { "Background Shell Done".to_owned() } else { format!("context · {head} · show details") };
+                let title = if shell { "Background shell".to_owned() } else { "Context".to_owned() };
+                let detail = (*body).to_owned();
+                row().key(format!("notice:{key}")).w_full().px(16.0).py(6.0).gap(6.0).center_y()
+                    .radius(3.0).hover_fill(t.hover).role("button").label(label.clone())
+                    .child(el().w(16.0).center().child(glyph(if shell { &ic::SHELL } else { &ic::CHEVRON_RIGHT }, 12.0, t.muted)))
+                    .child(text(label).font(BASE).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0))
+                    .on_press(move |s: &mut State| {
+                        s.text_detail = Some(crate::app::TextDetail { title: title.clone(), detail: detail.clone() });
+                    })
+            }
+        }
         Row::Text { text: body, live, .. } => {
             let focus = crate::timeline_menu::Focus::assistant((*body).to_owned());
             let menu = vec![crate::timeline_menu::Item::new("Copy message", crate::timeline_menu::Action::Copy((*body).to_owned()))];
@@ -1144,7 +1232,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool) ->
                 .child(assistant_markdown(body, *live, dark, k, t))
         }
         Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
-        Row::Activity { key, items, running, summary, .. } => activity(s, key, items, *running, summary, k, t),
+        Row::Activity { key, items, running, waiting, summary, diff, denied, .. } => activity(s, key, items, *running, *waiting, summary, *diff, *denied, window_w, k, t),
         Row::Child { key, child, agent, title, state, background, stale, meta, outcome } => {
             // TUI/NSH two-line child card:
             // line 1: glyph (18px) + agent (capitalised, agent colour) + title (secondary) + optional Background pill
@@ -1332,25 +1420,34 @@ fn thought_row(s: &State, th: &Thought, t: &Tokens) -> El {
     c
 }
 
-fn activity(s: &State, key: &str, items: &[Item], running: bool, summary: &str, k: &Kit, t: &Tokens) -> El {
-    // NSH's default: open while running (unless detail is low), always at high detail.
-    let open = s.is_open(key, s.detail == "high" || (running && s.detail != "low"));
+fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, summary: &str, diff: Option<(usize, usize)>, denied: usize, window_w: f32, k: &Kit, t: &Tokens) -> El {
+    // NSH's default: waiting stays open; open while running (unless detail is low), always at high detail.
+    let open = waiting || s.is_open(key, s.detail == "high" || (running && s.detail != "low"));
     let k2 = key.to_owned();
     let mut head = row().key(format!("{key}:toggle")).w_full().min_h(28.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("{summary}, {}", if open { "collapse" } else { "expand" }))
         .child(el().w(16.0).mr(4.0).center().child(text(if open { "⏷" } else { "⏵" }).font(META).color(t.muted)))
         .child(text(summary.to_owned()).font(BASE).color(t.secondary).truncate().shrink());
+    if let Some((add, del)) = diff {
+        head = head.child(el().w(8.0))
+            .child(text(format!("+{add}")).font(META).color(t.success))
+            .child(el().w(4.0))
+            .child(text(format!("−{del}")).font(META).color(t.error));
+    }
+    if denied > 0 {
+        head = head.child(text(format!(" · {denied} denied")).font(META).color(t.muted));
+    }
     if running { head = head.child(el().w(8.0)).child(Spinner::new().size(10.0).color(t.muted).build(k)); }
     let head = head.on_press(move |s: &mut State| s.toggle(&k2));
     let mut c = col().w_full().px(16.0).py(6.0).child(head);
     if open {
         // A running group keeps its last five members unless opened on purpose.
-        let hidden = if running && !s.toggled.contains(key) { items.len().saturating_sub(5) } else { 0 };
+        let hidden = if running && !waiting && !s.toggled.contains(key) { items.len().saturating_sub(5) } else { 0 };
         let mut list = col().w_full().ml(7.0).pl(14.0).mt(2.0).border_sides([0.0, 0.0, 0.0, 1.0], t.border.alpha(0.5));
         if hidden > 0 { list = list.child(text(format!("… {hidden} earlier")).font(META).color(t.muted).key("earlier").pl(4.0)); }
         for item in &items[hidden..] {
             let el = match item {
-                Item::Tool(tool) => tool_row(s, tool, k, t),
+                Item::Tool(tool) => tool_row(s, tool, window_w, k, t),
                 Item::Thought(th) => thought_row(s, th, t),
             };
             list = list.child(el.key(item.key().to_owned()));
@@ -1386,43 +1483,6 @@ fn bash_exit(output: &str) -> Option<i32> {
     })
 }
 
-/// Added and removed line counts, from the result's exact diff or the call's arguments (NSH's `diffCounts`).
-fn diff_counts(name: &str, args: &str, diff: Option<&str>) -> Option<(usize, usize)> {
-    if let Some(d) = diff {
-        let (mut add, mut del) = (0, 0);
-        for line in d.lines() {
-            if line.starts_with('+') && !line.starts_with("+++") { add += 1; }
-            else if line.starts_with('-') && !line.starts_with("---") { del += 1; }
-        }
-        return Some((add, del));
-    }
-    let v: Value = serde_json::from_str(args).ok()?;
-    if let Some(lines) = v.get("lines").and_then(Value::as_array) {
-        let mut add = 0;
-        let mut del = 0;
-        for r in lines {
-            add += detail_lines(r.get("text").and_then(Value::as_str).unwrap_or_default()).len();
-            let (start, end) = (r.get("start").and_then(Value::as_i64).unwrap_or(0), r.get("end").and_then(Value::as_i64).unwrap_or(0));
-            del += (end - start + 1).max(0) as usize;
-        }
-        return Some((add, del));
-    }
-    if let Some(patch) = v.get("patch").and_then(Value::as_str) {
-        let (mut add, mut del) = (0, 0);
-        for line in patch.lines() {
-            if line.starts_with('+') && !line.starts_with("+++") { add += 1; }
-            else if line.starts_with('-') && !line.starts_with("---") { del += 1; }
-        }
-        return Some((add, del));
-    }
-    if name == "write" {
-        return Some((detail_lines(v.get("content").and_then(Value::as_str).unwrap_or_default()).len(), 0));
-    }
-    let old = v.get("old_string").or_else(|| v.get("old")).and_then(Value::as_str).unwrap_or_default();
-    let new = v.get("new_string").or_else(|| v.get("new")).and_then(Value::as_str).unwrap_or_default();
-    if old.is_empty() && new.is_empty() { None } else { Some((detail_lines(new).len(), detail_lines(old).len())) }
-}
-
 /// A diff made from a call that has no result diff yet: edit lines, a patch, old/new, or a written file.
 fn synthesized_diff(name: &str, args: &str) -> Option<String> {
     let v: Value = serde_json::from_str(args).ok()?;
@@ -1455,10 +1515,10 @@ fn synthesized_diff(name: &str, args: &str) -> Option<String> {
 
 /// The one-line result summary NSH shows after a tool's argument: line counts, edit deltas, questions, media.
 fn tool_summary(name: &str, args: &str, output: Option<&str>, diff: Option<&str>, state: ToolState, media: usize) -> String {
-    if state == ToolState::Error { return String::new(); }
+    if matches!(state, ToolState::Error | ToolState::Denied | ToolState::Waiting) { return String::new(); }
     let v: Value = serde_json::from_str(args).unwrap_or(Value::Null);
     let mut summary = match name {
-        "edit" | "patch" => diff_counts(name, args, diff).map(|(a, d)| format!("+{a} −{d}")).unwrap_or_default(),
+        "edit" | "patch" => rows::diff_counts(name, args, diff).map(|(a, d)| format!("+{a} −{d}")).unwrap_or_default(),
         "write" => {
             let n = detail_lines(v.get("content").and_then(Value::as_str).unwrap_or_default()).len();
             if n > 0 { format!("+{n}") } else { String::new() }
@@ -1474,10 +1534,55 @@ fn tool_summary(name: &str, args: &str, output: Option<&str>, diff: Option<&str>
     summary
 }
 
-fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
+/// Claude's own subagent nested in its calling tool's card (external worker), read-only (NSH's `sidechainLines`).
+pub fn sidechain_lines(side: &Value) -> Vec<String> {
+    let Some(entries) = side.get("entries").and_then(Value::as_array) else { return Vec::new() };
+    let clip = |v: Option<&Value>, limit: usize| -> String {
+        let line = v.and_then(Value::as_str).unwrap_or_default().split('\n').next().unwrap_or_default().trim();
+        let chars: Vec<char> = line.chars().collect();
+        if chars.len() > limit {
+            format!("{}…", chars[..limit.saturating_sub(1)].iter().collect::<String>())
+        } else {
+            line.to_owned()
+        }
+    };
+    let mut head = vec!["Claude subagent".to_owned()];
+    let agent_type = clip(side.get("agent_type"), 60);
+    if !agent_type.is_empty() { head.push(agent_type); }
+    let desc = clip(side.get("description"), 60);
+    if !desc.is_empty() { head.push(desc); }
+    if side.get("finished").and_then(Value::as_bool) != Some(true) {
+        head.push("not finished when the turn ended".to_owned());
+    }
+    let mut out = vec![format!("╭ {}", head.join(" · "))];
+    for e in entries {
+        match e.get("kind").and_then(Value::as_str).unwrap_or("") {
+            "prompt" => out.push(format!("│ prompt: {}", clip(e.get("text"), 110))),
+            "text" => out.push(format!("│ {}", clip(e.get("text"), 120))),
+            "tool" => {
+                let name = e.get("name").and_then(Value::as_str).unwrap_or("");
+                out.push(format!("│ {name} {}", clip(e.get("input"), 100)));
+            }
+            "result" => {
+                let err = if e.get("error").and_then(Value::as_bool) == Some(true) { "error: " } else { "" };
+                out.push(format!("│ → {err}{}", clip(e.get("output"), 110)));
+            }
+            _ => {}
+        }
+    }
+    if side.get("clipped").and_then(Value::as_bool) == Some(true) {
+        out.push("│ … later entries were not recorded".to_owned());
+    }
+    out.push("╰ read-only; Nexus did not run these tools".to_owned());
+    out
+}
+
+fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> El {
     let open = s.open_tools.contains(&tool.key) != (s.detail == "high");
     let mark = match tool.state {
         ToolState::Running => Spinner::new().size(11.0).color(t.text).build(k),
+        ToolState::Waiting => text("◆").font(BASE).color(t.accent),
+        ToolState::Denied => text("✕").font(BASE).color(t.error),
         ToolState::Error => text("✕").font(BASE).color(t.muted),
         ToolState::Done => glyph(verb_icon(tool.name), 12.0, t.muted),
     };
@@ -1489,18 +1594,40 @@ fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
     if let Some(out) = tool.output.filter(|o| !o.is_empty()) {
         menu.push(crate::timeline_menu::Item::new("Copy tool output", crate::timeline_menu::Action::Copy(out.to_owned())));
     }
+    let state_word = match tool.state {
+        ToolState::Running => "running",
+        ToolState::Waiting => "waiting",
+        ToolState::Denied => "denied",
+        ToolState::Error => "failed",
+        ToolState::Done => "done",
+    };
     let mut head = row().key(format!("{}:toggle", tool.key)).w_full().min_h(24.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
-        .label(format!("{} {}", tool.name, match tool.state { ToolState::Running => "running", ToolState::Error => "failed", ToolState::Done => "done" }))
+        .label(format!("{} {state_word}", tool.name))
         .child(el().w(16.0).mr(4.0).center().child(mark))
         .child(text(rows::verb(tool.name)).font(BASE).color(t.secondary));
     if !arg.is_empty() { head = head.child(el().w(8.0)).child(text(arg).font(ARG).color(t.secondary).truncate_middle().shrink().min_w(0.0)); }
     if !summary.is_empty() { head = head.child(el().w(8.0)).child(text(summary).font(META).color(t.secondary)); }
-    if tool.name == "bash" && tool.state != ToolState::Error
-        && let Some(code) = tool.output.and_then(|o| bash_exit(o)).filter(|code| *code != 0)
-    {
-        head = head.child(el().grow(1.0)).child(text(format!("exit {code}")).font(MONO).color(t.error).pr(8.0));
-    } else if tool.state == ToolState::Error {
-        head = head.child(el().grow(1.0)).child(text("failed").font(MONO).color(t.muted).pr(8.0));
+    head = head.child(el().grow(1.0));
+    let exit_code = (tool.name == "bash" && tool.state != ToolState::Error)
+        .then(|| tool.output.and_then(|o| bash_exit(o)).filter(|code| *code != 0))
+        .flatten();
+    let dur_text = matches!(tool.state, ToolState::Done | ToolState::Running)
+        .then_some(tool.duration)
+        .flatten()
+        .map(fmt::duration);
+    if let Some(code) = exit_code {
+        head = head.child(text(format!("exit {code}")).font(MONO).color(t.error).pr(4.0));
+        if tool.state != ToolState::Done || dur_text.is_some() {
+            head = head.child(text("·").font(META).color(t.muted).pr(4.0));
+        }
+    }
+    match tool.state {
+        ToolState::Waiting => { head = head.child(text("waiting").font(MONO).color(t.accent).pr(8.0)); }
+        ToolState::Denied => { head = head.child(text("denied").font(MONO).color(t.error).pr(8.0)); }
+        ToolState::Error => { head = head.child(text("failed").font(MONO).color(t.muted).pr(8.0)); }
+        ToolState::Done | ToolState::Running => if let Some(d) = dur_text {
+            head = head.child(text(d).font(META).color(t.muted).pr(8.0));
+        },
     }
     let head = head.on_press(move |s: &mut State| { if !s.open_tools.remove(&key) { s.open_tools.insert(key.clone()); } })
         .focusable(true)
@@ -1534,8 +1661,8 @@ fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
                 detail = detail.child(text(format!("{prefix}{line}{more}")).font(MONO).color(t.text).wrap().selectable(true));
             }
         }
-        if let Some(d) = tool.diff { detail = detail.child(diff_view(d, t)); }
-        else if is_edit && let Some(d) = synthesized_diff(tool.name, tool.args) { detail = detail.child(diff_view(&d, t)); }
+        if let Some(d) = tool.diff { detail = detail.child(diff_view(d, window_w, t)); }
+        else if is_edit && let Some(d) = synthesized_diff(tool.name, tool.args) { detail = detail.child(diff_view(&d, window_w, t)); }
         if !tool.media.is_empty() { detail = detail.child(crate::timeline_images::thumbnails(s, tool.media, t)); }
         if tool.name == "code" {
             if tool.output.is_some_and(|o| !o.is_empty()) { detail = detail.child(text("Output hidden · raw to view").font(MONO).color(t.muted)); }
@@ -1552,21 +1679,186 @@ fn tool_row(s: &State, tool: &ToolItem, k: &Kit, t: &Tokens) -> El {
             let shown = lines[hidden..].join("\n");
             detail = detail.child(text(clip(&shown, 60_000)).font(MONO).color(if tool.state == ToolState::Error { t.error } else { t.secondary }).wrap().selectable(true));
         }
+        if let Some(side) = tool.sidechain {
+            let lines = sidechain_lines(side);
+            if !lines.is_empty() {
+                detail = detail.child(text(lines.join("\n")).font(MONO).color(t.muted).wrap().selectable(true).key("sidechain"));
+            }
+        }
+        if let Some(fid) = tool.fork_id.clone() {
+            detail = detail.child(el().key(format!("open-fork:{}", tool.id)).h(24.0).px(6.0).center().radius(3.0).hover_fill(t.hover)
+                .role("button").label("open fork")
+                .child(text("open fork ↗").font(MONO).color(t.accent))
+                .on_press(move |s: &mut State| app::open_session(s, fid.clone())));
+        }
         c = c.child(detail);
     }
     c
 }
 
-fn diff_view(d: &str, t: &Tokens) -> El {
+pub const SPLIT_MIN_WIDTH: f32 = 1100.0;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffItemKind { Hunk, Ctx, Add, Del }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffItem {
+    pub kind: DiffItemKind,
+    pub old_no: Option<usize>,
+    pub new_no: Option<usize>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SplitRow {
+    Hunk(String),
+    Ctx { old_no: Option<usize>, new_no: Option<usize>, text: String },
+    Pair { left: Option<DiffItem>, right: Option<DiffItem> },
+}
+
+fn parse_hunk_numbers(line: &str) -> (Option<usize>, Option<usize>) {
+    let Some(rest) = line.strip_prefix("@@ ") else { return (None, None) };
+    let mut parts = rest.split_whitespace();
+    let old_no = parts.next().and_then(|s| s.strip_prefix('-'))
+        .and_then(|s| s.split(',').next())
+        .and_then(|s| s.parse::<usize>().ok());
+    let new_no = parts.next().and_then(|s| s.strip_prefix('+'))
+        .and_then(|s| s.split(',').next())
+        .and_then(|s| s.parse::<usize>().ok());
+    (old_no, new_no)
+}
+
+/// Parse a unified diff (or synthesized diff) into numbered items, matching NSH `diffItems`.
+pub fn parse_diff_items(d: &str) -> Vec<DiffItem> {
+    let mut out = Vec::new();
+    let mut old_no: Option<usize> = None;
+    let mut new_no: Option<usize> = None;
+    let mut lines = d.lines().take(400).peekable();
+    while let Some(line) = lines.next() {
+        if line.contains("lines hidden") { continue; }
+        if line.starts_with("@@") {
+            let (o, n) = parse_hunk_numbers(line);
+            old_no = o;
+            new_no = n;
+            out.push(DiffItem { kind: DiffItemKind::Hunk, old_no: None, new_no: None, text: line.to_owned() });
+            continue;
+        }
+        if line.starts_with("--- ") || line.starts_with("+++ ") || line.starts_with('\\') { continue; }
+        if line.starts_with("+ ") && out.is_empty() && lines.peek().is_some_and(|n| n.starts_with('+')) {
+            // Synthesized write header (`+ path`): the row head already names the file.
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('+') {
+            out.push(DiffItem { kind: DiffItemKind::Add, old_no: None, new_no, text: rest.to_owned() });
+            if let Some(n) = &mut new_no { *n += 1; }
+        } else if let Some(rest) = line.strip_prefix('-') {
+            out.push(DiffItem { kind: DiffItemKind::Del, old_no, new_no: None, text: rest.to_owned() });
+            if let Some(o) = &mut old_no { *o += 1; }
+        } else {
+            let text = line.strip_prefix(' ').unwrap_or(line).to_owned();
+            out.push(DiffItem { kind: DiffItemKind::Ctx, old_no, new_no, text });
+            if let Some(o) = &mut old_no { *o += 1; }
+            if let Some(n) = &mut new_no { *n += 1; }
+        }
+    }
+    out
+}
+
+/// Pair consecutive removals and additions line by line for side-by-side display (NSH `splitRows`).
+pub fn split_diff_rows(items: &[DiffItem]) -> Vec<SplitRow> {
+    let mut rows = Vec::new();
+    let mut i = 0;
+    while i < items.len() {
+        let it = &items[i];
+        match it.kind {
+            DiffItemKind::Hunk => { rows.push(SplitRow::Hunk(it.text.clone())); i += 1; }
+            DiffItemKind::Ctx => { rows.push(SplitRow::Ctx { old_no: it.old_no, new_no: it.new_no, text: it.text.clone() }); i += 1; }
+            DiffItemKind::Del | DiffItemKind::Add => {
+                let mut dels = Vec::new();
+                let mut adds = Vec::new();
+                while i < items.len() && items[i].kind == DiffItemKind::Del { dels.push(items[i].clone()); i += 1; }
+                while i < items.len() && items[i].kind == DiffItemKind::Add { adds.push(items[i].clone()); i += 1; }
+                let len = dels.len().max(adds.len());
+                for k in 0..len {
+                    rows.push(SplitRow::Pair { left: dels.get(k).cloned(), right: adds.get(k).cloned() });
+                }
+            }
+        }
+    }
+    rows
+}
+
+fn fmt_line_no(n: Option<usize>) -> String {
+    n.map_or_else(String::new, |v| v.to_string())
+}
+
+pub fn diff_items_view(items: &[DiffItem], window_w: f32, t: &Tokens) -> El {
+    let split = window_w >= SPLIT_MIN_WIDTH;
     let mut c = col().w_full().radius(4.0).clip_rounded(4.0).fill(t.panel).py(4.0);
-    for line in d.lines().take(400) {
-        let (bg, fg) = if line.starts_with('+') && !line.starts_with("+++") { (t.add_bg, t.success) }
-            else if line.starts_with('-') && !line.starts_with("---") { (t.del_bg, t.error) }
-            else if line.starts_with("@@") { (t.panel, t.info) }
-            else { (t.panel, t.secondary) };
-        c = c.child(row().w_full().px(10.0).fill(bg).child(text(line.to_owned()).font(MONO).color(fg)));
+    let hunk_row = |label: String| {
+        row().w_full().min_h(22.0).px(12.0).center_y()
+            .child(text(format!("⋯ {label}")).font(META).color(t.muted).truncate())
+    };
+    if split {
+        let rows = split_diff_rows(items);
+        let cell = |num: String, body: String, tint: rune::Color, num_color: rune::Color| {
+            row().grow(1.0).shrink().min_w(0.0).min_h(20.0).fill(tint).center_y()
+                .child(text(num).font(MONO).color(num_color).w(44.0).pr(8.0).align(rune::Align::End))
+                .child(text(body).font(MONO).color(t.text).pl(6.0).pr(8.0).truncate().grow(1.0).shrink().min_w(0.0))
+        };
+        let empty = || {
+            el().grow(1.0).shrink().min_w(0.0).min_h(20.0).fill(t.border.alpha(0.18))
+        };
+        for r in rows {
+            match r {
+                SplitRow::Hunk(h) => { c = c.child(hunk_row(h)); }
+                SplitRow::Ctx { old_no, new_no, text: body } => {
+                    c = c.child(row().w_full().min_h(20.0)
+                        .child(cell(fmt_line_no(old_no), body.clone(), t.panel, t.muted))
+                        .child(el().w(1.0).h_full().fill(t.border_strong))
+                        .child(cell(fmt_line_no(new_no), body, t.panel, t.muted)));
+                }
+                SplitRow::Pair { left, right } => {
+                    let l = match left {
+                        Some(d) => cell(fmt_line_no(d.old_no), d.text, t.del_bg, t.error),
+                        None => empty(),
+                    };
+                    let r = match right {
+                        Some(a) => cell(fmt_line_no(a.new_no), a.text, t.add_bg, t.success),
+                        None => empty(),
+                    };
+                    c = c.child(row().w_full().min_h(20.0)
+                        .child(l)
+                        .child(el().w(1.0).h_full().fill(t.border_strong))
+                        .child(r));
+                }
+            }
+        }
+    } else {
+        for it in items {
+            if it.kind == DiffItemKind::Hunk {
+                c = c.child(hunk_row(it.text.clone()));
+                continue;
+            }
+            let (tint, sign, sign_color, text_color, old_no, new_no) = match it.kind {
+                DiffItemKind::Add => (t.add_bg, "+", t.success, t.text, None, it.new_no),
+                DiffItemKind::Del => (t.del_bg, "-", t.error, t.text, it.old_no, None),
+                DiffItemKind::Ctx => (t.panel, " ", t.muted, t.secondary, it.old_no, it.new_no),
+                DiffItemKind::Hunk => unreachable!(),
+            };
+            c = c.child(row().w_full().min_h(20.0).fill(tint).center_y()
+                .child(text(fmt_line_no(old_no)).font(MONO).color(t.muted).w(44.0).pr(8.0).align(rune::Align::End))
+                .child(text(fmt_line_no(new_no)).font(MONO).color(t.muted).w(44.0).pr(8.0).align(rune::Align::End))
+                .child(text(sign).font(MONO).color(sign_color).w(18.0).center())
+                .child(text(it.text.clone()).font(MONO).color(text_color).pr(8.0).truncate().grow(1.0).shrink().min_w(0.0)));
+        }
     }
     c
+}
+
+fn diff_view(d: &str, window_w: f32, t: &Tokens) -> El {
+    let items = parse_diff_items(d);
+    diff_items_view(&items, window_w, t)
 }
 
 // ------------------------------------------------------------------------------------- composer dock
@@ -1987,6 +2279,79 @@ fn notifications(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
+fn text_detail_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(cd) = &s.text_detail else { return };
+    let detail_copy = cd.detail.clone();
+    let footer = row().w_full().gap(12.0).center_y()
+        .child(text("esc close").font(META).color(t.muted).grow(1.0))
+        .child(Button::new("Copy").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
+            .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(detail_copy.clone())).build(k).key("context-detail-copy"))
+        .child(Button::new("Close").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
+            .on_press(|s: &mut State| s.text_detail = None).build(k).key("context-detail-close"));
+    rune_kit::Dialog::new("text-detail", cd.title.clone()).open(true).width(720.0).fit()
+        .on_close(|s: &mut State| s.text_detail = None)
+        .child(col().w_full().max_h(480.0).scroll(ScrollSpec::default()).px(4.0)
+            .child(text(cd.detail.clone()).font(MONO).color(t.secondary).wrap().selectable(true).key("context-detail-text"))
+            .scroll_bar_styled(crate::theme::scroll_style(t)))
+        .footer(footer)
+        .build(k, layer);
+}
+
+fn subagent_done_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(sd) = &s.subagent_done else { return };
+    let n = &sd.notice;
+    let outcome = match n.state.as_str() {
+        "failed" => "failed",
+        "interrupted" => "interrupted",
+        _ => "",
+    };
+    let mut header = col().w_full().gap(2.0);
+    let mut top = row().w_full().gap(6.0).center_y()
+        .child(text(rows::capitalise(&n.agent)).font(BASE_MED).color(agent_color(t, &n.agent)));
+    if !n.title.is_empty() {
+        top = top.child(text("·").font(META).color(t.muted))
+            .child(text(n.title.clone()).font(BASE).color(t.secondary).truncate().shrink().min_w(0.0));
+    }
+    header = header.child(top);
+    let mut meta_parts: Vec<String> = Vec::new();
+    if !n.model.is_empty() { meta_parts.push(n.model.clone()); }
+    if !n.duration.is_empty() { meta_parts.push(n.duration.clone()); }
+    if !meta_parts.is_empty() || !outcome.is_empty() {
+        let mut meta_row = row().w_full().gap(6.0).center_y();
+        if !meta_parts.is_empty() {
+            meta_row = meta_row.child(text(meta_parts.join(" · ")).font(META).color(t.muted));
+        }
+        if !outcome.is_empty() {
+            if !meta_parts.is_empty() { meta_row = meta_row.child(text("·").font(META).color(t.muted)); }
+            meta_row = meta_row.child(text(outcome).font(META).color(t.error));
+        }
+        header = header.child(meta_row);
+    }
+    let session_id = n.session_id.clone();
+    let known = n.known;
+    let mut open_btn = Button::new("Open session").variant(ButtonVariant::Contrast).control_size(ControlSize::Small);
+    if known {
+        open_btn = open_btn.on_press(move |s: &mut State| {
+            s.subagent_done = None;
+            app::open_session(s, session_id.clone());
+        });
+    } else {
+        open_btn = open_btn.disabled(true);
+    }
+    let footer = row().w_full().gap(12.0).center_y()
+        .child(text("esc close").font(META).color(t.muted).grow(1.0))
+        .child(open_btn.build(k).key("subagent-open-session"));
+    rune_kit::Dialog::new("subagent-done", "Subagent done").open(true).width(720.0).fit()
+        .on_close(|s: &mut State| s.subagent_done = None)
+        .child(col().w_full().gap(10.0)
+            .child(header)
+            .child(col().w_full().max_h(440.0).scroll(ScrollSpec::default()).px(4.0)
+                .child(text(sd.text.clone()).font(MONO).color(t.secondary).wrap().selectable(true).key("subagent-done-exact"))
+                .scroll_bar_styled(crate::theme::scroll_style(t))))
+        .footer(footer)
+        .build(k, layer);
+}
+
 fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max { return s.to_owned(); }
     let cut: String = s.chars().take(max).collect();
@@ -2090,12 +2455,12 @@ mod tests {
         m.view = Some(crate::model::View { session_id: "ses_sel".into(), ..Default::default() });
         assert!(waiting_elsewhere(&m).is_empty());
         m.approvals.insert("a1".into(), crate::model::Approval {
-            id: "a1".into(), session_id: "ses_child".into(), tool: "bash".into(), title: None,
+            id: "a1".into(), session_id: "ses_child".into(), call_id: String::new(), tool: "bash".into(), title: None,
             reason: None, args: json!({}), grantable: false,
         });
         assert!(waiting_elsewhere(&m).is_empty(), "a child of the selected session is not elsewhere");
         m.questions.insert("q1".into(), crate::model::Question {
-            id: "q1".into(), session_id: "ses_other".into(), items: Vec::new(),
+            id: "q1".into(), session_id: "ses_other".into(), call_id: String::new(), items: Vec::new(),
         });
         assert_eq!(waiting_elsewhere(&m), ["ses_other"]);
     }
@@ -2116,5 +2481,53 @@ mod tests {
         // A write renders its content as additions; a code cell hides its output behind raw.
         let write = json!({"path": "b.rs", "content": "fn main() {}\n"}).to_string();
         assert!(synthesized_diff("write", &write).unwrap().contains("+fn main() {}"));
+    }
+
+    #[test]
+    fn side_by_side_diff_pairs_changed_lines_with_line_numbers() {
+        let unified = "\
+--- a/f.rs
++++ b/f.rs
+@@ -10,4 +10,5 @@
+ ctx
+-old1
+-old2
++new1
++new2
++new3
+ after
+";
+        let items = parse_diff_items(unified);
+        assert_eq!(items.len(), 8);
+        assert_eq!(items[0].kind, DiffItemKind::Hunk);
+        assert_eq!((items[1].old_no, items[1].new_no), (Some(10), Some(10)));
+        assert_eq!(items[2].old_no, Some(11));
+        assert_eq!(items[4].new_no, Some(11));
+        let split = split_diff_rows(&items);
+        assert_eq!(split.len(), 6);
+        assert!(matches!(&split[2], SplitRow::Pair { left: Some(l), right: Some(r) } if l.text == "old1" && r.text == "new1"));
+        assert!(matches!(&split[4], SplitRow::Pair { left: None, right: Some(r) } if r.text == "new3" && r.new_no == Some(13)));
+    }
+
+    #[test]
+    fn sidechain_lines_format_external_worker_transcript() {
+        let side = json!({
+            "agent_type": "Explore",
+            "description": "Find routes",
+            "finished": false,
+            "clipped": true,
+            "entries": [
+                {"kind": "prompt", "text": "Check api"},
+                {"kind": "tool", "name": "Read", "input": "src/main.rs"},
+                {"kind": "result", "error": true, "output": "missing"}
+            ]
+        });
+        let lines = sidechain_lines(&side);
+        assert_eq!(lines[0], "╭ Claude subagent · Explore · Find routes · not finished when the turn ended");
+        assert_eq!(lines[1], "│ prompt: Check api");
+        assert_eq!(lines[2], "│ Read src/main.rs");
+        assert_eq!(lines[3], "│ → error: missing");
+        assert_eq!(lines[4], "│ … later entries were not recorded");
+        assert_eq!(lines[5], "╰ read-only; Nexus did not run these tools");
     }
 }
