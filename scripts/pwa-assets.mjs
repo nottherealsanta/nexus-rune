@@ -5,9 +5,10 @@
 //
 // Run after Rune's web-build.sh (which writes index.html). Adds the manifest, service worker, PWA icons and the
 // iOS standalone meta tags, reusing NSH's PWA assets. The service worker never intercepts /api/* (the event
-// stream) and only caches Rune's shell network-first.
+// stream) and serves a precached, build-versioned Rune shell cache-first.
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,6 +30,23 @@ for (const [from, to] of [["nexus-192.png", "pwa-192.png"], ["nexus-512.png", "p
   fs.copyFileSync(path.join(brand, from), path.join(iconsDir, to));
 }
 
+// The service worker's cache is versioned by the bytes of everything it precaches, so a new build always
+// installs a new worker and a new cache; an unchanged build never invalidates the offline copy.
+function shellFiles(dir, base = "") {
+  const files = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith(".") || entry.name === "sw.js") continue;
+    const rel = base ? `${base}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) files.push(...shellFiles(path.join(dir, entry.name), rel));
+    else if (entry.name !== "app.d.ts" && entry.name !== "app_bg.wasm.d.ts") files.push(rel);
+  }
+  return files.sort();
+}
+const files = shellFiles(appDir);
+const version = crypto.createHash("sha256");
+for (const rel of files) version.update(rel).update(fs.readFileSync(path.join(appDir, rel)));
+const shellVersion = version.digest("hex").slice(0, 12);
+
 const manifest = {
   id: "./",
   name: "Nexus",
@@ -49,10 +67,13 @@ fs.writeFileSync(path.join(appDir, "manifest.webmanifest"), JSON.stringify(manif
 
 const sw = `// Nexus phone PWA service worker for the Rune client (plans/64 step 8b).
 // /api/* is the Core event stream and every Core request: never intercepted, never cached.
-const SHELL = "nexus-rune-pwa-v2";
+// The shell is precached under a version derived from its own bytes. A build's page, wasm, JS and fonts
+// therefore come from one cache and stay consistent; a new build installs a new worker and cache.
+const SHELL = "nexus-rune-pwa-${shellVersion}";
+const SHELL_FILES = ${JSON.stringify(["./", ...files.map((f) => `./${f}`)], null, 2)};
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(SHELL).then((cache) => cache.addAll(["./", "./manifest.webmanifest"])).catch(() => {}).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(SHELL).then((cache) => cache.addAll(SHELL_FILES)).catch(() => {}).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
@@ -63,7 +84,8 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// Network first, so a running Core and a new build are never served stale; the shell is the only fallback.
+// Cache first for the versioned shell, so an installed app starts without touching the network. A new build
+// replaces the whole cache through the worker version; /api/* always goes to Core.
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
@@ -72,12 +94,18 @@ self.addEventListener("fetch", (event) => {
   const shellAsset = /\\/(app_bg\\.wasm|app\\.js|[^/]+\\.(ttf|otf))$/.test(url.pathname);
   if (request.mode !== "navigate" && !shellAsset) return;
   event.respondWith(
-    fetch(request)
-      .then((response) => {
-        if (response.ok) caches.open(SHELL).then((cache) => cache.put(request, response.clone())).catch(() => {});
+    (async () => {
+      const cache = await caches.open(SHELL);
+      const cached = await cache.match(request, { ignoreSearch: request.mode === "navigate" });
+      if (cached) return cached;
+      try {
+        const response = await fetch(request);
+        if (response.ok) cache.put(request, response.clone()).catch(() => {});
         return response;
-      })
-      .catch(() => caches.match(request).then((cached) => cached ?? caches.match("./"))),
+      } catch {
+        return (await cache.match("./")) ?? Response.error();
+      }
+    })(),
   );
 });
 
