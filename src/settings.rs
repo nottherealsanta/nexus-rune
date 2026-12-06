@@ -435,12 +435,40 @@ fn provider_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut Stat
         .child(text(label).font(BASE).color(t.text)).on_press(on)
 }
 
+/// A provider's state as NSH and the TUI summarise it: connected (or `using $KEY`), its model count,
+/// whether an API key is one way to connect, and whether the provider is unverified.
+fn provider_status(s: &State, p: &Value) -> String {
+    let id = p["id"].as_str().unwrap_or_default();
+    let connected = p["connected"].as_bool().unwrap_or(false);
+    let has_key = p["methods"].as_array().is_some_and(|m| m.iter().any(|v| v.as_str() == Some("api_key")));
+    let mut parts = vec![if !connected {
+        "not connected".to_owned()
+    } else if p["key_source"].as_str() == Some("env") {
+        format!("using ${}", p["key_env"].as_str().unwrap_or("KEY"))
+    } else {
+        "connected".to_owned()
+    }];
+    if connected {
+        let prefix = format!("{id}/");
+        let n = s.catalog_order.iter().filter(|r| r.starts_with(&prefix)).count();
+        parts.push(format!("{n} model{}", if n == 1 { "" } else { "s" }));
+    } else if has_key {
+        parts.push("API key".to_owned());
+    }
+    if p["verified"].as_bool() == Some(false) { parts.push("unverified".to_owned()); }
+    parts.join(" · ")
+}
+
 fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
     let id = p["id"].as_str().unwrap_or_default();
     let login = s.provider_logins.get(id);
     let pending = login.and_then(|v| v["status"].as_str()) == Some("pending");
+    let failed = login.and_then(|v| v["status"].as_str()) == Some("failed");
+    let status = if pending { "Sign-in pending · waiting for you".to_owned() }
+        else if failed { "Sign-in failed · open".to_owned() }
+        else { provider_status(s, p) };
     let mut c = col().w_full().gap(8.0).px(12.0).py(8.0)
-        .child(text(if pending { "Sign-in pending · waiting for you" } else if p["connected"] == true { "Connected" } else { "Not connected" }).font(BASE).color(t.secondary));
+        .child(text(status).font(BASE).color(t.secondary));
     if let Some(note) = p["note"].as_str() { c = c.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
     if let Some(msg) = login.and_then(|v| v["message"].as_str()) { c = c.child(text(msg.to_owned()).font(META).color(t.secondary).wrap()); }
     if let Some(url) = login.filter(|_| pending).and_then(|v| v["verification_uri"].as_str()) {
@@ -456,6 +484,9 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
             .child(el().role("button").label("Copy code").child(text("Copy").font(BASE).color(t.text)).on_press_tx(move |_: &mut State, tx: &mut Tx| tx.copy(copy.clone()))));
     }
     if pending || p["connected"] == true {
+        if p["connected"] == true && p["key_source"].as_str() == Some("env") {
+            c = c.child(text(format!("Using ${}", p["key_env"].as_str().unwrap_or("KEY"))).font(META).color(t.muted));
+        }
         let id = id.to_owned();
         let label = if pending { "Cancel sign-in" } else { "Disconnect" };
         let users: Vec<String> = ["agents.models", "agents.fallbacks"].iter()
@@ -495,6 +526,8 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
                 else { provider_login(s, &id, &method, None); }
             }));
         }
+        if let Some(env) = p["key_env"].as_str() { c = c.child(text(format!("Or set ${env}")).font(META).color(t.muted)); }
+        if let Some(hint) = p["key_hint"].as_str() { c = c.child(text(hint.to_owned()).font(META).color(t.muted).wrap()); }
     }
     c.child(provider_button("Close".into(), "provider-close".into(), t, |s| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); }))
 }
@@ -928,10 +961,12 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
             for p in s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().filter(|p| p["id"] != "mock") {
                 let on = p["connected"].as_bool().unwrap_or(false);
                 let id = p["id"].as_str().unwrap_or_default().to_owned();
-                let models = s.catalog_order.iter().filter(|r| r.starts_with(&format!("{id}/"))).count();
-                let status = if on {
-                    format!("connected · {models} model{}", if models == 1 { "" } else { "s" })
-                } else { "not connected".to_owned() };
+                let login = s.provider_logins.get(&id);
+                let status = match login.and_then(|v| v["status"].as_str()) {
+                    Some("pending") => "sign-in pending · open".to_owned(),
+                    Some("failed") => "sign-in failed · open".to_owned(),
+                    _ => provider_status(s, p),
+                };
                 c = c.child(row().key(id.clone()).w_full().px(12.0).py(10.0).gap(10.0).center_y().role("button").label(format!("{} connection", p["label"].as_str().unwrap_or_default()))
                     .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
                     .child(text(if on { "●" } else { "○" }).font(BASE).color(if on { t.success } else { t.faint }))

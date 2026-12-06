@@ -334,7 +334,8 @@ fn onboarding_body(path: &str, d: &Deleted) -> Option<String> {
 fn settings_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/provider") => Some(r#"[
-            {"id":"copilot","label":"GitHub Copilot","connected":true,"methods":["api_key","browser"],"verified":true,"key_source":"stored","key_env":"GITHUB_TOKEN"},
+            {"id":"copilot","label":"GitHub Copilot","connected":true,"methods":["api_key","browser"],"verified":true,"key_source":"env","key_env":"GITHUB_TOKEN"},
+            {"id":"local","label":"Local","connected":false,"methods":["api_key"],"verified":false,"key_env":"LOCAL_KEY","key_hint":"Keys start with sk-"},
             {"id":"mock","label":"Mock","connected":true,"methods":[],"verified":true}
         ]"#.into()),
         Some("/api/model") => Some(serde_json::json!({"source":"models.dev","models":[
@@ -346,10 +347,27 @@ fn settings_body(path: &str, d: &Deleted) -> Option<String> {
 
 fn agent_settings_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
-        Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","effort":"high","builtin":true}]}"#.into()),
+        Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","effort":"high","builtin":true}],"problems":[]}"#.into()),
         Some("/api/agent/scout/customize") => Some(r#"{"custom_path":"/tmp/agents/scout.md"}"#.into()),
-        Some("/api/config") => Some(r#"{"values":{"agents":{"models":{"scout":["copilot/gpt-6-luna"]}}},"revision":"rev1"}"#.into()),
+        Some("/api/provider") => Some(r#"[
+            {"id":"copilot","label":"GitHub Copilot","connected":true,"methods":["api_key","browser"],"verified":true,"key_source":"stored","key_env":"GITHUB_TOKEN"},
+            {"id":"ghost","label":"Ghost","connected":false,"methods":["api_key"],"verified":true},
+            {"id":"mock","label":"Mock","connected":true,"methods":[],"verified":true}
+        ]"#.into()),
+        Some("/api/model") => Some(r#"{"source":"models.dev","models":[
+            {"ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":1050000,"efforts":["low","medium","high"]},
+            {"ref":"copilot/gpt-6-sol","name":"GPT-6 Sol","context":1050000,"efforts":["low","high"]}
+        ]}"#.into()),
+        Some("/api/config") => Some(r#"{"values":{"agents":{"models":{"scout":["copilot/gpt-6-luna"]},"fallbacks":{"scout":["ghost/model"]}}},"revision":"rev1"}"#.into()),
         _ => settings_body(path, d),
+    }
+}
+
+fn reset_agent_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","builtin":true,"customized":true,"custom_path":"/tmp/agents/scout.md"}],"problems":[]}"#.into()),
+        Some("/api/agent/scout/reset") => Some(r#"{"backup":"/tmp/agents/scout.md.bak"}"#.into()),
+        _ => agent_settings_body(path, d),
     }
 }
 
@@ -560,6 +578,9 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     }
     if method == "POST" && path == "/api/session" {
         log.lock().unwrap().push(format!("SESSION_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
+    }
+    if method == "PATCH" && path == "/api/config" {
+        log.lock().unwrap().push(format!("CONFIG_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
     }
     if method == "DELETE" && (path.starts_with("/api/browser/tabs/") || path.starts_with("/api/bash/")) {
         if let Some(id) = path.trim_end_matches('/').rsplit('/').next() { deleted.lock().unwrap().insert(id.to_owned()); }
@@ -783,7 +804,7 @@ impl Run {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    let (url, log) = fake_core(if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1617,7 +1638,7 @@ fn providers_page_shows_the_model_catalog_and_refreshes_it() {
     assert!(r.keyed("model-catalog-source") && r.keyed("setting-model-refresh"), "{:?}", r.texts());
     assert!(r.keyed("copilot"), "the provider row is missing: {:?}", r.texts());
     assert!(r.texts().iter().any(|x| *x == "Model catalog: models.dev"), "{:?}", r.texts());
-    assert!(r.texts().iter().any(|x| x.contains("connected · 1 model")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.contains("using $GITHUB_TOKEN · 1 model")), "{:?}", r.texts());
     let calls = r.log.iter().filter(|l| l.starts_with("GET /api/model")).count();
     assert!(calls >= 2, "the refresh did not read /api/model again: {:?}", r.log);
 }
@@ -1682,10 +1703,69 @@ fn agent_effort_step_writes_the_override() {
 }
 
 #[test]
+fn agent_effort_right_key_steps_the_focused_model() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"},{"t":2.9,"type":"tap","key":"agent-effort-scout-copilot/gpt-6-luna"},{"t":3.4,"type":"key","name":"Escape"},{"t":3.8,"type":"key","name":"Right"}]"#;
+    let r = run_client("agents-effort-key", "1440x900", Some("s1"), Some(script), "4.6");
+    assert!(r.log.iter().any(|l| l.starts_with("CONFIG_BODY ") && l.contains(r#""agents.efforts""#) && l.contains("low")), "{:?}", r.log);
+}
+
+#[test]
 fn agent_builtin_customize_calls_core() {
     let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":3.2,"type":"tap","key":"agent-customize-scout"}]"#;
     let r = run_client("agents-builtin", "1440x900", Some("s1"), Some(script), "4.2");
     assert!(r.log.iter().any(|l| l == "POST /api/agent/scout/customize"), "{:?}", r.log);
+}
+
+#[test]
+fn agent_builtin_reset_calls_core() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":3.2,"type":"tap","key":"agent-reset-scout"}]"#;
+    let r = run_client("reset-builtin", "1440x900", Some("s1"), Some(script), "4.2");
+    assert!(r.log.iter().any(|l| l == "POST /api/agent/scout/reset"), "{:?}", r.log);
+}
+
+#[test]
+fn agent_pool_adds_models_and_fallbacks_from_the_picker() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"},{"t":2.9,"type":"tap","key":"agent-models-add-scout"},{"t":3.3,"type":"tap","key":"agent-picker-input"},{"t":3.5,"type":"type","text":"sol"},{"t":3.9,"type":"tap","key":"agent-pick-copilot/gpt-6-sol"},{"t":4.4,"type":"tap","key":"agent-fallbacks-add-scout"},{"t":4.8,"type":"tap","key":"agent-picker-input"},{"t":5.0,"type":"type","text":"sol"},{"t":5.4,"type":"tap","key":"agent-pick-copilot/gpt-6-sol"}]"#;
+    let r = run_client("agents-pool", "1440x900", Some("s1"), Some(script), "6.2");
+    let bodies: Vec<&String> = r.log.iter().filter(|l| l.starts_with("CONFIG_BODY ")).collect();
+    assert!(bodies.iter().any(|b| b.contains(r#""agents.models""#) && b.contains("copilot/gpt-6-sol")), "{:?}", r.log);
+    assert!(bodies.iter().any(|b| b.contains(r#""agents.fallbacks""#) && b.contains("copilot/gpt-6-sol")), "{:?}", r.log);
+}
+
+#[test]
+fn agent_detail_shows_connected_odds_and_skipped_models() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"}]"#;
+    let r = run_client("agents-odds", "1440x900", Some("s1"), Some(script), "4.0");
+    assert!(r.texts().contains(&"100.0%"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"not connected · skipped"), "{:?}", r.texts());
+}
+
+#[test]
+fn a_skipped_fallback_can_be_removed() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"},{"t":3.0,"type":"tap","key":"agent-fallbacks-remove-scout-ghost/model"}]"#;
+    let r = run_client("agents-skipped-remove", "1440x900", Some("s1"), Some(script), "4.2");
+    assert!(r.log.iter().any(|l| l.starts_with("CONFIG_BODY ") && l.contains(r#""agents.fallbacks":{"#) && !l.contains("ghost/model")), "{:?}", r.log);
+}
+
+#[test]
+fn provider_rows_show_environment_keys_and_other_connection_details() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"providers"}]"#;
+    let r = run_client("settings-provider-status", "1440x900", Some("s1"), Some(script), "3.4");
+    for expected in ["using $GITHUB_TOKEN · 1 model", "not connected · API key · unverified"] {
+        assert!(r.texts().iter().any(|t| *t == expected), "missing {expected:?}: {:?}", r.texts());
+    }
+}
+
+#[test]
+fn provider_detail_shows_the_environment_key_and_key_hint() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"providers"},{"t":2.4,"type":"tap","key":"copilot"}]"#;
+    let r = run_client("settings-provider-env", "1440x900", Some("s1"), Some(script), "3.4");
+    assert!(r.texts().contains(&"Using $GITHUB_TOKEN"), "{:?}", r.texts());
+
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"providers"},{"t":2.4,"type":"tap","key":"local"}]"#;
+    let r = run_client("settings-provider-key", "1440x900", Some("s1"), Some(script), "3.4");
+    assert!(r.texts().contains(&"Or set $LOCAL_KEY"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Keys start with sk-"), "{:?}", r.texts());
 }
 
 
