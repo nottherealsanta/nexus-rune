@@ -7,7 +7,7 @@ mod draw;
 mod rows;
 
 use nexus_vt::{CursorShape, ScrollbarSnapshot, TerminalSnapshot};
-use rune::{Color, El, LineCap, Phase, Shape, Tx, canvas, col, el, grid, row};
+use rune::{El, LineCap, Phase, Shape, Tx, canvas, col, el, grid, row};
 
 use crate::app::State;
 use crate::terminal::terminal_vt::color;
@@ -22,7 +22,7 @@ pub fn screen(s: &State, id: &str, t: &Tokens, focused: bool, dark: bool, cell_h
     let snap = term.screen.snapshot();
     let cell_w = s.terms.cell_w.max(1.0);
     rows::prune(|id| s.terms.items.contains_key(id));
-    let shaped = rows::build(id, snap, cell_w, cell_h, dark, selection_color(snap, t));
+    let shaped = rows::build(id, snap, cell_w, cell_h, dark, t.selection);
     let cols = snap.cols.max(1);
     let clip_w = f32::from(cols) * cell_w;
     let grid_h = shaped.len() as f32 * cell_h;
@@ -51,20 +51,6 @@ pub fn screen(s: &State, id: &str, t: &Tokens, focused: bool, dark: bool, cell_h
         .min_h(0.0)
         .child(layer)
         .child(scrollbar(id, snap, t, grid_h))
-}
-
-/// The selection wash: the terminal's own `selection_alpha`, mixed from the text colour over the
-/// canvas (Ghostty's translucent selection), so a selection reads on both themes.
-fn selection_color(snap: &TerminalSnapshot, t: &Tokens) -> Color {
-    let a = snap.selection_alpha.clamp(0.0, 1.0);
-    let fg = t.text;
-    let bg = t.canvas;
-    Color {
-        r: bg.r + (fg.r - bg.r) * a,
-        g: bg.g + (fg.g - bg.g) * a,
-        b: bg.b + (fg.b - bg.b) * a,
-        a: 1.0,
-    }
 }
 
 /// The cursor's overlay: block, bar or underline when focused, a hollow outline when unfocused or

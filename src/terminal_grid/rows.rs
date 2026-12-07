@@ -153,12 +153,16 @@ fn grid_row(row_data: &TerminalRow, cell_w: f32, cell_h: f32, selection: Color) 
 
     // A line the terminal wrapped at the edge reads on into the next row as one line.
     let mut row = GridRow::new(line_text, line_spans, MONO).wraps(row_data.wrapped);
+    // Tint only cells the row actually has: a full-row selection must stop at the grid's right
+    // edge, not paint into the scrollbar gutter.
+    let cols = row_data.cells.len() as u16;
     for span in &row_data.bg_spans {
+        let (start, end) = fill_range(span.start_col, span.end_col, cols);
         if let Some(bg) = span.color {
-            row = row.fill(span.start_col, span.end_col, color(bg));
+            row = row.fill(start, end, color(bg));
         }
         if span.selected {
-            row = row.fill(span.start_col, span.end_col, selection);
+            row = row.fill(start, end, selection);
         }
     }
     for (col, width, text, style, fg) in pinned {
@@ -185,4 +189,19 @@ fn single_char(s: &str) -> Option<char> {
 fn is_grid_safe_monospaced(s: &str) -> bool {
     let Some(ch) = single_char(s) else { return false };
     ch.is_ascii_graphic() || ch == ' ' || ('\u{00A0}'..='\u{024F}').contains(&ch)
+}
+
+/// A background run's columns clamped to the row's real cells.
+fn fill_range(start: u16, end: u16, cols: u16) -> (u16, u16) {
+    (start.min(cols), end.min(cols))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_full_row_selection_fill_stops_at_the_last_cell() {
+        assert_eq!(super::fill_range(0, 99, 4), (0, 4));
+        assert_eq!(super::fill_range(3, 99, 4), (3, 4));
+        assert_eq!(super::fill_range(9, 99, 4), (4, 4));
+    }
 }
