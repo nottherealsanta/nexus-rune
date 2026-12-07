@@ -77,7 +77,7 @@ fn pause_remove_and_clear_buttons_update_the_toolbar() {
 #[test]
 fn toggle_open_send_resume_and_escape_dispatch_actions() {
     let (tree, calls) = run("expanded", r#"[{"t":0.2,"type":"tap","key":"browser-comment-toggle-fixture"},{"t":0.7,"type":"tap","key":"browser-comment-list-open-fixture-1"}]"#);
-    assert!(text(&tree, "Comment on"));
+    assert!(text(&tree, "● Comment on"));
     assert!(calls.iter().any(|r| r.contains("\"mode\":\"off\"")));
     assert!(calls.iter().any(|r| r.contains("\"mode\":\"element\"")));
     let (_, calls) = run("expanded", r#"[{"t":0.2,"type":"tap","key":"browser-comment-send-all-fixture"}]"#);

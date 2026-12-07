@@ -25,7 +25,8 @@ pub(crate) fn init_fixture(s: &mut State, fixture: &str) {
     for (index, comment) in ["Make this heading clearer", "The spacing feels too tight", "Can we use a softer colour?"].iter().enumerate() {
         tab.pins.push(super::Pin { n: index as u32 + 1, x: 0.0, y: 0.0, w: 0.0, h: 0.0,
             selector: String::new(), role: String::new(), name: String::new(), html: String::new(),
-            region: false, comment: (*comment).into() });
+            region: false, comment: (*comment).into(), kind: String::new(), elements: Vec::new(),
+            text: String::new(), rects: Vec::new() });
     }
 }
 
@@ -57,8 +58,8 @@ pub(super) fn bar(_s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
         let pause_id = id.to_owned();
         let collapse_id = id.to_owned();
         let on = tab.mode != Mode::Off;
-        let mut controls = row().h(36.0).px(6.0).gap(3.0).center_y()
-            .child(small_button(if on { "Comment on" } else { "Comment off" }, format!("browser-comment-toggle-{id}"), true, t,
+        let mut controls = row().w_full().h(36.0).px(6.0).gap(3.0).center_y()
+            .child(small_button(if on { "● Comment on" } else { "○ Comment off" }, format!("browser-comment-toggle-{id}"), true, t,
                 move |s, tx| {
                     let mode = if s.browser_comment.tab_mut(&toggle_id).mode == Mode::Off { Mode::Element } else { Mode::Off };
                     super::save_active(s.browser_comment.tab_mut(&toggle_id));
@@ -75,6 +76,7 @@ pub(super) fn bar(_s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
         let send_id = id.to_owned();
         controls = controls.child(small_button("Send all", format!("browser-comment-send-all-{id}"), count > 0, t,
             move |s, _| send(s, &send_id)))
+            .child(el().grow(1.0))
             .child(small_button("⌃", format!("browser-comment-collapse-{id}"), true, t,
                 move |s, _| { s.browser_comment.tab_mut(&collapse_id).expanded = false; s.model.bump(); }));
         shell = shell.w(340.0).child(controls);
@@ -97,7 +99,7 @@ pub(super) fn bar(_s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
                             }
                             let key = open_pin(s, &edit_id, n); tx.focus(&key, false);
                         })
-                        .child(el().w(20.0).h(20.0).center().radius(10.0).fill(t.info).child(text(n.to_string()).font(META).color(t.text)))
+                        .child(el().w(20.0).h(20.0).center().radius(10.0).fill(t.info).child(text(n.to_string()).font(META).color(t.canvas)))
                         .child(text(preview).font(META).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0)))
                     .child(small_button("×", format!("browser-comment-list-remove-{id}-{n}"), true, t, move |s, _| remove_pin(s, &remove_id, n))));
             }

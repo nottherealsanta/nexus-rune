@@ -829,7 +829,7 @@ fn pin_box(id: &str, pin: &Pin, _active: bool, surface: (f32, f32), t: &Tokens) 
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 let key = open_pin(s, &open_id, n);
                 tx.focus(&key, false);
-            }).child(text(n.to_string()).font(META).color(t.text)))
+            }).child(text(n.to_string()).font(META).color(t.canvas)))
 }
 
 fn popover(id: &str, tab: &TabComments, pin: &Pin, t: &Tokens) -> El {
