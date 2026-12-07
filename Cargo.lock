@@ -2113,6 +2113,7 @@ dependencies = [
 [[package]]
 name = "nexus-annotate"
 version = "0.10.0"
+source = "git+https://github.com/nottherealsanta/nexus-annotate?rev=3a0d727f50d8a264504dcc72aa597647786297f5#3a0d727f50d8a264504dcc72aa597647786297f5"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -2120,8 +2121,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-interface"
+version = "0.10.0"
+source = "git+https://github.com/nottherealsanta/nexus-interface?rev=7facaf99ce0f38f2acb4c849977b6e511a7b2f6a#7facaf99ce0f38f2acb4c849977b6e511a7b2f6a"
+
+[[package]]
 name = "nexus-recorder-spool"
 version = "0.10.0"
+source = "git+https://github.com/nottherealsanta/nexus-recorder-spool?rev=17c5dd6d90dd60fadf310e288049ea895b4172db#17c5dd6d90dd60fadf310e288049ea895b4172db"
 dependencies = [
  "libc",
 ]
@@ -2135,6 +2142,7 @@ dependencies = [
  "js-sys",
  "libc",
  "nexus-annotate",
+ "nexus-interface",
  "nexus-recorder-spool",
  "nexus-vt",
  "objc2 0.6.5",
@@ -2156,6 +2164,7 @@ dependencies = [
 [[package]]
 name = "nexus-vt"
 version = "0.1.0"
+source = "git+https://github.com/nottherealsanta/nexus-vt?rev=86e71f403a0f2433e54d2983e93a847a372eb78a#86e71f403a0f2433e54d2983e93a847a372eb78a"
 dependencies = [
  "memchr",
  "sha2",

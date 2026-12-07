@@ -474,7 +474,7 @@ mod tests {
 
     #[test]
     fn usage_rows_keep_provider_groups_windows_notes_and_errors() {
-        let data: Value = serde_json::from_str(include_str!("../../interface/scenarios/provider-usage.json")).unwrap();
+        let data: Value = serde_json::from_str(nexus_interface::scenarios::PROVIDER_USAGE).unwrap();
         let rows = rows(&data, 1.0);
         assert!(matches!(rows[0], Row::Header));
         let debug = format!("{rows:?}");

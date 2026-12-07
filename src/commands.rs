@@ -1,4 +1,4 @@
-//! Commands from `interface/manifest.toml` (the one source of truth the TUI shares): titles, `nsh` keys
+//! Commands from `nexus-interface `manifest.toml`` (the one source of truth the TUI shares): titles, `nsh` keys
 //! (the GUI clients' column), `when` availability and the palette. `run` implements the ids Rune has;
 //! the rest show in the palette as unavailable with a reason, never hidden.
 
@@ -15,7 +15,7 @@ use crate::pickers::{self, Kind};
 use crate::theme::Tokens;
 use crate::ui::{BASE, META, MONO};
 
-pub const MANIFEST: &str = include_str!("../../interface/manifest.toml");
+pub const MANIFEST: &str = nexus_interface::MANIFEST;
 
 #[derive(Clone, Debug)]
 pub struct Cmd {
@@ -35,7 +35,7 @@ pub struct Cmd {
 
 pub fn manifest() -> &'static Value {
     static M: OnceLock<Value> = OnceLock::new();
-    M.get_or_init(|| toml::from_str::<Value>(MANIFEST).expect("interface/manifest.toml parses"))
+    M.get_or_init(|| toml::from_str::<Value>(MANIFEST).expect("nexus-interface `manifest.toml` parses"))
 }
 
 pub fn all() -> &'static [Cmd] {

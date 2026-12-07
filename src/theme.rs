@@ -1,4 +1,4 @@
-//! Nexus's design language (interface/theme.toml) as Rune colours and a rune-kit `Kit`.
+//! Nexus's design language (`nexus-interface` theme.toml) as Rune colours and a rune-kit `Kit`.
 //!
 //! The kit is the neutral one with its surfaces, text and accent replaced by Nexus's tokens, so the
 //! rune-kit components (buttons, the sidebar, text areas, Markdown) read as Nexus, not as a demo.
@@ -36,12 +36,12 @@ pub struct Tokens {
     pub violet: Color,
     /// Peak text: the selected session title and the current project's rail label.
     pub highlight: Color,
-    /// NSH's `surface.band` (user messages) and `surface.phone_card` (the composer card), from nexus-nsh/theme-void.toml.
+    /// NSH's `surface.band` (user messages) and `surface.phone_card` (the composer card), from nexus-nsh theme-void.toml.
     pub band: Color,
     pub card: Color,
-    /// `scrollbar` (interface/theme.toml): the timeline's quiet scroll bar and rail band.
+    /// `scrollbar` (`nexus-interface` theme.toml): the timeline's quiet scroll bar and rail band.
     pub scrollbar: Color,
-    /// Agent colour slots, in `interface/theme.toml` order: amber, blue, violet, green, teal, rose, sky, gold.
+    /// Agent colour slots, in `nexus-interface` `theme.toml` order: amber, blue, violet, green, teal, rose, sky, gold.
     pub agents: [Color; 8],
     pub rail_collision: [Color; 6],
 }

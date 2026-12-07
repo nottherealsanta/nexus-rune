@@ -15,8 +15,20 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const out = process.argv[2] ?? "dist-pwa";
 const appDir = path.resolve(root, out);
 const iconsDir = path.join(appDir, "icons");
-const brand = path.join(root, "..", "interface", "brand");
-const theme = JSON.parse(fs.readFileSync(path.join(root, "..", "nexus-nsh", "gen", "theme.json"), "utf8")).cssVars;
+// Brand icons come from the nexus-interface component. NEXUS_BRAND_DIR overrides; otherwise the first of the
+// Nexus Prime layout (../interface/brand) or a sibling checkout (../nexus-interface/brand) that exists.
+const brand = [process.env.NEXUS_BRAND_DIR, path.join(root, "..", "interface", "brand"), path.join(root, "..", "nexus-interface", "brand")]
+  .filter(Boolean)
+  .find((d) => fs.existsSync(path.join(d, "nexus-192.png")));
+if (!brand) {
+  console.error("pwa-assets: brand icons not found; set NEXUS_BRAND_DIR to nexus-interface's brand/ directory");
+  process.exit(1);
+}
+// The two PWA background colours (NSH's generated theme). NEXUS_NSH_THEME may point at a generated
+// nexus-nsh/gen/theme.json; the default is the vendored copy of those values.
+const theme = process.env.NEXUS_NSH_THEME
+  ? JSON.parse(fs.readFileSync(process.env.NEXUS_NSH_THEME, "utf8")).cssVars
+  : { dark: { background: "#0B0B0B" }, light: { background: "#FCFCFC" } };
 const dark = theme.dark.background;
 const light = theme.light.background;
 

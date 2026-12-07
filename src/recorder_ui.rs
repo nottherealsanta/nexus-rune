@@ -1374,7 +1374,7 @@ mod tests {
 
     #[test]
     fn every_shared_recorder_view_case_matches_nsh() {
-        let data: Value = serde_json::from_str(include_str!("../../interface/scenarios/recorder-view.json")).unwrap();
+        let data: Value = serde_json::from_str(nexus_interface::scenarios::RECORDER_VIEW).unwrap();
         for case in data["cases"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
             let input: Input = serde_json::from_value(case["input"].clone()).unwrap_or_else(|e| panic!("{name}: {e}"));

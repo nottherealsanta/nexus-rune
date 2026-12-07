@@ -1891,9 +1891,7 @@ mod tests {
 
     #[test]
     fn terminal_evidence_matches_the_shared_nsh_and_tui_payload() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../interface/scenarios/terminal-evidence.json"
-        ))
+        let fixture: Value = serde_json::from_str(nexus_interface::scenarios::TERMINAL_EVIDENCE)
         .unwrap();
         let text = |k: &str| fixture[k].as_str().unwrap();
         assert_eq!(

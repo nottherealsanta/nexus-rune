@@ -3,6 +3,7 @@ name = "nexus-rune"
 version = "0.1.0"
 edition = "2024"
 publish = false
+repository = "https://github.com/nottherealsanta/nexus-rune"
 description = "Experimental Nexus client built on Rune (github.com/anomalyco/rune): one Rust UI for the browser (wasm) and a native macOS window."
 
 [lib]
@@ -20,10 +21,11 @@ hot = ["rune/hot"]
 rune = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", default-features = true }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", features = ["markdown", "mermaid"] }
 serde = { version = "1", features = ["derive"] }
-nexus-recorder-spool = { path = "../nexus-recorder-spool" }
+nexus-recorder-spool = { git = "https://github.com/nottherealsanta/nexus-recorder-spool", rev = "17c5dd6d90dd60fadf310e288049ea895b4172db" }
 serde_json = "1"
-nexus-annotate = { path = "../nexus-annotate" }
-nexus-vt = { path = "../nexus-vt" }
+nexus-interface = { git = "https://github.com/nottherealsanta/nexus-interface", rev = "7facaf99ce0f38f2acb4c849977b6e511a7b2f6a" }
+nexus-annotate = { git = "https://github.com/nottherealsanta/nexus-annotate", rev = "3a0d727f50d8a264504dcc72aa597647786297f5" }
+nexus-vt = { git = "https://github.com/nottherealsanta/nexus-vt", rev = "86e71f403a0f2433e54d2983e93a847a372eb78a" }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 base64 = "0.22"
 pulldown-cmark = { version = "=0.13.4", default-features = false }

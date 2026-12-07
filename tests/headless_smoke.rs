@@ -944,7 +944,7 @@ fn usage_body(path: &str, d: &Deleted) -> Option<String> {
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let mut v: serde_json::Value =
-        serde_json::from_str(include_str!("../../interface/scenarios/provider-usage.json")).unwrap();
+        serde_json::from_str(nexus_interface::scenarios::PROVIDER_USAGE).unwrap();
     shift(&mut v, now - 1.0);
     for p in v["providers"].as_array_mut().into_iter().flatten() {
         for w in p["windows"].as_array_mut().into_iter().flatten() {
@@ -1307,14 +1307,14 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
         return;
     }
     if path.starts_with("/api/artifact/") {
-        let bytes = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
+        let bytes = include_bytes!("../assets/fixtures/clipboard.png");
         let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", bytes.len());
         let _ = stream.write_all(bytes);
         return;
     }
     if path.contains("/api/browser/tabs/") {
         if path.contains("/screenshot") {
-            let bytes = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
+            let bytes = include_bytes!("../assets/fixtures/clipboard.png");
             let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", bytes.len());
             let _ = stream.write_all(bytes);
         } else if method == "DELETE" || path.ends_with("/front") || path.ends_with("/control") {
@@ -3934,7 +3934,7 @@ fn clicking_a_composer_thumbnail_edits_and_sends_the_flattened_image() {
     let images = body["images"].as_array().expect("images array");
     assert_eq!(images[0]["name"], "Image A");
     let sent_url = images[0]["data_url"].as_str().expect("sent data_url");
-    let orig_bytes = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
+    let orig_bytes = include_bytes!("../assets/fixtures/clipboard.png");
     let orig_url = format!("data:image/png;base64,{}", nexus_rune::compose::base64(orig_bytes));
     assert_ne!(sent_url, orig_url, "sent data_url should reflect the drawn strokes");
     assert!(sent_url.starts_with("data:image/png;base64,"), "expected PNG data URL: {sent_url}");

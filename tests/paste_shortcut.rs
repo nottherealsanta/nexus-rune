@@ -60,7 +60,7 @@ fn ctrl_v_collapses_long_text_to_a_marker() {
 #[test]
 fn ctrl_v_keeps_an_image_from_the_clipboard() {
     let (mut rt, clipboard) = runtime();
-    let png = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
+    let png = include_bytes!("../assets/fixtures/clipboard.png");
     let image = rune::ClipboardImage::from_png(png.to_vec()).expect("fixture PNG decodes");
     clipboard.set_content(ClipboardContent::new("also text").with_image(image));
     paste(&mut rt);

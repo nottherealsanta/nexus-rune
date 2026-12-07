@@ -75,7 +75,7 @@ fn answer(mut stream: TcpStream, log: Log) {
         return;
     }
     if path.starts_with("/api/browser/tabs/") && path.contains("/screenshot") {
-        let bytes = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
+        let bytes = include_bytes!("../assets/fixtures/clipboard.png");
         let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", bytes.len());
         let _ = stream.write_all(bytes);
         return;

@@ -11,7 +11,7 @@ use crate::app::State;
 use crate::theme::Tokens;
 use crate::ui::{BASE_MED, META};
 
-/// The four pen colours from `interface/theme.toml` (`[annotation].ink`), kept independent of the UI theme
+/// The four pen colours from `nexus-interface` `theme.toml` (`[annotation].ink`), kept independent of the UI theme
 /// because they are baked into the sent image.
 const INKS: [[u8; 3]; 4] = [
     [0xff, 0x3b, 0x30],

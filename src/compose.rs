@@ -75,7 +75,7 @@ impl PreviewPacer {
 pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
     #[cfg(debug_assertions)]
     if s.dictation_fx.fixture_images > 0 && s.model.view.is_some() {
-        let png = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
+        let png = include_bytes!("../assets/fixtures/clipboard.png");
         for _ in 0..std::mem::take(&mut s.dictation_fx.fixture_images) {
             add_image(s, String::new(), "image/png", png);
         }

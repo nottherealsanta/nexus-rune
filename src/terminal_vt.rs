@@ -23,7 +23,7 @@ pub(crate) fn color(c: Rgb) -> Color {
     hex(&format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)).expect("valid rgb hex")
 }
 
-/// Nexus's `TerminalTheme` from `nexus-rune/src/theme.rs` tokens (`interface/theme.toml`).
+/// Nexus's `TerminalTheme` from `nexus-rune/src/theme.rs` tokens (`nexus-interface` `theme.toml`).
 pub fn theme(t: &Tokens, dark: bool) -> TerminalTheme {
     TerminalTheme {
         dark,
