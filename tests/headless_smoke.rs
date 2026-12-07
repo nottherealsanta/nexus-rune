@@ -1830,10 +1830,10 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     if name.starts_with("keys-dictation") { cmd.env("NEXUS_RUNE_DICTATION_TEST", "1"); }
     if name.starts_with("alerts-toasts") || name.starts_with("alerts-detail") { cmd.env("NEXUS_RUNE_TOASTS_TEST", "1"); }
     if name.starts_with("alerts-continue-hang") || name.starts_with("alerts-prompt-hang") { cmd.env("NEXUS_RUNE_PENDING_SLOW_MS", "500"); }
-    if name.starts_with("dictation-fx-listening") { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "listening"); }
+    if name.starts_with("dictation-fx-listening") { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "listening"); }
     if name.ends_with("-light") { cmd.args(["--theme", "light"]); }
-    if name == "dictation-fx-silence" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "silence").args(["--theme", "light"]); }
-    if name == "dictation-fx-text" || name == "dictation-fx-text-send" { cmd.env("NEXUS_RUNE_DICTATION_FX_TEST", "text").args(["--theme", "light"]); }
+    if name == "dictation-fx-silence" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "listening").args(["--theme", "light"]); }
+    if name == "dictation-fx-text" || name == "dictation-fx-text-send" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "text").args(["--theme", "light"]); }
     if name.contains("images") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
@@ -1882,10 +1882,11 @@ fn dictation_field_uses_the_light_theme() {
 
 #[test]
 fn dictation_field_silence_and_text_snapshots() {
-    for name in ["dictation-fx-silence", "dictation-fx-text"] {
-        let r = run_client(name, "1200x800", Some("s1"), None, "2");
-        assert!(r.keyed("dictation-field"));
-    }
+    let r = run_client("dictation-fx-silence", "1200x800", Some("s1"), None, "2");
+    assert!(r.keyed("dictation-field"));
+    assert!(r.texts().iter().any(|t| t.contains("Listening…")));
+    let r = run_client("dictation-fx-text", "1200x800", Some("s1"), None, "2");
+    assert!(!r.keyed("dictation-field"));
 }
 
 #[test]
@@ -3409,6 +3410,15 @@ fn typing_to_the_manager_starts_the_typed_call_and_says_the_line() {
     assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
     assert!(r.log.iter().any(|l| l == "POST /api/manager/say"), "{:?}", r.log);
     assert!(r.texts().iter().any(|x| x.contains("hello manager")), "{:?}", r.texts());
+}
+
+#[test]
+fn manager_pipeline_dictation_escape_finalizes_without_sending() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"mic"},{"t":3.0,"type":"key","name":"Escape"}]"#;
+    let r = run_client("manager-pipeline-say", "1200x800", Some("s1"), Some(script), "4.5");
+    assert!(r.log.iter().any(|l| l == "POST /api/voice/transcribe"), "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l.contains("/interrupt") || l.starts_with("PROMPT_BODY ")), "{:?}", r.log);
+    assert!(r.texts().iter().any(|x| x.contains("hello from speech")), "{:?}", r.texts());
 }
 
 #[test]

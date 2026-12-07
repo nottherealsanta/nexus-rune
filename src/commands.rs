@@ -145,6 +145,7 @@ fn term(s: &State, t: &str) -> bool {
         "has_session" => ses.is_some(),
         "has_turns" => m.view.as_ref().is_some_and(|v| v.messages.iter().any(|x| x.role == "user")),
         "session.busy" => busy,
+        "dictation.recording" => s.voice.recording.is_some(),
         "session.idle" => ses.is_some() && !busy,
         "session.archived" => ses.is_some_and(|x| x.archived),
         "session.child" => ses.is_some_and(|x| x.parent_id.is_some()),

@@ -22,9 +22,6 @@ const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Default)]
 pub struct DictationFx {
     listening: bool,
-    stopped: Option<f64>,
-    time: f64,
-    level: f32,
     /// The cursor where recording began; the final transcript lands there and previews show there.
     anchor: Option<usize>,
     /// The draft the anchor was last mapped against, so edits during capture keep it true.
@@ -35,7 +32,7 @@ pub struct DictationFx {
     /// The stopped recording's WAV waits here while a partial request is in flight.
     pending_final: Option<Vec<u8>>,
     #[cfg(debug_assertions)]
-    fixture_level: Option<f32>,
+    fixture_listening: bool,
     #[cfg(debug_assertions)]
     fixture_text_pending: bool,
     #[cfg(debug_assertions)]
@@ -74,14 +71,8 @@ impl PreviewPacer {
     }
 }
 
-fn reduced_motion(s: &State) -> bool {
-    s.system_reduced_motion.get() || s.config.as_ref()
-        .and_then(|c| c.pointer("/values/ui/reduced_motion"))
-        .and_then(Value::as_bool).unwrap_or(false)
-}
-
 /// Called from the app's existing poll; wakes only while an effect is visible.
-pub fn poll_dictation_fx(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
     #[cfg(debug_assertions)]
     if s.dictation_fx.fixture_images > 0 && s.model.view.is_some() {
         let png = include_bytes!("../../nexus-nsh/fixtures/clipboard.png");
@@ -102,34 +93,14 @@ pub fn poll_dictation_fx(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.dictation_fx.draft.clone_from(&s.draft.text);
     }
     let recording = s.voice.recording.is_some() || cfg!(debug_assertions) && fixture_listening(&s.dictation_fx);
-    let reduced = reduced_motion(s);
-    let (changed, tick, moving) = {
-        let fx = &mut s.dictation_fx;
-        let changed = recording != fx.listening;
-        if changed {
-            fx.listening = recording;
-            fx.stopped = if recording || reduced { None } else { Some(now) };
-        }
-        if recording {
-            fx.level = s.voice.recording.as_ref().map_or_else(|| fixture_level(fx), |r| r.level());
-        }
-        if fx.stopped.is_some_and(|at| now - at >= crate::dictation_fx::FADE_SECONDS) { fx.stopped = None; }
-        let moving = !reduced && (recording || fx.stopped.is_some());
-        let tick = moving && now - fx.time >= 0.075;
-        if tick { fx.time = now; }
-        (changed, tick, moving)
-    };
-    if moving { tx.wake_after(std::time::Duration::from_millis(80)); }
+    let changed = recording != s.dictation_fx.listening;
+    s.dictation_fx.listening = recording;
     if recording { request_preview(s); }
-    changed || tick
+    changed
 }
 
 #[cfg(debug_assertions)]
-fn fixture_level(fx: &DictationFx) -> f32 { fx.fixture_level.unwrap_or(0.0) }
-#[cfg(not(debug_assertions))]
-fn fixture_level(_: &DictationFx) -> f32 { 0.0 }
-#[cfg(debug_assertions)]
-fn fixture_listening(fx: &DictationFx) -> bool { fx.fixture_level.is_some() }
+fn fixture_listening(fx: &DictationFx) -> bool { fx.fixture_listening }
 #[cfg(not(debug_assertions))]
 fn fixture_listening(_: &DictationFx) -> bool { false }
 
@@ -137,10 +108,9 @@ fn fixture_listening(_: &DictationFx) -> bool { false }
 #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
 pub fn dictation_test_fixture(s: &mut State) {
     if let Ok(n) = std::env::var("NEXUS_RUNE_IMAGES_TEST") { s.dictation_fx.fixture_images = n.parse().unwrap_or(1); }
-    match std::env::var("NEXUS_RUNE_DICTATION_FX_TEST").as_deref() {
-        Ok("listening") => s.dictation_fx.fixture_level = Some(0.65),
-        Ok("silence") => s.dictation_fx.fixture_level = Some(0.0),
-        Ok("text") => { s.dictation_fx.fixture_level = Some(0.65); s.dictation_fx.fixture_text_pending = true; },
+    match std::env::var("NEXUS_RUNE_DICTATION_DISPLAY_TEST").as_deref() {
+        Ok("listening") => s.dictation_fx.fixture_listening = true,
+        Ok("text") => { s.dictation_fx.fixture_listening = true; s.dictation_fx.fixture_text_pending = true; },
         _ => {}
     }
 }
@@ -297,36 +267,12 @@ pub fn dictation_status(s: &State, t: &Tokens) -> Option<El> {
         .child(text(msg).font(crate::ui::BASE).color(t.muted).key(key)))
 }
 
-/// One GPU canvas behind the editable text: a nine-row, vignetted dot ribbon.
+/// Static placeholder while listening before the first preview arrives.
 pub fn dictation_field(s: &State, t: &Tokens) -> Option<El> {
     let fx = &s.dictation_fx;
-    if !show_dictation_field(fx.listening, s.voice.busy, fx.preview.as_deref()) { return None; }
-    let reduced = reduced_motion(s);
-    let opacity = if fx.listening { 1.0 } else { crate::dictation_fx::fade(fx.time, fx.stopped) };
-    let time = if reduced { 0.0 } else { fx.time };
-    #[cfg(debug_assertions)]
-    let time = if fx.fixture_level.is_some() { 1.375 } else { time };
-    let level = if reduced { 0.0 } else { fx.level };
-    let dim = if s.draft.text.is_empty() { 1.0 } else { 0.16 };
-    let color = t.text;
-    Some(rune::canvas_with(move |size, _| {
-        let mut shape = rune::Shape::new();
-        let cols = (size[0] / 6.0).floor().max(1.0) as usize;
-        for x in 0..cols {
-            for y in 0..9 {
-                let nx = (x as f32 + 0.5) / cols as f32;
-                let ny = y as f32 / 8.0;
-                let vignette = crate::dictation_fx::vignette(nx, ny);
-                let wave = crate::dictation_fx::wave(nx, ny, time, level);
-                let radius = 1.05 + wave * 0.55;
-                let px = (x as f32 + 0.5) * size[0] / cols as f32;
-                let py = 3.0 + y as f32 * 5.25;
-                shape = shape.rounded_rect([px - radius, py - radius, radius * 2.0, radius * 2.0], radius,
-                    color.alpha(vignette * (0.20 + wave * 0.68) * opacity * dim));
-            }
-        }
-        shape
-    }).key("dictation-field").pin(Some(0.0), Some(0.0), Some(0.0), None).h(48.0))
+    if !s.draft.text.is_empty() || !show_dictation_field(fx.listening, s.voice.busy, fx.preview.as_deref()) { return None; }
+    Some(text("Listening…").font(BASE).color(t.muted).key("dictation-field")
+        .pin(Some(20.0), Some(16.0), Some(20.0), None))
 }
 
 fn show_dictation_field(listening: bool, finalizing: bool, preview: Option<&str>) -> bool {

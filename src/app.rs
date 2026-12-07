@@ -1367,6 +1367,11 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.centre == Centre::Settings { crate::settings::escape(s); return true; }
+        if s.voice.recording.is_some() {
+            s.send_after_dictation = None;
+            crate::compose::dictation_stopped(s);
+            return true;
+        }
         if s.model.selected().and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.parent_id.is_some())
             && !s.model.selected().is_some_and(|id| s.model.busy(id))
         {
