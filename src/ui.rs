@@ -1109,32 +1109,39 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 if let Some(ref mut current) = section {
                     *current = std::mem::replace(current, col()).child(element);
                     if let Row::User { key, text: body, meta, .. } = r {
-                        let target = (*key).to_owned();
-                        let viewport = if peer.is_some() { scroll_key.clone() } else { "timeline-box".to_owned() };
                         let label = fmt::first_line(body).to_owned();
                         let number = meta.split(" · ").find(|part| part.starts_with('#')).unwrap_or_default();
-                        // The bar stays mounted under the sticky sentinel, hidden by a live opacity
-                        // (which also drops its hits) until that sentinel is held, so scrolling needs
-                        // no rebuild to move the sticky header from one message to the next.
-                        let bar = row().w_full().h(28.0).fill(t.band)
+                        let pinned_key = format!("{scope}{}:{key}", v.session_id);
+                        // The visual bar is always mounted, so scrolling only moves its live opacity.
+                        // It stays out of accessibility and input; the sentinel carries the label,
+                        // role and press target only while it is held and no gesture is running.
+                        let bar = row().w_full().h(28.0).a11y_hidden().inert()
                             .child(el().w(2.0).self_stretch().fill(t.border_strong))
-                            .child(row().w_full().pl(14.0).pr(16.0).gap(12.0).center_y().hover_fill(t.hover)
-                                .role("button").label(format!("Scroll to message: {label}"))
+                            .child(row().w_full().pl(14.0).pr(16.0).gap(12.0).center_y()
                                 .child(text(label.clone()).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
-                                .child(text(format!("↑ {number}")).font(META).color(t.muted))
-                                .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone())));
-                        // One sticky bar per message stays mounted; a live opacity hides it (and its
-                        // hits) until its sentinel is held, so scrolling needs no view rebuild.
-                        let opacity = sticky_opacity(&format!("{scope}{}:{key}", v.session_id));
+                                .child(text(format!("↑ {number}")).font(META).color(t.muted)));
+                        let opacity = sticky_opacity(&pinned_key);
                         let top_scope = scroll_key.clone();
-                        let sentinel = el().key(format!("sticky:{key}")).w_full().h(28.0).mb(-28.0).sticky_top(0.0)
+                        let layout_key = pinned_key.clone();
+                        let mut sentinel = el().key(format!("sticky:{key}")).w_full().h(28.0).mb(-28.0).sticky_top(0.0)
+                            .fill(t.band)
                             .live_opacity(&opacity)
                             .on_layout_tx(move |s: &mut State, [_, y, _, _], tx: &mut Tx| {
                                 let top = s.rail.get(&top_scope).map_or(0.0, |m| m.view_y);
-                                opacity.set(if y < top - 0.5 { 1.0 } else { 0.0 });
+                                let pinned = y < top - 0.5;
+                                opacity.set(if pinned { 1.0 } else { 0.0 });
+                                if pinned { s.sticky_pinned.insert(layout_key.clone()); } else { s.sticky_pinned.remove(&layout_key); }
+                                // The accessible label waits for the settle rebuild; keep this frame live.
                                 tx.live_only();
                             })
                             .child(bar);
+                        if !s.scroll_active.contains(&scroll_key) && s.sticky_pinned.contains(&pinned_key) {
+                            let target = (*key).to_owned();
+                            let viewport = if peer.is_some() { scroll_key.clone() } else { "timeline-box".to_owned() };
+                            sentinel = sentinel.role("button").label(format!("Scroll to message: {label}"))
+                                .hover_fill(t.hover)
+                                .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone()));
+                        }
                         *current = std::mem::replace(current, col()).child(sentinel);
                     }
                 } else { c = c.child(element); }
@@ -1165,17 +1172,18 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 let moved = (m.content_y - y).abs() >= 0.5;
                 let resized = (m.content_h - h).abs() >= 0.5;
                 if !moved && !resized { tx.live_only(); return; }
-                // Once the scroll bar is up, a wheel step only moves live values. The first step
-                // (and a geometry change) rebuilds once so the bar appears and marks re-colour.
-                let already_scrolling = moved && crate::timeline_rail::recently_scrolled(m, now);
+                // A gesture's first step rebuilds once: the accessible sticky bar is mounted only
+                // outside a gesture. Later steps move the rail, bar and sticky fills live.
+                let new_gesture = !s.scroll_active.contains(&scope) || resized;
                 if moved { m.scrolled_at = now.max(s.now); }
                 m.content_y = y;
                 m.content_h = h;
+                s.scroll_active.insert(scope.clone());
                 crate::timeline_rail::sync_live(m, &scope);
-                if !already_scrolling { return; }
                 s.scroll_fade.insert(scope.clone(), [now + crate::timeline_rail::VISIBLE, now + crate::timeline_rail::VISIBLE + crate::timeline_rail::FADE]);
                 s.scroll_settle.insert(scope, now + SCROLL_SETTLE_S);
                 tx.wake_after(std::time::Duration::from_millis(120));
+                if new_gesture { return; }
                 tx.live_only();
             })
             .child(col().w_full().max_w(COLUMN).child(body)));

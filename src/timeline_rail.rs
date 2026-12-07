@@ -146,11 +146,6 @@ pub fn scroll_bar(m: &Measure, now: f64) -> Option<(f32, f32, f32)> {
     Some((top, thumb, opacity))
 }
 
-/// Whether a timeline scrolled recently enough for its bar to still show (or be fading).
-pub fn recently_scrolled(m: &Measure, now: f64) -> bool {
-    m.scrolled_at > 0.0 && now - m.scrolled_at < VISIBLE + FADE
-}
-
 /// Move the rail band and scroll-bar thumb through their live values from a layout pass, without
 /// re-running the view. Marks keep content coordinates, so only the band and thumb follow the scroll.
 pub fn sync_live(m: &Measure, scope: &str) {

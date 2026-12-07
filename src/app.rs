@@ -236,6 +236,10 @@ pub struct State {
     pub turn_picker: Option<crate::commands::TurnPicker>,
     /// Each timeline's measured layout for the message rail and scroll bar, by scroll key.
     pub rail: HashMap<String, crate::timeline_rail::Measure>,
+    /// The message whose sticky header is currently held, by timeline and message key.
+    pub sticky_pinned: HashSet<String>,
+    /// Timelines with a scroll gesture in progress; their accessible sticky bars wait for the settle.
+    pub scroll_active: HashSet<String>,
     /// When each scrolling timeline next needs a view rebuild for its rail marks, by scroll key.
     pub scroll_settle: HashMap<String, f64>,
     /// After a scroll, when the quiet scroll bar starts fading and when it goes, by scroll key.
@@ -405,6 +409,8 @@ impl State {
             wait_note: None,
             turn_picker: None,
             rail: HashMap::new(),
+            sticky_pinned: HashSet::new(),
+            scroll_active: HashSet::new(),
             scroll_settle: HashMap::new(),
             scroll_fade: HashMap::new(),
             rail_on: true,
@@ -544,10 +550,13 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     let settled: Vec<String> = s.scroll_settle.iter().filter(|(_, at)| **at <= n).map(|(k, _)| k.clone()).collect();
-    for scope in &settled { s.scroll_settle.remove(scope); }
+    for scope in &settled {
+        s.scroll_settle.remove(scope);
+        s.scroll_active.remove(scope);
+    }
     if !settled.is_empty() {
-        // Rail marks follow scroll through live values; one rebuild after the gesture ends
-        // re-colours what is in view.
+        // Rail marks and the accessible sticky header follow the gesture's end with one rebuild;
+        // the bars themselves moved through live values while it ran.
         return true;
     }
     let bars: Vec<String> = s.rail.iter()
