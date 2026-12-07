@@ -99,6 +99,7 @@ pub struct TabComments {
     hover_serial: u64,
     pointer_down: Option<(f32, f32)>,
     drag_to: Option<(f32, f32)>,
+    drag_alt: bool,
     pending: Vec<Value>,
     pending_requests: usize,
     command_held: bool,
@@ -344,6 +345,25 @@ fn rect_pin(s: &mut State, id: &str, rect: [f32; 4]) {
                 Ok(value) => add_native_pin(s, &owner, rect_value(rect, value["elements"].as_array().cloned().unwrap_or_default()), tx),
                 Err(error) => { s.notice = Some(format!("Could not inspect area: {error}")); s.model.bump(); }
             }
+        });
+}
+
+fn text_value(mut value: Value) -> Option<Value> {
+    if value.get("text").and_then(Value::as_str).unwrap_or("").trim().is_empty() { return None; }
+    if let Some(element) = value.get("element").filter(|v| v.is_object()).cloned() {
+        for key in ["selector", "role", "name"] { value[key] = element.get(key).cloned().unwrap_or(json!("")); }
+    }
+    value["kind"] = json!("text");
+    Some(value)
+}
+
+fn text_pin(s: &mut State, id: &str, start: (f32, f32), end: (f32, f32)) {
+    let owner = id.to_owned();
+    net::send(&s.handle, "POST", format!("/api/browser/tabs/{}/selection", crate::panes::encode(id)),
+        Some(json!({"start":{"x":start.0,"y":start.1},"end":{"x":end.0,"y":end.1}})),
+        move |s: &mut State, result, tx| match result {
+            Ok(value) => { if let Some(value) = text_value(value) { add_native_pin(s, &owner, value, tx); } }
+            Err(error) => { s.notice = Some(format!("Could not select text: {error}")); s.model.bump(); }
         });
 }
 
@@ -877,13 +897,16 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
             .on_pointer_move_local(move |s: &mut State, p: PointerEvent, _| hover(s, &hover_id, p.x, p.y))
             .on_drag(move |s: &mut State, d: &mut rune::Drag, tx| {
                 match d.phase {
-                    rune::Phase::Down => { let tab = s.browser_comment.tab_mut(&drag_id); tab.pointer_down = Some((d.x, d.y)); tab.drag_to = Some((d.x, d.y)); tab.command_held = tx.mods().cmd; tx.focus("browser-comment-input-layer", false); }
+                    rune::Phase::Down => { let tab = s.browser_comment.tab_mut(&drag_id); tab.pointer_down = Some((d.x, d.y)); tab.drag_to = Some((d.x, d.y)); tab.drag_alt = tx.mods().alt; tab.command_held = tx.mods().cmd; tx.focus("browser-comment-input-layer", false); }
                     rune::Phase::Up => {
                         let tab = s.browser_comment.tab_mut(&drag_id);
                         let start = tab.pointer_down.take();
+                        let alt = tab.drag_alt;
                         tab.drag_to = None;
                         if let Some(start) = start {
-                            if let Some(rect) = drag_rect(start, (d.x, d.y)) { rect_pin(s, &drag_id, rect); }
+                            if let Some(rect) = drag_rect(start, (d.x, d.y)) {
+                                if alt { text_pin(s, &drag_id, start, (d.x, d.y)); } else { rect_pin(s, &drag_id, rect); }
+                            }
                             else if tx.mods().cmd { toggle_at(s, &drag_id, d.x, d.y); }
                             else { point_pin(s, &drag_id, d.x, d.y); }
                         }
@@ -917,6 +940,12 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
     layer = layer.child(bar(s, id, tab, t));
     if tab.mode == Mode::Off { return layer; }
     for pin in &tab.pins {
+        if pin.kind == "text" {
+            for rect in &pin.rects {
+                let f = |k: &str| rect.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                layer = layer.child(el().absolute(f("x"), f("y")).w(f("w").max(1.0)).h(f("h").max(1.0)).fill(t.info).opacity(0.3));
+            }
+        }
         if pin.kind == "group" {
             layer = layer.child(el().absolute(pin.x, pin.y).w(pin.w.max(1.0)).h(pin.h.max(1.0)).border(1.0, t.info));
             for element in &pin.elements {
