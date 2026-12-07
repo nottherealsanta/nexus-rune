@@ -5,6 +5,8 @@ pub mod activity;
 pub mod alerts;
 pub mod app;
 pub mod automations;
+#[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+pub mod browser_live;
 pub mod browser_ui;
 pub mod browser_pane;
 pub mod btw;
