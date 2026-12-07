@@ -140,6 +140,14 @@ pub fn view_children(s: &State) -> Vec<&crate::model::Session> {
     s.model.selected().map_or_else(Vec::new, |id| s.model.children_of(id))
 }
 
+/// `(active, total)` child sessions for the subagents chip. Active means the child's turn is
+/// running (`Model::busy`: the running set or status `busy`); idle and failed children are not.
+pub fn child_counts(s: &State) -> (usize, usize) {
+    let children = view_children(s);
+    let active = children.iter().filter(|child| s.model.busy(&child.id)).count();
+    (active, children.len())
+}
+
 /// `(live kernels, running shells, browser tabs)` for the location line's counts.
 pub fn counts(s: &State) -> (usize, usize, usize) {
     let running = view_jobs(s).iter().filter(|j| j.get("status").and_then(Value::as_str) == Some("running")).count();

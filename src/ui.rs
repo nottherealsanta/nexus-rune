@@ -1266,9 +1266,6 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                     .child(text(if full { "▾ collapse message" } else { "▸ show full message (sent whole)" }).font(META).color(t.muted))
                     .on_press(move |s: &mut State| s.toggle(&fk)));
             }
-            let fold = el().size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Fold message").help("Fold message").key(format!("fold:{turn}"))
-                .focusable(true).group_opacity(0.0, 1.0)
-                .child(glyph(&ic::CHEVRON_DOWN, 12.0, t.faint)).on_press(toggle_fold);
             let row_key = (*key).to_owned();
             let focus_for_row = focus.clone();
             col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0).focusable(true).hover_group()
@@ -1283,11 +1280,14 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                     crate::timeline_menu::open(s, menu_items.clone(), (p.x, p.y));
                 })
-                .child(row().w_full().fill(t.band)
+                .child(row().key(format!("user-band:{key}")).w_full().fill(t.band)
                     .child(el().w(2.0).self_stretch().fill(t.border_strong))
-                    .child(row().w_full().pl(14.0).pr(16.0).py(10.0).gap(12.0).items_start()
+                    .child(row().grow(1.0).min_w(0.0).pl(14.0).pr(16.0).py(10.0).gap(12.0).items_start()
                         .child(content)
-                        .child(row().gap(4.0).center_y().child(text(meta.clone()).font(META).color(t.muted)).child(copy_button).child(fold))))
+                        .child(row().shrink().center_y().child(text(meta.clone()).font(META).color(t.muted).group_opacity(1.0, 0.0).key(format!("user-meta:{key}")))))
+                    .child(row().key(format!("user-actions:{key}")).pin(None, Some(6.0), Some(8.0), None)
+                        .gap(2.0).padding(2.0).radius(3.0).fill(t.raised).group_opacity(0.0, 1.0)
+                        .child(copy_button)))
         }
         Row::Notice { key, text: body, subagent } => {
             if let Some(n) = subagent.clone() {
@@ -2019,7 +2019,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(p.key("slash")); }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p.key("pending")); }
     c = c.child(composer(s, id.as_deref(), t, dark).key("composer-card"));
-    col().w_full().items_center().px(32.0).pb(3.0).pt(2.0).child(c)
+    col().w_full().items_center().px(32.0).pb(3.0).pt(8.0).child(c)
 }
 
 fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
@@ -2112,17 +2112,18 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| crate::compose::key(s, ev, tx))
         .on_change(|s: &mut State, _| s.slash_idx = 0)
         .on_input_paste(crate::compose::on_paste)
-        .build(composer_kit(dark)).key("composer").w_full();
+        .build(composer_kit(dark)).key("composer").w_full().pr(12.0);
 
     // Agent · model · provider · effort, then context use, mic and send/stop. The pickers are plain
     // text with a small chevron and generous spacing, not boxes; only the send button is filled.
     let (agent, model_ref, effort) = pickers::current(s);
     let chevron = |t: &Tokens| glyph(&ic::CHEVRON_DOWN, 11.0, t.muted);
-    let pick = |kind: pickers::Kind, label: &str, body: El| row().h(32.0).px(2.0).gap(5.0).center_y().shrink().min_w(0.0).radius(6.0).role("button").label(label.to_owned())
+    let pick = |kind: pickers::Kind, label: &str, body: El| row().h(24.0).px(6.0).gap(5.0).center_y().shrink().min_w(0.0).radius(6.0).role("button").label(label.to_owned())
         .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.hover } else { rune::Color::TRANSPARENT })
         .hover_fill(t.hover).child(body)
         .on_press_tx(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
-    let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y().gap(12.0)
+    // The first pill's 6 px padding extends into the card padding, keeping its text on the input's edge.
+    let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y().gap(6.0).ml(-6.0)
         .child(pick(pickers::Kind::Agent, "Change agent",
             row().gap(5.0).center_y().shrink().min_w(0.0)
                 .child(text(rows::capitalise(&agent)).font(BASE).color(agent_color(t, &agent)).truncate().shrink().min_w(0.0))
@@ -2143,7 +2144,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
             row().gap(5.0).center_y().shrink().min_w(0.0)
                 .child(text(if effort.is_empty() { "default".to_owned() } else { effort }).font(BASE).color(t.secondary).truncate().shrink().min_w(0.0))
                 .child(chevron(t))).key("effort"));
-    let mut controls = row().w_full().min_h(40.0).center_y().gap(10.0).child(selectors.key("selectors"));
+    let mut controls = row().w_full().min_h(32.0).center_y().gap(10.0).child(selectors.key("selectors"));
     let usage = match id {
         Some(id) => s.context.get(id).filter(|c| c.0 > 0).map(|&(used, window)| (used, window, s.context_exact.get(id).copied().unwrap_or(true))),
         None => s.draft_ctx.answer.as_ref().and_then(|a| a.get("used").and_then(Value::as_u64)).filter(|used| *used > 0)
@@ -2174,26 +2175,26 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let quiet = t.text.mix(t.card, 0.9);
     let strong = t.text.mix(t.card, 0.76);
     let send = if busy && empty {
-        el().key("stop").size(40.0, 40.0).radius(10.0).center().role("button").label("Interrupt")
-            .fill(quiet).child(el().size(11.0, 11.0).radius(2.0).fill(t.text))
+        el().key("stop").size(30.0, 30.0).radius(8.0).center().role("button").label("Interrupt")
+            .fill(quiet).child(el().size(9.0, 9.0).radius(2.0).fill(t.text))
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
             .on_press(|s: &mut State| app::interrupt(s))
     } else {
         let can = crate::compose::can_send(s);
-        el().key("send").size(40.0, 40.0).radius(10.0).center().role("button").label("Send message").disabled(!can)
+        el().key("send").size(30.0, 30.0).radius(8.0).center().role("button").label("Send message").disabled(!can)
             .fill(if can { strong } else { quiet })
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-            .child(glyph(&ic::ARROW_UP, 18.0, t.text))
+            .child(glyph(&ic::ARROW_UP, 15.0, t.text))
             .on_press_tx(app::send_prompt)
     };
     controls = controls.child(send);
 
-    let mut card = col().w_full().px(18.0).pt(14.0).pb(8.0).radius(14.0).fill(t.card).border(1.0, t.border);
+    let mut card = col().key("composer-surface").w_full().px(20.0).pt(16.0).pb(10.0).radius(14.0).fill(t.card).border(1.0, t.border);
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
     if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
     if let Some(status) = crate::compose::dictation_status(s, t) { card = card.child(status); }
     card = card.child(area);
-    card = card.child(el().h(8.0)).child(controls);
+    card = card.child(el().h(10.0)).child(controls);
     #[cfg(not(target_arch = "wasm32"))]
     { card = card.on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _| crate::compose::drop_files(s, files)); }
     #[cfg(target_arch = "wasm32")]

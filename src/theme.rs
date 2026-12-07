@@ -139,7 +139,9 @@ pub fn composer_kit(dark: bool) -> &'static Kit {
         k.ty.ui = style;
         // TextArea defaults to 13/1.35 (17.5) regardless of `ty.ui`; set its metrics explicitly so
         // wrapped and new-line text keeps NSH's 24 px line pitch.
-        k.metrics.text_area = Some(TextAreaMetrics { style, padding: 8.0 });
+        // NSH's composer input has no inner padding (`pl-0 py-0`); the card's 20 px padding is the
+        // text inset, so the input and the first control share one left edge.
+        k.metrics.text_area = Some(TextAreaMetrics { style, padding: 0.0 });
         k
     })
 }

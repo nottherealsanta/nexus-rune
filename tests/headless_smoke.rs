@@ -777,7 +777,7 @@ fn location_body(path: &str, d: &Deleted) -> Option<String> {
             for n in 1..=21 {
                 sessions.push(serde_json::json!({
                     "id": format!("child{n}"), "project_id": "p1", "title": format!("Child {n}"),
-                    "agent": "scout", "model": "copilot/gpt-6-luna", "status": "idle",
+                    "agent": "scout", "model": "copilot/gpt-6-luna", "status": if n <= 2 { "busy" } else { "idle" },
                     "revision": 1, "created": 10.0 + n as f64, "updated": 20.0 + n as f64,
                     "archived": false, "parent_id": "s1", "parent_call_id": format!("call{n}"),
                     "directory": "/tmp/nexus-rune-smoke"
@@ -3565,8 +3565,8 @@ fn the_composer_row_orders_agent_model_provider_effort_then_usage_mic_and_send()
     assert!(!plus, "the composer has a + button");
     let send = element(&r, "send");
     let b = send["rect"].as_array().unwrap();
-    assert_eq!((b[2].as_f64(), b[3].as_f64()), (Some(40.0), Some(40.0)), "send is 40×40: {}", send["rect"]);
-    assert_eq!(send["radius"], 10.0, "send radius");
+    assert_eq!((b[2].as_f64(), b[3].as_f64()), (Some(30.0), Some(30.0)), "send is 30×30: {}", send["rect"]);
+    assert_eq!(send["radius"], 8.0, "send radius");
 }
 
 #[test]
@@ -3664,11 +3664,43 @@ fn location_chips_are_vertically_centred_on_the_line() {
 }
 
 #[test]
+fn the_busy_light_composer_keeps_balanced_insets_and_centred_chips() {
+    let r = run_client("location-long-1440-light", "1440x900", Some("s1"), None, "3.2");
+    let card = rect(&r, "composer-surface");
+    let area = rect(&r, "composer");
+    let send = rect(&r, if r.keyed("send") { "send" } else { "stop" });
+    let agent = rect(&r, "agent");
+    let top = area[1] - card[1];
+    let bottom = card[1] + card[3] - (send[1] + send[3]);
+    let right = card[0] + card[2] - (send[0] + send[2]);
+    let input_left = area[0] - card[0];
+    assert!(top >= bottom - 1.0 && top <= bottom + 8.0, "card top inset {top} vs bottom {bottom}");
+    let timeline = rect(&r, "timeline-box");
+    assert!(card[1] - (timeline[1] + timeline[3]) >= 4.0, "card sits too close to the timeline: card {card:?} timeline {timeline:?}");
+    assert!((right - input_left).abs() <= 1.0, "send right inset {right} vs input left inset {input_left}");
+    assert!((agent[0] - (area[0] - 6.0)).abs() <= 1.0, "agent pill {} vs input text edge {}", agent[0], area[0]);
+    let mic = rect(&r, "mic");
+    let agent_mid = agent[1] + agent[3] / 2.0;
+    assert!((mic[1] + mic[3] / 2.0 - agent_mid).abs() <= 0.5, "mic centre is off the picker line");
+    assert!((send[1] + send[3] / 2.0 - agent_mid).abs() <= 0.5, "send centre is off the picker line");
+    let place = rect(&r, "place");
+    let place_mid = place[1] + place[3] / 2.0;
+    for key in ["location-resources", "location-background-shell", "location-browser-tabs", "location-subagents", "location-shell"] {
+        let c = rect(&r, key);
+        let label = rect(&r, &format!("{key}-text"));
+        let mid = c[1] + c[3] / 2.0;
+        let text = label[1] + label[3] / 2.0;
+        assert!((mid - place_mid).abs() <= 1.0, "{key} chip centre {mid} vs place {place_mid}");
+        assert!((text - mid).abs() <= 1.0, "{key} text centre {text} vs chip {mid}");
+    }
+}
+
+#[test]
 fn location_chips_and_working_share_a_centre_and_never_overlap() {
     for width in [1000.0, 1440.0] {
         let name = format!("location-long-{}", width as u32);
         let r = run_client(&name, &format!("{}x900", width as u32), Some("s1"), None, "3.2");
-        assert!(r.texts().iter().any(|t| *t == "21 subagents"), "{name}: no 21-subagent chip: {:?}", r.texts());
+        assert!(r.texts().iter().any(|t| *t == "2/21 subagents"), "{name}: no 2/21-subagent chip: {:?}", r.texts());
         assert!(r.texts().iter().any(|t| t.starts_with("Working · 2m ")), "{name}: no long working timer: {:?}", r.texts());
         let place = rect(&r, "place");
         let place_mid = place[1] + place[3] / 2.0;
@@ -3696,7 +3728,7 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
 #[test]
 fn the_subagents_chip_counts_children_and_opens_the_list() {
     let r = run_client("resource-subagents", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"}]"#), "3.5");
-    assert!(r.texts().iter().any(|x| *x == "2 subagents"), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| *x == "0/2 subagents"), "{:?}", r.texts());
     assert!(r.keyed("resource-subagent-s2") && r.keyed("resource-subagent-s4"), "a child is not listed");
     assert!(r.texts().iter().any(|x| x.contains("Done child")), "{:?}", r.texts());
     assert!(r.texts().iter().any(|x| x.starts_with("Subagents (2)")));
@@ -4418,6 +4450,56 @@ fn sessions_sidebar_has_no_inline_scope_or_filter_controls() {
     assert!(r.keyed("new") && r.keyed("search"), "New session and the switcher stay at the top");
     assert!(r.keyed("s1") && !r.keyed("s2"), "the default project scope hides s2: {:?}", r.texts());
     assert!(!r.log.iter().any(|line| line.starts_with("GET /api/search?")), "the sidebar must not filter: {:?}", r.log);
+}
+
+#[test]
+fn user_band_meta_is_flush_right_and_copy_sits_on_the_top_edge() {
+    let r = run_client("user-band-meta", "1200x800", Some("s1"), None, "2");
+    let band = rect(&r, "user-band:u1");
+    let meta = rect(&r, "user-meta:u1");
+    let copy = rect(&r, "user-copy:u1");
+    assert!(!r.keyed("fold:turn:0"), "the inline fold button is gone");
+    assert!((band[0] + band[2] - (meta[0] + meta[2]) - 16.0).abs() <= 0.5,
+        "meta right {} is not flush with the 16 px inset: band {band:?} meta {meta:?}", meta[0] + meta[2]);
+    assert!(copy[0] + copy[2] <= band[0] + band[2] - 8.0, "copy overlay is outside the band: {copy:?}");
+    assert!(copy[1] >= band[1] && copy[1] < band[1] + 20.0, "copy overlay is not on the top edge: {copy:?}");
+}
+
+#[test]
+fn user_band_copy_overlay_shows_on_hover_in_both_themes() {
+    let rest = run_client("user-band-rest", "1200x800", Some("s1"), None, "2");
+    let rest_light = run_client("user-band-rest-light", "1200x800", Some("s1"), None, "2");
+    assert!(rest_light.keyed("user-meta:u1"), "light rest stamp missing");
+    let band = rect(&rest, "user-band:u1");
+    let script = format!(r#"[{{"t":1.6,"type":"move","x":{:.1},"y":{:.1}}}]"#, band[0] + band[2] / 2.0, band[1] + band[3] / 2.0);
+    for (name, theme) in [("user-band-dark-hover", "dark"), ("user-band-hover-light", "light")] {
+        let r = run_client(name, "1200x800", Some("s1"), Some(&script), "2.4");
+        assert!(r.keyed("user-copy:u1"), "{theme}: copy control missing");
+        assert!(r.keyed("user-meta:u1"), "{theme}: meta stamp missing");
+        let copy = rect(&r, "user-copy:u1");
+        assert!(copy[1] < rect(&r, "user-band:u1")[1] + 20.0, "{theme}: copy is not on the top edge");
+    }
+}
+
+#[test]
+fn composer_picker_hover_is_tight_and_does_not_shift_layout() {
+    let rest_light = run_client("composer-picker-rest-light", "1200x800", Some("s1"), None, "2");
+    let effort = rect(&rest_light, "effort");
+    assert!((effort[3] - 24.0).abs() <= 0.5, "picker height {} is not 24", effort[3]);
+    let script = format!(r#"[{{"t":1.6,"type":"move","x":{:.1},"y":{:.1}}}]"#, effort[0] + effort[2] / 2.0, effort[1] + effort[3] / 2.0);
+    let rest_dark = run_client("composer-picker-rest", "1200x800", Some("s1"), None, "2");
+    for (name, rest) in [("composer-picker-hover-light", &rest_light), ("composer-picker-hover", &rest_dark)] {
+        let r = run_client(name, "1200x800", Some("s1"), Some(&script), "2.4");
+        let hovered = rect(&r, "effort");
+        let base = rect(rest, "effort");
+        assert_eq!(hovered, base, "{name}: hover shifted the picker");
+        assert!((hovered[3] - 24.0).abs() <= 0.5, "{name}: picker is {} high", hovered[3]);
+    }
+    let busy = run_client("busy-composer-light", "1200x800", Some("s1"), None, "2");
+    let usage = rect(&busy, "usage");
+    let agent = rect(&busy, "agent");
+    assert!((usage[3] - 20.0).abs() <= 0.5, "usage text height {} differs from the picker text", usage[3]);
+    assert!((usage[1] + usage[3] / 2.0 - (agent[1] + agent[3] / 2.0)).abs() <= 0.5, "usage is off the picker line");
 }
 
 #[test]
