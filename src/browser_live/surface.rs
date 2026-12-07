@@ -4,10 +4,15 @@ use crate::app::State;
 use super::{keys, protocol::{HostMsg, PointerBtn}, viewer};
 
 pub fn logical(x: f32, y: f32, _scale: f32) -> (f32, f32) { (x, y) }
+// Comment mode owns all page input, including IME and wheel; viewport pins stay fixed.
+fn blocked(s: &State, id: &str) -> bool {
+    s.browser_comment.tabs.get(id).is_some_and(|t| t.mode != crate::browser_comment::Mode::Off)
+}
 fn button(b: PointerButton) -> PointerBtn {
     match b { PointerButton::Secondary => PointerBtn::Secondary, PointerButton::Middle => PointerBtn::Middle, _ => PointerBtn::Primary }
 }
 fn send_key(s: &mut State, id: &str, ev: &KeyEvent, down: bool) -> bool {
+    if blocked(s, id) { return true; }
     let Some(tab_id) = s.live_browser.tab_id(id) else { return false };
     let Some((text, named)) = keys::key(ev) else { return false };
     viewer::input(s, id, HostMsg::Key { tab_id, down, text, named, mods: keys::modifiers(ev.mods) }, true);
@@ -26,6 +31,7 @@ fn ime_message(tab_id: u64, event: &Ime) -> Option<HostMsg<'static>> {
 
 pub fn ime(s: &mut State, event: &Ime, _tx: &mut Tx) -> bool {
     let Some(id) = s.live_browser.focused.clone() else { return false };
+    if blocked(s, &id) { return true; }
     let Some(tab_id) = s.live_browser.tab_id(&id) else { return false };
     let Some(msg) = ime_message(tab_id, event) else { return false };
     viewer::input(s, &id, msg, true);
@@ -45,17 +51,20 @@ pub fn attach(mut el: El, s: &State, id: &str) -> El {
     let up_id = id.to_owned();
     let focus_id = id.to_owned();
     el = el.on_pointer_move_local(move |s: &mut State, p: PointerEvent, tx| {
+        if blocked(s, &move_id) { return; }
         if let Some(tab_id) = s.live_browser.tab_id(&move_id) {
             let (x, y) = logical(p.x, p.y, tx.scale());
             viewer::input(s, &move_id, HostMsg::MouseMove { tab_id, x, y, mods: keys::modifiers(tx.mods()), leave: false }, true);
         }
         tx.live_only();
     }).on_hover_change(move |s: &mut State, inside, tx| {
+        if blocked(s, &leave_id) { return; }
         if !inside { if let Some(tab_id) = s.live_browser.tab_id(&leave_id) {
             viewer::input(s, &leave_id, HostMsg::MouseMove { tab_id, x: -1.0, y: -1.0, mods: keys::modifiers(tx.mods()), leave: true }, false);
         }}
         tx.live_only();
     }).on_drag(move |s: &mut State, d: &mut Drag, tx| {
+        if blocked(s, &drag_id) { return; }
         let Some(tab_id) = s.live_browser.tab_id(&drag_id) else { return };
         let (x, y) = logical(d.x, d.y, tx.scale());
         let mods = keys::modifiers(tx.mods());
@@ -70,6 +79,7 @@ pub fn attach(mut el: El, s: &State, id: &str) -> El {
         };
         viewer::input(s, &drag_id, msg, d.phase == Phase::Down);
     }).on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx| {
+        if blocked(s, &right_id) { return; }
         let Some(tab_id) = s.live_browser.tab_id(&right_id) else { return };
         s.live_browser.focused = Some(right_id.clone());
         tx.focus("browser-pane-live", false);
@@ -77,6 +87,7 @@ pub fn attach(mut el: El, s: &State, id: &str) -> El {
         let (x, y) = logical(p.x, p.y, tx.scale());
         for up in [false, true] { viewer::input(s, &right_id, HostMsg::MouseButton { tab_id, x, y, button: PointerBtn::Secondary, up, clicks: 1, mods: keys::modifiers(tx.mods()) }, !up); }
     }).on_wheel(move |s: &mut State, w: WheelEvent, tx| {
+        if blocked(s, &wheel_id) { return true; }
         let Some(tab_id) = s.live_browser.tab_id(&wheel_id) else { return false };
         let (x, y) = logical(w.x, w.y, tx.scale());
         viewer::input(s, &wheel_id, HostMsg::Wheel { tab_id, x, y, dx: w.dx, dy: w.dy, mods: keys::modifiers(w.mods) }, true);
