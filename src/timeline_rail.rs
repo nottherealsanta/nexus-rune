@@ -25,9 +25,9 @@ const TRACK: f32 = 4.0;
 /// The rail's visible-range band.
 const BAND: f32 = 10.0;
 /// A tick, and a tick with focus (the current or hovered one).
-const MARK: f32 = 9.0;
-const MARK_ACTIVE: f32 = 12.0;
-const MARK_H: f32 = 3.0;
+const MARK: f32 = 7.0;
+const MARK_ACTIVE: f32 = 10.0;
+const MARK_H: f32 = 1.0;
 /// CSS `transition: width 120ms ease, background-color 120ms ease` for the timeline's own bar and rail.
 const EASE: Anim = Anim::new(Curve::tween(0.12, Easing::EASE));
 const KEPT: usize = 256;
@@ -371,7 +371,7 @@ pub fn rail_el(m: &Measure, rows: &[UserRow], scope: &str, t: &Tokens, reduced: 
         let target = mark.key.clone();
         let viewport = scope.to_owned();
         let tip = label(mark.n, &mark.text);
-        let color = if mark.seen { t.accent } else { t.muted };
+        let color = if mark.seen { t.accent } else { t.faint };
         let mut tick = el().w(MARK_ACTIVE).h(MARK_H);
         if mark.seen {
             tick = tick.child(el().w(MARK_ACTIVE).h(MARK_H).absolute(0.0, 0.0).radius(MARK_H / 2.0).fill(color));
@@ -381,11 +381,17 @@ pub fn rail_el(m: &Measure, rows: &[UserRow], scope: &str, t: &Tokens, reduced: 
                 .child(el().w(MARK_ACTIVE).h(MARK_H).absolute(0.0, 0.0).radius(MARK_H / 2.0).fill(color)
                     .group_opacity(0.0, 1.0).group_motion(EASE, EASE));
         }
-        rail = rail.child(el().key(format!("rail-mark:{}", mark.key)).w(RAIL_W).h(8.0).pin(None, Some(mark.top), Some(0.0), None)
+        let words = format!("#{} · {}", mark.n, mark.text.split_whitespace().collect::<Vec<_>>().join(" "));
+        let chars: Vec<char> = words.chars().collect();
+        let clipped = chars.len() > 126;
+        let mut lines: Vec<String> = chars[..chars.len().min(126)].chunks(42).map(|line| line.iter().collect()).collect();
+        if clipped { if let Some(last) = lines.last_mut() { last.pop(); last.push('…'); } }
+        let mut hit = el().key(format!("rail-mark:{}", mark.key)).w(RAIL_W).h(14.0).pin(None, Some((mark.top - 3.0).max(0.0)), Some(0.0), None)
             .center_y().justify_center().radius(3.0).fill(Color::TRANSPARENT).hover_fill(t.row_selected.alpha(0.55))
             .hover_group_pointer().hover_motion(EASE, EASE)
-            .role("button").label(tip.clone()).help(tip)
-            .child(tick)
+            .role("button").label(tip).help(lines.first().cloned().unwrap_or_default()).help_side(rune::Side::Left);
+        for line in lines.iter().skip(1) { hit = hit.help_row(line.clone()); }
+        rail = rail.child(hit.child(tick)
             .on_press_tx_any(move |tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone())));
     }
     Some(rail)
