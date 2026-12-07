@@ -111,6 +111,7 @@ pub fn start() {
     paste_web::install(handle.clone());
     let init = handle.clone();
     let app = app.on_key_capture(app::on_key_capture)
+        .on_modifiers(crate::browser_comment::modifiers)
         .on_quit_request(crate::recorder_ui::quit_request)
         .init(move || app::State::new(init)).on_ready(move |_| handle.update(|s, tx| { tx.instant(); app::start(s); }));
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]

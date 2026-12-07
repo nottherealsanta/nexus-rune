@@ -99,6 +99,9 @@ pub struct TabComments {
     hover_serial: u64,
     pointer_down: Option<(f32, f32)>,
     drag_to: Option<(f32, f32)>,
+    pending: Vec<Value>,
+    pending_requests: usize,
+    command_held: bool,
     voice: Option<VoiceNote>,
     pub voice_status: Option<String>,
     space: Option<SpaceHold>,
@@ -294,6 +297,9 @@ fn reset_local(t: &mut TabComments) {
     t.hover = None;
     t.pointer_down = None;
     t.drag_to = None;
+    t.pending.clear();
+    t.pending_requests = 0;
+    t.command_held = false;
     t.hover_serial = t.hover_serial.wrapping_add(1);
 }
 
@@ -338,6 +344,48 @@ fn rect_pin(s: &mut State, id: &str, rect: [f32; 4]) {
                 Ok(value) => add_native_pin(s, &owner, rect_value(rect, value["elements"].as_array().cloned().unwrap_or_default()), tx),
                 Err(error) => { s.notice = Some(format!("Could not inspect area: {error}")); s.model.bump(); }
             }
+        });
+}
+
+fn toggle_element(elements: &mut Vec<Value>, element: Value) {
+    let selector = element.get("selector").and_then(Value::as_str).unwrap_or("");
+    if let Some(i) = elements.iter().position(|e| e.get("selector").and_then(Value::as_str).unwrap_or("") == selector) {
+        elements.remove(i);
+    } else if !selector.is_empty() && elements.len() < MAX_PINS { elements.push(element); }
+}
+
+// Hold Cmd while clicking to toggle elements; releasing it commits one group and opens its editor.
+// Wait for outstanding hit tests so a quick release cannot lose the final click.
+fn finish_selection(s: &mut State, id: &str, tx: &mut Tx) {
+    let t = s.browser_comment.tab_mut(id);
+    if t.command_held || t.pending_requests != 0 || t.pending.is_empty() { return; }
+    let elements = std::mem::take(&mut t.pending);
+    add_native_pin(s, id, rect_value([0.0; 4], elements), tx);
+}
+
+pub fn modifiers(s: &mut State, mods: rune::Mods, tx: &mut Tx) {
+    if mods.cmd { return; }
+    let ids: Vec<String> = s.browser_comment.tabs.iter().filter(|(_, t)| t.command_held).map(|(id, _)| id.clone()).collect();
+    for id in ids {
+        s.browser_comment.tab_mut(&id).command_held = false;
+        finish_selection(s, &id, tx);
+        s.model.bump();
+    }
+}
+
+fn toggle_at(s: &mut State, id: &str, x: f32, y: f32) {
+    s.browser_comment.tab_mut(id).pending_requests += 1;
+    let owner = id.to_owned();
+    net::send(&s.handle, "POST", format!("/api/browser/tabs/{}/hit-test/point", crate::panes::encode(id)),
+        Some(json!({"x":x,"y":y})), move |s: &mut State, result, tx| {
+            let t = s.browser_comment.tab_mut(&owner);
+            if t.mode == Mode::Off { return; }
+            t.pending_requests = t.pending_requests.saturating_sub(1);
+            if let Ok(value) = result {
+                if let Some(element) = value.get("element").filter(|v| v.is_object()) { toggle_element(&mut t.pending, element.clone()); }
+            }
+            finish_selection(s, &owner, tx);
+            s.model.bump();
         });
 }
 
@@ -827,15 +875,16 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
         let input = el().key("browser-comment-input-layer").absolute(0.0, 0.0).w_full().h_full()
             .focusable(true).cursor(rune::Cursor::Crosshair).pointer_buttons([PointerButton::Middle])
             .on_pointer_move_local(move |s: &mut State, p: PointerEvent, _| hover(s, &hover_id, p.x, p.y))
-            .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
+            .on_drag(move |s: &mut State, d: &mut rune::Drag, tx| {
                 match d.phase {
-                    rune::Phase::Down => { let tab = s.browser_comment.tab_mut(&drag_id); tab.pointer_down = Some((d.x, d.y)); tab.drag_to = Some((d.x, d.y)); }
+                    rune::Phase::Down => { let tab = s.browser_comment.tab_mut(&drag_id); tab.pointer_down = Some((d.x, d.y)); tab.drag_to = Some((d.x, d.y)); tab.command_held = tx.mods().cmd; tx.focus("browser-comment-input-layer", false); }
                     rune::Phase::Up => {
                         let tab = s.browser_comment.tab_mut(&drag_id);
                         let start = tab.pointer_down.take();
                         tab.drag_to = None;
                         if let Some(start) = start {
                             if let Some(rect) = drag_rect(start, (d.x, d.y)) { rect_pin(s, &drag_id, rect); }
+                            else if tx.mods().cmd { toggle_at(s, &drag_id, d.x, d.y); }
                             else { point_pin(s, &drag_id, d.x, d.y); }
                         }
                         s.model.bump();
@@ -848,6 +897,10 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
             .on_key(|_: &mut State, _: &KeyEvent, _| true)
             .on_key_up(|_: &mut State, _: &KeyEvent, _| true);
         layer = layer.child(input);
+        for element in &tab.pending {
+            let f = |k: &str| element.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            layer = layer.child(el().absolute(f("x"), f("y")).w(f("w").max(1.0)).h(f("h").max(1.0)).border(2.0, t.info));
+        }
         if let (Some(start), Some(end)) = (tab.pointer_down, tab.drag_to)
             && let Some([x, y, w, h]) = drag_rect(start, end) {
             layer = layer.child(el().absolute(x, y).w(w).h(h).border(2.0, t.info));

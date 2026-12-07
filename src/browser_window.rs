@@ -67,6 +67,7 @@ pub fn run() {
     let handle = app.handle();
     let init = handle.clone();
     let app = app
+        .on_modifiers(crate::browser_comment::modifiers)
         .init(move || {
             let mut state = State::new(init);
             state.browser_window.preferred = std::env::var("NEXUS_BROWSER_TAB").ok().filter(|id| !id.is_empty());
