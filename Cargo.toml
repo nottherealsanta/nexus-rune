@@ -12,6 +12,9 @@ crate-type = ["cdylib", "rlib"]
 name = "nexus-rune"
 path = "src/main.rs"
 
+[features]
+hot = ["rune/hot"]
+
 [dependencies]
 # Pinned with the [patch.crates-io] list below; bump them together (Rune's README, "Bumping Rune").
 rune = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", default-features = true }
