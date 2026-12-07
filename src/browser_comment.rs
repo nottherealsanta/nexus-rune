@@ -411,15 +411,14 @@ pub fn exit(s: &mut State, id: &str) {
 pub fn remove_pin(s: &mut State, id: &str, n: u32) {
     {
         let t = s.browser_comment.tab_mut(id);
+        save_active(t);
         t.pins.retain(|p| p.n != n);
         for (i, pin) in t.pins.iter_mut().enumerate() { pin.n = i as u32 + 1; }
         if t.active == Some(n) {
             t.active = None;
             t.popover = TextEdit::new("");
-        } else if let Some(active) = t.active
-            && let Some(pin) = t.pins.iter().find(|p| p.n == active)
-        {
-            t.popover = TextEdit::new(pin.comment.clone());
+        } else if let Some(active) = t.active && active > n {
+            t.active = Some(active - 1);
         }
         if t.pins.len() < MAX_PINS { s.notice = None; }
         s.model.bump();
@@ -911,6 +910,21 @@ mod tests {
         Pin { n, x, y, w, h, selector: format!("#p{n}"), role: "button".into(), name: "Go".into(),
               html: "<button>Go</button>".into(), region: false, comment: comment.into(),
               kind: String::new(), elements: vec![], text: String::new(), rects: vec![] }
+    }
+
+    #[test]
+    fn removing_an_earlier_pin_preserves_the_active_draft_and_renumbers_it() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        let tab = s.browser_comment.tab_mut("tab");
+        tab.pins = (1..=3).map(|n| pin(n, 0.0, 0.0, 1.0, 1.0, "saved")).collect();
+        tab.active = Some(3);
+        tab.popover = TextEdit::new("draft");
+        remove_pin(&mut s, "tab", 1);
+        let tab = s.browser_comment.tab("tab").unwrap();
+        assert_eq!(tab.active, Some(2));
+        assert_eq!(tab.popover.text, "draft");
+        assert_eq!(tab.pins[1].comment, "draft");
     }
 
     #[test]
