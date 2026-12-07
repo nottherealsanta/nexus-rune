@@ -15,7 +15,7 @@ use crate::ui::{BASE, BASE_MED, META, MONO};
 fn chip(label: String, key: &'static str, t: &Tokens, kind: Kind) -> El {
     el().key(key).h(20.0).px(7.0).radius(3.0).center().shrink().min_w(0.0).fill(t.raised).hover_fill(t.hover)
         .role("button").label(label.clone())
-        .child(text(label).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).offset(0.0, 0.5).key(format!("{key}-text")))
+        .child(text(label).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key(format!("{key}-text")))
         .on_press(move |s: &mut State| resources::open(s, kind))
 }
 
@@ -35,7 +35,7 @@ pub fn indicators(s: &State, t: &Tokens) -> El {
         let label = format!("{terminals} terminal shell");
         line = line.child(el().key("location-shell").h(20.0).px(7.0).radius(3.0).center().shrink().min_w(0.0).fill(t.raised).hover_fill(t.hover)
             .role("button").label(label.clone())
-            .child(text(label).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).offset(0.0, 0.5).key("location-shell-text"))
+            .child(text(label).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key("location-shell-text"))
             .on_press_tx(|s: &mut State, tx: &mut Tx| crate::terminal::open(s, tx)));
     }
     line

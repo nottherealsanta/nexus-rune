@@ -2231,7 +2231,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let line = row().w_full().h(22.0).px(21.0).center_y()
         .child(place_row)
         .child(meta);
-    col().w_full().child(card).child(line).child(crate::activity::bar(s, id, &agent, t))
+    col().w_full().child(card).child(el().h(5.0)).child(line).child(crate::activity::bar(s, id, &agent, t))
 }
 
 // ------------------------------------------------------------------------------- right sidebar
