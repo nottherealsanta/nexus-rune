@@ -140,8 +140,8 @@ impl Layout {
         for g in &mut self.groups {
             let active = g.active_tab().cloned();
             g.tabs.retain(|t| exists(t));
-            g.active = active.and_then(|a| g.tabs.iter().position(|t| *t == a))
-                .or_else(|| (!g.tabs.is_empty()).then_some(0));
+            g.active = active.and_then(|a| g.tabs.iter().position(|t| *t == a)
+                .or_else(|| (!g.tabs.is_empty()).then_some(0)));
         }
         let empty: Vec<_> = self.groups.iter().filter(|g| g.tabs.is_empty()).map(|g| g.id).collect();
         for id in empty { if self.groups.len() > 1 { self.remove_group(id); } }
@@ -700,7 +700,8 @@ pub fn prune(s: &mut State) {
     for g in &mut s.layout.groups {
         let active = g.active_tab().cloned();
         g.tabs.retain(known);
-        g.active = active.and_then(|a| g.tabs.iter().position(|t| *t == a)).or(if g.tabs.is_empty() { None } else { Some(0) });
+        g.active = active.and_then(|a| g.tabs.iter().position(|t| *t == a)
+            .or_else(|| (!g.tabs.is_empty()).then_some(0)));
     }
     let empty: Vec<u32> = s.layout.groups.iter().filter(|g| g.tabs.is_empty()).map(|g| g.id).collect();
     for id in empty {
@@ -795,6 +796,44 @@ mod tests {
     use super::*;
 
     fn tabs(n: usize) -> Vec<Tab> { (0..n).map(|i| Tab::Session(format!("s{i}"))).collect() }
+    #[test]
+    fn new_session_survives_snapshot_prune_and_tab_reconciliation() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply_snapshot(&serde_json::json!({"sessions":[{"id":"s0"}]}));
+        s.layout.groups[0].tabs = tabs(1);
+        s.layout.groups[0].active = Some(0);
+        s.model.select(Some("s0".into()));
+        // The state established by start_new, before a reconnect snapshot arrives.
+        s.layout.clear_active();
+        s.model.select(None);
+        s.model.apply_snapshot(&serde_json::json!({"sessions":[{"id":"s0"}]}));
+        prune(&mut s);
+        assert_eq!(s.layout.focused().active_tab(), None);
+        assert_eq!(s.model.selected(), None);
+        s.layout.retain_tabs(|_| true);
+        assert_eq!(s.layout.focused().active_tab(), None);
+        assert_eq!(s.model.selected(), None);
+    }
+
+    #[test]
+    fn pruning_a_removed_active_tab_selects_a_surviving_tab() {
+        let mut l = Layout::default();
+        l.groups[0].tabs = tabs(2);
+        l.groups[0].active = Some(1);
+        l.retain_tabs(|t| *t != Tab::Session("s1".into()));
+        assert_eq!(l.focused().active_tab(), Some(&Tab::Session("s0".into())));
+
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply_snapshot(&serde_json::json!({"sessions":[{"id":"s0"}]}));
+        s.layout.groups[0].tabs = tabs(2);
+        s.layout.groups[0].active = Some(1);
+        prune(&mut s);
+        assert_eq!(s.layout.focused().active_tab(), Some(&Tab::Session("s0".into())));
+        assert_eq!(s.model.selected(), Some("s0"));
+    }
+
     #[test]
     fn a_layout_collapses_below_the_size_every_group_needs() {
         let mut l = Layout::default();
