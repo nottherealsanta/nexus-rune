@@ -109,7 +109,9 @@ pub fn format_hm(h: u32, m: u32, format: &str, system_24h: bool) -> String {
 pub fn clock_with(secs: f64, format: &str) -> String {
     if !(secs.is_finite() && secs > 0.0) { return String::new(); }
     let (h, m) = local_hm(secs);
-    format_hm(h, m, format, system_uses_24h())
+    // Only `system` needs the platform's hour cycle; asking costs a JS `Intl.DateTimeFormat` on each call.
+    let system_24h = format == "system" && system_uses_24h();
+    format_hm(h, m, format, system_24h)
 }
 
 /// `09:44`; empty for a missing time. Callers that know the setting use [`clock_with`].

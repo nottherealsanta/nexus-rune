@@ -13,8 +13,8 @@ use crate::theme::Tokens;
 
 const MIN_BAND: f32 = 8.0;
 /// How long the scroll bar stays after a scroll, then fades, then goes (theme `scrollbar_visible_ms`, `scrollbar_fade_ms`).
-const VISIBLE: f64 = 1.0;
-const FADE: f64 = 0.4;
+pub const VISIBLE: f64 = 1.0;
+pub const FADE: f64 = 0.4;
 /// The gutter the rail and scroll bar draw in, and its inset from the window edge.
 pub const RAIL_W: f32 = 20.0;
 const RAIL_INSET: f32 = 7.0;
@@ -47,6 +47,8 @@ pub struct Measure {
     pub users: HashMap<String, (f32, f32)>,
     /// When the offset last changed (seconds), for the scroll bar's life.
     pub scrolled_at: f64,
+    /// Whether the message rail (rather than the quiet scroll bar) is drawn for this timeline.
+    pub rail_shown: std::cell::Cell<bool>,
 }
 
 impl Measure {
@@ -142,6 +144,41 @@ pub fn scroll_bar(m: &Measure, now: f64) -> Option<(f32, f32, f32)> {
     let travel = (view - thumb).max(0.0);
     let top = (travel * m.offset().min(content - view) / (content - view).max(1.0)).round();
     Some((top, thumb, opacity))
+}
+
+/// Whether a timeline scrolled recently enough for its bar to still show (or be fading).
+pub fn recently_scrolled(m: &Measure, now: f64) -> bool {
+    m.scrolled_at > 0.0 && now - m.scrolled_at < VISIBLE + FADE
+}
+
+/// Move the rail band and scroll-bar thumb through their live values from a layout pass, without
+/// re-running the view. Marks keep content coordinates, so only the band and thumb follow the scroll.
+pub fn sync_live(m: &Measure, scope: &str) {
+    let mo = motion(scope);
+    if m.view_h >= 3.0 {
+        let span = m.content_h.max(m.view_h).max(1.0);
+        let at = |line: f32| (line * m.view_h / span).floor().clamp(0.0, m.view_h - 1.0);
+        let scroll = m.offset().max(0.0);
+        let view = m.view_h.max(0.0);
+        let band_top = at(scroll);
+        let band_end = band_top.max(at(scroll + (view - 1.0).max(0.0)));
+        let band_h = m.view_h.min(MIN_BAND.max(band_end - band_top + 1.0));
+        let band = [across(BAND), band_top.min(m.view_h - band_h), BAND, band_h];
+        mo.band_target.set(band);
+        if !mo.dragging.get() { mo.band.set(band); }
+    }
+    let (view, content) = (m.view_h, m.content_h);
+    if view > 0.0 && content > view {
+        let len = (view * view / content).round().max(MIN_BAND);
+        let travel = (view - len).max(0.0);
+        let top = (travel * m.offset().min(content - view) / (content - view).max(1.0)).round();
+        let hovered = mo.hovered.get();
+        let dragging = mo.dragging.get();
+        let w = if hovered || dragging { THUMB_HOVER } else { THUMB };
+        let rect = [across(w), top, w, len];
+        mo.thumb_target.set(rect);
+        if !dragging { mo.thumb.set(rect); }
+    }
 }
 
 fn thumb_fill(t: &Tokens, hovered: bool, dragging: bool) -> Color {

@@ -10,6 +10,9 @@
 //! └────┴──────────────────┴──────────────────────────────────────────────────────────────┘
 //! ```
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use rune::{Curve, Easing, Effect, El, Icon, KeyEvent, ScrollSpec, TextStyle, Transition, Tx, col, el, icon, memo, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, Placement, Popover, ScrollBar, Spinner, TextArea};
 use serde_json::Value;
@@ -24,6 +27,22 @@ use crate::rows::{self, Item, Row, Thought, ToolItem, ToolState};
 use crate::theme::{Tokens, agent_color, composer_kit, kit, prose, tokens};
 
 const TOP_H: f32 = 48.0;
+/// A short pause after the last scroll step before re-running the view for rail marks and the bar.
+const SCROLL_SETTLE_S: f64 = 0.12;
+
+thread_local! {
+    /// A sticky message bar's opacity, by timeline and message, so scrolling only moves live values.
+    static STICKY_OPACITY: RefCell<HashMap<(u64, String), rune::Live<f32>>> = RefCell::new(HashMap::new());
+}
+
+fn sticky_opacity(key: &str) -> rune::Live<f32> {
+    let id = (rune::current_runtime_id(), key.to_owned());
+    STICKY_OPACITY.with(|all| {
+        let mut all = all.borrow_mut();
+        if all.len() >= 768 && !all.contains_key(&id) { all.clear(); }
+        all.entry(id).or_insert_with(|| rune::Live::new(0.0)).clone()
+    })
+}
 const RAIL_W: f32 = 40.0;
 const LEFT_W: f32 = 272.0;
 const STRIP_H: f32 = 32.0;
@@ -1082,6 +1101,9 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                         let m = s.rail.entry(rail_scope.clone()).or_default();
                         if m.users.get(&user_key).is_some_and(|&(py, ph)| (py - y).abs() < 0.5 && (ph - h).abs() < 0.5) { tx.live_only(); return; }
                         m.users.insert(user_key.clone(), (y, h));
+                        // Rail marks keep content coordinates; the band and scroll bar move through
+                        // their live values, so a scrolled row needs no view rebuild.
+                        tx.live_only();
                     });
                 }
                 if let Some(ref mut current) = section {
@@ -1089,27 +1111,31 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                     if let Row::User { key, text: body, meta, .. } = r {
                         let target = (*key).to_owned();
                         let viewport = if peer.is_some() { scroll_key.clone() } else { "timeline-box".to_owned() };
-                        let pinned_key = format!("{scope}{}:{key}", v.session_id);
-                        let shown = s.sticky_pinned.contains(&pinned_key);
                         let label = fmt::first_line(body).to_owned();
                         let number = meta.split(" · ").find(|part| part.starts_with('#')).unwrap_or_default();
+                        // The bar stays mounted under the sticky sentinel, hidden by a live opacity
+                        // (which also drops its hits) until that sentinel is held, so scrolling needs
+                        // no rebuild to move the sticky header from one message to the next.
                         let bar = row().w_full().h(28.0).fill(t.band)
                             .child(el().w(2.0).self_stretch().fill(t.border_strong))
                             .child(row().w_full().pl(14.0).pr(16.0).gap(12.0).center_y().hover_fill(t.hover)
                                 .role("button").label(format!("Scroll to message: {label}"))
-                                .child(text(label).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
+                                .child(text(label.clone()).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
                                 .child(text(format!("↑ {number}")).font(META).color(t.muted))
-                                .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone()))
-                                .stuck_reveal(1.0));
-                        let viewport_for_layout = scroll_key.clone();
+                                .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone())));
+                        // One sticky bar per message stays mounted; a live opacity hides it (and its
+                        // hits) until its sentinel is held, so scrolling needs no view rebuild.
+                        let opacity = sticky_opacity(&format!("{scope}{}:{key}", v.session_id));
+                        let top_scope = scroll_key.clone();
                         let sentinel = el().key(format!("sticky:{key}")).w_full().h(28.0).mb(-28.0).sticky_top(0.0)
+                            .live_opacity(&opacity)
                             .on_layout_tx(move |s: &mut State, [_, y, _, _], tx: &mut Tx| {
-                                let Some(top) = s.sticky_viewport_tops.get(&viewport_for_layout) else { tx.live_only(); return };
-                                let pinned = y < *top - 0.5;
-                                let changed = if pinned { s.sticky_pinned.insert(pinned_key.clone()) } else { s.sticky_pinned.remove(&pinned_key) };
-                                if !changed { tx.live_only(); }
-                            });
-                        *current = std::mem::replace(current, col()).child(if shown { sentinel.child(bar) } else { sentinel });
+                                let top = s.rail.get(&top_scope).map_or(0.0, |m| m.view_y);
+                                opacity.set(if y < top - 0.5 { 1.0 } else { 0.0 });
+                                tx.live_only();
+                            })
+                            .child(bar);
+                        *current = std::mem::replace(current, col()).child(sentinel);
                     }
                 } else { c = c.child(element); }
             }
@@ -1120,25 +1146,37 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
     let viewport_key = scroll_key.clone();
     let content_key = scroll_key.clone();
     let rail = crate::timeline_rail::view(s, &scroll_key, &scroll_key, &rail_users, t);
+    if let Some(m) = s.rail.get(&scroll_key) { m.rail_shown.set(rail.is_some()); }
     let bar = if rail.is_none() { crate::timeline_rail::bar(s, &scroll_key, t) } else { None };
     let scroller = col().key(scroll_key).w_full().grow(1.0).shrink().min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().scroll_edge_fade(12.0).focusable(true)
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "timeline", ev, tx))
         .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
-            let tops = s.sticky_viewport_tops.insert(viewport_key.clone(), y) == Some(y);
             let m = s.rail.entry(viewport_key.clone()).or_default();
-            if tops && (m.view_h - h).abs() < 0.5 && (m.view_y - y).abs() < 0.5 { tx.live_only(); return; }
+            if (m.view_h - h).abs() < 0.5 && (m.view_y - y).abs() < 0.5 { tx.live_only(); return; }
             m.view_y = y;
             m.view_h = h;
         })
         .child(col().w_full().items_center().px(32.0).pt(16.0).pb(24.0)
             .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
-                let now = s.now;
-                let m = s.rail.entry(content_key.clone()).or_default();
-                if (m.content_y - y).abs() < 0.5 && (m.content_h - h).abs() < 0.5 { tx.live_only(); return; }
-                if (m.content_y - y).abs() >= 0.5 { m.scrolled_at = fmt::now().max(now); }
+                let now = fmt::now();
+                let scope = content_key.clone();
+                let m = s.rail.entry(scope.clone()).or_default();
+                let moved = (m.content_y - y).abs() >= 0.5;
+                let resized = (m.content_h - h).abs() >= 0.5;
+                if !moved && !resized { tx.live_only(); return; }
+                // Once the scroll bar is up, a wheel step only moves live values. The first step
+                // (and a geometry change) rebuilds once so the bar appears and marks re-colour.
+                let already_scrolling = moved && crate::timeline_rail::recently_scrolled(m, now);
+                if moved { m.scrolled_at = now.max(s.now); }
                 m.content_y = y;
                 m.content_h = h;
+                crate::timeline_rail::sync_live(m, &scope);
+                if !already_scrolling { return; }
+                s.scroll_fade.insert(scope.clone(), [now + crate::timeline_rail::VISIBLE, now + crate::timeline_rail::VISIBLE + crate::timeline_rail::FADE]);
+                s.scroll_settle.insert(scope, now + SCROLL_SETTLE_S);
+                tx.wake_after(std::time::Duration::from_millis(120));
+                tx.live_only();
             })
             .child(col().w_full().max_w(COLUMN).child(body)));
     let mut outer = col().w_full().grow(1.0).shrink().min_h(0.0).child(scroller);
