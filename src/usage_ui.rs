@@ -64,6 +64,16 @@ fn age(at: f64, now: f64) -> String {
     if secs < 60 { format!("{secs}s") } else { duration(Some(now), at) }
 }
 
+/// Time to a reset in its largest whole unit: `5d`, `15h`, `40m` or `now`.
+fn duration_largest(at: f64, now: f64) -> String {
+    let secs = (at - now).max(0.0) as u64;
+    let (d, h, m) = (secs / 86_400, secs % 86_400 / 3600, secs % 3600 / 60);
+    if d > 0 { format!("{d}d") }
+    else if h > 0 { format!("{h}h") }
+    else if m > 0 { format!("{m}m") }
+    else { "now".into() }
+}
+
 /// The four reserve levels: red (well behind), orange (moderately behind), gray (on pace), green (ahead).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -96,7 +106,7 @@ pub enum Row {
         plan: String,
         url: String,
     },
-    /// `Limit resets  N available · expires 3d 4h`; the link opens the provider's usage page.
+    /// `2 resets · expires in 3d`; the link opens the provider's usage page.
     Resets {
         text: String,
         url: String,
@@ -136,12 +146,9 @@ fn resets_text(p: &Value, now: f64) -> Option<String> {
         .collect();
     at.sort_by(f64::total_cmp);
     at.dedup();
-    let mut text = format!("Limit resets   {available} available");
+    let mut text = format!("{available} reset{}", if available == 1 { "" } else { "s" });
     if let Some(first) = at.first() {
-        text += &format!(" · expires {}", duration(Some(*first), now));
-        if at.len() > 1 {
-            text += &format!(" +{}", at.len() - 1);
-        }
+        text += &format!(" · expires in {}", duration_largest(*first, now));
     }
     Some(text)
 }
@@ -332,7 +339,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
                 Row::Header => {
                     c = c.child(row().w_full().gap(8.0).center_y().key("usage-header")
                         .child(text("Window").font(META).color(t.muted).w(190.0))
-                        .child(text("Progress").font(META).color(t.muted).grow(1.0))
+                        .child(text("Progress").font(META).color(t.muted).w(190.0))
                         .child(column("Left", 56.0, t))
                         .child(column("Reserve", 64.0, t))
                         .child(text("Expires").font(META).color(t.muted).w(76.0)));
@@ -355,8 +362,8 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
                     let bar_key = format!("usage-bar-{i}-{kind}");
                     c = c.child(row().w_full().gap(8.0).center_y().key(format!("usage-window-{i}"))
                         .child(text(label.clone()).font(BASE).color(t.secondary).w(190.0).truncate().shrink().min_w(0.0))
-                        .child(el().key(bar_key.clone()).h(8.0).grow(1.0).radius(4.0).fill(t.panel)
-                            .child(el().key(format!("{bar_key}-fill")).h(8.0).radius(4.0).w_frac(frac).fill(tone(t, *used))))
+                        .child(el().key(bar_key.clone()).w(190.0).h(2.0).radius(1.0).fill(t.border)
+                            .child(el().key(format!("{bar_key}-fill")).h(2.0).radius(1.0).w_frac(frac).fill(tone(t, *used))))
                         .child(column(left, 56.0, t))
                         .child(row().w(64.0).justify_end().child(text(reserve.clone()).font(META).color(level_color(t, *level))))
                         .child(text(expires.clone()).font(META).color(if expires.as_str() == "—" { t.muted } else { t.text }).w(76.0)));
@@ -449,6 +456,20 @@ mod tests {
         assert_eq!(duration(Some(59.), 0.), "now");
         assert_eq!(duration(Some(11_400.), 0.), "3h 10m");
         assert_eq!(duration(Some(187_200.), 0.), "2d 4h");
+        assert_eq!(duration_largest(5. * 86_400. + 15. * 3600., 0.), "5d");
+        assert_eq!(duration_largest(15. * 3600., 0.), "15h");
+        assert_eq!(duration_largest(40. * 60., 0.), "40m");
+        assert_eq!(duration_largest(0., 0.), "now");
+    }
+
+    #[test]
+    fn usage_resets_line_names_the_count_and_soonest_expiry() {
+        let one = json!({"reset_credits": {"available": 1, "expires_at": [277_200]}});
+        assert_eq!(resets_text(&one, 1.0).as_deref(), Some("1 reset · expires in 3d"));
+        let many = json!({"reset_credits": {"available": 2, "expires_at": [277_200, 364_000]}});
+        assert_eq!(resets_text(&many, 1.0).as_deref(), Some("2 resets · expires in 3d"));
+        let none = json!({"reset_credits": {"available": 0, "expires_at": []}});
+        assert_eq!(resets_text(&none, 1.0), None);
     }
 
     #[test]
@@ -463,7 +484,7 @@ mod tests {
         assert!(debug.contains("Other xAI note"));
         assert!(debug.contains("Prepaid credits: $1.00"));
         assert!(debug.contains("Could not read the limits: timed out"));
-        assert!(debug.contains("Limit resets   2 available · expires 3d 4h +1"));
+        assert!(debug.contains("2 resets · expires in 3d"));
         assert!(debug.contains("expires: \"3d 12h\""));
         assert!(debug.contains("Updated 0s ago") || debug.contains("Updated 1s ago"));
         let providers = rows.iter().filter(|r| matches!(r, Row::Provider { .. })).count();

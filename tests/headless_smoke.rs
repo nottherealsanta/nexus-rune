@@ -1917,13 +1917,16 @@ fn the_usage_panel_shows_every_provider_window_reset_and_state() {
     ] {
         assert!(t.contains(&text), "missing {text:?}: {t:?}");
     }
-    assert!(t.iter().any(|x| x.starts_with("Limit resets") && x.contains("2 available") && x.contains("expires 3d 4h +1")), "{t:?}");
+    assert!(t.iter().any(|x| x.starts_with("2 resets") && x.contains("expires in 3d")), "{t:?}");
     assert!(t.contains(&"2h 0m") && t.contains(&"3d 12h"), "reset countdowns missing: {t:?}");
     assert!(t.contains(&"+26%") && t.contains(&"-25%"), "reserve levels missing: {t:?}");
     assert!(t.iter().any(|x| x.starts_with("Updated ") && x.ends_with(" ago")), "{t:?}");
     for hidden in ["Weekly (Breakdown)", "Limit reached", "Prepaid credits: $2.50"] {
         assert!(!t.iter().any(|x| x.contains(hidden)), "{hidden} leaked: {t:?}");
     }
+    let bar = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("usage-bar-") && !k.ends_with("-fill"))).expect("usage bar track");
+    let rect = bar["rect"].as_array().unwrap();
+    assert_eq!((rect[2].as_f64(), rect[3].as_f64()), (Some(190.0), Some(2.0)), "bar is not a thin fixed-width track: {bar:?}");
     assert!(r.elements.iter().any(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("usage-bar-") && k.ends_with("-fill"))),
         "GPU bars are missing: {:?}", r.elements);
 }
