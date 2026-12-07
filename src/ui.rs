@@ -455,26 +455,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let m = &s.model;
     let minute = (s.now / 60.0) as i64;
     let sel = m.selected().map(str::to_owned);
-    let q_text = s.sidebar_query.text.clone();
-    let filter_input = rune_kit::TextInput::new(&s.sidebar_query).plain().placeholder("Search sessions").label("Search sessions").text_style(BASE)
-        .on_edit(|s: &mut State| &mut s.sidebar_query)
-        .on_change(|s: &mut State, _| crate::panes::search_sidebar(s))
-        .build(k).key("sidebar-filter-input").grow(1.0).min_w(0.0);
-    let filter_bar = row().key("sidebar-filter").w_full().h(30.0).px(8.0).gap(6.0).center_y().radius(3.0)
-        .fill(t.panel).border(1.0, t.border.alpha(0.6))
-        .child(glyph(&ic::SEARCH, 14.0, t.muted))
-        .child(filter_input);
-    let body = memo("sessions", (m.version, s.project.clone(), sel.clone(), s.show_archived, s.phone.all_projects, minute, s.worktrees.len(), dark, q_text.clone()), || {
-        let scope_chip = |label: &'static str, key: &'static str, on: bool, target_all: bool| {
-            el().key(key).h(24.0).px(8.0).center().radius(3.0)
-                .fill(if on { t.row_selected } else { rune::Color::TRANSPARENT })
-                .hover_fill(t.hover).role("button").label(label).focus_selected(on)
-                .child(text(label).font(META).color(if on { t.text } else { t.muted }))
-                .on_press(move |s: &mut State| { s.phone.all_projects = target_all; s.model.bump(); })
-        };
-        let scope_bar = row().key("sessions-scope").w_full().gap(4.0).center_y()
-            .child(scope_chip("Project", "chip-project", !s.phone.all_projects, false))
-            .child(scope_chip("All projects", "chip-all-projects", s.phone.all_projects, true));
+    let body = memo("sessions", (m.version, s.project.clone(), sel.clone(), s.show_archived, s.phone.all_projects, minute, s.worktrees.len(), dark), || {
         let new_row = row().key("new").w_full().h(32.0).px(10.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover)
             .role("button").label("New session")
             .child(glyph(&ic::PLUS, 16.0, t.muted))
@@ -487,28 +468,23 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             .child(text("⌘K").font(META).color(t.muted))
             .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::open_switcher(s, tx));
         let head = col().key("head").w_full().px(12.0).py(8.0).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-            .child(scope_bar).child(new_row).child(search);
+            .child(new_row).child(search);
 
         let mut list = col().w_full().pb(8.0);
-        let q_lower = q_text.trim().to_lowercase();
-        let hits = s.sidebar_hits.as_ref().filter(|(q, _)| q == q_text.trim());
-        let snippet = |ses: &Session| hits.and_then(|(_, hits)| hits.iter().find(|(id, _)| id == &ses.id).map(|(_, snippet)| snippet.as_str()));
-        let title_matches = |ses: &Session| q_lower.is_empty() || ses.title.to_lowercase().contains(&q_lower);
-        let matches_query = |ses: &Session| title_matches(ses) || snippet(ses).is_some();
         // "Sessions shown · all projects" groups by project as NSH's sidebar does; one project is a flat list.
         let scoped: Vec<(&str, String, Vec<&crate::model::Session>)> = if s.phone.all_projects {
             m.ordered_projects().into_iter().map(|p| {
                 let roots = m.roots_of(&p.id, s.show_archived).into_iter()
-                    .filter(|session| m.automation_run_listed(session, s.show_automation_runs) && matches_query(session)).collect();
+                    .filter(|session| m.automation_run_listed(session, s.show_automation_runs)).collect();
                 (p.id.as_str(), p.name.clone(), roots)
             }).filter(|(_, _, roots): &(&str, String, Vec<&crate::model::Session>)| !roots.is_empty()).collect()
         } else {
             let roots: Vec<&crate::model::Session> = s.project.as_deref().map(|p| m.roots_of(p, s.show_archived)).unwrap_or_default().into_iter()
-                .filter(|session| m.automation_run_listed(session, s.show_automation_runs) && matches_query(session)).collect();
+                .filter(|session| m.automation_run_listed(session, s.show_automation_runs)).collect();
             if roots.is_empty() { Vec::new() } else { vec![(s.project.as_deref().unwrap_or_default(), String::new(), roots)] }
         };
         if scoped.is_empty() {
-            let msg = if !q_lower.is_empty() { "No matching sessions" } else if s.show_archived { "No archived sessions" } else { "No sessions yet" };
+            let msg = if s.show_archived { "No archived sessions" } else { "No sessions yet" };
             list = list.child(text(msg).font(BASE).color(t.muted).key("empty").padding(16.0));
         }
         for (pid, name, roots) in scoped {
@@ -523,7 +499,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                     list = list.child(el().key(format!("archived-rule-{pid}")).w_full().h(1.0).my(4.0).fill(t.border));
                 }
                 was_archived = ses.archived;
-                list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), if title_matches(ses) { None } else { snippet(ses) }, k, t));
+                list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), None, k, t));
             }
         }
         let foot = row().key("foot").w_full().px(12.0).py(8.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
@@ -539,9 +515,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 .child(list).scroll_bar_styled(crate::theme::scroll_style(t)))
             .child(foot)
     });
-    col().w_full().h_full()
-        .child(col().w_full().px(12.0).pt(8.0).child(filter_bar))
-        .child(body.grow(1.0).min_h(0.0))
+    body.grow(1.0).min_h(0.0)
 }
 
 fn status_slot(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
@@ -1118,13 +1092,14 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                         let shown = s.sticky_pinned.contains(&pinned_key);
                         let label = fmt::first_line(body).to_owned();
                         let number = meta.split(" · ").find(|part| part.starts_with('#')).unwrap_or_default();
-                        let bar = row().w_full().h(28.0).px(16.0).gap(12.0).center_y().fill(t.band).hover_fill(t.hover)
-                            .border_sides([0.0, 0.0, 0.0, 2.0], t.border_strong)
-                            .role("button").label(format!("Scroll to message: {label}"))
-                            .child(text(label).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
-                            .child(text(format!("↑ {number}")).font(META).color(t.muted))
-                            .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone()))
-                            .stuck_reveal(1.0);
+                        let bar = row().w_full().h(28.0).fill(t.band)
+                            .child(el().w(2.0).self_stretch().fill(t.border_strong))
+                            .child(row().w_full().pl(14.0).pr(16.0).gap(12.0).center_y().hover_fill(t.hover)
+                                .role("button").label(format!("Scroll to message: {label}"))
+                                .child(text(label).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
+                                .child(text(format!("↑ {number}")).font(META).color(t.muted))
+                                .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone()))
+                                .stuck_reveal(1.0));
                         let viewport_for_layout = scroll_key.clone();
                         let sentinel = el().key(format!("sticky:{key}")).w_full().h(28.0).mb(-28.0).sticky_top(0.0)
                             .on_layout_tx(move |s: &mut State, [_, y, _, _], tx: &mut Tx| {
@@ -1308,9 +1283,11 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                     crate::timeline_menu::open(s, menu_items.clone(), (p.x, p.y));
                 })
-                .child(row().w_full().px(16.0).py(10.0).gap(12.0).items_start().fill(t.band).border_sides([0.0, 0.0, 0.0, 2.0], t.border_strong)
-                    .child(content)
-                    .child(row().gap(4.0).center_y().child(text(meta.clone()).font(META).color(t.muted)).child(copy_button).child(fold)))
+                .child(row().w_full().fill(t.band)
+                    .child(el().w(2.0).self_stretch().fill(t.border_strong))
+                    .child(row().w_full().pl(14.0).pr(16.0).py(10.0).gap(12.0).items_start()
+                        .child(content)
+                        .child(row().gap(4.0).center_y().child(text(meta.clone()).font(META).color(t.muted)).child(copy_button).child(fold))))
         }
         Row::Notice { key, text: body, subagent } => {
             if let Some(n) = subagent.clone() {
@@ -2042,7 +2019,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(p.key("slash")); }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p.key("pending")); }
     c = c.child(composer(s, id.as_deref(), t, dark).key("composer-card"));
-    col().w_full().items_center().px(32.0).pb(10.0).pt(4.0).child(c)
+    col().w_full().items_center().px(32.0).pb(3.0).pt(2.0).child(c)
 }
 
 fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
@@ -2211,7 +2188,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     };
     controls = controls.child(send);
 
-    let mut card = col().w_full().px(18.0).pt(14.0).pb(12.0).radius(14.0).fill(t.card).border(1.0, t.border);
+    let mut card = col().w_full().px(18.0).pt(14.0).pb(8.0).radius(14.0).fill(t.card).border(1.0, t.border);
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
     if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
     if let Some(status) = crate::compose::dictation_status(s, t) { card = card.child(status); }
@@ -2250,7 +2227,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
             .child(icon(&ic::BRANCH, 13.0).color(t.secondary))
             .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.worktree_info", tx)));
     }
-    let line = row().w_full().h(28.0).px(21.0).center_y()
+    let line = row().w_full().h(22.0).px(21.0).center_y()
         .child(place_row)
         .child(meta);
     col().w_full().child(card).child(line).child(crate::activity::bar(s, id, &agent, t))

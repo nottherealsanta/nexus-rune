@@ -11,9 +11,9 @@ use serde_json::Value;
 use crate::app::State;
 use crate::theme::Tokens;
 
-/// One full back-and-forth sweep of the busy segment. The TUI's loop is shorter; the desktop
-/// composer lets the glow travel more slowly so it reads as ambient, not as progress.
-const PERIOD: f64 = 3.25;
+/// One full back-and-forth sweep of the busy segment. The TUI completes its sweep in about
+/// 1.5 s; the desktop rule takes a little longer so it reads as ambient, not progress.
+const PERIOD: f64 = 2.0;
 /// The busy segment is one fifth of the rule's width.
 const SEGMENT: f32 = 0.2;
 
@@ -75,23 +75,6 @@ pub fn busy_segment(clock: f64, reduced: bool) -> (f32, f32) {
     ((travel as f64 * phase) as f32, SEGMENT)
 }
 
-/// Three stacked blurred rects make the bloom: 12 px tall, wider than the segment by 12 px at
-/// each end, brightest at the core and fading to nothing at the edges. It stays inside the
-/// composer's own gutter so the window's bottom edge does not crop it. The light theme deepens
-/// the accent first, because the pastel agent colours otherwise vanish on white.
-fn bloom(accent: rune::Color, light: bool, reduced: bool) -> Vec<El> {
-    let colour = if light { accent.mix(rune::Color::BLACK, 0.22) } else { accent };
-    let (outer, mid, inner) = if reduced { (0.08, 0.12, 0.10) } else { (0.14, 0.22, 0.20) };
-    vec![
-        el().key("activity-bloom-outer").pin(Some(-12.0), Some(-4.5), Some(-12.0), None)
-            .h(12.0).radius(6.0).fill(colour.alpha(outer)).blur(3.0),
-        el().key("activity-bloom-mid").pin(Some(-8.0), Some(-3.0), Some(-8.0), None)
-            .h(8.0).radius(4.0).fill(colour.alpha(mid)).blur(2.0),
-        el().key("activity-bloom-core").pin(Some(-5.0), Some(-1.5), Some(-5.0), None)
-            .h(5.0).radius(2.5).fill(colour.alpha(inner)).blur(1.0),
-    ]
-}
-
 fn light_theme(t: &Tokens) -> bool {
     (t.canvas.r + t.canvas.g + t.canvas.b) / 3.0 > 0.5
 }
@@ -114,18 +97,24 @@ pub fn bar(s: &State, id: Option<&str>, agent: &str, t: &Tokens) -> El {
         (0.0, fill)
     };
     let accent = crate::theme::agent_color(t, agent);
+    // The light theme deepens the accent first, because the pastel agent colours otherwise
+    // vanish on white.
+    let accent = if light_theme(t) { accent.mix(rune::Color::BLACK, 0.22) } else { accent };
     let mut rule = row().key("activity-rule").w_full().h(2.0).radius(1.0).fill(t.border);
     if busy {
         if start > 0.0 {
             rule = rule.child(el().w_frac(start).h(2.0));
         }
-        let reduced = reduced_motion(s);
-        let mut segment = el().key("activity-segment").w_frac(length).h(2.0);
-        for layer in bloom(accent, light_theme(t), reduced) { segment = segment.child(layer); }
-        segment = segment.child(el().key("activity-core").pin(Some(0.0), Some(-0.5), Some(0.0), None)
-            .h(3.0).radius(1.5).fill(accent));
-        segment = segment.child(el().key("activity-highlight").pin(Some(0.0), Some(1.0), Some(0.0), None)
-            .h(1.0).radius(0.5).fill(accent.mix(rune::Color::WHITE, 0.5).alpha(if reduced { 0.35 } else { 0.55 })));
+        // A single 2 px highlight with eased, transparent ends, so the sweep glides along the
+        // rule and never draws a halo or spills into the window's edge.
+        let segment = el().key("activity-segment").w_frac(length).h(2.0).radius(1.0)
+            .linear_gradient(std::f32::consts::FRAC_PI_2, [
+                (0.0, accent.alpha(0.0)),
+                (0.25, accent.alpha(0.55)),
+                (0.5, accent),
+                (0.75, accent.alpha(0.55)),
+                (1.0, accent.alpha(0.0)),
+            ]);
         rule = rule.child(segment);
         rule = rule.child(el().grow(1.0).h(2.0));
     } else if fill > 0.0 {
@@ -136,8 +125,8 @@ pub fn bar(s: &State, id: Option<&str>, agent: &str, t: &Tokens) -> El {
     }
     let tip = tooltip(s, id);
     let mut rows = tip.split('\n');
-    // 8 px clear of the window's bottom edge, so the bloom's soft skirt is never cropped.
-    let activity = row().key("activity").w_full().h(10.0).mb(8.0).px(21.0).center_y()
+    // Just clear of the window's bottom edge.
+    let activity = row().key("activity").w_full().h(10.0).mb(3.0).px(21.0).center_y()
         .help(rows.next().unwrap_or_default());
     let activity = rows.fold(activity, |activity, row| activity.help_row(row));
     activity.child(rule)
@@ -224,7 +213,7 @@ mod tests {
 
     #[test]
     fn the_sweep_is_slow_and_eases_through_the_middle() {
-        assert!((3.0..=3.5).contains(&PERIOD), "period is {PERIOD}");
+        assert!((1.5..=2.5).contains(&PERIOD), "period is {PERIOD}");
         let (start, _) = busy_segment(0.0, false);
         let (eighth, _) = busy_segment(PERIOD / 8.0, false);
         let (quarter, _) = busy_segment(PERIOD / 4.0, false);
