@@ -156,7 +156,7 @@ pub fn view(s: &State, id: &str, _k: &Kit, t: &Tokens, _dark: bool) -> El {
         .child(col().w_full().px(16.0).child(controls(s, tab, id, live, t)))
         .child(col().key("browser-pane-preview").w_full().grow(1.0).min_h(0.0).px(16.0).pb(8.0).radius(4.0)
             .fill(t.panel).border(1.0, t.border)
-            .child(preview(s, id, t)))
+            .child(crate::browser_comment::wrap(s, id, t, preview(s, id, t))))
         .child(footer);
     // The pane body scrolls when the preview is taller than the group; the screenshot itself fits.
     col().key("browser-pane-scroll").w_full().h_full().min_h(0.0).scroll(rune::ScrollSpec::default())

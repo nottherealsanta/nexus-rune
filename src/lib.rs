@@ -9,6 +9,7 @@ pub mod automations;
 pub mod browser_live;
 #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
 pub mod browser_window;
+pub mod browser_comment;
 pub mod browser_ui;
 pub mod browser_pane;
 pub mod btw;

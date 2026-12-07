@@ -74,6 +74,7 @@ impl Viewer {
 /// Keep input ordered behind Core's ownership transfer, including releases arriving in flight.
 pub fn input(s: &mut State, id: &str, msg: HostMsg<'static>, takes_control: bool) {
     if let Some(queue) = s.live_browser.pending_input.get_mut(id) { queue.push(msg); return; }
+    crate::browser_comment::report_input(s, id);
     let agent = s.resources.tabs.iter().find(|tab| tab.id == id).is_some_and(|tab| tab.controller == "agent");
     if !agent { s.live_browser.send(&msg); return; }
     if !takes_control { return; }

@@ -52,6 +52,7 @@ pub fn run() {
         fonts: crate::fonts::FONTS,
         families: (crate::fonts::SANS, crate::fonts::MONO),
         poll: Some(poll),
+        on_key: Some(crate::browser_comment::window_key),
         setup: Some(|s: &mut State, waker| {
             s.live_browser.waker = Some(waker.clone());
             s.image_cache = Some(rune::ImageCache::new(waker));
@@ -138,16 +139,17 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     s.browser_window.seen = ids.into_iter().collect();
     let pane_ids: Vec<String> = s.browser_window.selected.iter().cloned().collect();
     let live = crate::browser_live::viewer::poll(s, tx, &pane_ids);
+    let comment = crate::browser_comment::poll(s, tx);
     if let Some(id) = s.browser_window.selected.clone() {
         #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
         if s.live_browser.surface(&id).is_some() {
             tx.wake_after(std::time::Duration::from_millis(100));
-            return changed || live;
+            return changed || live || comment;
         }
         resources::preview(s, &id);
     }
     tx.wake_after(std::time::Duration::from_millis(200));
-    changed || live
+    changed || live || comment
 }
 
 /// Best effort placement beside the terminal: the top of the right half of the main screen, or
@@ -261,7 +263,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(col().w_full().child(controls(s, tab, t)))
         .child(col().key("browser-window-preview").w_full().grow(1.0).min_h(0.0).radius(4.0)
             .fill(t.panel).border(1.0, t.border)
-            .child(browser_pane::preview(s, &tab.id, t)));
+            .child(crate::browser_comment::wrap(s, &tab.id, t, browser_pane::preview(s, &tab.id, t))));
     root = root.child(body);
     if let Some(notice) = &s.notice {
         root = root.child(row().key("browser-window-notice").w_full().px(12.0).py(6.0).fill(t.panel)

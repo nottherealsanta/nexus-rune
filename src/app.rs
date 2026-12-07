@@ -94,6 +94,8 @@ pub struct State {
     pub browser_window: crate::browser_window::WindowState,
     /// Per-session browser usage/Chrome grant and the Nexus browser window state (`browser_ui`).
     pub browser: crate::browser_ui::BrowserUi,
+    /// Native point-and-comment state for live browser panes and the browser window.
+    pub browser_comment: crate::browser_comment::Comments,
     /// Project rail hover card state and 120 ms / 3 s timers (`rail_hover`).
     pub rail_hover: crate::rail_hover::RailHover,
     /// Rail `Provider usage` button hover preview (`rail_hover::UsageHover`).
@@ -314,6 +316,7 @@ impl State {
             #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
             browser_window: Default::default(),
             browser: Default::default(),
+            browser_comment: Default::default(),
             rail_hover: Default::default(),
             usage_hover: Default::default(),
             sidebar_query: TextEdit::new(""),
@@ -545,6 +548,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     };
     #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
     let browser_live = false;
+    let browser_comment = crate::browser_comment::poll(s, tx);
     crate::inspector::poll(s);
     crate::onboarding::poll(s);
     crate::manager::poll(s);
@@ -557,7 +561,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     if n.floor() != s.now.floor() { s.now = n; crate::settings::poll_provider(s); return true; }
-    dictation_changed || activity || rail_hover || usage_hover || marquee || alerts || splash || browser_live
+    dictation_changed || activity || rail_hover || usage_hover || marquee || alerts || splash || browser_live || browser_comment
 }
 
 pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
@@ -576,7 +580,6 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             s.history.requested = false;
             // A reconnect may have missed messages of the open session: read its history again.
             if was != Conn::Live {
-                s.resync.store(true, Ordering::SeqCst);
                 load_catalog(s);
                 load_config(s);
                 load_manager(s);
@@ -661,6 +664,9 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 crate::resources::load(s);
             }
             crate::browser_ui::apply_event(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
+            if ty == "browser.pick" {
+                crate::browser_comment::event(s, v.get("data").unwrap_or(&Value::Null), tx);
+            }
             #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
             if matches!(ty, "browser.tabs" | "browser.window") { s.live_browser.browser_event(); }
             if ty == "files.changed" {
@@ -1204,6 +1210,7 @@ pub fn answer_question(s: &mut State, q: &Question) {
 /// command. It stays off overlays, Settings and a focused terminal, as NSH's arm does.
 pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let now = crate::fmt::now();
+    if ev.key == Key::Escape && crate::browser_comment::escape(s) { return true; }
     if let Some(until) = s.leader_until.take() {
         match crate::commands::leader_action(ev, until - now) {
             Some(crate::commands::LeaderAction::Run(id)) => {
