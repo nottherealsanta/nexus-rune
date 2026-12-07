@@ -334,7 +334,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
             let current = s.project.as_deref() == Some(p.id.as_str());
             let (label, colour) = marks.get(&p.id).cloned().unwrap_or_else(|| ("?".to_owned(), None));
             let label_color = match colour {
-                Some(slot) => crate::theme::rail_color(t, slot),
+                Some(slot) => crate::theme::rail_color(t, slot, m.sessions.values().any(|s| s.project_id == p.id && (m.running.contains(&s.id) || s.status == "busy"))),
                 None if current => t.highlight,
                 None if m.project_active(&p.id, s.now) => t.text.alpha(0.7),
                 None => t.muted.alpha(0.6),
