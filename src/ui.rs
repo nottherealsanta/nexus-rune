@@ -1542,7 +1542,7 @@ fn thought_row(s: &State, th: &Thought, t: &Tokens) -> El {
     let preview = th.text.trim().lines().next().unwrap_or_default().replace("**", "");
     let mut head = row().w_full().min_h(24.0).gap(6.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("Thought, {}", if open { "collapse" } else { "expand" }))
-        .child(el().w(16.0).center().child(glyph(&ic::DIAMOND, 12.0, t.muted)))
+        .child(el().w(16.0).center().child(glyph(&ic::DIAMOND, 9.0, t.muted)))
         .child(text(if th.running { "Thinking" } else { "Thought" }).font(BASE).color(t.muted));
     if !open && !preview.is_empty() {
         head = head.child(text("·").font(BASE).color(t.muted))
@@ -2154,7 +2154,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         let pct = if window > 0 { format!(" · {}%", (100.0 * used as f64 / window as f64).round()) } else { String::new() };
         let label = format!("{}{}{pct}", if exact { "" } else { "~" }, fmt::count(used));
         let mut meter = el().key("composer-meter").px(2.0).h(28.0).center_y().role("button").label(label.clone())
-            .child(text(label).font(BASE.features("'tnum' 1")).color(t.muted).key("usage"));
+            .child(text(label).font(BASE).color(t.muted).key("usage"));
         // The hover card explains occupancy, the price tiers and the session's totals (NSH's usageLines).
         let lines = crate::composer_usage::lines(s, id);
         if let Some(first) = lines.first() {
