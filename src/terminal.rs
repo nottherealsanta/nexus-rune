@@ -1,5 +1,5 @@
 //! Terminal tabs (plan 45, docs/terminals.md): a Core PTY shown in a workspace tab. Core owns the
-//! process; this client attaches, replays the SSE stream into a `vt100` screen, takes control to type,
+//! process; this client attaches, replays the SSE stream into a `nexus-vt` screen, takes control to type,
 //! resizes the PTY to the pane and reattaches after a dropped stream, as NSH's `terminal-panel.ts` and
 //! the TUI do. The pure parts (stream frames, the screen, keys, request bodies) are tested below.
 
