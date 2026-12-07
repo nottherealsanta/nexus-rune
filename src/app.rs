@@ -160,6 +160,8 @@ pub struct State {
     pub answers: HashMap<(String, String), TextEdit>,
     pub answering: HashSet<String>,
     pub dark: Option<bool>,
+    /// Effective dark-mode flag last observed by `ui::view` (used when `dark` is `None` / system).
+    pub resolved_dark: std::cell::Cell<bool>,
     /// Core's worktree listing per project, for the sessions' `⌥ branch`.
     pub worktrees: HashMap<String, Vec<Worktree>>,
     /// Model catalog: ref (`provider/id`) to display name and provider.
@@ -347,6 +349,7 @@ impl State {
             answers: HashMap::new(),
             answering: HashSet::new(),
             dark: None,
+            resolved_dark: std::cell::Cell::new(true),
             worktrees: HashMap::new(),
             catalog: HashMap::new(),
             catalog_order: Vec::new(),

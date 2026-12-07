@@ -53,7 +53,7 @@ pub fn banners(term: &crate::terminal::Term, t: &Tokens) -> Vec<El> {
     out
 }
 
-pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
+pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, _dark: bool) -> El {
     let Some(term) = s.terms.items.get(id) else {
         return col().grow(1.0).w_full().items_center().justify_center().child(text("Opening terminal...").font(BASE).color(t.muted));
     };
@@ -88,11 +88,11 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     bar = bar.child(button("Attach selected output", t).key("attach").on_press(move |s: &mut State| terminal::attach_selection(s, &aid)));
     bar = bar
         .child(icon_button(&ic::COPY, "Copy output", t).key("copy").on_press_tx(move |s: &mut State, tx: &mut Tx| {
-            if let Some(x) = s.terms.items.get(&yid) { tx.copy(terminal::plain(x.screen.vt())); }
+            if let Some(x) = s.terms.items.get(&yid) { tx.copy(terminal::plain(&x.screen)); }
         }))
         .child(icon_button(&ic::PLUS, "New terminal", t).key("new").on_press_tx(|s: &mut State, tx: &mut Tx| terminal::new_tab(s, tx)));
 
-    let rows = terminal::lines(term.screen.vt(), dark, t.text, t.canvas, focused, term.selection.map(|x| (x, t.border_strong)));
+    let rows = terminal::lines(term.screen.snapshot(), t.text, t.canvas, focused, Some(t.border_strong));
     let mut screen = col().key("screen").w_full().px(PAD).py(PAD / 2.0);
     for (i, l) in rows.into_iter().enumerate() {
         screen = screen.child(text(l.text).font(MONO).color(t.text).spans(l.spans).h(CELL_H).w_full().key(format!("r{i}")));
@@ -137,7 +137,7 @@ mod tests {
         term.error = Some("rename failed".into());
         term.live = true;
         let t = crate::theme::tokens(true);
-        let rows = banners(&term, &t);
+        let rows = banners(&term, t);
         let keys: Vec<&str> = rows.iter().filter_map(|e| e.key_ref()).collect();
         assert_eq!(keys, ["terminal-notice", "terminal-error", "note"]);
     }

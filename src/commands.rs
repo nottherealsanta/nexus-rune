@@ -381,7 +381,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "terminal.rename" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::begin_rename(s, &t, tx) },
         "terminal.close" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::request_close(s, &t) },
         "terminal.acquire" | "terminal.release" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::control(s, &t, id == "terminal.acquire") },
-        "terminal.copy" => if let Some(t) = crate::terminal::active_id(s).and_then(|t| s.terms.items.get(&t).map(|x| crate::terminal::plain(x.screen.vt()))) { tx.copy(t) },
+        "terminal.copy" => if let Some(t) = crate::terminal::active_id(s).and_then(|t| s.terms.items.get(&t).map(|x| crate::terminal::plain(&x.screen))) { tx.copy(t) },
         "terminal.attach" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::attach_selection(s, &t) },
         "terminal.focus_list" => if let Some(t) = crate::terminal::active_id(s) { tx.focus(format!("t:{t}"), false) },
         "browser.download" => crate::settings::ask_browser_download(s),

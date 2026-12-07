@@ -45,6 +45,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let reduced = system_reduced || crate::activity::config_reduced_motion(s.config.as_ref());
     cx.reduced_motion(reduced);
     let dark = s.dark.unwrap_or_else(|| cx.system_dark());
+    s.resolved_dark.set(dark);
     // A phone-width window (or any iPhone, or a coarse-pointer landscape phone) is the cut-down phone client,
     // not a squeezed desktop (plans/05 "Mobile scope").
     let (w, h) = cx.window_size();
