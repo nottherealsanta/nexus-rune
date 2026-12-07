@@ -45,7 +45,8 @@ fn tab_of<'a>(s: &'a State, id: &str) -> Option<&'a resources::BrowserTab> {
     s.resources.tabs.iter().find(|t| t.id == id)
 }
 
-fn window_label(window: Option<BrowserWindowState>) -> &'static str {
+fn window_label(window: Option<BrowserWindowState>, live: bool) -> &'static str {
+    if live { return "Nexus browser: live in this pane"; }
     match window {
         Some(BrowserWindowState::Normal) => "Nexus browser window: open",
         Some(BrowserWindowState::Minimized) => "Nexus browser window: minimized",
@@ -56,7 +57,7 @@ fn window_label(window: Option<BrowserWindowState>) -> &'static str {
 }
 
 /// The controls that make sense for this tab and browser.
-fn controls(s: &State, tab: &resources::BrowserTab, id: &str, t: &Tokens) -> El {
+fn controls(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &Tokens) -> El {
     let nexus = tab.browser == "nexus";
     let chrome = tab.browser == "chrome" || tab.mode == "chrome";
     let headless = matches!(s.browser.window, Some(BrowserWindowState::Headless));
@@ -66,11 +67,13 @@ fn controls(s: &State, tab: &resources::BrowserTab, id: &str, t: &Tokens) -> El 
     let close_id = id.to_owned();
     let mut bar = row().key("browser-pane-controls").w_full().gap(6.0).center_y().py(8.0);
     if nexus {
+        if !live {
         let can_show = !headless && !stopped && !busy;
         bar = bar.child(button("Show browser", format!("browser-pane-show-{id}"), can_show, t,
             move |s| browser_ui::show_window(s, Some(show_id.clone()))));
         if s.browser.window == Some(BrowserWindowState::Normal) {
             bar = bar.child(button("Hide", format!("browser-pane-hide-{id}"), !busy, t, browser_ui::hide_window));
+        }
         }
         if tab.user_has_control() {
             let back_id = id.to_owned();
@@ -78,7 +81,7 @@ fn controls(s: &State, tab: &resources::BrowserTab, id: &str, t: &Tokens) -> El 
                 move |s| browser_ui::hand_back(s, back_id.clone())));
         } else {
             let take_id = id.to_owned();
-            bar = bar.child(button("Take control", format!("browser-pane-take-{id}"), !headless && !stopped && !busy, t,
+            bar = bar.child(button("Take control", format!("browser-pane-take-{id}"), (live || (!headless && !stopped)) && !busy, t,
                 move |s| browser_ui::take_control(s, take_id.clone())));
         }
     }
@@ -140,17 +143,17 @@ pub fn view(s: &State, id: &str, _k: &Kit, t: &Tokens, _dark: bool) -> El {
     if !url.is_empty() {
         header = header.child(text(url).font(MONO).color(t.muted).truncate_middle());
     }
-    header = header.child(text(window_label(s.browser.window)).font(META).color(t.muted));
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     let live = s.live_browser.surface(id).is_some();
     #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
     let live = false;
+    header = header.child(text(window_label(s.browser.window, live)).font(META).color(t.muted));
     let footer = row().key("browser-pane-footer").w_full().px(16.0).py(8.0).justify_between()
         .child(text(if live { "Live view of Core's browser." } else { "Screenshot of Core's browser, refreshed every 2 s." }).font(META).color(t.muted))
         .child(text(format!("{} · {id}", tab.session)).font(META).color(t.faint));
     let body = col().key("browser-pane").w_full().h_full().min_h(0.0).fill(t.canvas)
         .child(header)
-        .child(col().w_full().px(16.0).child(controls(s, tab, id, t)))
+        .child(col().w_full().px(16.0).child(controls(s, tab, id, live, t)))
         .child(col().key("browser-pane-preview").w_full().grow(1.0).min_h(0.0).px(16.0).pb(8.0).radius(4.0)
             .fill(t.panel).border(1.0, t.border)
             .child(preview(s, id, t)))
@@ -191,7 +194,8 @@ mod tests {
 
     #[test]
     fn window_and_control_wording_matches_the_chip() {
-        assert!(window_label(Some(BrowserWindowState::Headless)).contains("headless"));
+        assert!(window_label(Some(BrowserWindowState::Headless), false).contains("headless"));
+        assert_eq!(window_label(Some(BrowserWindowState::Headless), true), "Nexus browser: live in this pane");
         assert!(tab("nexus", "user").user_has_control());
         assert!(!tab("nexus", "agent").user_has_control());
         assert_eq!(tab("chrome", "").browser_label(), "your Chrome");

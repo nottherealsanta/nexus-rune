@@ -185,6 +185,18 @@ pub fn bring_front(s: &mut State, tab_id: String) {
 }
 
 pub fn take_control(s: &mut State, tab_id: String) {
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    if s.live_browser.surface(&tab_id).is_some() {
+        if s.browser.busy.is_some() { return; }
+        s.browser.busy = Some(BusyAction::Take);
+        net::send(&s.handle, "POST", format!("/api/browser/tabs/{}/control", crate::panes::encode(&tab_id)),
+            Some(json!({ "action": "take" })), |s: &mut State, r, _| {
+                s.browser.busy = None;
+                if let Err(e) = r { s.notice = Some(e); }
+                crate::resources::load(s);
+            });
+        return;
+    }
     if s.browser.busy.is_some() {
         return;
     }
