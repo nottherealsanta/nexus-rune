@@ -42,6 +42,8 @@ pub mod onboarding;
 pub mod onboarding_ui;
 pub mod os_notify;
 pub mod panes;
+#[cfg(target_arch = "wasm32")]
+mod paste_web;
 pub mod phone;
 pub mod phone_connect;
 pub mod phone_device;
@@ -83,6 +85,8 @@ pub fn start() {
     };
     let app = App::new(spec);
     let handle = app.handle();
+    #[cfg(target_arch = "wasm32")]
+    paste_web::install(handle.clone());
     let init = handle.clone();
     let app = app.on_key_capture(app::on_key_capture)
         .on_quit_request(crate::recorder_ui::quit_request)

@@ -463,6 +463,10 @@ pub fn remove_image(s: &mut State, id: &str) {
 
 /// A paste into the composer: an image becomes an attachment, a long text a marker.
 pub fn on_paste(s: &mut State, c: &ClipboardContent, _tx: &mut Tx) -> bool {
+    if c.is_empty() {
+        s.notice = Some("The clipboard is empty".into());
+        return true;
+    }
     if let Some(img) = c.image() {
         add_image(s, "pasted image.png".into(), "image/png", img.png());
         return true;
