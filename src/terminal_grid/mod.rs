@@ -4,6 +4,8 @@
 //! our pin, with Nexus theme tokens instead of the OpenCode palette.
 
 mod draw;
+pub mod links;
+pub mod paste;
 mod rows;
 
 use nexus_vt::{CursorShape, ScrollbarSnapshot, TerminalSnapshot};
@@ -29,17 +31,49 @@ pub fn screen(s: &State, id: &str, t: &Tokens, focused: bool, dark: bool, cell_h
 
     // The screen is a terminal for accessibility; the pane around it is the Tab stop, so keys
     // keep going to the one element that handles them.
+    let gid = id.to_owned();
     let cells = grid(cols, cell_w, cell_h, shaped)
         .key("terminal-grid")
         .w(clip_w)
         .h(grid_h)
-        .label("Terminal screen");
+        .label("Terminal screen")
+        .on_pointer_move_local(move |s: &mut State, p: rune::PointerEvent, tx: &mut Tx| {
+            crate::terminal::on_hover(s, &gid, p.x, p.y, (0.0, 0.0), (cell_w, cell_h), tx);
+        });
     let mut layer = el()
         .key("terminal-canvas")
         .w(clip_w)
         .h(grid_h)
         .clip_soft(0.0)
         .child(cells);
+
+    if let Some(find) = &snap.find {
+        for hit in &find.hits {
+            let x = f32::from(hit.start) * cell_w;
+            let w = (f32::from(hit.end.saturating_sub(hit.start)) + 1.0) * cell_w;
+            let y = f32::from(hit.row) * cell_h;
+            let tint = if hit.selected { t.accent.alpha(0.55) } else { t.accent.alpha(0.22) };
+            layer = layer.child(
+                el().key(format!("terminal-find-hit-{}-{}", hit.row, hit.start))
+                    .absolute(x, y)
+                    .size(w.min(clip_w - x), cell_h)
+                    .fill(tint)
+                    .inert(),
+            );
+        }
+    }
+    if let Some((row, start, end)) = term.hover_link {
+        let x = f32::from(start) * cell_w;
+        let w = f32::from(end.saturating_sub(start)) * cell_w;
+        let y = f32::from(row) * cell_h + (cell_h - 1.5).max(0.0);
+        layer = layer.child(
+            el().key("terminal-link-underline")
+                .absolute(x, y)
+                .size(w.min(clip_w - x), 1.5)
+                .fill(t.accent)
+                .inert(),
+        );
+    }
 
     if let Some(cursor) = cursor(snap, t, cell_w, cell_h, focused) {
         layer = layer.child(cursor);

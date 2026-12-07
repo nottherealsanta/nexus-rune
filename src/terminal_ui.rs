@@ -2,7 +2,7 @@
 //! one monospace text row per terminal row with colour spans (`terminal::lines`).
 
 use rune::{El, Tx, col, el, row, text};
-use rune_kit::{Kit, TextInput};
+use rune_kit::{FindBar, Kit, TextInput};
 
 use crate::app::State;
 use crate::icons as ic;
@@ -53,6 +53,46 @@ pub fn banners(term: &crate::terminal::Term, t: &Tokens) -> Vec<El> {
     out
 }
 
+/// The terminal's find bar: Nexus's shared FindBar chrome, with its match count and the same
+/// Enter / Shift+Enter / Esc keys as the file find bar.
+fn find_bar(s: &State, id: &str, k: &Kit, t: &Tokens) -> Option<El> {
+    let term = s.terms.items.get(id)?;
+    let field = term.find.as_ref()?;
+    let view = term.screen.snapshot().find.as_ref();
+    let total = view.map_or(0, |v| v.total);
+    let current = view.and_then(|v| v.selected);
+    let status = if field.text.is_empty() {
+        String::new()
+    } else if total == 0 {
+        "No matches".to_owned()
+    } else {
+        match current {
+            Some(i) => format!("{} of {total}", i + 1),
+            None => format!("{total} {}", if total == 1 { "match" } else { "matches" }),
+        }
+    };
+    let (eid, cid, sid, xid) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
+    let bar = FindBar::new(field)
+        .input_key(format!("term-find-{id}-input"))
+        .autofocus()
+        .matches(current, total)
+        .status_text(status)
+        .next_shortcut("enter")
+        .previous_shortcut("shift+enter")
+        .close_shortcut("esc")
+        .on_edit(move |s: &mut State| s.terms.items.get_mut(&eid).and_then(|t| t.find.as_mut()).expect("terminal find open"))
+        .on_change(move |s: &mut State, _| terminal::find_changed(s, &cid))
+        .on_step(move |s: &mut State, forward, _| terminal::find_step(s, &sid, forward))
+        .on_close(move |s: &mut State, tx: &mut Tx| terminal::close_find(s, &xid, tx))
+        .build(k);
+    Some(
+        col().key("terminal-find").w_full().px(12.0).py(6.0).gap(4.0)
+            .fill(t.sidebar)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(bar),
+    )
+}
+
 pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     let Some(term) = s.terms.items.get(id) else {
         return col().grow(1.0).w_full().items_center().justify_center().child(text("Opening terminal...").font(BASE).color(t.muted));
@@ -94,11 +134,15 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
 
     let screen = col().key("screen").w_full().grow(1.0).min_h(0.0).px(PAD).py(PAD / 2.0)
         .child(crate::terminal_grid::screen(s, id, t, focused, dark, CELL_H));
-    let (kid, lid, did, wid, pid, fid) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
+    let (kid, lid, did, wid, pid, fid, hid) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
     let pad = (PAD, PAD / 2.0);
     let pane = el().key(key).grow(1.0).w_full().min_h(0.0).fill(t.canvas).focusable(true).clip_rounded(0.0).role("textbox").label("Terminal screen")
+        .cursor(if term.hover_link.is_some() { rune::Cursor::Pointer } else { rune::Cursor::Default })
         .pointer_buttons([rune::PointerButton::Secondary, rune::PointerButton::Middle, rune::PointerButton::Back, rune::PointerButton::Forward])
         .on_key(move |s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| terminal::on_key(s, &kid, ev, tx))
+        .on_pointer_move_local(move |s: &mut State, p: rune::PointerEvent, tx: &mut Tx| {
+            terminal::on_hover(s, &hid, p.x, p.y, pad, (s.terms.cell_w, CELL_H), tx);
+        })
         .on_focus_change(move |s: &mut State, focused: bool, _: &mut Tx| {
             if let Some(t) = s.terms.items.get_mut(&fid) { t.focused = focused; }
         })
@@ -122,7 +166,10 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
                 }
             }));
 
-    let out = col().grow(1.0).min_h(0.0).w_full().child(bar);
+    let mut out = col().grow(1.0).min_h(0.0).w_full().child(bar);
+    if let Some(find) = find_bar(s, id, k, t) {
+        out = out.child(find);
+    }
     out.child(probe).child(pane)
 }
 

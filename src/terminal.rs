@@ -300,6 +300,23 @@ impl Screen {
         self.vt.encode_paste(text)
     }
 
+    /// Start finding `needle`, selecting its newest match and scrolling it into view.
+    pub fn find(&mut self, needle: Option<&str>) {
+        self.vt.find(needle);
+        self.last_snap = self.vt.snapshot();
+    }
+
+    /// Move to the next match toward older output (`older`) or newer, wrapping and scrolling it
+    /// into view.
+    pub fn find_step(&mut self, older: bool) {
+        self.vt.find_step(older);
+        self.last_snap = self.vt.snapshot();
+    }
+
+    pub fn hyperlink_at(&self, col: u16, row: u16) -> Option<String> {
+        self.vt.hyperlink_at(col, row)
+    }
+
     pub fn scroll(&mut self, delta: isize) {
         // Positive `delta` scrolls up toward older history; Ghostty's `ScrollOp::Delta` uses negative for up.
         self.vt.scroll(ScrollOp::Delta(-delta));
@@ -426,6 +443,10 @@ pub struct Term {
     /// Bells already acknowledged; more than this while hidden is attention.
     pub bells_seen: usize,
     pub selection: Option<Selection>,
+    /// The find bar's query, while it is open.
+    pub find: Option<TextEdit>,
+    /// The link under the pointer, as a row and first/last column.
+    pub hover_link: Option<(u16, u16, u16)>,
     /// The pane's screen has the keyboard (its cursor draws filled and lit).
     pub focused: bool,
     wheel: f32,
@@ -461,6 +482,8 @@ impl Term {
             failed: false,
             bells_seen: 0,
             selection: None,
+            find: None,
+            hover_link: None,
             focused: false,
             wheel: 0.0,
         }
@@ -646,6 +669,10 @@ fn attach(s: &mut State, id: &str, fresh: bool) {
         t.screen = Screen::new_with_theme(t.rows, t.cols, dark);
         t.notice = None;
         t.retries = 0;
+        let query = t.find.as_ref().map(|f| f.text.clone()).filter(|q| !q.is_empty());
+        if let Some(query) = query {
+            t.screen.find(Some(&query));
+        }
     }
     let id = id.to_owned();
     net::send(
@@ -986,6 +1013,22 @@ fn scroll_key(s: &mut State, id: &str, ev: &KeyEvent) -> bool {
 /// What the focused terminal screen does with a key; false leaves it to the app.
 pub fn on_key(s: &mut State, id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let m = ev.mods;
+    let find_chord = (m.cmd && !m.ctrl && matches!(&ev.key, Key::Command('f')) && !m.shift && !m.alt)
+        || (m.ctrl && m.shift && !m.alt
+            && (matches!(&ev.key, Key::Command('f')) || matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("f"))));
+    if find_chord {
+        open_find(s, id, tx);
+        return true;
+    }
+    if s.terms.items.get(id).is_some_and(|t| t.find.is_some())
+        && ev.key == Key::Escape
+        && !m.cmd
+        && !m.ctrl
+        && !m.alt
+    {
+        close_find(s, id, tx);
+        return true;
+    }
     // The manifest's global chords (terminal.open's Ctrl+`) never reach the shell.
     if crate::commands::reserved_in_terminal(ev) {
         return false;
@@ -1022,6 +1065,7 @@ pub fn on_key(s: &mut State, id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(t) = s.terms.items.get_mut(id) {
         t.selection = None;
         t.notice = None;
+        t.hover_link = None;
     }
     let Some(input) = terminal_vt::key_input(ev) else {
         return false;
@@ -1059,6 +1103,40 @@ fn cell_at(
     Some((row, col))
 }
 
+/// The URL Cmd-click at (`col`, `row`) opens: the cell's OSC 8 URI, else a plain web address.
+fn link_under(s: &State, id: &str, col: u16, row: u16) -> Option<String> {
+    let t = s.terms.items.get(id)?;
+    let snap = t.screen.snapshot();
+    let linked = snap
+        .screen_rows
+        .get(usize::from(row))
+        .and_then(|r| r.cells.get(usize::from(col)))
+        .is_some_and(|c| c.flags.contains(nexus_vt::CellFlags::HYPERLINK));
+    if linked {
+        return t.screen.hyperlink_at(col, row);
+    }
+    crate::terminal_grid::links::at(snap, col, row)
+        .map(|crate::terminal_grid::links::Target::Url(url)| url)
+}
+
+/// The pointer moved over the screen: underline and point at a link, and clear it off a link.
+pub fn on_hover(s: &mut State, id: &str, x: f32, y: f32, pad: (f32, f32), cell: (f32, f32), tx: &mut Tx) {
+    let Some(at) = cell_at(s, id, x, y, pad, cell) else {
+        return;
+    };
+    let span = s
+        .terms
+        .items
+        .get(id)
+        .and_then(|t| crate::terminal_grid::links::span(t.screen.snapshot(), at.1, at.0).first().copied());
+    if let Some(t) = s.terms.items.get_mut(id)
+        && t.hover_link != span
+    {
+        t.hover_link = span;
+        tx.instant();
+    }
+}
+
 /// A drag over the screen selects text (a double-click a word, a triple-click a line) and letting go
 /// copies it; a program that asked for the mouse gets button, drag and release reports instead.
 pub fn on_drag(
@@ -1072,6 +1150,18 @@ pub fn on_drag(
     let Some(at) = cell_at(s, id, d.x, d.y, pad, cell) else {
         return;
     };
+    if d.phase == rune::Phase::Down
+        && tx.button() == rune::PointerButton::Primary
+        && d.press_mods().cmd
+        && let Some(url) = link_under(s, id, at.1, at.0)
+    {
+        if let Some(t) = s.terms.items.get_mut(id) {
+            t.selection = None;
+            t.hover_link = None;
+        }
+        let _ = tx.open_url(&url);
+        return;
+    }
     let mouse_tracking = s
         .terms
         .items
@@ -1237,12 +1327,82 @@ pub fn attach_selection(s: &mut State, id: &str) {
     ));
 }
 
+/// `terminal.find`: open the find bar with a short single-line selection as its query.
+pub fn open_find(s: &mut State, id: &str, tx: &mut Tx) {
+    let Some(t) = s.terms.items.get_mut(id) else {
+        return;
+    };
+    let seed = t
+        .selection
+        .and_then(|_| t.screen.vt_mut().selected_text())
+        .filter(|s| !s.contains('\n') && s.len() <= 200)
+        .unwrap_or_else(|| t.find.as_ref().map(|f| f.text.clone()).unwrap_or_default());
+    let mut edit = TextEdit::new(seed);
+    edit.focused = true;
+    t.find = Some(edit);
+    let query = t.find.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+    t.screen.find((!query.is_empty()).then_some(query.as_str()));
+    tx.focus(format!("term-find-{id}-input"), true);
+}
+
+/// Close the find bar and its highlights, handing the keys back to the terminal screen.
+pub fn close_find(s: &mut State, id: &str, tx: &mut Tx) {
+    if let Some(t) = s.terms.items.get_mut(id) {
+        t.find = None;
+        t.screen.find(None);
+    }
+    tx.focus(key_of(id), false);
+}
+
+/// The query changed: search again from the newest match.
+pub fn find_changed(s: &mut State, id: &str) {
+    let Some(t) = s.terms.items.get_mut(id) else {
+        return;
+    };
+    let query = t.find.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+    t.screen.find((!query.is_empty()).then_some(query.as_str()));
+}
+
+/// Move to the previous (`forward == false`) or next match, scrolling it into view.
+pub fn find_step(s: &mut State, id: &str, forward: bool) {
+    if let Some(t) = s.terms.items.get_mut(id) {
+        t.screen.find_step(forward);
+    }
+}
+
+/// A paste: sent as bracketed paste when the program asked for it, or asked about first when it
+/// would run more than one line or carry control bytes.
 pub fn paste_text(s: &mut State, id: &str, text: &str) {
+    let Some(t) = s.terms.items.get(id) else {
+        return;
+    };
+    let bracketed = t.screen.snapshot().bracketed_paste;
+    match crate::terminal_grid::paste::judge(text, bracketed) {
+        crate::terminal_grid::paste::Paste::Send(text) => send_paste(s, id, &text),
+        crate::terminal_grid::paste::Paste::Ask => {
+            let body = crate::terminal_grid::paste::question(text);
+            s.confirm = Some(crate::commands::Confirm::new(
+                "Paste into terminal",
+                body,
+                "Paste",
+                crate::commands::ConfirmRun::PasteTerminal(id.to_owned(), text.to_owned()),
+            ));
+        }
+    }
+}
+
+fn send_paste(s: &mut State, id: &str, text: &str) {
     let bytes = match s.terms.items.get(id) {
         Some(t) => t.screen.paste(text),
         None => return,
     };
     send_input(s, id, bytes);
+}
+
+/// A confirmed paste: send it without its last line break, so the shell waits for Enter.
+pub fn confirm_paste(s: &mut State, id: &str, text: &str) {
+    let body = crate::terminal_grid::paste::without_last_break(text).to_owned();
+    send_paste(s, id, &body);
 }
 
 // --------------------------------------------------------------------------- open, rename, close
@@ -1867,6 +2027,35 @@ mod tests {
         assert_eq!(s.paste("ls"), b"ls");
         s.apply(&out(1, "\x1b[?2004h")).unwrap();
         assert_eq!(s.paste("ls"), b"\x1b[200~ls\x1b[201~");
+    }
+
+    #[test]
+    fn find_steps_through_scrollback_and_scrolls_the_match_into_view() {
+        let mut s = Screen::new(3, 20);
+        let all: String = (0..20).map(|i| format!("history line {i}\r\n")).collect();
+        s.apply(&out(1, &all)).unwrap();
+        s.find(Some("history line"));
+        let first = s.snapshot().find.clone().expect("finding");
+        assert!(first.total >= 10, "matches in scrollback: {first:?}");
+        assert!(first.selected.is_some());
+        assert!(!first.hits.is_empty());
+        assert!(s.snapshot().scrollbar.at_bottom, "the newest match is shown first");
+        let selected = first.selected;
+        for _ in 0..5 {
+            s.find_step(true);
+        }
+        let older = s.snapshot().find.clone().expect("finding");
+        assert_ne!(older.selected, selected, "stepping moves the selected match");
+        assert!(!older.hits.is_empty());
+        assert!(!s.snapshot().scrollbar.at_bottom, "an older match scrolls into view");
+        assert!(older.hits.iter().any(|hit| hit.selected), "the selected hit is highlighted");
+        // Stepping back toward newer output returns to the live screen.
+        for _ in 0..5 {
+            s.find_step(false);
+        }
+        assert_eq!(s.snapshot().find.as_ref().and_then(|f| f.selected), selected);
+        s.find(None);
+        assert!(s.snapshot().find.is_none());
     }
 
     #[test]
