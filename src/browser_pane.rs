@@ -1,6 +1,6 @@
 //! A Core browser tab in a tab group. Local macOS Nexus tabs use the live IOSurface viewer;
 //! other clients and unavailable viewers use Core's refreshing screenshot. Controls are shared
-//! with the browser chip. Live-page input is not yet forwarded.
+//! with the browser chip.
 
 use rune::{El, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
@@ -95,13 +95,14 @@ fn controls(s: &State, tab: &resources::BrowserTab, id: &str, t: &Tokens) -> El 
 fn preview(s: &State, id: &str, t: &Tokens) -> El {
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     if let Some(surface) = s.live_browser.surface(id) {
-        let id = id.to_owned();
-        return el().key("browser-pane-live").w_full().h_full()
+        let resize_id = id.to_owned();
+        let live = el().key("browser-pane-live").w_full().h_full()
             .native_surface(&surface, rune::SurfaceFit::Fill)
             .on_layout_tx(move |s: &mut State, [_, _, w, h], tx: &mut rune::Tx| {
-                s.live_browser.resize(&id, w, h, tx.scale());
+                s.live_browser.resize(&resize_id, w, h, tx.scale());
                 tx.live_only();
             });
+        return crate::browser_live::surface::attach(live, s, id);
     }
     if let Some(error) = resources::shot_error(s, id) {
         return col().key("browser-pane-preview-error").w_full().h_full().items_center().justify_center().padding(24.0)

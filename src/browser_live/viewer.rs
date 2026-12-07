@@ -20,6 +20,8 @@ pub struct Viewer {
     visible: Vec<u64>,
     sizes: HashMap<u64, (f32, f32, f32)>,
     first_frames: Vec<u64>,
+    pub focused: Option<String>,
+    pending_input: HashMap<String, Vec<HostMsg<'static>>>,
 }
 
 impl Viewer {
@@ -42,6 +44,20 @@ impl Viewer {
     pub fn browser_event(&mut self) {
         if self.transport.is_none() { self.retry_at = 0.0; }
     }
+    pub fn tab_id(&self, id: &str) -> Option<u64> { Some(protocol::resolve(&self.tabs, id)?.tab_id) }
+    pub fn send(&self, msg: &HostMsg<'_>) {
+        if let Some(transport) = &self.transport { let _ = transport.send(msg); }
+    }
+    pub fn cursor(&self, id: &str) -> rune::Cursor {
+        use super::protocol::CursorKind as C;
+        match protocol::resolve(&self.tabs, id).map(|t| t.cursor).unwrap_or_default() {
+            C::Default => rune::Cursor::Default, C::Pointer => rune::Cursor::Pointer,
+            C::Text => rune::Cursor::Text, C::Crosshair => rune::Cursor::Crosshair,
+            C::ResizeColumn => rune::Cursor::ResizeColumn, C::ResizeRow => rune::Cursor::ResizeRow,
+            C::Grab => rune::Cursor::Grab, C::Grabbing => rune::Cursor::Grabbing,
+            C::NotAllowed => rune::Cursor::NotAllowed, C::Move => rune::Cursor::Move,
+        }
+    }
     fn disconnect(&mut self) {
         self.transport = None;
         self.receiver = None;
@@ -50,7 +66,31 @@ impl Viewer {
         self.visible.clear();
         self.sizes.clear();
         self.first_frames.clear();
+        self.focused = None;
+        self.pending_input.clear();
     }
+}
+
+/// Keep input ordered behind Core's ownership transfer, including releases arriving in flight.
+pub fn input(s: &mut State, id: &str, msg: HostMsg<'static>, takes_control: bool) {
+    if let Some(queue) = s.live_browser.pending_input.get_mut(id) { queue.push(msg); return; }
+    let agent = s.resources.tabs.iter().find(|tab| tab.id == id).is_some_and(|tab| tab.controller == "agent");
+    if !agent { s.live_browser.send(&msg); return; }
+    if !takes_control { return; }
+    s.live_browser.pending_input.insert(id.to_owned(), vec![msg]);
+    let id = id.to_owned();
+    let path = format!("/api/browser/tabs/{}/control", crate::panes::encode(&id));
+    net::send(&s.handle, "POST", path, Some(serde_json::json!({"action":"take"})), move |s: &mut State, result, _| {
+        let Some(queued) = s.live_browser.pending_input.remove(&id) else { return };
+        match result {
+            Ok(_) => {
+                if let Some(tab) = s.resources.tabs.iter_mut().find(|tab| tab.id == id) { tab.controller = "user".into(); }
+                for msg in queued { s.live_browser.send(&msg); }
+                s.model.bump();
+            }
+            Err(error) => { s.notice = Some(format!("Could not take browser control: {error}")); }
+        }
+    });
 }
 
 pub fn poll(s: &mut State, tx: &mut rune::Tx, pane_ids: &[String]) -> bool {

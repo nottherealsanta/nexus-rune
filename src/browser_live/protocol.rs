@@ -3,14 +3,28 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostMsg<'a> {
     Hello { token: &'a str, role: &'static str, mach_service: &'a str, pid: u32, tab_lifecycle: bool },
     ListTabs,
     SetVisibleTabs { tab_ids: Vec<u64> },
     Resize { tab_id: u64, width_pt: f32, height_pt: f32, scale: f32 },
+    FocusTab { tab_id: u64 },
+    MouseMove { tab_id: u64, x: f32, y: f32, mods: u8, leave: bool },
+    MouseButton { tab_id: u64, x: f32, y: f32, button: PointerBtn, up: bool, clicks: u32, mods: u8 },
+    Wheel { tab_id: u64, x: f32, y: f32, dx: f32, dy: f32, mods: u8 },
+    Key { tab_id: u64, down: bool, text: Option<String>, named: Option<String>, mods: u8 },
+    Ime { tab_id: u64, commit: Option<String>, preedit: Option<String> },
 }
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerBtn { Primary, Secondary, Middle }
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorKind { #[default] Default, Pointer, Text, Crosshair, ResizeColumn, ResizeRow, Grab, Grabbing, NotAllowed, Move }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct TabSnapshot {
@@ -21,6 +35,8 @@ pub struct TabSnapshot {
     pub url: String,
     #[serde(default)]
     pub title: String,
+    #[serde(default)]
+    pub cursor: CursorKind,
 }
 
 #[derive(Debug, Deserialize)]
