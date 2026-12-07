@@ -366,7 +366,7 @@ pub fn session_of(v: &Value) -> Session {
         effort: s(v, "effort"),
         model_source: s(v, "model_source"),
         tools: v["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
-        disabled_tools: v["disabled_tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        disabled_tools: v["disabled_tools"].as_array().cloned().or_else(|| v["disabled_tools"].as_str().and_then(|s| serde_json::from_str::<Vec<Value>>(s).ok())).unwrap_or_default().iter().filter_map(Value::as_str).map(str::to_owned).collect(),
         skills: v["skills"].as_array().into_iter().flatten().map(|r| SkillRow {
             name: s(r, "name"),
             description: s(r, "description"),
@@ -398,6 +398,14 @@ pub fn session_of(v: &Value) -> Session {
         handing_off: v.get("handing_off").and_then(Value::as_bool).unwrap_or(false),
         continued_to: opt(v, "continued_to"),
     }
+}
+
+// The discovery snapshot contains database rows, not session_json's derived inventory.
+fn merge_inventory(session: &mut Session, row: &Value, old: &Session) {
+    if row.get("tools").is_none() { session.tools = old.tools.clone(); }
+    if row.get("skills").is_none() { session.skills = old.skills.clone(); }
+    if row.get("mcp").is_none() { session.mcp = old.mcp.clone(); }
+    if row.get("disabled_tools").is_none() { session.disabled_tools = old.disabled_tools.clone(); }
 }
 
 pub fn part_of(v: &Value) -> Part {
@@ -515,7 +523,12 @@ impl Model {
         self.last_id = wm.get("head").and_then(Value::as_i64).unwrap_or(0);
         self.projects = snap["projects"].as_array().map(|a| a.iter().map(project_of).map(|p| (p.id.clone(), p)).collect()).unwrap_or_default();
         self.running = snap["running"].as_array().map(|a| a.iter().map(|t| s(t, "session_id")).collect()).unwrap_or_default();
-        self.sessions = snap["sessions"].as_array().map(|a| a.iter().map(session_of).map(|s| (s.id.clone(), s)).collect()).unwrap_or_default();
+        let old_sessions = std::mem::take(&mut self.sessions);
+        self.sessions = snap["sessions"].as_array().map(|a| a.iter().map(|row| {
+            let mut session = session_of(row);
+            if let Some(old) = old_sessions.get(&session.id) { merge_inventory(&mut session, row, old); }
+            (session.id.clone(), session)
+        }).collect()).unwrap_or_default();
         self.failed = self.sessions.values().filter(|s| s.status == "failed").map(|s| s.id.clone()).collect();
         self.approvals = snap["approvals"].as_array().map(|a| a.iter().map(approval_of).map(|x| (x.id.clone(), x)).collect()).unwrap_or_default();
         self.questions = snap["questions"].as_array().map(|a| a.iter().map(question_of).map(|x| (x.id.clone(), x)).collect()).unwrap_or_default();
@@ -628,6 +641,7 @@ impl Model {
                 if let Some(old) = self.sessions.get(&ses.id) {
                     if ses.revision < old.revision { return Applied::Applied; }
                     if d.get("status").is_none() { ses.status = old.status.clone(); }
+                    merge_inventory(&mut ses, &d, old);
                     ses.last_user = ses.last_user.max(old.last_user);
                 }
                 self.sessions.insert(ses.id.clone(), ses);
@@ -899,6 +913,23 @@ pub(crate) fn rail_marks(names: &[String]) -> Vec<(String, Option<usize>)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sparse_snapshot_preserves_derived_inventory_but_explicit_empty_replaces_it() {
+        let mut m = Model::default();
+        m.apply(&json!({"type":"session.updated", "data":{"id":"s1", "revision":1,
+            "tools":["read"], "skills":[{"name":"pdf"}], "mcp":[{"server":"test"}], "disabled_tools":["read"]}}));
+        m.apply_snapshot(&json!({"sessions":[{"id":"s1", "revision":1, "disabled_tools":"[\"read\"]"}]}));
+        let s = &m.sessions["s1"];
+        assert_eq!(s.tools, ["read"]);
+        assert_eq!(s.skills[0].name, "pdf");
+        assert_eq!(s.mcp[0].server, "test");
+        assert_eq!(s.disabled_tools, ["read"]);
+        m.apply(&json!({"type":"session.updated", "data":{"id":"s1", "revision":2,
+            "tools":[], "skills":[], "mcp":[], "disabled_tools":[]}}));
+        let s = &m.sessions["s1"];
+        assert!(s.tools.is_empty() && s.skills.is_empty() && s.mcp.is_empty() && s.disabled_tools.is_empty());
+    }
 
     #[test]
     fn image_parts_keep_inline_and_artifact_sources() {
