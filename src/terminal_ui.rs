@@ -2,7 +2,7 @@
 //! one monospace text row per terminal row with colour spans (`terminal::lines`).
 
 use rune::{El, Tx, col, el, row, text};
-use rune_kit::{Kit, TextInput};
+use rune_kit::{FindBar, Kit, TextInput};
 
 use crate::app::State;
 use crate::icons as ic;
@@ -53,12 +53,52 @@ pub fn banners(term: &crate::terminal::Term, t: &Tokens) -> Vec<El> {
     out
 }
 
+/// The terminal's find bar: Nexus's shared FindBar chrome, with its match count and the same
+/// Enter / Shift+Enter / Esc keys as the file find bar.
+fn find_bar(s: &State, id: &str, k: &Kit, t: &Tokens) -> Option<El> {
+    let term = s.terms.items.get(id)?;
+    let field = term.find.as_ref()?;
+    let view = term.screen.snapshot().find.as_ref();
+    let total = view.map_or(0, |v| v.total);
+    let current = view.and_then(|v| v.selected);
+    let status = if field.text.is_empty() {
+        String::new()
+    } else if total == 0 {
+        "No matches".to_owned()
+    } else {
+        match current {
+            Some(i) => format!("{} of {total}", i + 1),
+            None => format!("{total} {}", if total == 1 { "match" } else { "matches" }),
+        }
+    };
+    let (eid, cid, sid, xid) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
+    let bar = FindBar::new(field)
+        .input_key(format!("term-find-{id}-input"))
+        .autofocus()
+        .matches(current, total)
+        .status_text(status)
+        .next_shortcut("enter")
+        .previous_shortcut("shift+enter")
+        .close_shortcut("esc")
+        .on_edit(move |s: &mut State| s.terms.items.get_mut(&eid).and_then(|t| t.find.as_mut()).expect("terminal find open"))
+        .on_change(move |s: &mut State, _| terminal::find_changed(s, &cid))
+        .on_step(move |s: &mut State, forward, _| terminal::find_step(s, &sid, forward))
+        .on_close(move |s: &mut State, tx: &mut Tx| terminal::close_find(s, &xid, tx))
+        .build(k);
+    Some(
+        col().key("terminal-find").w_full().px(12.0).py(6.0).gap(4.0)
+            .fill(t.sidebar)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(bar),
+    )
+}
+
 pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     let Some(term) = s.terms.items.get(id) else {
         return col().grow(1.0).w_full().items_center().justify_center().child(text("Opening terminal...").font(BASE).color(t.muted));
     };
     let key = key_of(id);
-    let focused = s.layout.focused().active_tab().is_some_and(|x| *x == crate::layout::Tab::Terminal(id.to_owned()));
+    let focused = term.focused;
 
     let status = if term.running() { String::new() } else { format!("  {}", term.status) };
     let mut bar = row().key("bar").w_full().min_h(36.0).px(12.0).gap(4.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border);
@@ -88,20 +128,24 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     bar = bar.child(button("Attach selected output", t).key("attach").on_press(move |s: &mut State| terminal::attach_selection(s, &aid)));
     bar = bar
         .child(icon_button(&ic::COPY, "Copy output", t).key("copy").on_press_tx(move |s: &mut State, tx: &mut Tx| {
-            if let Some(x) = s.terms.items.get(&yid) { tx.copy(terminal::plain(x.screen.vt())); }
+            if let Some(x) = s.terms.items.get(&yid) { tx.copy(terminal::plain(&x.screen)); }
         }))
         .child(icon_button(&ic::PLUS, "New terminal", t).key("new").on_press_tx(|s: &mut State, tx: &mut Tx| terminal::new_tab(s, tx)));
 
-    let rows = terminal::lines(term.screen.vt(), dark, t.text, t.canvas, focused, term.selection.map(|x| (x, t.border_strong)));
-    let mut screen = col().key("screen").w_full().px(PAD).py(PAD / 2.0);
-    for (i, l) in rows.into_iter().enumerate() {
-        screen = screen.child(text(l.text).font(MONO).color(t.text).spans(l.spans).h(CELL_H).w_full().key(format!("r{i}")));
-    }
-    let (kid, lid, did, wid, pid) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
+    let screen = col().key("screen").w_full().grow(1.0).min_h(0.0).px(PAD).py(PAD / 2.0)
+        .child(crate::terminal_grid::screen(s, id, t, focused, dark, CELL_H));
+    let (kid, lid, did, wid, pid, fid, hid) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
     let pad = (PAD, PAD / 2.0);
     let pane = el().key(key).grow(1.0).w_full().min_h(0.0).fill(t.canvas).focusable(true).clip_rounded(0.0).role("textbox").label("Terminal screen")
+        .cursor(if term.hover_link.is_some() { rune::Cursor::Pointer } else { rune::Cursor::Default })
         .pointer_buttons([rune::PointerButton::Secondary, rune::PointerButton::Middle, rune::PointerButton::Back, rune::PointerButton::Forward])
         .on_key(move |s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| terminal::on_key(s, &kid, ev, tx))
+        .on_pointer_move_local(move |s: &mut State, p: rune::PointerEvent, tx: &mut Tx| {
+            terminal::on_hover(s, &hid, p.x, p.y, pad, (s.terms.cell_w, CELL_H), tx);
+        })
+        .on_focus_change(move |s: &mut State, focused: bool, _: &mut Tx| {
+            if let Some(t) = s.terms.items.get_mut(&fid) { t.focused = focused; }
+        })
         .on_layout(move |s: &mut State, [_, _, w, h]: [f32; 4]| {
             s.terms.pane = Some((w, h));
             terminal::set_fit(s, &lid, rows_for(h), cols_for(w, s.terms.cell_w));
@@ -122,7 +166,10 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
                 }
             }));
 
-    let out = col().grow(1.0).min_h(0.0).w_full().child(bar);
+    let mut out = col().grow(1.0).min_h(0.0).w_full().child(bar);
+    if let Some(find) = find_bar(s, id, k, t) {
+        out = out.child(find);
+    }
     out.child(probe).child(pane)
 }
 
@@ -137,7 +184,7 @@ mod tests {
         term.error = Some("rename failed".into());
         term.live = true;
         let t = crate::theme::tokens(true);
-        let rows = banners(&term, &t);
+        let rows = banners(&term, t);
         let keys: Vec<&str> = rows.iter().filter_map(|e| e.key_ref()).collect();
         assert_eq!(keys, ["terminal-notice", "terminal-error", "note"]);
     }

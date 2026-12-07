@@ -10,6 +10,9 @@
 //! └────┴──────────────────┴──────────────────────────────────────────────────────────────┘
 //! ```
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use rune::{Curve, Easing, Effect, El, Icon, KeyEvent, ScrollSpec, TextStyle, Transition, Tx, col, el, icon, memo, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, Placement, Popover, ScrollBar, Spinner, TextArea};
 use serde_json::Value;
@@ -24,6 +27,22 @@ use crate::rows::{self, Item, Row, Thought, ToolItem, ToolState};
 use crate::theme::{Tokens, agent_color, composer_kit, kit, prose, tokens};
 
 const TOP_H: f32 = 48.0;
+/// A short pause after the last scroll step before re-running the view for rail marks and the bar.
+const SCROLL_SETTLE_S: f64 = 0.12;
+
+thread_local! {
+    /// A sticky message bar's opacity, by timeline and message, so scrolling only moves live values.
+    static STICKY_OPACITY: RefCell<HashMap<(u64, String), rune::Live<f32>>> = RefCell::new(HashMap::new());
+}
+
+fn sticky_opacity(key: &str) -> rune::Live<f32> {
+    let id = (rune::current_runtime_id(), key.to_owned());
+    STICKY_OPACITY.with(|all| {
+        let mut all = all.borrow_mut();
+        if all.len() >= 768 && !all.contains_key(&id) { all.clear(); }
+        all.entry(id).or_insert_with(|| rune::Live::new(0.0)).clone()
+    })
+}
 const RAIL_W: f32 = 40.0;
 const LEFT_W: f32 = 272.0;
 const STRIP_H: f32 = 32.0;
@@ -45,6 +64,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let reduced = system_reduced || crate::activity::config_reduced_motion(s.config.as_ref());
     cx.reduced_motion(reduced);
     let dark = s.dark.unwrap_or_else(|| cx.system_dark());
+    s.resolved_dark.set(dark);
     // A phone-width window (or any iPhone, or a coarse-pointer landscape phone) is the cut-down phone client,
     // not a squeezed desktop (plans/05 "Mobile scope").
     let (w, h) = cx.window_size();
@@ -1081,34 +1101,48 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                         let m = s.rail.entry(rail_scope.clone()).or_default();
                         if m.users.get(&user_key).is_some_and(|&(py, ph)| (py - y).abs() < 0.5 && (ph - h).abs() < 0.5) { tx.live_only(); return; }
                         m.users.insert(user_key.clone(), (y, h));
+                        // Rail marks keep content coordinates; the band and scroll bar move through
+                        // their live values, so a scrolled row needs no view rebuild.
+                        tx.live_only();
                     });
                 }
                 if let Some(ref mut current) = section {
                     *current = std::mem::replace(current, col()).child(element);
                     if let Row::User { key, text: body, meta, .. } = r {
-                        let target = (*key).to_owned();
-                        let viewport = if peer.is_some() { scroll_key.clone() } else { "timeline-box".to_owned() };
-                        let pinned_key = format!("{scope}{}:{key}", v.session_id);
-                        let shown = s.sticky_pinned.contains(&pinned_key);
                         let label = fmt::first_line(body).to_owned();
                         let number = meta.split(" · ").find(|part| part.starts_with('#')).unwrap_or_default();
-                        let bar = row().w_full().h(28.0).fill(t.band)
+                        let pinned_key = format!("{scope}{}:{key}", v.session_id);
+                        // The visual bar is always mounted, so scrolling only moves its live opacity.
+                        // It stays out of accessibility and input; the sentinel carries the label,
+                        // role and press target only while it is held and no gesture is running.
+                        let bar = row().w_full().h(28.0).a11y_hidden().inert()
                             .child(el().w(2.0).self_stretch().fill(t.border_strong))
-                            .child(row().w_full().pl(14.0).pr(16.0).gap(12.0).center_y().hover_fill(t.hover)
-                                .role("button").label(format!("Scroll to message: {label}"))
-                                .child(text(label).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
-                                .child(text(format!("↑ {number}")).font(META).color(t.muted))
-                                .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone()))
-                                .stuck_reveal(1.0));
-                        let viewport_for_layout = scroll_key.clone();
-                        let sentinel = el().key(format!("sticky:{key}")).w_full().h(28.0).mb(-28.0).sticky_top(0.0)
+                            .child(row().w_full().pl(14.0).pr(16.0).gap(12.0).center_y()
+                                .child(text(label.clone()).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
+                                .child(text(format!("↑ {number}")).font(META).color(t.muted)));
+                        let opacity = sticky_opacity(&pinned_key);
+                        let top_scope = scroll_key.clone();
+                        let layout_key = pinned_key.clone();
+                        let mut sentinel = el().key(format!("sticky:{key}")).w_full().h(28.0).mb(-28.0).sticky_top(0.0)
+                            .fill(t.band)
+                            .live_opacity(&opacity)
                             .on_layout_tx(move |s: &mut State, [_, y, _, _], tx: &mut Tx| {
-                                let Some(top) = s.sticky_viewport_tops.get(&viewport_for_layout) else { tx.live_only(); return };
-                                let pinned = y < *top - 0.5;
-                                let changed = if pinned { s.sticky_pinned.insert(pinned_key.clone()) } else { s.sticky_pinned.remove(&pinned_key) };
-                                if !changed { tx.live_only(); }
-                            });
-                        *current = std::mem::replace(current, col()).child(if shown { sentinel.child(bar) } else { sentinel });
+                                let top = s.rail.get(&top_scope).map_or(0.0, |m| m.view_y);
+                                let pinned = y < top - 0.5;
+                                opacity.set(if pinned { 1.0 } else { 0.0 });
+                                if pinned { s.sticky_pinned.insert(layout_key.clone()); } else { s.sticky_pinned.remove(&layout_key); }
+                                // The accessible label waits for the settle rebuild; keep this frame live.
+                                tx.live_only();
+                            })
+                            .child(bar);
+                        if !s.scroll_active.contains(&scroll_key) && s.sticky_pinned.contains(&pinned_key) {
+                            let target = (*key).to_owned();
+                            let viewport = if peer.is_some() { scroll_key.clone() } else { "timeline-box".to_owned() };
+                            sentinel = sentinel.role("button").label(format!("Scroll to message: {label}"))
+                                .hover_fill(t.hover)
+                                .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone()));
+                        }
+                        *current = std::mem::replace(current, col()).child(sentinel);
                     }
                 } else { c = c.child(element); }
             }
@@ -1119,25 +1153,38 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
     let viewport_key = scroll_key.clone();
     let content_key = scroll_key.clone();
     let rail = crate::timeline_rail::view(s, &scroll_key, &scroll_key, &rail_users, t);
+    if let Some(m) = s.rail.get(&scroll_key) { m.rail_shown.set(rail.is_some()); }
     let bar = if rail.is_none() { crate::timeline_rail::bar(s, &scroll_key, t) } else { None };
     let scroller = col().key(scroll_key).w_full().grow(1.0).shrink().min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().scroll_edge_fade(12.0).focusable(true)
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "timeline", ev, tx))
         .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
-            let tops = s.sticky_viewport_tops.insert(viewport_key.clone(), y) == Some(y);
             let m = s.rail.entry(viewport_key.clone()).or_default();
-            if tops && (m.view_h - h).abs() < 0.5 && (m.view_y - y).abs() < 0.5 { tx.live_only(); return; }
+            if (m.view_h - h).abs() < 0.5 && (m.view_y - y).abs() < 0.5 { tx.live_only(); return; }
             m.view_y = y;
             m.view_h = h;
         })
         .child(col().w_full().items_center().px(32.0).pt(16.0).pb(24.0)
             .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
-                let now = s.now;
-                let m = s.rail.entry(content_key.clone()).or_default();
-                if (m.content_y - y).abs() < 0.5 && (m.content_h - h).abs() < 0.5 { tx.live_only(); return; }
-                if (m.content_y - y).abs() >= 0.5 { m.scrolled_at = fmt::now().max(now); }
+                let now = fmt::now();
+                let scope = content_key.clone();
+                let m = s.rail.entry(scope.clone()).or_default();
+                let moved = (m.content_y - y).abs() >= 0.5;
+                let resized = (m.content_h - h).abs() >= 0.5;
+                if !moved && !resized { tx.live_only(); return; }
+                // A gesture's first step rebuilds once: the accessible sticky bar is mounted only
+                // outside a gesture. Later steps move the rail, bar and sticky fills live.
+                let new_gesture = !s.scroll_active.contains(&scope) || resized;
+                if moved { m.scrolled_at = now.max(s.now); }
                 m.content_y = y;
                 m.content_h = h;
+                s.scroll_active.insert(scope.clone());
+                crate::timeline_rail::sync_live(m, &scope);
+                s.scroll_fade.insert(scope.clone(), [now + crate::timeline_rail::VISIBLE, now + crate::timeline_rail::VISIBLE + crate::timeline_rail::FADE]);
+                s.scroll_settle.insert(scope, now + SCROLL_SETTLE_S);
+                tx.wake_after(std::time::Duration::from_millis(120));
+                if new_gesture { return; }
+                tx.live_only();
             })
             .child(col().w_full().max_w(COLUMN).child(body)));
     let mut outer = col().w_full().grow(1.0).shrink().min_h(0.0).child(scroller);
@@ -2547,6 +2594,40 @@ mod tests {
         let mut rt = table_runtime(true);
         rt.frame(0.0);
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("table-copy")));
+    }
+
+    #[test]
+    fn a_delta_stream_shows_the_reply_before_the_turn_completes() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1000.0, 700.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0}],
+            "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": "busy", "model": "x/m"}],
+            "running": [], "approvals": [], "questions": []
+        }));
+        state.model.select(Some("s".into()));
+        state.model.apply_history("s", &json!({"messages": [
+            {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "parts": [{"type": "text", "text": "go"}]}
+        ], "turns": []}));
+        state.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+        state.layout.focused_mut().active = Some(0);
+        let mut rt = rune::Runtime::new(state, view, (1000.0, 700.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let shown = |rt: &rune::Runtime<State>| -> String {
+            rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n")
+        };
+        assert!(!shown(&rt).contains("streamed before done"), "the reply is not there before a delta");
+        for text in ["streamed ", "before ", "done"] {
+            rt.update(move |s, tx| {
+                crate::app::on_sync(s, crate::net::SyncMsg::Event(json!({
+                    "id": null, "type": "text_delta", "session_id": "s", "data": {"text": text}
+                })), tx);
+            });
+            rt.frame(0.0);
+        }
+        let text = shown(&rt);
+        assert!(text.contains("streamed before done"), "the live reply did not render before the turn completed: {text:?}");
     }
 
     #[test]

@@ -167,6 +167,8 @@ pub struct State {
     pub answers: HashMap<(String, String), TextEdit>,
     pub answering: HashSet<String>,
     pub dark: Option<bool>,
+    /// Effective dark-mode flag last observed by `ui::view` (used when `dark` is `None` / system).
+    pub resolved_dark: std::cell::Cell<bool>,
     /// Core's worktree listing per project, for the sessions' `⌥ branch`.
     pub worktrees: HashMap<String, Vec<Worktree>>,
     /// Model catalog: ref (`provider/id`) to display name and provider.
@@ -239,10 +241,16 @@ pub struct State {
     pub wait_note: Option<(String, TextEdit)>,
     /// The `turn.go_to` picker, while open.
     pub turn_picker: Option<crate::commands::TurnPicker>,
-    pub sticky_viewport_tops: HashMap<String, f32>,
-    pub sticky_pinned: HashSet<String>,
     /// Each timeline's measured layout for the message rail and scroll bar, by scroll key.
     pub rail: HashMap<String, crate::timeline_rail::Measure>,
+    /// The message whose sticky header is currently held, by timeline and message key.
+    pub sticky_pinned: HashSet<String>,
+    /// Timelines with a scroll gesture in progress; their accessible sticky bars wait for the settle.
+    pub scroll_active: HashSet<String>,
+    /// When each scrolling timeline next needs a view rebuild for its rail marks, by scroll key.
+    pub scroll_settle: HashMap<String, f64>,
+    /// After a scroll, when the quiet scroll bar starts fading and when it goes, by scroll key.
+    pub scroll_fade: HashMap<String, [f64; 2]>,
     /// `appearance.turn_rail` and `appearance.scrollbar` (client preferences, on by default).
     pub rail_on: bool,
     /// The sidebar row menu (right-click), while open.
@@ -359,6 +367,7 @@ impl State {
             answers: HashMap::new(),
             answering: HashSet::new(),
             dark: None,
+            resolved_dark: std::cell::Cell::new(true),
             worktrees: HashMap::new(),
             catalog: HashMap::new(),
             catalog_order: Vec::new(),
@@ -411,9 +420,11 @@ impl State {
             wait_idx: 0,
             wait_note: None,
             turn_picker: None,
-            sticky_viewport_tops: HashMap::new(),
-            sticky_pinned: HashSet::new(),
             rail: HashMap::new(),
+            sticky_pinned: HashSet::new(),
+            scroll_active: HashSet::new(),
+            scroll_settle: HashMap::new(),
+            scroll_fade: HashMap::new(),
             rail_on: true,
             row_menu: None,
             timeline_menu: None,
@@ -560,8 +571,46 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let n = fmt::now();
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
-    if n.floor() != s.now.floor() { s.now = n; crate::settings::poll_provider(s); return true; }
+    let settled: Vec<String> = s.scroll_settle.iter().filter(|(_, at)| **at <= n).map(|(k, _)| k.clone()).collect();
+    for scope in &settled {
+        s.scroll_settle.remove(scope);
+        s.scroll_active.remove(scope);
+    }
+    if !settled.is_empty() {
+        // Rail marks and the accessible sticky header follow the gesture's end with one rebuild;
+        // the bars themselves moved through live values while it ran.
+        return true;
+    }
+    let bars: Vec<String> = s.rail.iter()
+        .filter(|(_, m)| s.scrollbar_on && !m.rail_shown.get())
+        .map(|(k, _)| k.clone()).collect();
+    let mut faded = false;
+    for scope in bars {
+        if let Some(at) = s.scroll_fade.get_mut(&scope) {
+            if at[0] <= n { at[0] = f64::INFINITY; faded = true; }
+            if at[1] <= n { at[1] = f64::INFINITY; faded = true; }
+            if at[0].is_infinite() && at[1].is_infinite() { s.scroll_fade.remove(&scope); }
+        }
+    }
+    if faded { return true; }
+    if n.floor() != s.now.floor() {
+        let minute = (n / 60.0).floor() != (s.now / 60.0).floor();
+        s.now = n;
+        crate::settings::poll_provider(s);
+        // Relative times and the footer clock change on the minute, not every second. Only a
+        // visible second-level value (a running timer, recording or open usage countdown) needs
+        // the once-a-second view rebuild; otherwise this would rebuild the whole timeline at rest.
+        return minute || needs_second_redraw(s);
+    }
     dictation_changed || activity || rail_hover || usage_hover || marquee || alerts || splash || browser_live || browser_comment
+}
+
+fn needs_second_redraw(s: &State) -> bool {
+    !s.model.running.is_empty()
+        || s.voice.recording.is_some()
+        || s.recorder.phase.active()
+        || s.usage_hover.open
+        || s.manager_ui.live
 }
 
 pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
@@ -1397,6 +1446,18 @@ mod tests {
         assert_eq!(s.images[0].data_url, "data:image/png;base64,AA==");
         assert_eq!(s.pastes.len(), 1);
         assert_eq!(s.pastes[0].marker, "[Pasted ~2 tokens]");
+    }
+
+    #[test]
+    fn an_idle_state_does_not_need_a_view_rebuild_every_second() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        assert!(!needs_second_redraw(&s));
+        s.model.running.insert("ses_1".into());
+        assert!(needs_second_redraw(&s));
+        s.model.running.clear();
+        s.recorder.phase = crate::recorder::Phase::Recording;
+        assert!(needs_second_redraw(&s));
     }
 
     #[test]

@@ -23,9 +23,8 @@ serde = { version = "1", features = ["derive"] }
 nexus-recorder-spool = { path = "../nexus-recorder-spool" }
 serde_json = "1"
 nexus-annotate = { path = "../nexus-annotate" }
+nexus-vt = { path = "../nexus-vt" }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
-# The terminal tab's VT emulator (the TUI pins 0.15.2, whose scrollback panics past one screen height) and its base64 stream/input data.
-vt100 = "=0.18.1"
 base64 = "0.22"
 pulldown-cmark = { version = "=0.13.4", default-features = false }
 

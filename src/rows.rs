@@ -332,12 +332,16 @@ fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy:
     let end = if last { msgs.len() } else { starts[n + 1] };
     let from = msgs[start].seq;
     let to = if last { i64::MAX } else { msgs[starts[n + 1]].seq };
-    let group: Vec<&Turn> = turns.iter().filter(|t| t.start_seq + 1 >= from && t.start_seq + 1 < to).collect();
+    // Turns are sorted by start_seq; a binary search keeps building every footer linear instead of
+    // scanning all turns once per user turn.
+    let lo = turns.partition_point(|t| t.start_seq + 1 < from);
+    let hi = turns.partition_point(|t| t.start_seq + 1 < to);
+    let group = &turns[lo..hi];
     let mut models = Vec::new();
     let (mut input, mut cached, mut output, mut reasoning, mut known, mut unknown) = (0, 0, 0, 0, 0, false);
     let window = &msgs[start..end];
     let mut end_time = window.last().map_or(msgs[start].created, |m| m.created);
-    for t in &group {
+    for t in group {
         if let Some(f) = t.finished { end_time = end_time.max(f); }
         for r in &t.requests {
             if !r.model.is_empty() {

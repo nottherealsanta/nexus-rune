@@ -277,7 +277,7 @@ const IMPLEMENTED: &[&str] = &[
     "waiting.allow_once", "waiting.allow_session", "waiting.deny", "waiting.deny_note",
     "waiting.submit_answers", "waiting.next", "waiting.prev", "waiting.scroll_up", "waiting.scroll_down",
     "waiting.focus", "tool.expand_toggle", "tool.raw_toggle", "tool.show_all_output", "turn.fold_toggle",
-    "turn.go_to", "terminal.focus_list",
+    "turn.go_to", "terminal.focus_list", "terminal.find",
 ];
 
 pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
@@ -381,9 +381,10 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "terminal.rename" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::begin_rename(s, &t, tx) },
         "terminal.close" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::request_close(s, &t) },
         "terminal.acquire" | "terminal.release" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::control(s, &t, id == "terminal.acquire") },
-        "terminal.copy" => if let Some(t) = crate::terminal::active_id(s).and_then(|t| s.terms.items.get(&t).map(|x| crate::terminal::plain(x.screen.vt()))) { tx.copy(t) },
+        "terminal.copy" => if let Some(t) = crate::terminal::active_id(s).and_then(|t| s.terms.items.get(&t).map(|x| crate::terminal::plain(&x.screen))) { tx.copy(t) },
         "terminal.attach" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::attach_selection(s, &t) },
         "terminal.focus_list" => if let Some(t) = crate::terminal::active_id(s) { tx.focus(format!("t:{t}"), false) },
+        "terminal.find" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::open_find(s, &t, tx) },
         "browser.download" => crate::settings::ask_browser_download(s),
         "browser.clear" => crate::settings::ask_browser_clear(s),
         "waiting.allow_once" | "waiting.allow_session" | "waiting.deny" | "waiting.deny_note"
@@ -941,7 +942,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 // -------------------------------------------------------------------------------- rename / confirm
 
 #[derive(Clone)]
-pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String } }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String } }
 
 pub struct Confirm {
     pub title: String,
@@ -1007,7 +1008,7 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         let mut cancel = rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost);
         if !busy { cancel = cancel.on_press(|s: &mut State| s.confirm = None); }
         let mut ok = rune_kit::Button::new(if busy { "Working…".to_owned() } else { c.action.clone() })
-            .variant(if matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..) | ConfirmRun::BrowserDownload | ConfirmRun::VoiceDownload(..)) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger });
+            .variant(if matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..) | ConfirmRun::PasteTerminal(..) | ConfirmRun::BrowserDownload | ConfirmRun::VoiceDownload(..)) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger });
         if busy {
             ok = ok.leading(rune_kit::Spinner::new().size(14.0).color(t.text).build(k));
         } else {
@@ -1099,6 +1100,7 @@ fn commit_confirm(s: &mut State) {
         ConfirmRun::GitConfirm(action, value) => crate::git_actions::confirm_action_confirm(s, &action, value, Some(token)),
         ConfirmRun::DiscardFile(path) => { crate::layout::close_file(s, &path); s.confirm = None; }
         ConfirmRun::AttachTerminal(payload) => { crate::compose::append_draft(s, &payload); s.confirm = None; }
+        ConfirmRun::PasteTerminal(id, text) => { s.confirm = None; crate::terminal::confirm_paste(s, &id, &text); }
         ConfirmRun::FileDelete { project, session, path } => crate::panes::delete_file(s, project, session, path, Some(token)),
         ConfirmRun::RestartCore(force) => crate::alerts::post_restart(s, force, Some(token)),
     }
