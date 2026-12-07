@@ -456,9 +456,12 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
     // With older messages not loaded, an older diagnostic belongs to the page above.
     if let (true, Some(first)) = (v.more, msgs.first()) { while diags.next_if(|d| d.time < first.created).is_some() {} }
     for (mi, msg) in msgs.iter().enumerate() {
-        // Stored diagnostics (a directory change, a finished child) sit where their time falls.
+        // Stored diagnostics (a directory change) sit where their time falls. A finished child's
+        // diagnostic is redundant: its card already says finished or failed.
         while let Some(d) = diags.next_if(|d| d.time < msg.created) {
-            if !hide { flat.push(Row::Diag { key: format!("ev-{}", d.id), text: d.text.clone(), tone: Tone::Info }); }
+            if !hide && !is_child_finished_diag(&d.text) {
+                flat.push(Row::Diag { key: format!("ev-{}", d.id), text: d.text.clone(), tone: Tone::Info });
+            }
         }
         match msg.role.as_str() {
             "user" => {
@@ -557,7 +560,9 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
         }
     }
     for d in diags {
-        if !hide { flat.push(Row::Diag { key: format!("ev-{}", d.id), text: d.text.clone(), tone: Tone::Info }); }
+        if !hide && !is_child_finished_diag(&d.text) {
+            flat.push(Row::Diag { key: format!("ev-{}", d.id), text: d.text.clone(), tone: Tone::Info });
+        }
     }
     if let Some(st) = model.streaming.get(sid) {
         if !st.reasoning.trim().is_empty() {
@@ -579,6 +584,11 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
         flat.push(Row::Compacting { key: format!("compacting:{sid}"), text: "Compacting · a new session opens soon".to_owned() });
     }
     group(flat, busy)
+}
+
+/// The stored `session.notified` diagnostic that repeats a child card's own finished/failed state.
+fn is_child_finished_diag(text: &str) -> bool {
+    text.starts_with("child finished: ")
 }
 
 /// Whether a `session` tool result is Core's `_child_report` failure string.
@@ -632,8 +642,13 @@ fn child_row<'a>(
             }
             meta.push(m);
         }
-        if !running && c.created > 0.0 && c.updated >= c.created {
-            meta.push(fmt::duration(c.updated - c.created));
+        // Only the current or most recently finished run shows a duration; an earlier card for a
+        // child that was continued stays quiet, and a zero-length run shows no `0.0s`.
+        if !stale && c.created > 0.0 {
+            let duration = c.updated - c.created;
+            if duration >= 0.05 {
+                meta.push(fmt::duration(duration));
+            }
         }
     }
     let outcome = if state == ChildState::Failed {
@@ -847,9 +862,13 @@ mod tests {
         let v = m.view.as_ref().unwrap();
         let rows = build(&m, v, &name, &HashSet::new(), "24h");
         let diags: Vec<(usize, String)> = rows.iter().enumerate().filter_map(|(i, r)| match r { Row::Diag { text, .. } => Some((i, text.clone())), _ => None }).collect();
-        assert_eq!(diags.iter().map(|d| d.1.as_str()).collect::<Vec<_>>(), ["directory changed: /a → /b", "child finished: ses_child"]);
+        assert_eq!(diags.iter().map(|d| d.1.as_str()).collect::<Vec<_>>(), ["directory changed: /a → /b"]);
         let user_two = rows.iter().position(|r| matches!(r, Row::User { key, .. } if *key == "u2")).unwrap();
-        assert!(diags[0].0 < user_two && diags[1].0 > user_two, "placed by time: {diags:?} / u2 at {user_two}");
+        assert!(diags[0].0 < user_two, "placed by time: {diags:?} / u2 at {user_two}");
+        assert!(
+            !rows.iter().any(|r| matches!(r, Row::Diag { text, .. } if text.starts_with("child finished: "))),
+            "a child's finished state belongs on its card, not a diagnostic row"
+        );
     }
 
     #[test]
@@ -1032,11 +1051,98 @@ mod subagent_tests {
         }).collect();
 
         assert_eq!(children.len(), 5);
-        assert_eq!(children[0], ("child:call_bg", ChildState::Running, true, "gpt-6.1-terra/high", ""));
-        assert_eq!(children[1], ("child:call_fg", ChildState::Running, false, "gpt-6.1-terra", ""));
+        assert_eq!(children[0], ("child:call_bg", ChildState::Running, true, "gpt-6.1-terra/high · 4.2s", ""));
+        assert_eq!(children[1], ("child:call_fg", ChildState::Running, false, "gpt-6.1-terra · 2.0s", ""));
         assert_eq!(children[2], ("child:call_done", ChildState::Done, false, "gpt-6.1-terra · 3.5s", ""));
         assert_eq!(children[3], ("child:call_fail_429", ChildState::Failed, false, "gpt-6.1-terra · 1.2s", "failed anthropic: HTTP 429."));
         assert_eq!(children[4], ("child:call_fail_status", ChildState::Failed, true, "gpt-6.1-terra · 5.0s", "failed"));
+    }
+
+    #[test]
+    fn child_cards_show_a_duration_only_on_the_latest_run() {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0}],
+            "sessions": [
+                {"id": "s", "project_id": "p", "title": "Parent", "status": "idle", "model": "x/m"},
+                {"id": "c", "project_id": "p", "parent_id": "s", "parent_call_id": "call_start", "title": "Resumed child", "agent": "build", "model": "codex/gpt-6.1-terra", "status": "idle", "created": 100.0, "updated": 130.0}
+            ],
+            "running": [], "approvals": [], "questions": []
+        }));
+        m.select(Some("s".into()));
+        let finished = "Sub agent c (agent build) finished.\n\nDone.";
+        m.apply_history("s", &json!({
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 99.0, "parts": [{"type": "text", "text": "go"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "created": 100.0, "parts": [
+                    {"type": "tool_call", "id": "call_start", "name": "session", "arguments": json!({"agent": "build", "prompt": "Resumed child"}).to_string()}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "created": 101.0, "parts": [
+                    {"type": "tool_result", "call_id": "call_start", "output": finished, "is_error": false}
+                ]},
+                {"id": "a2", "seq": 4, "role": "assistant", "created": 110.0, "parts": [
+                    {"type": "tool_call", "id": "call_msg1", "name": "message_session", "arguments": json!({"session": "c", "message": "keep going"}).to_string()}
+                ]},
+                {"id": "t2", "seq": 5, "role": "tool", "created": 111.0, "parts": [
+                    {"type": "tool_result", "call_id": "call_msg1", "output": finished, "is_error": false}
+                ]},
+                {"id": "a3", "seq": 6, "role": "assistant", "created": 120.0, "parts": [
+                    {"type": "tool_call", "id": "call_msg2", "name": "message_session", "arguments": json!({"session": "c", "message": "and again"}).to_string()}
+                ]},
+                {"id": "t3", "seq": 7, "role": "tool", "created": 121.0, "parts": [
+                    {"type": "tool_result", "call_id": "call_msg2", "output": finished, "is_error": false}
+                ]}
+            ],
+            "turns": []
+        }));
+
+        let v = m.view.as_ref().unwrap();
+        let name = |r: &str| r.rsplit('/').next().unwrap_or(r).to_owned();
+        let rows = build(&m, v, &name, &HashSet::new(), "24h");
+        let children: Vec<_> = rows.iter().filter_map(|r| match r {
+            Row::Child { key, meta, .. } => Some((key.as_str(), meta.as_str())),
+            _ => None,
+        }).collect();
+        assert_eq!(children, [
+            ("child:call_start", "gpt-6.1-terra"),
+            ("child:call_msg1", "message · gpt-6.1-terra"),
+            ("child:call_msg2", "message · gpt-6.1-terra · 30s"),
+        ]);
+    }
+
+    #[test]
+    fn a_zero_length_child_run_shows_no_duration() {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0}],
+            "sessions": [
+                {"id": "s", "project_id": "p", "title": "Parent", "status": "idle", "model": "x/m"},
+                {"id": "c", "project_id": "p", "parent_id": "s", "parent_call_id": "call_start", "title": "Quick child", "agent": "quick", "model": "codex/gpt-6.1-terra", "status": "idle", "created": 100.0, "updated": 100.0}
+            ],
+            "running": [], "approvals": [], "questions": []
+        }));
+        m.select(Some("s".into()));
+        m.apply_history("s", &json!({
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 99.0, "parts": [{"type": "text", "text": "go"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "created": 100.0, "parts": [
+                    {"type": "tool_call", "id": "call_start", "name": "session", "arguments": json!({"agent": "quick", "prompt": "Quick child"}).to_string()}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "created": 101.0, "parts": [
+                    {"type": "tool_result", "call_id": "call_start", "output": "Sub agent c (agent quick) finished.", "is_error": false}
+                ]}
+            ],
+            "turns": []
+        }));
+
+        let v = m.view.as_ref().unwrap();
+        let name = |r: &str| r.rsplit('/').next().unwrap_or(r).to_owned();
+        let rows = build(&m, v, &name, &HashSet::new(), "24h");
+        let meta = rows.iter().find_map(|r| match r { Row::Child { meta, .. } => Some(meta.as_str()), _ => None }).unwrap();
+        assert_eq!(meta, "gpt-6.1-terra");
+        assert!(!meta.contains("0.0s"), "{meta}");
     }
 }
 
