@@ -382,10 +382,15 @@ pub fn rail_el(m: &Measure, rows: &[UserRow], scope: &str, t: &Tokens, reduced: 
                     .group_opacity(0.0, 1.0).group_motion(EASE, EASE));
         }
         let words = format!("#{} · {}", mark.n, mark.text.split_whitespace().collect::<Vec<_>>().join(" "));
-        let chars: Vec<char> = words.chars().collect();
-        let clipped = chars.len() > 126;
-        let mut lines: Vec<String> = chars[..chars.len().min(126)].chunks(42).map(|line| line.iter().collect()).collect();
-        if clipped { if let Some(last) = lines.last_mut() { last.pop(); last.push('…'); } }
+        let mut remaining = words.as_str();
+        let mut lines = Vec::new();
+        while !remaining.is_empty() && lines.len() < 3 {
+            let end = remaining.char_indices().nth(42).map_or(remaining.len(), |(i, _)| i);
+            let cut = if end < remaining.len() { remaining[..end].rfind(' ').filter(|&i| i > 0).unwrap_or(end) } else { end };
+            lines.push(remaining[..cut].trim().to_owned());
+            remaining = remaining[cut..].trim_start();
+        }
+        if !remaining.is_empty() { if let Some(last) = lines.last_mut() { last.push('…'); } }
         let mut hit = el().key(format!("rail-mark:{}", mark.key)).w(RAIL_W).h(14.0).pin(None, Some((mark.top - 3.0).max(0.0)), Some(0.0), None)
             .center_y().justify_center().radius(3.0).fill(Color::TRANSPARENT).hover_fill(t.row_selected.alpha(0.55))
             .hover_group_pointer().hover_motion(EASE, EASE)
