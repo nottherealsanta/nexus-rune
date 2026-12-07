@@ -53,12 +53,12 @@ pub fn banners(term: &crate::terminal::Term, t: &Tokens) -> Vec<El> {
     out
 }
 
-pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, _dark: bool) -> El {
+pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     let Some(term) = s.terms.items.get(id) else {
         return col().grow(1.0).w_full().items_center().justify_center().child(text("Opening terminal...").font(BASE).color(t.muted));
     };
     let key = key_of(id);
-    let focused = s.layout.focused().active_tab().is_some_and(|x| *x == crate::layout::Tab::Terminal(id.to_owned()));
+    let focused = term.focused;
 
     let status = if term.running() { String::new() } else { format!("  {}", term.status) };
     let mut bar = row().key("bar").w_full().min_h(36.0).px(12.0).gap(4.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border);
@@ -92,16 +92,16 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, _dark: bool) -> El {
         }))
         .child(icon_button(&ic::PLUS, "New terminal", t).key("new").on_press_tx(|s: &mut State, tx: &mut Tx| terminal::new_tab(s, tx)));
 
-    let rows = terminal::lines(term.screen.snapshot(), t.text, t.canvas, focused, Some(t.border_strong));
-    let mut screen = col().key("screen").w_full().px(PAD).py(PAD / 2.0);
-    for (i, l) in rows.into_iter().enumerate() {
-        screen = screen.child(text(l.text).font(MONO).color(t.text).spans(l.spans).h(CELL_H).w_full().key(format!("r{i}")));
-    }
-    let (kid, lid, did, wid, pid) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
+    let screen = col().key("screen").w_full().grow(1.0).min_h(0.0).px(PAD).py(PAD / 2.0)
+        .child(crate::terminal_grid::screen(s, id, t, focused, dark, CELL_H));
+    let (kid, lid, did, wid, pid, fid) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
     let pad = (PAD, PAD / 2.0);
     let pane = el().key(key).grow(1.0).w_full().min_h(0.0).fill(t.canvas).focusable(true).clip_rounded(0.0).role("textbox").label("Terminal screen")
         .pointer_buttons([rune::PointerButton::Secondary, rune::PointerButton::Middle, rune::PointerButton::Back, rune::PointerButton::Forward])
         .on_key(move |s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| terminal::on_key(s, &kid, ev, tx))
+        .on_focus_change(move |s: &mut State, focused: bool, _: &mut Tx| {
+            if let Some(t) = s.terms.items.get_mut(&fid) { t.focused = focused; }
+        })
         .on_layout(move |s: &mut State, [_, _, w, h]: [f32; 4]| {
             s.terms.pane = Some((w, h));
             terminal::set_fit(s, &lid, rows_for(h), cols_for(w, s.terms.cell_w));

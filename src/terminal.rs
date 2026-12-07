@@ -309,6 +309,11 @@ impl Screen {
         self.vt.scroll(ScrollOp::Bottom);
         self.last_snap = self.vt.snapshot();
     }
+    /// Move the viewport's top to `row` (the scrollbar's thumb); clamped by Ghostty.
+    pub fn scroll_to_row(&mut self, row: usize) {
+        self.vt.scroll(ScrollOp::Row(row));
+        self.last_snap = self.vt.snapshot();
+    }
     pub fn scrollback(&self) -> usize {
         let sb = self.last_snap.scrollbar;
         if sb.at_bottom {
@@ -421,6 +426,8 @@ pub struct Term {
     /// Bells already acknowledged; more than this while hidden is attention.
     pub bells_seen: usize,
     pub selection: Option<Selection>,
+    /// The pane's screen has the keyboard (its cursor draws filled and lit).
+    pub focused: bool,
     wheel: f32,
 }
 
@@ -454,6 +461,7 @@ impl Term {
             failed: false,
             bells_seen: 0,
             selection: None,
+            focused: false,
             wheel: 0.0,
         }
     }
@@ -929,7 +937,7 @@ fn resize_if_needed(s: &mut State, id: &str) {
     else {
         return;
     };
-    if t.size_sent == Some(fit) || t.screen.size() == fit {
+    if t.size_sent == Some(fit) {
         return;
     }
     t.resize_busy = true;
@@ -1780,6 +1788,11 @@ mod tests {
         );
         s.scroll(-100);
         assert_eq!(s.scrollback(), 0);
+        // The scrollbar's thumb sets the viewport's top row directly, and the bottom row at bottom.
+        s.scroll_to_row(0);
+        assert_eq!(s.scrollback(), 8, "the top of the scrollback");
+        s.scroll_to_row(8);
+        assert_eq!(s.scrollback(), 0, "the bottom row is back at the live screen");
         assert_eq!(s.bells(), 0);
         s.apply(&out(2, "\x07")).unwrap();
         assert_eq!(s.bells(), 1);

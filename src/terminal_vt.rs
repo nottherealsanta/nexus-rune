@@ -19,7 +19,7 @@ fn rgb(c: Color) -> Rgb {
     )
 }
 
-fn color(c: Rgb) -> Color {
+pub(crate) fn color(c: Rgb) -> Color {
     hex(&format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)).expect("valid rgb hex")
 }
 
