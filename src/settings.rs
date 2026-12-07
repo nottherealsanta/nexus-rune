@@ -110,8 +110,11 @@ fn config_path(id: &str) -> Option<&'static str> {
         "tools.default_permission" => "defaults.permission",
         "tools.defaults" => "tools.disabled",
         "workers.antigravity" => "workers.antigravity",
-        "browser.always_allow_chrome" => "browser.always_allow_chrome",
+        "browser.always_allow_user" => "browser.always_allow_user",
         "browser.show_window" => "browser.show_window",
+        "browser.user_browser" => "browser.user_browser",
+        "browser.user_browser_path" => "browser.user_browser_path",
+        "browser.user_browser_profile" => "browser.user_browser_profile",
         "mcp.full_definitions" => "mcp.full_definitions",
         "mcp.max_listed_tools" => "mcp.max_listed_tools",
         "context.usage_refresh_minutes" => "usage.refresh_minutes",
@@ -133,7 +136,7 @@ fn config_value<'a>(s: &'a State, path: &str) -> Option<&'a Value> {
 }
 
 pub fn init_text(s: &mut State) {
-    for id in ["context.title_models", "manager.model"] {
+    for id in ["context.title_models", "manager.model", "browser.user_browser_path", "browser.user_browser_profile"] {
         let value = info(s, id);
         s.settings_text.entry(id.to_owned()).or_insert_with(|| rune::TextEdit::new(value));
     }
@@ -840,12 +843,12 @@ fn set(s: &mut State, id: &str, value: &str) {
 fn wired(id: &str) -> bool {
     matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.session_scope" | "appearance.show_archived" | "appearance.show_automation_runs" | "appearance.animations"
         | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
-        | "workers.antigravity" | "browser.always_allow_chrome" | "browser.show_window" | "mcp.full_definitions"
+        | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list" | "dictation.push_to_talk" | "notifications.sound"
         | "tools.search_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
         | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
-        | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
+        | "browser.user_browser" | "browser.user_browser_path" | "browser.user_browser_profile" | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
 }
 
 fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
@@ -908,7 +911,7 @@ fn info(s: &State, id: &str) -> String {
         }
         "about.daemon" => d("info").map(|v| format!("{} · pid {} · {}", v["url"].as_str().unwrap_or("?"), v["pid"], v["home"].as_str().unwrap_or("?")))
             .unwrap_or_else(|| "reading…".into()),
-        "context.title_models" | "manager.model" => config_path(id).and_then(|p| config_value(s, p)).map(|v| match v {
+        "context.title_models" | "manager.model" | "browser.user_browser_path" | "browser.user_browser_profile" => config_path(id).and_then(|p| config_value(s, p)).map(|v| match v {
             Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
             Value::String(x) => x.clone(),
             other => other.to_string(),
@@ -1035,7 +1038,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| commands::run(s, &cmd, tx))
         }
         (_, "number") => stepper(s, id, t),
-        (_, "text") if matches!(id, "context.title_models" | "manager.model") => {
+        (_, "text") if matches!(id, "context.title_models" | "manager.model" | "browser.user_browser_path" | "browser.user_browser_profile") => {
             let Some(edit) = s.settings_text.get(id) else { return text("Reading…").font(BASE).color(t.muted) };
             let edit_id = id.to_owned();
             let submit_id = edit_id.clone();
@@ -1054,7 +1057,9 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
             None => segmented(s, id, &["off".into(), "on".into()], t),
         },
         (_, "choice") => {
-            if id == "agents.default_root" {
+            if id == "browser.user_browser" {
+                options = s.settings_data.get("browser").and_then(|v| v["user_browsers"].as_array()).into_iter().flatten().filter_map(|v| v["name"].as_str().map(str::to_owned)).chain(["Custom".to_owned()]).collect();
+            } else if id == "agents.default_root" {
                 options = std::iter::once("automatic".to_owned()).chain(s.settings_data.get("agents").map(|v| v["agents"].as_array().into_iter().flatten()
                     .filter(|a| a["mode"] != "subagent").filter_map(|a| a["name"].as_str().map(str::to_owned)).collect::<Vec<_>>()).unwrap_or_default()).collect();
             } else if id == "agents.default_effort" {
