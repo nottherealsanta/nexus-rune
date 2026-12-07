@@ -80,10 +80,16 @@ fn answer(mut stream: TcpStream, log: Log) {
     let path = raw.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
     if path.starts_with("/api/event") {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"files\"}\n\n");
-        // Core's fallback watcher announces polling; the Files header shows it.
-        thread::sleep(Duration::from_millis(1500));
-        let _ = stream.write_all(b"event: files.watch\ndata: {\"id\":2,\"cursor\":\"log_files:2\",\"type\":\"files.watch\",\"data\":{\"project_id\":\"p1\",\"workspace\":\"/tmp/nexus-rune-files\",\"status\":\"polling\"}}\n\n");
-        for _ in 0..120 { thread::sleep(Duration::from_millis(100)); if stream.write_all(b": keepalive\n\n").is_err() { break; } }
+        // Core's fallback watcher announces polling once the client has leased a watcher; the Files header shows
+        // it. The client ignores the event before it has a watch target, so wait for the lease (not a fixed delay,
+        // which races a slow runner) and repeat the announcement until the run ends.
+        let leased = |log: &Log| log.lock().unwrap().iter().any(|l| l.starts_with("WATCH_BODY ") && l.contains(r#""action":"renew""#));
+        let event = b"event: files.watch\ndata: {\"id\":2,\"cursor\":\"log_files:2\",\"type\":\"files.watch\",\"data\":{\"project_id\":\"p1\",\"workspace\":\"/tmp/nexus-rune-files\",\"status\":\"polling\"}}\n\n";
+        for tick in 0..300 {
+            thread::sleep(Duration::from_millis(100));
+            let announce = leased(&log) && tick % 5 == 0;
+            if stream.write_all(if announce { event } else { b": keepalive\n\n" }).is_err() { break; }
+        }
         return;
     }
     let reply = |stream: &mut TcpStream, body: &str| {

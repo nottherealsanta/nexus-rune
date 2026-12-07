@@ -112,6 +112,7 @@ fn config_path(id: &str) -> Option<&'static str> {
         "workers.antigravity" => "workers.antigravity",
         "browser.always_allow_user" => "browser.always_allow_user",
         "browser.show_window" => "browser.show_window",
+        "browser.engine" => "browser.engine",
         "browser.user_browser" => "browser.user_browser",
         "browser.user_browser_path" => "browser.user_browser_path",
         "browser.user_browser_profile" => "browser.user_browser_profile",
@@ -843,7 +844,7 @@ fn set(s: &mut State, id: &str, value: &str) {
 fn wired(id: &str) -> bool {
     matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.session_scope" | "appearance.show_archived" | "appearance.show_automation_runs" | "appearance.animations"
         | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
-        | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "mcp.full_definitions"
+        | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list" | "dictation.push_to_talk" | "notifications.sound"
         | "tools.search_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
@@ -1523,8 +1524,21 @@ mod tests {
         assert_eq!(config_path("tools.default_permission"), Some("defaults.permission"));
         assert_eq!(config_path("context.handoff_percent"), Some("context.handoff_percent"));
         assert_eq!(config_path("manager.enabled"), Some("manager.enabled"));
+        assert_eq!(config_path("browser.engine"), Some("browser.engine"));
         assert_eq!(config_path("appearance.theme"), None);
         assert_eq!(config_path("not.a.row"), None);
+    }
+
+    #[test]
+    fn the_browser_engine_row_is_a_wired_core_choice_from_the_manifest() {
+        let row = manifest()["settings"]["section"].as_array().into_iter().flatten()
+            .flat_map(|sec| sec["row"].as_array().into_iter().flatten())
+            .find(|r| r["id"] == "browser.engine").expect("the manifest has browser.engine");
+        assert_eq!(row["kind"], "choice");
+        assert_eq!(row["default"], "auto");
+        assert_eq!(row["options"], json!(["auto", "cef", "chrome-for-testing", "system"]));
+        assert!(wired("browser.engine"));
+        assert_eq!(config_path("browser.engine"), Some("browser.engine"));
     }
 
     #[test]
