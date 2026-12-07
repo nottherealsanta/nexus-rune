@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
+use rune::{El, Key, KeyEvent, PointerButton, PointerEvent, TextEdit, Tx, col, el, row, text};
 use serde_json::{Value, json};
 
 use crate::app::State;
@@ -88,6 +88,9 @@ pub struct TabComments {
     pub popover: TextEdit,
     /// The live surface's laid-out size in points; pin coordinates are viewport CSS px.
     pub surface: (f32, f32),
+    hover: Option<Value>,
+    hover_at: f64,
+    hover_serial: u64,
     voice: Option<VoiceNote>,
     pub voice_status: Option<String>,
     space: Option<SpaceHold>,
@@ -273,6 +276,25 @@ fn reset_local(t: &mut TabComments) {
     t.space = None;
     t.voice_status = None;
     t.popover = TextEdit::new("");
+    t.hover = None;
+    t.hover_serial = t.hover_serial.wrapping_add(1);
+}
+
+fn hover(s: &mut State, id: &str, x: f32, y: f32) {
+    let now = crate::fmt::now();
+    let t = s.browser_comment.tab_mut(id);
+    if now - t.hover_at < 0.08 { return; }
+    t.hover_at = now;
+    t.hover_serial = t.hover_serial.wrapping_add(1);
+    let serial = t.hover_serial;
+    let owner = id.to_owned();
+    net::send(&s.handle, "POST", format!("/api/browser/tabs/{}/hit-test/point", crate::panes::encode(id)),
+        Some(json!({"x": x, "y": y})), move |s: &mut State, result, _| {
+            let Some(t) = s.browser_comment.tabs.get_mut(&owner) else { return };
+            if t.mode == Mode::Off || t.hover_serial != serial { return; }
+            t.hover = result.ok().and_then(|v| v.get("element").filter(|e| e.is_object()).cloned());
+            s.model.bump();
+        });
 }
 
 /// Turn a pick mode on or off. Starting a mode clears the previous local pins, as the extension
@@ -650,10 +672,10 @@ fn bar(s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
     } else {
         let comment_id = id.to_owned();
         bar = bar.child(small_button("Comment", format!("browser-comment-element-{id}"), true, t,
-            move |s, _| toggle_mode(s, &comment_id, Mode::Element)));
+            move |s, tx| { toggle_mode(s, &comment_id, Mode::Element); tx.focus("browser-comment-input-layer", false); }));
         let region_id = id.to_owned();
         bar = bar.child(small_button("Region", format!("browser-comment-region-{id}"), true, t,
-            move |s, _| toggle_mode(s, &region_id, Mode::Region)));
+            move |s, tx| { toggle_mode(s, &region_id, Mode::Region); tx.focus("browser-comment-input-layer", false); }));
         bar = bar.child(text("Esc closes").font(META).color(t.faint));
     }
     col().key("browser-comment-bar-wrap").absolute(0.0, BAR_TOP).w_full().items_center().child(bar)
@@ -718,6 +740,26 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
     let tab = s.browser_comment.tab(id);
     let mut layer = col().key("browser-comment-layer").absolute(0.0, 0.0).w_full().h_full();
     let Some(tab) = tab else { return layer };
+    if tab.mode != Mode::Off {
+        let hover_id = id.to_owned();
+        let input = el().key("browser-comment-input-layer").absolute(0.0, 0.0).w_full().h_full()
+            .focusable(true).cursor(rune::Cursor::Crosshair).pointer_buttons([PointerButton::Middle])
+            .on_pointer_move_local(move |s: &mut State, p: PointerEvent, _| hover(s, &hover_id, p.x, p.y))
+            .on_drag(|_: &mut State, _: &mut rune::Drag, _| {})
+            .on_secondary_press_local(|_: &mut State, _: PointerEvent, _| {})
+            .on_wheel(|_: &mut State, _: rune::WheelEvent, _| true)
+            .on_key(|_: &mut State, _: &KeyEvent, _| true)
+            .on_key_up(|_: &mut State, _: &KeyEvent, _| true);
+        layer = layer.child(input);
+        if let Some(element) = &tab.hover {
+            let f = |k: &str| element.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let label = element.get("tag").and_then(Value::as_str).unwrap_or("element");
+            layer = layer.child(el().absolute(f("x"), f("y")).w(f("w").max(1.0)).h(f("h").max(1.0))
+                .border(2.0, t.info)
+                .child(el().absolute(0.0, -20.0).padding(3.0).radius(4.0).fill(t.raised)
+                    .child(text(label.to_owned()).font(META).color(t.text))));
+        }
+    }
     layer = layer.child(bar(s, id, tab, t));
     if tab.mode == Mode::Off { return layer; }
     for pin in &tab.pins {
