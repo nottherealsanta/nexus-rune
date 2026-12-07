@@ -1,8 +1,7 @@
 //! Point and comment in the live browser pane and window (plan 67 §4.5, step 6).
 //!
-//! Core's injected script draws the page's hover box, pins and drag rectangle; Rune draws the
-//! native overlay bar, pin badges, comment popover and push-to-talk UI, and sends picks,
-//! removals, mode changes, comments and (native) microphone transcripts.
+//! Rune draws hover, selection, pins, the comment popover and push-to-talk UI natively;
+//! Core supplies hit tests and receives comments and microphone transcripts.
 
 use std::collections::HashMap;
 
@@ -379,7 +378,7 @@ fn toggle_element(elements: &mut Vec<Value>, element: Value) {
 // Wait for outstanding hit tests so a quick release cannot lose the final click.
 fn finish_selection(s: &mut State, id: &str, tx: &mut Tx) {
     let t = s.browser_comment.tab_mut(id);
-    if t.command_held || t.pending_requests != 0 || t.pending.is_empty() { return; }
+    if t.command_held || t.pointer_down.is_some() || t.pending_requests != 0 || t.pending.is_empty() { return; }
     let elements = std::mem::take(&mut t.pending);
     add_native_pin(s, id, rect_value([0.0; 4], elements), tx);
 }
@@ -919,6 +918,7 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
                             else if cmd { toggle_at(s, &drag_id, d.x, d.y); }
                             else { point_pin(s, &drag_id, d.x, d.y); }
                         }
+                        finish_selection(s, &drag_id, tx);
                         s.model.bump();
                     }
                     rune::Phase::Move => { s.browser_comment.tab_mut(&drag_id).drag_to = Some((d.x, d.y)); s.model.bump(); }
