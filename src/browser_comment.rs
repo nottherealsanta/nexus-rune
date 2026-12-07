@@ -388,6 +388,13 @@ pub fn set_mode(s: &mut State, id: &str, mode: Mode) {
     if mode == Mode::Off { reset_local(t); }
     t.mode = mode;
     s.model.bump();
+    if mode != Mode::Off && mode != was {
+        net::send(&s.handle, "POST", format!("/api/browser/tabs/{}/inspect", crate::panes::encode(id)),
+            None, |s: &mut State, result, _| {
+                if let Err(error) = result { s.notice = Some(format!("Could not prepare comment mode: {error}")); }
+                s.model.bump();
+            });
+    }
 }
 
 pub fn toggle_mode(s: &mut State, id: &str, mode: Mode) {
