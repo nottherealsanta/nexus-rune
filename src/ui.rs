@@ -1374,7 +1374,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                 let outcome_color = if *state == rows::ChildState::Failed { t.error } else { t.muted };
                 inner = inner.child(el().pl(20.0).child(text(outcome.clone()).font(BASE).color(outcome_color).truncate()));
             }
-            let mut card = el().w_full().px(8.0).py(4.0).radius(4.0).hover_fill(t.hover).child(inner);
+            let mut card = el().w_full().py(4.0).radius(4.0).hover_fill(t.hover).child(inner);
             if let Some(id) = child.clone() {
                 card = card.key(format!("{key}:open")).role("button").label(format!("{} {}", rows::capitalise(agent), title))
                     .on_press(move |s: &mut State| app::open_session(s, id.clone()));
