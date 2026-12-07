@@ -29,12 +29,6 @@ pub enum Mode {
     Region,
 }
 
-impl Mode {
-    fn wire(self) -> &'static str {
-        match self { Mode::Off => "off", Mode::Element => "element", Mode::Region => "region" }
-    }
-}
-
 /// A pin as Core's injected script reported it, plus the user's comment draft.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pin {
@@ -214,65 +208,6 @@ fn parse_pin(value: &Value) -> Option<Pin> {
 
 fn input_key(id: &str) -> String { format!("browser-comment-input-{id}") }
 
-/// Fold `browser.pick` into the tab's comment state. Core's in-page overlay owns the drawing;
-/// Rune only mirrors picks and moves its native editor.
-pub fn event(s: &mut State, data: &Value, tx: &mut Tx) {
-    let Some(tab) = data.get("tab").and_then(Value::as_str).filter(|id| !id.is_empty()) else { return };
-    match data.get("kind").and_then(Value::as_str).unwrap_or("") {
-        "pick" => {
-            let Some(pin) = data.get("pin").and_then(parse_pin) else { return };
-            let n = pin.n;
-            let region = pin.region;
-            let existing = s.browser_comment.tabs.get(tab).and_then(|t| t.pins.iter().find(|p| p.n == n)).cloned();
-            let full = s.browser_comment.tabs.get(tab).is_some_and(|t| t.pins.len() >= MAX_PINS) && existing.is_none();
-            if full {
-                s.notice = Some(format!("Up to {MAX_PINS} pins per comment. Send or remove one to keep going."));
-                return;
-            }
-            let t = s.browser_comment.tab_mut(tab);
-            if existing.is_some() {
-                if let Some(slot) = t.pins.iter_mut().find(|p| p.n == n) {
-                    let comment = std::mem::take(&mut slot.comment);
-                    *slot = Pin { comment, ..pin };
-                }
-            } else {
-                t.pins.push(pin);
-            }
-            t.mode = if region { Mode::Region } else { Mode::Element };
-            t.active = Some(n);
-            let comment = t.pins.iter().find(|p| p.n == n).map(|p| p.comment.clone()).unwrap_or_default();
-            t.popover = TextEdit::new(comment);
-            t.voice_status = None;
-            s.model.bump();
-            tx.focus(input_key(tab), false);
-        }
-        "pin_moved" => {
-            let moved = data.get("pin").unwrap_or(data);
-            let Some(n) = moved.get("n").and_then(Value::as_u64).map(|n| n as u32) else { return };
-            let t = s.browser_comment.tab_mut(tab);
-            if let Some(pin) = t.pins.iter_mut().find(|p| p.n == n) {
-                if let Some(x) = moved.get("x").and_then(Value::as_f64) { pin.x = x as f32; }
-                if let Some(y) = moved.get("y").and_then(Value::as_f64) { pin.y = y as f32; }
-                if let Some(w) = moved.get("w").and_then(Value::as_f64) { pin.w = w as f32; }
-                if let Some(h) = moved.get("h").and_then(Value::as_f64) { pin.h = h as f32; }
-                s.model.bump();
-            }
-        }
-        "cancel" => {
-            if let Some(t) = s.browser_comment.tabs.get_mut(tab) {
-                t.mode = Mode::Off;
-                t.pins.clear();
-                t.active = None;
-                t.voice = None;
-                t.space = None;
-                t.voice_status = None;
-                t.popover = TextEdit::new("");
-                s.model.bump();
-            }
-        }
-        _ => {}
-    }
-}
 
 // -------------------------------------------------------------------------------------------------- requests
 
@@ -280,13 +215,6 @@ fn save_active(t: &mut TabComments) {
     let Some(n) = t.active else { return };
     let text = t.popover.text.clone();
     if let Some(pin) = t.pins.iter_mut().find(|p| p.n == n) { pin.comment = text; }
-}
-
-fn post(s: &mut State, path: String, body: Value, what: &'static str) {
-    net::send(&s.handle, "POST", path, Some(body), move |s: &mut State, result, _| {
-        if let Err(error) = result { s.notice = Some(format!("{what}: {error}")); }
-        s.model.bump();
-    });
 }
 
 fn reset_local(t: &mut TabComments) {
@@ -460,8 +388,6 @@ pub fn set_mode(s: &mut State, id: &str, mode: Mode) {
     if mode == Mode::Off { reset_local(t); }
     t.mode = mode;
     s.model.bump();
-    post(s, format!("/api/browser/tabs/{}/pick", crate::panes::encode(id)),
-         json!({"mode": mode.wire()}), "Could not change comment mode");
 }
 
 pub fn toggle_mode(s: &mut State, id: &str, mode: Mode) {
@@ -473,8 +399,6 @@ pub fn exit(s: &mut State, id: &str) {
     let t = s.browser_comment.tab_mut(id);
     reset_local(t);
     s.model.bump();
-    post(s, format!("/api/browser/tabs/{}/pick", crate::panes::encode(id)),
-         json!({"mode": "off"}), "Could not close comment mode");
 }
 
 pub fn remove_pin(s: &mut State, id: &str, n: u32) {
@@ -493,8 +417,6 @@ pub fn remove_pin(s: &mut State, id: &str, n: u32) {
         if t.pins.len() < MAX_PINS { s.notice = None; }
         s.model.bump();
     }
-    post(s, format!("/api/browser/tabs/{}/pick", crate::panes::encode(id)),
-         json!({"action": "remove", "pin": n}), "Could not remove the pin");
 }
 
 pub fn open_pin(s: &mut State, id: &str, n: u32) -> String {
@@ -578,8 +500,6 @@ pub fn escape(s: &mut State) -> bool {
         reset_local(t);
     }
     s.model.bump();
-    post(s, format!("/api/browser/tabs/{}/pick", crate::panes::encode(&id)),
-         json!({"mode": "off"}), "Could not close comment mode");
     true
 }
 

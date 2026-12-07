@@ -110,8 +110,6 @@ pub(super) fn bar(_s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
                 super::reset_local(tab);
                 tab.mode = mode;
                 s.model.bump();
-                super::post(s, format!("/api/browser/tabs/{}/pick", crate::panes::encode(&clear_id)),
-                    json!({"action": "clear"}), "Could not clear comments");
             }));
             shell = shell.child(list);
         }

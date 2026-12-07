@@ -724,9 +724,6 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 crate::browser_pane::open_event(s, v.get("data").unwrap_or(&Value::Null));
                 s.model.bump();
             }
-            if ty == "browser.pick" {
-                crate::browser_comment::event(s, v.get("data").unwrap_or(&Value::Null), tx);
-            }
             #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
             if matches!(ty, "browser.tabs" | "browser.window") { s.live_browser.browser_event(); }
             if ty == "files.changed" {
