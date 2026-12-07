@@ -671,20 +671,19 @@ fn bar(s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
     col().key("browser-comment-bar-wrap").absolute(0.0, BAR_TOP).w_full().items_center().child(bar)
 }
 
-fn pin_box(id: &str, pin: &Pin, active: bool, surface: (f32, f32), t: &Tokens) -> El {
+/// The page draws the pin box and its numbered badge (Core's injected picker); Rune only lays an invisible
+/// press target over the badge so clicking it reopens that pin's comment.
+fn pin_box(id: &str, pin: &Pin, _active: bool, surface: (f32, f32), _t: &Tokens) -> El {
     let [x, y, w, h] = map_pin(pin, surface);
-    let color = if active { t.info } else { t.info.alpha(0.65) };
     let open_id = id.to_owned();
     let n = pin.n;
     el().key(format!("browser-comment-pin-{}", pin.n)).absolute(x, y).w(w.max(2.0)).h(h.max(2.0))
-        .border(if active { 2.0 } else { 1.5 }, color).radius(6.0)
-        .child(el().key(format!("browser-comment-badge-{}", pin.n)).absolute(-6.0, -12.0).w(20.0).h(20.0)
-            .center().radius(10.0).fill(color).role("button").label(format!("Edit pin {n}'s comment"))
+        .child(el().key(format!("browser-comment-badge-{}", pin.n)).absolute(-12.0, -12.0).w(24.0).h(24.0)
+            .role("button").label(format!("Edit pin {n}'s comment"))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 let key = open_pin(s, &open_id, n);
                 tx.focus(&key, false);
-            })
-            .child(text(pin.n.to_string()).font(META).color(t.canvas)))
+            }))
 }
 
 fn popover(id: &str, tab: &TabComments, pin: &Pin, t: &Tokens) -> El {
@@ -696,7 +695,9 @@ fn popover(id: &str, tab: &TabComments, pin: &Pin, t: &Tokens) -> El {
     let send_id = id.to_owned();
     let remove_id = id.to_owned();
     let remove_n = pin.n;
-    let comment_count = tab.pins.iter().filter(|p| !p.comment.trim().is_empty()).count();
+    let comment_count = tab.pins.iter().filter(|p| {
+        if tab.active == Some(p.n) { !tab.popover.text.trim().is_empty() } else { !p.comment.trim().is_empty() }
+    }).count();
     let can_send = comment_count > 0;
     let can_stack = !tab.popover.text.trim().is_empty() && tab.pins.len() < MAX_PINS;
     let send_label: &'static str = if comment_count > 1 { "Send comments" } else { "Send" };
@@ -710,7 +711,7 @@ fn popover(id: &str, tab: &TabComments, pin: &Pin, t: &Tokens) -> El {
             .child(small_button("×", format!("browser-comment-remove-{}-{}", id, pin.n), true, t,
                 move |s, _| remove_pin(s, &remove_id, remove_n))));
     if tab.voice_status.is_some() || tab.voice.is_some() { body = body.child(voice); }
-    let field = rune::text_input(&tab.popover, BASE).key(key).w_full().h(74.0).radius(6.0)
+    let field = rune::text_input(&tab.popover, BASE).key(key).label("Comment").color(t.text).caret_color(t.text).w_full().h(74.0).radius(6.0)
         .fill(t.panel).border(1.0, t.border).placeholder("What about this?", t.faint)
         .on_edit(move |s: &mut State| &mut s.browser_comment.tab_mut(&edit_id).popover)
         .on_submit(move |s: &mut State, _tx: &mut Tx| submit(s, &submit_id));
@@ -727,7 +728,7 @@ fn popover(id: &str, tab: &TabComments, pin: &Pin, t: &Tokens) -> El {
 
 fn overlay(s: &State, id: &str, t: &Tokens) -> El {
     let tab = s.browser_comment.tab(id);
-    let mut layer = col().key("browser-comment-layer").absolute(0.0, 0.0).w_full().h_full().a11y_hidden();
+    let mut layer = col().key("browser-comment-layer").absolute(0.0, 0.0).w_full().h_full();
     let Some(tab) = tab else { return layer };
     layer = layer.child(bar(s, id, tab, t));
     if tab.mode == Mode::Off { return layer; }
