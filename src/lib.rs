@@ -85,7 +85,11 @@ pub fn start() {
         min_size: Some((360.0, 480.0)),
         fonts: fonts::FONTS,
         families: (fonts::SANS, fonts::MONO),
-        setup: Some(|s, waker| { s.image_cache = Some(rune::ImageCache::new(waker)); }),
+        setup: Some(|s, waker| {
+            #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+            { s.live_browser.waker = Some(waker.clone()); }
+            s.image_cache = Some(rune::ImageCache::new(waker));
+        }),
         ..AppSpec::new("Nexus", (1440.0, 900.0), || unreachable!(), view)
     };
     let app = App::new(spec);

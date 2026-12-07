@@ -87,6 +87,8 @@ pub struct State {
     pub terms: crate::terminal::Terms,
     /// Kernels, background shells and browser tabs (the resources view) and browser screenshots.
     pub resources: crate::resources::Resources,
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    pub live_browser: crate::browser_live::viewer::Viewer,
     /// Per-session browser usage/Chrome grant and the Nexus browser window state (`browser_ui`).
     pub browser: crate::browser_ui::BrowserUi,
     /// Project rail hover card state and 120 ms / 3 s timers (`rail_hover`).
@@ -304,6 +306,8 @@ impl State {
             group_menu: None,
             manager: None,
             resources: Default::default(),
+            #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+            live_browser: Default::default(),
             browser: Default::default(),
             rail_hover: Default::default(),
             usage_hover: Default::default(),
@@ -527,6 +531,15 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::panes::poll_watch(s);
     crate::timeline_images::poll(s);
     crate::resources::poll(s);
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    let browser_live = {
+        let ids = s.layout.groups.iter().filter_map(|g| g.active_tab()).filter_map(|tab| match tab {
+            crate::layout::Tab::Browser(id) if s.resources.tabs.iter().any(|t| t.id == *id && t.browser == "nexus" && t.mode != "chrome") => Some(id.clone()), _ => None,
+        }).collect::<Vec<_>>();
+        crate::browser_live::viewer::poll(s, tx, &ids)
+    };
+    #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
+    let browser_live = false;
     crate::inspector::poll(s);
     crate::onboarding::poll(s);
     crate::manager::poll(s);
@@ -539,7 +552,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     if n.floor() != s.now.floor() { s.now = n; crate::settings::poll_provider(s); return true; }
-    dictation_changed || activity || rail_hover || usage_hover || marquee || alerts || splash
+    dictation_changed || activity || rail_hover || usage_hover || marquee || alerts || splash || browser_live
 }
 
 pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
@@ -643,6 +656,8 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 crate::resources::load(s);
             }
             crate::browser_ui::apply_event(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
+            #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+            if matches!(ty, "browser.tabs" | "browser.window") { s.live_browser.browser_event(); }
             if ty == "files.changed" {
                 crate::editor::files_changed(s, &v);
                 if s.left_open && s.left_tab == LeftTab::Files { crate::panes::files_changed(s, &v); }

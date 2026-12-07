@@ -35,15 +35,8 @@ pub enum EngineMsg {
     Other,
 }
 
-/// URL fallback is only safe if it identifies exactly one older-engine tab.
-pub fn resolve<'a>(tabs: &'a [TabSnapshot], target: &str, url: &str) -> Option<&'a TabSnapshot> {
-    if let Some(tab) = tabs.iter().find(|tab| tab.target_id.as_deref() == Some(target)) {
-        return Some(tab);
-    }
-    if url.is_empty() { return None; }
-    let mut matching = tabs.iter().filter(|tab| tab.target_id.is_none() && tab.url == url);
-    let first = matching.next()?;
-    if matching.next().is_some() { None } else { Some(first) }
+pub fn resolve<'a>(tabs: &'a [TabSnapshot], target: &str) -> Option<&'a TabSnapshot> {
+    tabs.iter().find(|tab| tab.target_id.as_deref() == Some(target))
 }
 
 #[cfg(test)]
@@ -51,12 +44,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_old_and_new_tab_lists_and_never_guesses_ambiguous_urls() {
+    fn accepts_old_and_new_tab_lists_without_guessing_target_ids() {
         let EngineMsg::Tabs { tabs } = serde_json::from_str(r#"{"type":"tab_list","tabs":[{"tab_id":1,"url":"https://a"},{"tab_id":2,"target_id":"cdp","url":"https://b"}]}"#).unwrap() else { panic!() };
-        assert_eq!(resolve(&tabs, "cdp", "https://a").unwrap().tab_id, 2);
-        assert_eq!(resolve(&tabs, "old", "https://a").unwrap().tab_id, 1);
-        assert!(resolve(&tabs, "wrong", "https://b").is_none());
+        assert_eq!(resolve(&tabs, "cdp").unwrap().tab_id, 2);
+        assert!(resolve(&tabs, "old").is_none());
         let EngineMsg::Tabs { tabs } = serde_json::from_str(r#"{"type":"tabs","tabs":[{"tab_id":1,"url":"x"},{"tab_id":2,"url":"x"}]}"#).unwrap() else { panic!() };
-        assert!(resolve(&tabs, "old", "x").is_none());
+        assert!(resolve(&tabs, "x").is_none());
     }
 }

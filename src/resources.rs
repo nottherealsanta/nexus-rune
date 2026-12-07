@@ -306,8 +306,13 @@ pub fn poll(s: &mut State) {
     if s.resources.open {
         if let Some(id) = preview_id(s) { refresh_shot(s, &id); }
     }
-    // Each open browser pane keeps its screenshot fresh on the same 2 s cadence as the resources preview.
-    for id in panes { ensure_shot(s, &id); refresh_shot(s, &id); }
+    // A screenshot remains the fallback until a live surface has its first frame.
+    for id in panes {
+        #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+        if s.live_browser.surface(&id).is_some() { continue; }
+        ensure_shot(s, &id);
+        refresh_shot(s, &id);
+    }
 }
 
 /// The browser tabs shown in tab groups, so their panes keep loading while the tab is open.

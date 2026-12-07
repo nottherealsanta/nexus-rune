@@ -3,3 +3,4 @@
 pub mod mach_pipe;
 pub mod protocol;
 pub mod transport;
+pub mod viewer;

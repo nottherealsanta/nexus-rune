@@ -51,7 +51,7 @@ pub enum Tab {
     Diff(String, Option<String>),
     /// A Core terminal (docs/terminals.md), by id.
     Terminal(String),
-    /// An agent browser tab (`GET /api/browser/tabs`), by id: its live screenshot and controls.
+    /// An agent browser tab (`GET /api/browser/tabs`), by id: its preview and controls.
     Browser(String),
 }
 

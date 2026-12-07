@@ -1,8 +1,6 @@
-//! A browser tab in a tab group: the agent's live browser page as a refreshing screenshot, with the
-//! same Core controls as the header chip (show/hide the Nexus window, bring a Chrome tab to the front,
-//! take or hand back control, close the tab). Core owns the browser; this pane never hosts a page, it
-//! shows the screenshot Core captures and forwards the user's choices. NSH's `groups.tsx` reserves the
-//! tab kind (`The browser is not available yet.`); Rune fills it in from `browser_ui` and `resources`.
+//! A Core browser tab in a tab group. Local macOS Nexus tabs use the live IOSurface viewer;
+//! other clients and unavailable viewers use Core's refreshing screenshot. Controls are shared
+//! with the browser chip. Live-page input is not yet forwarded.
 
 use rune::{El, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
@@ -95,6 +93,16 @@ fn controls(s: &State, tab: &resources::BrowserTab, id: &str, t: &Tokens) -> El 
 }
 
 fn preview(s: &State, id: &str, t: &Tokens) -> El {
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    if let Some(surface) = s.live_browser.surface(id) {
+        let id = id.to_owned();
+        return el().key("browser-pane-live").w_full().h_full()
+            .native_surface(&surface, rune::SurfaceFit::Fill)
+            .on_layout_tx(move |s: &mut State, [_, _, w, h], tx: &mut rune::Tx| {
+                s.live_browser.resize(&id, w, h, tx.scale());
+                tx.live_only();
+            });
+    }
     if let Some(error) = resources::shot_error(s, id) {
         return col().key("browser-pane-preview-error").w_full().h_full().items_center().justify_center().padding(24.0)
             .child(text(format!("Preview unavailable: {error}")).font(BASE).color(t.warning).wrap());
@@ -132,8 +140,12 @@ pub fn view(s: &State, id: &str, _k: &Kit, t: &Tokens, _dark: bool) -> El {
         header = header.child(text(url).font(MONO).color(t.muted).truncate_middle());
     }
     header = header.child(text(window_label(s.browser.window)).font(META).color(t.muted));
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    let live = s.live_browser.surface(id).is_some();
+    #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
+    let live = false;
     let footer = row().key("browser-pane-footer").w_full().px(16.0).py(8.0).justify_between()
-        .child(text("Screenshot of Core's browser, refreshed every 2 s.").font(META).color(t.muted))
+        .child(text(if live { "Live view of Core's browser." } else { "Screenshot of Core's browser, refreshed every 2 s." }).font(META).color(t.muted))
         .child(text(format!("{} · {id}", tab.session)).font(META).color(t.faint));
     let body = col().key("browser-pane").w_full().h_full().min_h(0.0).fill(t.canvas)
         .child(header)
