@@ -101,6 +101,22 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
                 {"id":"a1", "seq":2, "role":"assistant", "created":2.0, "parts":[{"type":"text","text":"Before.\n\n| **Name** | Value |\n| --- | --- |\n| a\\|b | [link](https://example.com) |\n\nAfter."}]}
             ], "messages_more":false, "turns":[], "starting":null
         }).to_string()),
+        ("child-icons" | "child-icons-light", "/api/session/s1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 99.0, "parts": [{"type": "text", "text": "Run the child"}]},
+                {"id": "n_sub", "seq": 2, "role": "user", "created": 100.0, "parts": [
+                    {"type": "text", "text": "[Notification: sub agent finished]\nSub agent c1 (agent build) finished.\n\nParsed 42 files cleanly."}
+                ], "notices": [{"kind": "subagent", "session_id": "c1", "agent": "build", "state": "finished", "title": "Inspect parser", "duration": 5.2}]},
+                {"id": "a1", "seq": 3, "role": "assistant", "created": 101.0, "parts": [
+                    {"type": "reasoning", "summary": "Checking the parser"},
+                    {"type": "tool_call", "id": "call1", "name": "session", "arguments": serde_json::json!({"agent": "build", "prompt": "Inspect parser"}).to_string()}
+                ]},
+                {"id": "t1", "seq": 4, "role": "tool", "created": 105.2, "parts": [
+                    {"type": "tool_result", "call_id": "call1", "output": "Sub agent c1 (agent build) finished.\n\nParsed 42 files cleanly.", "is_error": false}
+                ]}
+            ], "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
         ("full", "/api/session/s1/open") => {
             let long_user = (1..=50).map(|i| format!("Line {i} of a very long user prompt that exceeds forty lines.")).collect::<Vec<_>>().join("\n");
             let diff = "\
@@ -222,6 +238,14 @@ impl Run {
     fn texts(&self) -> Vec<&str> {
         self.elements.iter().filter_map(|e| e.get("text").and_then(|t| t.as_str())).collect()
     }
+    fn rect(&self, key: &str) -> [f64; 4] {
+        let element = self.elements.iter().find(|e| e["key"] == key).unwrap_or_else(|| {
+            let keys: Vec<&str> = self.elements.iter().filter_map(|e| e["key"].as_str()).filter(|k| k.contains("subagent")).collect();
+            panic!("missing {key}; subagent keys: {keys:?}")
+        });
+        let rect = element["rect"].as_array().expect("rect");
+        [rect[0].as_f64().unwrap(), rect[1].as_f64().unwrap(), rect[2].as_f64().unwrap(), rect[3].as_f64().unwrap()]
+    }
 }
 
 fn run_client(name: &str, scenario: &str, size: &str, script: Option<&str>, at: &str, snap: Option<&PathBuf>) -> Run {
@@ -252,6 +276,7 @@ fn run_client(name: &str, scenario: &str, size: &str, script: Option<&str>, at: 
     if let Some(p) = snap {
         cmd.arg("--snap").arg(p);
     }
+    if scenario.ends_with("-light") { cmd.args(["--theme", "light"]); }
     let output = cmd.output().expect("run the Rune binary");
     assert!(output.status.success(), "client exited: {:?}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).expect("tree was written")).unwrap();
@@ -271,6 +296,19 @@ fn table_copy_control_is_present() {
     let r = run_client("table-copy", "table", "1280x800", None, "2.0", Some(&snap));
     assert!(r.elements.iter().any(|e| e.get("label").and_then(|v| v.as_str()) == Some("Copy table")), "{:?}", r.texts());
     assert!(r.texts().contains(&"Timeline parity"), "tab title is missing: {:?}", r.texts());
+}
+
+#[test]
+fn compact_subagent_notice_icon_is_centred_on_its_label() {
+    let snap = snap_dir().join("subagent-icon-alignment-light.png");
+    let r = run_client("icon-centre", "child-icons-light", "1200x800", None, "2", Some(&snap));
+    let icon = r.rect("subagent-icon:n_sub");
+    let label = r.rect("subagent-label:n_sub");
+    let icon_centre = icon[1] + icon[3] / 2.0;
+    let label_centre = label[1] + label[3] / 2.0;
+    assert!((icon_centre - label_centre).abs() <= 1.0,
+        "icon centre {icon_centre} and label centre {label_centre} differ by more than 1px: icon {icon:?}, label {label:?}");
+    assert!(icon[3] <= 12.0, "the icon is a fixed-size dots glyph, not a text line box: {icon:?}");
 }
 
 #[test]

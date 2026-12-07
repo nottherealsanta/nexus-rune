@@ -1306,8 +1306,10 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                 let mut r = row().key(format!("notice:{key}")).w_full().px(16.0).py(6.0).gap(6.0).center_y()
                     .radius(3.0).hover_fill(t.hover).role("button")
                     .label(if outcome.is_empty() { label.clone() } else { format!("{label}, {outcome}") })
-                    .child(el().w(16.0).center().child(text("⣿").font(BASE).color(agent_color(t, &n.agent))))
-                    .child(text(label).font(BASE).color(t.muted).truncate().shrink().min_w(0.0));
+                    .child(el().key(format!("subagent-icon:{key}")).w(16.0).center()
+                        .child(dots_full(11.0, agent_color(t, &n.agent))))
+                    .child(text(label).font(BASE).color(t.muted).truncate().shrink().min_w(0.0)
+                        .key(format!("subagent-label:{key}")));
                 if !outcome.is_empty() {
                     r = r.child(text(format!("· {outcome}")).font(BASE).color(t.error));
                 }
