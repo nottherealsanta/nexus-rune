@@ -100,6 +100,7 @@ pub struct TabComments {
     pointer_down: Option<(f32, f32)>,
     drag_to: Option<(f32, f32)>,
     drag_alt: bool,
+    drag_cmd: bool,
     pending: Vec<Value>,
     pending_requests: usize,
     command_held: bool,
@@ -897,17 +898,25 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
             .on_pointer_move_local(move |s: &mut State, p: PointerEvent, _| hover(s, &hover_id, p.x, p.y))
             .on_drag(move |s: &mut State, d: &mut rune::Drag, tx| {
                 match d.phase {
-                    rune::Phase::Down => { let tab = s.browser_comment.tab_mut(&drag_id); tab.pointer_down = Some((d.x, d.y)); tab.drag_to = Some((d.x, d.y)); tab.drag_alt = tx.mods().alt; tab.command_held = tx.mods().cmd; tx.focus("browser-comment-input-layer", false); }
+                    rune::Phase::Down => {
+                        let tab = s.browser_comment.tab_mut(&drag_id);
+                        if tx.mods().cmd { save_active(tab); tab.active = None; }
+                        tab.pointer_down = Some((d.x, d.y)); tab.drag_to = Some((d.x, d.y));
+                        tab.drag_alt = tx.mods().alt; tab.drag_cmd = tx.mods().cmd;
+                        tab.command_held = tx.mods().cmd;
+                        tx.focus("browser-comment-input-layer", false);
+                    }
                     rune::Phase::Up => {
                         let tab = s.browser_comment.tab_mut(&drag_id);
                         let start = tab.pointer_down.take();
                         let alt = tab.drag_alt;
+                        let cmd = tab.drag_cmd;
                         tab.drag_to = None;
                         if let Some(start) = start {
                             if let Some(rect) = drag_rect(start, (d.x, d.y)) {
                                 if alt { text_pin(s, &drag_id, start, (d.x, d.y)); } else { rect_pin(s, &drag_id, rect); }
                             }
-                            else if tx.mods().cmd { toggle_at(s, &drag_id, d.x, d.y); }
+                            else if cmd { toggle_at(s, &drag_id, d.x, d.y); }
                             else { point_pin(s, &drag_id, d.x, d.y); }
                         }
                         s.model.bump();
@@ -917,7 +926,7 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
             })
             .on_secondary_press_local(|_: &mut State, _: PointerEvent, _| {})
             .on_wheel(|_: &mut State, _: rune::WheelEvent, _| true)
-            .on_key(|_: &mut State, _: &KeyEvent, _| true)
+            .on_key(|s: &mut State, ev: &KeyEvent, _| { if ev.key == Key::Escape { escape(s); } true })
             .on_key_up(|_: &mut State, _: &KeyEvent, _| true);
         layer = layer.child(input);
         for element in &tab.pending {
@@ -1040,5 +1049,38 @@ mod tests {
         let mut p = pin(1, 0.0, 0.0, 1.0, 1.0, "");
         p.region = true;
         assert_eq!(p.label(), "Region");
+    }
+
+    #[test]
+    fn drag_threshold_and_area_or_group() {
+        assert_eq!(drag_rect((0.0, 0.0), (6.0, 0.0)), None);
+        assert_eq!(drag_rect((10.0, 20.0), (3.0, 15.0)), Some([3.0, 15.0, 7.0, 5.0]));
+        assert_eq!(rect_value([1.0, 2.0, 3.0, 4.0], vec![])["region"], true);
+        let group = rect_value([0.0; 4], vec![json!({"x":10,"y":20,"w":5,"h":6}), json!({"x":2,"y":4,"w":3,"h":8})]);
+        assert_eq!(group["kind"], "group");
+        assert_eq!((group["x"].as_f64(), group["y"].as_f64(), group["w"].as_f64(), group["h"].as_f64()), (Some(2.0), Some(4.0), Some(13.0), Some(22.0)));
+    }
+
+    #[test]
+    fn command_click_toggles_by_selector() {
+        let mut elements = vec![];
+        toggle_element(&mut elements, json!({"selector":"#one"}));
+        toggle_element(&mut elements, json!({"selector":"#two"}));
+        toggle_element(&mut elements, json!({"selector":"#one"}));
+        assert_eq!(elements, vec![json!({"selector":"#two"})]);
+    }
+
+    #[test]
+    fn text_selection_becomes_text_payload() {
+        let mut value = text_value(json!({"text":"hello", "x":1,"y":2,"w":3,"h":4,
+            "element":{"selector":"#p","role":"paragraph","name":"intro"},"rects":[{"x":1,"y":2,"w":3,"h":4}]})).unwrap();
+        value["n"] = json!(1);
+        let mut pin = parse_pin(&value).unwrap();
+        pin.comment = "note".into();
+        let body = payload(&[pin]);
+        assert_eq!(body["pins"][0]["kind"], "text");
+        assert_eq!(body["pins"][0]["text"], "hello");
+        assert_eq!(body["pins"][0]["selector"], "#p");
+        assert!(text_value(json!({"text":"  "})).is_none());
     }
 }

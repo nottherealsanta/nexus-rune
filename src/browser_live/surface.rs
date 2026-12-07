@@ -137,6 +137,17 @@ mod tests {
         assert_eq!(logical(23.5, 42.0, 1.0), logical(23.5, 42.0, 2.0));
     }
     #[test]
+    fn comment_mode_blocks_all_surface_input_for_only_that_tab() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        assert!(!blocked(&s, "tab"));
+        s.browser_comment.tab_mut("tab").mode = crate::browser_comment::Mode::Element;
+        assert!(blocked(&s, "tab"));
+        assert!(!blocked(&s, "other"));
+        s.browser_comment.tab_mut("tab").mode = crate::browser_comment::Mode::Off;
+        assert!(!blocked(&s, "tab"));
+    }
+    #[test]
     fn synthetic_composition_preedit_commit_and_cancel_use_engine_messages() {
         let preedit = ime_message(7, &Ime::Preedit("に".into(), None, vec![])).unwrap();
         let commit = ime_message(7, &Ime::Commit("日".into())).unwrap();
