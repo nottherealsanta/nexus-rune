@@ -33,6 +33,17 @@ pub fn stream_id(data: &str) -> Option<String> {
     serde_json::from_str::<Value>(data).ok()?.get("stream_id")?.as_str().filter(|s| !s.is_empty() && s.len() <= 256).map(str::to_owned)
 }
 
+/// Consume a pending resync request. Always called before the snapshot decision: `cursor.is_none() ||
+/// resync.swap(false, …)` would short-circuit and leave the flag set, so the next stream would cancel
+/// at `server.connected` and never see a live delta.
+fn take_resync(resync: &AtomicBool) -> bool {
+    resync.swap(false, Ordering::SeqCst)
+}
+
+fn needs_snapshot(cursor: Option<&str>, resync_now: bool) -> bool {
+    cursor.is_none() || resync_now
+}
+
 pub type Done<S> = Box<dyn FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send>;
 
 #[derive(Debug)]
@@ -503,7 +514,8 @@ mod imp {
                         std::thread::sleep(Duration::from_secs(2));
                         return Ok(());
                     }
-                    if cursor.is_none() || resync.swap(false, Ordering::SeqCst) {
+                    let resync_now = take_resync(&resync);
+                    if needs_snapshot(cursor.as_deref(), resync_now) {
                         let snap = blocking("GET", "/api/snapshot?message_limit=1", None)?;
                         cursor = snap["watermark"]["head_cursor"].as_str().map(str::to_owned);
                         send(SyncMsg::Snapshot(snap));
@@ -806,7 +818,8 @@ mod imp {
                         sleep(2.0).await;
                         return Ok(());
                     }
-                    if cursor.is_none() || resync.swap(false, Ordering::SeqCst) {
+                    let resync_now = take_resync(&resync);
+                    if needs_snapshot(cursor.as_deref(), resync_now) {
                         let snap = request("GET", "/api/snapshot?message_limit=1", None).await?;
                         cursor = snap["watermark"]["head_cursor"].as_str().map(str::to_owned);
                         send(SyncMsg::Snapshot(snap));
@@ -927,4 +940,17 @@ fn new_key() -> String {
 
 pub fn send_keyed_detailed<S: 'static>(h: &AppHandle<S>, method: &'static str, path: impl Into<String>, body: Option<Value>, done: impl FnOnce(&mut S, Result<Value, ApiError>, &mut Tx) + Send + 'static) {
     imp::call_detailed(h, method, path.into(), body, new_key(), Box::new(done));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_resync_is_taken_even_when_the_cursor_is_already_gone() {
+        let resync = AtomicBool::new(true);
+        assert!(needs_snapshot(None, take_resync(&resync)), "a missing cursor asks for a snapshot");
+        assert!(!resync.load(Ordering::SeqCst), "the resync request is consumed, not left set for the next stream");
+        assert!(!needs_snapshot(Some("log_abc:1"), take_resync(&resync)), "a cursor and no resync continue the stream");
+    }
 }

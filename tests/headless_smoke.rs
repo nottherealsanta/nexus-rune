@@ -39,6 +39,24 @@ fn body(path: &str, _: &Deleted) -> Option<String> {
     })
 }
 
+/// A busy session with only its user message; `/api/event` streams one live delta, never a finished reply.
+fn stream_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/event") => Some("SSE-DELTA".into()),
+        Some("/api/snapshot") => Some(format!(
+            r#"{{"watermark":{{"generation":"log_stream","head":1,"head_cursor":"log_stream:1","floor":0}},
+                "projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}}],
+                "sessions":[{{"id":"s1","project_id":"p1","title":"Streaming session","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":1.0,"updated":1.0,"archived":false}}],"running":[],"approvals":[],"questions":[]}}"#
+        )),
+        Some("/api/session/s1/open") => Some(format!(
+            r#"{{"session":{{"id":"s1","project_id":"p1","title":"Streaming session","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":1.0,"updated":1.0,"archived":false}},
+                "messages":[{{"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{{"type":"text","text":"smoke prompt"}}]}}],
+                "messages_more":false,"turns":[],"starting":null}}"#
+        )),
+        _ => body(path, d),
+    }
+}
+
 fn overview_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/snapshot") => Some(format!(r#"{{"watermark":{{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0}},"projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}},{{"id":"p2","name":"Hidden project","path":"/tmp/hidden","position":1,"status":"inactive","created":2.0}}],"sessions":[{SESSION}],"running":[],"approvals":[],"questions":[]}}"#)),
@@ -1315,7 +1333,16 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
         return;
     }
     if path.starts_with("/api/event") {
-        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"stream-smoke\"}\n\n");
+        let scripted = serve(path, &deleted).as_deref() == Some("SSE-DELTA");
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-store\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"stream-smoke\"}\n\n");
+        let _ = stream.flush();
+        if scripted {
+            // One live-only delta, then hold the connection open: no assistant `message.added` follows.
+            thread::sleep(std::time::Duration::from_millis(250));
+            let _ = stream.write_all(b"event: text_delta\ndata: {\"seq\":7,\"time\":2.0,\"type\":\"text_delta\",\"session_id\":\"s1\",\"data\":{\"type\":\"text_delta\",\"text\":\"streamed before done \"},\"id\":null}\n\n");
+            let _ = stream.flush();
+            thread::sleep(std::time::Duration::from_millis(1500));
+        }
         return;
     }
     if path.split('?').next() == Some("/api/project/p1/git") && serve("/api/project/p1/git", &deleted).is_none() {
@@ -1424,6 +1451,40 @@ fn the_built_client_renders_a_snapshot_without_a_real_core() {
     assert!(
         texts.contains(&"smoke reply"),
         "history is not rendered: {texts:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_live_delta_renders_before_the_turn_completes() {
+    let (url, _log) = fake_core(stream_body);
+
+    let dir = std::env::temp_dir().join(format!("nexus-rune-stream-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let tree = dir.join("tree.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
+        .args(["--realtime", "--at", "2", "--size", "1200x800", "--tree"])
+        .arg(&tree)
+        .env("NEXUS_URL", &url)
+        .env("NEXUS_RUNE_SESSION", "s1")
+        .env("NEXUS10_HOME", &dir)
+        .output()
+        .expect("run the Rune binary");
+    assert!(
+        output.status.success(),
+        "client exited: {:?}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&tree).expect("tree was written"))
+            .expect("tree is JSON");
+    let texts: Vec<&str> = value["elements"].as_array().expect("elements").iter()
+        .filter_map(|e| e.get("text").and_then(|t| t.as_str())).collect();
+    assert!(
+        texts.iter().any(|t| t.contains("streamed before done")),
+        "the live delta is not visible before the turn completes: {texts:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -2551,6 +2551,40 @@ mod tests {
     }
 
     #[test]
+    fn a_delta_stream_shows_the_reply_before_the_turn_completes() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1000.0, 700.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0}],
+            "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": "busy", "model": "x/m"}],
+            "running": [], "approvals": [], "questions": []
+        }));
+        state.model.select(Some("s".into()));
+        state.model.apply_history("s", &json!({"messages": [
+            {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "parts": [{"type": "text", "text": "go"}]}
+        ], "turns": []}));
+        state.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+        state.layout.focused_mut().active = Some(0);
+        let mut rt = rune::Runtime::new(state, view, (1000.0, 700.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let shown = |rt: &rune::Runtime<State>| -> String {
+            rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n")
+        };
+        assert!(!shown(&rt).contains("streamed before done"), "the reply is not there before a delta");
+        for text in ["streamed ", "before ", "done"] {
+            rt.update(move |s, tx| {
+                crate::app::on_sync(s, crate::net::SyncMsg::Event(json!({
+                    "id": null, "type": "text_delta", "session_id": "s", "data": {"text": text}
+                })), tx);
+            });
+            rt.frame(0.0);
+        }
+        let text = shown(&rt);
+        assert!(text.contains("streamed before done"), "the live reply did not render before the turn completed: {text:?}");
+    }
+
+    #[test]
     fn tab_hover_moves_only_an_overflowing_title() {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let mut state = State::new(app.handle());
