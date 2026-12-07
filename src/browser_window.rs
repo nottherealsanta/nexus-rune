@@ -104,6 +104,22 @@ fn window_tabs(s: &State) -> Vec<&BrowserTab> {
     s.resources.tabs.iter().filter(|tab| tab.browser == "nexus" && tab.mode != "chrome").collect()
 }
 
+/// Keep the selected tab if it still exists, else take the tab Core asked for once it appears,
+/// else follow a new tab, else the newest known one. `preferred` survives polls where the tab
+/// list has not arrived yet.
+fn next_selection(selected: Option<String>, preferred: &mut Option<String>, seen: &HashSet<String>,
+                  ids: &[String]) -> Option<String> {
+    if let Some(selected) = selected.filter(|id| ids.contains(id)) {
+        return Some(selected);
+    }
+    if let Some(wanted) = preferred.as_ref().filter(|id| ids.contains(*id)) {
+        let chosen = wanted.clone();
+        *preferred = None;
+        return Some(chosen);
+    }
+    ids.iter().rev().find(|id| !seen.contains(*id)).cloned().or_else(|| ids.last().cloned())
+}
+
 pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     s.now = crate::fmt::now();
     let mut changed = false;
@@ -112,17 +128,8 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
         resources::load(s);
     }
     let ids: Vec<String> = window_tabs(s).iter().map(|tab| tab.id.clone()).collect();
-    let mut selected = s.browser_window.selected.clone().filter(|id| ids.contains(id));
-    if selected.is_none() {
-        selected = s.browser_window.preferred.take().filter(|id| ids.contains(id));
-    }
-    if selected.is_none() {
-        // Follow a newly opened tab; otherwise keep the newest known one.
-        selected = ids.iter().rev().find(|id| !s.browser_window.seen.contains(*id)).cloned();
-    }
-    if selected.is_none() {
-        selected = ids.last().cloned();
-    }
+    let selected = next_selection(s.browser_window.selected.clone(), &mut s.browser_window.preferred,
+                                  &s.browser_window.seen, &ids);
     if s.browser_window.selected != selected {
         s.browser_window.selected = selected;
         s.model.bump();
@@ -274,5 +281,24 @@ mod tests {
         assert!(!wants_window(&args(&["--realtime", "--snap", "out.png"])));
         assert!(wants_probe(&args(&["--browser-window", "--probe"])));
         assert!(!wants_probe(&args(&["--browser-window"])));
+    }
+
+    #[test]
+    fn preferred_tab_survives_until_the_tab_list_has_it() {
+        let ids = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let mut preferred = Some("input".to_owned());
+        let seen = HashSet::new();
+        // The first polls can run before Core's tab list arrives.
+        assert_eq!(next_selection(None, &mut preferred, &seen, &[]), None);
+        assert_eq!(preferred.as_deref(), Some("input"));
+        // Once it appears, the requested tab wins over the newest one.
+        assert_eq!(next_selection(None, &mut preferred, &seen, &ids(&["example", "counter", "input"])),
+                   Some("input".to_owned()));
+        assert_eq!(preferred, None);
+        // A closed selection falls back to a newly seen tab, then the newest known tab.
+        assert_eq!(next_selection(Some("gone".into()), &mut None, &seen, &ids(&["a", "b"])), Some("b".into()));
+        let seen: HashSet<String> = ids(&["a"]).into_iter().collect();
+        assert_eq!(next_selection(Some("gone".into()), &mut None, &seen, &ids(&["a", "b"])), Some("b".into()));
+        assert_eq!(next_selection(Some("a".into()), &mut None, &seen, &ids(&["a", "b"])), Some("a".into()));
     }
 }
