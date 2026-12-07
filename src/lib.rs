@@ -7,6 +7,8 @@ pub mod app;
 pub mod automations;
 #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
 pub mod browser_live;
+#[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+pub mod browser_window;
 pub mod browser_ui;
 pub mod browser_pane;
 pub mod btw;
@@ -79,6 +81,15 @@ use rune::{App, AppSpec, Chrome};
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
+    // `--browser-window` is Core's browser-only window (plan 67 §4.4), not Rune's full app.
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if browser_window::wants_window(&args) {
+            browser_window::run();
+            return;
+        }
+    }
     let spec = AppSpec {
         on_key: Some(app::on_key),
         poll: Some(poll),

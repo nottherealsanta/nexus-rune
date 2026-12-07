@@ -95,7 +95,7 @@ fn controls(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &To
     bar
 }
 
-fn preview(s: &State, id: &str, t: &Tokens) -> El {
+pub(crate) fn preview(s: &State, id: &str, t: &Tokens) -> El {
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     if let Some(surface) = s.live_browser.surface(id) {
         let resize_id = id.to_owned();

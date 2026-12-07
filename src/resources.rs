@@ -322,6 +322,13 @@ fn pane_tabs(s: &State) -> Vec<String> {
         .collect()
 }
 
+/// Keep a shown tab's screenshot fallback fresh (the browser window uses this while its live
+/// surface has not received its first frame yet).
+pub fn preview(s: &mut State, id: &str) {
+    ensure_shot(s, id);
+    refresh_shot(s, id);
+}
+
 fn ensure_shot(s: &mut State, id: &str) {
     if !s.resources.shot_at.contains_key(id) && !s.resources.inflight.contains(id) { request_shot(s, id); }
 }

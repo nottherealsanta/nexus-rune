@@ -89,6 +89,9 @@ pub struct State {
     pub resources: crate::resources::Resources,
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     pub live_browser: crate::browser_live::viewer::Viewer,
+    /// The `--browser-window` mode's selected tab and newly-seen tabs (`browser_window`).
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    pub browser_window: crate::browser_window::WindowState,
     /// Per-session browser usage/Chrome grant and the Nexus browser window state (`browser_ui`).
     pub browser: crate::browser_ui::BrowserUi,
     /// Project rail hover card state and 120 ms / 3 s timers (`rail_hover`).
@@ -308,6 +311,8 @@ impl State {
             resources: Default::default(),
             #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
             live_browser: Default::default(),
+            #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+            browser_window: Default::default(),
             browser: Default::default(),
             rail_hover: Default::default(),
             usage_hover: Default::default(),
