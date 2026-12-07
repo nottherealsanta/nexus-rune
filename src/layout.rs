@@ -151,6 +151,10 @@ impl Layout {
     pub fn focus_id(&self) -> u32 { self.focus }
     pub fn focused(&self) -> &Group { self.group(self.focus).unwrap_or(&self.groups[0]) }
     pub fn group(&self, id: u32) -> Option<&Group> { self.groups.iter().find(|g| g.id == id) }
+    /// The group holding `tab`, if it is open.
+    pub fn group_with(&self, tab: &Tab) -> Option<u32> {
+        self.groups.iter().find(|g| g.tabs.contains(tab)).map(|g| g.id)
+    }
     fn group_mut(&mut self, id: u32) -> Option<&mut Group> { self.groups.iter_mut().find(|g| g.id == id) }
     pub fn is_focused(&self, id: u32) -> bool { self.focus == id }
     pub fn focused_mut(&mut self) -> &mut Group {

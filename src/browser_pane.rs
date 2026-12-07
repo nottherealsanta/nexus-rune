@@ -7,16 +7,39 @@ use rune_kit::{Kit, ScrollBar};
 use crate::app::State;
 use crate::browser_ui::{self, BrowserWindowState};
 use crate::layout::Tab;
+use crate::net;
 use crate::resources;
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META, MONO};
 
 /// Open (or show) the pane for a Core browser tab.
 pub fn open(s: &mut State, id: &str) {
+    open_for_session(s, id, None);
+}
+
+/// Open a shown browser tab beside its owning session's tab, else in the focused group.
+pub fn open_for_session(s: &mut State, id: &str, session: Option<&str>) {
     if !s.resources.tabs.iter().any(|t| t.id == id) {
         resources::load(s);
     }
+    if let Some(group) = session.and_then(|sid| s.layout.group_with(&Tab::Session(sid.to_owned()))) {
+        s.layout.focus(group);
+    }
     crate::layout::open(s, Tab::Browser(id.to_owned()));
+}
+
+/// A `browser.open` event: the agent showed this page, so open and focus its pane.
+pub fn open_event(s: &mut State, data: &serde_json::Value) {
+    let Some(id) = data.get("tab").and_then(serde_json::Value::as_str).filter(|id| !id.is_empty()) else { return };
+    let session = data.get("session").and_then(serde_json::Value::as_str).filter(|sid| !sid.is_empty());
+    open_for_session(s, id, session);
+}
+
+/// Register this app's event stream so Core opens shown pages here, not in `--browser-window`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn register_client(s: &mut State, stream_id: &str) {
+    let body = serde_json::json!({"stream_id": stream_id});
+    net::send(&s.handle, "POST", "/api/browser/client".to_owned(), Some(body), |_, _, _| {});
 }
 
 /// Close a pane without touching Core's tab (the tab strip's ×).
@@ -199,5 +222,33 @@ mod tests {
         assert!(tab("nexus", "user").user_has_control());
         assert!(!tab("nexus", "agent").user_has_control());
         assert_eq!(tab("chrome", "").browser_label(), "your Chrome");
+    }
+
+    #[test]
+    fn a_shown_tab_opens_focused_beside_its_session() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.resources.tabs.push(tab("nexus", "agent"));
+        s.layout.focused_mut().tabs = vec![Tab::Session("s1".into())];
+        s.layout.focused_mut().active = Some(0);
+        let session_group = s.layout.focus_id();
+        s.layout.split_empty(false).unwrap();  // another focused group, as if the user had split the centre
+        assert_ne!(s.layout.focus_id(), session_group);
+
+        open_for_session(&mut s, "t1", Some("s1"));
+
+        let browser = Tab::Browser("t1".into());
+        assert_eq!(s.layout.focus_id(), session_group);
+        assert!(s.layout.focused().tabs.contains(&browser));
+        assert_eq!(s.layout.focused().active_tab(), Some(&browser));
+    }
+
+    #[test]
+    fn a_browser_open_event_opens_its_tab() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.resources.tabs.push(tab("nexus", "agent"));
+        open_event(&mut s, &serde_json::json!({"tab": "t1", "session": "s1"}));
+        assert_eq!(s.layout.focused().active_tab(), Some(&Tab::Browser("t1".into())));
     }
 }

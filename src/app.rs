@@ -618,6 +618,13 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
         SyncMsg::Connecting => s.conn = Conn::Connecting,
         SyncMsg::Live(stream) => {
             s.stream_id = stream;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(stream) = s.stream_id.clone() {
+                // A full Rune app can show browser tabs; Core then routes shown pages here, not to a window.
+                if !crate::browser_window::is_browser_window() {
+                    crate::browser_pane::register_client(s, &stream);
+                }
+            }
             crate::recorder::report_view(s);
             let was = s.conn.clone();
             s.conn = Conn::Live;
@@ -713,6 +720,10 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 crate::resources::load(s);
             }
             crate::browser_ui::apply_event(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
+            if ty == "browser.open" {
+                crate::browser_pane::open_event(s, v.get("data").unwrap_or(&Value::Null));
+                s.model.bump();
+            }
             if ty == "browser.pick" {
                 crate::browser_comment::event(s, v.get("data").unwrap_or(&Value::Null), tx);
             }

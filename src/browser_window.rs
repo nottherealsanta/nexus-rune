@@ -36,6 +36,11 @@ pub fn wants_window(args: &[String]) -> bool {
     args.iter().any(|arg| arg == "--browser-window")
 }
 
+/// Whether this process is Core's browser-only window rather than the full Rune app.
+pub fn is_browser_window() -> bool {
+    wants_window(&std::env::args().skip(1).collect::<Vec<_>>())
+}
+
 pub fn wants_probe(args: &[String]) -> bool {
     args.iter().any(|arg| arg == "--probe")
 }
