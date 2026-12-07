@@ -81,6 +81,8 @@ fn toggle_open_send_resume_and_escape_dispatch_actions() {
     let (tree, calls) = run("expanded", r#"[{"t":0.2,"type":"tap","key":"browser-comment-animations-fixture"},{"t":0.8,"type":"tap","key":"browser-comment-animations-fixture"}]"#);
     assert!(text(&tree, "Pause"));
     assert!(calls.iter().any(|r| r.contains("\"action\":\"resume\"")));
-    let (tree, _) = run("expanded", r#"[{"t":0.3,"type":"key","name":"Escape"}]"#);
+    // Esc peels one layer per press (editor, comment mode, then the bar) and keeps the pending pins.
+    let (tree, _) = run("expanded", r#"[{"t":0.3,"type":"key","name":"Escape"},{"t":0.5,"type":"key","name":"Escape"},{"t":0.7,"type":"key","name":"Escape"}]"#);
     assert!(has(&tree, "browser-comment-expand-fixture"));
+    assert!(text(&tree, "3"));
 }

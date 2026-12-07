@@ -495,15 +495,25 @@ pub fn escape(s: &mut State) -> bool {
         .filter(|(_, t)| t.expanded || t.mode != Mode::Off || t.active.is_some() || t.voice.is_some() || t.space.is_some())
         .map(|(id, _)| id.clone()).collect();
     let Some(id) = ids.first().cloned() else { return false };
-    if s.browser_comment.tabs.get(&id).is_some_and(|t| t.mode == Mode::Off && t.active.is_none() && t.voice.is_none() && t.space.is_none()) {
-        s.browser_comment.tab_mut(&id).expanded = false;
-        s.model.bump();
-        return true;
-    }
-    if let Some(t) = s.browser_comment.tabs.get_mut(&id) {
-        t.expanded = false;
+    // One layer per press, and never discard what the user wrote: voice, then the open editor (its draft is kept on
+    // the pin), then a pending Cmd selection, then comment mode itself (pins stay in the pending list), then the bar.
+    // Only Send all and Clear all drop pins.
+    let t = s.browser_comment.tab_mut(&id);
+    if t.voice.is_some() || t.space.is_some() {
         cancel_voice(t);
+    } else if t.active.is_some() {
+        save_active(t);
+        t.active = None;
+        t.popover = TextEdit::new("");
+    } else if !t.pending.is_empty() {
+        t.pending.clear();
+        t.command_held = false;
+    } else if t.mode != Mode::Off {
+        let pins = std::mem::take(&mut t.pins);
         reset_local(t);
+        t.pins = pins;
+    } else {
+        t.expanded = false;
     }
     s.model.bump();
     true
@@ -925,6 +935,33 @@ mod tests {
         assert_eq!(tab.active, Some(2));
         assert_eq!(tab.popover.text, "draft");
         assert_eq!(tab.pins[1].comment, "draft");
+    }
+
+    #[test]
+    fn escape_peels_one_layer_at_a_time_and_never_drops_pins() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        let tab = s.browser_comment.tab_mut("tab");
+        tab.mode = Mode::Element;
+        tab.expanded = true;
+        tab.pins = vec![pin(1, 0.0, 0.0, 1.0, 1.0, "saved"), pin(2, 0.0, 0.0, 1.0, 1.0, "")];
+        tab.active = Some(2);
+        tab.popover = TextEdit::new("keep me");
+
+        assert!(escape(&mut s)); // closes the editor, keeping its draft on the pin
+        let tab = s.browser_comment.tab("tab").unwrap();
+        assert_eq!((tab.active, tab.mode, tab.pins.len()), (None, Mode::Element, 2));
+        assert_eq!(tab.pins[1].comment, "keep me");
+
+        assert!(escape(&mut s)); // leaves comment mode; the pins stay pending
+        let tab = s.browser_comment.tab("tab").unwrap();
+        assert_eq!((tab.mode, tab.expanded, tab.pins.len()), (Mode::Off, true, 2));
+
+        assert!(escape(&mut s)); // collapses the bar
+        let tab = s.browser_comment.tab("tab").unwrap();
+        assert_eq!((tab.expanded, tab.pins.len()), (false, 2));
+
+        assert!(!escape(&mut s)); // nothing left: Escape goes on to the rest of the app
     }
 
     #[test]
