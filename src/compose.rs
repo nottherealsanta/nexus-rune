@@ -167,7 +167,6 @@ pub fn dictation_stopped(s: &mut State) {
     }
     s.dictation_fx.pending_final = Some(wav);
     s.voice.busy = true;
-    s.notice = Some("Transcribing…".into());
     send_final(s);
 }
 
@@ -207,14 +206,12 @@ fn send_final(s: &mut State) {
     if s.dictation_fx.pacer.in_flight() { return; }
     let Some(wav) = s.dictation_fx.pending_final.take() else { return };
     s.voice.busy = true;
-    s.notice = Some("Transcribing…".into());
     let handle = s.handle.clone();
     net::send_bytes(&handle, "POST", "/api/voice/transcribe".to_owned(), "audio/wav", wav, |s: &mut State, r, tx| {
         s.voice.busy = false;
         let mut finished = false;
         match r {
             Ok(v) => {
-                s.notice = None;
                 if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
                     insert_transcript(s, t);
                     finished = true;
@@ -303,7 +300,7 @@ pub fn dictation_status(s: &State, t: &Tokens) -> Option<El> {
 /// One GPU canvas behind the editable text: a nine-row, vignetted dot ribbon.
 pub fn dictation_field(s: &State, t: &Tokens) -> Option<El> {
     let fx = &s.dictation_fx;
-    if !fx.listening && fx.stopped.is_none() { return None; }
+    if !show_dictation_field(fx.listening, s.voice.busy, fx.preview.as_deref()) { return None; }
     let reduced = reduced_motion(s);
     let opacity = if fx.listening { 1.0 } else { crate::dictation_fx::fade(fx.time, fx.stopped) };
     let time = if reduced { 0.0 } else { fx.time };
@@ -330,6 +327,10 @@ pub fn dictation_field(s: &State, t: &Tokens) -> Option<El> {
         }
         shape
     }).key("dictation-field").pin(Some(0.0), Some(0.0), Some(0.0), None).h(48.0))
+}
+
+fn show_dictation_field(listening: bool, finalizing: bool, preview: Option<&str>) -> bool {
+    listening && !finalizing && preview.is_none_or(|text| text.trim().is_empty())
 }
 
 #[derive(Clone, Debug)]
@@ -1339,6 +1340,15 @@ pub fn attachments(s: &State, t: &Tokens) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dictation_field_only_shows_before_live_text_and_finalization() {
+        assert!(show_dictation_field(true, false, None));
+        assert!(show_dictation_field(true, false, Some("  ")));
+        assert!(!show_dictation_field(true, false, Some("hello")));
+        assert!(!show_dictation_field(false, true, None));
+        assert!(!show_dictation_field(false, false, None));
+    }
 
     #[test]
     fn dictation_previews_are_a_transient_insertion() {
