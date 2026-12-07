@@ -63,7 +63,12 @@ const BOX: [&str; 128] = [
 /// scale and in any font. `false` for any other character.
 pub(super) fn draw_cell_art(shape: &mut Shape, ch: char, x: f32, w: f32, h: f32, s: f32, color: Color) -> bool {
     let c = ch as u32;
-    let (wp, hp) = ((w * s).round().max(1.0), (h * s).round().max(1.0));
+    // Snap the cell's horizontal edges to whole device pixels, so adjacent block and box cells
+    // share an edge exactly and full blocks paint as one bar with no hairline seam.
+    let x0 = (x * s).round();
+    let wp = (((x + w) * s).round() - x0).max(1.0);
+    let x = x0 / s;
+    let hp = (h * s).round().max(1.0);
     let light = (hp / 18.0).round().max(1.0);
     let heavy = (light * 2.0).max(light + 1.0);
     let mut p = Px { shape, x, s, color };

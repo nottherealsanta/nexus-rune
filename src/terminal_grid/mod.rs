@@ -188,6 +188,28 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_full_blocks_share_an_edge_so_a_bar_has_no_seams() {
+        use rune::shape::Op;
+        let spans = |s: &Shape| -> Vec<(f32, f32)> {
+            s.ops.iter().filter_map(|op| match op {
+                Op::Fill { points, .. } => {
+                    let xs = points.iter().map(|p| p[0]);
+                    Some((xs.clone().fold(f32::INFINITY, f32::min), xs.fold(f32::NEG_INFINITY, f32::max)))
+                }
+                _ => None,
+            }).collect()
+        };
+        for s in [1.0, 2.0, 1.5] {
+            let mut shape = Shape::new();
+            assert!(draw::draw_cell_art(&mut shape, '█', 0.0, 11.28, 18.0, s, Color::WHITE));
+            assert!(draw::draw_cell_art(&mut shape, '█', 11.28, 11.28, 18.0, s, Color::WHITE));
+            let runs = spans(&shape);
+            assert_eq!(runs.len(), 2, "two block rectangles at {s}x");
+            assert_eq!(runs[0].1, runs[1].0, "the second block starts exactly where the first ends at {s}x");
+        }
+    }
+
+    #[test]
     fn every_underline_style_draws_except_none_and_single() {
         let base = Shape::new();
         for kind in [nexus_vt::UnderlineKind::Double, nexus_vt::UnderlineKind::Curly, nexus_vt::UnderlineKind::Dotted, nexus_vt::UnderlineKind::Dashed] {
