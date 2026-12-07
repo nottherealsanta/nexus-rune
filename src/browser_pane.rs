@@ -200,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn window_and_control_wording_matches_the_chip() {
+    fn window_wording_matches_the_chip() {
         assert!(window_label(Some(BrowserWindowState::Headless), false).contains("headless"));
         assert_eq!(window_label(Some(BrowserWindowState::Headless), true), "Nexus browser: live in this pane");
         assert_eq!(tab("chrome").browser_label(), "your Chrome");
@@ -210,7 +210,7 @@ mod tests {
     fn a_shown_tab_opens_focused_beside_its_session() {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let mut s = State::new(app.handle());
-        s.resources.tabs.push(tab("nexus", "agent"));
+        s.resources.tabs.push(tab("nexus"));
         s.layout.focused_mut().tabs = vec![Tab::Session("s1".into())];
         s.layout.focused_mut().active = Some(0);
         let session_group = s.layout.focus_id();
@@ -229,7 +229,7 @@ mod tests {
     fn a_browser_open_event_opens_its_tab() {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let mut s = State::new(app.handle());
-        s.resources.tabs.push(tab("nexus", "agent"));
+        s.resources.tabs.push(tab("nexus"));
         open_event(&mut s, &serde_json::json!({"tab": "t1", "session": "s1"}));
         assert_eq!(s.layout.focused().active_tab(), Some(&Tab::Browser("t1".into())));
     }
