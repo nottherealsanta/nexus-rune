@@ -119,24 +119,15 @@ pub fn wrap_tile(
     layer: &mut Vec<El>,
 ) -> El {
     let open = s.rail_hover.open.as_deref() == Some(pid);
-    let above = row()
-        .key(format!("rail-popup-{pid}-above"))
-        .gap(12.0)
-        .child(text(format!("{} attention", counts[0])).font(BASE).color(t.violet))
-        .child(text(format!("{} unread", counts[1])).font(BASE).color(t.info));
-    let below = row()
-        .key(format!("rail-popup-{pid}-below"))
-        .gap(12.0)
-        .child(text(format!("{} running", counts[2])).font(BASE).color(t.success))
-        .child(text(format!("{} idle", counts[3])).font(BASE).color(t.text));
     let body = col()
         .key(format!("rail-popup-{pid}"))
-        .px(8.0)
-        .py(4.0)
-        .gap(4.0)
+        .px(12.0)
+        .py(12.0)
         .child(text(name.to_owned()).font(BASE_MED).color(t.text))
-        .child(above)
-        .child(below);
+        .child(text(format!("{} attention", counts[0])).key(format!("rail-popup-{pid}-attention")).font(BASE).color(t.violet))
+        .child(text(format!("{} unread", counts[1])).key(format!("rail-popup-{pid}-unread")).font(BASE).color(t.info))
+        .child(text(format!("{} running", counts[2])).key(format!("rail-popup-{pid}-running")).font(BASE).color(t.success))
+        .child(text(format!("{} idle", counts[3])).key(format!("rail-popup-{pid}-idle")).font(BASE).color(t.text));
     HoverCard::new(format!("rail-popup-{pid}"))
         .trigger(tile)
         .open(open)

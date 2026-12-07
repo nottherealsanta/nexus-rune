@@ -4139,6 +4139,9 @@ fn project_rail_hover_card_opens_after_delay_with_counts_and_auto_hides() {
     for expected in ["Alpha Project", "1 attention", "0 unread", "1 running", "0 idle"] {
         assert!(open.texts().contains(&expected), "missing {expected:?} in {:?}", open.texts());
     }
+    let ys: Vec<_> = ["attention", "unread", "running", "idle"]
+        .iter().map(|name| rect(&open, &format!("rail-popup-p1-{name}"))[1]).collect();
+    assert!(ys.windows(2).all(|pair| pair[0] < pair[1]), "counts must be vertical: {ys:?}");
     let card_rect = rect(&open, "rail-popup-p1");
     let tile_rect = tile["rect"].as_array().unwrap();
     assert!(card_rect[0] > tile_rect[0].as_f64().unwrap(), "card should open to the right of the rail: card={card_rect:?}, tile={tile_rect:?}");
