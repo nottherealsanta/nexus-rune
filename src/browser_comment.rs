@@ -91,6 +91,7 @@ pub struct TabComments {
     hover: Option<Value>,
     hover_at: f64,
     hover_serial: u64,
+    pointer_down: Option<(f32, f32)>,
     voice: Option<VoiceNote>,
     pub voice_status: Option<String>,
     space: Option<SpaceHold>,
@@ -277,7 +278,27 @@ fn reset_local(t: &mut TabComments) {
     t.voice_status = None;
     t.popover = TextEdit::new("");
     t.hover = None;
+    t.pointer_down = None;
     t.hover_serial = t.hover_serial.wrapping_add(1);
+}
+
+fn point_pin(s: &mut State, id: &str, x: f32, y: f32) {
+    let owner = id.to_owned();
+    net::send(&s.handle, "POST", format!("/api/browser/tabs/{}/hit-test/point", crate::panes::encode(id)),
+        Some(json!({"x": x, "y": y})), move |s: &mut State, result, tx| {
+            let Some(mut element) = result.ok().and_then(|v| v.get("element").filter(|e| e.is_object()).cloned()) else { return };
+            let t = s.browser_comment.tab_mut(&owner);
+            if t.mode == Mode::Off || t.pins.len() >= MAX_PINS { return; }
+            let n = t.pins.len() as u32 + 1;
+            element["n"] = json!(n);
+            let Some(pin) = parse_pin(&element) else { return };
+            save_active(t);
+            t.pins.push(pin);
+            t.active = Some(n);
+            t.popover = TextEdit::new("");
+            s.model.bump();
+            tx.focus(input_key(&owner), false);
+        });
 }
 
 fn hover(s: &mut State, id: &str, x: f32, y: f32) {
@@ -683,17 +704,18 @@ fn bar(s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
 
 /// The page draws the pin box and its numbered badge (Core's injected picker); Rune only lays an invisible
 /// press target over the badge so clicking it reopens that pin's comment.
-fn pin_box(id: &str, pin: &Pin, _active: bool, surface: (f32, f32), _t: &Tokens) -> El {
+fn pin_box(id: &str, pin: &Pin, _active: bool, surface: (f32, f32), t: &Tokens) -> El {
     let [x, y, w, h] = map_pin(pin, surface);
     let open_id = id.to_owned();
     let n = pin.n;
     el().key(format!("browser-comment-pin-{}", pin.n)).absolute(x, y).w(w.max(2.0)).h(h.max(2.0))
         .child(el().key(format!("browser-comment-badge-{}", pin.n)).absolute(-12.0, -12.0).w(24.0).h(24.0)
+            .center().radius(12.0).fill(t.info)
             .role("button").label(format!("Edit pin {n}'s comment"))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 let key = open_pin(s, &open_id, n);
                 tx.focus(&key, false);
-            }))
+            }).child(text(n.to_string()).font(META).color(t.text)))
 }
 
 fn popover(id: &str, tab: &TabComments, pin: &Pin, t: &Tokens) -> El {
@@ -742,10 +764,22 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
     let Some(tab) = tab else { return layer };
     if tab.mode != Mode::Off {
         let hover_id = id.to_owned();
+        let drag_id = id.to_owned();
         let input = el().key("browser-comment-input-layer").absolute(0.0, 0.0).w_full().h_full()
             .focusable(true).cursor(rune::Cursor::Crosshair).pointer_buttons([PointerButton::Middle])
             .on_pointer_move_local(move |s: &mut State, p: PointerEvent, _| hover(s, &hover_id, p.x, p.y))
-            .on_drag(|_: &mut State, _: &mut rune::Drag, _| {})
+            .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
+                match d.phase {
+                    rune::Phase::Down => s.browser_comment.tab_mut(&drag_id).pointer_down = Some((d.x, d.y)),
+                    rune::Phase::Up => {
+                        let start = s.browser_comment.tab_mut(&drag_id).pointer_down.take();
+                        if start.is_some_and(|(x, y)| (x - d.x).hypot(y - d.y) < 4.0) {
+                            point_pin(s, &drag_id, d.x, d.y);
+                        }
+                    }
+                    rune::Phase::Move => {}
+                }
+            })
             .on_secondary_press_local(|_: &mut State, _: PointerEvent, _| {})
             .on_wheel(|_: &mut State, _: rune::WheelEvent, _| true)
             .on_key(|_: &mut State, _: &KeyEvent, _| true)
