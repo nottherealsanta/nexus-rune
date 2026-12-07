@@ -615,13 +615,17 @@ fn needs_second_redraw(s: &State) -> bool {
 
 pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
     match m {
-        SyncMsg::Connecting => s.conn = Conn::Connecting,
+        SyncMsg::Connecting => {
+            s.conn = Conn::Connecting;
+            s.browser.registered_stream = None;
+        }
         SyncMsg::Live(stream) => {
             s.stream_id = stream;
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(stream) = s.stream_id.clone() {
                 // A full Rune app can show browser tabs; Core then routes shown pages here, not to a window.
-                if !crate::browser_window::is_browser_window() {
+                // Core drops the registration with the old stream, so every connection registers again.
+                if !crate::browser_window::is_browser_window() && crate::browser_pane::needs_registration(s, &stream) {
                     crate::browser_pane::register_client(s, &stream);
                 }
             }
@@ -646,17 +650,20 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
         }
         SyncMsg::Reconnecting { attempt, retry_in, reason } => {
             s.stream_id = None;
+            s.browser.registered_stream = None;
             let offline = format!("reconnecting: attempt {attempt} in {retry_in:.1}s ({reason})");
             crate::alerts::classify_offline(s, &offline);
             s.conn = Conn::Offline(offline);
         }
         SyncMsg::Offline(why) => {
             s.stream_id = None;
+            s.browser.registered_stream = None;
             crate::alerts::classify_offline(s, &why);
             s.conn = Conn::Offline(why);
         }
         SyncMsg::Incompatible { core, client_older } => {
             s.stream_id = None;
+            s.browser.registered_stream = None;
             s.conn = Conn::Incompatible { core, client_older };
             s.model.bump();
         }

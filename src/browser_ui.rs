@@ -54,6 +54,10 @@ pub struct BrowserUi {
     pub extension: bool,
     pub extension_connected: bool,
     pub busy: Option<BusyAction>,
+    /// The event stream Core accepted as a browser viewer client, if registration succeeded.
+    pub registered_stream: Option<String>,
+    /// The last viewer registration POST failed; the next `server.connected` retries it.
+    pub register_failed: bool,
 }
 
 /// Read which browsers a session has used and whether it holds the Chrome grant.

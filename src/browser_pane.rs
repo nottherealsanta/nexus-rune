@@ -35,11 +35,30 @@ pub fn open_event(s: &mut State, data: &serde_json::Value) {
     open_for_session(s, id, session);
 }
 
+/// Whether this connection still needs to tell Core it can show browser panes. A failed POST is
+/// retried on the next `server.connected`; an accepted one is not repeated for the same stream.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn needs_registration(s: &State, stream_id: &str) -> bool {
+    s.browser.register_failed || s.browser.registered_stream.as_deref() != Some(stream_id)
+}
+
 /// Register this app's event stream so Core opens shown pages here, not in `--browser-window`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn register_client(s: &mut State, stream_id: &str) {
+    let stream = stream_id.to_owned();
     let body = serde_json::json!({"stream_id": stream_id});
-    net::send(&s.handle, "POST", "/api/browser/client".to_owned(), Some(body), |_, _, _| {});
+    net::send(&s.handle, "POST", "/api/browser/client".to_owned(), Some(body), move |s: &mut State, result, _| {
+        match result {
+            Ok(_) => {
+                s.browser.registered_stream = Some(stream);
+                s.browser.register_failed = false;
+            }
+            Err(error) => {
+                s.browser.register_failed = true;
+                eprintln!("nexus-rune: warning: could not register as a browser client: {error}");
+            }
+        }
+    });
 }
 
 /// Close a pane without touching Core's tab (the tab strip's ×).
@@ -232,5 +251,17 @@ mod tests {
         s.resources.tabs.push(tab("nexus"));
         open_event(&mut s, &serde_json::json!({"tab": "t1", "session": "s1"}));
         assert_eq!(s.layout.focused().active_tab(), Some(&Tab::Browser("t1".into())));
+    }
+
+    #[test]
+    fn an_accepted_stream_is_not_reregistered_but_a_failure_retries_on_the_next_connection() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        assert!(needs_registration(&s, "stream-1"));
+        s.browser.registered_stream = Some("stream-1".into());
+        assert!(!needs_registration(&s, "stream-1"));
+        assert!(needs_registration(&s, "stream-2"), "a new connection registers");
+        s.browser.register_failed = true;
+        assert!(needs_registration(&s, "stream-1"), "a failed POST retries on the next server.connected");
     }
 }
