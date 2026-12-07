@@ -8,7 +8,6 @@ use rune::{App, AppSpec, Chrome, Cx, El, Tx, col, el, row, text};
 
 use crate::app::{self, State};
 use crate::browser_pane;
-use crate::browser_ui;
 use crate::net::SyncMsg;
 use crate::resources::{self, BrowserTab};
 use crate::theme::tokens;
@@ -190,15 +189,6 @@ fn controls(s: &State, tab: &BrowserTab, t: &crate::theme::Tokens) -> El {
     let id = tab.id.clone();
     let busy = s.browser.busy.is_some();
     let mut bar = row().key("browser-window-controls").w_full().gap(6.0).center_y().py(6.0);
-    if tab.user_has_control() {
-        let back = id.clone();
-        bar = bar.child(button("Hand back", format!("browser-window-handback-{id}"), !busy, t,
-            move |s| browser_ui::hand_back(s, back.clone())));
-    } else {
-        let take = id.clone();
-        bar = bar.child(button("Take control", format!("browser-window-take-{id}"), !busy, t,
-            move |s| browser_ui::take_control(s, take.clone())));
-    }
     let close = id.clone();
     bar = bar.child(button("Close tab", format!("browser-window-close-{id}"), !busy, t,
         move |s| close_tab(s, &close)));
@@ -250,16 +240,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let title = tab.label();
     let url = tab.url.trim();
-    let control = match tab.controller.as_str() {
-        "user" => "You have control",
-        "agent" => "The agent has control",
-        _ => "",
-    };
     let header = col().key("browser-window-header").w_full().px(12.0).pt(8.0).gap(2.0)
         .child(row().w_full().gap(10.0).center_y()
-            .child(text(title).font(BASE_MED).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
-            .child(text(if control.is_empty() { String::new() } else { format!("· {control}") }).font(META)
-                .color(if tab.user_has_control() { t.info } else { t.muted })))
+            .child(text(title).font(BASE_MED).color(t.text).truncate().grow(1.0).shrink().min_w(0.0)))
         .child(if url.is_empty() { row().h(18.0) } else {
             row().w_full().child(text(url.to_owned()).font(MONO).color(t.muted).truncate_middle())
         });

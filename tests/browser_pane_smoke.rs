@@ -1,5 +1,5 @@
 //! Headless browser tab-pane run against a fake Core: the header chip opens the pane, which shows
-//! Core's screenshot and forwards Show / Take control / Close to the same endpoints the chip uses.
+//! Core's screenshot and forwards Show / Close to the same endpoints the chip uses.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 const SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"Smoke session","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":1.0,"archived":false}"#;
-const TABS: &str = r#"{"tabs":[{"id":"t1","session":"s1","browser":"nexus","mode":"own","title":"Example","url":"https://example.com","control":{"controller":"agent","since":null}}]}"#;
+const TABS: &str = r#"{"tabs":[{"id":"t1","session":"s1","browser":"nexus","mode":"own","title":"Example","url":"https://example.com"}]}"#;
 
 fn serve(path: &str) -> Option<String> {
     let path = path.split('?').next().unwrap_or(path);
@@ -40,7 +40,7 @@ fn serve(path: &str) -> Option<String> {
         "/api/terminal" => "[]".into(),
         "/api/kernel" => "[]".into(),
         "/api/bash" => "[]".into(),
-        "/api/browser/show" | "/api/browser/hide" | "/api/browser/tabs/t1/front" | "/api/browser/tabs/t1/control" => String::new(),
+        "/api/browser/show" | "/api/browser/hide" | "/api/browser/tabs/t1/front" => String::new(),
         _ => return None,
     })
 }
@@ -171,23 +171,22 @@ fn the_browser_chip_opens_a_pane_with_the_live_screenshot_and_controls() {
         "Example",
         "https://example.com",
         "Nexus browser",
-        "· The agent has control",
         "Nexus browser window: open",
         "Show browser",
-        "Take control",
         "Close tab",
         "Screenshot of Core's browser, refreshed every 2 s.",
     ] {
         assert!(texts.iter().any(|t| t == &text), "missing {text:?}: {texts:?}");
     }
+    assert!(!r.keyed("browser-pane-take-t1") && !r.keyed("browser-pane-handback-t1"));
 }
 
 #[test]
-fn taking_control_from_the_pane_shows_the_window_then_takes_the_tab() {
-    let script = r#"[{"t":2.2,"type":"tap","key":"browser-chip-open"},{"t":3.0,"type":"tap","key":"browser-pane-take-t1"}]"#;
+fn the_browser_pane_has_no_take_or_hand_back_controls() {
+    let script = r#"[{"t":2.2,"type":"tap","key":"browser-chip-open"}]"#;
     let r = run_client("browser-pane-take", script, "4.2");
-    assert!(r.logged("POST /api/browser/show"), "{:?}", r.log);
-    assert!(r.log.iter().any(|l| l.starts_with("BODY POST /api/browser/tabs/t1/control") && l.contains("\"take\"")), "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l.contains("/control")), "{:?}", r.log);
+    assert!(!r.keyed_keys().iter().any(|k| k.contains("take") || k.contains("handback")), "{:?}", r.keyed_keys());
 }
 
 #[test]

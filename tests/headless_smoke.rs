@@ -4080,21 +4080,12 @@ fn browser_chip_body(path: &str, d: &Deleted) -> Option<String> {
         Some("/api/session/s1/browser") => Some(r#"{"browsers":["nexus","chrome"],"chrome_granted":true}"#.into()),
         Some("/api/browser") => Some(r#"{"ok":true,"mode":"own","window":"normal","extension":true,"extension_connected":true,"browser":{"name":"Nexus Chromium","path":"/opt/chrome"},"chrome":null,"problems":[],"note":"Found.","install":{"state":"missing"}}"#.into()),
         Some("/api/browser/tabs") => Some(serde_json::json!({"tabs":[
-            {"id":"tab1","session":"s1","browser":"nexus","mode":"own","title":"Example","url":"https://example.com","control":{"controller":"agent","since":null}},
-            {"id":"tab2","session":"s1","browser":"chrome","mode":"chrome","title":"Chrome Tab","url":"https://chrome.test","control":null}
+            {"id":"tab1","session":"s1","browser":"nexus","mode":"own","title":"Example","url":"https://example.com"},
+            {"id":"tab2","session":"s1","browser":"chrome","mode":"chrome","title":"Chrome Tab","url":"https://chrome.test"}
         ]}).to_string()),
         Some("/api/browser/show") | Some("/api/browser/hide") | Some("/api/browser/install") | Some("/api/browser/clear") => Some(r#"{}"#.into()),
         Some("/api/session/s1/browser/chrome") => Some(r#"{}"#.into()),
         _ => body(path, d),
-    }
-}
-
-fn browser_chip_controlled_body(path: &str, d: &Deleted) -> Option<String> {
-    match path.split('?').next() {
-        Some("/api/browser/tabs") => Some(serde_json::json!({"tabs":[
-            {"id":"tab1","session":"s1","browser":"nexus","mode":"own","title":"Example","url":"https://example.com","control":{"controller":"user","since":1.0}}
-        ]}).to_string()),
-        _ => browser_chip_body(path, d),
     }
 }
 
@@ -4134,16 +4125,17 @@ fn rail_hover_body(path: &str, d: &Deleted) -> Option<String> {
 
 #[test]
 fn browser_chip_renders_full_and_compact_and_drives_core_actions() {
-    // Full width (>= 1100): "Nexus browser", "Show browser", "Hide", "Take control", "Your Chrome", "Bring to front", "Revoke".
+    // Full width (>= 1100): "Nexus browser", "Show browser", "Hide", "Your Chrome", "Bring to front", "Revoke".
     let full = run_client("browser-chip-full", "1280x800", Some("s1"), None, "2.0");
     assert!(full.keyed("browser-chip"), "browser chip missing: {:?}", full.texts());
-    for expected in ["Nexus browser", "Show browser", "Hide", "Take control", "Your Chrome", "Bring to front", "Revoke"] {
+    for expected in ["Nexus browser", "Show browser", "Hide", "Your Chrome", "Bring to front", "Revoke"] {
         assert!(full.texts().contains(&expected), "missing {expected:?} in {:?}", full.texts());
     }
+    assert!(!full.keyed("browser-chip-take") && !full.keyed("browser-chip-handback"));
 
-    // Compact width (< 1100): "Nexus", "Show", "Hide", "Control", "Chrome", "Front", "Revoke".
+    // Compact width (< 1100): "Nexus", "Show", "Hide", "Chrome", "Front", "Revoke".
     let compact = run_client("browser-chip-compact", "1024x800", Some("s1"), None, "2.0");
-    for expected in ["Nexus", "Show", "Hide", "Control", "Chrome", "Front", "Revoke"] {
+    for expected in ["Nexus", "Show", "Hide", "Chrome", "Front", "Revoke"] {
         assert!(compact.texts().contains(&expected), "missing compact {expected:?} in {:?}", compact.texts());
     }
 
@@ -4162,38 +4154,11 @@ fn browser_chip_renders_full_and_compact_and_drives_core_actions() {
     assert!(acted.log.iter().any(|l| l == "DELETE /api/session/s1/browser/chrome"), "revoke: {:?}", acted.log);
     assert!(!acted.keyed("browser-revoke"), "Revoke button should disappear once revoked");
 
-    // Take control -> POST /api/browser/show {"tab":"tab1"} then POST /api/browser/tabs/tab1/control {"action":"take"}.
-    let take_script = r#"[{"t":1.5,"type":"tap","key":"browser-chip-take"}]"#;
-    let took = run_client("browser-chip-take", "1280x800", Some("s1"), Some(take_script), "2.4");
-    assert!(took.log.iter().any(|l| l == "BROWSER_BODY /api/browser/show {\"tab\":\"tab1\"}"), "take show: {:?}", took.log);
-    assert!(took.log.iter().any(|l| l == "BROWSER_BODY /api/browser/tabs/tab1/control {\"action\":\"take\"}"), "take control: {:?}", took.log);
 }
 
 #[test]
-fn browser_chip_handles_user_control_headless_and_stopped_states() {
-    // User-controlled tab -> "You have control" + "Hand back" -> POST /api/browser/tabs/tab1/control {"action":"release"}.
-    let (url_ctrl, log_ctrl) = fake_core(browser_chip_controlled_body);
-    let dir = std::env::temp_dir().join(format!("nexus-rune-browser-ctrl-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let tree = dir.join("tree.json");
-    let snap = dir.join("shot.png");
-    let script = dir.join("script.json");
-    std::fs::write(&script, r#"[{"t":1.5,"type":"tap","key":"browser-chip-handback"}]"#).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
-        .args(["--realtime", "--at", "2.2", "--size", "1280x800", "--snap"]).arg(&snap).arg("--tree").arg(&tree).arg("--script").arg(&script)
-        .env("NEXUS_URL", &url_ctrl).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1")
-        .output().unwrap();
-    assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).unwrap()).unwrap();
-    let texts: Vec<&str> = v["elements"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str()).collect();
-    assert!(texts.contains(&"You have control"), "missing control label: {texts:?}");
-    assert!(texts.contains(&"Hand back"), "missing Hand back button: {texts:?}");
-    let log = log_ctrl.lock().unwrap().clone();
-    assert!(log.iter().any(|l| l == "BROWSER_BODY /api/browser/tabs/tab1/control {\"action\":\"release\"}"), "release: {log:?}");
-    let _ = std::fs::remove_dir_all(&dir);
-
-    // Headless and stopped reasons disable Show browser and Take control with NSH's exact tooltips.
+fn browser_chip_handles_headless_and_stopped_states() {
+    // Headless and stopped reasons disable Show browser with NSH's exact tooltip.
     for (label, serve, expected_reason) in [
         ("headless", browser_chip_headless_body as Body, "The browser runs headless on Core's machine"),
         ("stopped", browser_chip_stopped_body as Body, "The Nexus browser is not running"),
@@ -4214,9 +4179,7 @@ fn browser_chip_handles_user_control_headless_and_stopped_states() {
         let show = els.iter().find(|e| e["key"] == "browser-chip-show").expect("show button");
         assert_eq!(show["help"].as_str(), Some(expected_reason));
         assert!(show["opacity"].as_f64().is_some_and(|o| (o - 0.5).abs() < 0.01), "{label}: show opacity={:?}", show["opacity"]);
-        let take = els.iter().find(|e| e["key"] == "browser-chip-take").expect("take button");
-        assert_eq!(take["help"].as_str(), Some(expected_reason));
-        assert!(take["opacity"].as_f64().is_some_and(|o| (o - 0.5).abs() < 0.01), "{label}: take opacity={:?}", take["opacity"]);
+        assert!(els.iter().all(|e| e["key"] != "browser-chip-take" && e["key"] != "browser-chip-handback"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

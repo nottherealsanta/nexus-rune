@@ -1,5 +1,5 @@
 //! Rune input for a live browser page. The engine consumes coordinates in logical points.
-use rune::{Drag, El, Ime, KeyEvent, Phase, PointerButton, PointerEvent, Tx, WheelEvent};
+use rune::{Drag, El, Ime, KeyEvent, Phase, PointerButton, PointerEvent, Tx, WheelEvent, el, text};
 use crate::app::State;
 use super::{keys, protocol::{HostMsg, PointerBtn}, viewer};
 
@@ -44,7 +44,7 @@ pub fn attach(mut el: El, s: &State, id: &str) -> El {
     let key_id = id.to_owned();
     let up_id = id.to_owned();
     let focus_id = id.to_owned();
-    el.on_pointer_move_local(move |s: &mut State, p: PointerEvent, tx| {
+    el = el.on_pointer_move_local(move |s: &mut State, p: PointerEvent, tx| {
         if let Some(tab_id) = s.live_browser.tab_id(&move_id) {
             let (x, y) = logical(p.x, p.y, tx.scale());
             viewer::input(s, &move_id, HostMsg::MouseMove { tab_id, x, y, mods: keys::modifiers(tx.mods()), leave: false }, true);
@@ -92,7 +92,30 @@ pub fn attach(mut el: El, s: &State, id: &str) -> El {
         handled
     }).on_focus_change(move |s: &mut State, focused, _| {
         if !focused && s.live_browser.focused.as_deref() == Some(&focus_id) { s.live_browser.focused = None; }
-    })
+    });
+    for layer in activity_layer(s, id) { el = el.child(layer); }
+    el
+}
+
+/// The agent's shared-control overlay: a fading ring at its last click/type point, and a quiet pill while it
+/// waits for the user to pause. Core sends viewport CSS px; the surface is logical points, so they coincide.
+fn activity_layer(s: &State, id: &str) -> Vec<El> {
+    let Some(activity) = s.live_browser.activity(id) else { return Vec::new() };
+    let t = crate::theme::tokens(s.dark.unwrap_or(true));
+    let mut layers = Vec::new();
+    if activity.state == "waiting" {
+        layers.push(el().key("browser-agent-waiting").absolute(12.0, 12.0).h(26.0).px(9.0).gap(6.0).center_y()
+            .radius(6.0).fill(t.raised).border(1.0, t.border_strong)
+            .child(el().w(6.0).h(6.0).radius(3.0).fill(t.info).a11y_hidden())
+            .child(text("Agent is waiting for you to pause").font(crate::ui::META).color(t.secondary)));
+    }
+    if let Some((x, y, fade)) = activity.marker(s.now) {
+        layers.push(el().key("browser-agent-point").absolute(x - 11.0, y - 11.0).w(22.0).h(22.0)
+            .radius(11.0).border(2.0, t.info.alpha(fade)).a11y_hidden());
+        layers.push(el().key("browser-agent-dot").absolute(x - 3.0, y - 3.0).w(6.0).h(6.0)
+            .radius(3.0).fill(t.info.alpha(fade * 0.9)).a11y_hidden());
+    }
+    layers
 }
 
 #[cfg(test)]

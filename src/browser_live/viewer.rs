@@ -8,6 +8,27 @@ use super::{mach_pipe::{MachReceiver, Surfaces}, protocol::{self, EngineMsg, Hos
 
 static NEXT_SERVICE: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Clone, Debug, Default)]
+pub struct Activity {
+    /// `acting` (a recent action point) or `waiting` (the agent yields to the user).
+    pub state: String,
+    pub action: String,
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+    /// Wall-clock seconds, so the marker can fade.
+    pub at: f64,
+}
+
+impl Activity {
+    /// The ring's `(x, y, alpha)` at `now`, or None when it has faded.
+    pub fn marker(&self, now: f64) -> Option<(f32, f32, f32)> {
+        if self.state != "acting" { return None; }
+        let (x, y) = (self.x?, self.y?);
+        let age = (now - self.at).max(0.0);
+        (age < 6.0).then(|| (x, y, (1.0 - age / 6.0) as f32))
+    }
+}
+
 #[derive(Default)]
 pub struct Viewer {
     pub waker: Option<Waker>,
@@ -21,7 +42,7 @@ pub struct Viewer {
     sizes: HashMap<u64, (f32, f32, f32)>,
     first_frames: Vec<u64>,
     pub focused: Option<String>,
-    pending_input: HashMap<String, Vec<HostMsg<'static>>>,
+    activity: HashMap<String, Activity>,
 }
 
 impl Viewer {
@@ -67,31 +88,49 @@ impl Viewer {
         self.sizes.clear();
         self.first_frames.clear();
         self.focused = None;
-        self.pending_input.clear();
+        self.activity.clear();
+    }
+
+    pub fn activity(&self, id: &str) -> Option<&Activity> { self.activity.get(id) }
+
+    /// Fold a `browser.activity` event: `waiting` shows the yield pill, `acting` shows the agent's click/type
+    /// point (viewport CSS px when Core knew it), and `idle` clears the pill.
+    pub fn activity_event(&mut self, data: &serde_json::Value) {
+        let Some(id) = data.get("target").and_then(serde_json::Value::as_str) else { return };
+        match data.get("state").and_then(serde_json::Value::as_str) {
+            Some("idle") => {
+                if self.activity.get(id).is_some_and(|activity| activity.state == "waiting") {
+                    self.activity.remove(id);
+                }
+            }
+            Some(state @ ("waiting" | "acting")) => {
+                let x = data.get("x").and_then(serde_json::Value::as_f64).map(|v| v as f32);
+                let y = data.get("y").and_then(serde_json::Value::as_f64).map(|v| v as f32);
+                self.activity.insert(id.to_owned(), Activity {
+                    state: state.to_owned(),
+                    action: data.get("action").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+                    x,
+                    y,
+                    at: data.get("at").and_then(serde_json::Value::as_f64).unwrap_or_else(crate::fmt::now),
+                });
+            }
+            _ => {}
+        }
     }
 }
 
-/// Keep input ordered behind Core's ownership transfer, including releases arriving in flight.
-pub fn input(s: &mut State, id: &str, msg: HostMsg<'static>, takes_control: bool) {
-    if let Some(queue) = s.live_browser.pending_input.get_mut(id) { queue.push(msg); return; }
+/// Forward input at once: the user and the agent share the page, and Core soft-yields the agent around recent
+/// user input. Nothing is queued, so a tab that goes away can never flush old input into the engine later.
+pub fn input(s: &mut State, id: &str, msg: HostMsg<'static>, _takes_control: bool) {
     crate::browser_comment::report_input(s, id);
-    let agent = s.resources.tabs.iter().find(|tab| tab.id == id).is_some_and(|tab| tab.controller == "agent");
-    if !agent { s.live_browser.send(&msg); return; }
-    if !takes_control { return; }
-    s.live_browser.pending_input.insert(id.to_owned(), vec![msg]);
-    let id = id.to_owned();
-    let path = format!("/api/browser/tabs/{}/control", crate::panes::encode(&id));
-    net::send(&s.handle, "POST", path, Some(serde_json::json!({"action":"take"})), move |s: &mut State, result, _| {
-        let Some(queued) = s.live_browser.pending_input.remove(&id) else { return };
-        match result {
-            Ok(_) => {
-                if let Some(tab) = s.resources.tabs.iter_mut().find(|tab| tab.id == id) { tab.controller = "user".into(); }
-                for msg in queued { s.live_browser.send(&msg); }
-                s.model.bump();
-            }
-            Err(error) => { s.notice = Some(format!("Could not take browser control: {error}")); }
-        }
-    });
+    s.live_browser.send(&msg);
+}
+
+/// Fold a `browser.activity` event into the live viewer: `waiting` shows the yield pill, `acting` shows the
+/// agent's click/type point (viewport CSS px when Core knew it), and `idle` clears the pill.
+pub fn apply_activity(s: &mut State, data: &serde_json::Value) {
+    s.live_browser.activity_event(data);
+    s.model.bump();
 }
 
 pub fn poll(s: &mut State, tx: &mut rune::Tx, pane_ids: &[String]) -> bool {
@@ -206,5 +245,24 @@ mod tests {
         assert_eq!(viewer.sizes.len(), 1);
         assert_eq!(server.join().unwrap(), serde_json::json!({"type":"resize","tab_id":7,"width_pt":400.0,"height_pt":300.0,"scale":2.0}));
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn activity_events_show_the_point_and_yield_pill_and_fade() {
+        let mut viewer = Viewer::default();
+        viewer.activity_event(&serde_json::json!({
+            "target": "tab", "state": "acting", "action": "click", "x": 40.0, "y": 60.0, "at": 100.0
+        }));
+        let activity = viewer.activity("tab").unwrap();
+        assert_eq!((activity.state.as_str(), activity.action.as_str()), ("acting", "click"));
+        let (x, y, alpha) = activity.marker(100.0).unwrap();
+        assert_eq!((x, y, alpha), (40.0, 60.0, 1.0));
+        assert!(activity.marker(104.0).unwrap().2 < 0.4);
+        assert!(activity.marker(106.0).is_none());
+
+        viewer.activity_event(&serde_json::json!({"target": "tab", "state": "waiting"}));
+        assert_eq!(viewer.activity("tab").unwrap().state, "waiting");
+        viewer.activity_event(&serde_json::json!({"target": "tab", "state": "idle"}));
+        assert!(viewer.activity("tab").is_none());
     }
 }

@@ -98,15 +98,6 @@ fn controls(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &To
             bar = bar.child(button("Hide", format!("browser-pane-hide-{id}"), !busy, t, browser_ui::hide_window));
         }
         }
-        if tab.user_has_control() {
-            let back_id = id.to_owned();
-            bar = bar.child(button("Hand back", format!("browser-pane-handback-{id}"), !busy, t,
-                move |s| browser_ui::hand_back(s, back_id.clone())));
-        } else {
-            let take_id = id.to_owned();
-            bar = bar.child(button("Take control", format!("browser-pane-take-{id}"), (live || (!headless && !stopped)) && !busy, t,
-                move |s| browser_ui::take_control(s, take_id.clone())));
-        }
     }
     if chrome {
         let front_id = id.to_owned();
@@ -152,17 +143,10 @@ pub fn view(s: &State, id: &str, _k: &Kit, t: &Tokens, _dark: bool) -> El {
     let title = tab.label();
     let url = if tab.url.trim().is_empty() { String::new() } else { tab.url.clone() };
     let browser = tab.browser_label();
-    let control = match tab.controller.as_str() {
-        "user" => "You have control",
-        "agent" => "The agent has control",
-        _ => "",
-    };
     let mut header = col().key("browser-pane-header").w_full().px(16.0).pt(12.0).gap(2.0);
     header = header.child(row().w_full().gap(10.0).center_y()
         .child(text(title).font(BASE_MED).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
-        .child(text(browser.to_owned()).font(META).color(if tab.browser == "chrome" { t.warning } else { t.muted }))
-        .child(text(if control.is_empty() { String::new() } else { format!("· {control}") }).font(META)
-            .color(if tab.user_has_control() { t.info } else { t.muted })));
+        .child(text(browser.to_owned()).font(META).color(if tab.browser == "chrome" { t.warning } else { t.muted })));
     if !url.is_empty() {
         header = header.child(text(url).font(MONO).color(t.muted).truncate_middle());
     }
@@ -198,18 +182,18 @@ mod tests {
     use super::*;
     use crate::resources::BrowserTab;
 
-    fn tab(browser: &str, controller: &str) -> BrowserTab {
+    fn tab(browser: &str) -> BrowserTab {
         BrowserTab {
             id: "t1".into(), session: "s1".into(), browser: browser.into(), title: "Example".into(),
-            url: "https://example.com".into(), mode: "own".into(), controller: controller.into(),
+            url: "https://example.com".into(), mode: "own".into(),
         }
     }
 
     #[test]
     fn titles_fall_back_from_title_to_url_to_id() {
-        assert_eq!(title_for(Some(&tab("nexus", "agent"))), "Example");
+        assert_eq!(title_for(Some(&tab("nexus"))), "Example");
         assert_eq!(title_for(None), "Browser");
-        let mut empty = tab("nexus", "agent");
+        let mut empty = tab("nexus");
         empty.title = String::new();
         empty.url = "https://x.test/".into();
         assert_eq!(title_for(Some(&empty)), "https://x.test/");
@@ -219,9 +203,7 @@ mod tests {
     fn window_and_control_wording_matches_the_chip() {
         assert!(window_label(Some(BrowserWindowState::Headless), false).contains("headless"));
         assert_eq!(window_label(Some(BrowserWindowState::Headless), true), "Nexus browser: live in this pane");
-        assert!(tab("nexus", "user").user_has_control());
-        assert!(!tab("nexus", "agent").user_has_control());
-        assert_eq!(tab("chrome", "").browser_label(), "your Chrome");
+        assert_eq!(tab("chrome").browser_label(), "your Chrome");
     }
 
     #[test]

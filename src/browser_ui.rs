@@ -44,8 +44,6 @@ pub enum BusyAction {
     Show,
     Hide,
     Front,
-    Take,
-    HandBack,
 }
 
 #[derive(Default)]
@@ -127,6 +125,10 @@ pub fn apply_event(s: &mut State, ty: &str, owner: Option<&str>, data: &Value) {
             }
         }
         "browser.window" => receive_window(s, data),
+        "browser.activity" => {
+            #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+            crate::browser_live::viewer::apply_activity(s, data);
+        }
         "session.deleted" => {
             if let Some(id) = data.get("id").and_then(Value::as_str).or(owner) {
                 s.browser.sessions.remove(id);
@@ -180,67 +182,6 @@ pub fn bring_front(s: &mut State, tab_id: String) {
             if let Err(e) = r {
                 s.notice = Some(e);
             }
-        },
-    );
-}
-
-pub fn take_control(s: &mut State, tab_id: String) {
-    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
-    if s.live_browser.surface(&tab_id).is_some() {
-        if s.browser.busy.is_some() { return; }
-        s.browser.busy = Some(BusyAction::Take);
-        net::send(&s.handle, "POST", format!("/api/browser/tabs/{}/control", crate::panes::encode(&tab_id)),
-            Some(json!({ "action": "take" })), |s: &mut State, r, _| {
-                s.browser.busy = None;
-                if let Err(e) = r { s.notice = Some(e); }
-                crate::resources::load(s);
-            });
-        return;
-    }
-    if s.browser.busy.is_some() {
-        return;
-    }
-    s.browser.busy = Some(BusyAction::Take);
-    let body = json!({ "tab": tab_id });
-    net::send(&s.handle, "POST", "/api/browser/show", Some(body), move |s: &mut State, r, _| {
-        refresh_window(s);
-        if let Err(e) = r {
-            s.browser.busy = None;
-            s.notice = Some(e);
-            return;
-        }
-        net::send(
-            &s.handle,
-            "POST",
-            format!("/api/browser/tabs/{}/control", crate::panes::encode(&tab_id)),
-            Some(json!({ "action": "take" })),
-            |s: &mut State, r, _| {
-                s.browser.busy = None;
-                if let Err(e) = r {
-                    s.notice = Some(e);
-                }
-                crate::resources::load(s);
-            },
-        );
-    });
-}
-
-pub fn hand_back(s: &mut State, tab_id: String) {
-    if s.browser.busy.is_some() {
-        return;
-    }
-    s.browser.busy = Some(BusyAction::HandBack);
-    net::send(
-        &s.handle,
-        "POST",
-        format!("/api/browser/tabs/{}/control", crate::panes::encode(&tab_id)),
-        Some(json!({ "action": "release" })),
-        |s: &mut State, r, _| {
-            s.browser.busy = None;
-            if let Err(e) = r {
-                s.notice = Some(e);
-            }
-            crate::resources::load(s);
         },
     );
 }
@@ -323,8 +264,6 @@ pub fn chip(s: &State, t: &Tokens, window_w: f32) -> Option<El> {
     let tabs: Vec<&BrowserTab> = s.resources.tabs.iter().filter(|tab| tab.session == sid).collect();
     let nexus_tab = tabs.iter().rev().find(|tab| tab.browser == "nexus").copied();
     let chrome_tab = tabs.iter().rev().find(|tab| tab.browser == "chrome").copied();
-    let controlled_tab = tabs.iter().rev().find(|tab| tab.browser == "nexus" && tab.controller == "user").copied();
-    let controlled = controlled_tab.is_some();
 
     let remote_note = core_host_elsewhere()
         .map(|h| format!(" It opens on Core's machine ({h})."))
@@ -336,35 +275,14 @@ pub fn chip(s: &State, t: &Tokens, window_w: f32) -> Option<El> {
         _ => None,
     };
     let chrome_reason = if chrome_tab.is_some() { None } else { Some("No Chrome tab is open for this session") };
-    let take_reason = nexus_reason.or_else(|| {
-        if nexus_tab.is_some() { None } else { Some("No Nexus tab is open for this session") }
-    });
     let busy = s.browser.busy;
 
     let mut r = row().key("browser-chip").center_y().gap(4.0).pr(4.0);
 
     if uses_nexus {
-        let (label, key, font, color) = if controlled {
-            ("You have control", "browser-chip-control", BASE_MED, t.info)
-        } else {
-            (if compact { "Nexus" } else { "Nexus browser" }, "browser-chip-nexus", BASE, t.muted)
-        };
-        r = r.child(text(label).font(font).color(color).key(key));
-
-        if let Some(ctab) = controlled_tab {
-            let tid = ctab.id.clone();
-            let label = if busy == Some(BusyAction::HandBack) { "Handing back…" } else { "Hand back" };
-            r = r.child(chip_button(
-                "browser-chip-handback",
-                label.into(),
-                "Hand the browser back".into(),
-                format!("Hand back{remote_note}"),
-                t.info,
-                busy.is_some(),
-                t,
-                move |s, _| hand_back(s, tid.clone()),
-            ));
-        } else {
+        r = r.child(text(if compact { "Nexus" } else { "Nexus browser" }).font(BASE).color(t.muted)
+            .key("browser-chip-nexus"));
+        {
             let show_label = if busy == Some(BusyAction::Show) {
                 "Showing…"
             } else if compact {
@@ -403,36 +321,6 @@ pub fn chip(s: &State, t: &Tokens, window_w: f32) -> Option<El> {
                 ));
             }
 
-            let take_label = if busy == Some(BusyAction::Take) {
-                "Taking…"
-            } else if compact {
-                "Control"
-            } else {
-                "Take control"
-            };
-            let take_a11y = match take_reason {
-                Some(why) => format!("Take control: {why}"),
-                None => "Take control".into(),
-            };
-            let take_tip = format!(
-                "{}{remote_note}",
-                take_reason.unwrap_or("Take control of the page (and show the browser)")
-            );
-            let take_tid = nexus_tab.map(|tab| tab.id.clone());
-            r = r.child(chip_button(
-                "browser-chip-take",
-                take_label.into(),
-                take_a11y,
-                take_tip,
-                t.muted,
-                take_reason.is_some() || busy.is_some(),
-                t,
-                move |s, _| {
-                    if let Some(id) = take_tid.clone() {
-                        take_control(s, id);
-                    }
-                },
-            ));
         }
         // Rune's tab pane: NSH reserves the browser tab kind but has no pane to open; this is the way in.
         if let Some(tab) = nexus_tab {

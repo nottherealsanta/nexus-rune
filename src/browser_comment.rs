@@ -10,7 +10,6 @@ use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use serde_json::{Value, json};
 
 use crate::app::State;
-use crate::browser_ui;
 use crate::net;
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META};
@@ -336,16 +335,15 @@ pub fn open_pin(s: &mut State, id: &str, n: u32) -> String {
     key
 }
 
-/// The user's real input in a controlled page feeds Core's idle timer. At most once a second, and
-/// only while the user holds control (Core ignores it otherwise).
+/// The user's real input in an owned page feeds Core's soft yield. At most once a second.
 pub fn report_input(s: &mut State, id: &str) {
-    if !s.resources.tabs.iter().any(|tab| tab.id == id && tab.user_has_control()) { return; }
+    if !s.resources.tabs.iter().any(|tab| tab.id == id) { return; }
     let now = crate::fmt::now();
     let t = s.browser_comment.tab_mut(id);
     if now - t.last_input < 1.0 { return; }
     t.last_input = now;
-    net::send(&s.handle, "POST", format!("/api/browser/tabs/{}/control", crate::panes::encode(id)),
-        Some(json!({"action": "input"})), |_, _, _| {});
+    net::send(&s.handle, "POST", format!("/api/browser/tabs/{}/input", crate::panes::encode(id)),
+        Some(json!({})), |_, _, _| {});
 }
 
 /// Save the active pin's draft and close its editor, staying in pick mode for the next pin.
@@ -635,14 +633,12 @@ fn small_button(label: &'static str, key: String, enabled: bool, t: &Tokens,
 
 fn bar(s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
     let region = s.resources.tabs.iter().find(|x| x.id == id);
-    let user = region.is_some_and(|x| x.user_has_control());
     let working = region.is_some_and(|x| s.model.busy(&x.session));
     let inspecting = tab.mode != Mode::Off;
     let status = if inspecting { "Click an element or drag a region".to_owned() }
-        else if user { "You're in control".to_owned() }
         else if working { "Nexus agent · working".to_owned() }
         else { "Nexus agent · idle".to_owned() };
-    let dot = if inspecting { t.info } else if user { t.warning } else if working { t.info } else { t.faint };
+    let dot = if inspecting || working { t.info } else { t.faint };
     let mut bar = row().key("browser-comment-bar").h(32.0).gap(8.0).center_y().px(10.0).radius(8.0)
         .fill(t.raised).border(1.0, t.border_strong)
         .child(el().w(6.0).h(6.0).radius(3.0).fill(dot).a11y_hidden())
@@ -652,14 +648,6 @@ fn bar(s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
         bar = bar.child(small_button("Done", format!("browser-comment-done-{id}"), true, t,
             move |s, _| exit(s, &sid)));
     } else {
-        let sid = id.to_owned();
-        if user {
-            bar = bar.child(small_button("Hand back", format!("browser-comment-handback-{id}"), true, t,
-                move |s, _| browser_ui::hand_back(s, sid.clone())));
-        } else {
-            bar = bar.child(small_button("Take control", format!("browser-comment-take-{id}"), true, t,
-                move |s, _| browser_ui::take_control(s, sid.clone())));
-        }
         let comment_id = id.to_owned();
         bar = bar.child(small_button("Comment", format!("browser-comment-element-{id}"), true, t,
             move |s, _| toggle_mode(s, &comment_id, Mode::Element)));

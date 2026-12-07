@@ -22,8 +22,6 @@ pub struct BrowserTab {
     pub title: String,
     pub url: String,
     pub mode: String,
-    /// `agent` or `user` for a Nexus tab (plan 62.6), empty when unknown.
-    pub controller: String,
 }
 
 impl BrowserTab {
@@ -35,7 +33,6 @@ impl BrowserTab {
     pub fn browser_label(&self) -> &'static str {
         if self.mode == "chrome" || self.browser == "chrome" { "your Chrome" } else { "Nexus browser" }
     }
-    pub fn user_has_control(&self) -> bool { self.controller == "user" }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,7 +95,6 @@ pub fn parse_tabs(v: &Value) -> Vec<BrowserTab> {
             title: text(t, "title"),
             url: text(t, "url"),
             mode: text(t, "mode"),
-            controller: t.pointer("/control/controller").and_then(Value::as_str).unwrap_or_default().to_owned(),
         })
     }).collect()
 }
@@ -378,19 +374,18 @@ mod tests {
 
     fn tabs() -> Value {
         json!({"tabs":[
-            {"id":"t1","session":"s1","browser":"nexus","mode":"own","title":"Example","url":"https://example.com","control":{"controller":"agent","since":null}},
+            {"id":"t1","session":"s1","browser":"nexus","mode":"own","title":"Example","url":"https://example.com"},
             {"id":"t2","session":"s2","browser":"chrome","mode":"chrome","title":"","url":"https://chrome.test/","control":null},
             {"session":"s3","url":"https://no-id.test/"}
         ]})
     }
 
     #[test]
-    fn tabs_parse_titles_urls_browsers_and_control() {
+    fn tabs_parse_titles_urls_and_browsers() {
         let t = parse_tabs(&tabs());
         assert_eq!(t.len(), 2, "a tab without an id is skipped");
         assert_eq!(t[0].label(), "Example");
         assert_eq!(t[0].browser_label(), "Nexus browser");
-        assert!(!t[0].user_has_control());
         assert_eq!(t[1].label(), "https://chrome.test/");
         assert_eq!(t[1].browser_label(), "your Chrome");
         assert_eq!(parse_tabs(&json!({})).len(), 0);

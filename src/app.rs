@@ -716,7 +716,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             } else if ty == "browser.install" {
                 crate::settings::refresh_status(s, ty);
             }
-            if matches!(ty, "code.cell" | "kernel.deleted" | "bash.started" | "bash.finished" | "browser.tabs" | "browser.control") {
+            if matches!(ty, "code.cell" | "kernel.deleted" | "bash.started" | "bash.finished" | "browser.tabs") {
                 crate::resources::load(s);
             }
             crate::browser_ui::apply_event(s, ty, owner, v.get("data").unwrap_or(&Value::Null));

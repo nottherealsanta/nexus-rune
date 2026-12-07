@@ -190,7 +190,6 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .role("button").label(format!("Browser tab {}", tab.label()))
             .child(text(tab.label()).font(BASE).color(t.text).truncate().shrink().min_w(0.0).grow(1.0))
             .child(text(tab.browser_label()).font(META).color(t.muted))
-            .child(text(if tab.user_has_control() { "You have control" } else { "" }).font(META).color(t.info))
             .child(action("Front", t).key(format!("resource-tab-front-{fid}")).on_press(move |s: &mut State| resources::front(s, &fid)))
             .child(action("Close", t).key(format!("resource-tab-close-{cid}")).on_press(move |s: &mut State| resources::close_tab(s, &cid)))
             .on_press(move |s: &mut State| { s.resources.selected = index; resources::toggle_expanded(s, index); });
