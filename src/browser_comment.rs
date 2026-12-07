@@ -50,10 +50,16 @@ pub struct Pin {
     pub html: String,
     pub region: bool,
     pub comment: String,
+    pub kind: String,
+    pub elements: Vec<Value>,
+    pub text: String,
+    pub rects: Vec<Value>,
 }
 
 impl Pin {
     fn label(&self) -> String {
+        if self.kind == "group" { return format!("{} elements", self.elements.len()); }
+        if self.kind == "text" { return "Text".to_owned(); }
         if self.region { return "Region".to_owned(); }
         if self.name.is_empty() { return if self.role.is_empty() { "element".to_owned() } else { self.role.clone() }; }
         format!("{} · {}", if self.role.is_empty() { "element" } else { &self.role }, self.name)
@@ -92,6 +98,7 @@ pub struct TabComments {
     hover_at: f64,
     hover_serial: u64,
     pointer_down: Option<(f32, f32)>,
+    drag_to: Option<(f32, f32)>,
     voice: Option<VoiceNote>,
     pub voice_status: Option<String>,
     space: Option<SpaceHold>,
@@ -160,7 +167,7 @@ pub fn popover_position(pin: &Pin, surface: (f32, f32), size: (f32, f32)) -> (f3
 /// The `POST …/comment` body: every pin passes its received fields through unchanged, plus its
 /// final comment text.
 pub fn payload(pins: &[Pin]) -> Value {
-    json!({"pins": pins.iter().map(|pin| json!({
+    json!({"pins": pins.iter().map(|pin| { let mut value = json!({
         "n": pin.n,
         "x": pin.x, "y": pin.y, "w": pin.w, "h": pin.h,
         "selector": pin.selector,
@@ -169,7 +176,12 @@ pub fn payload(pins: &[Pin]) -> Value {
         "html": pin.html,
         "region": pin.region,
         "comment": pin.comment,
-    })).collect::<Vec<_>>()})
+    });
+        if !pin.kind.is_empty() { value["kind"] = json!(pin.kind); }
+        if pin.kind == "group" { value["elements"] = json!(pin.elements); }
+        if pin.kind == "text" { value["text"] = json!(pin.text); }
+        value
+    }).collect::<Vec<_>>()})
 }
 
 #[cfg(any(test, not(any(target_arch = "wasm32", target_os = "ios"))))]
@@ -189,6 +201,8 @@ fn parse_pin(value: &Value) -> Option<Pin> {
         n: num, x: f("x"), y: f("y"), w: f("w"), h: f("h"),
         selector: s("selector"), role: s("role"), name: s("name"), html: s("html"),
         region: value.get("region").and_then(Value::as_bool).unwrap_or(false), comment: String::new(),
+        kind: s("kind"), elements: value.get("elements").and_then(Value::as_array).cloned().unwrap_or_default(),
+        text: s("text"), rects: value.get("rects").and_then(Value::as_array).cloned().unwrap_or_default(),
     })
 }
 
@@ -279,7 +293,52 @@ fn reset_local(t: &mut TabComments) {
     t.popover = TextEdit::new("");
     t.hover = None;
     t.pointer_down = None;
+    t.drag_to = None;
     t.hover_serial = t.hover_serial.wrapping_add(1);
+}
+
+fn drag_rect(a: (f32, f32), b: (f32, f32)) -> Option<[f32; 4]> {
+    if (a.0 - b.0).hypot(a.1 - b.1) <= 6.0 { return None; }
+    Some([a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs()])
+}
+
+fn add_native_pin(s: &mut State, id: &str, mut value: Value, tx: &mut Tx) {
+    let t = s.browser_comment.tab_mut(id);
+    if t.mode == Mode::Off || t.pins.len() >= MAX_PINS { return; }
+    let n = t.pins.len() as u32 + 1;
+    value["n"] = json!(n);
+    let Some(pin) = parse_pin(&value) else { return };
+    save_active(t);
+    t.pins.push(pin);
+    t.active = Some(n);
+    t.popover = TextEdit::new("");
+    s.model.bump();
+    tx.focus(input_key(id), false);
+}
+
+fn rect_value(rect: [f32; 4], elements: Vec<Value>) -> Value {
+    let [x, y, w, h] = rect;
+    if elements.is_empty() { json!({"x":x,"y":y,"w":w,"h":h,"region":true}) }
+    else {
+        let f = |e: &Value, k: &str| e.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+        let left = elements.iter().map(|e| f(e, "x")).fold(f64::INFINITY, f64::min);
+        let top = elements.iter().map(|e| f(e, "y")).fold(f64::INFINITY, f64::min);
+        let right = elements.iter().map(|e| f(e, "x") + f(e, "w")).fold(f64::NEG_INFINITY, f64::max);
+        let bottom = elements.iter().map(|e| f(e, "y") + f(e, "h")).fold(f64::NEG_INFINITY, f64::max);
+        json!({"kind":"group","x":left,"y":top,"w":right-left,"h":bottom-top,"elements":elements})
+    }
+}
+
+fn rect_pin(s: &mut State, id: &str, rect: [f32; 4]) {
+    let owner = id.to_owned();
+    let [x, y, w, h] = rect;
+    net::send(&s.handle, "POST", format!("/api/browser/tabs/{}/hit-test/rect", crate::panes::encode(id)),
+        Some(json!({"x":x,"y":y,"w":w,"h":h})), move |s: &mut State, result, tx| {
+            match result {
+                Ok(value) => add_native_pin(s, &owner, rect_value(rect, value["elements"].as_array().cloned().unwrap_or_default()), tx),
+                Err(error) => { s.notice = Some(format!("Could not inspect area: {error}")); s.model.bump(); }
+            }
+        });
 }
 
 fn point_pin(s: &mut State, id: &str, x: f32, y: f32) {
@@ -770,14 +829,18 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
             .on_pointer_move_local(move |s: &mut State, p: PointerEvent, _| hover(s, &hover_id, p.x, p.y))
             .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
                 match d.phase {
-                    rune::Phase::Down => s.browser_comment.tab_mut(&drag_id).pointer_down = Some((d.x, d.y)),
+                    rune::Phase::Down => { let tab = s.browser_comment.tab_mut(&drag_id); tab.pointer_down = Some((d.x, d.y)); tab.drag_to = Some((d.x, d.y)); }
                     rune::Phase::Up => {
-                        let start = s.browser_comment.tab_mut(&drag_id).pointer_down.take();
-                        if start.is_some_and(|(x, y)| (x - d.x).hypot(y - d.y) < 4.0) {
-                            point_pin(s, &drag_id, d.x, d.y);
+                        let tab = s.browser_comment.tab_mut(&drag_id);
+                        let start = tab.pointer_down.take();
+                        tab.drag_to = None;
+                        if let Some(start) = start {
+                            if let Some(rect) = drag_rect(start, (d.x, d.y)) { rect_pin(s, &drag_id, rect); }
+                            else { point_pin(s, &drag_id, d.x, d.y); }
                         }
+                        s.model.bump();
                     }
-                    rune::Phase::Move => {}
+                    rune::Phase::Move => { s.browser_comment.tab_mut(&drag_id).drag_to = Some((d.x, d.y)); s.model.bump(); }
                 }
             })
             .on_secondary_press_local(|_: &mut State, _: PointerEvent, _| {})
@@ -785,6 +848,10 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
             .on_key(|_: &mut State, _: &KeyEvent, _| true)
             .on_key_up(|_: &mut State, _: &KeyEvent, _| true);
         layer = layer.child(input);
+        if let (Some(start), Some(end)) = (tab.pointer_down, tab.drag_to)
+            && let Some([x, y, w, h]) = drag_rect(start, end) {
+            layer = layer.child(el().absolute(x, y).w(w).h(h).border(2.0, t.info));
+        }
         if let Some(element) = &tab.hover {
             let f = |k: &str| element.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
             let label = element.get("tag").and_then(Value::as_str).unwrap_or("element");
@@ -797,6 +864,13 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
     layer = layer.child(bar(s, id, tab, t));
     if tab.mode == Mode::Off { return layer; }
     for pin in &tab.pins {
+        if pin.kind == "group" {
+            layer = layer.child(el().absolute(pin.x, pin.y).w(pin.w.max(1.0)).h(pin.h.max(1.0)).border(1.0, t.info));
+            for element in &pin.elements {
+                let f = |k: &str| element.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                layer = layer.child(el().absolute(f("x"), f("y")).w(f("w").max(1.0)).h(f("h").max(1.0)).border(1.0, t.info).opacity(0.45));
+            }
+        }
         layer = layer.child(pin_box(id, pin, tab.active == Some(pin.n), tab.surface, t));
     }
     if let Some(active) = tab.active
@@ -830,7 +904,8 @@ mod tests {
 
     fn pin(n: u32, x: f32, y: f32, w: f32, h: f32, comment: &str) -> Pin {
         Pin { n, x, y, w, h, selector: format!("#p{n}"), role: "button".into(), name: "Go".into(),
-              html: "<button>Go</button>".into(), region: false, comment: comment.into() }
+              html: "<button>Go</button>".into(), region: false, comment: comment.into(),
+              kind: String::new(), elements: vec![], text: String::new(), rects: vec![] }
     }
 
     #[test]
