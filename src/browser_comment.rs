@@ -88,6 +88,8 @@ struct VoiceNote {
 #[derive(Default)]
 pub struct TabComments {
     pub mode: Mode,
+    pub expanded: bool,
+    pub paused: bool,
     pub pins: Vec<Pin>,
     pub active: Option<u32>,
     pub popover: TextEdit,
@@ -562,10 +564,16 @@ fn stack_or_send(s: &mut State, id: &str, stack_current: bool) {
 /// Esc: cancel voice, close the popover and leave pick mode. True when the comment UI owned it.
 pub fn escape(s: &mut State) -> bool {
     let ids: Vec<String> = s.browser_comment.tabs.iter()
-        .filter(|(_, t)| t.mode != Mode::Off || t.active.is_some() || t.voice.is_some() || t.space.is_some())
+        .filter(|(_, t)| t.expanded || t.mode != Mode::Off || t.active.is_some() || t.voice.is_some() || t.space.is_some())
         .map(|(id, _)| id.clone()).collect();
     let Some(id) = ids.first().cloned() else { return false };
+    if s.browser_comment.tabs.get(&id).is_some_and(|t| t.mode == Mode::Off && t.active.is_none() && t.voice.is_none() && t.space.is_none()) {
+        s.browser_comment.tab_mut(&id).expanded = false;
+        s.model.bump();
+        return true;
+    }
     if let Some(t) = s.browser_comment.tabs.get_mut(&id) {
+        t.expanded = false;
         cancel_voice(t);
         reset_local(t);
     }
@@ -801,32 +809,11 @@ fn small_button(label: &'static str, key: String, enabled: bool, t: &Tokens,
     b.child(text(label).font(META).color(color))
 }
 
+#[path = "browser_comment_bar.rs"]
+pub(crate) mod browser_comment_bar;
+
 fn bar(s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
-    let region = s.resources.tabs.iter().find(|x| x.id == id);
-    let working = region.is_some_and(|x| s.model.busy(&x.session));
-    let inspecting = tab.mode != Mode::Off;
-    let status = if inspecting { "Click an element or drag a region".to_owned() }
-        else if working { "Nexus agent · working".to_owned() }
-        else { "Nexus agent · idle".to_owned() };
-    let dot = if inspecting || working { t.info } else { t.faint };
-    let mut bar = row().key("browser-comment-bar").h(32.0).gap(8.0).center_y().px(10.0).radius(8.0)
-        .fill(t.raised).border(1.0, t.border_strong)
-        .child(el().w(6.0).h(6.0).radius(3.0).fill(dot).a11y_hidden())
-        .child(text(status.clone()).font(META).color(if inspecting { t.text } else { t.secondary }));
-    if inspecting {
-        let sid = id.to_owned();
-        bar = bar.child(small_button("Done", format!("browser-comment-done-{id}"), true, t,
-            move |s, _| exit(s, &sid)));
-    } else {
-        let comment_id = id.to_owned();
-        bar = bar.child(small_button("Comment", format!("browser-comment-element-{id}"), true, t,
-            move |s, tx| { toggle_mode(s, &comment_id, Mode::Element); tx.focus("browser-comment-input-layer", false); }));
-        let region_id = id.to_owned();
-        bar = bar.child(small_button("Region", format!("browser-comment-region-{id}"), true, t,
-            move |s, tx| { toggle_mode(s, &region_id, Mode::Region); tx.focus("browser-comment-input-layer", false); }));
-        bar = bar.child(text("Esc closes").font(META).color(t.faint));
-    }
-    col().key("browser-comment-bar-wrap").absolute(0.0, BAR_TOP).w_full().items_center().child(bar)
+    browser_comment_bar::bar(s, id, tab, t)
 }
 
 /// The page draws the pin box and its numbered badge (Core's injected picker); Rune only lays an invisible

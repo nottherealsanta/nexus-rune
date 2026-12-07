@@ -113,7 +113,14 @@ pub fn start() {
     let app = app.on_key_capture(app::on_key_capture)
         .on_modifiers(crate::browser_comment::modifiers)
         .on_quit_request(crate::recorder_ui::quit_request)
-        .init(move || app::State::new(init)).on_ready(move |_| handle.update(|s, tx| { tx.instant(); app::start(s); }));
+        .init(move || {
+            let mut state = app::State::new(init);
+            #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+            if let Ok(fixture) = std::env::var("NEXUS_RUNE_COMMENT_BAR_TEST") {
+                browser_comment::browser_comment_bar::init_fixture(&mut state, &fixture);
+            }
+            state
+        }).on_ready(move |_| handle.update(|s, tx| { tx.instant(); app::start(s); }));
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     let app = app.on_ime(crate::browser_live::surface::ime);
     #[cfg(not(target_arch = "wasm32"))]
@@ -131,7 +138,13 @@ fn view(s: &app::State, cx: &mut rune::Cx<app::State>) -> rune::El {
     app::view(s, cx)
 }
 #[cfg(not(target_os = "ios"))]
-use app::view;
+fn view(s: &app::State, cx: &mut rune::Cx<app::State>) -> rune::El {
+    #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+    if let Ok(fixture) = std::env::var("NEXUS_RUNE_COMMENT_BAR_TEST") {
+        return browser_comment::browser_comment_bar::fixture(s, cx, &fixture);
+    }
+    app::view(s, cx)
+}
 
 #[cfg(target_os = "ios")]
 fn poll(s: &mut app::State, clock: f64, tx: &mut rune::Tx) -> bool {
