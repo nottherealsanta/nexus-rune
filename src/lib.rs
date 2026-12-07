@@ -20,6 +20,7 @@ pub mod entry_list;
 pub mod settings;
 pub mod splash;
 pub mod fmt;
+mod fonts;
 pub mod git_actions;
 pub mod icons;
 pub mod image_edit;
@@ -80,6 +81,8 @@ pub fn start() {
         on_key: Some(app::on_key),
         poll: Some(poll),
         min_size: Some((360.0, 480.0)),
+        fonts: fonts::FONTS,
+        families: (fonts::SANS, fonts::MONO),
         setup: Some(|s, waker| { s.image_cache = Some(rune::ImageCache::new(waker)); }),
         ..AppSpec::new("Nexus", (1440.0, 900.0), || unreachable!(), view)
     };
