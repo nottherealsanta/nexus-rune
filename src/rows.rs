@@ -54,15 +54,11 @@ pub enum Tone { Error, Warning, Info }
 pub enum ChildState { Running, Waiting, Done, Failed, Idle }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct PasteChip {
-    pub marker: String,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct InlineSegment {
     pub text: String,
     pub label: Option<String>,
+    /// A collapsed paste: `label` is its bracketed marker and `text` the full content.
+    pub paste: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,7 +75,7 @@ pub struct SubagentNotice {
 #[derive(Debug)]
 pub enum Row<'a> {
     /// A user message. `turn` is its turn's fold key; `folded` carries the folded row's summary.
-    User { key: &'a str, text: String, pasted: Vec<PasteChip>, inline: Vec<InlineSegment>, images: Vec<ImagePart>, meta: String, turn: String, folded: Option<String> },
+    User { key: &'a str, text: String, inline: Vec<InlineSegment>, images: Vec<ImagePart>, meta: String, turn: String, folded: Option<String> },
     Notice { key: &'a str, text: &'a str, subagent: Option<SubagentNotice> },
     Text { key: String, text: &'a str, live: bool },
     Thought(Thought<'a>),
@@ -200,31 +196,32 @@ fn is_image_placeholder(p: &Part, next: Option<&Part>, labelled: bool) -> bool {
 
 /// A user message's text, its collapsed pastes (with full text for opening), and inline segments
 /// (plain text or labelled collapsed chips such as browser pins/regions).
-fn user_parts(m: &Message) -> (String, Vec<PasteChip>, Vec<InlineSegment>) {
+fn user_parts(m: &Message) -> (String, Vec<InlineSegment>) {
     let labelled = m.parts.iter().any(|p| matches!(p, Part::Text { collapsed: true, label: Some(_), .. }));
     let mut text = String::new();
-    let mut chips = Vec::new();
     let mut inline: Vec<InlineSegment> = Vec::new();
     for (i, p) in m.parts.iter().enumerate() {
         match p {
             Part::Text { text: t, collapsed: true, label: None } => {
-                chips.push(PasteChip { marker: crate::compose::paste_label(t), text: t.clone() });
+                let marker = crate::compose::paste_label(t);
+                text.push_str(&marker);
+                inline.push(InlineSegment { text: t.clone(), label: Some(marker), paste: true });
             }
             Part::Text { text: t, collapsed: true, label: Some(lbl) } => {
                 text.push('[');
                 text.push_str(lbl);
                 text.push(']');
-                inline.push(InlineSegment { text: t.clone(), label: Some(lbl.clone()) });
+                inline.push(InlineSegment { text: t.clone(), label: Some(lbl.clone()), paste: false });
             }
             Part::Text { text: t, .. } => {
                 if is_image_placeholder(p, m.parts.get(i + 1), labelled) { continue; }
                 text.push_str(t);
-                inline.push(InlineSegment { text: t.clone(), label: None });
+                inline.push(InlineSegment { text: t.clone(), label: None, paste: false });
             }
             _ => {}
         }
     }
-    (text, chips, inline)
+    (text, inline)
 }
 
 fn user_text(m: &Message) -> String {
@@ -469,7 +466,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
         }
         match msg.role.as_str() {
             "user" => {
-                let (text, pasted, inline) = user_parts(msg);
+                let (text, inline) = user_parts(msg);
                 if msg.delivery.as_deref() == Some("handoff") {
                     // A continued session opens with its handoff summary inside the turn around it.
                     let (from, summary) = handoff_parts(&text);
@@ -503,7 +500,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
                         format!("{} · {}", s.join(" · "), m.glyph)
                     }).unwrap_or_default());
                     let images = msg.parts.iter().filter_map(|p| match p { Part::Image { name, data_url, artifact, mime } => Some(ImagePart { name: name.clone(), data_url: data_url.clone(), artifact: artifact.clone(), mime: mime.clone() }), _ => None }).collect();
-                    flat.push(Row::User { key: &msg.id, text, pasted, inline, images, meta: meta.join(" · "), turn, folded: summary });
+                    flat.push(Row::User { key: &msg.id, text, inline, images, meta: meta.join(" · "), turn, folded: summary });
                 }
             }
             "assistant" if !hide => {
@@ -1173,14 +1170,14 @@ mod timeline_parity_tests {
         }));
         let v = m.view.as_ref().unwrap();
         let rows = build(&m, v, &|r| r.to_owned(), &HashSet::new(), "24h");
-        let Row::User { text, pasted, inline, .. } = &rows[0] else { panic!("{rows:?}") };
-        assert_eq!(text, "Look at [element: button]");
-        assert_eq!(pasted.len(), 1);
-        assert_eq!(pasted[0].text, "pasted-body-here");
-        assert!(pasted[0].marker.starts_with("[Pasted "));
-        assert_eq!(inline.len(), 2);
-        assert_eq!(inline[1].label.as_deref(), Some("element: button"));
-        assert_eq!(inline[1].text, "[element 1: button]");
+        let Row::User { text, inline, .. } = &rows[0] else { panic!("{rows:?}") };
+        assert_eq!(text, "Look at [Pasted ~4 tokens][element: button]");
+        assert_eq!(inline.len(), 3);
+        assert!(inline[1].paste);
+        assert_eq!(inline[1].text, "pasted-body-here");
+        assert_eq!(inline[1].label.as_deref(), Some("[Pasted ~4 tokens]"));
+        assert_eq!(inline[2].label.as_deref(), Some("element: button"));
+        assert_eq!(inline[2].text, "[element 1: button]");
     }
 
     #[test]

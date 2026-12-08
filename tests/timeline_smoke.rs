@@ -178,6 +178,20 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
             ],
             "messages_more": false, "turns": [], "starting": null
         }).to_string()),
+        ("paste-mid" | "paste-mid-light", "/api/session/s1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "parts": [
+                    {"type": "text", "text": "Please review ", "collapsed": false},
+                    {"type": "text", "text": "pasted payload line 1\npasted payload line 2", "collapsed": true},
+                    {"type": "text", "text": " and fix it", "collapsed": false}
+                ]},
+                {"id": "u2", "seq": 2, "role": "user", "created": 2.0, "parts": [
+                    {"type": "text", "text": "only paste body", "collapsed": true}
+                ]}
+            ],
+            "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
         ("user-only", "/api/session/s1/open") => Some(serde_json::json!({
             "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
             "messages": [
@@ -340,7 +354,7 @@ fn user_long_message_pastes_chips_and_image_preview_work() {
     assert!(r_paste.keyed("context-detail-text"), "paste dialog did not open: {:?}", r_paste.texts());
     assert!(r_paste.texts().iter().any(|t| t.contains("pasted payload line 1")), "{:?}", r_paste.texts());
 
-    let r_chip = run_client("user-chip", "user-only", "1280x800", Some(r#"[{"t":1.5,"type":"tap","key":"inline-chip-1"}]"#), "2.1", None);
+    let r_chip = run_client("user-chip", "user-only", "1280x800", Some(r#"[{"t":1.5,"type":"tap","key":"inline-chip-2"}]"#), "2.1", None);
     assert!(r_chip.keyed("context-detail-text"), "inline chip dialog did not open: {:?}", r_chip.texts());
     assert!(r_chip.texts().iter().any(|t| t.contains("[element 1: button.primary]")), "{:?}", r_chip.texts());
 
@@ -392,4 +406,21 @@ fn waiting_denied_duration_and_side_by_side_diff_render_and_snapshot() {
     assert!(diff_texts.iter().any(|t| t.contains("let old_value = 1;")));
     assert!(diff_texts.iter().any(|t| t.contains("let new_value = 2;")));
     assert!(diff_texts.contains(&"10") && diff_texts.contains(&"11") && diff_texts.contains(&"12"), "line numbers missing: {diff_texts:?}");
+}
+
+#[test]
+fn a_sent_paste_shows_inline_in_order_and_opens_its_full_text() {
+    let snap = snap_dir().join("paste-inline-light.png");
+    let r = run_client("paste-inline", "paste-mid-light", "1000x600", None, "2.0", Some(&snap));
+    let before = r.rect("user-text:u1:0");
+    let chip = r.rect("chip0");
+    let after = r.rect("user-text:u1:2");
+    let mid = |x: [f64; 4]| x[1] + x[3] / 2.0;
+    assert!(before[0] + before[2] <= chip[0] + 1.0 && chip[0] + chip[2] <= after[0] + 1.0, "not in order: {before:?} {chip:?} {after:?}");
+    assert!((mid(before) - mid(chip)).abs() < 14.0 && (mid(after) - mid(chip)).abs() < 14.0, "not on one line: {before:?} {chip:?} {after:?}");
+    assert!(r.texts().iter().any(|t| t.starts_with("[Pasted ~")), "{:?}", r.texts());
+
+    let open = run_client("paste-inline-open", "paste-mid", "1000x600", Some(r#"[{"t":1.5,"type":"tap","key":"chip0"}]"#), "2.1", None);
+    assert!(open.keyed("context-detail-text"), "dialog did not open: {:?}", open.texts());
+    assert!(open.texts().iter().any(|t| t.contains("pasted payload line 1")), "{:?}", open.texts());
 }

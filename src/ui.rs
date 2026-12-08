@@ -1227,7 +1227,7 @@ fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {
 
 fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
     match r {
-        Row::User { key, text: body, pasted, inline, images, meta, turn, folded, .. } => {
+        Row::User { key, text: body, inline, images, meta, turn, folded, .. } => {
             let fold_key = turn.clone();
             let cursor_fold = turn.clone();
             let toggle_fold = move |s: &mut State| { if !s.folded.remove(&fold_key) { s.folded.insert(fold_key.clone()); } };
@@ -1247,11 +1247,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                     crate::timeline_menu::Action::Fold(turn.clone())),
             ];
             if let Some(summary) = folded {
-                let line = if body.is_empty() {
-                    pasted.iter().map(|p| p.marker.as_str()).collect::<Vec<_>>().join(" ")
-                } else {
-                    fmt::first_line(body).to_owned()
-                };
+                let line = fmt::first_line(body).to_owned();
                 let focus = focus.clone();
                 let menu = menu_items.clone();
                 return col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0)
@@ -1268,31 +1264,29 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                         crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
                     });
             }
-            let has_labelled = inline.iter().any(|part| part.label.is_some());
+            let has_labelled = inline.iter().any(|part| part.label.is_some() && !part.paste);
+            let has_flow = inline.iter().any(|part| part.label.is_some());
             let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
             if !has_labelled && !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
-            if !pasted.is_empty() {
-                let mut chips = row().gap(6.0).flex_wrap();
-                for (i, c) in pasted.iter().enumerate() {
-                    let detail = c.text.clone();
-                    let marker = c.marker.clone();
-                    chips = chips.child(el().key(format!("chip{i}")).px(8.0).py(2.0).radius(3.0).fill(t.raised)
-                        .hover_fill(t.hover).role("button").label(format!("Open pasted text, {marker}"))
-                        .child(text(marker).font(MONO).color(t.text))
-                        .on_press(move |s: &mut State| {
-                            s.text_detail = Some(crate::app::TextDetail { title: "Pasted text".to_owned(), detail: detail.clone() });
-                        }));
-                }
-                content = content.child(chips);
-            }
             let big = body.len() > 4096 || body.split('\n').count() > 40;
             let full_key = format!("user:{key}");
             let full = s.toggled.contains(&full_key);
             if !body.is_empty() {
-                if has_labelled {
+                if has_flow {
                     let mut flow = row().w_full().gap(4.0).flex_wrap().items_end();
+                    let mut pastes = 0;
                     for (i, part) in inline.iter().enumerate() {
-                        if let Some(lbl) = &part.label {
+                        if part.paste {
+                            let detail = part.text.clone();
+                            let marker = part.label.clone().unwrap_or_default();
+                            flow = flow.child(el().key(format!("chip{pastes}")).px(6.0).py(1.0).radius(3.0).fill(t.raised)
+                                .hover_fill(t.hover).role("button").label(format!("Open pasted text, {marker}"))
+                                .child(text(marker).font(MONO).color(t.text))
+                                .on_press(move |s: &mut State| {
+                                    s.text_detail = Some(crate::app::TextDetail { title: "Pasted text".to_owned(), detail: detail.clone() });
+                                }));
+                            pastes += 1;
+                        } else if let Some(lbl) = &part.label {
                             let detail = part.text.clone();
                             let title = lbl.clone();
                             flow = flow.child(el().key(format!("inline-chip-{i}")).px(6.0).py(1.0).radius(3.0).fill(t.raised)
@@ -1302,7 +1296,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                                     s.text_detail = Some(crate::app::TextDetail { title: title.clone(), detail: detail.clone() });
                                 }));
                         } else if !part.text.is_empty() {
-                            let mut txt = text(part.text.clone()).font(PROSE).color(t.text).wrap().selectable(true);
+                            let mut txt = text(part.text.clone()).key(format!("user-text:{key}:{i}")).font(PROSE).color(t.text).wrap().selectable(true);
                             if big && !full { txt = txt.max_lines(6); }
                             flow = flow.child(txt);
                         }

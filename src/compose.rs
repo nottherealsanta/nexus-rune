@@ -470,6 +470,21 @@ pub fn on_paste(s: &mut State, c: &ClipboardContent, _tx: &mut Tx) -> bool {
     if !c.files().is_empty() { drop_files(s, c.files()); return true; }
     let text = normalise(c.text());
     if text.chars().count() < COLLAPSE_CHARS { return false; }
+    let (sel_start, sel_end) = s.draft.range();
+    if sel_start == sel_end {
+        let cursor = sel_start;
+        let present = |p: &Paste| p.text == text && s.draft.text.contains(&p.marker);
+        let at = s.pastes.iter().rposition(|p| present(p) && s.draft.text[..cursor].ends_with(&p.marker))
+            .or_else(|| s.pastes.iter().position(present));
+        if let Some(at) = at {
+            let marker = s.pastes[at].marker.clone();
+            let start = if s.draft.text[..cursor].ends_with(&marker) { cursor - marker.len() } else { s.draft.text.find(&marker).unwrap_or(0) };
+            s.draft.set_selection(start, start + marker.len());
+            s.draft.insert(&text);
+            s.pastes.remove(at);
+            return true;
+        }
+    }
     let base = paste_label(&text);
     let mut marker = base.clone();
     let mut n = 2;
@@ -1313,10 +1328,9 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
     Some(c)
 }
 
-/// The draft's attachments over the text: image chips and paste markers, each removable.
+/// The draft's image attachments over the text, each removable. Pastes show only as their inline marker.
 pub fn attachments(s: &State, t: &Tokens) -> Option<El> {
-    let pastes: Vec<&Paste> = s.pastes.iter().filter(|p| s.draft.text.contains(&p.marker)).collect();
-    if s.images.is_empty() && pastes.is_empty() { return None; }
+    if s.images.is_empty() { return None; }
     let mut r = row().w_full().gap(6.0).flex_wrap().pb(8.0);
     for img in &s.images {
         let id = img.id.clone();
@@ -1330,10 +1344,6 @@ pub fn attachments(s: &State, t: &Tokens) -> Option<El> {
             .on_press({ let id = id.clone(); move |s: &mut State| remove_image(s, &id) }));
         r = r.child(tile.child(thumb)
             .child(text(img.name.clone()).font(META).color(t.secondary).truncate()));
-    }
-    for p in pastes {
-        r = r.child(row().key(p.marker.clone()).h(26.0).px(8.0).center_y().radius(3.0).fill(t.raised)
-            .child(text(format!("{} · {} lines", p.marker, p.text.lines().count().max(1))).font(MONO).color(t.secondary)));
     }
     Some(r)
 }
@@ -1567,6 +1577,51 @@ mod tests {
         assert_eq!(s.images.len(), 1);
         assert_eq!(s.images[0].name, "restored.png");
         assert_eq!(s.images[0].data_url, "data:image/png;base64,AA==", "the image marker alone is not restored as text");
+    }
+
+    fn paste_state() -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        State::new(app.handle())
+    }
+
+    fn clip(t: &str) -> ClipboardContent { ClipboardContent::new(t) }
+
+    #[test]
+    fn large_paste_collapses_and_repeat_expands() {
+        let mut s = paste_state();
+        let mut tx = Tx::default();
+        let big = "x".repeat(600);
+        assert!(on_paste(&mut s, &clip(&big), &mut tx));
+        assert_eq!(s.draft.text, "[Pasted ~150 tokens]");
+        assert!(on_paste(&mut s, &clip(&big), &mut tx));
+        assert_eq!(s.draft.text, big);
+        assert!(s.pastes.is_empty());
+        assert_eq!(s.draft.range(), (600, 600));
+        assert!(on_paste(&mut s, &clip(&big), &mut tx));
+        assert!(s.draft.text.ends_with("[Pasted ~150 tokens]"), "a third paste collapses again");
+        assert_eq!(s.pastes.len(), 1);
+        s.draft.undo();
+        assert!(s.draft.text.starts_with(&big), "undo steps back");
+    }
+
+    #[test]
+    fn repeating_a_paste_reveals_its_marker_wherever_the_cursor_is() {
+        let mut s = paste_state();
+        let mut tx = Tx::default();
+        let big = "y".repeat(600);
+        assert!(on_paste(&mut s, &clip(&big), &mut tx));
+        s.draft.insert(" and more");
+        s.draft.set_caret(0);
+        assert!(on_paste(&mut s, &clip(&big), &mut tx));
+        assert_eq!(s.draft.text, format!("{big} and more"));
+        assert_eq!(s.draft.range(), (600, 600));
+        // With a selection a new marker is inserted instead.
+        let other = "z".repeat(600);
+        assert!(on_paste(&mut s, &clip(&other), &mut tx));
+        let len = s.draft.text.len();
+        s.draft.set_selection(0, len);
+        assert!(on_paste(&mut s, &clip(&other), &mut tx));
+        assert_eq!(s.pastes.len(), 2);
     }
 
     #[test]
