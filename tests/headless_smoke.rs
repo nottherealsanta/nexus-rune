@@ -2923,6 +2923,10 @@ fn draft_worktree_is_between_mcp_and_total() {
     let r = run_client("ctx-worktree-visual-light", "1440x900", None, Some(r#"[{"t":1.2,"type":"key","name":"n","cmd":true}]"#), "4");
     assert!(rect(&r, "ctx:mcp")[1] < rect(&r, "context-worktree-toggle")[1]);
     assert!(rect(&r, "context-worktree-toggle")[1] < rect(&r, "total")[1]);
+    let grid = rect(&r, "grid:tools");
+    let read = rect(&r, "grid-sw:read");
+    let bash = rect(&r, "grid-sw:bash");
+    assert!((bash[0] - read[0] - grid[2] / 4.0).abs() < 5.0, "two tools occupy the first two of four tracks: {read:?} {bash:?} {grid:?}");
     assert!(r.texts().contains(&"Worktree") && r.texts().contains(&"○") && r.texts().contains(&"›"));
     assert_eq!(element(&r, "context-worktree-toggle")["label"], "Worktree off");
     assert!(r.keyed("context-worktree-info"));

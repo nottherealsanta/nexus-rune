@@ -107,16 +107,17 @@ pub fn draft_sections(a: &Value, off: &[String], project: &str) -> (Vec<CtxSecti
     (sections, sys_tokens + tool_tokens)
 }
 
-fn grid_columns(width: f32, count: usize) -> usize {
-    ((width / 150.0) as usize).clamp(1, 4).min(count.max(1))
+fn grid_columns(width: f32) -> usize {
+    ((width / 150.0) as usize).clamp(1, 4)
 }
 
 fn grid(sec: &CtxSection, width: f32, read_only: bool, t: &Tokens) -> El {
-    let columns = grid_columns(width, sec.entries.len());
+    let columns = grid_columns(width);
     let rows = sec.entries.len().div_ceil(columns);
+    let column_width = ((width - 4.0 * (columns - 1) as f32) / columns as f32).max(0.0);
     let mut grid = row().key(format!("grid:{}", sec.key)).w_full().gap(4.0);
     for column in 0..columns {
-        let mut c = col().grow(1.0).shrink().min_w(0.0);
+        let mut c = col().w(column_width).shrink().min_w(0.0);
         for e in sec.entries.iter().skip(column * rows).take(rows) {
             let mut line = row().w_full().min_w(0.0).min_h(24.0).center_y().gap(4.0);
             if let Some(sw) = &e.switch {
@@ -145,7 +146,7 @@ fn card(s: &State, secs: &[CtxSection], total: u64, window: u64, read_only: bool
     let mut c = col().w_full().px(16.0).pt(4.0).pb(8.0).gap(2.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border.alpha(0.5))
         .on_layout_tx(move |s: &mut State, [_, _, w, _], tx: &mut rune::Tx| {
             let old = s.context_widths.insert(scope.clone(), w);
-            if old.is_some_and(|old| grid_columns(old - 32.0, usize::MAX) == grid_columns(w - 32.0, usize::MAX)) { tx.live_only(); }
+            if old.is_some_and(|old| (old - w).abs() < 0.5) { tx.live_only(); }
             else { s.model.bump(); }
         });
     for sec in secs {
@@ -328,11 +329,11 @@ mod tests {
 
     #[test]
     fn grid_uses_up_to_four_columns_and_falls_back_at_narrow_widths() {
-        assert_eq!(grid_columns(600.0, 10), 4);
-        assert_eq!(grid_columns(450.0, 10), 3);
-        assert_eq!(grid_columns(250.0, 10), 1);
-        assert_eq!(grid_columns(600.0, 2), 2);
-        let rows = 10usize.div_ceil(grid_columns(600.0, 10));
+        assert_eq!(grid_columns(600.0), 4);
+        assert_eq!(grid_columns(450.0), 3);
+        assert_eq!(grid_columns(250.0), 1);
+        assert_eq!(2usize.div_ceil(grid_columns(600.0)), 1);
+        let rows = 10usize.div_ceil(grid_columns(600.0));
         assert_eq!((0..4).map(|c| (c * rows..(c * rows + rows).min(10)).collect::<Vec<_>>()).collect::<Vec<_>>(),
             [vec![0, 1, 2], vec![3, 4, 5], vec![6, 7, 8], vec![9]]);
     }
