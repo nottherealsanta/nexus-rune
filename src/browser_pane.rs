@@ -185,6 +185,7 @@ fn toolbar(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &Tok
     if loading { status = status.child(text("Loading…").font(META).color(t.muted)); }
     if let Some(error) = error { status = status.child(text(error.to_owned()).font(META).color(t.warning).truncate().shrink().min_w(0.0)); }
     if agent { status = status.child(text("Agent driving").font(META).color(t.warning)); }
+    if let Some(label) = crate::browser_comment::browser_comment_bar::paused_label(s, id, t) { status = status.child(label); }
 
     let measure = id.to_owned();
     let anchor_id = id.to_owned();

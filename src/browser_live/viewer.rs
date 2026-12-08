@@ -163,20 +163,44 @@ pub fn apply_activity(s: &mut State, data: &serde_json::Value) {
     s.model.bump();
 }
 
+/// `(target, now loading)` when a tab's loading flag flipped, which is how a navigation or reload shows up.
+fn loading_edge(old: Option<&TabSnapshot>, new: &TabSnapshot) -> Option<(String, bool)> {
+    let target = new.target_id.clone()?;
+    (old.is_some_and(|old| old.loading != new.loading)).then_some((target, new.loading))
+}
+
+/// A navigation or reload ends Core's animation pause: drop the label when loading starts, and ask Core when it ends
+/// if the tab still looks paused (the user may have paused mid-load).
+fn apply_loading_edges(s: &mut State, edges: Vec<(String, bool)>) -> bool {
+    let mut changed = false;
+    for (target, loading) in edges {
+        let Some(tab) = s.browser_comment.tabs.get_mut(&target) else { continue };
+        if loading && tab.paused { tab.paused = false; s.model.bump(); changed = true; }
+        else if !loading && tab.paused { crate::browser_comment::browser_comment_bar::sync_animations(s, &target); }
+    }
+    changed
+}
+
 pub fn poll(s: &mut State, tx: &mut rune::Tx, pane_ids: &[String]) -> bool {
     if pane_ids.is_empty() {
         if s.live_browser.transport.is_some() { s.live_browser.disconnect(); s.model.bump(); return true; }
         return false;
     }
     let mut redraw = false;
+    let mut edges: Vec<(String, bool)> = Vec::new();
     let live = &mut s.live_browser;
     if let Some(transport) = &live.transport {
         let mut changed = false;
         let mut disconnected = false;
         loop {
             match transport.messages.try_recv() {
-                Ok(EngineMsg::Tabs { tabs }) => { live.tabs = tabs; changed = true; }
+                Ok(EngineMsg::Tabs { tabs }) => {
+                    edges.extend(tabs.iter().filter_map(|tab| loading_edge(live.tabs.iter().find(|t| t.tab_id == tab.tab_id), tab)));
+                    live.tabs = tabs;
+                    changed = true;
+                }
                 Ok(EngineMsg::TabUpdate { tab }) => {
+                    edges.extend(loading_edge(live.tabs.iter().find(|t| t.tab_id == tab.tab_id), &tab));
                     if let Some(old) = live.tabs.iter_mut().find(|t| t.tab_id == tab.tab_id) { *old = tab; } else { live.tabs.push(tab); }
                     changed = true;
                 }
@@ -217,6 +241,7 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx, pane_ids: &[String]) -> bool {
             }
         }
     }
+    redraw |= apply_loading_edges(s, edges);
     if s.live_browser.transport.is_none() && !s.live_browser.pending && s.now >= s.live_browser.retry_at {
         s.live_browser.pending = true;
         net::send(&s.handle, "GET", "/api/browser/viewer", None, |s: &mut State, result, _| {
@@ -275,6 +300,31 @@ mod tests {
         assert_eq!(viewer.sizes.len(), 1);
         assert_eq!(server.join().unwrap(), serde_json::json!({"type":"resize","tab_id":7,"width_pt":400.0,"height_pt":300.0,"scale":2.0}));
         std::fs::remove_file(path).unwrap();
+    }
+
+    fn snapshot(json: &str) -> TabSnapshot { serde_json::from_str(json).unwrap() }
+
+    #[test]
+    fn only_a_loading_flip_with_a_target_is_a_navigation_edge() {
+        let idle = snapshot(r#"{"tab_id":1,"target_id":"t1"}"#);
+        let busy = snapshot(r#"{"tab_id":1,"target_id":"t1","loading":true}"#);
+        assert_eq!(loading_edge(Some(&idle), &busy), Some(("t1".into(), true)));
+        assert_eq!(loading_edge(Some(&busy), &idle), Some(("t1".into(), false)));
+        assert_eq!(loading_edge(Some(&idle), &idle), None);
+        assert_eq!(loading_edge(None, &busy), None);
+        assert_eq!(loading_edge(Some(&idle), &snapshot(r#"{"tab_id":1,"loading":true}"#)), None);
+    }
+
+    #[test]
+    fn a_page_load_clears_the_paused_state() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.browser_comment.tab_mut("t1").paused = true;
+        s.browser_comment.tab_mut("t2").paused = true;
+        assert!(apply_loading_edges(&mut s, vec![("t1".into(), true), ("other".into(), true)]));
+        assert!(!s.browser_comment.tab("t1").unwrap().paused);
+        assert!(s.browser_comment.tab("t2").unwrap().paused);
+        assert!(!apply_loading_edges(&mut s, vec![("t1".into(), true)]), "nothing left to clear");
     }
 
     #[test]

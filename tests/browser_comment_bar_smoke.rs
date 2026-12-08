@@ -27,8 +27,8 @@ fn run(fixture: &str, script: &str) -> (Vec<Value>, Vec<String>) {
             let request = String::from_utf8_lossy(&data).into_owned();
             let first = request.lines().next().unwrap_or("").to_owned();
             if first.contains("/api/browser/tabs/") { seen.lock().unwrap().push(request.clone()); }
-            let body = if request.contains("\"action\":\"pause\"") { r#"{"paused":true,"animations":1,"videos":0}"# }
-                else { r#"{"paused":false,"animations":1,"videos":0}"# };
+            let body = if request.contains("\"action\":\"pause\"") { r#"{"paused":true,"animations":1,"media":0,"svg":0,"images":0,"timers":0,"frames":0}"# }
+                else { r#"{"paused":false,"animations":1,"media":0,"svg":0,"images":0,"timers":0,"frames":0}"# };
             let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
         });
     });
@@ -65,7 +65,7 @@ fn pins_dropdown_opens_closes_and_shows_the_pending_count() {
 #[test]
 fn pause_remove_and_clear_buttons_update_the_toolbar() {
     let (tree, calls) = run("collapsed", r#"[{"t":0.2,"type":"tap","key":"browser-comment-animations-fixture"},{"t":0.5,"type":"tap","key":"browser-comment-pins-fixture"},{"t":0.8,"type":"tap","key":"browser-comment-list-remove-fixture-3"}]"#);
-    assert!(text(&tree, "Resume"));
+    assert!(text(&tree, "Resume") && text(&tree, "Paused") && has(&tree, "browser-pane-paused-fixture"));
     assert!(!has(&tree, "browser-comment-list-open-fixture-3"));
     assert!(calls.iter().any(|r| r.contains("\"action\":\"pause\"")));
     let (tree, _) = run("expanded", r#"[{"t":0.3,"type":"tap","key":"browser-comment-clear-fixture"}]"#);
@@ -79,7 +79,7 @@ fn toggle_open_send_resume_and_escape_dispatch_actions() {
     let (_, calls) = run("collapsed", r#"[{"t":0.2,"type":"tap","key":"browser-comment-send-all-fixture"}]"#);
     assert!(calls.iter().any(|r| r.contains("POST /api/browser/tabs/fixture/comment") && r.contains("Make this heading clearer")));
     let (tree, calls) = run("collapsed", r#"[{"t":0.2,"type":"tap","key":"browser-comment-animations-fixture"},{"t":0.8,"type":"tap","key":"browser-comment-animations-fixture"}]"#);
-    assert!(text(&tree, "Pause"));
+    assert!(text(&tree, "Pause") && !text(&tree, "Paused") && !text(&tree, "Resume"));
     assert!(calls.iter().any(|r| r.contains("\"action\":\"resume\"")));
     // Esc peels one layer per press (editor, comment mode, then the bar) and keeps the pending pins.
     let (tree, _) = run("expanded", r#"[{"t":0.3,"type":"key","name":"Escape"},{"t":0.5,"type":"key","name":"Escape"},{"t":0.7,"type":"key","name":"Escape"}]"#);

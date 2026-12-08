@@ -17,6 +17,9 @@ fn animations(s: &mut State, id: &str, action: &'static str) {
         });
 }
 
+/// Ask Core whether the page is still paused (a navigation ends the pause in Core).
+pub(crate) fn sync_animations(s: &mut State, id: &str) { animations(s, id, "state"); }
+
 #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
 pub(crate) fn init_fixture(s: &mut State, fixture: &str) {
     let tab = s.browser_comment.tab_mut("fixture");
@@ -36,8 +39,15 @@ pub(crate) fn fixture(s: &State, cx: &mut rune::Cx<State>, _fixture: &str) -> El
     let mut layers = Vec::new();
     popup(s, t, cx.window_size(), &mut layers);
     let mut root = col().w_full().h_full().fill(t.canvas).child(controls(s, "fixture", true, true, t));
+    if let Some(label) = paused_label(s, "fixture", t) { root = root.child(label); }
     for layer in layers { root = root.child(layer); }
     root
+}
+
+/// The strip's "Paused" status while Core holds this page's animations.
+pub(crate) fn paused_label(s: &State, id: &str, t: &Tokens) -> Option<El> {
+    s.browser_comment.tab(id).is_some_and(|c| c.paused)
+        .then(|| text("Paused").key(format!("browser-pane-paused-{id}")).font(META).color(t.warning))
 }
 
 /// Pause or resume page animations (the strip button and the overflow menu both use it).

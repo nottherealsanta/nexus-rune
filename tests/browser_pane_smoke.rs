@@ -186,6 +186,7 @@ fn the_browser_chip_opens_a_pane_with_the_live_screenshot_and_controls() {
         assert!(element["opacity"].as_f64().unwrap_or(1.0) < 1.0, "{key} must be disabled in screenshot mode");
     }
     assert!(!r.keyed("browser-pane-take-t1") && !r.keyed("browser-pane-handback-t1"));
+    assert!(!r.keyed("browser-pane-paused-t1"), "a fresh page is not paused");
 }
 
 fn rect_of(r: &Run, key: &str) -> [f64; 4] {
