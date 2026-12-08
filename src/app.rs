@@ -185,6 +185,10 @@ pub struct State {
     pub context: HashMap<String, (u64, u64)>,
     /// Whether each context reading is Core's measured request (`exact`) or an estimate.
     pub context_exact: HashMap<String, bool>,
+    pub context_popover: bool,
+    pub context_breakdown: Option<Value>,
+    pub context_popover_session: Option<String>,
+    pub context_breakdown_seq: u64,
     pub home: String,
     /// Wall clock, refreshed every second by `poll` (relative times, the Working timer).
     pub now: f64,
@@ -376,6 +380,10 @@ impl State {
             picker: None,
             context: HashMap::new(),
             context_exact: HashMap::new(),
+            context_popover: false,
+            context_breakdown: None,
+            context_popover_session: None,
+            context_breakdown_seq: 0,
             #[cfg(not(target_arch = "wasm32"))]
             home: std::env::var("HOME").unwrap_or_default(),
             #[cfg(target_arch = "wasm32")]
@@ -739,7 +747,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
             if ty == "files.watch" { crate::panes::watch_event(s, &v); }
             if ty == "provider.login" { crate::settings::provider_event(s, &v); }
             if ty.starts_with("mcp.") { crate::settings::mcp_event(s, &v); }
-            if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); }
+            if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); if s.context_popover { load_context_breakdown(s); } }
             // Sessions shown in other groups follow their messages too.
             if ty == "message.added" {
                 if let (Some(o), Some(d)) = (owner, v.get("data")) {
@@ -881,6 +889,17 @@ pub fn open_worktree_info(s: &mut State) {
     });
 }
 
+pub fn load_context_breakdown(s: &mut State) {
+    let Some(id) = s.model.selected().map(str::to_owned) else { return };
+    s.context_breakdown_seq = s.context_breakdown_seq.wrapping_add(1);
+    let seq = s.context_breakdown_seq;
+    net::send(&s.handle, "GET", format!("/api/session/{id}/context?summary=1&breakdown=1"), None, move |s: &mut State, r, _| {
+        if s.model.selected() == Some(id.as_str()) && s.context_popover && s.context_breakdown_seq == seq && s.context_popover_session.as_deref() == Some(id.as_str()) {
+            if let Ok(v) = r { s.context_breakdown = Some(v); s.model.bump(); }
+        }
+    });
+}
+
 fn load_context(s: &mut State) {
     let Some(id) = s.model.selected().map(str::to_owned) else { return };
     net::send(&s.handle, "GET", format!("/api/session/{id}/context?summary=1"), None, move |s: &mut State, r, _| {
@@ -895,6 +914,11 @@ fn load_context(s: &mut State) {
 }
 
 fn load_selected(s: &mut State) {
+    if s.context_popover && s.context_popover_session.as_deref() != s.model.selected() {
+        s.context_popover = false;
+        s.context_breakdown = None;
+        s.context_breakdown_seq = s.context_breakdown_seq.wrapping_add(1);
+    }
     let Some(id) = s.model.selected().map(str::to_owned) else { return };
     let path = format!("/api/session/{id}/open?limit=200");
     let sid = id.clone();
@@ -1352,6 +1376,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::automations::key(s, ev) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
+        if s.context_popover { s.context_popover = false; s.context_breakdown_seq = s.context_breakdown_seq.wrapping_add(1); s.model.bump(); return true; }
         if s.projects_overview.take().is_some() { return true; }
         if s.manager_ui.consent.is_some() { crate::manager::consent_answer(s, false); return true; }
         if s.manager_ui.context.take().is_some() { return true; }

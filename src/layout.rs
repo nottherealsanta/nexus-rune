@@ -615,6 +615,11 @@ pub(crate) fn follow(s: &mut State) {
         Some(Tab::Browser(_)) => {}
         None => s.model.select(None),
     }
+    if s.context_popover && s.context_popover_session.as_deref() != s.model.selected() {
+        s.context_popover = false;
+        s.context_breakdown = None;
+        s.context_breakdown_seq = s.context_breakdown_seq.wrapping_add(1);
+    }
     let visible_sessions: Vec<String> = s.layout.sessions().map(|root| app::tab_session(s, root)).collect();
     for id in &visible_sessions {
         if s.model.selected() != Some(id.as_str()) && !s.peers.contains_key(id) { load_peer(s, id.clone()); }

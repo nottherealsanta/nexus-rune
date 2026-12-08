@@ -3,6 +3,66 @@
 //! and cost when they are known.
 
 use crate::app::State;
+use rune::{El, col, row, text};
+
+fn local_date(secs: f64) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(secs * 1000.0));
+        format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let t = secs as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() { return "unknown".into(); }
+        format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
+    }
+}
+
+pub fn panel(s: &State, id: Option<&str>, t: &crate::theme::Tokens) -> El {
+    let answer = if id.is_some() { s.context_breakdown.as_ref() } else { s.draft_ctx.answer.as_ref() };
+    let mut body = col().w_full().gap(4.0);
+    let Some(v) = answer else { return body.child(text("Loading…").font(crate::ui::META).color(t.muted)); };
+    let num = |v: &serde_json::Value, key: &str| v.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let used = num(v, "used");
+    let window = num(v, "window");
+    let pct = if window == 0 { 0.0 } else { 100.0 * used as f64 / window as f64 };
+    let title = format!("{}{} / {} · {:.0}%", if v.get("exact").and_then(serde_json::Value::as_bool) == Some(true) { "" } else { "~" }, crate::fmt::count(used), crate::fmt::count(window), pct);
+    body = body.child(row().w_full().justify_between().child(text("Context").font(crate::ui::BASE).color(t.text)).child(text(title).font(crate::ui::META).color(t.muted)));
+    let model = model_ref(s, id);
+    let provider = s.catalog.get(&model).map(|c| c.provider.clone()).unwrap_or_else(|| model.split('/').next().unwrap_or_default().to_owned());
+    body = body.child(text(format!("{} · {}", s.model_name(&model), provider)).font(crate::ui::META).color(t.muted));
+    let section = |label: &str| text(label.to_owned()).font(crate::ui::BASE).color(t.text).pt(8.0);
+    let line = |label: &str, value: String| row().w_full().justify_between().child(text(label.to_owned()).font(crate::ui::META).color(t.secondary)).child(text(value).font(crate::ui::META).color(t.text));
+    body = body.child(section("Breakdown"));
+    let parts = &v["parts"];
+    for (key, label) in [("instructions", "System prompt"), ("instruction_file", "AGENTS.md"), ("tools", "Tools"), ("skills", "Skills"), ("mcp", "MCP"), ("messages", "Messages")] {
+        if matches!(key, "skills" | "mcp" | "messages") && parts.get(key).is_none() { continue; }
+        body = body.child(line(label, format!("~{}", crate::fmt::count(num(parts, key)))));
+    }
+    if id.is_some() {
+        let stats = &v["stats"];
+        let created = stats["created"].as_f64().unwrap_or(0.0);
+        body = body.child(section("Session"));
+        let relative = crate::fmt::rel_time(created, s.now);
+        let relative = if relative == "now" || relative.is_empty() { relative } else { format!("{relative} ago") };
+        body = body.child(line("Started", format!("{} · {}", relative, crate::fmt::clock_with(created, s.time_format()))));
+        for (key, label) in [("turns", "Turns"), ("tool_calls", "Tool calls"), ("requests", "Requests")] { body = body.child(line(label, num(stats, key).to_string())); }
+        body = body.child(section("Usage"));
+        let totals = &v["totals"];
+        for (key, label) in [("input", "Input"), ("cached", "Cached"), ("output", "Output"), ("reasoning", "Reasoning")] {
+            let n = num(totals, key);
+            if key == "reasoning" && n == 0 { continue; }
+            body = body.child(line(label, crate::fmt::count(n)));
+        }
+        body = body.child(line("Cost", totals["cost"]["total"].as_f64().map(money).unwrap_or_else(|| "unknown".into())));
+        if let Some(since) = stats["usage_since"].as_f64().filter(|since| *since > created + 60.0) {
+            body = body.child(text(format!("Usage since {}", local_date(since))).font(crate::ui::META).color(t.muted));
+        }
+    }
+    body.child(text("Breakdown is estimated").font(crate::ui::META).color(t.muted).pt(8.0))
+}
 
 fn compact(n: u64) -> String {
     if n >= 1_000_000 {

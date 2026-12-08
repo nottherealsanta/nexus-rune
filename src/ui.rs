@@ -660,7 +660,7 @@ fn group_box(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f32
     let focused = s.layout.is_focused(gid);
     let mut c = col().key(format!("group-{gid}")).grow(1.0).w_full().h_full().min_w(0.0).min_h(0.0).fill(t.canvas)
         .child(tab_strip(s, gid, k, t, layer).key("strip"));
-    let mut body = group_body(s, gid, k, t, dark, window_w).key("body")
+    let mut body = group_body(s, gid, k, t, dark, window_w, layer).key("body")
         .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, tx: &mut Tx| {
             let hint = match (h.phase(), h.point()) {
                 (rune::PayloadHoverPhase::Leave, _) | (_, None) => None,
@@ -689,7 +689,7 @@ fn group_box(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f32
     c
 }
 
-fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
+fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f32, layer: &mut Vec<El>) -> El {
     let Some(g) = s.layout.group(gid) else { return col(); };
     let focused = s.layout.is_focused(gid);
     let session_pane = |s: &State, id: &str, peer: Option<(u32, &crate::model::View)>, bottom: El| {
@@ -721,7 +721,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
         Some(Tab::Session(root)) => {
             let id = app::tab_session(s, root);
             if focused || s.model.selected() == Some(id.as_str()) {
-                session_pane(s, &id, None, dock(s, k, t, dark).key("dock"))
+                session_pane(s, &id, None, dock(s, k, t, dark, layer).key("dock"))
             } else {
                 let withdrawn = peer_dock(s, gid, &id, t);
                 match s.peers.get(&id) {
@@ -740,7 +740,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
         None if focused => {
             let mut c = col().grow(1.0).min_h(0.0).w_full();
             if let Some(banner) = crate::alerts::banner_view(s, t) { c = c.child(banner); }
-            c.child(timeline(s, k, t, dark, window_w, None).key("timeline-box")).child(dock(s, k, t, dark).key("dock"))
+            c.child(timeline(s, k, t, dark, window_w, None).key("timeline-box")).child(dock(s, k, t, dark, layer).key("dock"))
         }
         None => col().grow(1.0).w_full().items_center().justify_center().child(text("No open tabs").font(META).color(t.muted)),
     }
@@ -2131,7 +2131,7 @@ mod diff_layout_tests {
 // ------------------------------------------------------------------------------------- composer dock
 
 /// Approvals, questions and the composer: everything the user answers, in one place at the bottom.
-fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let m = &s.model;
     let id = m.selected().map(str::to_owned);
     let mut c = col().w_full().max_w(COLUMN).gap(10.0);
@@ -2149,7 +2149,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     if let Some(p) = crate::compose::mention_view(s, t) { c = c.child(p.key("mention-card")); }
     if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(p.key("slash")); }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p.key("pending")); }
-    c = c.child(composer(s, id.as_deref(), t, dark).key("composer-card"));
+    c = c.child(composer(s, id.as_deref(), t, dark, k, layer).key("composer-card"));
     col().w_full().items_center().px(32.0).pb(0.0).pt(8.0).child(c)
 }
 
@@ -2230,7 +2230,7 @@ fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> 
         .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)))
 }
 
-fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
+fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, k: &Kit, layer: &mut Vec<El>) -> El {
     let m = &s.model;
     let ses = id.and_then(|id| m.sessions.get(id));
     let busy = id.is_some_and(|id| m.busy(id));
@@ -2291,7 +2291,20 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
             meter = meter.help(first.clone()).help_above();
             for line in &lines[1..] { meter = meter.help_row(line.clone()); }
         }
-        controls = controls.child(meter);
+        let meter_id = id.map(str::to_owned);
+        meter = meter.on_press(move |s: &mut State| {
+            s.context_popover = !s.context_popover || s.context_popover_session != meter_id;
+            s.context_popover_session = meter_id.clone();
+            s.context_breakdown_seq = s.context_breakdown_seq.wrapping_add(1);
+            if s.context_popover { s.context_breakdown = None; app::load_context_breakdown(s); }
+            s.model.bump();
+        });
+        controls = controls.child(Popover::new("context-meter")
+            .trigger(meter).open(s.context_popover && s.context_popover_session.as_deref() == id).placement(Placement::TopEnd)
+            .gutter(6.0).padding(12.0).min_width(280.0).max_width(320.0)
+            .label("Context")
+            .on_close(|s: &mut State| { s.context_popover = false; s.model.bump(); })
+            .child(crate::composer_usage::panel(s, id, t)).build(k, layer));
     }
     // Dictation: press to record, press again to stop and insert the transcript.
     let recording = s.voice.recording.is_some() || crate::compose::dictation_listening(s);
@@ -2667,7 +2680,7 @@ mod tests {
             state.voice.dictation = phase;
             crate::compose::set_test_listening(&mut state, listening);
             let render = |s: &State, _: &mut rune::Cx<State>| {
-                col().w(900.0).h(600.0).child(composer(s, None, &crate::theme::tokens(false), false))
+                col().w(900.0).h(600.0).child(composer(s, None, &crate::theme::tokens(false), false, crate::theme::kit(false), &mut Vec::new()))
             };
             let mut rt = rune::Runtime::new(state, render, (900.0, 600.0), rune::Env::new(false, 1.0));
             rt.frame(0.0);
