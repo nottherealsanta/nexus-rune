@@ -738,9 +738,9 @@ pub fn wrap(s: &State, id: &str, t: &Tokens, preview: El) -> El {
 
 fn small_button(label: &'static str, key: String, enabled: bool, t: &Tokens,
                 run: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let color = if enabled { t.secondary } else { t.faint };
+    let color = if enabled { t.secondary } else { t.muted };
     let mut b = el().key(key).h(24.0).px(8.0).center().radius(5.0).role("button").label(label)
-        .opacity(if enabled { 1.0 } else { 0.45 });
+        .opacity(if enabled { 1.0 } else { 0.8 });
     if enabled { b = b.hover_fill(t.hover).on_press_tx(move |s: &mut State, tx: &mut Tx| run(s, tx)); }
     b.child(text(label).font(META).color(color))
 }
@@ -785,7 +785,7 @@ fn popover(id: &str, tab: &TabComments, pin: &Pin, t: &Tokens) -> El {
     let send_label: &'static str = if comment_count > 1 { "Send comments" } else { "Send" };
     let mut voice = row().w_full().gap(6.0).center_y().padding(6.0).radius(6.0).fill(t.panel).border(1.0, t.border);
     voice = voice.child(text(tab.voice_status.clone().unwrap_or_default()).font(META).color(t.warning).truncate());
-    let mut body = col().key("browser-comment-popover").absolute(x, y).w(POPOVER_W).padding(10.0).gap(7.0)
+    let mut body = col().key("browser-comment-popover").absolute(x, y).w(POPOVER_W).padding(12.0).gap(8.0)
         .radius(10.0).fill(t.raised).border(1.0, t.border_strong)
         .child(row().w_full().gap(8.0).center_y()
             .child(text(format!("#{}", pin.n)).font(BASE_MED).color(t.text))
@@ -794,13 +794,13 @@ fn popover(id: &str, tab: &TabComments, pin: &Pin, t: &Tokens) -> El {
                 move |s, _| remove_pin(s, &remove_id, remove_n))));
     if tab.voice_status.is_some() || tab.voice.is_some() { body = body.child(voice); }
     let field = rune::text_input(&tab.popover, BASE).key(key).label("Comment").color(t.text).caret_color(t.text).w_full().h(74.0).radius(6.0)
-        .fill(t.panel).border(1.0, t.border).placeholder("What about this?", t.faint)
+        .fill(t.panel).border(1.0, t.border).placeholder("What about this?", t.muted)
         .on_edit(move |s: &mut State| &mut s.browser_comment.tab_mut(&edit_id).popover)
         .on_submit(move |s: &mut State, _tx: &mut Tx| submit(s, &submit_id));
     body = body.child(field)
+        .child(text("Enter sends · Shift+Enter newline").font(META).color(t.muted))
         .child(row().w_full().gap(8.0).center_y()
-            .child(text("Enter sends · Shift+Enter newline · Hold Space to talk").font(META).color(t.faint)
-                .truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text("Hold Space to talk").font(META).color(t.muted).grow(1.0).shrink().min_w(0.0))
             .child(small_button("Stack", format!("browser-comment-stack-{}-{}", id, pin.n), can_stack, t,
                 move |s, _| stack(s, &stack_id)))
             .child(small_button(send_label, format!("browser-comment-send-{}-{}", id, pin.n), can_send, t,
@@ -862,11 +862,8 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
         }
         if let Some(element) = &tab.hover {
             let f = |k: &str| element.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            let label = element.get("tag").and_then(Value::as_str).unwrap_or("element");
             layer = layer.child(el().absolute(f("x"), f("y")).w(f("w").max(1.0)).h(f("h").max(1.0))
-                .border(2.0, t.info)
-                .child(el().absolute(0.0, -20.0).padding(3.0).radius(4.0).fill(t.raised)
-                    .child(text(label.to_owned()).font(META).color(t.text))));
+                .border(1.0, t.info));
         }
     }
     layer = layer.child(bar(s, id, tab, t));

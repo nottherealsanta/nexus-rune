@@ -58,7 +58,7 @@ pub(super) fn bar(_s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
         let pause_id = id.to_owned();
         let collapse_id = id.to_owned();
         let on = tab.mode != Mode::Off;
-        let mut controls = row().w_full().h(36.0).px(6.0).gap(3.0).center_y()
+        let mut controls = row().w_full().h(44.0).px(10.0).gap(6.0).center_y()
             .child(small_button(if on { "● Comment on" } else { "○ Comment off" }, format!("browser-comment-toggle-{id}"), true, t,
                 move |s, tx| {
                     let mode = if s.browser_comment.tab_mut(&toggle_id).mode == Mode::Off { Mode::Element } else { Mode::Off };
@@ -77,11 +77,11 @@ pub(super) fn bar(_s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
         controls = controls.child(small_button("Send all", format!("browser-comment-send-all-{id}"), count > 0, t,
             move |s, _| send(s, &send_id)))
             .child(el().grow(1.0))
-            .child(small_button("⌃", format!("browser-comment-collapse-{id}"), true, t,
+            .child(small_button("Collapse ⌃", format!("browser-comment-collapse-{id}"), true, t,
                 move |s, _| { s.browser_comment.tab_mut(&collapse_id).expanded = false; s.model.bump(); }));
         shell = shell.w(340.0).child(controls);
         if count > 0 {
-            let mut list = col().w_full().px(8.0).gap(2.0);
+            let mut list = col().w_full().px(10.0).gap(4.0);
             for pin in &tab.pins {
                 let edit_id = id.to_owned();
                 let remove_id = id.to_owned();
@@ -104,13 +104,13 @@ pub(super) fn bar(_s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
                     .child(small_button("×", format!("browser-comment-list-remove-{id}-{n}"), true, t, move |s, _| remove_pin(s, &remove_id, n))));
             }
             let clear_id = id.to_owned();
-            list = list.child(small_button("Clear all", format!("browser-comment-clear-{id}"), true, t, move |s, _| {
+            list = list.child(row().w_full().h(36.0).center().child(small_button("Clear all", format!("browser-comment-clear-{id}"), true, t, move |s, _| {
                 let tab = s.browser_comment.tab_mut(&clear_id);
                 let mode = tab.mode;
                 super::reset_local(tab);
                 tab.mode = mode;
                 s.model.bump();
-            }));
+            })));
             shell = shell.child(list);
         }
     }
