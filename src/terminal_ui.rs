@@ -1,16 +1,17 @@
 //! The terminal tab's view: a toolbar (name and status, rename, control, copy) over the screen, drawn as
 //! one monospace text row per terminal row with colour spans (`terminal::lines`).
 
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, TextStyle, Tx, col, el, row, text};
 use rune_kit::{FindBar, Kit, TextInput};
 
 use crate::app::State;
 use crate::icons as ic;
 use crate::terminal::{self, key_of};
 use crate::theme::Tokens;
-use crate::ui::{BASE, META, MONO};
+use crate::ui::{BASE, META};
 
-/// One cell: the line is MONO's 18 pt; the width is measured from the drawn font (`Terms::cell_w`).
+pub const TERMINAL_FONT: TextStyle = TextStyle::new(14.0, 400.0).lh(18.0).mono();
+/// One cell: the line is 18 pt; the width is measured from the drawn font (`Terms::cell_w`).
 pub const CELL_H: f32 = 18.0;
 const PROBE: usize = 100;
 const PAD: f32 = 8.0;
@@ -157,7 +158,7 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     // (the web measures through the browser's text engine). A changed width refits the pane at once,
     // because its own layout callback does not run again when only the font's advance changed.
     let probe = el().key("probe").h(0.0).w_full().clip_rounded(0.0)
-        .child(text("M".repeat(PROBE)).font(MONO).color(t.text).opacity(0.0)
+        .child(text("M".repeat(PROBE)).font(TERMINAL_FONT).color(t.text).opacity(0.0)
             .on_layout(move |s: &mut State, [_, _, w, _]: [f32; 4]| {
                 let Some(cell) = cell_from_probe(w) else { return };
                 if (cell - s.terms.cell_w).abs() > 0.005 {
@@ -191,7 +192,7 @@ mod tests {
 
     #[test]
     fn the_probe_turns_a_laid_out_row_into_a_cell_width() {
-        // 100 "M"s in MONO at 12 pt, as the native font measures them (and the browser's engine does in wasm).
+        // Representative measured widths for 100 glyphs; the calculation is independent of font metrics.
         assert!((cell_from_probe(741.8).unwrap() - 7.418).abs() < 1e-5);
         assert!((cell_from_probe(720.0).unwrap() - 7.2).abs() < 1e-5);
         assert_eq!(cell_from_probe(0.0), None, "nothing measured yet");

@@ -11,7 +11,7 @@ use rune::{Color, GridRow, LineCap, Shape, Span, TextStyle};
 
 use super::draw::{draw_cell_art, draw_special_underline};
 use crate::terminal::terminal_vt::color;
-use crate::ui::MONO;
+use crate::terminal_ui::TERMINAL_FONT;
 
 /// Rows key: the terminal row's id and content hash, the cell size and the theme.
 type RowKey = (u128, u64, (u32, u32), bool);
@@ -103,7 +103,7 @@ fn grid_row(row_data: &TerminalRow, cell_w: f32, cell_h: f32, selection: Color) 
         if cell.width != 1 || !is_grid_safe_monospaced(&cell.grapheme) {
             line_text.push(' ');
             if !cell.grapheme.is_empty() && cell.grapheme != " " {
-                let mut cell_style = MONO;
+                let mut cell_style = TERMINAL_FONT;
                 if cell.flags.contains(CellFlags::BOLD) {
                     cell_style.weight = 700.0;
                 }
@@ -152,7 +152,7 @@ fn grid_row(row_data: &TerminalRow, cell_w: f32, cell_h: f32, selection: Color) 
     });
 
     // A line the terminal wrapped at the edge reads on into the next row as one line.
-    let mut row = GridRow::new(line_text, line_spans, MONO).wraps(row_data.wrapped);
+    let mut row = GridRow::new(line_text, line_spans, TERMINAL_FONT).wraps(row_data.wrapped);
     // Tint only cells the row actually has: a full-row selection must stop at the grid's right
     // edge, not paint into the scrollbar gutter.
     let cols = row_data.cells.len() as u16;
