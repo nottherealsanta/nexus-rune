@@ -426,7 +426,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
             });
         let mut usage_layer = Vec::new();
         usage_btn = crate::rail_hover::wrap_usage(s, usage_btn, k, t, &mut usage_layer);
-        col().w(RAIL_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], if !s.left_open && (s.project_rail_focused || s.session_list_focused) { t.accent } else { t.border })
+        let rail_col = col().w(RAIL_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
             .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true).no_focus_ring()
                 .on_focus_within_change(|s: &mut State, on, _| s.project_rail_focused = on)
                 .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -445,7 +445,9 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
             .child(col().key("foot").w_full().pb(8.0)
                 .child(usage_btn)
                 .child(foot(&ic::PLUS, "Add project", "project.add", false, true))
-                .child(foot(&ic::SETTINGS, "Settings", "app.settings", s.centre == app::Centre::Settings, true)))
+                .child(foot(&ic::SETTINGS, "Settings", "app.settings", s.centre == app::Centre::Settings, true)));
+        // With the sessions sidebar closed the rail's own right edge faces the main area.
+        if !s.left_open && (s.project_rail_focused || s.session_list_focused) { focus_edge(rail_col, t) } else { rail_col }
     });
     if let Some(pid) = hovered_open {
         if let Some(p) = m.projects.get(&pid) {
@@ -472,7 +474,18 @@ fn left_sidebar(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         LeftTab::Files => crate::panes::files_pane(s, t),
         LeftTab::Git => crate::panes::git_pane(s, t),
     };
-    col().w(LEFT_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], if s.project_rail_focused || s.session_list_focused { t.accent } else { t.border }).child(pane.key(format!("{:?}", s.left_tab as u8)))
+    let mut side = col().w(LEFT_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border).child(pane.key(format!("{:?}", s.left_tab as u8)));
+    if s.project_rail_focused || s.session_list_focused { side = focus_edge(side, t); }
+    side
+}
+
+/// The focused sidebar's right edge: a solid 3 px `border.focus` line over a 12 px glow of the same colour fading
+/// into the sidebar. Added last so it paints above the rows' fills.
+fn focus_edge(parent: El, t: &Tokens) -> El {
+    let glow = el().key("focus-glow").w(12.0).pin(None, Some(0.0), Some(3.0), Some(0.0))
+        .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, t.accent.alpha(0.0)), (1.0, t.accent.alpha(0.45))]);
+    let line = el().key("focus-line").w(3.0).pin(None, Some(0.0), Some(0.0), Some(0.0)).fill(t.accent);
+    parent.child(glow).child(line)
 }
 
 fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
@@ -651,7 +664,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             tx.instant();
         })
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
-    if selected && !focused { r = r.fill(t.row_selected); } else { r = r.hover_fill(t.hover); }
+    if selected { r = r.fill(t.row_selected); } else { r = r.hover_fill(t.hover); }
     r
 }
 

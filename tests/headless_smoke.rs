@@ -2490,9 +2490,14 @@ fn composer_has_startup_and_session_switch_focus() {
 fn sidebar_focus_visuals() {
     let script = r#"[{"t":1.4,"type":"key","name":"Left"}]"#;
     let r = run_client("focus-visuals", "1200x800", Some("s1"), Some(script), "2.5");
-    let divider = r.elements.iter().find(|e| e["path"].as_str().is_some_and(|p| p.ends_with("/body/left"))).unwrap();
-    assert_eq!(divider["borderColor"], "#e8a46eff");
-    assert_eq!(element(&r, "s1")["fill"], "#00000000");
+    let line = element(&r, "focus-line");
+    assert_eq!(line["fill"], "#e8a46eff");
+    assert!((line["rect"][2].as_f64().unwrap() - 3.0).abs() < 0.5, "line is 3 px wide: {line:?}");
+    assert!(r.keyed("focus-glow"), "glow strip beside the line");
+    let order = |k: &str| r.elements.iter().position(|e| e["key"] == k).unwrap();
+    assert!(order("focus-line") > order("s1"), "the edge paints after the row fills");
+    // The viewed row keeps its gray fill when the cursor is on it, with focus-coloured text.
+    assert_eq!(element(&r, "s1")["fill"], "#363636ff");
     assert!(r.elements.iter().any(|e| e["text"] == "Phone session" && e["color"] == "#e8a46eff"));
     assert_eq!(element(&r, "composer-surface")["borderColor"], "#868c93ff");
     let script = r#"[{"t":1.2,"type":"type","text":"A draft"},{"t":1.8,"type":"key","name":"0","cmd":true},{"t":2.2,"type":"key","name":"Up"}]"#;
@@ -2521,6 +2526,16 @@ fn sidebar_focus_visuals() {
     let focused = card_colours(&r);
     assert!(focused.iter().any(|(t, c)| t == "Build" && c != "#868c93ff"), "focused agent keeps its colour: {focused:?}");
     assert!(focused.iter().any(|(t, c)| t.contains("GPT-6 Luna") && c != "#868c93ff"), "focused model keeps its colour: {focused:?}");
+    for (name, script, row, fill) in [
+        ("focus-light-other-row-light", r#"[{"t":1.4,"type":"key","name":"Left"},{"t":1.8,"type":"key","name":"Up"}]"#, "Still running", "#00000000"),
+        ("focus-light-viewed-row-light", r#"[{"t":1.4,"type":"key","name":"Left"}]"#, "Phone session", "#e8e8e5ff"),
+    ] {
+        let r = run_client(name, "1440x900", Some("s1"), Some(script), "3");
+        assert_eq!(element(&r, "s1")["fill"], "#e8e8e5ff", "{name}: the viewed row keeps its gray fill");
+        assert!(r.elements.iter().any(|e| e["text"] == row && e["color"] == "#a84e16ff"), "{name}: {row} is focus-coloured");
+        assert_eq!(element(&r, "focus-line")["fill"], "#a84e16ff", "{name}");
+        let _ = fill;
+    }
     let r = run_client("focus-images-dim", "1200x800", Some("s1"), Some(r#"[{"t":1.2,"type":"key","name":"0","cmd":true}]"#), "2.5");
     assert!(r.elements.iter().any(|e| e["key"].as_str().is_some_and(|k| k.starts_with("thumb-")) && e["opacity"].as_f64().is_some_and(|o| o < 1.0)), "thumbnails fade when unfocused");
     assert!(card_colours(&r).iter().all(|(_, c)| c == "#868c93ff"), "unfocused image strip: {:?}", card_colours(&r));
