@@ -309,7 +309,8 @@ mod tests {
             "parts": {"instructions": 900, "instruction_file": 300, "tools": 4000, "skills": 120, "mcp": 80},
             "details": {"system_prompt": "You are Nexus.", "instruction_file": {"path": "/w/AGENTS.md", "status": "loaded", "content": "rules"}},
             "tool_info": {"read": {"description": "Read a file.\nMore."}},
-            "tools": ["read", "bash"],
+            "snapshot": {"tool_order": ["read", "bash", "write"]},
+            "tools": ["read"],
             "skills": [{"name": "pdf", "state": "on", "locked": false, "description": "Make PDFs"}, {"name": "old", "state": "off", "locked": true}],
             "mcp": [{"server": "git", "state": "on", "locked": false, "tools": 3, "error": null}, {"server": "bad", "state": "unavailable", "locked": true, "error": "no such command"}]});
         let off = vec!["bash".to_owned(), "skill:pdf".to_owned(), "write".to_owned()];

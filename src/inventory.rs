@@ -142,7 +142,7 @@ impl McpRow {
 /// off tool (so it stays listed and can come back), with its recorded schema as the details.
 pub fn started_tool_entries(st: &Value, session: &Session) -> Vec<Entry> {
     let off = &session.disabled_tools;
-    let mut names: Vec<String> = st["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let mut names = tool_names(&st["tool_order"], &st["tools"]);
     for name in &session.tools { if !names.contains(name) { names.push(name.clone()); } }
     for key in off.iter().filter(|k| !k.contains(':')) { if !names.contains(key) { names.push(key.clone()); } }
     names.into_iter().map(|name| tool_entry(&name, &st["tool_definitions"], off, false)).collect()
@@ -150,9 +150,19 @@ pub fn started_tool_entries(st: &Value, session: &Session) -> Vec<Entry> {
 
 /// The draft's tools: Core's planned names, its switched-off plan, and the draft's disabled keys.
 pub fn draft_tool_entries(a: &Value, off: &[String]) -> Vec<Entry> {
-    let mut names: Vec<String> = a["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let mut names = tool_names(&a["snapshot"]["tool_order"], &a["tools"]);
     for key in off.iter().filter(|k| !k.contains(':')) { if !names.contains(key) { names.push(key.clone()); } }
     names.into_iter().map(|name| tool_entry(&name, &a["tool_info"], off, true)).collect()
+}
+
+fn tool_names(order: &Value, active: &Value) -> Vec<String> {
+    let strings = |v: &Value| v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+    let Some(_) = order.as_array() else { return strings(active) };
+    let mut names = Vec::new();
+    for name in strings(order).into_iter().chain(strings(active)) {
+        if !names.contains(&name) { names.push(name); }
+    }
+    names
 }
 
 fn tool_entry(name: &str, defs: &Value, off: &[String], draft: bool) -> Entry {
@@ -307,5 +317,34 @@ mod tests {
         assert_eq!(skills[0].switch.as_ref().map(|s| s.locked), Some(false));
         let mcp = draft_mcp_entries(&answer, &off, "p1");
         assert_eq!(mcp[0].meta, ["3 tools"]);
+    }
+
+    #[test]
+    fn tool_order_keeps_disabled_tools_in_place_and_appends_unlisted_names() {
+        let off = vec!["bash".to_owned(), "extra-off".to_owned(), "skill:pdf".to_owned()];
+        let draft = json!({"snapshot":{"tool_order":["read", "bash", "write"]}, "tools":["read", "write", "extra-active"]});
+        let started = json!({"tool_order":["read", "bash", "write"], "tools":["read", "write", "extra-active"]});
+        let session = Session { tools: vec!["live".into(), "read".into()], disabled_tools: off.clone(), ..Default::default() };
+        let names = |entries: Vec<Entry>| entries.into_iter().map(|e| (e.name, e.switch.unwrap().on)).collect::<Vec<_>>();
+        assert_eq!(names(draft_tool_entries(&draft, &off)), [("read".into(), true), ("bash".into(), false), ("write".into(), true), ("extra-active".into(), true), ("extra-off".into(), false)]);
+        assert_eq!(names(started_tool_entries(&started, &session)), [("read".into(), true), ("bash".into(), false), ("write".into(), true), ("extra-active".into(), true), ("live".into(), true), ("extra-off".into(), false)]);
+        let legacy = json!({"tools":["read", "write"]});
+        assert_eq!(names(draft_tool_entries(&legacy, &off)).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["read", "write", "bash", "extra-off"]);
+        assert_eq!(names(started_tool_entries(&legacy, &session)).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["read", "write", "live", "bash", "extra-off"]);
+    }
+
+    #[test]
+    fn skill_and_mcp_switches_do_not_reorder_entries() {
+        let a = json!({"skills":[{"name":"first"},{"name":"second"}], "mcp":[{"server":"one"},{"server":"two"}]});
+        let names = |entries: Vec<Entry>| entries.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        let off = vec!["skill:first".to_owned(), "mcp:one".to_owned()];
+        assert_eq!(names(draft_skill_entries(&a, &[], "p")), names(draft_skill_entries(&a, &off, "p")));
+        assert_eq!(names(draft_mcp_entries(&a, &[], "p")), names(draft_mcp_entries(&a, &off, "p")));
+        let mut session = Session { skills: vec![skill("first", "on", false), skill("second", "on", false)], mcp: vec![McpRow { server: "one".into(), state: "on".into(), ..Default::default() }, McpRow { server: "two".into(), state: "on".into(), ..Default::default() }], ..Default::default() };
+        let skills = names(started_skill_entries(&session));
+        let mcp = names(started_mcp_entries(&session));
+        session.disabled_tools = off;
+        assert_eq!(skills, names(started_skill_entries(&session)));
+        assert_eq!(mcp, names(started_mcp_entries(&session)));
     }
 }
