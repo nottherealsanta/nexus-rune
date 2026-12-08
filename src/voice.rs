@@ -72,12 +72,14 @@ impl Voice {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cue { Finished, Input, ManagerStart, LiveConnected }
+pub enum Cue { Finished, Input, ManagerStart, LiveConnected, DictationStart, DictationStop }
 
 fn frequencies(cue: Cue) -> &'static [f32] {
     match cue {
         Cue::Finished => &[660.0], Cue::Input => &[880.0, 1174.7],
         Cue::ManagerStart => &[523.3, 784.0], Cue::LiveConnected => &[659.3, 784.0, 1046.5],
+        // The TUI's dictation cues: a rising pair when the microphone starts, a falling pair when it stops.
+        Cue::DictationStart => &[660.0, 880.0], Cue::DictationStop => &[880.0, 587.0],
     }
 }
 
@@ -172,7 +174,6 @@ fn start_microphone(s: &mut crate::app::State) {
         Ok(Some(rec)) => {
             s.voice.recording = Some(rec);
             s.voice.dictation = DictationPhase::Idle;
-            s.notice = Some("Listening… press the microphone again to insert the text.".into());
         }
         Ok(None) => {}
         Err(e) => { s.voice.dictation = DictationPhase::Idle; s.notice = Some(format!("Microphone: {e}")); }
@@ -615,7 +616,7 @@ pub fn cancel_capture(s: &mut crate::app::State, owner: CaptureOwner) {
         s.voice.capture_pending = None;
         s.voice.capture_seq += 1;
     }
-    drop(take_capture(s, owner));
+    if take_capture(s, owner).is_some() && owner == CaptureOwner::Dictation { play_cue(Cue::DictationStop); }
 }
 
 fn install_capture(s: &mut crate::app::State, ticket: CaptureTicket, rec: Recorder) -> bool {
@@ -689,9 +690,7 @@ fn start_browser(s: &mut crate::app::State, ticket: CaptureTicket) {
         handle.update(move |s: &mut crate::app::State, tx: &mut rune::Tx| {
             match run {
                 Ok(rec) => {
-                    if install_capture(s, ticket, rec) && ticket.owner == CaptureOwner::Dictation {
-                        s.notice = Some("Listening… press the microphone again to insert the text.".into());
-                    }
+                    install_capture(s, ticket, rec);
                 }
                 Err(e) => capture_failed(s, ticket, e),
             }

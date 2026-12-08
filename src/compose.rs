@@ -166,11 +166,13 @@ pub fn dictation_started(s: &mut State, anchor: usize) {
     fx.preview = None;
     fx.pacer = PreviewPacer::default();
     fx.pending_final = None;
+    crate::voice::play_cue(crate::voice::Cue::DictationStart);
 }
 
 /// The microphone stopped: send the final WAV once any partial request has finished.
 pub fn dictation_stopped(s: &mut State) {
     let Some(rec) = s.voice.recording.take() else { return };
+    crate::voice::play_cue(crate::voice::Cue::DictationStop);
     let wav = crate::voice::wav(&rec);
     if wav.len() <= 44 {
         s.dictation_fx.reset();
