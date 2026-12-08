@@ -793,11 +793,11 @@ fn popover(id: &str, tab: &TabComments, pin: &Pin, t: &Tokens) -> El {
             .child(small_button("×", format!("browser-comment-remove-{}-{}", id, pin.n), true, t,
                 move |s, _| remove_pin(s, &remove_id, remove_n))));
     if tab.voice_status.is_some() || tab.voice.is_some() { body = body.child(voice); }
-    let field = rune::text_input(&tab.popover, BASE).key(key).label("Comment").color(t.text).caret_color(t.text).w_full().h(74.0).radius(6.0)
-        .fill(t.panel).border(1.0, t.border).placeholder("What about this?", t.muted)
+    let field = rune::text_input(&tab.popover, BASE).key(key).label("Comment").color(t.text).caret_color(t.text).w_full().h(54.0)
+        .placeholder("What about this?", t.muted)
         .on_edit(move |s: &mut State| &mut s.browser_comment.tab_mut(&edit_id).popover)
         .on_submit(move |s: &mut State, _tx: &mut Tx| submit(s, &submit_id));
-    body = body.child(field)
+    body = body.child(col().w_full().h(74.0).padding(10.0).radius(6.0).fill(t.panel).border(1.0, t.border).child(field))
         .child(text("Enter sends · Shift+Enter newline").font(META).color(t.muted))
         .child(row().w_full().gap(8.0).center_y()
             .child(text("Hold Space to talk").font(META).color(t.muted).grow(1.0).shrink().min_w(0.0))
