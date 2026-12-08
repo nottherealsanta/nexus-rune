@@ -5039,3 +5039,28 @@ fn a_large_paste_shows_once_in_the_composer_and_repeating_it_reveals_it() {
     assert!(r.keyed("attachments"), "image strip missing");
     assert!(r.texts().iter().any(|t| t.contains("[Pasted ~150 tokens]")), "{:?}", r.texts());
 }
+
+#[test]
+fn a_click_on_blank_timeline_space_focuses_the_composer_but_text_and_controls_keep_their_clicks() {
+    // Coordinates are in the 1200x800 "focus-" fixture: blank space under the reply, the reply text,
+    // the user message text, and the "1 thought, 1 read, 1 command" fold toggle.
+    let click = |name: &str, x: u32, y: u32| {
+        let script = format!(r#"[{{"t":1.2,"type":"key","name":"0","cmd":true}},{{"t":1.8,"type":"tap","x":{x},"y":{y}}}]"#);
+        run_client(name, "1200x800", Some("s1"), Some(&script), "2.6")
+    };
+    let toggle_label = |r: &Run| r.elements.iter().find(|e| e["key"] == "group:a1-0:toggle").and_then(|e| e["label"].as_str().map(str::to_owned)).unwrap_or_default();
+    let r = click("focus-click-blank", 700, 520);
+    assert_eq!(focused_key(&r), Some("input"), "a blank click focuses the composer from the sidebar");
+    assert!(toggle_label(&r).ends_with("expand"));
+    for (name, x, y) in [("focus-click-reply", 400, 301), ("focus-click-user", 400, 159)] {
+        let r = click(name, x, y);
+        assert_ne!(focused_key(&r), Some("input"), "{name}: a text click does not refocus the composer");
+        assert_ne!(focused_key(&r), Some("list"), "{name}: the click moved focus onto the text row");
+    }
+    let r = click("focus-click-toggle", 500, 205);
+    assert!(toggle_label(&r).ends_with("collapse"), "the fold toggle still toggles: {}", toggle_label(&r));
+    assert_ne!(focused_key(&r), Some("input"), "a control click does not give the composer focus");
+    // A blank click while typing elsewhere is unchanged: the composer already has focus.
+    let r = run_client("focus-click-composer", "1200x800", Some("s1"), Some(r#"[{"t":1.2,"type":"tap","x":700,"y":520}]"#), "2.2");
+    assert_eq!(focused_key(&r), Some("input"));
+}

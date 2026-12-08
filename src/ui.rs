@@ -1223,8 +1223,13 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
     let rail = crate::timeline_rail::view(s, &scroll_key, &scroll_key, &rail_users, t);
     if let Some(m) = s.rail.get(&scroll_key) { m.rail_shown.set(rail.is_some()); }
     let bar = if rail.is_none() { crate::timeline_rail::bar(s, &scroll_key, t) } else { None };
+    let claims_blank_clicks = peer.is_none();
     let scroller = col().key(scroll_key).w_full().grow(1.0).shrink().min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().scroll_edge_fade(12.0).focusable(true)
+        // A primary click that no control, link, fold toggle, card header or selectable-text row inside
+        // the timeline claims (each has its own press handler or focus target) lands here and gives the
+        // composer the keys. Presses on those children never reach this handler.
+        .on_press_tx(move |_: &mut State, tx: &mut Tx| { if claims_blank_clicks { tx.focus("composer", false); } })
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "timeline", ev, tx))
         .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
             let m = s.rail.entry(viewport_key.clone()).or_default();
