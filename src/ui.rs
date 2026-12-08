@@ -2397,13 +2397,14 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { waiting = waiting.child(question_card(s, q, id, k, t)); any = true; }
         if any { c = c.child(waiting); }
     }
-    // Composer-anchored popups ride a clipped band whose bottom edge is the composer's top:
-    // they enter from below it, behind the opaque composer card, and never draw over it.
+    // Composer popups are out of flow: they hang off a zero-height anchor on the composer's top edge,
+    // so opening, filtering or closing one never moves the conversation. See `completion_overlay`.
     let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
-    if let Some(p) = crate::pickers::picker_view(s, k, t) { c = c.child(completion_popup(p, "picker", 10.0, reduced)); }
-    if let Some(p) = crate::compose::mention_view(s, t) { c = c.child(completion_popup(p, "mention-card", 10.0, reduced)); }
-    if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(completion_popup(p, "slash", 10.0, reduced)); }
-    if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(completion_popup(p, "pending", 10.0, reduced)); }
+    let mut anchor = col().key("composer-anchor").w_full().h(0.0);
+    if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(completion_overlay(p, "picker", 10.0, reduced)); }
+    if let Some(p) = crate::compose::mention_view(s, t) { anchor = anchor.child(completion_overlay(p, "mention-card", 10.0, reduced)); }
+    if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(completion_overlay(p, "slash", 10.0, reduced)); }
+    if let Some(p) = crate::compose::pending_view(s, t) { anchor = anchor.child(completion_overlay(p, "pending", 10.0, reduced)); }
     let card = composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1);
     let panel = col().key("context-meter-scroll").w_full().shrink().min_h(0.0)
         .scroll(rune::ScrollSpec::default()).child(crate::composer_usage::panel(s, id.as_deref(), t).shrink_by(0.0));
@@ -2413,7 +2414,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         .label("Context")
         .on_close(|s: &mut State| { s.context_popover = false; s.model.bump(); })
         .child(panel).build(k, layer);
-    c = c.child(card);
+    c = c.child(col().w_full().child(anchor).child(card));
     col().w_full().items_center().px(32.0).pb(0.0).pt(8.0).child(c)
 }
 
@@ -2430,6 +2431,12 @@ pub(crate) fn completion_popup(p: El, key: &str, gap: f32, reduced: bool) -> El 
     let slide = Transition::move_edge(rune::Edge::Bottom).combined(Transition::offset(0.0, gap));
     wrap.child(p.transition(slide)
         .transition_motion(Curve::tween(0.10, ease), Curve::tween(0.09, ease)))
+}
+
+/// [`completion_popup`] taken out of layout: pinned to the bottom of the zero-height anchor sitting on the
+/// composer's top edge, so the band's clip edge is that top edge and the list's size cannot move anything.
+pub(crate) fn completion_overlay(p: El, key: &str, gap: f32, reduced: bool) -> El {
+    completion_popup(p, key, gap, reduced).mb(0.0).pin(Some(0.0), None, Some(0.0), Some(0.0))
 }
 
 fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
@@ -3372,5 +3379,117 @@ mod tests {
             .collect();
         assert_eq!(labels.len(), 4, "{labels:?}");
         assert!(labels.iter().all(|x| (x - labels[0]).abs() < 0.01), "labels start at {labels:?}");
+    }
+}
+
+#[cfg(test)]
+mod popup_overlay_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn runtime(reduced: bool) -> rune::Runtime<State> {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 800.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.system_reduced_motion.set(reduced);
+        state.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+            "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": "idle", "model": "x/m", "agent": "build"}],
+            "running": [], "approvals": [], "questions": []
+        }));
+        state.model.select(Some("s".into()));
+        let messages: Vec<_> = (0..30).map(|i| json!({"id": format!("m{i}"), "seq": i + 1, "role": if i % 2 == 0 { "user" } else { "assistant" },
+            "created": i as f64, "parts": [{"type": "text", "text": format!("message number {i}")}]})).collect();
+        state.model.apply_history("s", &json!({"messages": messages, "turns": []}));
+        for (r, n) in [("x/m", "Model M"), ("x/mini", "Model Mini"), ("y/other", "Other")] {
+            state.catalog_order.push(r.to_owned());
+            state.catalog.insert(r.to_owned(), crate::app::CatalogModel {
+                name: n.to_owned(), provider: r.split('/').next().unwrap().to_owned(), context: 1000, efforts: vec![], zmx: false,
+                input_cost: None, output_cost: None, cache_read_cost: None, tiers: vec![],
+            });
+        }
+        state.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+        state.layout.focused_mut().active = Some(0);
+        let mut rt = rune::Runtime::new(state, view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.5);
+        rt
+    }
+
+    fn info(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} missing"))
+    }
+
+    fn timeline(rt: &rune::Runtime<State>) -> ([f32; 4], [f32; 2]) {
+        let e = info(rt, "timeline");
+        (e.rect, e.scrolled)
+    }
+
+    /// Steps the clock through the slide and checks no popup part is visible below the composer's top.
+    fn assert_clean(rt: &mut rune::Runtime<State>, keys: &[&str], label: &str) {
+        for step in 0..10 {
+            let top = info(rt, "composer-card").rect[1];
+            for e in rt.elements() {
+                if e.key.as_deref().is_some_and(|k| keys.contains(&k)) || e.path.contains("composer-anchor") {
+                    let v = e.visible;
+                    assert!(v[3] <= 0.0 || v[1] + v[3] <= top + 0.5, "{label} frame {step}: {:?} visible {v:?} below composer top {top}", e.key);
+                }
+            }
+            rt.frame(0.016);
+        }
+    }
+
+    fn check(open: impl Fn(&mut State, &mut rune::Tx), shrink: impl Fn(&mut State), close: impl Fn(&mut State), keys: &[&str], label: &str) {
+        for reduced in [false, true] {
+            let mut rt = runtime(reduced);
+            let before = timeline(&rt);
+            rt.update(|s, tx| { open(s, tx); tx.animated(); });
+            rt.frame(0.0);
+            assert_eq!(timeline(&rt), before, "{label}: opening moved the timeline");
+            assert_clean(&mut rt, keys, label);
+            rt.frame(0.5);
+            let shown = info(&rt, keys[0]);
+            assert!(shown.visible[3] > 20.0 && shown.rect[1] + shown.rect[3] <= info(&rt, "composer-card").rect[1] + 0.5, "{label}: popup not shown above the composer: {:?}", shown.rect);
+            assert_eq!(timeline(&rt), before, "{label}: the settled popup moved the timeline");
+            rt.update(|s, _| shrink(s));
+            rt.frame(0.0);
+            assert_eq!(timeline(&rt), before, "{label}: filtering moved the timeline");
+            assert_clean(&mut rt, keys, label);
+            assert_eq!(timeline(&rt), before, "{label}: a shorter list moved the timeline");
+            rt.update(|s, _| close(s));
+            rt.frame(0.0);
+            rt.frame(0.5);
+            assert_eq!(timeline(&rt), before, "{label}: closing moved the timeline");
+        }
+    }
+
+    #[test]
+    fn slash_popup_is_an_overlay() {
+        check(|s, _| s.draft = rune::TextEdit::new("/"), |s| s.draft = rune::TextEdit::new("/mo"),
+            |s| s.draft = rune::TextEdit::new(""), &["slash"], "slash");
+    }
+
+    #[test]
+    fn mention_popup_is_an_overlay() {
+        let rows = |n: usize| crate::compose::Mention { rows: (0..n).map(|i| format!("file{i}.rs")).collect(), ..Default::default() };
+        check(|s, _| s.mention = Some(rows(12)), |s| s.mention = Some(rows(2)), |s| s.mention = None, &["mention-card"], "mention");
+    }
+
+    #[test]
+    fn model_picker_is_an_overlay() {
+        check(|s, tx| crate::pickers::open(s, crate::pickers::Kind::Model, tx),
+            |s| s.picker.as_mut().unwrap().query = rune::TextEdit::new("mini"), |s| s.picker = None, &["picker"], "picker");
+    }
+
+    #[test]
+    fn pending_inputs_do_not_move_the_timeline() {
+        let mut rt = runtime(false);
+        let before = timeline(&rt);
+        rt.update(|s, _| { s.inputs.by_session.insert("s".into(), (vec![crate::compose::Input { id: "i1".into(), mode: "queue".into(), label: "queued one".into() }, crate::compose::Input { id: "i2".into(), mode: "queue".into(), label: "queued two".into() }], false)); });
+        rt.frame(0.0);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("pending")), "the pending list did not show");
+        assert_eq!(timeline(&rt), before);
+        rt.frame(0.5);
+        assert_eq!(timeline(&rt), before);
     }
 }
