@@ -1598,13 +1598,13 @@ fn thought_row(s: &State, th: &Thought, t: &Tokens) -> El {
     let key = th.key.clone();
     let open = s.is_open(&th.key, th.running);
     let preview = th.text.trim().lines().next().unwrap_or_default().replace("**", "");
-    let mut head = row().w_full().min_h(24.0).gap(6.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
+    let mut head = row().w_full().min_h(24.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("Thought, {}", if open { "collapse" } else { "expand" }))
-        .child(el().w(16.0).center().child(glyph(&ic::DIAMOND, 9.0, t.muted)))
+        .child(row_icon(glyph(&ic::DIAMOND, 9.0, t.muted)))
         .child(text(if th.running { "Thinking" } else { "Thought" }).font(BASE).color(t.muted));
     if !open && !preview.is_empty() {
-        head = head.child(text("·").font(BASE).color(t.muted))
-            .child(text(preview).font(BASE.italic()).color(t.muted).truncate().shrink().min_w(0.0).grow(1.0));
+        head = head.child(text("·").font(BASE).color(t.muted).ml(6.0))
+            .child(text(preview).font(BASE.italic()).color(t.muted).truncate().shrink().min_w(0.0).grow(1.0).ml(6.0));
     }
     let head = head.on_press(move |s: &mut State| s.toggle(&key));
     let mut c = col().w_full().child(head);
@@ -1620,7 +1620,7 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
     let k2 = key.to_owned();
     let mut head = row().key(format!("{key}:toggle")).w_full().min_h(28.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("{summary}, {}", if open { "collapse" } else { "expand" }))
-        .child(el().w(16.0).mr(4.0).center().child(text(if open { "⏷" } else { "⏵" }).font(META).color(t.muted)))
+        .child(row_icon(text(if open { "⏷" } else { "⏵" }).font(META).color(t.muted)))
         .child(text(summary.to_owned()).font(BASE).color(t.secondary).truncate().shrink());
     if let Some((add, del)) = diff {
         head = head.child(el().w(8.0))
@@ -1662,6 +1662,11 @@ fn verb_icon(name: &str) -> &'static Icon {
         "session" | "fork" => &ic::SESSION,
         _ => &ic::CODE,
     }
+}
+
+/// The one fixed, centred mark slot every tool and thought row uses, so their labels start at one x.
+fn row_icon(mark: El) -> El {
+    el().w(16.0).mr(4.0).center().child(mark)
 }
 
 fn detail_lines(value: &str) -> Vec<&str> {
@@ -1824,7 +1829,7 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
     };
     let mut head = row().key(format!("{}:toggle", tool.key)).w_full().min_h(24.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("{} {state_word}", tool.name))
-        .child(el().w(16.0).mr(4.0).center().child(mark))
+        .child(row_icon(mark))
         .child(text(rows::verb(tool.name)).font(BASE).color(t.secondary));
     if !arg.is_empty() { head = head.child(el().w(8.0)).child(text(arg).font(ARG).color(t.secondary).truncate_middle().shrink().min_w(0.0)); }
     if !summary.is_empty() { head = head.child(el().w(8.0)).child(summary_view(&summary, t)); }
@@ -3341,5 +3346,31 @@ mod tests {
         assert_eq!(heading_ellipsis("abcdef", 0), "");
         assert_eq!(heading_meta_room(100), 59);
         assert_eq!(heading_meta_room(20), 5);
+    }
+
+    #[test]
+    fn tool_and_thought_labels_start_at_one_x() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let state = State::new(app.handle());
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            let tool = |key: &'static str, name: &'static str, state| ToolItem {
+                key: key.into(), id: key, name, args: "{}", state, output: None, diff: None, media: &[],
+                sidechain: None, duration: None, fork_id: None, live: false,
+            };
+            let thought = Thought { key: "thought".into(), text: "one", running: false };
+            col().w(600.0).gap(4.0)
+                .child(tool_row(s, &tool("read", "read", ToolState::Done), 600.0, crate::theme::kit(false), crate::theme::tokens(false)))
+                .child(thought_row(s, &thought, crate::theme::tokens(false)))
+                .child(tool_row(s, &tool("shell", "bash", ToolState::Done), 600.0, crate::theme::kit(false), crate::theme::tokens(false)))
+                .child(tool_row(s, &tool("running", "bash", ToolState::Running), 600.0, crate::theme::kit(false), crate::theme::tokens(false)))
+        };
+        let mut rt = rune::Runtime::new(state, render, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let labels: Vec<f32> = rt.elements().iter()
+            .filter(|e| e.text.as_deref().is_some_and(|t| matches!(t, "Read" | "Thought" | "Shell")))
+            .map(|e| e.rect[0])
+            .collect();
+        assert_eq!(labels.len(), 4, "{labels:?}");
+        assert!(labels.iter().all(|x| (x - labels[0]).abs() < 0.01), "labels start at {labels:?}");
     }
 }
