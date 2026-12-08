@@ -2546,7 +2546,7 @@ fn space_folds_the_focused_turn() {
 #[test]
 fn waiting_keys_allow_deny_and_note_the_pending_approval() {
     let allow = run_client("keys-approval-once", "1200x800", Some("s1"),
-        Some(r#"[{"t":1.4,"type":"key","name":"Enter"}]"#), "2.8");
+        Some(r#"[{"t":1.2,"type":"key","name":"w","cmd":true,"alt":true},{"t":1.8,"type":"key","name":"Enter"}]"#), "2.8");
     assert!(allow.log.iter().any(|l| l.contains("PERMISSION_BODY") && l.contains("\"reply\":\"allow\"")), "{:?}", allow.log);
 
     let session = run_client("keys-approval-session", "1200x800", Some("s1"),

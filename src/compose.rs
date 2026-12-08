@@ -887,7 +887,9 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
     }
+    if (ev.mods.cmd || ev.mods.ctrl || ev.mods.alt) && commands::dispatch_waiting_key(s, ev, tx) { return true; }
     match ev.key {
+        Key::Escape => app::on_key(s, ev, tx),
         Key::Enter if ev.mods.alt => { send(s, "interrupt", tx); true }
         Key::Enter if !ev.mods.shift => { send(s, "send", tx); true }
         Key::Tab if ev.mods.shift => { crate::pickers::cycle_agent(s); true }
