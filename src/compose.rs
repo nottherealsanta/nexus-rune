@@ -111,6 +111,9 @@ pub fn dictation_test_fixture(s: &mut State) {
     match std::env::var("NEXUS_RUNE_DICTATION_DISPLAY_TEST").as_deref() {
         Ok("listening") => s.dictation_fx.fixture_listening = true,
         Ok("text") => { s.dictation_fx.fixture_listening = true; s.dictation_fx.fixture_text_pending = true; },
+        Ok("checking") => s.voice.dictation = crate::voice::DictationPhase::Checking,
+        Ok("requesting") => s.voice.dictation = crate::voice::DictationPhase::Requesting,
+        Ok("consent") => s.voice.dictation = crate::voice::DictationPhase::Consent,
         _ => {}
     }
 }
@@ -122,6 +125,13 @@ pub fn dictation_listening(s: &State) -> bool { s.dictation_fx.listening }
 pub(crate) fn set_test_listening(s: &mut State, on: bool) {
     s.dictation_fx.listening = on;
     s.dictation_fx.fixture_listening = on;
+}
+
+/// Test seam: show a partial transcript at `anchor` without a transcription request.
+#[cfg(test)]
+pub(crate) fn set_test_preview(s: &mut State, anchor: usize, preview: &str) {
+    s.dictation_fx.anchor = Some(anchor);
+    s.dictation_fx.preview = Some(preview.to_owned());
 }
 
 /// Recording began at `anchor`: previews and the final transcript land there.
@@ -270,16 +280,16 @@ pub fn dictation_status(s: &State, t: &Tokens) -> Option<El> {
         crate::voice::DictationPhase::Consent => ("dictation-consent", "Speech model download consent is required."),
         _ => return None,
     };
-    Some(text(msg).font(crate::ui::BASE).color(t.muted).key(key).truncate()
-        .pin(Some(20.0), Some(16.0), Some(20.0), None))
+    Some(text(msg).font(crate::ui::COMPOSER_TEXT).color(t.muted).key(key).truncate()
+        .pin(Some(0.0), Some(0.0), Some(12.0), None))
 }
 
 /// Static placeholder while listening before the first preview arrives.
 pub fn dictation_field(s: &State, t: &Tokens) -> Option<El> {
     let fx = &s.dictation_fx;
     if !s.draft.text.is_empty() || !show_dictation_field(fx.listening, s.voice.busy, fx.preview.as_deref()) { return None; }
-    Some(text("Listening…").font(BASE).color(t.muted).key("dictation-field")
-        .pin(Some(20.0), Some(16.0), Some(20.0), None))
+    Some(text("Listening…").font(crate::ui::COMPOSER_TEXT).color(t.muted).key("dictation-field")
+        .pin(Some(0.0), Some(0.0), Some(12.0), None))
 }
 
 fn show_dictation_field(listening: bool, finalizing: bool, preview: Option<&str>) -> bool {

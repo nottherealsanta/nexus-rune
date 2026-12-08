@@ -52,6 +52,9 @@ pub const BASE: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
 pub const BASE_MED: TextStyle = TextStyle::new(14.0, 500.0).lh(20.0);
 pub const META: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).features("'tnum' 1");
 const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
+/// The composer input's text, as [`crate::theme::composer_kit`] sets it (16 on 24). Dictation
+/// overlays use it so they sit on the TextArea's text line rather than a line of their own.
+pub const COMPOSER_TEXT: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
 pub const MONO: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0).mono();
 const ARG: TextStyle = TextStyle::new(12.0, 400.0).lh(20.0).mono();
 const RAIL_COUNT: TextStyle = TextStyle::new(10.0, 400.0).lh(12.0).mono().features("'tnum' 1");
@@ -2326,7 +2329,11 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let busy = id.is_some_and(|id| m.busy(id));
     let empty = s.draft.text.trim().is_empty();
     let hint = crate::compose::placeholder(s, ses.is_some(), busy);
-    let hint = if empty && crate::compose::dictation_listening(s) { "" } else { hint };
+    // A dictation line replaces the placeholder rather than stacking on it: both are the input's
+    // first line, so showing the placeholder under the overlay would print two texts in one slot.
+    let field = crate::compose::dictation_field(s, t);
+    let status = crate::compose::dictation_status(s, t);
+    let hint = if empty && (crate::compose::dictation_listening(s) || field.is_some() || status.is_some()) { "" } else { hint };
     let display_draft = crate::compose::dictation_display(s);
     let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 9).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)
@@ -2419,9 +2426,12 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
 
     let mut card = col().key("composer-surface").w_full().px(20.0).pt(22.0).pb(10.0).radius(14.0).fill(t.card).border(1.0, t.border);
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
-    if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
-    if let Some(status) = crate::compose::dictation_status(s, t) { card = card.child(status); }
-    card = card.child(area);
+    // Dictation lines are out of flow over the input's own first line, so turning dictation on or
+    // off changes the words and their colour, never the text's position.
+    let mut text_slot = col().w_full().child(area);
+    if let Some(field) = field { text_slot = text_slot.child(field); }
+    if let Some(status) = status { text_slot = text_slot.child(status); }
+    card = card.child(text_slot);
     card = card.child(el().h(10.0)).child(controls);
     #[cfg(not(target_arch = "wasm32"))]
     { card = card.on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _| crate::compose::drop_files(s, files)); }
@@ -2755,6 +2765,100 @@ mod tests {
             |_, _| view("Before\n\n| Name | Value |\n| --- | --- |\n| partial |", true)
         } else { |_, _| view(TABLE_REPLY, false) };
         rune::Runtime::new(state, render, (800.0, 600.0), rune::Env::new(false, 1.0))
+    }
+
+    #[test]
+    fn dictation_lines_never_move_the_input_text_line() {
+        fn build() -> State {
+            let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 800.0), || unreachable!(), |_, _| rune::el()));
+            let mut state = State::new(app.handle());
+            state.model.apply_snapshot(&json!({
+                "watermark": {"generation": "g", "head": 1},
+                "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+                "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": "idle", "model": "x/m", "agent": "build"}],
+                "running": [], "approvals": [], "questions": []
+            }));
+            state.model.select(Some("s".into()));
+            state.model.apply_history("s", &json!({"messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "parts": [{"type": "text", "text": "go"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "created": 2.0, "parts": [{"type": "text", "text": "reply"}]}
+            ], "turns": []}));
+            state.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+            state.layout.focused_mut().active = Some(0);
+            state
+        }
+        struct Frame {
+            surface: [f32; 4],
+            input: [f32; 4],
+            place_y: f32,
+            overlays: Vec<(String, [f32; 4])>,
+            text: Option<[f32; 4]>,
+        }
+        fn frame(setup: &dyn Fn(&mut State), shown: Option<&str>) -> Frame {
+            let mut state = build();
+            setup(&mut state);
+            let mut rt = rune::Runtime::new(state, view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            let mut surface = None;
+            let mut input = None;
+            let mut place_y = None;
+            let mut overlays = Vec::new();
+            let mut text = None;
+            for e in rt.elements() {
+                match e.key.as_deref() {
+                    Some("composer-surface") => surface = Some(e.rect),
+                    Some("composer") => input = Some(e.rect),
+                    Some("place-row") => place_y = Some(e.rect[1]),
+                    Some(k) if k.starts_with("dictation-") => overlays.push((k.to_owned(), e.rect)),
+                    _ => {}
+                }
+                if shown.is_some() && e.text.as_deref() == shown { text = Some(e.rect); }
+            }
+            Frame { surface: surface.expect("the composer card"), input: input.expect("the input"), place_y: place_y.expect("the place row"), overlays, text }
+        }
+
+        use crate::voice::DictationPhase;
+        let idle = frame(&|_| {}, None);
+        let cases: [(&str, &dyn Fn(&mut State), Option<&str>, Option<&str>); 8] = [
+            ("checking", &|s| s.voice.dictation = DictationPhase::Checking, Some("dictation-checking"), None),
+            ("requesting", &|s| s.voice.dictation = DictationPhase::Requesting, Some("dictation-requesting"), None),
+            ("consent", &|s| s.voice.dictation = DictationPhase::Consent, Some("dictation-consent"), None),
+            ("listening", &|s| crate::compose::set_test_listening(s, true), Some("dictation-field"), None),
+            ("partial transcript", &|s| {
+                crate::compose::set_test_listening(s, true);
+                crate::compose::set_test_preview(s, 0, "hello there");
+            }, None, Some("hello there")),
+            ("long partial transcript", &|s| {
+                crate::compose::set_test_listening(s, true);
+                crate::compose::set_test_preview(s, 0, "hello there this partial transcript is long enough to wrap onto a second line in the composer");
+            }, None, Some("hello there this partial transcript is long enough to wrap onto a second line in the composer")),
+            ("final transcript", &|s| s.draft = rune::TextEdit::new("hello from dictation"), None, Some("hello from dictation")),
+            ("stopped", &|s| {
+                crate::compose::set_test_listening(s, true);
+                crate::compose::stop_dictation(s);
+            }, None, None),
+        ];
+        for (label, setup, overlay, shown) in cases {
+            let f = frame(setup, shown);
+            assert_eq!(f.surface, idle.surface, "{label}: the composer card moved");
+            assert_eq!(f.input, idle.input, "{label}: the input moved");
+            assert_eq!(f.place_y, idle.place_y, "{label}: the place row moved");
+            match overlay {
+                Some(key) => {
+                    assert_eq!(f.overlays.len(), 1, "{label}: one status line: {:?}", f.overlays);
+                    let (got, rect) = &f.overlays[0];
+                    assert_eq!(got, key, "{label}: the status line");
+                    assert_eq!([rect[0], rect[1], rect[3]], [f.input[0], f.input[1], f.input[3]],
+                        "{label}: the status line must sit on the input text line");
+                }
+                None => assert!(f.overlays.is_empty(), "{label}: unexpected status line: {:?}", f.overlays),
+            }
+            if let Some(shown) = shown {
+                let rect = f.text.unwrap_or_else(|| panic!("{label}: no text {shown:?}"));
+                assert_eq!([rect[0], rect[1]], [f.input[0], f.input[1]],
+                    "{label}: the input text must stay on the input line");
+            }
+        }
     }
 
     #[test]
