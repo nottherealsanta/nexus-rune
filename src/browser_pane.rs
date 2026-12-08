@@ -167,7 +167,9 @@ fn toolbar(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &Tok
     if agent { status = status.child(text("Agent driving").font(META).color(t.warning)); }
     status = status.child(text(if live { "Live" } else { "Screenshot" }).font(META).color(t.muted));
     row().key("browser-pane-toolbar").w_full().h(36.0).px(6.0).center_y().fill(t.panel).border(1.0, t.border)
-        .child(refresh).child(status).child(open).child(scheme).child(controls(s, tab, id, live, t))
+        .child(refresh).child(status).child(open).child(scheme)
+        .child(crate::browser_comment::browser_comment_bar::controls(s, id, live, t))
+        .child(controls(s, tab, id, live, t))
 }
 
 pub(crate) fn preview(s: &State, id: &str, t: &Tokens) -> El {

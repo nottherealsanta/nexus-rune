@@ -84,6 +84,7 @@ pub struct TabComments {
     pub mode: Mode,
     pub expanded: bool,
     pub paused: bool,
+    pub anchor: (f32, f32, f32),
     pub pins: Vec<Pin>,
     pub active: Option<u32>,
     pub popover: TextEdit,
@@ -109,6 +110,7 @@ pub struct TabComments {
 pub struct Comments {
     pub tabs: HashMap<String, TabComments>,
     pub notice: Option<String>,
+    pub popup: Option<String>,
 }
 
 impl Comments {
@@ -491,6 +493,7 @@ fn stack_or_send(s: &mut State, id: &str, stack_current: bool) {
 
 /// Esc: cancel voice, close the popover and leave pick mode. True when the comment UI owned it.
 pub fn escape(s: &mut State) -> bool {
+    if s.browser_comment.popup.take().is_some() { s.model.bump(); return true; }
     let ids: Vec<String> = s.browser_comment.tabs.iter()
         .filter(|(_, t)| t.expanded || t.mode != Mode::Off || t.active.is_some() || t.voice.is_some() || t.space.is_some())
         .map(|(id, _)| id.clone()).collect();
@@ -710,7 +713,7 @@ pub fn poll(s: &mut State, _tx: &mut Tx) -> bool {
 
 // ------------------------------------------------------------------------------------------------------- UI
 
-fn live(s: &State, id: &str) -> bool {
+pub(crate) fn live(s: &State, id: &str) -> bool {
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     { return s.live_browser.surface(id).is_some(); }
     #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
@@ -747,10 +750,6 @@ fn small_button(label: &'static str, key: String, enabled: bool, t: &Tokens,
 
 #[path = "browser_comment_bar.rs"]
 pub(crate) mod browser_comment_bar;
-
-fn bar(s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
-    browser_comment_bar::bar(s, id, tab, t)
-}
 
 /// The page draws the pin box and its numbered badge (Core's injected picker); Rune only lays an invisible
 /// press target over the badge so clicking it reopens that pin's comment.
@@ -866,7 +865,6 @@ fn overlay(s: &State, id: &str, t: &Tokens) -> El {
                 .border(1.0, t.info));
         }
     }
-    layer = layer.child(bar(s, id, tab, t));
     if tab.mode == Mode::Off { return layer; }
     for pin in &tab.pins {
         if pin.kind == "text" {

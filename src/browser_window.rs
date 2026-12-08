@@ -249,6 +249,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         });
     let body = col().key("browser-window-body").w_full().grow(1.0).min_h(0.0).px(12.0).pb(8.0)
         .child(header)
+        .child(crate::browser_comment::browser_comment_bar::controls(s, &tab.id, crate::browser_comment::live(s, &tab.id), t))
         .child(col().w_full().child(controls(s, tab, t)))
         .child(col().key("browser-window-preview").w_full().grow(1.0).min_h(0.0).radius(4.0)
             .fill(t.panel).border(1.0, t.border)
@@ -258,6 +259,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(row().key("browser-window-notice").w_full().px(12.0).py(6.0).fill(t.panel)
             .child(text(notice.clone()).font(META).color(t.warning).truncate()));
     }
+    let mut layers = Vec::new();
+    crate::browser_comment::browser_comment_bar::popup(s, t, cx.window_size(), &mut layers);
+    for layer in layers { root = root.child(layer); }
     root
 }
 
