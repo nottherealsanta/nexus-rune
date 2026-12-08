@@ -17,6 +17,7 @@ use crate::ui::{BASE, META, MONO};
 /// A paste of at least this many characters becomes a `[Pasted ~N tokens]` marker, as in the TUI and NSH.
 const COLLAPSE_CHARS: usize = 500;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const VOICE_NOTE: &str = "[Voice transcript — may contain errors.]";
 
 /// Presentation state only: the canonical draft is never changed by a preview.
 #[derive(Default)]
@@ -33,6 +34,7 @@ pub struct DictationFx {
     generation: u64,
     /// The stopped recording's WAV waits here while a partial request is in flight.
     pending_final: Option<Vec<u8>>,
+    final_seconds: f64,
     #[cfg(debug_assertions)]
     fixture_listening: bool,
     #[cfg(debug_assertions)]
@@ -93,7 +95,11 @@ pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
     #[cfg(debug_assertions)]
     if s.dictation_fx.fixture_text_pending && s.model.view.is_some() {
         s.dictation_fx.fixture_text_pending = false;
-        s.draft.replace_text("hello from dictation");
+        if std::env::var("NEXUS_RUNE_DICTATION_DISPLAY_TEST").as_deref() == Ok("voice-note") {
+            s.draft.replace_text(&format!("{VOICE_NOTE}\n\nhello from dictation"));
+        } else {
+            s.draft.replace_text("hello from dictation");
+        }
     }
     // A preview is drawn at the recording-start cursor: follow that offset while the draft is edited.
     if let Some(anchor) = s.dictation_fx.anchor
@@ -121,6 +127,7 @@ pub fn dictation_test_fixture(s: &mut State) {
     match std::env::var("NEXUS_RUNE_DICTATION_DISPLAY_TEST").as_deref() {
         Ok("listening") => s.dictation_fx.fixture_listening = true,
         Ok("text") => { s.dictation_fx.fixture_listening = true; s.dictation_fx.fixture_text_pending = true; },
+        Ok("voice-note") => { s.dictation_fx.fixture_text_pending = true; },
         Ok("checking") => s.voice.dictation = crate::voice::DictationPhase::Checking,
         Ok("requesting") => s.voice.dictation = crate::voice::DictationPhase::Requesting,
         Ok("consent") => s.voice.dictation = crate::voice::DictationPhase::Consent,
@@ -166,6 +173,7 @@ pub fn dictation_started(s: &mut State, anchor: usize) {
     fx.preview = None;
     fx.pacer = PreviewPacer::default();
     fx.pending_final = None;
+    fx.final_seconds = 0.0;
     crate::voice::play_cue(crate::voice::Cue::DictationStart);
 }
 
@@ -174,12 +182,14 @@ pub fn dictation_stopped(s: &mut State) {
     let Some(rec) = s.voice.recording.take() else { return };
     s.dictation_fx.listening = false;
     crate::voice::play_cue(crate::voice::Cue::DictationStop);
+    let seconds = rec.seconds();
     let wav = crate::voice::wav(&rec);
     if wav.len() <= 44 {
         s.dictation_fx.reset();
         return;
     }
     s.dictation_fx.pending_final = Some(wav);
+    s.dictation_fx.final_seconds = seconds;
     s.voice.busy = true;
     send_final(s);
 }
@@ -241,6 +251,12 @@ fn apply_final(s: &mut State, generation: u64, r: Result<Value, String>, tx: &mu
         Ok(v) => {
             if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
                 insert_transcript(s, t);
+                if s.dictation_fx.final_seconds >= 10.0 && !s.draft.text.contains(VOICE_NOTE) {
+                    let caret = s.draft.focus;
+                    s.draft.set_selection(0, 0);
+                    s.draft.insert(&format!("{VOICE_NOTE}\n\n"));
+                    s.draft.set_caret(caret + VOICE_NOTE.len() + 2);
+                }
                 finished = true;
             }
         }
@@ -1531,6 +1547,34 @@ mod tests {
     }
 
     fn partial(text: &str) -> Value { json!({"text": text}) }
+
+    #[test]
+    fn final_voice_note_follows_shared_scenario() {
+        let scenario: Value = serde_json::from_str(nexus_interface::scenarios::get("voice-transcript").unwrap()).unwrap();
+        let seconds = scenario["minSeconds"].as_f64().unwrap();
+        assert_eq!(scenario["notice"].as_str().unwrap(), VOICE_NOTE);
+        for (duration, expected) in [(seconds, &scenario["message"]), (seconds - 0.001, &scenario["shortRecording"]["message"])] {
+            let (mut s, mut tx) = dictation_state();
+            s.draft = TextEdit::new(&format!("{}\n", scenario["typed"].as_str().unwrap()));
+            let at = s.draft.text.len();
+            dictation_started(&mut s, at);
+            s.dictation_fx.final_seconds = duration;
+            apply_test_final(&mut s, scenario["transcript"].as_str().unwrap(), &mut tx);
+            assert_eq!(s.draft.text, expected.as_str().unwrap());
+            if duration >= seconds {
+                let at = s.draft.text.len();
+                dictation_started(&mut s, at);
+                s.dictation_fx.final_seconds = duration;
+                apply_test_final(&mut s, "again", &mut tx);
+                assert_eq!(s.draft.text.matches(VOICE_NOTE).count(), 1);
+            }
+        }
+        let (mut s, mut tx) = dictation_state();
+        dictation_started(&mut s, 0);
+        s.dictation_fx.final_seconds = seconds;
+        apply_test_final(&mut s, "  ", &mut tx);
+        assert!(s.draft.text.is_empty());
+    }
 
     /// Nothing of a dictation may remain drawn or pending: the display is exactly the draft.
     fn assert_nothing_drawn(s: &State, why: &str) {
