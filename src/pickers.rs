@@ -198,7 +198,9 @@ fn apply_now_with(s: &mut State, kind: Kind, value: String, token: Option<u64>) 
     let Some(ses) = s.model.selected().and_then(|id| s.model.sessions.get(id)).cloned() else {
         let d = &mut s.draft_choice;
         match kind {
-            Kind::Model => d.model = value,
+            // A draft's effort belongs to the model it was picked for; let Core's remembered effort for
+            // the newly selected model show instead of carrying a stale explicit choice over.
+            Kind::Model => { if d.model != value { d.model = value; d.effort.clear(); } }
             Kind::Agent => { if d.agent != value { d.agent = value; remember_model(s); } }
             Kind::Effort => d.effort = value,
         }
@@ -362,6 +364,24 @@ mod tests {
         s.picker = None;
         s.draft_choice.effort = "low".into();
         assert_eq!(current(&s).2, "low", "an explicit draft choice wins");
+    }
+
+    #[test]
+    fn changing_a_drafts_model_drops_its_explicit_effort_for_the_new_models_remembered_one() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.draft_choice.agent = "build".into();
+        s.draft_choice.model = "claude/opus-5.5".into();
+        s.draft_choice.effort = "low".into();
+        apply_now(&mut s, Kind::Model, "openai/gpt-6".into());
+        assert_eq!(s.draft_choice.model, "openai/gpt-6");
+        assert!(s.draft_choice.effort.is_empty(), "the old model's explicit effort is dropped");
+        s.draft_ctx.answer = Some(json!({"session": {"model": "openai/gpt-6", "effort": "medium"}}));
+        assert_eq!(current(&s).2, "medium", "Core's remembered effort for the new model shows");
+        apply_now(&mut s, Kind::Effort, "low".into());
+        assert_eq!(current(&s).2, "low", "an effort picked after the switch still wins");
+        apply_now(&mut s, Kind::Model, "openai/gpt-6".into());
+        assert_eq!(current(&s).2, "low", "re-choosing the same model keeps the explicit effort");
     }
 
     #[test]

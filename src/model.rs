@@ -686,9 +686,17 @@ impl Model {
             "message.added" => {
                 let m = message_of(&d);
                 let owner = sid.clone().unwrap_or_default();
-                if m.role == "assistant" { self.streaming.remove(&owner); }
                 if m.role == "user" { if let Some(ses) = self.sessions.get_mut(&owner) { ses.last_user = ses.last_user.max(m.created); } }
-                if self.selected() != Some(owner.as_str()) { self.unread.insert(owner.clone()); }
+                if m.role == "assistant" {
+                    self.streaming.remove(&owner);
+                    // As in the TUI: a finished reply marks its root session unread, unless that root is
+                    // the one being viewed (a child's reply belongs to its parent's row too).
+                    if !owner.is_empty() {
+                        let root = self.root_of(&owner).to_owned();
+                        let viewed_root = self.selected().map(|id| self.root_of(id).to_owned());
+                        if viewed_root.as_deref() != Some(root.as_str()) { self.unread.insert(root); }
+                    }
+                }
                 if let Some(v) = self.view.as_mut().filter(|v| v.session_id == owner) { v.insert(m); }
             }
             "step_start" => if let Some(sid) = &sid { self.streaming.remove(sid); },

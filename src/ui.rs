@@ -540,9 +540,13 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
 
 fn status_slot(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     let m = &s.model;
-    if m.attention(id) { text("◆").font(BASE).color(t.accent) }
+    // The TUI's row mark precedence (waiting, running, error, unread), in the same interface tokens.
+    let mark = if m.attention(id) { text("◆").font(BASE).color(t.accent) }
     else if m.busy(id) { Spinner::new().size(12.0).color(t.text).build(k) }
-    else { glyph(&ic::SESSIONS, 14.0, t.muted) }
+    else if m.failed.contains(id) { text("●").font(BASE).color(t.error) }
+    else if m.unread.contains(id) { text("●").font(BASE).color(t.info) }
+    else { glyph(&ic::SESSIONS, 14.0, t.muted) };
+    mark.key(format!("row-status-{id}"))
 }
 
 fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, k: &Kit, t: &Tokens) -> El {
@@ -563,7 +567,9 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
         line2 = line2.child(text(format!(" · {kids}")).font(META).color(t.muted)).child(glyph(&ic::SESSION, 12.0, t.muted));
     }
     let id = ses.id.clone();
-    let state = if m.attention(&ses.id) { "needs your input" } else if m.busy(&ses.id) { "running" } else { "idle" };
+    let state = if m.attention(&ses.id) { "needs your input" } else if m.failed.contains(&ses.id) { "failed" }
+        else if m.busy(&ses.id) { "running" } else if ses.archived { "archived" }
+        else if m.unread.contains(&ses.id) { "finished" } else { "idle" };
     let menu_id = ses.id.clone();
     // NSH reveals these on row hover; Rune has no per-row group hover over a virtual list, so they stay
     // quiet in the row head and become readable when the row or they are hovered.
@@ -950,7 +956,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
             && s.tab_marquee.widths.get(&marquee_key).is_some_and(|(n, a)| n > &(a + 0.5));
         let font = if active { BASE_MED } else { BASE };
         let ink = if active { t.text } else { t.muted };
-        let title_view = el().grow(1.0).shrink().min_w(0.0).h(24.0).clip_rounded(0.0)
+        let title_view = el().grow(1.0).shrink().min_w(0.0).h(24.0).center_y().clip_rounded(0.0)
             .on_layout(move |s: &mut State, [_, _, w, _]: [f32; 4]| { s.tab_marquee.widths.entry(room_key.clone()).or_default().1 = w; })
             .child(if moving {
                 text(title.clone()).key("tab-title").font(font).color(ink).offset(-shift, 0.0)
@@ -2068,7 +2074,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(p.key("slash")); }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p.key("pending")); }
     c = c.child(composer(s, id.as_deref(), t, dark).key("composer-card"));
-    col().w_full().items_center().px(32.0).pb(3.0).pt(8.0).child(c)
+    col().w_full().items_center().px(32.0).pb(0.0).pt(8.0).child(c)
 }
 
 fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
@@ -2237,7 +2243,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     };
     controls = controls.child(send);
 
-    let mut card = col().key("composer-surface").w_full().px(20.0).pt(16.0).pb(10.0).radius(14.0).fill(t.card).border(1.0, t.border);
+    let mut card = col().key("composer-surface").w_full().px(20.0).pt(22.0).pb(10.0).radius(14.0).fill(t.card).border(1.0, t.border);
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
     if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
     if let Some(status) = crate::compose::dictation_status(s, t) { card = card.child(status); }
