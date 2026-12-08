@@ -25,6 +25,7 @@ pub fn open_for_session(s: &mut State, id: &str, session: Option<&str>) {
     if !s.resources.tabs.iter().any(|t| t.id == id) {
         resources::load(s);
     }
+    if let Some(sid) = session { crate::layout::switch_to_session_project(s, sid); }
     if let Some(group) = session.and_then(|sid| s.layout.group_with(&Tab::Session(sid.to_owned()))) {
         s.layout.focus(group);
     }
