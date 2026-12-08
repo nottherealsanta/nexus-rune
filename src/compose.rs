@@ -102,11 +102,18 @@ pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
         s.dictation_fx.anchor = Some(map_anchor(anchor, &s.dictation_fx.draft, &s.draft.text));
         s.dictation_fx.draft.clone_from(&s.draft.text);
     }
+    let capped = stop_dictation_at_limit(s, crate::voice::MAX_SECONDS);
     let recording = s.voice.recording.is_some() || cfg!(debug_assertions) && fixture_listening(&s.dictation_fx);
     let changed = recording != s.dictation_fx.listening;
     s.dictation_fx.listening = recording;
     if recording { request_preview(s); }
-    changed
+    changed || capped
+}
+
+fn stop_dictation_at_limit(s: &mut State, limit: f64) -> bool {
+    if !s.voice.recording.as_ref().is_some_and(|rec| rec.seconds() >= limit) { return false; }
+    dictation_stopped(s);
+    true
 }
 
 #[cfg(debug_assertions)]
@@ -1469,6 +1476,26 @@ mod tests {
     fn dictation_state() -> (State, Tx) {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         (State::new(app.handle()), Tx::default())
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn dictation_limit_stops_and_keeps_the_final_transcript() {
+        let (mut s, mut tx) = dictation_state();
+        s.draft = TextEdit::new("typed");
+        dictation_started(&mut s, 5);
+        s.voice.recording = Some(crate::voice::Recorder::test_capture(&[0.5; 4_000], 16_000));
+        assert!(s.dictation_fx.pacer.begin(0.4));
+        let generation = s.dictation_fx.generation;
+        assert!(!stop_dictation_at_limit(&mut s, 0.251));
+        assert!(stop_dictation_at_limit(&mut s, 0.25));
+        assert!(s.voice.recording.is_none());
+        assert!(s.voice.busy);
+        assert_eq!(s.dictation_fx.pending_final.as_ref().unwrap().len(), 44 + 8_000);
+        s.dictation_fx.pending_final = None;
+        apply_final(&mut s, generation, Ok(partial("spoken")), &mut tx);
+        assert_eq!(s.draft.text, "typed spoken");
+        assert!(!s.voice.busy);
     }
 
     #[test]

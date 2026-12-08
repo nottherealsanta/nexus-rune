@@ -7,6 +7,33 @@ use serde_json::{Value, json};
 
 use crate::net;
 
+pub const MAX_SECONDS: f64 = 3600.0;
+const SAMPLE_RATE: usize = 16_000;
+
+struct CaptureSamples {
+    resampler: crate::recorder::Resampler,
+    pcm: Vec<std::sync::Arc<[i16]>>,
+    len: usize,
+    limit: Option<usize>,
+}
+
+impl CaptureSamples {
+    fn new(rate: u32, limit: Option<usize>) -> Self {
+        Self { resampler: crate::recorder::Resampler::new(rate, 1).expect("valid capture rate"), pcm: Vec::new(), len: 0, limit }
+    }
+
+    fn push(&mut self, samples: &[f32]) {
+        let remaining = self.limit.map_or(usize::MAX, |limit| limit.saturating_sub(self.len));
+        if remaining == 0 { return; }
+        let Ok(converted) = self.resampler.push(samples) else { return };
+        let block: Vec<i16> = converted.into_iter().take(remaining).map(|s| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).collect();
+        if !block.is_empty() {
+            self.len += block.len();
+            self.pcm.push(block.into());
+        }
+    }
+}
+
 /// The feature that asked for the microphone. The browser's permission answer can arrive after the
 /// user moved on, so a pending request carries its owner and is installed only for that owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -499,8 +526,7 @@ fn play_samples(s: &mut crate::app::State, _rate: u32, _channels: u16, _samples:
 pub struct Recorder {
     /// The open device; `None` is the headless capture seam (a fixed synthetic recording).
     _stream: Option<rune_media::AudioInputStream>,
-    samples: std::sync::Arc<std::sync::Mutex<Vec<f32>>>,
-    rate: u32,
+    samples: std::sync::Arc<std::sync::Mutex<CaptureSamples>>,
     pub started: f64,
 }
 
@@ -510,8 +536,7 @@ pub struct Recorder {
     source: web_sys::MediaStreamAudioSourceNode,
     processor: web_sys::ScriptProcessorNode,
     stream: web_sys::MediaStream,
-    samples: std::sync::Arc<std::sync::Mutex<Vec<f32>>>,
-    rate: u32,
+    samples: std::sync::Arc<std::sync::Mutex<CaptureSamples>>,
     pub started: f64,
 }
 
@@ -534,21 +559,27 @@ pub struct Recorder { pub started: f64 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub fn start() -> Result<Recorder, String> {
+    start_with_limit(None)
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+fn start_with_limit(limit: Option<usize>) -> Result<Recorder, String> {
     use std::sync::{Arc, Mutex};
     if std::env::var_os("NEXUS_RUNE_DICTATION_TEST").is_some() { return Err("test microphone unavailable".into()); }
     if std::env::var_os("NEXUS_RUNE_MANAGER_TEST").is_some() {
         // Headless fake-Core runs have no device: a second of a quiet tone is enough to transcribe.
         let samples: Vec<f32> = (0..16_000).map(|i| (i as f32 / 16_000.0 * 220.0 * std::f32::consts::TAU).sin() * 0.1).collect();
-        return Ok(Recorder { _stream: None, samples: Arc::new(Mutex::new(samples)), rate: 16_000, started: crate::fmt::now() });
+        let mut capture = CaptureSamples::new(16_000, limit);
+        capture.push(&samples);
+        return Ok(Recorder { _stream: None, samples: Arc::new(Mutex::new(capture)), started: crate::fmt::now() });
     }
-    let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
+    let samples = Arc::new(Mutex::new(CaptureSamples::new(48_000, limit)));
     let sink = samples.clone();
     let config = rune_media::AudioInputConfig::new(48_000, 1)
         .buffer_duration(std::time::Duration::from_millis(500))
-        .on_samples(move |chunk: &[f32]| { if let Ok(mut v) = sink.lock() { v.extend_from_slice(chunk); } });
+        .on_samples(move |chunk: &[f32]| { if let Ok(mut v) = sink.lock() { v.push(chunk); } });
     let stream = rune_media::AudioInputStream::open(config).map_err(|e| e.to_string())?;
-    let rate = stream.sample_rate();
-    Ok(Recorder { _stream: Some(stream), samples, rate, started: crate::fmt::now() })
+    Ok(Recorder { _stream: Some(stream), samples, started: crate::fmt::now() })
 }
 
 /// Start dictation's capture. Native opens the microphone immediately; the browser asks for permission
@@ -557,7 +588,11 @@ pub fn start_capture(s: &mut crate::app::State) -> Result<Option<Recorder>, Stri
     let ticket = s.voice.begin_capture(CaptureOwner::Dictation);
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let rec = start().map_err(|e| { if s.voice.accepts(ticket) { s.voice.capture_pending = None; } e })?;
+        #[cfg(not(target_os = "ios"))]
+        let rec = start_with_limit(Some(MAX_SECONDS as usize * SAMPLE_RATE));
+        #[cfg(target_os = "ios")]
+        let rec = start();
+        let rec = rec.map_err(|e| { if s.voice.accepts(ticket) { s.voice.capture_pending = None; } e })?;
         if !s.voice.accepts(ticket) { return Err("microphone request was superseded".into()); }
         s.voice.capture_pending = None;
         let at = s.draft.anchor.min(s.draft.focus);
@@ -654,12 +689,14 @@ fn start_browser(s: &mut crate::app::State, ticket: CaptureTicket) {
             let source = context.create_media_stream_source(&stream).map_err(|e| format!("{e:?}"))?;
             let processor = context.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(4096, 1, 1)
                 .map_err(|e| format!("{e:?}"))?;
-            let samples = std::sync::Arc::new(std::sync::Mutex::new(Vec::<f32>::new()));
+            let rate = context.sample_rate() as u32;
+            let limit = (ticket.owner == CaptureOwner::Dictation).then_some(MAX_SECONDS as usize * SAMPLE_RATE);
+            let samples = std::sync::Arc::new(std::sync::Mutex::new(CaptureSamples::new(rate, limit)));
             let sink = samples.clone();
             let callback = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::AudioProcessingEvent| {
                 if let Ok(buffer) = event.input_buffer() {
                     if let Ok(data) = buffer.get_channel_data(0) {
-                        if let Ok(mut all) = sink.lock() { all.extend_from_slice(&data); }
+                        if let Ok(mut all) = sink.lock() { all.push(&data); }
                     }
                 }
             }) as Box<dyn FnMut(_)>);
@@ -667,8 +704,7 @@ fn start_browser(s: &mut crate::app::State, ticket: CaptureTicket) {
             callback.forget();
             let _ = source.connect_with_audio_node(&processor);
             let _ = processor.connect_with_audio_node(&context.destination());
-            let rate = context.sample_rate() as u32;
-            Ok(Recorder { context, source, processor, stream, samples, rate, started: crate::fmt::now() })
+            Ok(Recorder { context, source, processor, stream, samples, started: crate::fmt::now() })
         }.await;
         handle.update(move |s: &mut crate::app::State, tx: &mut rune::Tx| {
             match run {
@@ -684,14 +720,22 @@ fn start_browser(s: &mut crate::app::State, ticket: CaptureTicket) {
 }
 
 impl Recorder {
+    #[cfg(all(test, not(any(target_arch = "wasm32", target_os = "ios"))))]
+    pub(crate) fn test_capture(samples: &[f32], rate: u32) -> Self {
+        let mut captured = CaptureSamples::new(rate, None);
+        captured.push(samples);
+        Self { _stream: None, samples: std::sync::Arc::new(std::sync::Mutex::new(captured)), started: 0.0 }
+    }
+
     /// Recent microphone RMS without stopping capture or copying the recording.
     pub fn level(&self) -> f32 {
         #[cfg(not(target_os = "ios"))]
         {
             let Ok(samples) = self.samples.try_lock() else { return 0.0 };
-            let tail = &samples[samples.len().saturating_sub(2048)..];
-            if tail.is_empty() { return 0.0; }
-            (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt().mul_add(5.0, 0.0).clamp(0.0, 1.0)
+            let (sum, count) = samples.pcm.iter().rev().flat_map(|block| block.iter().rev()).take(2048)
+                .fold((0.0f32, 0usize), |(sum, count), v| (sum + (*v as f32 / i16::MAX as f32).powi(2), count + 1));
+            if count == 0 { return 0.0; }
+            (sum / count as f32).sqrt().mul_add(5.0, 0.0).clamp(0.0, 1.0)
         }
         #[cfg(target_os = "ios")]
         { 0.0 }
@@ -700,57 +744,44 @@ impl Recorder {
     pub fn seconds(&self) -> f64 {
         #[cfg(not(target_os = "ios"))]
         {
-            let len = self.samples.try_lock().map(|samples| samples.len()).unwrap_or(0);
-            len as f64 / self.rate.max(1) as f64
+            let len = self.samples.try_lock().map(|samples| samples.len).unwrap_or(0);
+            len as f64 / SAMPLE_RATE as f64
         }
         #[cfg(target_os = "ios")]
         { 0.0 }
-    }
-    /// A copy of the samples and the device's rate; capture keeps running.
-    fn snapshot(&self) -> (Vec<f32>, u32) {
-        #[cfg(not(target_os = "ios"))]
-        { (self.samples.try_lock().map(|v| v.clone()).unwrap_or_default(), self.rate) }
-        #[cfg(target_os = "ios")]
-        { (Vec::new(), 48_000) }
-    }
-    /// The recorded samples and the device's rate.
-    pub fn take(&self) -> (Vec<f32>, u32) {
-        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
-        { (self.samples.lock().map(|v| v.clone()).unwrap_or_default(), self.rate) }
-        #[cfg(target_arch = "wasm32")]
-        {
-            use wasm_bindgen::JsCast;
-            self.processor.set_onaudioprocess(None);
-            let _ = self.source.disconnect();
-            for track in self.stream.get_tracks().iter() {
-                if let Ok(track) = track.dyn_into::<web_sys::MediaStreamTrack>() { track.stop(); }
-            }
-            let _ = self.context.close();
-            (self.samples.lock().map(|v| v.clone()).unwrap_or_default(), self.rate)
-        }
-        #[cfg(target_os = "ios")]
-        { (Vec::new(), 48_000) }
     }
 }
 
 /// The recorder's samples as the WAV Core transcribes.
 pub fn wav(rec: &Recorder) -> Vec<u8> {
-    let (samples, rate) = rec.take();
-    wav_bytes(&samples, rate)
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        rec.processor.set_onaudioprocess(None);
+        let _ = rec.source.disconnect();
+        for track in rec.stream.get_tracks().iter() {
+            if let Ok(track) = track.dyn_into::<web_sys::MediaStreamTrack>() { track.stop(); }
+        }
+        let _ = rec.context.close();
+    }
+    wav_snapshot(rec)
 }
 
 /// The recording so far as a WAV, leaving capture running for the next preview.
 pub fn wav_snapshot(rec: &Recorder) -> Vec<u8> {
-    let (samples, rate) = rec.snapshot();
-    wav_bytes(&samples, rate)
+    #[cfg(not(target_os = "ios"))]
+    {
+        let (blocks, len) = rec.samples.lock().map(|samples| (samples.pcm.clone(), samples.len)).unwrap_or_default();
+        pcm_wav(&blocks, len)
+    }
+    #[cfg(target_os = "ios")]
+    { let _ = rec; pcm_wav(&[], 0) }
 }
 
-/// 16 kHz mono PCM16 WAV from interleaved mono `f32` samples at `rate` (decimated to 16 kHz).
-pub fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
-    let step = ((rate.max(16_000) as f64) / 16_000.0).round().max(1.0) as usize;
-    let pcm: Vec<i16> = samples.iter().step_by(step).map(|s| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).collect();
-    let data_len = (pcm.len() * 2) as u32;
-    let mut out = Vec::with_capacity(44 + pcm.len() * 2);
+/// Encode the stored 16 kHz mono PCM16 without making an intermediate sample copy.
+fn pcm_wav(pcm: &[std::sync::Arc<[i16]>], len: usize) -> Vec<u8> {
+    let data_len = (len * 2) as u32;
+    let mut out = Vec::with_capacity(44 + len * 2);
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&(36 + data_len).to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
@@ -763,7 +794,7 @@ pub fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
     out.extend_from_slice(&16u16.to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
-    for s in pcm { out.extend_from_slice(&s.to_le_bytes()); }
+    for block in pcm { for s in block.iter() { out.extend_from_slice(&s.to_le_bytes()); } }
     out
 }
 
@@ -771,16 +802,48 @@ pub fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    fn converted_wav(samples: &[f32], rate: u32) -> Vec<u8> {
+        let mut capture = CaptureSamples::new(rate, None);
+        capture.push(samples);
+        pcm_wav(&capture.pcm, capture.len)
+    }
+
+    #[test]
+    fn incremental_conversion_matches_previous_48khz_sine() {
+        let input: Vec<f32> = (0..48_000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.8).collect();
+        let expected: Vec<i16> = input.iter().step_by(3).map(|s| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).collect();
+        let mut capture = CaptureSamples::new(48_000, None);
+        for chunk in input.chunks(137) { capture.push(chunk); }
+        assert_eq!(capture.len, expected.len());
+        assert!(capture.pcm.iter().flat_map(|block| block.iter()).zip(expected).all(|(a, b)| (i32::from(*a) - i32::from(b)).abs() <= 1));
+    }
+
+    #[test]
+    fn capture_limit_truncates_at_exact_sample_count() {
+        let mut capture = CaptureSamples::new(48_000, Some(5));
+        capture.push(&[0.5; 60]);
+        capture.push(&[0.5; 60]);
+        assert_eq!(capture.len, 5);
+    }
+
+    #[test]
+    fn fractional_rate_keeps_the_correct_duration_across_blocks() {
+        let mut capture = CaptureSamples::new(44_100, None);
+        for block in vec![0.25; 44_100].chunks(997) { capture.push(block); }
+        assert_eq!(capture.len, 16_000);
+    }
+
     #[test]
     fn a_wav_has_the_expected_header() {
-        // 48 kHz in, four samples of silence out.
-        let bytes = wav_bytes(&[0.0f32; 192], 48_000);
+        let bytes = converted_wav(&[0.0f32; 192], 48_000);
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(&bytes[8..12], b"WAVE");
         assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 16_000);
         assert_eq!(u16::from_le_bytes(bytes[22..24].try_into().unwrap()), 1);
         assert_eq!(bytes.len(), 44 + 64 * 2);
-        let one = wav_bytes(&[0.5, -0.5], 16_000);
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), (bytes.len() - 8) as u32);
+        assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 128);
+        let one = converted_wav(&[0.5, -0.5], 16_000);
         assert_eq!(one[44..46], ((0.5f32 * i16::MAX as f32) as i16).to_le_bytes());
         assert_eq!(one[46..48], ((-0.5f32 * i16::MAX as f32) as i16).to_le_bytes());
     }
@@ -788,22 +851,21 @@ mod tests {
     #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     #[test]
     fn a_wav_snapshot_leaves_capture_running() {
-        let rec = Recorder {
-            _stream: None,
-            samples: std::sync::Arc::new(std::sync::Mutex::new(vec![0.5f32; 32])),
-            rate: 16_000,
-            started: 0.0,
-        };
+        let rec = Recorder::test_capture(&[0.5; 32], 16_000);
         assert!((rec.seconds() - 32.0 / 16_000.0).abs() < 1e-9);
         let first = wav_snapshot(&rec);
         assert_eq!(first, wav_snapshot(&rec));
         assert_eq!(first.len(), 44 + 32 * 2);
-        assert_eq!(wav(&rec).len(), first.len());
+        rec.samples.lock().unwrap().push(&[0.25; 16]);
+        let final_wav = wav(&rec);
+        assert_eq!(final_wav.len(), 44 + 48 * 2);
+        assert_eq!(&final_wav[44..first.len()], &first[44..]);
+        assert_eq!(&final_wav[first.len()..first.len() + 2], &((0.25f32 * i16::MAX as f32) as i16).to_le_bytes());
     }
 
     #[test]
     fn a_pcm16_wav_decodes_to_samples() {
-        let bytes = wav_bytes(&[0.5, -0.5, 0.0, 0.25], 16_000);
+        let bytes = converted_wav(&[0.5, -0.5, 0.0, 0.25], 16_000);
         let (rate, channels, samples) = decode_wav(&bytes).unwrap();
         assert_eq!((rate, channels), (16_000, 1));
         assert_eq!(samples.len(), 4);
