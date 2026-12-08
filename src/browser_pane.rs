@@ -128,6 +128,7 @@ fn window_actions(s: &State, tab: &resources::BrowserTab, id: &str, live: bool) 
 }
 
 /// A square icon button for the strip: hover state, tooltip, and an accent tint while it is switched on.
+#[allow(clippy::too_many_arguments)]
 fn icon_button(glyph: &'static Icon, key: String, label: &'static str, help: &str, enabled: bool, active: bool, t: &Tokens,
                run: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
     let mut b = el().key(key).w(28.0).h(24.0).center().radius(5.0).role("button").label(label).help(help.to_owned())
