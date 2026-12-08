@@ -1489,6 +1489,26 @@ mod tests {
     }
 
     #[test]
+    fn option_chord_cancels_hold_preview_and_ignores_late_final() {
+        let (mut s, mut tx) = dictation_state();
+        s.draft = TextEdit::new("typed before");
+        s.voice.option_gesture.press(false, 0.0, true);
+        assert_eq!(s.voice.option_gesture.poll(0.3, false), crate::option_gesture::Action::Start);
+        dictation_started(&mut s, 6);
+        set_test_listening(&mut s, true);
+        s.draft = TextEdit::new("typed before and during");
+        set_test_preview(&mut s, 6, "spoken");
+        let generation = s.dictation_fx.generation;
+        crate::app::option_other(&mut s);
+        assert_eq!(s.draft.text, "typed before and during");
+        assert!(!dictation_listening(&s));
+        assert_nothing_drawn(&s, "cancelled");
+        apply_final(&mut s, generation, Ok(partial("late final")), &mut tx);
+        assert_eq!(s.draft.text, "typed before and during");
+        assert_nothing_drawn(&s, "late final ignored");
+    }
+
+    #[test]
     fn arrow_commits_preview_and_escape_discards_pending_final() {
         let (mut s, mut tx) = dictation_state();
         s.draft = TextEdit::new("typed");

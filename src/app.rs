@@ -1491,6 +1491,26 @@ mod tests {
     use crate::model::{QuestionItem, QuestionOption};
 
     #[test]
+    fn disabled_option_key_ignores_hold_and_double_tap() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.centre = Centre::Session;
+        s.voice.option_key = Some(false);
+        let mut tx = Tx::default();
+        option_event(&mut s, false, true, true, false, &mut tx);
+        assert_eq!(s.voice.option_gesture.poll(crate::fmt::now() + 1.0, false), crate::option_gesture::Action::None);
+        option_event(&mut s, false, false, true, false, &mut tx);
+        for right in [false, true] {
+            option_event(&mut s, right, true, true, false, &mut tx);
+            option_event(&mut s, right, false, true, false, &mut tx);
+        }
+        assert!(s.voice.option_gesture.deadline().is_none());
+        assert_eq!(s.voice.dictation, crate::voice::DictationPhase::Idle);
+        assert!(s.voice.recording.is_none());
+        assert!(!crate::compose::dictation_listening(&s));
+    }
+
+    #[test]
     fn a_new_sessions_first_message_keeps_its_text_images_and_pastes() {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let mut s = State::new(app.handle());
