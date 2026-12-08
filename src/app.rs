@@ -78,6 +78,7 @@ pub struct State {
     pub project: Option<String>,
     pub left_open: bool,
     pub left_tab: LeftTab,
+    pub composer_focus_pending: bool,
     /// Tab groups (session, file and diff tabs), the focused one owning the composer.
     pub layout: crate::layout::Layout,
     pub layout_store: crate::layout_store::LayoutStore,
@@ -314,6 +315,7 @@ impl State {
             resync: Arc::new(AtomicBool::new(false)),
             project: None,
             left_open: true,
+            composer_focus_pending: false,
             left_tab: LeftTab::Sessions,
             layout: Default::default(),
             layout_store: Default::default(),
@@ -543,6 +545,9 @@ pub fn start(s: &mut State) {
 
 /// Called every frame: keeps `now` current to the second.
 pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    if std::mem::take(&mut s.composer_focus_pending) && !s.is_phone() {
+        tx.focus_when_shown("composer", true);
+    }
     let before = (s.alerts.toasts.len(), s.alerts.detail.is_some(), s.alerts.dismissed.len(), s.retry_detail.is_some());
     crate::alerts::flush_notice(s);
     s.alerts.expire(s.now, None);
@@ -980,6 +985,7 @@ pub fn tab_session(s: &State, root: &str) -> String {
 /// Make a session the selected one (the focused group's session): its history, context and inputs.
 pub fn select_session(s: &mut State, id: String) {
     if s.model.selected() == Some(id.as_str()) { return; }
+    s.composer_focus_pending = true;
     if let Some(old) = s.model.selected().map(str::to_owned) {
         s.drafts.insert(old, s.draft.clone());
     }
