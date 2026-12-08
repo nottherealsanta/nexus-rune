@@ -1667,6 +1667,19 @@ fn detail_lines(value: &str) -> Vec<&str> {
     lines
 }
 
+fn read_numbered_line(line: &str) -> Option<(&str, &str)> {
+    let (number, body) = line.split_once('\t')?;
+    (!number.trim().is_empty() && number.trim().bytes().all(|b| b.is_ascii_digit())).then_some((number, body))
+}
+
+#[cfg(test)]
+#[test]
+fn read_preview_recognizes_only_numbered_file_lines() {
+    assert_eq!(read_numbered_line("     12\t  text"), Some(("     12", "  text")));
+    assert_eq!(read_numbered_line("[version abc123]"), None);
+    assert_eq!(read_numbered_line("directory\tentry"), None);
+}
+
 /// The code from a bash result's `[exit code N]` status line (after an optional cwd line).
 fn bash_exit(output: &str) -> Option<i32> {
     output.lines().take(2).find_map(|line| {
@@ -1868,7 +1881,23 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
                 detail = detail.child(small(&label, false, all_key));
             }
             let shown = lines[hidden..].join("\n");
-            detail = detail.child(text(clip(&shown, 60_000)).font(MONO).color(if tool.state == ToolState::Error { t.error } else { t.secondary }).wrap().selectable(true));
+            let shown = clip(&shown, 60_000);
+            let color = if tool.state == ToolState::Error { t.error } else { t.secondary };
+            if tool.name == "read" && tool.state != ToolState::Error {
+                let mut output = col().w_full();
+                for line in shown.split('\n') {
+                    if let Some((number, body)) = read_numbered_line(line) {
+                        output = output.child(row().w_full().items_start()
+                            .child(text(number.to_owned()).font(MONO).color(color).w(58.0))
+                            .child(text(body.to_owned()).font(MONO).color(color).wrap().selectable(true).grow(1.0).shrink().min_w(0.0)));
+                    } else {
+                        output = output.child(text(line.to_owned()).font(MONO).color(color).wrap().selectable(true));
+                    }
+                }
+                detail = detail.child(output);
+            } else {
+                detail = detail.child(text(shown).font(MONO).color(color).wrap().selectable(true));
+            }
         }
         if let Some(side) = tool.sidechain {
             let lines = sidechain_lines(side);
