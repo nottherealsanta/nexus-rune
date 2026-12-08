@@ -1365,6 +1365,29 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
             }
             thread::sleep(std::time::Duration::from_millis(1000));
         }
+        if script.as_deref() == Some("SSE-FAILED") {
+            // A failed turn in another session: the sidebar's row should mark it failed.
+            thread::sleep(std::time::Duration::from_millis(250));
+            let event = serde_json::json!({"seq":2,"time":2.0,"type":"session.error","session_id":"s2",
+                "data":{"kind":"provider","message":"the provider failed"},"id":null});
+            let _ = write!(stream, "event: session.error\ndata: {event}\n\n");
+            let _ = stream.flush();
+            thread::sleep(std::time::Duration::from_millis(1500));
+        }
+        if script.as_deref() == Some("SSE-FAILED-BUSY") {
+            // The same failure, then the session runs again: the failed dot should clear.
+            thread::sleep(std::time::Duration::from_millis(250));
+            let error = serde_json::json!({"seq":2,"time":2.0,"type":"session.error","session_id":"s2",
+                "data":{"kind":"provider","message":"the provider failed"},"id":null});
+            let _ = write!(stream, "event: session.error\ndata: {error}\n\n");
+            let _ = stream.flush();
+            thread::sleep(std::time::Duration::from_millis(1900));
+            let busy = serde_json::json!({"seq":3,"time":3.0,"type":"session.status","session_id":"s2",
+                "data":{"status":"busy"},"id":null});
+            let _ = write!(stream, "event: session.status\ndata: {busy}\n\n");
+            let _ = stream.flush();
+            thread::sleep(std::time::Duration::from_millis(1500));
+        }
         if scripted {
             // One live-only delta, then hold the connection open: no assistant `message.added` follows.
             thread::sleep(std::time::Duration::from_millis(250));
@@ -1840,7 +1863,7 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     /* let (url, log) = fake_core(if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body }); */
     static RUN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}-{}", std::process::id(), RUN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let (url, log) = fake_core(if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let tree = dir.join("tree.json");
@@ -4545,6 +4568,38 @@ fn sidebar_unread_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// Two idle sessions in one project, with `/api/event` failing a turn in the unviewed one.
+fn sidebar_failed_body(path: &str, d: &Deleted) -> Option<String> {
+    sidebar_failed_body_with(path, d, "SSE-FAILED")
+}
+
+/// The same failure, then `session.status` busy: the failed dot should clear when the session runs again.
+fn sidebar_failed_busy_body(path: &str, d: &Deleted) -> Option<String> {
+    sidebar_failed_body_with(path, d, "SSE-FAILED-BUSY")
+}
+
+fn sidebar_failed_body_with(path: &str, d: &Deleted, script: &str) -> Option<String> {
+    let s1 = serde_json::json!({"id":"s1","project_id":"p1","title":"Viewed task","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":10.0,"archived":false});
+    let s2 = serde_json::json!({"id":"s2","project_id":"p1","title":"Failed task","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":2.0,"updated":20.0,"archived":false});
+    match path.split('?').next() {
+        Some("/api/event") => Some(script.into()),
+        Some("/api/snapshot") => Some(serde_json::json!({
+            "watermark":{"generation":"log_failed","head":1,"head_cursor":"log_failed:1","floor":0},
+            "projects":[{"id":"p1","name":"Failed project","path":"/tmp/one","position":0,"status":"current","created":1.0}],
+            "sessions":[s1, s2],"running":[],"approvals":[],"questions":[]
+        }).to_string()),
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session": s1, "messages": [], "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        Some("/api/session/s2/open") => Some(serde_json::json!({
+            "session": s2, "messages": [], "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        Some("/api/session/s2/context") => Some(r#"{"used":0,"window":0}"#.into()),
+        Some("/api/session/s2/input") => Some(r#"{"inputs":[],"held":false}"#.into()),
+        _ => body(path, d),
+    }
+}
+
 #[test]
 fn sidebar_marks_a_finished_unviewed_session_and_clears_it_when_opened() {
     let info = "#2a5fc4";
@@ -4562,6 +4617,31 @@ fn sidebar_marks_a_finished_unviewed_session_and_clears_it_when_opened() {
     let mark = el_with_key(&opened, "row-status-s2").expect("s2 row mark");
     assert!(!(mark["text"].as_str() == Some("●") && mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(info)))),
         "unread mark did not clear: {mark:?}");
+}
+
+#[test]
+fn sidebar_marks_a_failed_session_and_keeps_the_dot_until_it_runs_again() {
+    let error = "#c0283f";
+    let failed = run_client("sidebar-failed-light", "1200x800", Some("s1"), None, "3.2");
+    let mark = el_with_key(&failed, "row-status-s2").expect("s2 row mark");
+    assert_eq!(mark["text"].as_str(), Some("●"), "failed mark: {mark:?}");
+    assert!(mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(error))), "failed mark must use status.error: {mark:?}");
+    // The viewed session has no failed turn, so its row stays unmarked.
+    let viewed = el_with_key(&failed, "row-status-s1").expect("s1 row mark");
+    assert_ne!(viewed["text"].as_str(), Some("●"), "viewed row must stay unmarked: {viewed:?}");
+
+    // Opening the failed session marks it seen but does not clear the failure: only a new run clears it.
+    let opened = run_client("sidebar-failed-seen-light", "1200x800", Some("s1"),
+        Some(r#"[{"t":2.0,"type":"tap","key":"s2"}]"#), "3.5");
+    assert!(opened.log.iter().any(|l| l == "POST /api/session/s2/seen"), "opening must mark seen: {:?}", opened.log);
+    let mark = el_with_key(&opened, "row-status-s2").expect("s2 row mark");
+    assert_eq!(mark["text"].as_str(), Some("●"), "opening must not clear the failure: {mark:?}");
+    assert!(mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(error))), "failed mark must stay red: {mark:?}");
+
+    let running = run_client("sidebar-failed-busy-light", "1200x800", Some("s1"), None, "4.5");
+    let mark = el_with_key(&running, "row-status-s2").expect("s2 row mark");
+    assert!(!(mark["text"].as_str() == Some("●") && mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(error)))),
+        "failed mark did not clear when the session ran again: {mark:?}");
 }
 
 #[test]
