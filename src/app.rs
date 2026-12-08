@@ -1040,14 +1040,20 @@ pub fn press_project(s: &mut State, id: String) {
     if switched && has_tabs {
         let in_project = s.model.selected().and_then(|x| s.model.sessions.get(x)).is_some_and(|x| x.project_id == id);
         if !in_project {
-            if let Some(first) = first.clone() { select_session(s, first); }
+            match first.clone() {
+                Some(first) => select_session(s, first),
+                None => show_new(s),
+            }
         }
         crate::layout::follow(s);
         return;
     }
     let in_project = s.model.selected().and_then(|x| s.model.sessions.get(x)).is_some_and(|x| x.project_id == id);
     if !in_project {
-        if let Some(first) = first { open_session(s, first); }
+        match first {
+            Some(first) => open_session(s, first),
+            None => show_new(s),
+        }
     }
 }
 
@@ -1233,6 +1239,11 @@ pub fn new_session(s: &mut State, project: String, first: Option<String>) {
 
 /// "New session": the current project's composer with no session open (NSH's new-session view).
 pub fn start_new(s: &mut State, tx: &mut Tx) {
+    show_new(s);
+    tx.focus("composer", false);
+}
+
+fn show_new(s: &mut State) {
     s.centre = Centre::Session;
     s.layout.clear_active();
     s.model.select(None);
@@ -1248,7 +1259,6 @@ pub fn start_new(s: &mut State, tx: &mut Tx) {
     crate::pickers::reset_draft(s);
     crate::draft_context::reset(s);
     crate::draft_context::ensure(s);
-    tx.focus("composer", false);
 }
 
 fn approval_body(reply: &str, scope: Option<&str>) -> Value {
@@ -1504,6 +1514,24 @@ pub fn option_event(s: &mut State, right: bool, pressed: bool, alone: bool, infe
 mod tests {
     use super::*;
     use crate::model::{QuestionItem, QuestionOption};
+
+    #[test]
+    fn pressing_a_project_without_sessions_opens_its_new_session_view() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply_snapshot(&serde_json::json!({
+            "projects":[{"id":"a","path":"/tmp/a"},{"id":"b","path":"/tmp/b"}],
+            "sessions":[{"id":"s1","project_id":"a","directory":"/tmp/a"}]
+        }));
+        s.project = Some("a".into());
+        s.model.select(Some("s1".into()));
+        press_project(&mut s, "b".into());
+        assert_eq!(s.project.as_deref(), Some("b"));
+        assert_eq!(s.model.selected(), None);
+        assert!(matches!(s.centre, Centre::Session));
+        assert_eq!(s.layout.focused().active_tab(), None);
+        assert!(!s.sending);
+    }
 
     #[test]
     fn disabled_option_key_ignores_hold_and_double_tap() {

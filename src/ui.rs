@@ -390,7 +390,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                     if focused { s.rail_hover.show_now(focus_pid.clone()); }
                     else { s.rail_hover.leave(&focus_pid); }
                 })
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.rail_hover.dismiss(); app::press_project(s, pid.clone()); tx.instant(); })
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.rail_hover.dismiss(); app::press_project(s, pid.clone()); if s.model.selected().is_none() { tx.focus("composer", false); } tx.instant(); })
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| { s.rail_hover.dismiss(); crate::row_menu::open_project(s, menu_pid.clone(), (p.x, p.y)); })
                 .drag_payload(crate::row_menu::ProjectDrag(p.id.clone()))
                 .on_payload_drop_as({
