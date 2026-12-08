@@ -59,6 +59,14 @@ fn entries(s: &State, d: &ContextDetail) -> Vec<Entry> {
     d.frozen.clone().unwrap_or_else(|| inventory::section_entries(s, d.kind))
 }
 
+fn show_description(e: &Entry, details: &Option<Result<String, String>>) -> bool {
+    if e.description.is_empty() { return false; }
+    !matches!((e.kind, details),
+        (Kind::Skill, Some(Ok(body))) if body.starts_with("## Description\n\n"))
+        && !matches!((e.kind, details),
+            (Kind::Mcp, Some(Ok(body))) if body.contains(&e.description))
+}
+
 fn key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     if ev.key == Key::Escape { close(s); return true; }
     let Some(d) = &s.context_detail else { return false };
@@ -115,9 +123,10 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer: &mut Ve
     if let Some(e) = list.get(selected) {
         right = right.child(text(e.name.clone()).font(TextStyle::new(18.0, 600.0).lh(24.0)).color(t.text).key("context-selected-name"));
         if !e.meta.is_empty() { right = right.child(text(e.meta.join(" · ")).font(BASE).color(t.muted).wrap()); }
-        if !e.description.is_empty() { right = right.child(text(e.description.clone()).font(BASE).color(t.secondary).wrap().selectable(true)); }
         let id = format!("{SCOPE}:{}", e.key);
-        match entry_list::detail(e, s.entry_ui.loaded.get(&id), s.entry_ui.loading.contains(&id)) {
+        let details = entry_list::detail(e, s.entry_ui.loaded.get(&id), s.entry_ui.loading.contains(&id));
+        if show_description(e, &details) { right = right.child(text(e.description.clone()).font(BASE).color(t.secondary).wrap().selectable(true)); }
+        match details {
             None => right = right.child(text("Loading…").font(BASE).color(t.muted)),
             Some(Err(error)) => right = right.child(text(format!("Could not load this: {error}")).font(BASE).color(t.warning).wrap()),
             Some(Ok(body)) if body.is_empty() => right = right.child(text("Loading…").font(BASE).color(t.muted)),
@@ -148,5 +157,19 @@ mod tests {
         assert_eq!(s.context_detail.as_ref().map(|d| d.kind), Some(Kind::Skill));
         close(&mut s);
         assert!(s.context_detail.is_none());
+    }
+
+    #[test]
+    fn loaded_skill_and_mcp_details_do_not_repeat_the_description() {
+        let a = serde_json::json!({"skills":[{"name":"pdf", "description":"Make PDFs"}],
+            "mcp":[{"server":"git", "warnings":["Check connection"]}]});
+        let skill = inventory::draft_skill_entries(&a, &[], "p").remove(0);
+        let mcp = inventory::draft_mcp_entries(&a, &[], "p").remove(0);
+        for (entry, body) in [(&skill, "## Description\n\nMake PDFs\n\n## SKILL.md"), (&mcp, "git: on\nwarning: Check connection")] {
+            assert!(!show_description(entry, &Some(Ok(body.into()))));
+            assert!(show_description(entry, &None), "keep the description while loading");
+            assert!(show_description(entry, &Some(Err("failed".into()))), "keep it on errors");
+            assert!(show_description(entry, &Some(Ok("Other details".into()))), "keep it when details omit it");
+        }
     }
 }
