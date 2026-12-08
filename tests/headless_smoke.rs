@@ -2454,6 +2454,26 @@ fn focused_key(r: &Run) -> Option<&str> {
 }
 
 #[test]
+fn composer_and_sidebar_arrow_focus() {
+    let left = r#"[{"t":1.4,"type":"tap","key":"composer"},{"t":1.8,"type":"key","name":"Left"}]"#;
+    let r = run_client("focus-empty-left", "1200x800", Some("s1"), Some(left), "2.5");
+    assert_eq!(focused_key(&r), Some("list"));
+    for key in ["Right", "Escape", "Left"] {
+        let script = format!(r#"[{{"t":1.4,"type":"tap","key":"composer"}},{{"t":1.8,"type":"key","name":"Left"}},{{"t":2.2,"type":"key","name":"{key}"}}]"#);
+        let r = run_client("focus-sidebar-arrow", "1200x800", Some("s1"), Some(&script), "2.8");
+        assert_eq!(focused_key(&r), Some(if key == "Left" { "tiles" } else { "input" }), "{key}");
+    }
+    let text = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"ab"},{"t":1.8,"type":"key","name":"Left"},{"t":2.1,"type":"type","text":"X"}]"#;
+    let r = run_client("focus-text-left", "1200x800", Some("s1"), Some(text), "2.8");
+    assert_eq!(focused_key(&r), Some("input"));
+    assert!(r.texts().iter().any(|t| t.contains("aXb")), "Left must move the caret: {:?}", r.texts());
+    let image = r#"[{"t":1.4,"type":"tap","key":"composer"},{"t":1.8,"type":"key","name":"Left"}]"#;
+    let r = run_client("focus-images-left", "1200x800", Some("s1"), Some(image), "2.5");
+    assert!(r.keyed("attachments"));
+    assert_eq!(focused_key(&r), Some("input"));
+}
+
+#[test]
 fn sidebar_and_timeline_focus_keys_reach_their_regions() {
     let r = run_client("keys-focus-sidebar", "1200x800", Some("s1"),
         Some(r#"[{"t":1.4,"type":"key","name":"0","cmd":true}]"#), "2.6");

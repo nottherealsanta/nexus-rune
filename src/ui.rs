@@ -534,7 +534,16 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         col().w_full().h_full()
             .child(head)
             .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true)
-                .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "sidebar.sessions", ev, tx))
+                .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
+                    if !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift {
+                        match ev.key {
+                            rune::Key::Right | rune::Key::Escape => { tx.focus("composer", true); return true; }
+                            rune::Key::Left => { tx.focus("tiles", true); return true; }
+                            _ => {}
+                        }
+                    }
+                    crate::commands::dispatch_context_key(s, "sidebar.sessions", ev, tx)
+                })
                 .child(list).scroll_bar_styled(crate::theme::scroll_style(t)))
             .child(foot)
     });

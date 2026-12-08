@@ -813,6 +813,11 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if typing_starts_dictation(s, ev) { stop_dictation_for_typing(s); }
     if commands::dispatch_context_key(s, "composer", ev, tx) { return true; }
     if image_delete_key(s, ev) { return true; }
+    if ev.key == Key::Left && !ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd
+        && draft_empty(s) && !any_overlay(s) && s.model.selected().is_some() {
+        commands::run(s, "sidebar.step_back", tx);
+        return true;
+    }
     if commands::chord_matches("ctrl+r", ev) { open_history(s, tx); return true; }
     let busy = s.model.selected().is_some_and(|id| s.model.busy(id));
     if mention_key(s, ev) { return true; }
