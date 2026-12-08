@@ -2484,6 +2484,17 @@ fn composer_has_startup_and_session_switch_focus() {
 }
 
 #[test]
+fn sidebar_focus_visuals() {
+    let script = r#"[{"t":1.4,"type":"key","name":"Left"}]"#;
+    let r = run_client("focus-visuals", "1200x800", Some("s1"), Some(script), "2.5");
+    let divider = r.elements.iter().find(|e| e["path"].as_str().is_some_and(|p| p.ends_with("/body/left"))).unwrap();
+    assert_eq!(divider["borderColor"], "#e8a46eff");
+    assert_eq!(element(&r, "s1")["fill"], "#00000000");
+    assert!(r.elements.iter().any(|e| e["text"] == "Phone session" && e["color"] == "#e8a46eff"));
+    assert_eq!(element(&r, "composer-surface")["borderColor"], "#868c93ff");
+}
+
+#[test]
 fn sidebar_and_timeline_focus_keys_reach_their_regions() {
     let r = run_client("keys-focus-sidebar", "1200x800", Some("s1"),
         Some(r#"[{"t":1.4,"type":"key","name":"0","cmd":true}]"#), "2.6");
