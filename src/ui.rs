@@ -481,12 +481,12 @@ fn left_sidebar(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     side
 }
 
-/// The focused sidebar's right edge: a solid 3 px `border.focus` line over a 12 px glow of the same colour fading
+/// The focused sidebar's right edge: a solid 1 px `border.focus` line over a 12 px glow of the same colour fading
 /// into the sidebar. Added last so it paints above the rows' fills.
 fn focus_edge(parent: El, t: &Tokens) -> El {
-    let glow = el().key("focus-glow").w(12.0).pin(None, Some(0.0), Some(3.0), Some(0.0))
+    let glow = el().key("focus-glow").w(12.0).pin(None, Some(0.0), Some(1.0), Some(0.0))
         .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, t.accent.alpha(0.0)), (1.0, t.accent.alpha(0.45))]);
-    let line = el().key("focus-line").w(3.0).pin(None, Some(0.0), Some(0.0), Some(0.0)).fill(t.accent);
+    let line = el().key("focus-line").w(1.0).pin(None, Some(0.0), Some(0.0), Some(0.0)).fill(t.accent);
     parent.child(glow).child(line)
 }
 

@@ -2492,7 +2492,7 @@ fn sidebar_focus_visuals() {
     let r = run_client("focus-visuals", "1200x800", Some("s1"), Some(script), "2.5");
     let line = element(&r, "focus-line");
     assert_eq!(line["fill"], "#e8a46eff");
-    assert!((line["rect"][2].as_f64().unwrap() - 3.0).abs() < 0.5, "line is 3 px wide: {line:?}");
+    assert!((line["rect"][2].as_f64().unwrap() - 1.0).abs() < 0.5, "line is 1 px wide: {line:?}");
     assert!(r.keyed("focus-glow"), "glow strip beside the line");
     let order = |k: &str| r.elements.iter().position(|e| e["key"] == k).unwrap();
     assert!(order("focus-line") > order("s1"), "the edge paints after the row fills");
