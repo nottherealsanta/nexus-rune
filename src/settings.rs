@@ -1001,7 +1001,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
         ("tools.defaults", _) => {
             let off: Vec<String> = config_value(s, "tools.disabled").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
             let mut wrap = row().w_full().gap(2.0).flex_wrap().justify_start();
-            for name in ["read", "grep", "glob", "ls", "bash", "edit", "patch", "write", "web_search", "web_fetch", "firecrawl", "ask", "code"] {
+            for name in ["read", "grep", "glob", "bash", "edit", "patch", "write", "web_search", "web_fetch", "firecrawl", "ask", "code"] {
                 let is_off = off.iter().any(|x| x == name);
                 let list = off.clone();
                 wrap = wrap.child(el().key(name).h(26.0).px(8.0).center().radius(3.0).hover_fill(t.hover).role("switch").checked(!is_off).label(name)
