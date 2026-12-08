@@ -40,6 +40,8 @@ pub struct DictationFx {
     #[cfg(debug_assertions)]
     fixture_text_pending: bool,
     #[cfg(debug_assertions)]
+    fixture_at: f64,
+    #[cfg(debug_assertions)]
     fixture_images: usize,
 }
 
@@ -93,13 +95,18 @@ pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
         }
     }
     #[cfg(debug_assertions)]
-    if s.dictation_fx.fixture_text_pending && s.model.view.is_some() {
+    if s.dictation_fx.fixture_text_pending && (s.model.view.is_some() || s.dictation_fx.fixture_at > 0.0)
+        && _now >= s.dictation_fx.fixture_at
+    {
         s.dictation_fx.fixture_text_pending = false;
         if std::env::var("NEXUS_RUNE_DICTATION_DISPLAY_TEST").as_deref() == Ok("voice-note") {
             s.draft.replace_text(&format!("{VOICE_NOTE}\n\nhello from dictation"));
+            s.dictation_fx.fixture_listening = false;
         } else {
             s.draft.replace_text("hello from dictation");
         }
+        s.model.bump();
+        _tx.instant();
     }
     // A preview is drawn at the recording-start cursor: follow that offset while the draft is edited.
     if let Some(anchor) = s.dictation_fx.anchor
@@ -127,7 +134,7 @@ pub fn dictation_test_fixture(s: &mut State) {
     match std::env::var("NEXUS_RUNE_DICTATION_DISPLAY_TEST").as_deref() {
         Ok("listening") => s.dictation_fx.fixture_listening = true,
         Ok("text") => { s.dictation_fx.fixture_listening = true; s.dictation_fx.fixture_text_pending = true; },
-        Ok("voice-note") => { s.dictation_fx.fixture_text_pending = true; },
+        Ok("voice-note") => { s.dictation_fx.fixture_listening = true; s.dictation_fx.fixture_text_pending = true; s.dictation_fx.fixture_at = crate::fmt::now() + 2.0; },
         Ok("checking") => s.voice.dictation = crate::voice::DictationPhase::Checking,
         Ok("requesting") => s.voice.dictation = crate::voice::DictationPhase::Requesting,
         Ok("consent") => s.voice.dictation = crate::voice::DictationPhase::Consent,
