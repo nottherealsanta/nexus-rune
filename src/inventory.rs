@@ -152,7 +152,8 @@ pub fn started_tool_entries(st: &Value, session: &Session) -> Vec<Entry> {
 pub fn draft_tool_entries(a: &Value, off: &[String]) -> Vec<Entry> {
     let mut names = tool_names(&a["snapshot"]["tool_order"], &a["tools"]);
     for key in off.iter().filter(|k| !k.contains(':')) { if !names.contains(key) { names.push(key.clone()); } }
-    names.into_iter().map(|name| tool_entry(&name, &a["tool_info"], off, true)).collect()
+    let defs = if a["details"]["tools"].is_object() { &a["details"]["tools"] } else { &a["tool_info"] };
+    names.into_iter().map(|name| tool_entry(&name, defs, off, true)).collect()
 }
 
 fn tool_names(order: &Value, active: &Value) -> Vec<String> {
@@ -168,7 +169,7 @@ fn tool_names(order: &Value, active: &Value) -> Vec<String> {
 fn tool_entry(name: &str, defs: &Value, off: &[String], draft: bool) -> Entry {
     let def = defs.get(name).filter(|d| !d.is_null());
     let description = def.and_then(|d| d.get("description")).and_then(Value::as_str).map(first_line).unwrap_or_default();
-    let full = if draft { Some("The schema is recorded when the session starts.".to_owned()) }
+    let full = if draft && def.is_none_or(|d| d.get("parameters").is_none()) { Some("The schema is recorded when the session starts.".to_owned()) }
         else { Some(def.map(|d| serde_json::to_string_pretty(d).unwrap_or_default()).unwrap_or_else(|| "No schema was recorded for this tool.".to_owned())) };
     Entry {
         key: name.to_owned(),

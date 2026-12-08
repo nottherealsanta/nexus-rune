@@ -33,6 +33,7 @@ pub struct Worktree {
 /// The `Context` / `Pasted text` / `Background shell` detail modal (NSH's `contextDetail` text view).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextDetail {
+    pub markdown: bool,
     pub title: String,
     pub detail: String,
 }

@@ -1252,7 +1252,7 @@ pub(crate) fn paste_text(inline: &[crate::rows::InlineSegment], font: rune::Text
     for link in links { txt = txt.link(link); }
     txt.on_link(move |s: &mut State, id: &str, _: &mut Tx| {
         if let Some((_, detail)) = details.iter().find(|(d, _)| d == id) {
-            s.text_detail = Some(crate::app::TextDetail { title: "Pasted text".to_owned(), detail: detail.clone() });
+            s.text_detail = Some(crate::app::TextDetail { markdown: false, title: "Pasted text".to_owned(), detail: detail.clone() });
         }
     })
 }
@@ -1315,7 +1315,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                                 .hover_fill(t.hover).role("button").label(format!("Open pasted text, {marker}"))
                                 .child(text(marker).font(MONO).color(t.text))
                                 .on_press(move |s: &mut State| {
-                                    s.text_detail = Some(crate::app::TextDetail { title: "Pasted text".to_owned(), detail: detail.clone() });
+                                    s.text_detail = Some(crate::app::TextDetail { markdown: false, title: "Pasted text".to_owned(), detail: detail.clone() });
                                 }));
                             pastes += 1;
                         } else if let Some(lbl) = part.label.as_ref() {
@@ -1325,7 +1325,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                                 .hover_fill(t.hover).role("button").label(format!("Open {lbl}"))
                                 .child(text(format!("[{lbl}]")).font(MONO).color(t.text))
                                 .on_press(move |s: &mut State| {
-                                    s.text_detail = Some(crate::app::TextDetail { title: title.clone(), detail: detail.clone() });
+                                    s.text_detail = Some(crate::app::TextDetail { markdown: false, title: title.clone(), detail: detail.clone() });
                                 }));
                         } else if !part.text.is_empty() {
                             let mut txt = text(part.text.clone()).key(format!("user-text:{key}:{i}")).font(PROSE).color(t.text).wrap().selectable(true);
@@ -1413,7 +1413,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                     .child(el().w(16.0).center().child(glyph(if shell { &ic::SHELL } else { &ic::CHEVRON_RIGHT }, 12.0, t.muted)))
                     .child(text(label).font(BASE).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0))
                     .on_press(move |s: &mut State| {
-                        s.text_detail = Some(crate::app::TextDetail { title: title.clone(), detail: detail.clone() });
+                        s.text_detail = Some(crate::app::TextDetail { markdown: false, title: title.clone(), detail: detail.clone() });
                     })
             }
         }
@@ -2353,7 +2353,7 @@ diff --git a/gone.txt b/gone.txt
         let app = rune::App::new(rune::AppSpec::new("Test", (w, h), || unreachable!(), |_, _| rune::el()));
         let mut state = State::new(app.handle());
         let long = (0..200).map(|i| format!("line {i} {}", "word ".repeat(30))).collect::<Vec<_>>().join("\n");
-        state.text_detail = Some(crate::app::TextDetail { title: "Pasted text".into(), detail: long });
+        state.text_detail = Some(crate::app::TextDetail { markdown: false, title: "Pasted text".into(), detail: long });
         let render = |s: &State, _: &mut rune::Cx<State>| {
             let mut layer = Vec::new();
             text_detail_dialog(s, crate::theme::kit(false), crate::theme::tokens(false), (1800.0, 1000.0), &mut layer);
@@ -2956,7 +2956,9 @@ fn text_detail_dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer:
     let body_h = (h * 0.85 - 120.0).max(120.0);
     // Pasted text reads like the message it came from; other details may be code or JSON, so they stay mono.
     let pasted = cd.title == "Pasted text";
-    let body = if pasted {
+    let body = if cd.markdown {
+        rune_kit::Markdown::new(cd.detail.clone()).style(crate::theme::prose(s.resolved_dark.get()).clone()).selectable(true).wrap_code(true).build(k).w_full().key("context-detail-markdown")
+    } else if pasted {
         text(cd.detail.clone()).font(PROSE).color(t.text).wrap().selectable(true).max_w(1400.0).key("context-detail-text")
     } else {
         text(cd.detail.clone()).font(MONO).color(t.secondary).wrap().selectable(true).key("context-detail-text")

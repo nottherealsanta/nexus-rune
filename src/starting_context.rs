@@ -1,19 +1,16 @@
 //! The starting-context card, shared by a started session's frozen header and the new-session
-//! preview (NSH's `StartingContext` / `previewSections`). Each section opens to an entry list for
-//! tools, skills and MCP servers: a state marker, a fold, the name and facts, the description, and
-//! the entry's details (a tool's schema or a skill's body) under it once opened. A draft's markers
+//! preview. Inventory headings open detailed lists; text headings open Markdown. A draft's markers
 //! are live switches; a started header's are the frozen state.
 
-use rune::{El, ScrollSpec, col, el, row, text};
+use rune::{El, col, el, row, text};
 use serde_json::Value;
 
 use crate::app::State;
-use crate::entry_list::{self, Entry};
-use crate::fmt;
+use crate::entry_list::Entry;
 use crate::inventory;
 use crate::model::Session;
 use crate::theme::Tokens;
-use crate::ui::{BASE, BASE_MED, MONO};
+use crate::ui::{BASE, BASE_MED};
 
 pub struct CtxSection {
     pub key: &'static str,
@@ -121,13 +118,13 @@ fn grid(sec: &CtxSection, width: f32, read_only: bool, t: &Tokens) -> El {
         for e in sec.entries.iter().skip(column * rows).take(rows) {
             let mut line = row().w_full().min_w(0.0).min_h(24.0).center_y().gap(4.0);
             if let Some(sw) = &e.switch {
-                let mut marker = el().key(format!("grid-sw:{}", inventory::disabled_key(e.kind, &e.name)))
-                    .w(20.0).h(24.0).center().shrink().role("switch")
-                    .label(format!("{} {}", e.name, if sw.on { "on" } else { "off" }))
+                let marker = el().w(20.0).h(24.0).center().shrink()
                     .child(text(if sw.on { "●" } else { "○" }).font(BASE).color(t.muted));
+                line = line.key(format!("grid-sw:{}", inventory::disabled_key(e.kind, &e.name)))
+                    .role("switch").label(format!("{} {}", e.name, if sw.on { "on" } else { "off" }));
                 if sw.interactive && !read_only {
                     let (kind, name, locked) = (e.kind, e.name.clone(), sw.locked);
-                    marker = marker.hover_fill(t.hover).on_press(move |s: &mut State| inventory::toggle(s, kind, &name, locked));
+                    line = line.hover_fill(t.hover).on_press(move |s: &mut State| inventory::toggle(s, kind, &name, locked));
                 }
                 line = line.child(marker);
             }
@@ -150,12 +147,10 @@ fn card(s: &State, secs: &[CtxSection], total: u64, window: u64, read_only: bool
             else { s.model.bump(); }
         });
     for sec in secs {
-        let (heading, open) = head(s, sec, "ctx", t);
-        c = c.child(heading);
-        if matches!(sec.key, "tools" | "skills") && !sec.entries.is_empty() {
+        c = c.child(head(sec, "ctx", read_only, t));
+        if matches!(sec.key, "tools" | "skills" | "mcp") && !sec.entries.is_empty() && sec.entries.len() <= 25 {
             c = c.child(grid(sec, width - 32.0, read_only, t));
         }
-        if open { c = c.child(section_body(s, sec, "ctx", true, read_only, t)); }
     }
     if let Some(a) = draft.filter(|a| a["worktree"]["available"] == true) {
         let on = s.draft_ctx.worktree;
@@ -190,11 +185,9 @@ fn card(s: &State, secs: &[CtxSection], total: u64, window: u64, read_only: bool
     c.child(row)
 }
 
-fn head(s: &State, sec: &CtxSection, prefix: &str, t: &Tokens) -> (El, bool) {
+fn head(sec: &CtxSection, prefix: &str, read_only: bool, t: &Tokens) -> El {
     let key = format!("{prefix}:{}", sec.key);
-    let open = s.is_open(&key, false);
-    let k2 = key.clone();
-    let mut r = row().key(key.clone()).w_full().min_h(24.0).gap(6.0).center_y().radius(3.0).hover_fill(t.hover)
+    let mut r = row().key(key).w_full().min_h(24.0).gap(6.0).center_y().radius(3.0).hover_fill(t.hover).hover_group()
         .role("button").label(format!("View {} details", sec.title))
         .child(text(sec.title.clone()).font(BASE_MED).color(t.secondary));
     if let Some(count) = sec.count { r = r.child(text(format!("[{count}]")).font(BASE).color(t.muted)); }
@@ -202,24 +195,13 @@ fn head(s: &State, sec: &CtxSection, prefix: &str, t: &Tokens) -> (El, bool) {
     if !sec.meta.is_empty() && (sec.tokens.is_none() || sec.meta.ends_with(" off")) {
         r = r.child(text(sec.meta.clone()).font(BASE).color(t.muted).truncate_middle().shrink().min_w(0.0).pl(4.0));
     }
-    (r.on_press(move |s: &mut State| s.toggle(&k2)), open)
-}
-
-fn section_body(s: &State, sec: &CtxSection, prefix: &str, switches: bool, read_only: bool, t: &Tokens) -> El {
-    if !sec.inventory {
-        let body = if sec.detail.trim().is_empty() { "Nothing here.".to_owned() } else { fmt::preview(&sec.detail, 20_000) };
-        return col().key(format!("{prefix}:{}-body", sec.key)).w_full().max_h(320.0).scroll(ScrollSpec::default()).radius(4.0)
-            .fill(t.panel).padding(10.0).mb(4.0)
-            .child(text(body).font(MONO).color(t.secondary).wrap().selectable(true));
-    }
-    if sec.entries.is_empty() {
-        return col().key(format!("{prefix}:{}-body", sec.key)).w_full().radius(4.0).fill(t.panel).padding(10.0).mb(4.0)
-            .child(text(sec.detail.clone()).font(BASE).color(t.muted));
-    }
-    let scope = format!("{prefix}-entry:{}", sec.key);
-    col().key(format!("{prefix}:{}-body", sec.key)).w_full().max_h(320.0).scroll(ScrollSpec::default()).radius(4.0)
-        .fill(t.panel).padding(6.0).mb(4.0)
-        .child(entry_list::view(s, &sec.entries, &scope, switches, read_only, Some(crate::theme::kit(s.dark.unwrap_or(true))), t))
+    r = r.child(text("›").font(BASE).color(t.muted).group_opacity(0.0, 1.0).key(format!("chevron:{}", sec.key)));
+    let kind = match sec.key { "tools" => Some(inventory::Kind::Tool), "skills" => Some(inventory::Kind::Skill), "mcp" => Some(inventory::Kind::Mcp), _ => None };
+    let (title, detail, entries) = (sec.title.clone(), sec.detail.clone(), sec.entries.clone());
+    r.on_press(move |s: &mut State| {
+        if let Some(kind) = kind { crate::context_detail::open_header(s, kind, read_only.then(|| entries.clone())); }
+        else { s.text_detail = Some(crate::app::TextDetail { title: title.clone(), detail: detail.clone(), markdown: true }); s.model.bump(); }
+    })
 }
 
 /// The fixed header a started session opens with: one line per section (opening to its entries or

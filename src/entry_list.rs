@@ -264,7 +264,7 @@ pub fn view(s: &State, entries: &[Entry], scope: &str, switches: bool, read_only
                 Some(Err(error)) => details = details.child(text(format!("Could not load this: {error}")).font(BASE).color(t.warning).wrap()),
                 Some(Ok(text_body)) if text_body.is_empty() => details = details.child(text("Loading…").font(META).color(t.muted)),
                 Some(Ok(text_body)) if e.markdown && k.is_some() => {
-                    details = details.child(Markdown::new(text_body).style(crate::theme::prose(s.dark.unwrap_or(true)).clone()).selectable(true).wrap_code(true).build(k.expect("checked")).w_full());
+                    details = details.child(Markdown::new(text_body).style(crate::theme::prose(s.resolved_dark.get()).clone()).selectable(true).wrap_code(true).build(k.expect("checked")).w_full());
                 }
                 Some(Ok(text_body)) => details = details.child(text(text_body).font(MONO).color(t.secondary).wrap().selectable(true)),
             }
@@ -298,9 +298,9 @@ pub fn key(s: &mut State, scope: &str, entries: &[Entry], switches: bool, ev: &K
 }
 
 /// A modal's entry list body: a scrollable list with the section's hint line.
-pub fn dialog_body(s: &State, entries: &[Entry], scope: &str, switches: bool, k: &Kit, t: &Tokens) -> El {
+pub fn dialog_body(s: &State, entries: &[Entry], scope: &str, switches: bool, read_only: bool, k: &Kit, t: &Tokens) -> El {
     col().w_full().px(16.0).gap(6.0)
-        .child(col().w_full().max_h(460.0).scroll(ScrollSpec::default()).child(view(s, entries, scope, switches, false, Some(k), t)))
+        .child(col().w_full().max_h(460.0).scroll(ScrollSpec::default()).child(view(s, entries, scope, switches, read_only, Some(k), t)))
 }
 
 #[cfg(test)]
