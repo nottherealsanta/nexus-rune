@@ -2507,6 +2507,23 @@ fn sidebar_focus_visuals() {
     assert_eq!(focused_key(&r), Some("list"));
     assert_eq!(element(&r, "s1")["fill"], "#363636ff");
     assert!(r.elements.iter().any(|e| e["text"] == "Still running" && e["color"] == "#e8a46eff"));
+
+    // Unfocused: every foreground inside the card is text.muted; focused: the control row keeps its own colours.
+    let card_colours = |r: &Run| -> Vec<(String, String)> {
+        r.elements.iter().filter(|e| e["path"].as_str().is_some_and(|p| p.contains("composer-surface/")))
+            .filter_map(|e| Some((e["text"].as_str().or(e["label"].as_str()).unwrap_or("").to_owned(), e["color"].as_str()?.to_owned())))
+            .collect()
+    };
+    let unfocused = card_colours(&r);
+    assert!(unfocused.iter().any(|(t, _)| t == "Build") && unfocused.iter().any(|(t, _)| t.contains("GPT-6 Luna")), "control row missing: {unfocused:?}");
+    assert!(unfocused.iter().all(|(_, c)| c == "#868c93ff"), "unfocused card has non-muted foregrounds: {unfocused:?}");
+    let r = run_client("focus-composer-controls", "1200x800", Some("s1"), None, "2.5");
+    let focused = card_colours(&r);
+    assert!(focused.iter().any(|(t, c)| t == "Build" && c != "#868c93ff"), "focused agent keeps its colour: {focused:?}");
+    assert!(focused.iter().any(|(t, c)| t.contains("GPT-6 Luna") && c != "#868c93ff"), "focused model keeps its colour: {focused:?}");
+    let r = run_client("focus-images-dim", "1200x800", Some("s1"), Some(r#"[{"t":1.2,"type":"key","name":"0","cmd":true}]"#), "2.5");
+    assert!(r.elements.iter().any(|e| e["key"].as_str().is_some_and(|k| k.starts_with("thumb-")) && e["opacity"].as_f64().is_some_and(|o| o < 1.0)), "thumbnails fade when unfocused");
+    assert!(card_colours(&r).iter().all(|(_, c)| c == "#868c93ff"), "unfocused image strip: {:?}", card_colours(&r));
 }
 
 #[test]

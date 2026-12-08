@@ -2646,6 +2646,8 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let ses = id.and_then(|id| m.sessions.get(id));
     let busy = id.is_some_and(|id| m.busy(id));
     let empty = s.draft.text.trim().is_empty();
+    let focused = s.draft.focused || s.answer_focused;
+    let ink = |c: rune::Color| if focused { c } else { t.muted };
     let hint = crate::compose::placeholder(s, ses.is_some(), busy);
     // A dictation line replaces the placeholder rather than stacking on it: both are the input's
     // first line, so showing the placeholder under the overlay would print two texts in one slot.
@@ -2658,7 +2660,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| crate::compose::key(s, ev, tx))
         .on_change(|s: &mut State, _| { s.slash_idx = 0; crate::compose::reconcile_images(s); })
         .on_input_paste(crate::compose::on_paste)
-        .build(if s.draft.focused || s.answer_focused { composer_kit(dark) } else { crate::theme::muted_composer_kit(dark) }).key("composer").w_full().pr(12.0);
+        .build(if focused { composer_kit(dark) } else { crate::theme::muted_composer_kit(dark) }).key("composer").w_full().pr(12.0);
 
     // Agent · model (with its provider) · effort, then context use, mic and send/stop. The pickers are
     // plain text with generous spacing, not boxes; only the send button is filled.
@@ -2670,14 +2672,14 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     // The first pill's 6 px padding extends into the card padding, keeping its text on the input's edge.
     let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y().gap(6.0).ml(-6.0)
         .child(pick(pickers::Kind::Agent, "Change agent",
-            text(rows::capitalise(&agent)).font(BASE).color(agent_color(t, &agent)).truncate().shrink().min_w(0.0)).key("agent"));
+            text(rows::capitalise(&agent)).font(BASE).color(ink(agent_color(t, &agent))).truncate().shrink().min_w(0.0)).key("agent"));
     // The provider rides in the model control as a muted suffix, so the two read as one choice.
     let model_body = if model_ref.is_empty() {
-        text("Choose model").font(BASE).color(t.accent)
+        text("Choose model").font(BASE).color(ink(t.accent))
     } else {
         let provider = s.catalog.get(&model_ref).map(|c| c.provider.clone()).unwrap_or_else(|| model_ref.split('/').next().unwrap_or_default().to_owned());
         let body = row().gap(4.0).center_y().shrink().min_w(0.0)
-            .child(text(s.model_name(&model_ref)).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
+            .child(text(s.model_name(&model_ref)).font(BASE).color(ink(t.text)).truncate().shrink().min_w(0.0));
         if provider.is_empty() {
             body
         } else {
@@ -2688,7 +2690,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     selectors = selectors
         .child(pick(pickers::Kind::Model, "Change model", model_body.key("model-body")).key("model"))
         .child(pick(pickers::Kind::Effort, "Reasoning effort",
-            text(if effort.is_empty() { "default".to_owned() } else { effort }).font(BASE).color(t.secondary).truncate().shrink().min_w(0.0)).key("effort"));
+            text(if effort.is_empty() { "default".to_owned() } else { effort }).font(BASE).color(ink(t.secondary)).truncate().shrink().min_w(0.0)).key("effort"));
     let mut controls = row().w_full().min_h(32.0).center_y().gap(10.0).child(selectors.key("selectors"));
     let usage = match id {
         Some(id) => s.context.get(id).filter(|c| c.0 > 0).map(|&(used, window)| (used, window, s.context_exact.get(id).copied().unwrap_or(true))),
@@ -2699,7 +2701,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         let pct = if window > 0 { format!(" · {}%", (100.0 * used as f64 / window as f64).round()) } else { String::new() };
         let label = format!("{}{}{pct}", if exact { "" } else { "~" }, fmt::count(used));
         let mut meter = el().key("composer-meter").px(2.0).h(28.0).center_y().role("button").label(label.clone())
-            .child(text(label).font(BASE).color(t.faint).key("usage"));
+            .child(text(label).font(BASE).color(ink(t.faint)).key("usage"));
         // The hover card explains occupancy, the price tiers and the session's totals (NSH's usageLines).
         let lines = crate::composer_usage::lines(s, id);
         if let Some(first) = lines.first() {
@@ -2718,7 +2720,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     }
     // Dictation: press to record, press again to stop and insert the transcript.
     let recording = s.voice.recording.is_some() || crate::compose::dictation_listening(s);
-    let (mic_label, mic_color) = if recording { ("Stop dictation and insert", t.accent) } else { ("Dictate into composer", t.secondary) };
+    let (mic_label, mic_color) = if recording { ("Stop dictation and insert", t.accent) } else { ("Dictate into composer", ink(t.secondary)) };
     controls = controls.child(el().key("mic").size(32.0, 32.0).radius(8.0).center().role("button").label(mic_label)
         .fill(if recording { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
         .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
@@ -2729,7 +2731,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let strong = t.text.mix(t.card, 0.76);
     let send = if busy && empty {
         el().key("stop").size(30.0, 30.0).radius(8.0).center().role("button").label("Interrupt")
-            .fill(quiet).child(el().size(9.0, 9.0).radius(2.0).fill(t.text))
+            .fill(quiet).child(el().size(9.0, 9.0).radius(2.0).fill(ink(t.text)))
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
             .on_press(|s: &mut State| app::interrupt(s))
     } else {
@@ -2737,13 +2739,13 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         el().key("send").size(30.0, 30.0).radius(8.0).center().role("button").label("Send message").disabled(!can)
             .fill(if can { strong } else { quiet })
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-            .child(glyph(&ic::ARROW_UP, 15.0, t.text))
+            .child(glyph(&ic::ARROW_UP, 15.0, ink(t.text)))
             .on_press_tx(app::send_prompt)
     };
     controls = controls.child(send);
 
-    let mut card = col().key("composer-surface").w_full().px(20.0).pt(22.0).pb(10.0).radius(14.0).fill(t.card).border(1.0, if s.draft.focused || s.answer_focused { t.border } else { t.muted });
-    if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
+    let mut card = col().key("composer-surface").w_full().px(20.0).pt(22.0).pb(10.0).radius(14.0).fill(t.card).border(1.0, if focused { t.border } else { t.muted });
+    if let Some(a) = crate::compose::attachments_dim(s, t, !focused) { card = card.child(a.key("attachments")); }
     // Dictation lines are out of flow over the input's own first line, so turning dictation on or
     // off changes the words and their colour, never the text's position.
     let mut text_slot = col().w_full().child(area);
