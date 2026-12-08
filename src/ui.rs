@@ -2368,7 +2368,9 @@ diff --git a/gone.txt b/gone.txt
         assert_eq!(body.text_color, reference.text_color);
         let scroll = elements.iter().find(|e| e.key.as_deref() == Some("context-detail-scroll")).unwrap();
         assert!(body.rect[3] > scroll.rect[3], "content overflows the scroll area");
-        assert!(scroll.rect[2] >= w * 0.85, "modal body width {:?}", scroll.rect);
+        let modal = elements.iter().find(|e| e.key.as_deref() == Some("text-detail-dialog")).expect("dialog");
+        assert!(modal.rect[2] >= w * 0.85, "modal width {:?}", modal.rect);
+        assert!(body.rect[0] >= modal.rect[0] + 15.5, "body inset {:?} in {:?}", body.rect, modal.rect);
         assert!(body.rect[2] <= 1400.5, "text column {:?}", body.rect);
     }
 
@@ -2959,9 +2961,10 @@ fn text_detail_dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer:
     };
     rune_kit::Dialog::new("text-detail", cd.title.clone()).open(true).width(width).fit()
         .on_close(|s: &mut State| s.text_detail = None)
-        .child(col().key("context-detail-scroll").w_full().max_h(body_h).scroll(ScrollSpec::default()).px(4.0)
-            .child(body)
-            .scroll_bar_styled(crate::theme::scroll_style(t).always_visible()))
+        .child(col().w_full().px(12.0)
+            .child(col().key("context-detail-scroll").w_full().max_h(body_h).scroll(ScrollSpec::default()).px(4.0).py(8.0)
+                .child(body)
+                .scroll_bar_styled(crate::theme::scroll_style(t).always_visible())))
         .footer(footer)
         .build(k, layer);
 }

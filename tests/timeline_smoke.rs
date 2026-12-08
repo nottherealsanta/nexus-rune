@@ -466,7 +466,11 @@ fn pasted_text_modal_is_large_prose_and_scrolls() {
     }
     assert_eq!(body["textStyle"]["size"], 16.0);
     let scroll = r.rect("context-detail-scroll");
-    assert!(scroll[2] >= 1800.0 * 0.85, "modal body is wide: {scroll:?}");
+    let modal = r.rect("text-detail-dialog");
+    assert!(modal[2] >= 1800.0 * 0.85, "modal is wide: {modal:?}");
+    let title = r.elements.iter().find(|e| e["text"] == "Pasted text").expect("title");
+    let (tx, bx) = (title["rect"][0].as_f64().unwrap(), r.rect("context-detail-text")[0] as f64);
+    assert!((tx - bx).abs() <= 1.0, "body left edge matches the title: {tx} vs {bx}");
     assert!(r.rect("context-detail-text")[3] > scroll[3], "content overflows its scroll area");
 }
 
