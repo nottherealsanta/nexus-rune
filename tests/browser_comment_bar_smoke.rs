@@ -52,19 +52,19 @@ fn has(elements: &[Value], key: &str) -> bool { elements.iter().any(|e| e["key"]
 fn text(elements: &[Value], label: &str) -> bool { elements.iter().any(|e| e["text"] == label) }
 
 #[test]
-fn toolbar_expands_collapses_and_shows_the_pending_count() {
+fn pins_dropdown_opens_closes_and_shows_the_pending_count() {
     let (tree, _) = run("collapsed", "[]");
-    assert!(has(&tree, "browser-comment-expand-fixture") && text(&tree, "3"));
-    let (tree, calls) = run("collapsed", r#"[{"t":0.3,"type":"tap","key":"browser-comment-expand-fixture"}]"#);
+    assert!(has(&tree, "browser-comment-pins-fixture") && text(&tree, "Pins 3"));
+    assert!(!has(&tree, "browser-comment-pin-list"));
+    let (tree, _) = run("collapsed", r#"[{"t":0.3,"type":"tap","key":"browser-comment-pins-fixture"}]"#);
     assert!(has(&tree, "browser-comment-list-open-fixture-1"));
-    assert!(calls.iter().any(|r| r.contains("\"action\":\"state\"")));
-    let (tree, _) = run("expanded", r#"[{"t":0.3,"type":"tap","key":"browser-comment-collapse-fixture"}]"#);
-    assert!(has(&tree, "browser-comment-expand-fixture"));
+    let (tree, _) = run("collapsed", r#"[{"t":0.3,"type":"tap","key":"browser-comment-pins-fixture"},{"t":0.7,"type":"key","name":"Escape"}]"#);
+    assert!(!has(&tree, "browser-comment-pin-list"));
 }
 
 #[test]
 fn pause_remove_and_clear_buttons_update_the_toolbar() {
-    let (tree, calls) = run("expanded", r#"[{"t":0.2,"type":"tap","key":"browser-comment-animations-fixture"},{"t":0.8,"type":"tap","key":"browser-comment-list-remove-fixture-3"}]"#);
+    let (tree, calls) = run("collapsed", r#"[{"t":0.2,"type":"tap","key":"browser-comment-animations-fixture"},{"t":0.5,"type":"tap","key":"browser-comment-pins-fixture"},{"t":0.8,"type":"tap","key":"browser-comment-list-remove-fixture-3"}]"#);
     assert!(text(&tree, "Resume"));
     assert!(!has(&tree, "browser-comment-list-open-fixture-3"));
     assert!(calls.iter().any(|r| r.contains("\"action\":\"pause\"")));
@@ -74,15 +74,15 @@ fn pause_remove_and_clear_buttons_update_the_toolbar() {
 
 #[test]
 fn toggle_open_send_resume_and_escape_dispatch_actions() {
-    let (tree, _) = run("expanded", r#"[{"t":0.2,"type":"tap","key":"browser-comment-toggle-fixture"},{"t":0.7,"type":"tap","key":"browser-comment-list-open-fixture-1"}]"#);
+    let (tree, _) = run("collapsed", r#"[{"t":0.2,"type":"tap","key":"browser-comment-toggle-fixture"},{"t":0.5,"type":"tap","key":"browser-comment-pins-fixture"},{"t":0.9,"type":"tap","key":"browser-comment-list-open-fixture-1"}]"#);
     assert!(text(&tree, "● Comment on"));
-    let (_, calls) = run("expanded", r#"[{"t":0.2,"type":"tap","key":"browser-comment-send-all-fixture"}]"#);
+    let (_, calls) = run("collapsed", r#"[{"t":0.2,"type":"tap","key":"browser-comment-send-all-fixture"}]"#);
     assert!(calls.iter().any(|r| r.contains("POST /api/browser/tabs/fixture/comment") && r.contains("Make this heading clearer")));
-    let (tree, calls) = run("expanded", r#"[{"t":0.2,"type":"tap","key":"browser-comment-animations-fixture"},{"t":0.8,"type":"tap","key":"browser-comment-animations-fixture"}]"#);
+    let (tree, calls) = run("collapsed", r#"[{"t":0.2,"type":"tap","key":"browser-comment-animations-fixture"},{"t":0.8,"type":"tap","key":"browser-comment-animations-fixture"}]"#);
     assert!(text(&tree, "Pause"));
     assert!(calls.iter().any(|r| r.contains("\"action\":\"resume\"")));
     // Esc peels one layer per press (editor, comment mode, then the bar) and keeps the pending pins.
     let (tree, _) = run("expanded", r#"[{"t":0.3,"type":"key","name":"Escape"},{"t":0.5,"type":"key","name":"Escape"},{"t":0.7,"type":"key","name":"Escape"}]"#);
-    assert!(has(&tree, "browser-comment-expand-fixture"));
-    assert!(text(&tree, "3"));
+    assert!(has(&tree, "browser-comment-pins-fixture"));
+    assert!(text(&tree, "Pins 3"));
 }

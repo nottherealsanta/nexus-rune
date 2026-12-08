@@ -159,17 +159,18 @@ fn toolbar(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &Tok
         #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
         let _ = s;
     }); }
-    let mut status = row().key("browser-pane-status").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
+    let mut status = row().key("browser-pane-status").grow(1.0).shrink().min_w(100.0).gap(6.0).center_y()
         .child(text(title).font(BASE_MED).color(t.text).truncate().shrink().min_w(0.0))
         .child(text(url.to_owned()).font(META).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0));
     if loading { status = status.child(text("Loading…").font(META).color(t.muted)); }
     if let Some(error) = error { status = status.child(text(error.to_owned()).font(META).color(t.warning).truncate().shrink().min_w(0.0)); }
     if agent { status = status.child(text("Agent driving").font(META).color(t.warning)); }
     status = status.child(text(if live { "Live" } else { "Screenshot" }).font(META).color(t.muted));
-    row().key("browser-pane-toolbar").w_full().h(36.0).px(6.0).center_y().fill(t.panel).border(1.0, t.border)
+    let strip = row().w_full().min_w(800.0).h(36.0).px(6.0).center_y()
         .child(refresh).child(status).child(open).child(scheme)
         .child(crate::browser_comment::browser_comment_bar::controls(s, id, live, t))
-        .child(controls(s, tab, id, live, t))
+        .child(controls(s, tab, id, live, t));
+    row().key("browser-pane-toolbar").w_full().h(36.0).fill(t.panel).border(1.0, t.border).scroll_x().child(strip)
 }
 
 pub(crate) fn preview(s: &State, id: &str, t: &Tokens) -> El {

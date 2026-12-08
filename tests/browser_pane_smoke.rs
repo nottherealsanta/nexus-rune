@@ -170,15 +170,34 @@ fn the_browser_chip_opens_a_pane_with_the_live_screenshot_and_controls() {
     for text in [
         "Example",
         "https://example.com",
-        "Nexus browser",
-        "Nexus browser window: open",
+        "Screenshot",
         "Show browser",
         "Close tab",
         "Screenshot of Core's browser, refreshed every 2 s.",
     ] {
         assert!(texts.iter().any(|t| t == &text), "missing {text:?}: {texts:?}");
     }
+    for key in ["browser-pane-toolbar", "browser-pane-refresh-t1", "browser-pane-external-t1", "browser-pane-dark-t1", "browser-comment-toggle-t1", "browser-comment-animations-t1", "browser-comment-send-all-t1", "browser-comment-pins-t1"] {
+        assert!(r.keyed(key), "missing {key}: {:?}", r.keyed_keys());
+    }
+    assert!(!r.keyed("browser-pane-header"));
+    for key in ["browser-pane-refresh-t1", "browser-pane-dark-t1", "browser-comment-toggle-t1", "browser-comment-animations-t1", "browser-comment-send-all-t1", "browser-comment-pins-t1"] {
+        let element = r.elements.iter().find(|e| e["key"] == key).unwrap();
+        assert!(element["opacity"].as_f64().unwrap_or(1.0) < 1.0, "{key} must be disabled in screenshot mode");
+    }
     assert!(!r.keyed("browser-pane-take-t1") && !r.keyed("browser-pane-handback-t1"));
+}
+
+#[test]
+fn narrow_browser_toolbar_stays_on_one_line() {
+    let r = run_client_sized("browser-pane-narrow", r#"[{"t":2.2,"type":"tap","key":"browser-chip-open"}]"#, "3.4", "800x700", None);
+    let rect = |key: &str| r.elements.iter().find(|e| e["key"] == key).unwrap()["rect"].as_array().unwrap().clone();
+    let toolbar = rect("browser-pane-toolbar");
+    for key in ["browser-pane-refresh-t1", "browser-pane-dark-t1", "browser-comment-toggle-t1", "browser-pane-close-t1"] {
+        let item = rect(key);
+        assert!(item[1].as_f64().unwrap() >= toolbar[1].as_f64().unwrap());
+        assert!(item[1].as_f64().unwrap() + item[3].as_f64().unwrap() <= toolbar[1].as_f64().unwrap() + toolbar[3].as_f64().unwrap());
+    }
 }
 
 #[test]
