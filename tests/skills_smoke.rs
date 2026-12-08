@@ -212,7 +212,7 @@ fn skills_opens_the_entry_list_with_state_and_loads_the_skill_body() {
     let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.4,"type":"type","text":"/skills"},{"t":1.9,"type":"key","name":"Enter"},{"t":2.6,"type":"tap","key":"entry-pdf"}]"#;
     let r = run_client("skills-open", Some("s1"), Some(script), "3.4");
     assert!(r.texts().contains(&"2 entries"), "the Skills detail modal is missing: {:?}", r.texts());
-    for want in ["Skills", "pdf", "Make PDFs", "lockedskill", "Already off", "new session"] {
+    for want in ["Skills [2]", "pdf", "Make PDFs", "lockedskill", "project · on"] {
         assert!(r.texts().contains(&want), "missing {want:?} in {:?}", r.texts());
     }
     let pdf_switch = value_with_key(&r, "sw:skill:pdf").expect("pdf switch");

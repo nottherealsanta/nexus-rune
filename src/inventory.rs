@@ -77,8 +77,6 @@ pub fn toggle(s: &mut State, kind: Kind, name: &str, locked: bool) {
     });
 }
 
-fn first_line(text: &str) -> String { text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_owned() }
-
 fn skill_entry(row: &SkillRow, off: &[String], project: &str) -> Entry {
     let key = disabled_key(Kind::Skill, &row.name);
     let on = row.state == "on" && !off.iter().any(|k| *k == key);
@@ -91,7 +89,7 @@ fn skill_entry(row: &SkillRow, off: &[String], project: &str) -> Entry {
         name: row.name.clone(),
         kind: Kind::Skill,
         meta,
-        description: first_line(&row.description),
+        description: row.description.clone(),
         error: None,
         switch: Some(EntrySwitch { on, locked: row.locked, interactive: true }),
         full: None,
@@ -176,9 +174,9 @@ fn tool_entry(name: &str, defs: &Value, off: &[String], draft: bool) -> Entry {
         meta.push(format!("~{} tok", crate::pickers::ctx_tokens(tokens)));
     }
     meta.push(if on { "on" } else { "off" }.to_owned());
-    let description = def.and_then(|d| d.get("description")).and_then(Value::as_str).map(first_line).unwrap_or_default();
+    let description = def.and_then(|d| d.get("description")).and_then(Value::as_str).unwrap_or_default().to_owned();
     let full = if draft && def.is_none_or(|d| d.get("parameters").is_none()) { Some("The schema is recorded when the session starts.".to_owned()) }
-        else { Some(def.map(|d| serde_json::to_string_pretty(d).unwrap_or_default()).unwrap_or_else(|| "No schema was recorded for this tool.".to_owned())) };
+        else { Some(def.map(|d| serde_json::to_string_pretty(d.get("parameters").unwrap_or(d)).unwrap_or_default()).unwrap_or_else(|| "No schema was recorded for this tool.".to_owned())) };
     Entry {
         key: name.to_owned(),
         name: name.to_owned(),
@@ -302,7 +300,7 @@ mod tests {
         let skills = started_skill_entries(&session);
         assert_eq!(skills[0].switch.as_ref().map(|s| (s.on, s.locked)), Some((true, false)));
         assert_eq!(skills[1].switch.as_ref().map(|s| (s.on, s.locked)), Some((false, true)));
-        assert_eq!(skills[0].description, "Make PDFs");
+        assert_eq!(skills[0].description, "Make PDFs\nMore");
         assert_eq!(skills[1].meta, ["project", "new session", "off"]);
         let mcp = started_mcp_entries(&session);
         assert_eq!(mcp[0].meta, ["3 tools", "on"]);

@@ -99,7 +99,7 @@ fn marker(on: bool, locked: bool) -> &'static str {
 }
 
 /// The details text of an entry: known, loaded, loading, or the failure.
-fn detail(e: &Entry, loaded: Option<&Loaded>, loading: bool) -> Option<Result<String, String>> {
+pub(crate) fn detail(e: &Entry, loaded: Option<&Loaded>, loading: bool) -> Option<Result<String, String>> {
     if let Some(full) = &e.full { return Some(Ok(full.clone())); }
     match loaded {
         Some(Loaded::Text(text)) => Some(Ok(text.clone())),

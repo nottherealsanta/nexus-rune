@@ -1,45 +1,52 @@
-//! `/tools`, `/skills` and `/mcp`: one section's entries in NSH's shared entry list, with live
-//! switches for the open session (or the new-session draft) and the entry's full details loaded the
-//! first time it opens. The starting-context header itself stays fixed; these commands switch the
-//! inventory the next model call uses.
+//! Master-detail inventory dialogs for the starting header and the live inventory commands.
 
-use rune::{El, Key, KeyEvent, Tx, col, row, text};
-use rune_kit::{Dialog, Kit};
+use rune::{El, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune_kit::{Dialog, Kit, Markdown};
 
 use crate::app::State;
 use crate::entry_list::{self, Entry};
 use crate::inventory::{self, Kind};
 use crate::theme::Tokens;
-use crate::ui::META;
+use crate::ui::{BASE, BASE_MED, META, MONO};
 
 #[derive(Clone, Debug)]
 pub struct ContextDetail {
     pub kind: Kind,
     pub focus: Option<String>,
     pub frozen: Option<Vec<Entry>>,
+    pub tokens: Option<u64>,
 }
 
 const SCOPE: &str = "detail";
 
-/// Open one section's list, optionally folded to the entry the user pressed.
-pub fn open(s: &mut State, kind: Kind, focus: Option<String>) {
-    let entries = inventory::section_entries(s, kind);
-    if let Some(name) = &focus {
-        if let Some(at) = entries.iter().position(|e| e.key == *name) {
-            s.entry_ui.selected.insert(SCOPE.into(), at);
-            let e = entries[at].clone();
-            let id = format!("{SCOPE}:{}", e.key);
-            s.entry_ui.open.insert(id.clone());
-            entry_list::ensure_load(s, &id, &e);
-        }
-    }
-    s.context_detail = Some(ContextDetail { kind, focus, frozen: None });
+fn select(s: &mut State, entries: &[Entry], at: usize) {
+    if entries.is_empty() { return; }
+    let at = at.min(entries.len() - 1);
+    s.entry_ui.selected.insert(SCOPE.into(), at);
+    let e = &entries[at];
+    entry_list::ensure_load(s, &format!("{SCOPE}:{}", e.key), e);
     s.model.bump();
 }
 
-pub fn open_header(s: &mut State, kind: Kind, frozen: Option<Vec<Entry>>) {
-    s.entry_ui.selected.insert(SCOPE.into(), 0);
-    s.context_detail = Some(ContextDetail { kind, focus: None, frozen });
+pub fn open(s: &mut State, kind: Kind, focus: Option<String>) {
+    let entries = inventory::section_entries(s, kind);
+    let at = focus.as_ref().and_then(|name| entries.iter().position(|e| e.key == *name)).unwrap_or(0);
+    let key = match kind { Kind::Tool => "tools", Kind::Skill => "skills", Kind::Mcp => "mcp" };
+    let sections = if let Some(view) = s.model.view.as_ref() {
+        view.starting.as_ref().map(|st| crate::starting_context::started_sections(st, s.model.sessions.get(&view.session_id)).0)
+    } else {
+        s.draft_ctx.answer.as_ref().map(|a| crate::starting_context::draft_sections(a, &s.draft_ctx.disabled, s.project.as_deref().unwrap_or_default()).0)
+    };
+    let tokens = sections.and_then(|sections| sections.into_iter().find(|section| section.key == key).and_then(|section| section.tokens));
+    s.context_detail = Some(ContextDetail { kind, focus, frozen: None, tokens });
+    select(s, &entries, at);
+    s.model.bump();
+}
+
+pub fn open_header(s: &mut State, kind: Kind, frozen: Option<Vec<Entry>>, tokens: Option<u64>) {
+    let entries = frozen.clone().unwrap_or_else(|| inventory::section_entries(s, kind));
+    s.context_detail = Some(ContextDetail { kind, focus: None, frozen, tokens });
+    select(s, &entries, 0);
     s.model.bump();
 }
 
@@ -48,46 +55,85 @@ pub fn close(s: &mut State) {
     s.model.bump();
 }
 
-fn section_entries(s: &State, kind: Kind) -> Vec<Entry> { inventory::section_entries(s, kind) }
+fn entries(s: &State, d: &ContextDetail) -> Vec<Entry> {
+    d.frozen.clone().unwrap_or_else(|| inventory::section_entries(s, d.kind))
+}
 
 fn key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+    if ev.key == Key::Escape { close(s); return true; }
+    let Some(d) = &s.context_detail else { return false };
+    let list = entries(s, d);
+    if list.is_empty() { return false; }
+    let current = s.entry_ui.selected.get(SCOPE).copied().unwrap_or(0).min(list.len() - 1);
     match &ev.key {
-        Key::Escape => { close(s); true }
-        _ => {
-            let Some(d) = &s.context_detail else { return false };
-            let entries = d.frozen.clone().unwrap_or_else(|| section_entries(s, d.kind));
-            let switches = d.frozen.is_none() && entries.iter().any(|e| e.switch.as_ref().is_some_and(|w| w.interactive));
-            entry_list::key(s, SCOPE, &entries, switches, ev)
+        Key::Down => { select(s, &list, (current + 1).min(list.len() - 1)); true }
+        Key::Up => { select(s, &list, current.saturating_sub(1)); true }
+        Key::Text(k) if k == " " && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd => {
+            if d.frozen.is_none() {
+                let e = &list[current];
+                if let Some(sw) = &e.switch { if sw.interactive { inventory::toggle(s, e.kind, &e.name, sw.locked); } }
+            }
+            true
         }
+        _ => false,
     }
 }
 
-/// Draw the section's detail modal while open.
-pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+pub fn dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
     let Some(d) = &s.context_detail else { return };
-    let kind = d.kind;
-    let entries = d.frozen.clone().unwrap_or_else(|| section_entries(s, kind));
-    let switches = entries.iter().any(|e| e.switch.as_ref().is_some_and(|w| w.interactive));
-    let can_toggle = d.frozen.is_none() && entries.iter().any(|e| e.switch.as_ref().is_some_and(|w| w.interactive && !w.locked));
-    let hints = if entries.is_empty() {
-        "esc close".to_owned()
-    } else {
-        let switch = if can_toggle { "space toggle".to_owned() } else { format!("{} switches", kind.command()) };
-        format!("↑↓ move · enter details · {switch} · esc close")
-    };
+    let list = entries(s, d);
+    let selected = s.entry_ui.selected.get(SCOPE).copied().unwrap_or(0).min(list.len().saturating_sub(1));
+    let can_toggle = d.frozen.is_none();
+    let hints = if can_toggle { "↑↓ select · space toggle · esc close" } else { "↑↓ select · esc close" };
     let footer = row().w_full().px(16.0).py(10.0).justify_between()
         .child(text(hints).font(META).color(t.muted))
-        .child(text(format!("{} {}", entries.len(), if entries.len() == 1 { "entry" } else { "entries" })).font(META).color(t.muted));
-    let body = if entries.is_empty() {
-        col().w_full().px(16.0).py(12.0).child(text(if kind == Kind::Tool { "Nothing here.".to_owned() } else { "No entries found.".to_owned() }).font(crate::ui::BASE).color(t.muted))
-    } else {
-        entry_list::dialog_body(s, &entries, SCOPE, switches, d.frozen.is_some(), k, t)
-    };
-    Dialog::new("context-detail", kind.title()).open(true).width(680.0).height(560.0)
-        .on_close(close)
+        .child(text(format!("{} {}", list.len(), if list.len() == 1 { "entry" } else { "entries" })).font(META).color(t.muted));
+    let width = (window.0 * 0.9).min(1400.0).min((window.0 - 32.0).max(1.0));
+    let height = window.1 * 0.85;
+    let body_height = (height - 120.0).max(100.0);
+    let left_width = (width * 0.3).max(220.0).min(width * 0.5);
+    let mut left = col().w_full().gap(1.0);
+    for (i, e) in list.iter().enumerate() {
+        let mut line = row().key(format!("entry-{}", entry_list::entry_id(&e.key))).w_full().min_h(30.0).center_y().gap(6.0).px(6.0).radius(3.0)
+            .role("button").label(format!("Select {}", e.name));
+        if let Some(sw) = &e.switch {
+            let mut marker = el().key(format!("sw:{}", inventory::disabled_key(e.kind, &e.name))).w(20.0).h(26.0).center().shrink()
+                .role("switch").label(format!("{} {}{}", e.name, if sw.on { "on" } else { "off" }, if sw.locked { ", new session" } else { "" }))
+                .child(text(if sw.on { "●" } else { "○" }).font(META).color(t.muted));
+            if can_toggle && sw.interactive {
+                let (kind, name, locked) = (e.kind, e.name.clone(), sw.locked);
+                marker = marker.hover_fill(t.hover).on_press(move |s: &mut State| inventory::toggle(s, kind, &name, locked));
+            }
+            line = line.child(marker);
+        }
+        line = line.child(text(e.name.clone()).font(if i == selected { BASE_MED } else { BASE }).color(t.text).truncate().shrink().min_w(0.0));
+        let items = list.clone();
+        line = line.on_press(move |s: &mut State| select(s, &items, i));
+        left = left.child(if i == selected { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
+    }
+    let mut right = col().key("context-selected-detail").w_full().gap(10.0);
+    if let Some(e) = list.get(selected) {
+        right = right.child(text(e.name.clone()).font(TextStyle::new(18.0, 600.0).lh(24.0)).color(t.text).key("context-selected-name"));
+        if !e.meta.is_empty() { right = right.child(text(e.meta.join(" · ")).font(BASE).color(t.muted).wrap()); }
+        if !e.description.is_empty() { right = right.child(text(e.description.clone()).font(BASE).color(t.secondary).wrap().selectable(true)); }
+        let id = format!("{SCOPE}:{}", e.key);
+        match entry_list::detail(e, s.entry_ui.loaded.get(&id), s.entry_ui.loading.contains(&id)) {
+            None => right = right.child(text("Loading…").font(BASE).color(t.muted)),
+            Some(Err(error)) => right = right.child(text(format!("Could not load this: {error}")).font(BASE).color(t.warning).wrap()),
+            Some(Ok(body)) if body.is_empty() => right = right.child(text("Loading…").font(BASE).color(t.muted)),
+            Some(Ok(body)) if e.markdown => right = right.child(Markdown::new(body).style(crate::theme::prose(s.resolved_dark.get()).clone()).selectable(true).wrap_code(true).build(k).w_full()),
+            Some(Ok(body)) => right = right.child(text(body).key("context-selected-body").font(MONO).color(t.secondary).wrap().selectable(true)),
+        }
+    } else { right = right.child(text("No entries found.").font(BASE).color(t.muted)); }
+    let body = row().w_full().grow(1.0).shrink().min_h(0.0)
+        .child(col().key("context-list-pane").w(left_width).h(body_height).shrink().scroll(ScrollSpec::default()).px(12.0).child(left))
+        .child(col().key("context-detail-pane").grow(1.0).shrink().min_w(0.0).h(body_height).scroll(ScrollSpec::default()).px(20.0)
+            .border_sides([0.0, 0.0, 0.0, 1.0], t.border).child(right));
+    let mut title = format!("{} [{}]", d.kind.title(), list.len());
+    if let Some(tokens) = d.tokens { title.push_str(&format!(" · ~{}", crate::pickers::ctx_tokens(tokens))); }
+    Dialog::new("context-detail", title).open(true).width(width).height(height).on_close(close)
         .child(col().w_full().grow(1.0).shrink().min_h(0.0).focusable(true).autofocus().on_key(key).child(body))
-        .footer(footer)
-        .build(k, layer);
+        .footer(footer).build(k, layer);
 }
 
 #[cfg(test)]

@@ -99,7 +99,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::commands::turn_picker_dialog(s, k, t, &mut layer);
     crate::projects_overview::dialog(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
-    crate::context_detail::dialog(s, k, t, &mut layer);
+    crate::context_detail::dialog(s, k, t, (w, h), &mut layer);
     crate::learn::dialog(s, k, t, &mut layer);
     crate::inspector_ui::dialog(s, k, t, &mut layer);
     crate::settings::dialog(s, k, t, h, &mut layer);
@@ -2952,8 +2952,8 @@ fn text_detail_dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer:
         .child(Button::new("Close").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
             .on_press(|s: &mut State| s.text_detail = None).build(k).key("context-detail-close"));
     let (w, h) = window;
-    let width = if cd.markdown { 680.0 } else { (w * 0.9).min((w - 32.0).max(1.0)) };
-    let body_h = if cd.markdown { 460.0 } else { (h * 0.85 - 120.0).max(120.0) };
+    let width = if cd.markdown { (w * 0.9).min(1400.0) } else { w * 0.9 }.min((w - 32.0).max(1.0));
+    let body_h = (h * 0.85 - 120.0).max(120.0);
     // Pasted text reads like the message it came from; other details may be code or JSON, so they stay mono.
     let pasted = cd.title == "Pasted text";
     let body = if cd.markdown {
@@ -2964,7 +2964,7 @@ fn text_detail_dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer:
         text(cd.detail.clone()).font(MONO).color(t.secondary).wrap().selectable(true).key("context-detail-text")
     };
     let dialog = rune_kit::Dialog::new("text-detail", cd.title.clone()).open(true).width(width);
-    let dialog = if cd.markdown { dialog.height(560.0) } else { dialog.fit() };
+    let dialog = if cd.markdown { dialog.height(h * 0.85) } else { dialog.fit() };
     dialog
         .on_close(|s: &mut State| s.text_detail = None)
         .child(col().w_full().px(12.0)

@@ -197,9 +197,9 @@ fn head(sec: &CtxSection, prefix: &str, read_only: bool, t: &Tokens) -> El {
     }
     r = r.child(text("›").font(BASE).color(t.muted).group_opacity(0.0, 1.0).key(format!("chevron:{}", sec.key)));
     let kind = match sec.key { "tools" => Some(inventory::Kind::Tool), "skills" => Some(inventory::Kind::Skill), "mcp" => Some(inventory::Kind::Mcp), _ => None };
-    let (title, detail, entries) = (sec.title.clone(), sec.detail.clone(), sec.entries.clone());
+    let (title, detail, entries, tokens) = (sec.title.clone(), sec.detail.clone(), sec.entries.clone(), sec.tokens);
     r.on_press(move |s: &mut State| {
-        if let Some(kind) = kind { crate::context_detail::open_header(s, kind, read_only.then(|| entries.clone())); }
+        if let Some(kind) = kind { crate::context_detail::open_header(s, kind, read_only.then(|| entries.clone()), tokens); }
         else { s.text_detail = Some(crate::app::TextDetail { title: title.clone(), detail: detail.clone(), markdown: true }); s.model.bump(); }
     })
 }
@@ -302,7 +302,7 @@ mod tests {
         let tools: Vec<(&str, Option<bool>)> = secs[2].entries.iter().map(|e| (e.name.as_str(), e.switch.as_ref().map(|s| s.on))).collect();
         assert_eq!(tools, [("read", Some(true)), ("bash", Some(false)), ("write", Some(false))]);
         assert_eq!(secs[2].meta, "2 off");
-        assert_eq!(secs[2].entries[0].description, "Read a file.");
+        assert_eq!(secs[2].entries[0].description, "Read a file.\nMore.");
         assert_eq!(secs[3].meta, "2 off");
         assert_eq!(secs[3].entries[1].switch.as_ref().map(|s| (s.on, s.locked)), Some((false, false)), "a draft can switch its own rows");
         assert_eq!(secs[4].entries[1].error.as_deref(), Some("no such command"));
