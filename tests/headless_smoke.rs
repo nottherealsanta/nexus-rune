@@ -2313,7 +2313,7 @@ fn clicking_a_rail_mark_jumps_to_its_message() {
 
 #[test]
 fn command_down_in_timeline_jumps_to_latest() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"rail-mark:u0"},{"t":2.1,"type":"tap","key":"timeline"},{"t":2.5,"type":"key","name":"Down","cmd":true}]"#;
+    let script = r#"[{"t":1.5,"type":"tap","key":"rail-mark:u0"},{"t":2.1,"type":"key","name":"j","cmd":true},{"t":2.5,"type":"key","name":"Down","cmd":true}]"#;
     let r = run_client("rail-jump-latest", "1200x800", Some("s1"), Some(script), "3.5");
     let vp = el_with_key(&r, "timeline").expect("timeline")["rect"].as_array().unwrap().clone();
     let last = el_with_key(&r, "u7").expect("last user turn")["rect"].as_array().unwrap().clone();
@@ -2333,7 +2333,7 @@ fn ctrl_x_then_m_opens_the_model_picker_with_the_composer_focused() {
 
 #[test]
 fn ctrl_x_then_m_opens_the_model_picker_unfocused() {
-    let script = r#"[{"t":1.2,"type":"tap","key":"timeline"},{"t":1.6,"type":"key","name":"x","ctrl":true},{"t":1.8,"type":"key","name":"m"}]"#;
+    let script = r#"[{"t":1.2,"type":"key","name":"j","cmd":true},{"t":1.6,"type":"key","name":"x","ctrl":true},{"t":1.8,"type":"key","name":"m"}]"#;
     let r = run_client("keys-leader-model-unfocused", "1200x800", Some("s1"), Some(script), "2.3");
     assert!(r.keyed("picker-input"), "the model picker did not open: {:?}", r.texts());
     assert!(r.texts().contains(&"Change model"), "{:?}", r.texts());
