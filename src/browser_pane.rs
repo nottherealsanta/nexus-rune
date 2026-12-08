@@ -10,7 +10,7 @@ use crate::layout::Tab;
 use crate::net;
 use crate::resources;
 use crate::theme::Tokens;
-use crate::ui::{BASE, BASE_MED, META, MONO};
+use crate::ui::{BASE, BASE_MED, META};
 
 /// Open (or show) the pane for a Core browser tab.
 pub fn open(s: &mut State, id: &str) {
@@ -87,17 +87,6 @@ fn tab_of<'a>(s: &'a State, id: &str) -> Option<&'a resources::BrowserTab> {
     s.resources.tabs.iter().find(|t| t.id == id)
 }
 
-fn window_label(window: Option<BrowserWindowState>, live: bool) -> &'static str {
-    if live { return "Nexus browser: live in this pane"; }
-    match window {
-        Some(BrowserWindowState::Normal) => "Nexus browser window: open",
-        Some(BrowserWindowState::Minimized) => "Nexus browser window: minimized",
-        Some(BrowserWindowState::Headless) => "Nexus browser window: headless on Core's machine",
-        Some(BrowserWindowState::Stopped) => "Nexus browser window: stopped",
-        None => "Nexus browser window: unknown",
-    }
-}
-
 /// The controls that make sense for this tab and browser.
 fn controls(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &Tokens) -> El {
     let nexus = tab.browser == "nexus";
@@ -107,7 +96,7 @@ fn controls(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &To
     let busy = s.browser.busy.is_some();
     let show_id = id.to_owned();
     let close_id = id.to_owned();
-    let mut bar = row().key("browser-pane-controls").w_full().gap(6.0).center_y().py(8.0);
+    let mut bar = row().key("browser-pane-controls").center_y();
     if nexus {
         if !live {
         let can_show = !headless && !stopped && !busy;
@@ -123,9 +112,62 @@ fn controls(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &To
         bar = bar.child(button("Bring to front", format!("browser-pane-front-{id}"), !busy, t,
             move |s| browser_ui::bring_front(s, front_id.clone())));
     }
-    bar = bar.child(button("Close tab", format!("browser-pane-close-{id}"), !busy, t,
+    bar = bar.child(button("Close tab", format!("browser-pane-close-{id}"), true, t,
         move |s| close_tab(s, &close_id)));
     bar
+}
+
+fn toolbar(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &Tokens) -> El {
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    let snapshot = s.live_browser.snapshot(id);
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    let (title, url, loading, error, agent, dark) = (
+        snapshot.map(|v| v.title.as_str()).filter(|v| !v.is_empty()).unwrap_or(&tab.title),
+        snapshot.map(|v| v.url.as_str()).filter(|v| !v.is_empty()).unwrap_or(&tab.url),
+        snapshot.is_some_and(|v| v.loading), snapshot.and_then(|v| v.load_error.as_deref()),
+        snapshot.is_some_and(|v| v.agent_driven), s.live_browser.pages_prefer_dark,
+    );
+    #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
+    let (title, url, loading, error, agent, dark) = (tab.title.as_str(), tab.url.as_str(), false, None::<&str>, false, false);
+    let title = if title.is_empty() { tab.label() } else { title.to_owned() };
+    let target = url.to_owned();
+    let can_open = url.starts_with("https://") || url.starts_with("http://");
+    let reload_id = id.to_owned();
+    let mut refresh = el().key(format!("browser-pane-refresh-{id}")).h(26.0).px(8.0).center().role("button")
+        .label("Refresh").help(if live { "Refresh page" } else { "Refresh requires the live viewer" })
+        .opacity(if live { 1.0 } else { 0.45 }).child(text("↻").font(BASE_MED).color(t.secondary));
+    if live {
+        refresh = refresh.hover_fill(t.hover).on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+            #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+            if let Some(tab_id) = s.live_browser.tab_id(&reload_id) {
+                s.live_browser.send(&crate::browser_live::protocol::HostMsg::Reload { tab_id, ignore_cache: tx.mods().shift || tx.mods().alt });
+            }
+            #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
+            let _ = (s, tx, &reload_id);
+        });
+    }
+    let mut open = el().key(format!("browser-pane-external-{id}")).h(26.0).px(8.0).center().role("button")
+        .label("Open in browser").help("Open in browser").opacity(if can_open { 1.0 } else { 0.45 })
+        .child(text("↗").font(BASE_MED).color(t.secondary));
+    if can_open { open = open.hover_fill(t.hover).on_press_tx(move |_: &mut State, tx: &mut rune::Tx| { let _ = tx.open_url(&target); }); }
+    let mut scheme = el().key(format!("browser-pane-dark-{id}")).h(26.0).px(8.0).center().role("button")
+        .label("Pages prefer dark").help("Pages prefer dark for all browser tabs (not the OS theme)")
+        .opacity(if live { 1.0 } else { 0.45 }).child(text(if dark { "☾ On" } else { "☾" }).font(BASE).color(t.secondary));
+    if live { scheme = scheme.hover_fill(t.hover).on_press(move |s: &mut State| {
+        #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+        { s.live_browser.set_pages_prefer_dark(!s.live_browser.pages_prefer_dark); s.model.bump(); }
+        #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
+        let _ = s;
+    }); }
+    let mut status = row().key("browser-pane-status").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
+        .child(text(title).font(BASE_MED).color(t.text).truncate().shrink().min_w(0.0))
+        .child(text(url.to_owned()).font(META).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0));
+    if loading { status = status.child(text("Loading…").font(META).color(t.muted)); }
+    if let Some(error) = error { status = status.child(text(error.to_owned()).font(META).color(t.warning).truncate().shrink().min_w(0.0)); }
+    if agent { status = status.child(text("Agent driving").font(META).color(t.warning)); }
+    status = status.child(text(if live { "Live" } else { "Screenshot" }).font(META).color(t.muted));
+    row().key("browser-pane-toolbar").w_full().h(36.0).px(6.0).center_y().fill(t.panel).border(1.0, t.border)
+        .child(refresh).child(status).child(open).child(scheme).child(controls(s, tab, id, live, t))
 }
 
 pub(crate) fn preview(s: &State, id: &str, t: &Tokens) -> El {
@@ -159,29 +201,15 @@ pub fn view(s: &State, id: &str, _k: &Kit, t: &Tokens, _dark: bool) -> El {
             .child(text("This browser tab has closed.").font(BASE_MED).color(t.secondary))
             .child(text("Close it from the tab strip, or reopen it from the browser chip.").font(META).color(t.muted));
     };
-    let title = tab.label();
-    let url = if tab.url.trim().is_empty() { String::new() } else { tab.url.clone() };
-    let browser = tab.browser_label();
-    let mut header = col().key("browser-pane-header").w_full().px(16.0).pt(12.0).gap(2.0);
-    header = header.child(row().w_full().gap(10.0).center_y()
-        .child(text(title).font(BASE_MED).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
-        .child(text(browser.to_owned()).font(META).color(if tab.browser == "chrome" { t.warning } else { t.muted })));
-    if !url.is_empty() {
-        header = header.child(text(url).font(MONO).color(t.muted).truncate_middle());
-    }
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     let live = s.live_browser.surface(id).is_some();
     #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
     let live = false;
-    header = header.child(text(window_label(s.browser.window, live)).font(META).color(t.muted));
     let footer = row().key("browser-pane-footer").w_full().px(16.0).py(8.0).justify_between()
         .child(text(if live { "Live view of Core's browser." } else { "Screenshot of Core's browser, refreshed every 2 s." }).font(META).color(t.muted))
         .child(text(format!("{} · {id}", tab.session)).font(META).color(t.faint));
-    let mut body = col().key("browser-pane").w_full().h_full().min_h(0.0).fill(t.canvas);
-    if !live {
-        body = body.child(header)
-            .child(col().w_full().px(16.0).child(controls(s, tab, id, live, t)));
-    }
+    let mut body = col().key("browser-pane").w_full().h_full().min_h(0.0).fill(t.canvas)
+        .child(toolbar(s, tab, id, live, t));
     body = body.child(col().key("browser-pane-preview").w_full().grow(1.0).min_h(0.0).px(16.0).pb(8.0).radius(4.0)
             .fill(t.panel).border(1.0, t.border)
             .child(crate::browser_comment::wrap(s, id, t, preview(s, id, t))))
@@ -218,13 +246,6 @@ mod tests {
         empty.title = String::new();
         empty.url = "https://x.test/".into();
         assert_eq!(title_for(Some(&empty)), "https://x.test/");
-    }
-
-    #[test]
-    fn window_wording_matches_the_chip() {
-        assert!(window_label(Some(BrowserWindowState::Headless), false).contains("headless"));
-        assert_eq!(window_label(Some(BrowserWindowState::Headless), true), "Nexus browser: live in this pane");
-        assert_eq!(tab("chrome").browser_label(), "your Chrome");
     }
 
     #[test]
