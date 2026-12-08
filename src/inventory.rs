@@ -85,6 +85,7 @@ fn skill_entry(row: &SkillRow, off: &[String], project: &str) -> Entry {
     let mut meta: Vec<String> = Vec::new();
     if !row.scope.is_empty() { meta.push(row.scope.clone()); }
     if row.locked { meta.push("new session".to_owned()); }
+    meta.push(if on { "on" } else { "off" }.to_owned());
     Entry {
         key: row.name.clone(),
         name: row.name.clone(),
@@ -106,10 +107,10 @@ fn mcp_entry(row: &McpRow, off: &[String], project: &str) -> Entry {
     let unavailable = row.state == "unavailable";
     let on = row.state == "on" && !off.iter().any(|k| *k == key);
     let mut meta = Vec::new();
-    if unavailable { meta.push("unavailable".to_owned()); }
     if let Some(tools) = row.tools { meta.push(format!("{tools} {}", if tools == 1 { "tool" } else { "tools" })); }
     if !row.scope.is_empty() { meta.push(row.scope.clone()); }
     if row.locked { meta.push("new session".to_owned()); }
+    meta.push(if unavailable { "unavailable" } else if on { "on" } else { "off" }.to_owned());
     let mut summary = vec![format!("{}: {}", row.server, if on { "on" } else { "off" })];
     if !row.description().is_empty() { summary.push(row.description()); }
     if let Some(tools) = row.tools { summary.push(format!("{tools} tools")); }
@@ -168,6 +169,13 @@ fn tool_names(order: &Value, active: &Value) -> Vec<String> {
 
 fn tool_entry(name: &str, defs: &Value, off: &[String], draft: bool) -> Entry {
     let def = defs.get(name).filter(|d| !d.is_null());
+    let on = !off.iter().any(|k| k == name);
+    let mut meta = Vec::new();
+    if let Some(d) = def.filter(|d| d.get("parameters").is_some()) {
+        let tokens = (d.to_string().chars().count() as u64).div_ceil(4);
+        meta.push(format!("~{} tok", crate::pickers::ctx_tokens(tokens)));
+    }
+    meta.push(if on { "on" } else { "off" }.to_owned());
     let description = def.and_then(|d| d.get("description")).and_then(Value::as_str).map(first_line).unwrap_or_default();
     let full = if draft && def.is_none_or(|d| d.get("parameters").is_none()) { Some("The schema is recorded when the session starts.".to_owned()) }
         else { Some(def.map(|d| serde_json::to_string_pretty(d).unwrap_or_default()).unwrap_or_else(|| "No schema was recorded for this tool.".to_owned())) };
@@ -175,10 +183,10 @@ fn tool_entry(name: &str, defs: &Value, off: &[String], draft: bool) -> Entry {
         key: name.to_owned(),
         name: name.to_owned(),
         kind: Kind::Tool,
-        meta: Vec::new(),
+        meta,
         description,
         error: None,
-        switch: Some(EntrySwitch { on: !off.iter().any(|k| k == name), locked: false, interactive: true }),
+        switch: Some(EntrySwitch { on, locked: false, interactive: true }),
         full,
         markdown: false,
         load: None,
@@ -295,10 +303,10 @@ mod tests {
         assert_eq!(skills[0].switch.as_ref().map(|s| (s.on, s.locked)), Some((true, false)));
         assert_eq!(skills[1].switch.as_ref().map(|s| (s.on, s.locked)), Some((false, true)));
         assert_eq!(skills[0].description, "Make PDFs");
-        assert_eq!(skills[1].meta, ["project", "new session"]);
+        assert_eq!(skills[1].meta, ["project", "new session", "off"]);
         let mcp = started_mcp_entries(&session);
-        assert_eq!(mcp[0].meta, ["3 tools"]);
-        assert_eq!(mcp[1].meta, ["unavailable", "new session"]);
+        assert_eq!(mcp[0].meta, ["3 tools", "on"]);
+        assert_eq!(mcp[1].meta, ["new session", "unavailable"]);
         assert_eq!(mcp[1].error.as_deref(), Some("no such command"));
         assert_eq!(off_meta(&skills, "none"), "1 off");
         assert_eq!(off_meta(&[], "none"), "none");
@@ -317,7 +325,21 @@ mod tests {
         assert_eq!(skills[0].switch.as_ref().map(|s| s.on), Some(false));
         assert_eq!(skills[0].switch.as_ref().map(|s| s.locked), Some(false));
         let mcp = draft_mcp_entries(&answer, &off, "p1");
-        assert_eq!(mcp[0].meta, ["3 tools"]);
+        assert_eq!(mcp[0].meta, ["3 tools", "on"]);
+    }
+
+    #[test]
+    fn row_facts_include_definition_tokens_scope_and_switch_state() {
+        let a = json!({"tools":["read", "bash"], "details":{"tools":{"read":{"description":"Read", "parameters":{}}}},
+            "skills":[{"name":"pdf", "scope":"project", "state":"on"}],
+            "mcp":[{"server":"git", "tools":3, "state":"on"}]});
+        let off = vec!["bash".into(), "skill:pdf".into(), "mcp:git".into()];
+        let tools = draft_tool_entries(&a, &off);
+        assert!(tools[0].meta[0].starts_with('~') && tools[0].meta[0].ends_with(" tok"));
+        assert_eq!(tools[0].meta[1], "on");
+        assert_eq!(tools[1].meta, ["off"]);
+        assert_eq!(draft_skill_entries(&a, &off, "p")[0].meta, ["project", "off"]);
+        assert_eq!(draft_mcp_entries(&a, &off, "p")[0].meta, ["3 tools", "off"]);
     }
 
     #[test]

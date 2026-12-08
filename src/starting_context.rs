@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(secs[2].meta, "1 off");
         assert_eq!(secs[3].meta, "1 off");
         assert_eq!(secs[3].entries.len(), 2);
-        assert_eq!(secs[4].entries[0].meta, ["3 tools"]);
+        assert_eq!(secs[4].entries[0].meta, ["3 tools", "on"]);
         assert_eq!(total, 2 + secs[2].tokens.unwrap());
         assert_eq!(crate::pickers::thousands(1234567), "1,234,567");
     }
@@ -306,7 +306,7 @@ mod tests {
         assert_eq!(secs[3].meta, "2 off");
         assert_eq!(secs[3].entries[1].switch.as_ref().map(|s| (s.on, s.locked)), Some((false, false)), "a draft can switch its own rows");
         assert_eq!(secs[4].entries[1].error.as_deref(), Some("no such command"));
-        assert_eq!(secs[4].entries[0].meta, ["3 tools"]);
+        assert_eq!(secs[4].entries[0].meta, ["3 tools", "on"]);
         assert_eq!(total, est("You are Nexus.") + 4000);
     }
 

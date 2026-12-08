@@ -625,7 +625,7 @@ fn ctx_body(path: &str, d: &Deleted) -> Option<String> {
             "details": {"system_prompt": "You are Nexus, the coding agent.", "instruction_file": {"path": "/tmp/nexus-rune-smoke/AGENTS.md", "status": "loaded", "content": "Project rules"}, "tools":{"read":{"description":"Read a file.","parameters":{"type":"object"}},"bash":{"description":"Run a shell command.","parameters":{"type":"object"}}}},
             "tool_info": {"read": {"description": "Read a file."}, "bash": {"description": "Run a shell command."}},
             "tools": ["read", "bash"],
-            "skills": [{"name": "pdf", "state": "on", "locked": false, "description": "Make PDFs"}],
+            "skills": [{"name": "pdf", "state": "on", "locked": false, "description": "Make PDFs", "scope": "project"}],
             "mcp": [{"server": "git", "state": "on", "locked": false, "tools": 3, "error": null}]}).to_string()),
         Some("/api/agent") => Some(r#"{"agents":[{"name":"build","mode":"primary"},{"name":"plan","mode":"primary"}]}"#.into()),
         Some("/api/session") => Some(SESSION.into()),
@@ -2936,6 +2936,7 @@ fn context_header_modal_and_cells_respect_draft_and_started_state() {
     let modal = r#"[{"t":1.2,"type":"key","name":"n","cmd":true},{"t":2.1,"type":"tap","key":"ctx:tools"},{"t":2.7,"type":"tap","key":"sw:bash"},{"t":3.2,"type":"tap","key":"entry-read"}]"#;
     let r = run_client("ctx-tools-expanded-light", "1440x900", None, Some(modal), "4");
     assert!(r.keyed("entry-read-full"));
+    assert!(r.texts().iter().any(|t| t.starts_with('~') && t.ends_with(" tok")), "tool token metadata: {:?}", r.texts());
     assert!(r.elements.iter().any(|e| e["label"] == "bash off"));
     assert!(r.log.iter().filter(|l| *l == "POST /api/draft/context").count() >= 2);
     let started = r#"[{"t":1.5,"type":"tap","key":"grid-sw:read"},{"t":2.0,"type":"tap","key":"ctx:tools"},{"t":2.5,"type":"tap","key":"sw:read"},{"t":2.8,"type":"key","name":" "}]"#;
