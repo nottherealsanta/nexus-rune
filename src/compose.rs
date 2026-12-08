@@ -693,16 +693,6 @@ fn any_overlay(s: &State) -> bool {
 
 fn draft_empty(s: &State) -> bool { s.draft.text.is_empty() && s.images.is_empty() }
 
-fn on_first_line(s: &State) -> bool {
-    let at = s.draft.focus.min(s.draft.text.len());
-    s.draft.text.is_char_boundary(at) && !s.draft.text[..at].contains('\n')
-}
-
-fn on_last_line(s: &State) -> bool {
-    let at = s.draft.focus.min(s.draft.text.len());
-    s.draft.text.is_char_boundary(at) && !s.draft.text[at..].contains('\n')
-}
-
 /// ↑/↓ inside the pending stack: `None` leaves it; a step wraps to the last row from no selection.
 pub fn pending_step(items: &[Input], selected: Option<&str>, step: isize) -> Option<String> {
     if items.is_empty() { return None; }
@@ -794,8 +784,9 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // ↑ on the first line recalls this project's prompts; ↓ on the last line returns to the draft.
     if !ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && s.draft.anchor == s.draft.focus {
-        let up = ev.key == Key::Up && on_first_line(s);
-        let down = ev.key == Key::Down && s.recall.is_some() && on_last_line(s);
+        let line = tx.input_visual_line("input");
+        let up = ev.key == Key::Up && line.is_some_and(|(row, _)| row == 0);
+        let down = ev.key == Key::Down && s.recall.is_some() && line.is_some_and(|(row, total)| row + 1 >= total);
         if up || down {
             if let Some(text) = recall_step(&s.history.entries, &s.draft.text, &mut s.recall, up) {
                 s.draft.replace_text(text);
@@ -1406,6 +1397,39 @@ pub fn attachments(s: &State, t: &Tokens) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_composer_arrows_move_before_recalling_history() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        let draft = "A long single line that wraps across several visual lines in a narrow composer";
+        s.draft = TextEdit::new(draft);
+        s.draft.focused = true;
+        s.history.entries = vec!["previous prompt".into()];
+        let mut rt = rune::Runtime::new(s, |s, _: &mut rune::Cx<State>| {
+            rune_kit::TextArea::new(&s.draft).plain().label("Message").auto_grow(1, 9)
+                .on_edit(|s: &mut State| &mut s.draft)
+                .on_key_preview(key)
+                .build(&rune_kit::Kit::neutral(true)).key("composer").w(120.0)
+        }, (120.0, 300.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let (x, y) = rt.find("input").expect("composer input");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.update(|s, _| s.draft.set_caret(s.draft.text.len()));
+        rt.frame(0.0);
+        let (row, total) = rt.input_visual_line("input").expect("composer layout");
+        assert!(row > 0 && total > 1);
+        rt.key(KeyEvent::from(Key::Up));
+        rt.frame(0.0);
+        assert_eq!(rt.state.draft.text, draft);
+        assert_eq!(rt.input_visual_line("input").unwrap().0, row - 1);
+        for _ in 0..row - 1 { rt.key(KeyEvent::from(Key::Up)); rt.frame(0.0); }
+        assert_eq!(rt.input_visual_line("input").unwrap().0, 0);
+        rt.key(KeyEvent::from(Key::Up));
+        rt.frame(0.0);
+        assert_eq!(rt.state.draft.text, "previous prompt");
+    }
 
     #[test]
     fn typing_stops_dictation_and_keeps_the_draft() {
