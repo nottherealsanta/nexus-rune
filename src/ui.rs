@@ -3144,6 +3144,31 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_dictation_draws_the_transcript_once_and_it_can_be_deleted() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (900.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        crate::compose::dictation_started(&mut state, 0);
+        crate::compose::set_test_listening(&mut state, true);
+        let render = |s: &State, _: &mut rune::Cx<State>| col().w(900.0).h(600.0).child(composer(s, None, &crate::theme::tokens(false), false));
+        let mut rt = rune::Runtime::new(state, render, (900.0, 600.0), rune::Env::new(false, 1.0));
+        let count = |rt: &rune::Runtime<State>| rt.elements().iter().filter(|e| e.text.as_deref().is_some_and(|t| t.contains("hello world"))).count();
+        rt.update(|s, _| crate::compose::apply_test_partial(s, "hello world"));
+        rt.frame(0.0);
+        assert_eq!(count(&rt), 1, "the live preview is drawn once");
+        rt.update(|s, tx| crate::compose::apply_test_final(s, "hello world", tx));
+        rt.frame(0.1);
+        assert_eq!(count(&rt), 1, "the committed transcript is drawn once, no preview over it");
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("dictation-"))));
+        rt.update(|_, tx| tx.focus("composer", true));
+        rt.frame(0.2);
+        rt.key(rune::KeyEvent { key: rune::Key::Command('a'), mods: rune::Mods { cmd: true, ..Default::default() } });
+        rt.key(rune::KeyEvent { key: rune::Key::Backspace, mods: rune::Mods::default() });
+        rt.frame(0.3);
+        assert_eq!(count(&rt), 0, "nothing of the transcript remains drawn after select-all and delete");
+        assert!(rt.state.draft.text.is_empty());
+    }
+
+    #[test]
     fn dictation_status_does_not_change_the_composer_height() {
         fn height(phase: crate::voice::DictationPhase, listening: bool) -> f32 {
             let app = rune::App::new(rune::AppSpec::new("Test", (900.0, 600.0), || unreachable!(), |_, _| rune::el()));

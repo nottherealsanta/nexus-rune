@@ -29,6 +29,8 @@ pub struct DictationFx {
     /// The latest partial transcript, drawn transiently at `anchor`.
     preview: Option<String>,
     pacer: PreviewPacer,
+    /// Bumped whenever a dictation ends or starts, so a partial request still in flight cannot land after.
+    generation: u64,
     /// The stopped recording's WAV waits here while a partial request is in flight.
     pending_final: Option<Vec<u8>>,
     #[cfg(debug_assertions)]
@@ -37,6 +39,14 @@ pub struct DictationFx {
     fixture_text_pending: bool,
     #[cfg(debug_assertions)]
     fixture_images: usize,
+}
+
+impl DictationFx {
+    /// Dictation is over: drop everything drawn, and orphan any partial request still in flight.
+    fn reset(&mut self) {
+        let generation = self.generation.wrapping_add(1);
+        *self = Self { generation, ..Self::default() };
+    }
 }
 
 /// How much new audio a preview needs, and the single in-flight request.
@@ -134,9 +144,23 @@ pub(crate) fn set_test_preview(s: &mut State, anchor: usize, preview: &str) {
     s.dictation_fx.preview = Some(preview.to_owned());
 }
 
+/// Test seam: a partial transcript for the current dictation, as the network callback applies it.
+#[cfg(test)]
+pub(crate) fn apply_test_partial(s: &mut State, text: &str) {
+    let generation = s.dictation_fx.generation;
+    apply_partial(s, generation, Some(&json!({"text": text})));
+}
+
+/// Test seam: the final transcript, as the network callback applies it.
+#[cfg(test)]
+pub(crate) fn apply_test_final(s: &mut State, text: &str, tx: &mut Tx) {
+    apply_final(s, Ok(json!({"text": text})), tx);
+}
+
 /// Recording began at `anchor`: previews and the final transcript land there.
 pub fn dictation_started(s: &mut State, anchor: usize) {
     let fx = &mut s.dictation_fx;
+    fx.generation = fx.generation.wrapping_add(1);
     fx.anchor = Some(anchor.min(s.draft.text.len()));
     fx.draft.clone_from(&s.draft.text);
     fx.preview = None;
@@ -149,7 +173,7 @@ pub fn dictation_stopped(s: &mut State) {
     let Some(rec) = s.voice.recording.take() else { return };
     let wav = crate::voice::wav(&rec);
     if wav.len() <= 44 {
-        s.dictation_fx = DictationFx::default();
+        s.dictation_fx.reset();
         return;
     }
     s.dictation_fx.pending_final = Some(wav);
@@ -170,22 +194,29 @@ fn request_preview(s: &mut State) {
         return;
     }
     let handle = s.handle.clone();
-    net::send_bytes(&handle, "POST", "/api/voice/transcribe?partial=1".to_owned(), "audio/wav", wav, |s: &mut State, r, tx| {
-        s.dictation_fx.pacer.finish();
-        if let Ok(v) = r
-            && let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())
-        {
-            s.dictation_fx.preview = Some(t.to_owned());
-        }
-        // Partials are best effort; a busy model or a failed preview is simply skipped.
-        if s.dictation_fx.pending_final.is_some() {
-            send_final(s);
-        } else {
-            request_preview(s);
-        }
+    let generation = s.dictation_fx.generation;
+    net::send_bytes(&handle, "POST", "/api/voice/transcribe?partial=1".to_owned(), "audio/wav", wav, move |s: &mut State, r, tx| {
+        if !apply_partial(s, generation, r.ok().as_ref()) { return; }
         s.model.bump();
         tx.instant();
     });
+}
+
+/// A partial transcript arrived. Returns false when that dictation already ended (typing took over,
+/// an empty recording, a new recording): the answer is dropped, so it can never redraw a preview.
+fn apply_partial(s: &mut State, generation: u64, answer: Option<&Value>) -> bool {
+    if s.dictation_fx.generation != generation { return false; }
+    s.dictation_fx.pacer.finish();
+    if let Some(t) = answer.and_then(|v| v.get("text")).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+        s.dictation_fx.preview = Some(t.to_owned());
+    }
+    // Partials are best effort; a busy model or a failed preview is simply skipped.
+    if s.dictation_fx.pending_final.is_some() {
+        send_final(s);
+    } else {
+        request_preview(s);
+    }
+    true
 }
 
 /// Send the stopped recording after the in-flight partial, then commit the transcript.
@@ -194,28 +225,31 @@ fn send_final(s: &mut State) {
     let Some(wav) = s.dictation_fx.pending_final.take() else { return };
     s.voice.busy = true;
     let handle = s.handle.clone();
-    net::send_bytes(&handle, "POST", "/api/voice/transcribe".to_owned(), "audio/wav", wav, |s: &mut State, r, tx| {
-        s.voice.busy = false;
-        let mut finished = false;
-        match r {
-            Ok(v) => {
-                if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
-                    insert_transcript(s, t);
-                    finished = true;
-                }
+    net::send_bytes(&handle, "POST", "/api/voice/transcribe".to_owned(), "audio/wav", wav, |s: &mut State, r, tx| apply_final(s, r, tx));
+}
+
+/// The final transcript arrived: commit it to the draft once and end the dictation's drawing.
+fn apply_final(s: &mut State, r: Result<Value, String>, tx: &mut Tx) {
+    s.voice.busy = false;
+    let mut finished = false;
+    match r {
+        Ok(v) => {
+            if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+                insert_transcript(s, t);
+                finished = true;
             }
-            Err(e) => s.notice = Some(format!("Transcription failed: {e}")),
         }
-        s.dictation_fx = DictationFx::default();
-        // A send pressed during the recording waits for this transcript, then goes.
-        let pending = s.send_after_dictation.take();
-        if finished {
-            if let Some(mode) = pending { send(s, &mode, tx); }
-        }
-        s.model.bump();
-        tx.focus("composer", true);
-        tx.instant();
-    });
+        Err(e) => s.notice = Some(format!("Transcription failed: {e}")),
+    }
+    s.dictation_fx.reset();
+    // A send pressed during the recording waits for this transcript, then goes.
+    let pending = s.send_after_dictation.take();
+    if finished {
+        if let Some(mode) = pending { send(s, &mode, tx); }
+    }
+    s.model.bump();
+    tx.focus("composer", true);
+    tx.instant();
 }
 
 fn insert_transcript(s: &mut State, text: &str) {
@@ -302,7 +336,7 @@ pub fn stop_dictation(s: &mut State) {
     if s.voice.recording.is_some() {
         dictation_stopped(s);
     } else {
-        s.dictation_fx = DictationFx::default();
+        s.dictation_fx.reset();
     }
 }
 
@@ -313,7 +347,7 @@ fn stop_dictation_for_typing(s: &mut State) {
     if let Some(text) = preview {
         insert_transcript(s, &text);
         crate::voice::cancel_dictation(s);
-        s.dictation_fx = DictationFx::default();
+        s.dictation_fx.reset();
     } else {
         stop_dictation(s);
     }
@@ -1384,6 +1418,84 @@ mod tests {
         key(&mut s, &typed, &mut tx);
         assert_eq!(s.draft.text, "already here spoken words", "the preview is kept");
         assert!(!dictation_listening(&s));
+    }
+
+    fn dictation_state() -> (State, Tx) {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        (State::new(app.handle()), Tx::default())
+    }
+
+    fn partial(text: &str) -> Value { json!({"text": text}) }
+
+    /// Nothing of a dictation may remain drawn or pending: the display is exactly the draft.
+    fn assert_nothing_drawn(s: &State, why: &str) {
+        assert!(s.dictation_fx.preview.is_none(), "{why}: a preview is still set");
+        assert!(s.dictation_fx.anchor.is_none(), "{why}: an anchor is still set");
+        assert!(s.dictation_fx.pending_final.is_none(), "{why}: a final is still pending");
+        assert_eq!(dictation_display(s).text, s.draft.text, "{why}: the display differs from the draft");
+    }
+
+    #[test]
+    fn a_full_dictation_cycle_leaves_the_transcript_once_and_nothing_drawn() {
+        let (mut s, mut tx) = dictation_state();
+        dictation_started(&mut s, 0);
+        let generation = s.dictation_fx.generation;
+        assert!(apply_partial(&mut s, generation, Some(&partial("hello"))));
+        assert!(apply_partial(&mut s, generation, Some(&partial("hello world"))));
+        assert_eq!(dictation_display(&s).text, "hello world");
+        assert_eq!(s.draft.text, "", "a preview never enters the draft");
+        s.voice.busy = true;
+        apply_final(&mut s, Ok(partial("hello world")), &mut tx);
+        assert_eq!(s.draft.text, "hello world");
+        assert!(!s.voice.busy);
+        assert_nothing_drawn(&s, "after the final");
+    }
+
+    #[test]
+    fn a_partial_that_arrives_after_typing_took_over_is_dropped() {
+        let (mut s, mut tx) = dictation_state();
+        dictation_started(&mut s, 0);
+        let generation = s.dictation_fx.generation;
+        s.dictation_fx.pacer.begin(1.0);
+        assert!(apply_partial(&mut s, generation, Some(&partial("hello"))));
+        s.dictation_fx.pacer.finish();
+        // A second partial is in flight when the user types.
+        s.dictation_fx.pacer.begin(2.0);
+        s.dictation_fx.listening = true;
+        let typed = KeyEvent { key: Key::Text("x".into()), mods: rune::Mods::default() };
+        key(&mut s, &typed, &mut tx);
+        s.draft.insert("x");
+        assert_eq!(s.draft.text, "hellox", "the preview was committed once, then the typed letter");
+        assert!(!apply_partial(&mut s, generation, Some(&partial("hello there"))), "the late partial is ignored");
+        assert_nothing_drawn(&s, "after a late partial");
+    }
+
+    #[test]
+    fn a_partial_that_arrives_after_an_empty_stop_or_escape_is_dropped() {
+        let (mut s, _) = dictation_state();
+        dictation_started(&mut s, 0);
+        let generation = s.dictation_fx.generation;
+        s.dictation_fx.pacer.begin(1.0);
+        stop_dictation(&mut s);
+        assert!(!apply_partial(&mut s, generation, Some(&partial("late words"))));
+        assert_nothing_drawn(&s, "after stop");
+        // A new recording is not touched by the old one's answer either.
+        dictation_started(&mut s, 0);
+        assert!(!apply_partial(&mut s, generation, Some(&partial("old words"))));
+        assert!(s.dictation_fx.preview.is_none());
+    }
+
+    #[test]
+    fn a_failed_or_empty_final_clears_the_preview() {
+        for answer in [Err("boom".to_owned()), Ok(partial("  "))] {
+            let (mut s, mut tx) = dictation_state();
+            dictation_started(&mut s, 0);
+            let generation = s.dictation_fx.generation;
+            apply_partial(&mut s, generation, Some(&partial("hello")));
+            apply_final(&mut s, answer, &mut tx);
+            assert_eq!(s.draft.text, "");
+            assert_nothing_drawn(&s, "after a failed final");
+        }
     }
 
     #[test]
