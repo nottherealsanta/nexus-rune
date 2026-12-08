@@ -88,21 +88,82 @@ pub fn draft_sections(a: &Value, off: &[String], project: &str) -> (Vec<CtxSecti
     let tools = inventory::draft_tool_entries(a, off);
     let skills = inventory::draft_skill_entries(a, off, project);
     let mcp = inventory::draft_mcp_entries(a, off, project);
+    let sys = a["details"]["system_prompt"].as_str().unwrap_or_default();
+    let sys_tokens = est(sys);
+    let tool_tokens = a["details"]["tools"].as_object().filter(|o| !o.is_empty())
+        .map_or_else(|| tok("tools").unwrap_or(0), |_| est(&a["details"]["tools"].to_string()));
+    let instruction_section = instruction(&serde_json::json!({"instruction_file": a["details"]["instruction_file"]}));
     let sections = vec![
-        CtxSection { key: "system", title: "System prompt".into(), count: None, tokens: tok("instructions"), meta: String::new(),
+        CtxSection { key: "system", title: "System prompt".into(), count: None, tokens: Some(sys_tokens), meta: String::new(),
             detail: a["details"]["system_prompt"].as_str().unwrap_or("No system prompt was returned.").to_owned(), entries: Vec::new(), inventory: false },
-        CtxSection { key: "instructions", title: "AGENTS.md".into(), count: None, tokens: tok("instruction_file"), meta: String::new(),
-            detail: a["details"]["instruction_file"].get("content").and_then(Value::as_str)
-                .unwrap_or("The project instruction file is not available in this preview; the starting context will be known when the session starts.").to_owned(),
-            entries: Vec::new(), inventory: false },
-        CtxSection { key: "tools", title: "Tools".into(), count: Some(tools.len()), tokens: tok("tools"),
+        instruction_section,
+        CtxSection { key: "tools", title: "Tools".into(), count: Some(tools.len()), tokens: (tool_tokens > 0).then_some(tool_tokens),
             meta: inventory::off_meta(&tools, ""), detail: "Nothing here.".into(), entries: tools, inventory: true },
-        CtxSection { key: "skills", title: "Skills".into(), count: Some(skills.len()), tokens: tok("skills"),
+        CtxSection { key: "skills", title: "Skills".into(), count: Some(skills.len()), tokens: None,
             meta: inventory::off_meta(&skills, "none"), detail: "No skills found.".into(), entries: skills, inventory: true },
-        CtxSection { key: "mcp", title: "MCP".into(), count: Some(mcp.len()), tokens: tok("mcp"),
+        CtxSection { key: "mcp", title: "MCP".into(), count: Some(mcp.len()), tokens: None,
             meta: inventory::off_meta(&mcp, ""), detail: "No servers found.".into(), entries: mcp, inventory: true },
     ];
-    (sections, a.get("used").and_then(Value::as_u64).unwrap_or(0))
+    (sections, sys_tokens + tool_tokens)
+}
+
+fn grid_columns(width: f32, count: usize) -> usize {
+    ((width / 150.0) as usize).clamp(1, 4).min(count.max(1))
+}
+
+fn grid(sec: &CtxSection, width: f32, read_only: bool, t: &Tokens) -> El {
+    let columns = grid_columns(width, sec.entries.len());
+    let rows = sec.entries.len().div_ceil(columns);
+    let mut grid = row().key(format!("grid:{}", sec.key)).w_full().gap(4.0);
+    for column in 0..columns {
+        let mut c = col().grow(1.0).shrink().min_w(0.0);
+        for e in sec.entries.iter().skip(column * rows).take(rows) {
+            let mut line = row().w_full().min_w(0.0).min_h(24.0).center_y().gap(4.0);
+            if let Some(sw) = &e.switch {
+                let mut marker = el().key(format!("grid-sw:{}", inventory::disabled_key(e.kind, &e.name)))
+                    .w(20.0).h(24.0).center().shrink().role("switch")
+                    .label(format!("{} {}", e.name, if sw.on { "on" } else { "off" }))
+                    .child(text(if sw.on { "●" } else { "○" }).font(BASE).color(t.muted));
+                if sw.interactive && !read_only {
+                    let (kind, name, locked) = (e.kind, e.name.clone(), sw.locked);
+                    marker = marker.hover_fill(t.hover).on_press(move |s: &mut State| inventory::toggle(s, kind, &name, locked));
+                }
+                line = line.child(marker);
+            }
+            line = line.child(text(e.name.clone()).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
+            if !e.description.is_empty() { line = line.help(e.description.clone()); }
+            c = c.child(line);
+        }
+        grid = grid.child(c);
+    }
+    grid
+}
+
+fn card(s: &State, secs: &[CtxSection], total: u64, window: u64, read_only: bool, scope: &str, t: &Tokens) -> El {
+    let width = s.context_widths.get(scope).copied().unwrap_or(600.0);
+    let scope = scope.to_owned();
+    let mut c = col().w_full().px(16.0).pt(4.0).pb(8.0).gap(2.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border.alpha(0.5))
+        .on_layout_tx(move |s: &mut State, [_, _, w, _], tx: &mut rune::Tx| {
+            let old = s.context_widths.insert(scope.clone(), w);
+            if old.is_some_and(|old| grid_columns(old - 32.0, usize::MAX) == grid_columns(w - 32.0, usize::MAX)) { tx.live_only(); }
+            else { s.model.bump(); }
+        });
+    for sec in secs {
+        let (heading, open) = head(s, sec, "ctx", t);
+        c = c.child(heading);
+        if matches!(sec.key, "tools" | "skills") && !sec.entries.is_empty() {
+            c = c.child(grid(sec, width - 32.0, read_only, t));
+        }
+        if open { c = c.child(section_body(s, sec, "ctx", true, read_only, t)); }
+    }
+    let mut row = row().key("total").gap(8.0).center_y()
+        .child(text("total").font(BASE_MED).color(t.secondary))
+        .child(text(format!("~{}", crate::pickers::thousands(total))).font(BASE).color(t.secondary));
+    if window > 0 {
+        let pct = total as f64 / window as f64 * 100.0;
+        row = row.child(text(if pct > 0.0 && pct < 0.1 { "· <0.1%".to_owned() } else { format!("· {pct:.1}%") }).font(BASE).color(t.muted));
+    }
+    c.child(row)
 }
 
 fn head(s: &State, sec: &CtxSection, prefix: &str, t: &Tokens) -> (El, bool) {
@@ -142,23 +203,11 @@ fn section_body(s: &State, sec: &CtxSection, prefix: &str, switches: bool, read_
 pub fn starting_card(s: &State, session_id: &str, st: &Value, window: u64, t: &Tokens) -> El {
     let session = s.model.sessions.get(session_id);
     let (secs, total) = started_sections(st, session);
-    let mut c = col().w_full().px(16.0).pt(4.0).pb(8.0).gap(2.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border.alpha(0.5));
+    let mut c = col().w_full();
     if st.get("origin").and_then(Value::as_str) == Some("reconstructed") {
         c = c.child(text("reconstructed").font(BASE).color(t.warning).key("recon"));
     }
-    for sec in &secs {
-        let (head, open) = head(s, sec, "ctx", t);
-        c = c.child(head);
-        if open { c = c.child(section_body(s, sec, "ctx", true, true, t)); }
-    }
-    let mut total_row = row().key("total").gap(8.0).center_y()
-        .child(text("total").font(BASE_MED).color(t.secondary))
-        .child(text(format!("~{}", crate::pickers::thousands(total))).font(BASE).color(t.secondary));
-    if window > 0 {
-        let pct = total as f64 / window as f64 * 100.0;
-        total_row = total_row.child(text(if pct > 0.0 && pct < 0.1 { "· <0.1%".to_owned() } else { format!("· {pct:.1}%") }).font(BASE).color(t.muted));
-    }
-    c = c.child(total_row);
+    c = c.child(card(s, &secs, total, window, true, session_id, t));
     if let Some((text_body, warning)) = session.and_then(worktree_status) {
         c = c.child(text(text_body).font(BASE).color(if warning { t.warning } else { t.muted }).key("context-worktree-status"));
     }
@@ -188,18 +237,15 @@ fn switch(on: bool, locked: bool, t: &Tokens) -> El {
 /// The new-session preview card at the top of the empty state.
 pub fn draft_card(s: &State, t: &Tokens) -> El {
     let dc = &s.draft_ctx;
-    let mut c = col().key("draft-context").w_full().pt(16.0).gap(2.0);
+    let mut c = col().key("draft-context").w_full().gap(2.0);
     let Some(a) = &dc.answer else {
         let msg = dc.error.clone().map(|e| format!("Could not read the starting context: {e}")).unwrap_or_else(|| "Loading the starting context…".into());
         return c.child(text(msg).font(BASE).color(if dc.error.is_some() { t.error } else { t.muted }).key("loading"));
     };
     let project = s.project.clone().unwrap_or_default();
     let (secs, used) = draft_sections(a, &dc.disabled, &project);
-    for sec in &secs {
-        let (head, open) = head(s, sec, "draft", t);
-        c = c.child(head);
-        if open { c = c.child(section_body(s, sec, "draft", true, false, t)); }
-    }
+    let window = a.get("window").and_then(Value::as_u64).unwrap_or(0);
+    c = c.child(card(s, &secs, used, window, false, "draft", t));
     if a["worktree"]["available"] == true {
         let on = dc.worktree;
         let mut r = row().key("context-worktree-toggle").w_full().min_h(24.0).gap(8.0).center_y().radius(3.0)
@@ -218,15 +264,7 @@ pub fn draft_card(s: &State, t: &Tokens) -> El {
             if open { c = c.child(text(format!("Turning this on asks the agent to start in a new worktree. Nexus adds this notice to the context before your first message:\n\n{notice}")).font(BASE).color(t.secondary).wrap()); }
         }
     }
-    let window = a.get("window").and_then(Value::as_u64).unwrap_or(0);
-    let mut total = row().key("total").gap(8.0).center_y()
-        .child(text("total").font(BASE_MED).color(t.secondary))
-        .child(text(format!("~{}", crate::pickers::thousands(used))).font(BASE).color(t.secondary));
-    if window > 0 {
-        let pct = used as f64 / window as f64 * 100.0;
-        total = total.child(text(if pct > 0.0 && pct < 0.1 { "· <0.1%".to_owned() } else { format!("· {pct:.1}%") }).font(BASE).color(t.muted));
-    }
-    c.child(total)
+    c
 }
 
 #[cfg(test)]
@@ -278,7 +316,7 @@ mod tests {
         let off = vec!["bash".to_owned(), "skill:pdf".to_owned(), "write".to_owned()];
         let (secs, total) = draft_sections(&a, &off, "p1");
         assert_eq!(secs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["System prompt", "AGENTS.md", "Tools", "Skills", "MCP"]);
-        assert_eq!(secs[0].tokens, Some(900));
+        assert_eq!(secs[0].tokens, Some(est("You are Nexus.")));
         let tools: Vec<(&str, Option<bool>)> = secs[2].entries.iter().map(|e| (e.name.as_str(), e.switch.as_ref().map(|s| s.on))).collect();
         assert_eq!(tools, [("read", Some(true)), ("bash", Some(false)), ("write", Some(false))]);
         assert_eq!(secs[2].meta, "2 off");
@@ -287,7 +325,18 @@ mod tests {
         assert_eq!(secs[3].entries[1].switch.as_ref().map(|s| (s.on, s.locked)), Some((false, false)), "a draft can switch its own rows");
         assert_eq!(secs[4].entries[1].error.as_deref(), Some("no such command"));
         assert_eq!(secs[4].entries[0].meta, ["3 tools"]);
-        assert_eq!(total, 13425);
+        assert_eq!(total, est("You are Nexus.") + 4000);
+    }
+
+    #[test]
+    fn grid_uses_up_to_four_columns_and_falls_back_at_narrow_widths() {
+        assert_eq!(grid_columns(600.0, 10), 4);
+        assert_eq!(grid_columns(450.0, 10), 3);
+        assert_eq!(grid_columns(250.0, 10), 1);
+        assert_eq!(grid_columns(600.0, 2), 2);
+        let rows = 10usize.div_ceil(grid_columns(600.0, 10));
+        assert_eq!((0..4).map(|c| (c * rows..(c * rows + rows).min(10)).collect::<Vec<_>>()).collect::<Vec<_>>(),
+            [vec![0, 1, 2], vec![3, 4, 5], vec![6, 7, 8], vec![9]]);
     }
 
     #[test]

@@ -1206,6 +1206,9 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
 
 fn empty_state(s: &State, t: &Tokens) -> El {
     let project = s.project.as_ref().and_then(|p| s.model.projects.get(p));
+    if project.is_some() && s.conn == Conn::Live && !s.is_phone() {
+        return crate::draft_context::card(s, t);
+    }
     let (title, hint) = match (&s.conn, project) {
         (Conn::Live, Some(p)) => (format!("New session in {}", p.name), format!("Work starts in {}.", fmt::home_path(&p.path, &s.home))),
         (Conn::Live, None) => ("No project".to_owned(), "Add a project to start.".to_owned()),
@@ -1216,7 +1219,6 @@ fn empty_state(s: &State, t: &Tokens) -> El {
     col().w_full().pt(120.0).px(16.0).gap(6.0)
         .child(text(title).font(TextStyle::new(20.0, 500.0).lh(28.0)).color(t.text))
         .child(text(hint).font(BASE).color(t.muted))
-        .child(if project.is_some() && s.conn == Conn::Live && !s.is_phone() { crate::draft_context::card(s, t) } else { el() })
 }
 
 fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {

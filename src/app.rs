@@ -270,6 +270,7 @@ pub struct State {
     pub subagent_done: Option<SubagentDoneModal>,
     /// The new-session view's starting-context preview and its switches.
     pub draft_ctx: crate::draft_context::DraftCtx,
+    pub context_widths: std::collections::HashMap<String, f32>,
     /// Open entry details (starting-context cards and the Tools/Skills/MCP detail modal).
     pub entry_ui: crate::entry_list::EntryUi,
     /// The Tools/Skills/MCP detail modal, while open.
@@ -441,6 +442,7 @@ impl State {
             text_detail: None,
             subagent_done: None,
             draft_ctx: Default::default(),
+            context_widths: Default::default(),
             entry_ui: Default::default(),
             context_detail: None,
             learn: None,
