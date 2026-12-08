@@ -818,7 +818,8 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let display_draft = crate::compose::dictation_display(s);
     let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 6).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)
-        .on_change(|s: &mut State, _| s.slash_idx = 0)
+        .on_key_preview(|s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| crate::compose::image_delete_key(s, ev))
+        .on_change(|s: &mut State, _| { s.slash_idx = 0; crate::compose::reconcile_images(s); })
         .on_input_paste(crate::compose::on_paste)
         .build(composer_kit(dark)).key("composer").w_full();
 

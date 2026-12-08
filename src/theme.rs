@@ -149,6 +149,16 @@ pub fn composer_kit(dark: bool) -> &'static Kit {
     })
 }
 
+pub fn muted_composer_kit(dark: bool) -> &'static Kit {
+    static KITS: [OnceLock<Kit>; 2] = [const { OnceLock::new() }; 2];
+    KITS[dark as usize].get_or_init(|| {
+        let mut k = composer_kit(dark).clone();
+        k.c.text_base = tokens(dark).muted;
+        k.c.text_strong = tokens(dark).muted;
+        k
+    })
+}
+
 /// Assistant prose as NSH sets it: 16 on 24, headings 20/18/17/16 medium, code 14 on 22 in mono.
 pub fn prose(dark: bool) -> &'static MarkdownStyle {
     static STYLES: [OnceLock<MarkdownStyle>; 2] = [const { OnceLock::new() }; 2];

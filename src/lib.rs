@@ -125,7 +125,7 @@ pub fn start() {
                 browser_comment::browser_comment_bar::init_fixture(&mut state, &fixture);
             }
             state
-        }).on_ready(move |_| handle.update(|s, tx| { tx.instant(); app::start(s); }));
+        }).on_ready(move |_| handle.update(|s, tx| { tx.instant(); tx.focus_when_shown("composer", true); app::start(s); }));
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     let app = app.on_ime(crate::browser_live::surface::ime);
     #[cfg(not(target_arch = "wasm32"))]

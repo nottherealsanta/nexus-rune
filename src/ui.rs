@@ -348,7 +348,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let minute = (s.now / 60.0) as i64;
     let hovered_open = s.rail_hover.open.clone();
     let usage_open = s.usage_hover.open;
-    let mut rail_body = memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark, s.centre, hovered_open.clone(), usage_open), || {
+    let mut rail_body = memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark, s.centre, hovered_open.clone(), usage_open, s.project_rail_focused, s.session_list_focused), || {
         let marks = m.project_marks();
         let mut tiles = col().w_full().pb(8.0);
         let order: Vec<String> = m.ordered_projects().iter().map(|p| p.id.clone()).collect();
@@ -426,8 +426,9 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
             });
         let mut usage_layer = Vec::new();
         usage_btn = crate::rail_hover::wrap_usage(s, usage_btn, k, t, &mut usage_layer);
-        col().w(RAIL_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
-            .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true)
+        col().w(RAIL_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], if !s.left_open && (s.project_rail_focused || s.session_list_focused) { t.accent } else { t.border })
+            .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true).no_focus_ring()
+                .on_focus_within_change(|s: &mut State, on, _| s.project_rail_focused = on)
                 .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
                     if !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift {
                         match ev.key {
@@ -471,14 +472,14 @@ fn left_sidebar(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         LeftTab::Files => crate::panes::files_pane(s, t),
         LeftTab::Git => crate::panes::git_pane(s, t),
     };
-    col().w(LEFT_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border).child(pane.key(format!("{:?}", s.left_tab as u8)))
+    col().w(LEFT_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], if s.project_rail_focused || s.session_list_focused { t.accent } else { t.border }).child(pane.key(format!("{:?}", s.left_tab as u8)))
 }
 
 fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let m = &s.model;
     let minute = (s.now / 60.0) as i64;
     let sel = m.selected().map(str::to_owned);
-    let body = memo("sessions", (m.version, s.project.clone(), sel.clone(), s.show_archived, s.phone.all_projects, minute, s.worktrees.len(), dark), || {
+    let body = memo("sessions", (m.version, s.project.clone(), sel.clone(), s.show_archived, s.phone.all_projects, minute, s.worktrees.len(), dark, s.session_list_focused, s.focused_session_row.clone()), || {
         let new_row = row().key("new").w_full().h(32.0).px(10.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover)
             .role("button").label("New session")
             .child(glyph(&ic::PLUS, 16.0, t.muted))
@@ -533,8 +534,44 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 .on_press(|s: &mut State| { s.show_archived = !s.show_archived; s.model.bump(); }));
         col().w_full().h_full()
             .child(head)
-            .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true)
-                .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "sidebar.sessions", ev, tx))
+            .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true).no_focus_ring()
+                .on_focus_within_change(|s: &mut State, on, _| {
+                    s.session_list_focused = on;
+                    if !on { s.focused_session_row = None; }
+                })
+                .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
+                    if !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift {
+                        match ev.key {
+                            rune::Key::Right | rune::Key::Escape => { tx.focus("composer", true); return true; }
+                            rune::Key::Left => { tx.focus("tiles", true); return true; }
+                            rune::Key::Up | rune::Key::Down => {
+                                let projects: Vec<String> = if s.phone.all_projects {
+                                    s.model.ordered_projects().iter().map(|p| p.id.clone()).collect()
+                                } else { s.project.iter().cloned().collect() };
+                                let ids: Vec<String> = projects.iter().flat_map(|p| s.model.roots_of(p, s.show_archived))
+                                    .filter(|session| s.model.automation_run_listed(session, s.show_automation_runs))
+                                    .map(|session| session.id.clone()).collect();
+                                if !ids.is_empty() {
+                                    let current = s.focused_session_row.as_deref().or_else(|| s.model.selected());
+                                    let at = current.and_then(|id| ids.iter().position(|v| v == id)).unwrap_or(0);
+                                    let next = if ev.key == rune::Key::Up { at.saturating_sub(1) } else { (at + 1).min(ids.len() - 1) };
+                                    s.focused_session_row = Some(ids[next].clone());
+                                    tx.scroll_into_view_in("list", ids[next].clone());
+                                }
+                                return true;
+                            }
+                            rune::Key::Enter => {
+                                if let Some(id) = s.focused_session_row.clone().or_else(|| s.model.selected().map(str::to_owned)) {
+                                    app::open_session(s, id);
+                                    tx.focus_when_shown("composer", true);
+                                }
+                                return true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    crate::commands::dispatch_context_key(s, "sidebar.sessions", ev, tx)
+                })
                 .child(list).scroll_bar_styled(crate::theme::scroll_style(t)))
             .child(foot)
     });
@@ -554,20 +591,22 @@ fn status_slot(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
 
 fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, k: &Kit, t: &Tokens) -> El {
     let m = &s.model;
+    let focused = s.session_list_focused && s.focused_session_row.as_deref().map_or(selected, |id| id == ses.id);
+    let detail_color = if focused { t.accent } else { t.muted };
     let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
     let mut line2 = row().w_full().h(20.0).pl(24.0).gap(4.0).center_y();
     if let Some(b) = s.branch_of(&ses.project_id, &ses.directory) {
-        line2 = line2.child(text(format!("⌥ {b}")).font(META).color(t.muted).truncate().shrink().min_w(0.0));
+        line2 = line2.child(text(format!("⌥ {b}")).font(META).color(detail_color).truncate().shrink().min_w(0.0));
     }
     if let Some(snippet) = snippet {
         line2 = line2.child(text(format!("· {}", snippet.replace(['[', ']'], "").replace(['\n', '\r'], " ")))
-            .font(META).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0).key("search-snippet"));
+            .font(META).color(detail_color).truncate().grow(1.0).shrink().min_w(0.0).key("search-snippet"));
     }
     if snippet.is_none() { line2 = line2.child(el().grow(1.0)); }
-    line2 = line2.child(text(fmt::rel_time(ses.updated, s.now)).font(META).color(t.muted));
+    line2 = line2.child(text(fmt::rel_time(ses.updated, s.now)).font(META).color(detail_color));
     let kids = m.children_of(&ses.id).len();
     if kids > 0 {
-        line2 = line2.child(text(format!(" · {kids}")).font(META).color(t.muted)).child(glyph(&ic::SESSION, 12.0, t.muted));
+        line2 = line2.child(text(format!(" · {kids}")).font(META).color(detail_color)).child(glyph(&ic::SESSION, 12.0, detail_color));
     }
     let id = ses.id.clone();
     let state = if m.attention(&ses.id) { "needs your input" } else if m.failed.contains(&ses.id) { "failed" }
@@ -578,6 +617,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     // quiet in the row head and become readable when the row or they are hovered.
     let archive_id = ses.id.clone();
     let actions_id = ses.id.clone();
+    let focus_id = ses.id.clone();
     let archive = el().key(format!("row-archive-{}", ses.id)).size(20.0, 20.0).radius(3.0).center().hover_fill(t.hover)
         .role("button").label(format!("Archive {title}")).group_opacity(0.0, 1.0)
         .child(glyph(&ic::ARCHIVE, 13.0, t.secondary))
@@ -592,22 +632,26 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             let at = tx.press_point().map_or((0.0, 0.0), |p| (p.window_x, p.window_y));
             crate::row_menu::open_session(s, actions_id.clone(), at);
         });
-    let mut r = col().key(ses.id.clone()).w_full().min_h(44.0).px(14.0).py(6.0).role("button").focusable(true).label(format!("{title}, {state}")).focus_selected(selected).hover_group()
+    let mut r = col().key(ses.id.clone()).w_full().min_h(44.0).px(14.0).py(6.0).role("button").focusable(true).no_focus_ring().label(format!("{title}, {state}")).focus_selected(selected).hover_group()
         .child(row().w_full().h(20.0).gap(8.0).center_y()
             .child(el().w(16.0).center().child(status_slot(s, &ses.id, k, t)))
-            .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if selected { t.highlight } else { t.text })
+            .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if focused { t.accent } else if selected { t.highlight } else { t.text })
                 .truncate().grow(1.0).shrink().min_w(0.0))
             .child(archive).child(actions))
         .child(line2)
         .press_fill(if selected { t.row_selected } else { t.active })
+        .on_focus_change(move |s: &mut State, on, _| {
+            if on { s.focused_session_row = Some(focus_id.clone()); }
+            else if s.focused_session_row.as_deref() == Some(&focus_id) { s.focused_session_row = None; }
+        })
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             let mods = tx.mods();
             if mods.cmd || mods.ctrl { crate::layout::open_session_to_side(s, id.clone()); }
-            else { app::open_session(s, id.clone()); }
+            else { app::open_session(s, id.clone()); tx.focus_when_shown("composer", true); }
             tx.instant();
         })
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
-    if selected { r = r.fill(t.row_selected); } else { r = r.hover_fill(t.hover); }
+    if selected && !focused { r = r.fill(t.row_selected); } else { r = r.hover_fill(t.hover); }
     r
 }
 
@@ -2586,7 +2630,8 @@ fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> 
         questions = questions.child(opts)
             .child(TextArea::new(draft).label(format!("{} Free-text answer", item.question)).placeholder("Add context, or type your own answer").auto_grow(1, 4).read_only(s.answering.contains(&q.id)).reveal_caret_on_focus(true)
                 .on_edit(move |s: &mut State| s.answers.entry(edit_key.clone()).or_insert_with(|| rune::TextEdit::new("")))
-                .build(k).key(format!("answer-{}-{}", q.id, item.id)));
+                .build(k).key(format!("answer-{}-{}", q.id, item.id))
+                .on_focus_within_change(|s: &mut State, on, _| s.answer_focused = on));
     }
     let q2 = q.clone();
     let ready = app::question_ready(s, q);
@@ -2611,9 +2656,9 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 9).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)
         .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| crate::compose::key(s, ev, tx))
-        .on_change(|s: &mut State, _| s.slash_idx = 0)
+        .on_change(|s: &mut State, _| { s.slash_idx = 0; crate::compose::reconcile_images(s); })
         .on_input_paste(crate::compose::on_paste)
-        .build(composer_kit(dark)).key("composer").w_full().pr(12.0);
+        .build(if s.draft.focused || s.answer_focused { composer_kit(dark) } else { crate::theme::muted_composer_kit(dark) }).key("composer").w_full().pr(12.0);
 
     // Agent · model (with its provider) · effort, then context use, mic and send/stop. The pickers are
     // plain text with generous spacing, not boxes; only the send button is filled.
@@ -2697,7 +2742,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     };
     controls = controls.child(send);
 
-    let mut card = col().key("composer-surface").w_full().px(20.0).pt(22.0).pb(10.0).radius(14.0).fill(t.card).border(1.0, t.border);
+    let mut card = col().key("composer-surface").w_full().px(20.0).pt(22.0).pb(10.0).radius(14.0).fill(t.card).border(1.0, if s.draft.focused || s.answer_focused { t.border } else { t.muted });
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
     // Dictation lines are out of flow over the input's own first line, so turning dictation on or
     // off changes the words and their colour, never the text's position.

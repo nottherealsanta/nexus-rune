@@ -1913,7 +1913,9 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     if name.ends_with("-light") { cmd.args(["--theme", "light"]); }
     if name == "dictation-fx-silence" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "listening").args(["--theme", "light"]); }
     if name == "dictation-fx-text" || name == "dictation-fx-text-send" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "text").args(["--theme", "light"]); }
-    if name.contains("images") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
+    if name.contains("images-one") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "1"); }
+    else if name.contains("images") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
+    if name == "focus-images-left" { cmd.env("NEXUS_RUNE_IMAGES_EMPTY_DRAFT_TEST", "1"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
         cmd.env("NEXUS10_HOME", dir.join("home"));
@@ -2437,7 +2439,7 @@ fn left_in_a_child_timeline_returns_to_the_root_session() {
 
 #[test]
 fn command_shift_f_in_the_session_sidebar_opens_the_switcher() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"s1"},{"t":2.2,"type":"key","name":"f","cmd":true,"shift":true}]"#;
+    let script = r#"[{"t":1.5,"type":"key","name":"0","cmd":true},{"t":2.2,"type":"key","name":"f","cmd":true,"shift":true}]"#;
     let r = run_client("keys-search", "1200x800", Some("s1"), Some(script), "3");
     assert!(r.keyed("switcher-input"), "⌘⇧F opens the sessions switcher");
 }
@@ -2451,6 +2453,60 @@ fn alt_down_in_the_focused_project_rail_moves_the_project() {
 
 fn focused_key(r: &Run) -> Option<&str> {
     r.elements.iter().find(|e| e["focused"] == true).and_then(|e| e["key"].as_str())
+}
+
+#[test]
+fn composer_and_sidebar_arrow_focus() {
+    let left = r#"[{"t":1.4,"type":"tap","key":"composer"},{"t":1.8,"type":"key","name":"Left"}]"#;
+    let r = run_client("focus-empty-left", "1200x800", Some("s1"), Some(left), "2.5");
+    assert_eq!(focused_key(&r), Some("list"));
+    for key in ["Right", "Escape", "Left"] {
+        let script = format!(r#"[{{"t":1.4,"type":"tap","key":"composer"}},{{"t":1.8,"type":"key","name":"Left"}},{{"t":2.2,"type":"key","name":"{key}"}}]"#);
+        let r = run_client("focus-sidebar-arrow", "1200x800", Some("s1"), Some(&script), "2.8");
+        assert_eq!(focused_key(&r), Some(if key == "Left" { "tiles" } else { "input" }), "{key}");
+    }
+    let text = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"ab"},{"t":1.8,"type":"key","name":"Left"},{"t":2.1,"type":"type","text":"X"}]"#;
+    let r = run_client("focus-text-left", "1200x800", Some("s1"), Some(text), "2.8");
+    assert_eq!(focused_key(&r), Some("input"));
+    assert!(r.texts().iter().any(|t| t.contains("aXb")), "Left must move the caret: {:?}", r.texts());
+    let image = r#"[{"t":1.4,"type":"tap","key":"composer"},{"t":1.8,"type":"key","name":"Left"}]"#;
+    let r = run_client("focus-images-left", "1200x800", Some("s1"), Some(image), "2.5");
+    assert!(r.keyed("attachments"));
+    assert!(!r.texts().iter().any(|t| t.contains("[Image A]")));
+    assert_eq!(focused_key(&r), Some("input"));
+}
+
+#[test]
+fn composer_has_startup_and_session_switch_focus() {
+    let r = run_client("keys-focus-startup", "1200x800", Some("s1"), None, "2.5");
+    assert_eq!(focused_key(&r), Some("input"), "startup");
+    let script = r#"[{"t":1.4,"type":"tap","key":"s3"}]"#;
+    let r = run_client("keys-focus-switch", "1200x800", Some("s1"), Some(script), "2.8");
+    assert!(r.log.iter().any(|line| line.starts_with("GET /api/session/s3/open")), "session did not switch: {:?}", r.log);
+    assert_eq!(focused_key(&r), Some("input"), "session switch");
+}
+
+#[test]
+fn sidebar_focus_visuals() {
+    let script = r#"[{"t":1.4,"type":"key","name":"Left"}]"#;
+    let r = run_client("focus-visuals", "1200x800", Some("s1"), Some(script), "2.5");
+    let divider = r.elements.iter().find(|e| e["path"].as_str().is_some_and(|p| p.ends_with("/body/left"))).unwrap();
+    assert_eq!(divider["borderColor"], "#e8a46eff");
+    assert_eq!(element(&r, "s1")["fill"], "#00000000");
+    assert!(r.elements.iter().any(|e| e["text"] == "Phone session" && e["color"] == "#e8a46eff"));
+    assert_eq!(element(&r, "composer-surface")["borderColor"], "#868c93ff");
+    let script = r#"[{"t":1.2,"type":"type","text":"A draft"},{"t":1.8,"type":"key","name":"0","cmd":true},{"t":2.2,"type":"key","name":"Up"}]"#;
+    let r = run_client("focus-sidebar-draft", "1440x900", Some("s1"), Some(script), "4");
+    assert_eq!(focused_key(&r), Some("list"));
+    assert!(r.elements.iter().any(|e| e["text"] == "A draft" && e["color"] == "#868c93ff"), "draft should be muted: {:?}", r.elements.iter().filter(|e| e["text"] == "A draft").collect::<Vec<_>>());
+    let script = r#"[{"t":1.2,"type":"type","text":"A draft"}]"#;
+    let r = run_client("focus-composer-shot", "1440x900", Some("s1"), Some(script), "4");
+    assert_eq!(focused_key(&r), Some("input"));
+    let script = r#"[{"t":1.4,"type":"key","name":"Left"},{"t":1.8,"type":"key","name":"Up"}]"#;
+    let r = run_client("focus-list-down", "1200x800", Some("s1"), Some(script), "2.5");
+    assert_eq!(focused_key(&r), Some("list"));
+    assert_eq!(element(&r, "s1")["fill"], "#363636ff");
+    assert!(r.elements.iter().any(|e| e["text"] == "Still running" && e["color"] == "#e8a46eff"));
 }
 
 #[test]
@@ -2491,7 +2547,7 @@ fn space_folds_the_focused_turn() {
 #[test]
 fn waiting_keys_allow_deny_and_note_the_pending_approval() {
     let allow = run_client("keys-approval-once", "1200x800", Some("s1"),
-        Some(r#"[{"t":1.4,"type":"key","name":"Enter"}]"#), "2.8");
+        Some(r#"[{"t":1.2,"type":"key","name":"w","cmd":true,"alt":true},{"t":1.8,"type":"key","name":"Enter"}]"#), "2.8");
     assert!(allow.log.iter().any(|l| l.contains("PERMISSION_BODY") && l.contains("\"reply\":\"allow\"")), "{:?}", allow.log);
 
     let session = run_client("keys-approval-session", "1200x800", Some("s1"),
@@ -3913,6 +3969,18 @@ fn pasted_images_show_markers_in_the_draft_and_removal_renames_the_rest() {
     assert!(both.contains("[Image A] [Image B]") && both.contains("Image B"), "markers or images missing: {both}");
     let one = sent("images-remove", r#"[{"t":1.5,"type":"tap","key":"remove"},{"t":2.7,"type":"tap","key":"send"}]"#);
     assert!(one.contains("[Image A]") && !one.contains("[Image B]") && !one.contains("Image B"), "removal did not rename: {one}");
+}
+
+#[test]
+fn backspacing_a_pasted_image_removes_its_thumbnail_and_attachment() {
+    let script = r#"[{"t":2.2,"type":"tap","key":"composer"},{"t":2.4,"type":"key","name":"End"},{"t":2.6,"type":"key","name":"Backspace"},{"t":2.9,"type":"type","text":"hello"},{"t":3.4,"type":"tap","key":"send"}]"#;
+    let r = run_client("images-one-backspace", "1200x800", Some("s1"), Some(script), "4.2");
+    assert!(!r.keyed("attachments"), "the thumbnail survived: {:?}", r.texts());
+    let body = r.log.iter().find_map(|l| l.strip_prefix("PROMPT_BODY ")).unwrap_or_else(|| panic!("nothing sent: {:?}", r.log));
+    let body: serde_json::Value = serde_json::from_str(body).expect("prompt body");
+    assert_eq!(body["images"], serde_json::json!([]), "the deleted image was still sent: {body}");
+    assert_eq!(body["text"], "hello", "the draft lost its text: {body}");
+    assert!(!body["text"].as_str().unwrap_or_default().contains("[Image A]"), "the marker was still sent: {body}");
 }
 
 #[test]
