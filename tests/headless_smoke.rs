@@ -2498,7 +2498,8 @@ fn sidebar_focus_visuals() {
     let r = run_client("focus-sidebar-draft", "1440x900", Some("s1"), Some(script), "4");
     assert_eq!(focused_key(&r), Some("list"));
     assert!(r.elements.iter().any(|e| e["text"] == "A draft" && e["color"] == "#868c93ff"), "draft should be muted: {:?}", r.elements.iter().filter(|e| e["text"] == "A draft").collect::<Vec<_>>());
-    let r = run_client("focus-composer-shot", "1440x900", Some("s1"), None, "4");
+    let script = r#"[{"t":1.2,"type":"type","text":"A draft"}]"#;
+    let r = run_client("focus-composer-shot", "1440x900", Some("s1"), Some(script), "4");
     assert_eq!(focused_key(&r), Some("input"));
     let script = r#"[{"t":1.4,"type":"key","name":"Left"},{"t":1.8,"type":"key","name":"Up"}]"#;
     let r = run_client("focus-list-down", "1200x800", Some("s1"), Some(script), "2.5");
