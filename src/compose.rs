@@ -93,6 +93,7 @@ pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
         for _ in 0..std::mem::take(&mut s.dictation_fx.fixture_images) {
             add_image(s, String::new(), "image/png", png);
         }
+        if std::env::var_os("NEXUS_RUNE_IMAGES_EMPTY_DRAFT_TEST").is_some() { s.draft = TextEdit::new(""); }
     }
     #[cfg(debug_assertions)]
     if s.dictation_fx.fixture_text_pending && (s.model.view.is_some() || s.dictation_fx.fixture_at > 0.0)

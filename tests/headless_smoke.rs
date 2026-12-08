@@ -1914,6 +1914,7 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     if name == "dictation-fx-text" || name == "dictation-fx-text-send" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "text").args(["--theme", "light"]); }
     if name.contains("images-one") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "1"); }
     else if name.contains("images") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
+    if name == "focus-images-left" { cmd.env("NEXUS_RUNE_IMAGES_EMPTY_DRAFT_TEST", "1"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
         cmd.env("NEXUS10_HOME", dir.join("home"));
@@ -2470,6 +2471,7 @@ fn composer_and_sidebar_arrow_focus() {
     let image = r#"[{"t":1.4,"type":"tap","key":"composer"},{"t":1.8,"type":"key","name":"Left"}]"#;
     let r = run_client("focus-images-left", "1200x800", Some("s1"), Some(image), "2.5");
     assert!(r.keyed("attachments"));
+    assert!(!r.texts().iter().any(|t| t.contains("[Image A]")));
     assert_eq!(focused_key(&r), Some("input"));
 }
 
@@ -2492,7 +2494,7 @@ fn sidebar_focus_visuals() {
     assert_eq!(element(&r, "s1")["fill"], "#00000000");
     assert!(r.elements.iter().any(|e| e["text"] == "Phone session" && e["color"] == "#e8a46eff"));
     assert_eq!(element(&r, "composer-surface")["borderColor"], "#868c93ff");
-    let script = r#"[{"t":1.2,"type":"type","text":"A draft"},{"t":1.8,"type":"key","name":"0","cmd":true}]"#;
+    let script = r#"[{"t":1.2,"type":"type","text":"A draft"},{"t":1.8,"type":"key","name":"0","cmd":true},{"t":2.2,"type":"key","name":"Up"}]"#;
     let r = run_client("focus-sidebar-draft", "1440x900", Some("s1"), Some(script), "4");
     assert_eq!(focused_key(&r), Some("list"));
     assert!(r.elements.iter().any(|e| e["text"] == "A draft" && e["color"] == "#868c93ff"), "draft should be muted: {:?}", r.elements.iter().filter(|e| e["text"] == "A draft").collect::<Vec<_>>());
