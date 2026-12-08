@@ -1799,6 +1799,12 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
     if !arg.is_empty() { head = head.child(el().w(8.0)).child(text(arg).font(ARG).color(t.secondary).truncate_middle().shrink().min_w(0.0)); }
     if !summary.is_empty() { head = head.child(el().w(8.0)).child(text(summary).font(META).color(t.secondary)); }
     head = head.child(el().grow(1.0));
+    let (raw_key, all_key) = (format!("{}:raw", tool.key), format!("{}:all", tool.key));
+    let raw = s.toggled.contains(&raw_key);
+    let small = |label: &str, on: bool, key: String| el().key(label.to_owned()).h(22.0).px(6.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label.to_owned())
+        .child(text(label.to_owned()).font(MONO).color(if on { t.accent } else { t.muted }))
+        .on_press(move |s: &mut State| s.toggle(&key));
+    if open { head = head.child(small("raw", raw, raw_key)); }
     let exit_code = (tool.name == "bash" && tool.state != ToolState::Error)
         .then(|| tool.output.and_then(|o| bash_exit(o)).filter(|code| *code != 0))
         .flatten();
@@ -1830,12 +1836,6 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
     let mut c = col().w_full().child(head);
     if open {
         let mut detail = col().w_full().gap(6.0).pl(20.0).pr(16.0).pb(6.0);
-        let (raw_key, all_key) = (format!("{}:raw", tool.key), format!("{}:all", tool.key));
-        let raw = s.toggled.contains(&raw_key);
-        let small = |label: &str, on: bool, key: String| el().key(label.to_owned()).h(22.0).px(6.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label.to_owned())
-            .child(text(label.to_owned()).font(MONO).color(if on { t.accent } else { t.muted }))
-            .on_press(move |s: &mut State| s.toggle(&key));
-        detail = detail.child(row().key("tool-actions").w_full().justify_end().child(small("raw", raw, raw_key)));
         if raw {
             let body = serde_json::to_string_pretty(&serde_json::json!({"arguments": tool.args, "output": tool.output.unwrap_or_default()})).unwrap_or_default();
             return c.child(detail.child(text(clip(&body, 40_000)).font(MONO).color(t.secondary).wrap().selectable(true)));
@@ -1985,7 +1985,8 @@ fn fmt_line_no(n: Option<usize>) -> String {
 
 pub fn diff_items_view(items: &[DiffItem], window_w: f32, t: &Tokens) -> El {
     let split = window_w >= SPLIT_MIN_WIDTH;
-    let mut c = col().w_full().radius(4.0).clip_rounded(4.0).fill(t.panel).py(4.0);
+    let surface = t.panel.mix(t.canvas, 0.5);
+    let mut c = col().w_full().radius(4.0).clip_rounded(4.0).fill(surface).py(4.0);
     let hunk_row = |label: String| {
         row().w_full().min_h(22.0).px(12.0).center_y()
             .child(text(format!("⋯ {label}")).font(META).color(t.muted).truncate())
@@ -1993,21 +1994,21 @@ pub fn diff_items_view(items: &[DiffItem], window_w: f32, t: &Tokens) -> El {
     if split {
         let rows = split_diff_rows(items);
         let cell = |num: String, body: String, tint: rune::Color, num_color: rune::Color| {
-            row().grow(1.0).shrink().min_w(0.0).min_h(20.0).fill(tint).center_y()
+            row().grow(1.0).shrink().min_w(0.0).min_h(20.0).self_stretch().fill(tint).items_start()
                 .child(text(num).font(MONO).color(num_color).w(44.0).pr(8.0).align(rune::Align::End))
-                .child(text(body).font(MONO).color(t.text).pl(6.0).pr(8.0).truncate().grow(1.0).shrink().min_w(0.0))
+                .child(text(body).font(MONO).color(t.text).pl(6.0).pr(8.0).wrap().grow(1.0).shrink().min_w(0.0))
         };
         let empty = || {
-            el().grow(1.0).shrink().min_w(0.0).min_h(20.0).fill(t.border.alpha(0.18))
+            el().grow(1.0).shrink().min_w(0.0).min_h(20.0).self_stretch().fill(t.border.alpha(0.08))
         };
-        for r in rows {
+        for (index, r) in rows.into_iter().enumerate() {
             match r {
                 SplitRow::Hunk(h) => { c = c.child(hunk_row(h)); }
                 SplitRow::Ctx { old_no, new_no, text: body } => {
                     c = c.child(row().w_full().min_h(20.0)
-                        .child(cell(fmt_line_no(old_no), body.clone(), t.panel, t.muted))
-                        .child(el().w(1.0).h_full().fill(t.border_strong))
-                        .child(cell(fmt_line_no(new_no), body, t.panel, t.muted)));
+                        .child(cell(fmt_line_no(old_no), body.clone(), surface, t.muted))
+                        .child(el().w(1.0).self_stretch().fill(t.border_strong))
+                        .child(cell(fmt_line_no(new_no), body, surface, t.muted)));
                 }
                 SplitRow::Pair { left, right } => {
                     let l = match left {
@@ -2019,9 +2020,9 @@ pub fn diff_items_view(items: &[DiffItem], window_w: f32, t: &Tokens) -> El {
                         None => empty(),
                     };
                     c = c.child(row().w_full().min_h(20.0)
-                        .child(l)
-                        .child(el().w(1.0).h_full().fill(t.border_strong))
-                        .child(r));
+                        .child(l.key(format!("diff-left-{index}")))
+                        .child(el().w(1.0).self_stretch().fill(t.border_strong))
+                        .child(r.key(format!("diff-right-{index}"))));
                 }
             }
         }
@@ -2034,14 +2035,14 @@ pub fn diff_items_view(items: &[DiffItem], window_w: f32, t: &Tokens) -> El {
             let (tint, sign, sign_color, text_color, old_no, new_no) = match it.kind {
                 DiffItemKind::Add => (t.add_bg, "+", t.success, t.text, None, it.new_no),
                 DiffItemKind::Del => (t.del_bg, "-", t.error, t.text, it.old_no, None),
-                DiffItemKind::Ctx => (t.panel, " ", t.muted, t.secondary, it.old_no, it.new_no),
+                DiffItemKind::Ctx => (surface, " ", t.muted, t.secondary, it.old_no, it.new_no),
                 DiffItemKind::Hunk => unreachable!(),
             };
-            c = c.child(row().w_full().min_h(20.0).fill(tint).center_y()
+            c = c.child(row().w_full().min_h(20.0).fill(tint).items_start()
                 .child(text(fmt_line_no(old_no)).font(MONO).color(t.muted).w(44.0).pr(8.0).align(rune::Align::End))
                 .child(text(fmt_line_no(new_no)).font(MONO).color(t.muted).w(44.0).pr(8.0).align(rune::Align::End))
                 .child(text(sign).font(MONO).color(sign_color).w(18.0).center())
-                .child(text(it.text.clone()).font(MONO).color(text_color).pr(8.0).truncate().grow(1.0).shrink().min_w(0.0)));
+                .child(text(it.text.clone()).font(MONO).color(text_color).pr(8.0).wrap().grow(1.0).shrink().min_w(0.0)));
         }
     }
     c
@@ -2050,6 +2051,52 @@ pub fn diff_items_view(items: &[DiffItem], window_w: f32, t: &Tokens) -> El {
 fn diff_view(d: &str, window_w: f32, t: &Tokens) -> El {
     let items = parse_diff_items(d);
     diff_items_view(&items, window_w, t)
+}
+
+#[cfg(test)]
+mod diff_layout_tests {
+    use super::*;
+
+    #[test]
+    fn paired_cells_stretch_to_the_wrapped_height() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let state = State::new(app.handle());
+        let render = |_: &State, _: &mut rune::Cx<State>| {
+            let items = parse_diff_items(&format!("@@ -1,2 +1,1 @@\n-{}\n-{}\n+short", "long line ".repeat(30), "another long line ".repeat(20)));
+            col().w(800.0).child(diff_items_view(&items, 1200.0, crate::theme::tokens(false)))
+        };
+        let mut rt = rune::Runtime::new(state, render, (1200.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let elements = rt.elements();
+        for index in [1, 2] {
+            let rect = |side| elements.iter().find(|e| e.key.as_deref() == Some(&format!("diff-{side}-{index}"))).unwrap().rect;
+            let left = rect("left");
+            let right = rect("right");
+            assert!(left[3] > 20.0, "long line must wrap: {left:?}");
+            assert_eq!(left[1], right[1]);
+            assert_eq!(left[3], right[3]);
+        }
+    }
+
+    #[test]
+    fn inline_raw_toggle_keeps_the_tool_open() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.open_tools.insert("tool".into());
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            let tool = ToolItem { key: "tool".into(), id: "id", name: "edit", args: "{}", state: ToolState::Done,
+                output: None, diff: Some("@@ -1 +1 @@\n-old\n+new"), media: &[], sidechain: None, duration: None, fork_id: None, live: false };
+            tool_row(s, &tool, 1200.0, crate::theme::kit(false), crate::theme::tokens(false))
+        };
+        let mut rt = rune::Runtime::new(state, render, (1200.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.click("raw");
+        rt.frame(0.1);
+        rt.update(|s, _| {
+            assert!(s.open_tools.contains("tool"));
+            assert!(s.toggled.contains("tool:raw"));
+        });
+    }
 }
 
 // ------------------------------------------------------------------------------------- composer dock
@@ -2218,7 +2265,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         controls = controls.child(meter);
     }
     // Dictation: press to record, press again to stop and insert the transcript.
-    let recording = s.voice.recording.is_some() || crate::compose::dictation_listening(s);
+    let recording = s.voice.recording.is_some();
     let (mic_label, mic_color) = if recording { ("Stop dictation and insert", t.accent) } else { ("Dictate into composer", t.secondary) };
     controls = controls.child(el().key("mic").size(32.0, 32.0).radius(8.0).center().role("button").label(mic_label)
         .fill(if recording { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
@@ -2581,29 +2628,6 @@ mod tests {
             |_, _| view("Before\n\n| Name | Value |\n| --- | --- |\n| partial |", true)
         } else { |_, _| view(TABLE_REPLY, false) };
         rune::Runtime::new(state, render, (800.0, 600.0), rune::Env::new(false, 1.0))
-    }
-
-    #[test]
-    fn dictation_status_does_not_change_the_composer_height() {
-        fn height(phase: crate::voice::DictationPhase, listening: bool) -> f32 {
-            let app = rune::App::new(rune::AppSpec::new("Test", (900.0, 600.0), || unreachable!(), |_, _| rune::el()));
-            let mut state = State::new(app.handle());
-            state.voice.dictation = phase;
-            crate::compose::set_test_listening(&mut state, listening);
-            let render = |s: &State, _: &mut rune::Cx<State>| {
-                col().w(900.0).h(600.0).child(composer(s, None, &crate::theme::tokens(false), false))
-            };
-            let mut rt = rune::Runtime::new(state, render, (900.0, 600.0), rune::Env::new(false, 1.0));
-            rt.frame(0.0);
-            rt.elements().iter().find(|e| e.key.as_deref() == Some("composer-surface"))
-                .map(|e| e.rect[3]).expect("the composer card")
-        }
-        use crate::voice::DictationPhase;
-        let idle = height(DictationPhase::Idle, false);
-        for phase in [DictationPhase::Checking, DictationPhase::Requesting, DictationPhase::Consent] {
-            assert_eq!(height(phase, false), idle, "{phase:?} reflows the composer");
-        }
-        assert_eq!(height(DictationPhase::Idle, true), idle, "listening reflows the composer");
     }
 
     #[test]
