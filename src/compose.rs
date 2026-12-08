@@ -154,7 +154,7 @@ pub(crate) fn apply_test_partial(s: &mut State, text: &str) {
 /// Test seam: the final transcript, as the network callback applies it.
 #[cfg(test)]
 pub(crate) fn apply_test_final(s: &mut State, text: &str, tx: &mut Tx) {
-    apply_final(s, Ok(json!({"text": text})), tx);
+    apply_final(s, s.dictation_fx.generation, Ok(json!({"text": text})), tx);
 }
 
 /// Recording began at `anchor`: previews and the final transcript land there.
@@ -172,6 +172,7 @@ pub fn dictation_started(s: &mut State, anchor: usize) {
 /// The microphone stopped: send the final WAV once any partial request has finished.
 pub fn dictation_stopped(s: &mut State) {
     let Some(rec) = s.voice.recording.take() else { return };
+    s.dictation_fx.listening = false;
     crate::voice::play_cue(crate::voice::Cue::DictationStop);
     let wav = crate::voice::wav(&rec);
     if wav.len() <= 44 {
@@ -227,11 +228,13 @@ fn send_final(s: &mut State) {
     let Some(wav) = s.dictation_fx.pending_final.take() else { return };
     s.voice.busy = true;
     let handle = s.handle.clone();
-    net::send_bytes(&handle, "POST", "/api/voice/transcribe".to_owned(), "audio/wav", wav, |s: &mut State, r, tx| apply_final(s, r, tx));
+    let generation = s.dictation_fx.generation;
+    net::send_bytes(&handle, "POST", "/api/voice/transcribe".to_owned(), "audio/wav", wav, move |s: &mut State, r, tx| apply_final(s, generation, r, tx));
 }
 
 /// The final transcript arrived: commit it to the draft once and end the dictation's drawing.
-fn apply_final(s: &mut State, r: Result<Value, String>, tx: &mut Tx) {
+fn apply_final(s: &mut State, generation: u64, r: Result<Value, String>, tx: &mut Tx) {
+    if s.dictation_fx.generation != generation { return; }
     s.voice.busy = false;
     let mut finished = false;
     match r {
@@ -358,8 +361,24 @@ fn stop_dictation_for_typing(s: &mut State) {
 /// A keystroke that edits the draft, so dictation gives way to typing.
 fn typing_starts_dictation(s: &State, ev: &KeyEvent) -> bool {
     if s.voice.recording.is_none() && !s.dictation_fx.listening { return false; }
-    if ev.mods.ctrl || ev.mods.cmd { return false; }
-    matches!(&ev.key, Key::Text(t) if !t.is_empty()) || matches!(&ev.key, Key::Backspace | Key::Delete)
+    if matches!(ev.key, Key::Escape | Key::Enter | Key::Modifier { .. }) { return false; }
+    if commands::chord_matches(commands::LEADER_PREFIX, ev)
+        || commands::chord_matches(s.voice.push_to_talk.as_deref().unwrap_or("ctrl+space"), ev)
+        || commands::by_id("voice.dictate").is_some_and(|c| c.key.iter().chain(&c.aliases).any(|k| commands::chord_matches(k, ev)))
+    { return false; }
+    true
+}
+
+/// Discard this generation, including any final request already in flight.
+pub fn cancel_dictation(s: &mut State) -> bool {
+    if !dictation_pending(s) && !s.dictation_fx.listening { return false; }
+    crate::voice::cancel_capture(s, crate::voice::CaptureOwner::Dictation);
+    s.voice.busy = false;
+    s.voice.holding = false;
+    s.send_after_dictation = None;
+    s.dictation_fx.reset();
+    s.model.bump();
+    true
 }
 
 #[derive(Clone, Debug)]
@@ -720,8 +739,8 @@ pub fn recall_step(entries: &[String], current: &str, recall: &mut Option<Recall
 /// interrupts while busy, Shift+Tab cycles the agent; ↑/↓ and Enter drive an open completion list,
 /// the pending stack or prompt history.
 pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if commands::dispatch_context_key(s, "composer", ev, tx) { return true; }
     if typing_starts_dictation(s, ev) { stop_dictation_for_typing(s); }
+    if commands::dispatch_context_key(s, "composer", ev, tx) { return true; }
     if commands::chord_matches("ctrl+r", ev) { open_history(s, tx); return true; }
     let busy = s.model.selected().is_some_and(|id| s.model.busy(id));
     if mention_key(s, ev) { return true; }
@@ -1405,7 +1424,9 @@ mod tests {
         s.dictation_fx.listening = true;
         let left = KeyEvent { key: Key::Left, mods: rune::Mods::default() };
         key(&mut s, &left, &mut tx);
-        assert!(dictation_listening(&s), "navigation does not stop dictation");
+        assert!(!dictation_listening(&s), "navigation stops dictation");
+        s.dictation_fx.fixture_listening = true;
+        s.dictation_fx.listening = true;
         let backspace = KeyEvent { key: Key::Backspace, mods: rune::Mods::default() };
         key(&mut s, &backspace, &mut tx);
         assert!(!dictation_listening(&s), "editing the draft stops dictation");
@@ -1425,6 +1446,45 @@ mod tests {
     fn dictation_state() -> (State, Tx) {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         (State::new(app.handle()), Tx::default())
+    }
+
+    #[test]
+    fn escape_discards_preview_and_late_responses_without_changing_draft() {
+        let (mut s, mut tx) = dictation_state();
+        s.draft = TextEdit::new("typed before and during");
+        dictation_started(&mut s, 6);
+        set_test_listening(&mut s, true);
+        set_test_preview(&mut s, 6, "spoken");
+        let generation = s.dictation_fx.generation;
+        assert!(crate::app::on_key(&mut s, &KeyEvent { key: Key::Escape, mods: rune::Mods::default() }, &mut tx));
+        assert_eq!(s.draft.text, "typed before and during");
+        assert!(!dictation_listening(&s));
+        assert!(!apply_partial(&mut s, generation, Some(&partial("late"))));
+        apply_final(&mut s, generation, Ok(partial("late final")), &mut tx);
+        assert_eq!(s.draft.text, "typed before and during");
+        assert_nothing_drawn(&s, "cancelled");
+    }
+
+    #[test]
+    fn arrow_commits_preview_and_escape_discards_pending_final() {
+        let (mut s, mut tx) = dictation_state();
+        s.draft = TextEdit::new("typed");
+        dictation_started(&mut s, 5);
+        set_test_listening(&mut s, true);
+        set_test_preview(&mut s, 5, "spoken");
+        key(&mut s, &KeyEvent { key: Key::Left, mods: rune::Mods::default() }, &mut tx);
+        assert_eq!(s.draft.text, "typed spoken");
+        assert!(!dictation_listening(&s));
+
+        dictation_started(&mut s, 5);
+        let generation = s.dictation_fx.generation;
+        s.dictation_fx.pending_final = Some(vec![1]);
+        s.voice.busy = true;
+        assert!(crate::app::on_key(&mut s, &KeyEvent { key: Key::Escape, mods: rune::Mods::default() }, &mut tx));
+        apply_final(&mut s, generation, Ok(partial("discarded")), &mut tx);
+        assert_eq!(s.draft.text, "typed spoken");
+        assert!(!s.voice.busy);
+        assert_nothing_drawn(&s, "pending final cancelled");
     }
 
     fn partial(text: &str) -> Value { json!({"text": text}) }
@@ -1447,7 +1507,7 @@ mod tests {
         assert_eq!(dictation_display(&s).text, "hello world");
         assert_eq!(s.draft.text, "", "a preview never enters the draft");
         s.voice.busy = true;
-        apply_final(&mut s, Ok(partial("hello world")), &mut tx);
+        apply_final(&mut s, generation, Ok(partial("hello world")), &mut tx);
         assert_eq!(s.draft.text, "hello world");
         assert!(!s.voice.busy);
         assert_nothing_drawn(&s, "after the final");
@@ -1494,7 +1554,7 @@ mod tests {
             dictation_started(&mut s, 0);
             let generation = s.dictation_fx.generation;
             apply_partial(&mut s, generation, Some(&partial("hello")));
-            apply_final(&mut s, answer, &mut tx);
+            apply_final(&mut s, generation, answer, &mut tx);
             assert_eq!(s.draft.text, "");
             assert_nothing_drawn(&s, "after a failed final");
         }
