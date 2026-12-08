@@ -1675,6 +1675,20 @@ fn read_numbered_line(line: &str) -> Option<(&str, &str)> {
     (!number.trim().is_empty() && number.trim().bytes().all(|b| b.is_ascii_digit())).then_some((number, body))
 }
 
+/// A tool header's summary with its `+N` count in the diff-add colour and `−N` in the diff-remove colour.
+fn summary_view(summary: &str, t: &Tokens) -> El {
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for word in summary.split(' ') {
+        let start = at;
+        at += word.len() + 1;
+        let count = |sign: &str| word.strip_prefix(sign).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        let color = if count("+") { Some(t.success) } else if count("−") { Some(t.error) } else { None };
+        if let Some(color) = color { spans.push(rune::Span::new(start, start + word.len()).color(color)); }
+    }
+    rune::rich(summary.to_owned(), spans).font(META).color(t.secondary)
+}
+
 #[cfg(test)]
 #[test]
 fn read_preview_recognizes_only_numbered_file_lines() {
@@ -1813,7 +1827,7 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
         .child(el().w(16.0).mr(4.0).center().child(mark))
         .child(text(rows::verb(tool.name)).font(BASE).color(t.secondary));
     if !arg.is_empty() { head = head.child(el().w(8.0)).child(text(arg).font(ARG).color(t.secondary).truncate_middle().shrink().min_w(0.0)); }
-    if !summary.is_empty() { head = head.child(el().w(8.0)).child(text(summary).font(META).color(t.secondary)); }
+    if !summary.is_empty() { head = head.child(el().w(8.0)).child(summary_view(&summary, t)); }
     head = head.child(el().grow(1.0));
     let (raw_key, all_key) = (format!("{}:raw", tool.key), format!("{}:all", tool.key));
     let raw = s.toggled.contains(&raw_key);
@@ -1922,7 +1936,7 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
 pub const SPLIT_MIN_WIDTH: f32 = 1100.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DiffItemKind { Hunk, Ctx, Add, Del }
+pub enum DiffItemKind { File, Hunk, Ctx, Add, Del }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffItem {
@@ -1934,6 +1948,7 @@ pub struct DiffItem {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SplitRow {
+    File { path: String, add: usize, del: usize },
     Hunk(String),
     Ctx { old_no: Option<usize>, new_no: Option<usize>, text: String },
     Pair { left: Option<DiffItem>, right: Option<DiffItem> },
@@ -1951,22 +1966,46 @@ fn parse_hunk_numbers(line: &str) -> (Option<usize>, Option<usize>) {
     (old_no, new_no)
 }
 
-/// Parse a unified diff (or synthesized diff) into numbered items, matching NSH `diffItems`.
+/// Added and removed lines of the file section that starts at `items[from]` (up to the next file header).
+fn section_counts(items: &[DiffItem], from: usize) -> (usize, usize) {
+    items[from + 1..].iter().take_while(|i| i.kind != DiffItemKind::File)
+        .fold((0, 0), |(a, d), i| match i.kind { DiffItemKind::Add => (a + 1, d), DiffItemKind::Del => (a, d + 1), _ => (a, d) })
+}
+
+/// Parse a unified diff (or synthesized diff) into numbered items, matching NSH `diffItems`. A multi-file diff
+/// (`diff --git` sections from Core's patch result, or an `apply_patch` text) gets one `File` item per file; the
+/// `*** Begin Patch` scaffolding is never a row.
 pub fn parse_diff_items(d: &str) -> Vec<DiffItem> {
     let mut out = Vec::new();
     let mut old_no: Option<usize> = None;
     let mut new_no: Option<usize> = None;
+    let mut in_hunk = false;
     let mut lines = d.lines().take(400).peekable();
     while let Some(line) = lines.next() {
         if line.contains("lines hidden") { continue; }
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let path = rest.rsplit_once(" b/").map_or(rest, |(_, p)| p);
+            out.push(DiffItem { kind: DiffItemKind::File, old_no: None, new_no: None, text: path.to_owned() });
+            (old_no, new_no, in_hunk) = (None, None, false);
+            continue;
+        }
+        if line.starts_with("*** ") {
+            if let Some(path) = ["*** Update File: ", "*** Add File: ", "*** Delete File: "].iter().find_map(|p| line.strip_prefix(p)) {
+                out.push(DiffItem { kind: DiffItemKind::File, old_no: None, new_no: None, text: path.trim().to_owned() });
+                (old_no, new_no, in_hunk) = (None, None, false);
+            }
+            continue;
+        }
         if line.starts_with("@@") {
             let (o, n) = parse_hunk_numbers(line);
             old_no = o;
             new_no = n;
+            in_hunk = true;
             out.push(DiffItem { kind: DiffItemKind::Hunk, old_no: None, new_no: None, text: line.to_owned() });
             continue;
         }
-        if line.starts_with("--- ") || line.starts_with("+++ ") || line.starts_with('\\') { continue; }
+        if (line.starts_with("--- ") || line.starts_with("+++ ")) && !in_hunk { continue; }
+        if line.starts_with('\\') { continue; }
         if line.starts_with("+ ") && out.is_empty() && lines.peek().is_some_and(|n| n.starts_with('+')) {
             // Synthesized write header (`+ path`): the row head already names the file.
             continue;
@@ -1994,6 +2033,11 @@ pub fn split_diff_rows(items: &[DiffItem]) -> Vec<SplitRow> {
     while i < items.len() {
         let it = &items[i];
         match it.kind {
+            DiffItemKind::File => {
+                let (add, del) = section_counts(items, i);
+                rows.push(SplitRow::File { path: it.text.clone(), add, del });
+                i += 1;
+            }
             DiffItemKind::Hunk => { rows.push(SplitRow::Hunk(it.text.clone())); i += 1; }
             DiffItemKind::Ctx => { rows.push(SplitRow::Ctx { old_no: it.old_no, new_no: it.new_no, text: it.text.clone() }); i += 1; }
             DiffItemKind::Del | DiffItemKind::Add => {
@@ -2015,26 +2059,61 @@ fn fmt_line_no(n: Option<usize>) -> String {
     n.map_or_else(String::new, |v| v.to_string())
 }
 
+/// One monospace cell's advance in points, from the active text system.
+fn mono_advance() -> f32 {
+    if let Some((advance, _, _)) = rune::text::ascii_metrics(MONO) {
+        let w = (b'0'..=b'9').map(|b| advance[(b - 0x20) as usize]).fold(0.0_f32, f32::max);
+        if w.is_finite() && w > 0.0 { return w; }
+    }
+    0.6 * MONO.size
+}
+
+/// A diff code line's leading spaces become left padding, so every wrapped row, continuation
+/// included, starts where the code begins (the TUI's `wrap_code`). An indent at least half the
+/// available width is dropped: the code would have no room, and the TUI wraps from column 0.
+fn hang_indent(line: &str, avail: f32) -> (f32, &str) {
+    let body = line.trim_start_matches(' ');
+    let indent = line.len() - body.len();
+    let pad = indent as f32 * mono_advance();
+    if indent == 0 || pad * 2.0 >= avail { (0.0, line) } else { (pad, body) }
+}
+
 pub fn diff_items_view(items: &[DiffItem], window_w: f32, t: &Tokens) -> El {
     let split = window_w >= SPLIT_MIN_WIDTH;
     let surface = t.panel.mix(t.canvas, 0.5);
     let mut c = col().w_full().radius(4.0).clip_rounded(4.0).fill(surface).py(4.0);
+    let many_files = items.iter().filter(|i| i.kind == DiffItemKind::File).count() > 1;
+    let file_row = |path: String, add: usize, del: usize, first: bool| {
+        row().w_full().min_h(if first { 24.0 } else { 30.0 }).px(12.0).gap(8.0).center_y().pb(2.0)
+            .child(text(path).font(ARG).color(t.secondary).truncate_middle().shrink().min_w(0.0))
+            .child(text(format!("+{add}")).font(META).color(t.success))
+            .child(text(format!("−{del}")).font(META).color(t.error))
+    };
     let hunk_row = |label: String| {
         row().w_full().min_h(22.0).px(12.0).center_y()
             .child(text(format!("⋯ {label}")).font(META).color(t.muted).truncate())
     };
+    let side_avail = ((window_w - 1.0) / 2.0 - 58.0).max(1.0);
+    let unified_avail = (window_w - 114.0).max(1.0);
     if split {
         let rows = split_diff_rows(items);
         let cell = |num: String, body: String, tint: rune::Color, num_color: rune::Color| {
+            let body = body.replace('\t', "    ");
+            let (pad, body) = hang_indent(&body, side_avail);
             row().grow(1.0).shrink().min_w(0.0).min_h(20.0).self_stretch().fill(tint).items_start()
                 .child(text(num).font(MONO).color(num_color).w(44.0).pr(8.0).align(rune::Align::End))
-                .child(text(body).font(MONO).color(t.text).pl(6.0).pr(8.0).wrap().grow(1.0).shrink().min_w(0.0))
+                .child(text(body.to_owned()).font(MONO).color(t.text).pl(6.0 + pad).pr(8.0).wrap_anywhere().grow(1.0).shrink().min_w(0.0))
         };
         let empty = || {
             el().grow(1.0).shrink().min_w(0.0).min_h(20.0).self_stretch().fill(t.border.alpha(0.08))
         };
+        let mut files_seen = 0;
         for (index, r) in rows.into_iter().enumerate() {
             match r {
+                SplitRow::File { path, add, del } => {
+                    if many_files { c = c.child(file_row(path, add, del, files_seen == 0)); }
+                    files_seen += 1;
+                }
                 SplitRow::Hunk(h) => { c = c.child(hunk_row(h)); }
                 SplitRow::Ctx { old_no, new_no, text: body } => {
                     c = c.child(row().w_full().min_h(20.0)
@@ -2059,7 +2138,13 @@ pub fn diff_items_view(items: &[DiffItem], window_w: f32, t: &Tokens) -> El {
             }
         }
     } else {
-        for it in items {
+        let mut files_seen = 0;
+        for (index, it) in items.iter().enumerate() {
+            if it.kind == DiffItemKind::File {
+                if many_files { let (add, del) = section_counts(items, index); c = c.child(file_row(it.text.clone(), add, del, files_seen == 0)); }
+                files_seen += 1;
+                continue;
+            }
             if it.kind == DiffItemKind::Hunk {
                 c = c.child(hunk_row(it.text.clone()));
                 continue;
@@ -2068,13 +2153,15 @@ pub fn diff_items_view(items: &[DiffItem], window_w: f32, t: &Tokens) -> El {
                 DiffItemKind::Add => (t.add_bg, "+", t.success, t.text, None, it.new_no),
                 DiffItemKind::Del => (t.del_bg, "-", t.error, t.text, it.old_no, None),
                 DiffItemKind::Ctx => (surface, " ", t.muted, t.secondary, it.old_no, it.new_no),
-                DiffItemKind::Hunk => unreachable!(),
+                DiffItemKind::Hunk | DiffItemKind::File => unreachable!(),
             };
+            let body = it.text.replace('\t', "    ");
+            let (pad, body) = hang_indent(&body, unified_avail);
             c = c.child(row().w_full().min_h(20.0).fill(tint).items_start()
                 .child(text(fmt_line_no(old_no)).font(MONO).color(t.muted).w(44.0).pr(8.0).align(rune::Align::End))
                 .child(text(fmt_line_no(new_no)).font(MONO).color(t.muted).w(44.0).pr(8.0).align(rune::Align::End))
                 .child(text(sign).font(MONO).color(sign_color).w(18.0).center())
-                .child(text(it.text.clone()).font(MONO).color(text_color).pr(8.0).wrap().grow(1.0).shrink().min_w(0.0)));
+                .child(text(body.to_owned()).font(MONO).color(text_color).pl(pad).pr(8.0).wrap_anywhere().grow(1.0).shrink().min_w(0.0)));
         }
     }
     c
@@ -2088,6 +2175,100 @@ fn diff_view(d: &str, window_w: f32, t: &Tokens) -> El {
 #[cfg(test)]
 mod diff_layout_tests {
     use super::*;
+
+    /// Generated by Nexus Core's patch tool (`_file_diff`: one unified diff per file with real `@@`
+    /// ranges and `diff --git` headers) on 2026-12-08: add, update with a long indented line,
+    /// rename and delete.
+    const CORE_DIFF: &str = "diff --git a/new.txt b/new.txt
+--- /dev/null
++++ b/new.txt
+@@ -0,0 +1,2 @@
++hello
++world
+diff --git a/keep.py b/keep.py
+--- a/keep.py
++++ b/keep.py
+@@ -10,5 +10,5 @@
+ line 10
+ line 11
+ line 12
+-    def deep(self):
+-        return some.long.call(argument_one, argument_two, argument_three, argument_four, argument_five, argument_six)
++    def deep(self, extra):
++        return some.other.long.call(argument_one, argument_two, argument_three, argument_four, argument_five, argument_six, argument_seven)
+diff --git a/old.txt b/moved.txt
+--- a/old.txt
++++ b/moved.txt
+@@ -1,2 +1,2 @@
+ a
+-b
++c
+diff --git a/gone.txt b/gone.txt
+--- a/gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-x
+";
+    const PATCH_TEXT: &str = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-old a\n+new a\n*** Add File: src/c.rs\n+fresh\n*** End Patch";
+
+    #[test]
+    fn a_multi_file_diff_has_file_sections_and_no_patch_scaffolding() {
+        let items = parse_diff_items(CORE_DIFF);
+        let files: Vec<&str> = items.iter().filter(|i| i.kind == DiffItemKind::File).map(|i| i.text.as_str()).collect();
+        assert_eq!(files, ["new.txt", "keep.py", "moved.txt", "gone.txt"]);
+        assert!(!items.iter().any(|i| i.text.contains("***") || i.text.contains("diff --git") || i.text.starts_with("--- ") || i.text.starts_with("+++ ")));
+        assert_eq!(items.iter().find(|i| i.text == "hello").unwrap().new_no, Some(1));
+        assert_eq!(items.iter().find(|i| i.text == "world").unwrap().new_no, Some(2));
+        assert_eq!(items.iter().find(|i| i.text == "line 10").unwrap().new_no, Some(10));
+        assert_eq!(items.iter().find(|i| i.text.trim_start() == "def deep(self, extra):").unwrap().new_no, Some(13));
+        assert_eq!(items.iter().find(|i| i.text.trim_start().starts_with("return some.other.long")).unwrap().new_no, Some(14));
+        assert_eq!(items.iter().find(|i| i.text.trim_start() == "def deep(self):").unwrap().old_no, Some(13));
+        assert_eq!(items.iter().find(|i| i.text == "c").unwrap().new_no, Some(2));
+        let rows = split_diff_rows(&items);
+        let files: Vec<&SplitRow> = rows.iter().filter(|r| matches!(r, SplitRow::File { .. })).collect();
+        for (index, (path, add, del)) in [("new.txt", 2, 0), ("keep.py", 2, 2), ("moved.txt", 1, 1), ("gone.txt", 0, 1)].into_iter().enumerate() {
+            assert!(matches!(files[index], SplitRow::File { path: p, add: a, del: d } if p == path && *a == add && *d == del), "{:?}", files[index]);
+        }
+
+        let items = parse_diff_items(PATCH_TEXT);
+        assert!(items.iter().all(|i| !i.text.contains("***")), "scaffolding rows: {items:?}");
+        let files: Vec<&str> = items.iter().filter(|i| i.kind == DiffItemKind::File).map(|i| i.text.as_str()).collect();
+        assert_eq!(files, ["src/a.rs", "src/c.rs"]);
+    }
+
+    #[test]
+    fn header_looking_changed_lines_stay_content_inside_a_hunk() {
+        let items = parse_diff_items("@@ -1 +1 @@\n--- x\n+++ y");
+        assert!(matches!(&items[1], DiffItem { kind: DiffItemKind::Del, text, .. } if text == "-- x"));
+        assert!(matches!(&items[2], DiffItem { kind: DiffItemKind::Add, text, .. } if text == "++ y"));
+    }
+
+    #[test]
+    fn wrapped_diff_lines_hang_under_their_indent() {
+        assert_eq!(hang_indent("    x", 1000.0).1, "x");
+        assert!(hang_indent("    x", 1000.0).0 > 0.0);
+        let deep = format!("{}{}", " ".repeat(300), "x");
+        assert_eq!(hang_indent(&deep, 200.0), (0.0, deep.as_str()), "an indent of half the width is dropped");
+
+        fn view<const W: usize>(_: &State, _: &mut rune::Cx<State>) -> El {
+            let long = format!("        ALPHA beta gamma {}", "delta ".repeat(40));
+            let items = parse_diff_items(&format!("@@ -1 +1 @@\n-{long}\n+{long}"));
+            col().w(W as f32).child(diff_items_view(&items, W as f32, crate::theme::tokens(false)).key("diff"))
+        }
+        for (width, gutter, render) in [(1200.0_f32, 44.0_f32, view::<1200> as fn(&State, &mut rune::Cx<State>) -> El), (800.0, 106.0, view::<800>)] {
+            let app = rune::App::new(rune::AppSpec::new("Test", (width, 600.0), || unreachable!(), |_, _| rune::el()));
+            let state = State::new(app.handle());
+            let mut rt = rune::Runtime::new(state, render, (width, 600.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let diff = elements.iter().find(|e| e.key.as_deref() == Some("diff")).unwrap().rect;
+            let body = elements.iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("ALPHA"))).unwrap();
+            assert!(body.rect[3] > 40.0, "the long line wraps at {width}: {:?}", body.rect);
+            assert!(body.rect[0] >= diff[0] + gutter, "wrapped text starts left of the text column at {width}: {:?} vs {diff:?}", body.rect);
+            let pad = body.inset[0] - if width >= SPLIT_MIN_WIDTH { 6.0 } else { 0.0 };
+            assert!((pad - 8.0 * mono_advance()).abs() < 0.5, "8 spaces of indent is padding at {width}: {pad} {:?}", body.inset);
+        }
+    }
 
     #[test]
     fn paired_cells_stretch_to_the_wrapped_height() {
