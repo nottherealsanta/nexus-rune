@@ -2750,9 +2750,9 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     } else {
         let can = crate::compose::can_send(s);
         el().key("send").size(30.0, 30.0).radius(8.0).center().role("button").label("Send message").disabled(!can)
-            .fill(if can { strong } else { quiet })
+            .fill(if can && focused { strong } else { quiet })
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-            .child(glyph(&ic::ARROW_UP, 15.0, ink(t.text)))
+            .child(glyph(&ic::ARROW_UP, 15.0, if focused { t.text } else { t.secondary }))
             .on_press_tx(app::send_prompt)
     };
     controls = controls.child(send);

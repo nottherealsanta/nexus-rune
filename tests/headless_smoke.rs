@@ -2520,8 +2520,18 @@ fn sidebar_focus_visuals() {
             .collect()
     };
     let unfocused = card_colours(&r);
+    assert!(unfocused.iter().any(|(_, c)| c == "#a4a9aeff"), "the send arrow is text.secondary: {unfocused:?}");
     assert!(unfocused.iter().any(|(t, _)| t == "Build") && unfocused.iter().any(|(t, _)| t.contains("GPT-6 Luna")), "control row missing: {unfocused:?}");
-    assert!(unfocused.iter().all(|(_, c)| c == "#868c93ff"), "unfocused card has non-muted foregrounds: {unfocused:?}");
+    // Every foreground is muted, except the send arrow, which is text.secondary so it stays readable on its fill.
+    assert!(unfocused.iter().filter(|(_, c)| c != "#a4a9aeff").all(|(_, c)| c == "#868c93ff"), "unfocused card has non-muted foregrounds: {unfocused:?}");
+    // A draft with the composer unfocused keeps the quiet send fill (the muted arrow would vanish on the strong one), in both themes.
+    let quiet_fill = element(&run_client("focus-send-empty", "1200x800", Some("s1"), None, "2.5"), "send")["fill"].clone();
+    let draft_unfocused = r#"[{"t":1.2,"type":"type","text":"A draft"},{"t":1.8,"type":"key","name":"0","cmd":true}]"#;
+    let dark = run_client("focus-send-draft", "1200x800", Some("s1"), Some(draft_unfocused), "2.8");
+    assert_eq!(element(&dark, "send")["fill"], quiet_fill, "unfocused send keeps the quiet fill");
+    let light = run_client("focus-send-draft-light", "1200x800", Some("s1"), Some(draft_unfocused), "2.8");
+    let quiet_light = element(&run_client("focus-send-empty-light", "1200x800", Some("s1"), None, "2.5"), "send")["fill"].clone();
+    assert_eq!(element(&light, "send")["fill"], quiet_light, "light: unfocused send keeps the quiet fill");
     let r = run_client("focus-composer-controls", "1200x800", Some("s1"), None, "2.5");
     let focused = card_colours(&r);
     assert!(focused.iter().any(|(t, c)| t == "Build" && c != "#868c93ff"), "focused agent keeps its colour: {focused:?}");
@@ -2538,7 +2548,7 @@ fn sidebar_focus_visuals() {
     }
     let r = run_client("focus-images-dim", "1200x800", Some("s1"), Some(r#"[{"t":1.2,"type":"key","name":"0","cmd":true}]"#), "2.5");
     assert!(r.elements.iter().any(|e| e["key"].as_str().is_some_and(|k| k.starts_with("thumb-")) && e["opacity"].as_f64().is_some_and(|o| o < 1.0)), "thumbnails fade when unfocused");
-    assert!(card_colours(&r).iter().all(|(_, c)| c == "#868c93ff"), "unfocused image strip: {:?}", card_colours(&r));
+    assert!(card_colours(&r).iter().filter(|(_, c)| c != "#a4a9aeff").all(|(_, c)| c == "#868c93ff"), "unfocused image strip: {:?}", card_colours(&r));
 }
 
 #[test]
