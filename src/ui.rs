@@ -2128,6 +2128,69 @@ mod diff_layout_tests {
     }
 }
 
+#[cfg(test)]
+mod completion_motion_tests {
+    use super::*;
+
+    struct S { show: bool, reduced: bool }
+
+    fn runtime(reduced: bool) -> rune::Runtime<S> {
+        let state = S { show: false, reduced };
+        let render = |s: &S, _: &mut rune::Cx<S>| {
+            let mut c = col().w(400.0).gap(10.0);
+            if s.show {
+                c = c.child(completion_popup(
+                    col().key("popup").w_full().h(120.0).fill(rune::Color::BLACK),
+                    "popup-band", 10.0, s.reduced));
+            }
+            c.child(el().key("composer-card").w_full().h(80.0).fill(rune::Color::WHITE).paint_order(1))
+        };
+        rune::Runtime::new(state, render, (400.0, 400.0), rune::Env::new(false, 1.0))
+    }
+
+    fn rect(rt: &rune::Runtime<S>, key: &str) -> [f32; 4] {
+        rt.presented(key).unwrap_or_else(|| panic!("{key} missing")).0
+    }
+
+    #[test]
+    fn it_slides_up_from_the_band_and_lands_within_120ms() {
+        let mut rt = runtime(false);
+        rt.frame(0.0);
+        rt.update(|s, tx| { s.show = true; tx.animated(); });
+        rt.frame(0.0);
+        let band = rect(&rt, "popup-band");
+        let start = rect(&rt, "popup");
+        assert!(start[1] >= band[1] + band[3] - 0.5, "starts below the band: {start:?} vs {band:?}");
+        let mut seen_mid = false;
+        let mut t = 0.0;
+        while t < 0.11 {
+            rt.frame(0.016);
+            t += 0.016;
+            let p = rect(&rt, "popup");
+            if p[1] < band[1] + band[3] - 1.0 && p[1] > band[1] + 1.0 { seen_mid = true; }
+            assert!(p[1] >= band[1] - 0.5, "the list never rises above its band: {p:?} vs {band:?}");
+        }
+        assert!(seen_mid, "no frame showed the list emerging through the band");
+        let end = rect(&rt, "popup");
+        assert!((end[1] - band[1]).abs() < 1.0, "the list did not land at the band top: {end:?} vs {band:?}");
+        // The composer's own layout spring settles later than the list's slide; at rest they clear.
+        rt.frame(0.4);
+        let composer = rect(&rt, "composer-card");
+        assert!(end[1] + end[3] <= composer[1] + 0.5, "the list overlaps the composer: {end:?} vs {composer:?}");
+    }
+
+    #[test]
+    fn reduced_motion_shows_it_at_rest_without_a_slide() {
+        let mut rt = runtime(true);
+        rt.frame(0.0);
+        rt.update(|s, tx| { s.show = true; tx.animated(); });
+        rt.frame(0.0);
+        let band = rect(&rt, "popup-band");
+        let popup = rect(&rt, "popup");
+        assert!((popup[1] - band[1]).abs() < 0.5, "reduced motion slid the list: {popup:?} vs {band:?}");
+    }
+}
+
 // ------------------------------------------------------------------------------------- composer dock
 
 /// Approvals, questions and the composer: everything the user answers, in one place at the bottom.
@@ -2145,12 +2208,30 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { waiting = waiting.child(question_card(s, q, id, k, t)); any = true; }
         if any { c = c.child(waiting); }
     }
-    if let Some(p) = crate::pickers::picker_view(s, k, t) { c = c.child(p.key("picker")); }
-    if let Some(p) = crate::compose::mention_view(s, t) { c = c.child(p.key("mention-card")); }
-    if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(p.key("slash")); }
-    if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p.key("pending")); }
-    c = c.child(composer(s, id.as_deref(), t, dark, k, layer).key("composer-card"));
+    // Composer-anchored popups ride a clipped band whose bottom edge is the composer's top:
+    // they enter from below it, behind the opaque composer card, and never draw over it.
+    let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
+    if let Some(p) = crate::pickers::picker_view(s, k, t) { c = c.child(completion_popup(p, "picker", 10.0, reduced)); }
+    if let Some(p) = crate::compose::mention_view(s, t) { c = c.child(completion_popup(p, "mention-card", 10.0, reduced)); }
+    if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(completion_popup(p, "slash", 10.0, reduced)); }
+    if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(completion_popup(p, "pending", 10.0, reduced)); }
+    c = c.child(composer(s, id.as_deref(), t, dark, k, layer).key("composer-card").paint_order(1));
     col().w_full().items_center().px(32.0).pb(0.0).pt(8.0).child(c)
+}
+
+/// A completion popup's clipped band: it keeps the list's gap below it, so the mask edge sits on
+/// the composer's top edge. The list starts one gap lower than its own height and slides up
+/// through the band in 100 ms; the composer paints over anything still below the edge. Closing
+/// removes the band immediately, and Reduce Motion shows and hides the list without the slide.
+pub(crate) fn completion_popup(p: El, key: &str, gap: f32, reduced: bool) -> El {
+    let wrap = col().key(key).w_full().pb(gap).mb(-gap).clip_rounded(0.0)
+        .instant_changes().transition(Transition::none());
+    let p = p.animated_changes().paint_order(-1);
+    if reduced { return wrap.child(p.transition(Transition::none())); }
+    let ease = Easing::cubic(0.23, 1.0, 0.32, 1.0);
+    let slide = Transition::move_edge(rune::Edge::Bottom).combined(Transition::offset(0.0, gap));
+    wrap.child(p.transition(slide)
+        .transition_motion(Curve::tween(0.10, ease), Curve::tween(0.09, ease)))
 }
 
 fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {

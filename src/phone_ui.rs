@@ -711,11 +711,12 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { c = c.child(question_card(s, q, id, k, t)); }
     }
     if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
-    if let Some(p) = crate::pickers::picker_view(s, k, t) { c = c.child(p.key("picker")); }
-    if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(p.key("slash")); }
-    if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p.key("pending")); }
+    let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
+    if let Some(p) = crate::pickers::picker_view(s, k, t) { c = c.child(crate::ui::completion_popup(p, "picker", 8.0, reduced)); }
+    if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(crate::ui::completion_popup(p, "slash", 8.0, reduced)); }
+    if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(crate::ui::completion_popup(p, "pending", 8.0, reduced)); }
     if s.phone.send_choice { c = c.child(send_choice(t)); }
-    c.child(composer(s, id.as_deref(), t, dark).key("composer-card"))
+    c.child(composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1))
 }
 
 fn pill(key: &str, label: &str, fill: rune::Color, fg: rune::Color, weight: f32) -> El {

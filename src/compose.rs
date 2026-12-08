@@ -834,7 +834,7 @@ fn mention_ask(s: &mut State, query: &str, limit: u32, prefix: Option<String>) {
     let mut path = format!("/api/project/{}/files/search?q={}&limit={limit}&directories=1",
         crate::panes::encode(&project), crate::panes::encode(query));
     if let Some(sid) = sid { path.push_str(&format!("&session={}", crate::panes::encode(&sid))); }
-    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
+    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, tx| {
         let Some(m) = s.mention.as_mut().filter(|m| m.scope == scope) else { return };
         m.asking.remove(&key);
         if let Ok(v) = r {
@@ -850,6 +850,9 @@ fn mention_ask(s: &mut State, query: &str, limit: u32, prefix: Option<String>) {
             }
         }
         recompute_mention(s);
+        // The rows arrive from Core, not from a key or click, so the commit would otherwise land
+        // the menu whole. Let the list mount with its slide-up entrance.
+        if s.mention.as_ref().is_some_and(|m| !m.rows.is_empty()) { tx.animated(); }
     });
 }
 
@@ -922,6 +925,9 @@ fn mention_key(s: &mut State, ev: &KeyEvent) -> bool {
 
 pub fn mention_view(s: &State, t: &Tokens) -> Option<El> {
     let m = s.mention.as_ref()?;
+    // Mount the menu only once it has rows: a header-only list would slide in at 32 px and then
+    // grow, so the full menu would pop into place instead of sliding up from behind the composer.
+    if m.rows.is_empty() { return None; }
     let idx = m.idx.min(m.rows.len().saturating_sub(1));
     let first = idx.saturating_sub(7);
     let mut list = col().key("mention").w_full().py(4.0).px(4.0).radius(4.0).fill(t.raised)
