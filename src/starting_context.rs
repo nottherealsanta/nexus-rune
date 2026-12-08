@@ -139,7 +139,7 @@ fn grid(sec: &CtxSection, width: f32, read_only: bool, t: &Tokens) -> El {
     grid
 }
 
-fn card(s: &State, secs: &[CtxSection], total: u64, window: u64, read_only: bool, scope: &str, t: &Tokens) -> El {
+fn card(s: &State, secs: &[CtxSection], total: u64, window: u64, read_only: bool, scope: &str, draft: Option<&Value>, t: &Tokens) -> El {
     let width = s.context_widths.get(scope).copied().unwrap_or(600.0);
     let scope = scope.to_owned();
     let mut c = col().w_full().px(16.0).pt(4.0).pb(8.0).gap(2.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border.alpha(0.5))
@@ -155,6 +155,29 @@ fn card(s: &State, secs: &[CtxSection], total: u64, window: u64, read_only: bool
             c = c.child(grid(sec, width - 32.0, read_only, t));
         }
         if open { c = c.child(section_body(s, sec, "ctx", true, read_only, t)); }
+    }
+    if let Some(a) = draft.filter(|a| a["worktree"]["available"] == true) {
+        let on = s.draft_ctx.worktree;
+        let mut toggle = row().key("context-worktree-toggle").min_h(24.0).gap(6.0).center_y().radius(3.0)
+            .hover_fill(t.hover).role("switch").label(format!("Worktree {}", if on { "on" } else { "off" }))
+            .child(text("Worktree").font(BASE_MED).color(t.secondary))
+            .child(text(if on { "●" } else { "○" }).font(BASE).color(t.muted));
+        if on {
+            if let Some(n) = a["parts"]["worktree"].as_u64() { toggle = toggle.child(text(format!("~{}", crate::pickers::ctx_tokens(n))).font(BASE).color(t.secondary)); }
+        }
+        let toggle = toggle.on_press(|s: &mut State| { s.draft_ctx.worktree = !s.draft_ctx.worktree; s.model.bump(); crate::draft_context::ensure(s); });
+        let mut worktree = row().w_full().gap(8.0).center_y().child(toggle);
+        if let Some(notice) = a["worktree"]["notice"].as_str() {
+            let notice = notice.to_owned();
+            let open = s.is_open("draft:worktree-info", false);
+            worktree = worktree.child(el().key("context-worktree-info").min_h(24.0).px(4.0).center()
+                .role("button").label("Worktree details").hover_fill(t.hover)
+                .child(text("›").font(BASE).color(t.muted))
+                .on_press(|s: &mut State| s.toggle("draft:worktree-info")));
+            c = c.child(worktree);
+            if open { c = c.child(text(format!("Turning this on asks the agent to start in a new worktree. Nexus adds this notice to the context before your first message:\n\n{notice}")).font(BASE).color(t.secondary).wrap()); }
+        } else { c = c.child(worktree); }
+        c = c.child(el().h(8.0));
     }
     let mut row = row().key("total").gap(8.0).center_y()
         .child(text("total").font(BASE_MED).color(t.secondary))
@@ -207,7 +230,7 @@ pub fn starting_card(s: &State, session_id: &str, st: &Value, window: u64, t: &T
     if st.get("origin").and_then(Value::as_str) == Some("reconstructed") {
         c = c.child(text("reconstructed").font(BASE).color(t.warning).key("recon"));
     }
-    c = c.child(card(s, &secs, total, window, true, session_id, t));
+    c = c.child(card(s, &secs, total, window, true, session_id, None, t));
     if let Some((text_body, warning)) = session.and_then(worktree_status) {
         c = c.child(text(text_body).font(BASE).color(if warning { t.warning } else { t.muted }).key("context-worktree-status"));
     }
@@ -227,13 +250,6 @@ pub fn worktree_status(session: &Session) -> Option<(String, bool)> {
     }
 }
 
-fn switch(on: bool, locked: bool, t: &Tokens) -> El {
-    let knob = el().size(12.0, 12.0).radius(6.0).fill(if on { t.on_accent } else { t.muted });
-    let r = row().w(28.0).h(16.0).px(2.0).center_y().radius(8.0).fill(if on { t.accent } else { t.panel }).border(1.0, if on { t.accent } else { t.border_strong });
-    let r = if on { r.justify_end() } else { r };
-    r.opacity(if locked { 0.45 } else { 1.0 }).child(knob)
-}
-
 /// The new-session preview card at the top of the empty state.
 pub fn draft_card(s: &State, t: &Tokens) -> El {
     let dc = &s.draft_ctx;
@@ -245,25 +261,7 @@ pub fn draft_card(s: &State, t: &Tokens) -> El {
     let project = s.project.clone().unwrap_or_default();
     let (secs, used) = draft_sections(a, &dc.disabled, &project);
     let window = a.get("window").and_then(Value::as_u64).unwrap_or(0);
-    c = c.child(card(s, &secs, used, window, false, "draft", t));
-    if a["worktree"]["available"] == true {
-        let on = dc.worktree;
-        let mut r = row().key("context-worktree-toggle").w_full().min_h(24.0).gap(8.0).center_y().radius(3.0)
-            .hover_fill(t.hover).role("switch").label(format!("Worktree {}", if on { "on" } else { "off" }))
-            .child(switch(on, false, t)).child(text("Worktree").font(BASE_MED).color(t.secondary));
-        if on {
-            if let Some(n) = a["parts"]["worktree"].as_u64() { r = r.child(text(format!("~{}", crate::pickers::ctx_tokens(n))).font(BASE).color(t.secondary)); }
-        }
-        c = c.child(r.on_press(|s: &mut State| { s.draft_ctx.worktree = !s.draft_ctx.worktree; s.model.bump(); crate::draft_context::ensure(s); }));
-        if let Some(notice) = a["worktree"]["notice"].as_str() {
-            let notice = notice.to_owned();
-            let open = s.is_open("draft:worktree-info", false);
-            c = c.child(row().key("context-worktree-info").role("button").label("Worktree details").hover_fill(t.hover)
-                .child(text("Worktree details").font(BASE).color(t.muted))
-                .on_press(|s: &mut State| s.toggle("draft:worktree-info")));
-            if open { c = c.child(text(format!("Turning this on asks the agent to start in a new worktree. Nexus adds this notice to the context before your first message:\n\n{notice}")).font(BASE).color(t.secondary).wrap()); }
-        }
-    }
+    c = c.child(card(s, &secs, used, window, false, "draft", Some(a), t));
     c
 }
 

@@ -2919,10 +2919,21 @@ fn switching_a_tool_in_the_draft_asks_core_again_and_shows_it_off() {
 }
 
 #[test]
+fn draft_worktree_is_between_mcp_and_total() {
+    let r = run_client("ctx-worktree-visual-light", "1440x900", None, Some(r#"[{"t":1.2,"type":"key","name":"n","cmd":true}]"#), "4");
+    assert!(rect(&r, "ctx:mcp")[1] < rect(&r, "context-worktree-toggle")[1]);
+    assert!(rect(&r, "context-worktree-toggle")[1] < rect(&r, "total")[1]);
+    assert!(r.texts().contains(&"Worktree") && r.texts().contains(&"○") && r.texts().contains(&"›"));
+    assert_eq!(element(&r, "context-worktree-toggle")["label"], "Worktree off");
+    assert!(r.keyed("context-worktree-info"));
+}
+
+#[test]
 fn draft_worktree_switch_replans_context() {
     let script = r#"[{"t":1.2,"type":"key","name":"n","cmd":true},{"t":2.4,"type":"tap","key":"context-worktree-toggle"}]"#;
     let r = run_client("ctx-worktree", "1200x800", None, Some(script), "4.5");
     assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Worktree on")));
+    assert!(r.texts().contains(&"●") && r.texts().contains(&"~40"));
     assert!(r.log.iter().filter(|l| *l == "POST /api/draft/context").count() >= 2);
 }
 
