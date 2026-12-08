@@ -117,6 +117,13 @@ pub fn dictation_test_fixture(s: &mut State) {
 
 pub fn dictation_listening(s: &State) -> bool { s.dictation_fx.listening }
 
+/// Test seam: drive the listening state without a microphone.
+#[cfg(test)]
+pub(crate) fn set_test_listening(s: &mut State, on: bool) {
+    s.dictation_fx.listening = on;
+    s.dictation_fx.fixture_listening = on;
+}
+
 /// Recording began at `anchor`: previews and the final transcript land there.
 pub fn dictation_started(s: &mut State, anchor: usize) {
     let fx = &mut s.dictation_fx;
@@ -263,8 +270,8 @@ pub fn dictation_status(s: &State, t: &Tokens) -> Option<El> {
         crate::voice::DictationPhase::Consent => ("dictation-consent", "Speech model download consent is required."),
         _ => return None,
     };
-    Some(row().key("dictation-status").w_full().pb(4.0)
-        .child(text(msg).font(crate::ui::BASE).color(t.muted).key(key)))
+    Some(text(msg).font(crate::ui::BASE).color(t.muted).key(key).truncate()
+        .pin(Some(20.0), Some(16.0), Some(20.0), None))
 }
 
 /// Static placeholder while listening before the first preview arrives.
@@ -277,6 +284,36 @@ pub fn dictation_field(s: &State, t: &Tokens) -> Option<El> {
 
 fn show_dictation_field(listening: bool, finalizing: bool, preview: Option<&str>) -> bool {
     listening && !finalizing && preview.is_none_or(|text| text.trim().is_empty())
+}
+
+/// Stop dictation because the user typed into the composer: keep the draft and whatever was already
+/// transcribed, and let a final transcript land at its anchor.
+pub fn stop_dictation(s: &mut State) {
+    if s.voice.recording.is_some() {
+        dictation_stopped(s);
+    } else {
+        s.dictation_fx = DictationFx::default();
+    }
+}
+
+/// Typing takes over: a partial transcript is committed where it was shown, then the capture is
+/// cancelled so a late final cannot duplicate it. Without a preview the final transcript is kept.
+fn stop_dictation_for_typing(s: &mut State) {
+    let preview = s.dictation_fx.preview.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+    if let Some(text) = preview {
+        insert_transcript(s, &text);
+        crate::voice::cancel_dictation(s);
+        s.dictation_fx = DictationFx::default();
+    } else {
+        stop_dictation(s);
+    }
+}
+
+/// A keystroke that edits the draft, so dictation gives way to typing.
+fn typing_starts_dictation(s: &State, ev: &KeyEvent) -> bool {
+    if s.voice.recording.is_none() && !s.dictation_fx.listening { return false; }
+    if ev.mods.ctrl || ev.mods.cmd { return false; }
+    matches!(&ev.key, Key::Text(t) if !t.is_empty()) || matches!(&ev.key, Key::Backspace | Key::Delete)
 }
 
 #[derive(Clone, Debug)]
@@ -410,6 +447,7 @@ pub fn remove_image(s: &mut State, id: &str) {
 
 /// A paste into the composer: an image becomes an attachment, a long text a marker.
 pub fn on_paste(s: &mut State, c: &ClipboardContent, _tx: &mut Tx) -> bool {
+    if s.voice.recording.is_some() || s.dictation_fx.listening { stop_dictation_for_typing(s); }
     if c.is_empty() {
         s.notice = Some("The clipboard is empty".into());
         return true;
@@ -622,6 +660,7 @@ pub fn recall_step(entries: &[String], current: &str, recall: &mut Option<Recall
 /// the pending stack or prompt history.
 pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if commands::dispatch_context_key(s, "composer", ev, tx) { return true; }
+    if typing_starts_dictation(s, ev) { stop_dictation_for_typing(s); }
     if commands::chord_matches("ctrl+r", ev) { open_history(s, tx); return true; }
     let busy = s.model.selected().is_some_and(|id| s.model.busy(id));
     if mention_key(s, ev) { return true; }
@@ -1286,6 +1325,40 @@ pub fn attachments(s: &State, t: &Tokens) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_stops_dictation_and_keeps_the_draft() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.dictation_fx.fixture_listening = true;
+        s.dictation_fx.listening = true;
+        s.draft = TextEdit::new("already here");
+        let mut tx = Tx::default();
+        let text = KeyEvent { key: Key::Text("a".into()), mods: rune::Mods::default() };
+        assert!(!key(&mut s, &text, &mut tx), "the text area still receives the keystroke");
+        assert!(!dictation_listening(&s), "typing stops dictation");
+        assert_eq!(s.draft.text, "already here", "the transcribed draft is kept");
+
+        s.dictation_fx.fixture_listening = true;
+        s.dictation_fx.listening = true;
+        let left = KeyEvent { key: Key::Left, mods: rune::Mods::default() };
+        key(&mut s, &left, &mut tx);
+        assert!(dictation_listening(&s), "navigation does not stop dictation");
+        let backspace = KeyEvent { key: Key::Backspace, mods: rune::Mods::default() };
+        key(&mut s, &backspace, &mut tx);
+        assert!(!dictation_listening(&s), "editing the draft stops dictation");
+
+        // A partial transcript is committed where it was shown, then the capture is cancelled.
+        s.draft = TextEdit::new("already here");
+        s.dictation_fx.fixture_listening = true;
+        s.dictation_fx.listening = true;
+        s.dictation_fx.anchor = Some(s.draft.text.len());
+        s.dictation_fx.preview = Some("spoken words".into());
+        let typed = KeyEvent { key: Key::Text("x".into()), mods: rune::Mods::default() };
+        key(&mut s, &typed, &mut tx);
+        assert_eq!(s.draft.text, "already here spoken words", "the preview is kept");
+        assert!(!dictation_listening(&s));
+    }
 
     #[test]
     fn dictation_field_only_shows_before_live_text_and_finalization() {

@@ -2218,7 +2218,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         controls = controls.child(meter);
     }
     // Dictation: press to record, press again to stop and insert the transcript.
-    let recording = s.voice.recording.is_some();
+    let recording = s.voice.recording.is_some() || crate::compose::dictation_listening(s);
     let (mic_label, mic_color) = if recording { ("Stop dictation and insert", t.accent) } else { ("Dictate into composer", t.secondary) };
     controls = controls.child(el().key("mic").size(32.0, 32.0).radius(8.0).center().role("button").label(mic_label)
         .fill(if recording { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
@@ -2581,6 +2581,29 @@ mod tests {
             |_, _| view("Before\n\n| Name | Value |\n| --- | --- |\n| partial |", true)
         } else { |_, _| view(TABLE_REPLY, false) };
         rune::Runtime::new(state, render, (800.0, 600.0), rune::Env::new(false, 1.0))
+    }
+
+    #[test]
+    fn dictation_status_does_not_change_the_composer_height() {
+        fn height(phase: crate::voice::DictationPhase, listening: bool) -> f32 {
+            let app = rune::App::new(rune::AppSpec::new("Test", (900.0, 600.0), || unreachable!(), |_, _| rune::el()));
+            let mut state = State::new(app.handle());
+            state.voice.dictation = phase;
+            crate::compose::set_test_listening(&mut state, listening);
+            let render = |s: &State, _: &mut rune::Cx<State>| {
+                col().w(900.0).h(600.0).child(composer(s, None, &crate::theme::tokens(false), false))
+            };
+            let mut rt = rune::Runtime::new(state, render, (900.0, 600.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            rt.elements().iter().find(|e| e.key.as_deref() == Some("composer-surface"))
+                .map(|e| e.rect[3]).expect("the composer card")
+        }
+        use crate::voice::DictationPhase;
+        let idle = height(DictationPhase::Idle, false);
+        for phase in [DictationPhase::Checking, DictationPhase::Requesting, DictationPhase::Consent] {
+            assert_eq!(height(phase, false), idle, "{phase:?} reflows the composer");
+        }
+        assert_eq!(height(DictationPhase::Idle, true), idle, "listening reflows the composer");
     }
 
     #[test]
