@@ -556,6 +556,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                                     let at = current.and_then(|id| ids.iter().position(|v| v == id)).unwrap_or(0);
                                     let next = if ev.key == rune::Key::Up { at.saturating_sub(1) } else { (at + 1).min(ids.len() - 1) };
                                     s.focused_session_row = Some(ids[next].clone());
+                                    tx.scroll_into_view_in("list", ids[next].clone());
                                 }
                                 return true;
                             }
