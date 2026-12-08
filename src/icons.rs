@@ -48,6 +48,7 @@ icons! {
     SERVER = "server",
     SPARKLES = "sparkles",
     UNLOCK = "unlock",
+    WARNING = "warning",
     WEB = "web",
     WRENCH = "wrench",
     X = "x",

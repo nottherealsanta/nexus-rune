@@ -2535,9 +2535,10 @@ fn with_the_rail_off_a_scrolled_timeline_shows_the_quiet_scroll_bar() {
 
 #[test]
 fn stored_directory_event_shows_as_a_diagnostic_but_a_finished_child_does_not() {
-    let r = run_client("rail-diag", "1200x800", Some("s1"), None, "3");
+    let r = run_client("rail-diag-light", "1200x800", Some("s1"), None, "3");
     let t = r.texts();
     assert!(t.contains(&"directory changed: /work/a → /work/b"), "{t:?}");
+    assert!(!t.contains(&"diagnostic"), "{t:?}");
     assert!(!t.iter().any(|x| x.contains("child finished: ses_child1")), "the child card already says finished: {t:?}");
     assert!(r.log.iter().any(|l| l.contains("/api/session/s1/event?type=session.directory_changed,session.notified")), "{:?}", r.log);
 }
