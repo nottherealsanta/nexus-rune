@@ -62,7 +62,7 @@ fn run(name: &str, script: &str, session: bool) -> (Vec<String>, Vec<String>) {
     let script_file = dir.join("script.json");
     std::fs::write(&script_file, script).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexus-rune"));
-    cmd.args(["--realtime", "--at", "4", "--size", "1200x800", "--theme", "light", "--tree"]).arg(&tree)
+    cmd.args(["--realtime", "--at", "4", "--size", if name == "short" { "1200x480" } else { "1200x800" }, "--theme", "light", "--tree"]).arg(&tree)
         .arg("--snap").arg(dir.join("shot.png")).arg("--script").arg(script_file)
         .env("NEXUS_URL", url).env("NEXUS10_HOME", &dir);
     if session { cmd.env("NEXUS_RUNE_SESSION", "s1"); } else { cmd.env_remove("NEXUS_RUNE_SESSION"); }
@@ -70,9 +70,32 @@ fn run(name: &str, script: &str, session: bool) -> (Vec<String>, Vec<String>) {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     if name == "open" { std::fs::copy(dir.join("shot.png"), "/tmp/ctx-popover-rune.png").unwrap(); }
     let tree: serde_json::Value = serde_json::from_slice(&std::fs::read(tree).unwrap()).unwrap();
+    if name == "open" || name == "short" {
+        let rect = |key: &str| -> Vec<f64> {
+            tree["elements"].as_array().unwrap().iter().find(|e| e["key"] == key)
+                .unwrap_or_else(|| panic!("missing {key}"))["rect"].as_array().unwrap().iter().map(|n| n.as_f64().unwrap()).collect()
+        };
+        let card = rect("composer-card");
+        let panel = rect("context-meter-content");
+        let gap = card[1] - panel[1] - panel[3];
+        assert!((6.0..=8.0).contains(&gap), "gap {gap}: card {card:?}, panel {panel:?}");
+        assert!(((card[0] + card[2]) - (panel[0] + panel[2])).abs() < 1.0, "card {card:?}, panel {panel:?}");
+        if name == "short" {
+            let scroll = rect("context-meter-scroll");
+            assert!(scroll[3] < 484.0, "scroll area was not capped: {scroll:?}");
+            let footer = tree["elements"].as_array().unwrap().iter().find(|e| e["text"] == "Breakdown is estimated").unwrap();
+            let y = footer["rect"][1].as_f64().unwrap();
+            assert!(y >= scroll[1] && y < scroll[1] + scroll[3], "footer did not scroll into view: {footer:?}, viewport {scroll:?}");
+        }
+    }
     let texts = tree["elements"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str().map(str::to_owned)).collect();
     let requests = log.lock().unwrap().clone();
     (texts, requests)
+}
+
+#[test]
+fn short_window_caps_the_scrollable_popover_above_the_composer() {
+    run("short", r#"[{"t":1.5,"type":"tap","key":"composer-meter"},{"t":2.5,"type":"scroll","x":1000,"y":180,"dy":-900,"dur":0.2}]"#, true);
 }
 
 #[test]

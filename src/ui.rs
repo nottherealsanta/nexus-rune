@@ -2215,7 +2215,16 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     if let Some(p) = crate::compose::mention_view(s, t) { c = c.child(completion_popup(p, "mention-card", 10.0, reduced)); }
     if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(completion_popup(p, "slash", 10.0, reduced)); }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(completion_popup(p, "pending", 10.0, reduced)); }
-    c = c.child(composer(s, id.as_deref(), t, dark, k, layer).key("composer-card").paint_order(1));
+    let card = composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1);
+    let panel = col().key("context-meter-scroll").w_full().shrink().min_h(0.0)
+        .scroll(rune::ScrollSpec::default()).child(crate::composer_usage::panel(s, id.as_deref(), t).shrink_by(0.0));
+    let card = Popover::new("context-meter")
+        .trigger(card).open(s.context_popover && s.context_popover_session == id).placement(Placement::TopEnd)
+        .gutter(7.0).padding(12.0).min_width(280.0).max_width(320.0)
+        .label("Context")
+        .on_close(|s: &mut State| { s.context_popover = false; s.model.bump(); })
+        .child(panel).build(k, layer);
+    c = c.child(card);
     col().w_full().items_center().px(32.0).pb(0.0).pt(8.0).child(c)
 }
 
@@ -2311,7 +2320,7 @@ fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> 
         .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)))
 }
 
-fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, k: &Kit, layer: &mut Vec<El>) -> El {
+fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let m = &s.model;
     let ses = id.and_then(|id| m.sessions.get(id));
     let busy = id.is_some_and(|id| m.busy(id));
@@ -2380,12 +2389,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, k: &Kit, layer:
             if s.context_popover { s.context_breakdown = None; app::load_context_breakdown(s); }
             s.model.bump();
         });
-        controls = controls.child(Popover::new("context-meter")
-            .trigger(meter).open(s.context_popover && s.context_popover_session.as_deref() == id).placement(Placement::TopEnd)
-            .gutter(6.0).padding(12.0).min_width(280.0).max_width(320.0)
-            .label("Context")
-            .on_close(|s: &mut State| { s.context_popover = false; s.model.bump(); })
-            .child(crate::composer_usage::panel(s, id, t)).build(k, layer));
+        controls = controls.child(meter);
     }
     // Dictation: press to record, press again to stop and insert the transcript.
     let recording = s.voice.recording.is_some() || crate::compose::dictation_listening(s);
@@ -2761,7 +2765,7 @@ mod tests {
             state.voice.dictation = phase;
             crate::compose::set_test_listening(&mut state, listening);
             let render = |s: &State, _: &mut rune::Cx<State>| {
-                col().w(900.0).h(600.0).child(composer(s, None, &crate::theme::tokens(false), false, crate::theme::kit(false), &mut Vec::new()))
+                col().w(900.0).h(600.0).child(composer(s, None, &crate::theme::tokens(false), false))
             };
             let mut rt = rune::Runtime::new(state, render, (900.0, 600.0), rune::Env::new(false, 1.0));
             rt.frame(0.0);
