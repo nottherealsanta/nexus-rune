@@ -177,10 +177,12 @@ pub fn view(s: &State, id: &str, _k: &Kit, t: &Tokens, _dark: bool) -> El {
     let footer = row().key("browser-pane-footer").w_full().px(16.0).py(8.0).justify_between()
         .child(text(if live { "Live view of Core's browser." } else { "Screenshot of Core's browser, refreshed every 2 s." }).font(META).color(t.muted))
         .child(text(format!("{} · {id}", tab.session)).font(META).color(t.faint));
-    let body = col().key("browser-pane").w_full().h_full().min_h(0.0).fill(t.canvas)
-        .child(header)
-        .child(col().w_full().px(16.0).child(controls(s, tab, id, live, t)))
-        .child(col().key("browser-pane-preview").w_full().grow(1.0).min_h(0.0).px(16.0).pb(8.0).radius(4.0)
+    let mut body = col().key("browser-pane").w_full().h_full().min_h(0.0).fill(t.canvas);
+    if !live {
+        body = body.child(header)
+            .child(col().w_full().px(16.0).child(controls(s, tab, id, live, t)));
+    }
+    body = body.child(col().key("browser-pane-preview").w_full().grow(1.0).min_h(0.0).px(16.0).pb(8.0).radius(4.0)
             .fill(t.panel).border(1.0, t.border)
             .child(crate::browser_comment::wrap(s, id, t, preview(s, id, t))))
         .child(footer);
