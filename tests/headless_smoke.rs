@@ -4601,6 +4601,63 @@ fn sidebar_failed_body_with(path: &str, d: &Deleted, script: &str) -> Option<Str
 }
 
 #[test]
+fn phone_composer_popups_overlay_the_timeline_without_moving_it() {
+    let base = run_client("phone-popup-base-light", "390x844", Some("s1"), None, "2");
+    let base_rect = el_with_key(&base, "timeline").expect("timeline")["rect"].clone();
+    let composer_top = el_with_key(&base, "composer-card").expect("composer")["rect"][1].as_f64().unwrap();
+    let slash = r#"[{"t":1.4,"type":"tap","key":"composer"},{"t":1.6,"type":"type","text":"/"}]"#;
+    let model = r#"[{"t":1.5,"type":"tap","key":"model"}]"#;
+    for (name, script, at, key) in [
+        ("phone-popup-slash-mid-light", slash, "1.625", "slash"),
+        ("phone-popup-slash-light", slash, "2.2", "slash"),
+        ("phone-popup-model-light", model, "2.2", "picker"),
+    ] {
+        let r = run_client(name, "390x844", Some("s1"), Some(script), at);
+        assert_eq!(el_with_key(&r, "timeline").expect("timeline")["rect"], base_rect, "{name}: the popup moved the timeline");
+        let popup = el_with_key(&r, key).unwrap_or_else(|| panic!("{name}: {key} popup missing: {:?}", r.texts()));
+        let bottom = popup["rect"][1].as_f64().unwrap() + popup["rect"][3].as_f64().unwrap();
+        assert!(bottom <= composer_top + 0.5, "{name}: popup reaches {bottom}, below the composer top {composer_top}");
+        for e in r.elements.iter().filter(|e| e.get("path").and_then(|p| p.as_str()).is_some_and(|p| p.contains("/composer-anchor/"))) {
+            let Some((vy, vh)) = e["visible"][1].as_f64().zip(e["visible"][3].as_f64()) else { continue };
+            assert!(vh <= 0.0 || vy + vh <= composer_top + 0.5, "{name}: {:?} visible below the composer top", e["key"]);
+        }
+    }
+}
+
+#[test]
+fn phone_session_list_marks_a_finished_unviewed_session_and_clears_it_when_opened() {
+    let info = "#2a5fc4";
+    let unread = run_client("sidebar-unread-phone-light", "390x844", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"back"}]"#), "3");
+    let mark = el_with_key(&unread, "row-status-s2").expect("s2 row mark");
+    assert_eq!(mark["text"].as_str(), Some("●"), "phone unread mark: {mark:?}");
+    assert!(mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(info))), "phone unread mark must use status.info: {mark:?}");
+    let viewed = el_with_key(&unread, "row-status-s1").expect("s1 row mark");
+    assert_ne!(viewed["text"].as_str(), Some("●"), "phone viewed row must stay unmarked: {viewed:?}");
+
+    // Opening the finished session marks it seen; back on the list the dot is gone.
+    let script = r#"[{"t":1.6,"type":"tap","key":"back"},{"t":2.2,"type":"tap","key":"s2"},{"t":3.2,"type":"tap","key":"back"}]"#;
+    let opened = run_client("sidebar-unread-phone-seen-light", "390x844", Some("s1"), Some(script), "3.8");
+    assert!(opened.log.iter().any(|l| l == "POST /api/session/s2/seen"), "opening must mark seen: {:?}", opened.log);
+    let mark = el_with_key(&opened, "row-status-s2").expect("s2 row mark after opening");
+    assert!(!(mark["text"].as_str() == Some("●") && mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(info)))),
+        "phone unread mark did not clear: {mark:?}");
+}
+
+#[test]
+fn phone_session_list_marks_a_failed_session_until_it_runs_again() {
+    let error = "#c0283f";
+    let failed = run_client("sidebar-failed-phone-light", "390x844", None, None, "3.2");
+    let mark = el_with_key(&failed, "row-status-s2").expect("s2 row mark");
+    assert_eq!(mark["text"].as_str(), Some("●"), "phone failed mark: {mark:?}");
+    assert!(mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(error))), "phone failed mark must use status.error: {mark:?}");
+
+    let running = run_client("sidebar-failed-busy-phone-light", "390x844", None, None, "4.5");
+    let mark = el_with_key(&running, "row-status-s2").expect("s2 row mark");
+    assert!(!(mark["text"].as_str() == Some("●") && mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(error)))),
+        "phone failed mark did not clear when the session ran again: {mark:?}");
+}
+
+#[test]
 fn sidebar_marks_a_finished_unviewed_session_and_clears_it_when_opened() {
     let info = "#2a5fc4";
     let unread = run_client("sidebar-unread-light", "1200x800", Some("s1"), None, "3");

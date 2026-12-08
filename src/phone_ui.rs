@@ -245,11 +245,16 @@ fn session_row(s: &State, id: &str, divider: bool, k: &Kit, t: &Tokens) -> El {
     if !sub.is_empty() {
         line2 = line2.child(text(if waiting || busy { format!("· {sub}") } else { sub }).font(s_secondary()).color(t.secondary).truncate().shrink().min_w(0.0).key("subagents"));
     }
-    let lead = if waiting { text("◆").font(s_body()).color(t.warning) }
-        else if busy { Spinner::new().size(12.0).color(t.info).build(k) }
-        else { el().size(8.0, 8.0).radius(4.0).fill(project_dot(t, &ses.project_id)) };
+    // The same row marks and precedence as the desktop sidebar: waiting, running, failed, finished unread.
+    let mark = format!("row-status-{id}");
+    let lead = if waiting { text("◆").font(s_body()).color(t.warning).key(mark) }
+        else if busy { Spinner::new().size(12.0).color(t.info).build(k).key(mark) }
+        else if m.failed.contains(id) { text("●").font(s_body()).color(t.error).key(mark) }
+        else if m.unread.contains(id) { text("●").font(s_body()).color(t.info).key(mark) }
+        else { el().size(8.0, 8.0).radius(4.0).fill(project_dot(t, &ses.project_id)).key(mark) };
     let oid = id.to_owned();
-    let state = if waiting { "needs your input" } else if busy { "running" } else { "idle" };
+    let state = if waiting { "needs your input" } else if m.failed.contains(id) { "failed" }
+        else if busy { "running" } else if m.unread.contains(id) { "finished" } else { "idle" };
     let header = row().key("open").w_full().min_h(TARGET).gap(12.0).items_start().role("button").label(format!("{title}, {state}"))
         .child(el().w(16.0).h(22.0).center().child(lead))
         .child(col().grow(1.0).shrink().min_w(0.0)
@@ -700,12 +705,17 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { c = c.child(question_card(s, q, id, k, t)); }
     }
     if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
-    let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
-    if let Some(p) = crate::pickers::picker_view(s, k, t) { c = c.child(crate::ui::completion_popup(p, "picker", 8.0, reduced)); }
-    if let Some(p) = crate::compose::slash_view(s, t) { c = c.child(crate::ui::completion_popup(p, "slash", 8.0, reduced)); }
-    if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(crate::ui::completion_popup(p, "pending", 8.0, reduced)); }
     if s.phone.send_choice { c = c.child(send_choice(t)); }
-    c.child(composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1))
+    // As on desktop, popups hang off a zero-height anchor on the composer's top edge and are clipped
+    // there, so opening, filtering or closing one never moves the conversation (see `completion_overlay`).
+    let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
+    let mut anchor = col().key("composer-anchor").w_full().h(0.0);
+    if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "picker", 8.0, reduced)); }
+    if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "slash", 8.0, reduced)); }
+    if let Some(p) = crate::compose::pending_view(s, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "pending", 8.0, reduced)); }
+    let card = composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1);
+    // The anchor sits directly on the composer's top edge (no gap between the two).
+    c.child(col().w_full().child(anchor).child(card))
 }
 
 fn pill(key: &str, label: &str, fill: rune::Color, fg: rune::Color, weight: f32) -> El {
@@ -944,4 +954,138 @@ fn file_viewer(s: &State, sid: &str, path: &str, t: &Tokens, top: f32, bottom: f
     col().key("file-viewer").w_full().h_full().fill(t.canvas)
         .child(header_bar(path.to_owned(), None, "Back to Files", share, top, t))
         .child(col().key("file-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
+}
+
+#[cfg(test)]
+mod phone_popup_overlay_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn runtime(reduced: bool) -> rune::Runtime<State> {
+        let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.system_reduced_motion.set(reduced);
+        state.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+            "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": "idle", "model": "x/m", "agent": "build"}],
+            "running": [], "approvals": [], "questions": []
+        }));
+        state.model.select(Some("s".into()));
+        state.phone.page = Page::Conversation;
+        let messages: Vec<_> = (0..30).map(|i| json!({"id": format!("m{i}"), "seq": i + 1, "role": if i % 2 == 0 { "user" } else { "assistant" },
+            "created": i as f64, "parts": [{"type": "text", "text": format!("message number {i}")}]})).collect();
+        state.model.apply_history("s", &json!({"messages": messages, "turns": []}));
+        for (r, n) in [("x/m", "Model M"), ("x/mini", "Model Mini"), ("y/other", "Other")] {
+            state.catalog_order.push(r.to_owned());
+            state.catalog.insert(r.to_owned(), crate::app::CatalogModel {
+                name: n.to_owned(), provider: r.split('/').next().unwrap().to_owned(), context: 1000, efforts: vec![], zmx: false,
+                input_cost: None, output_cost: None, cache_read_cost: None, tiers: vec![],
+            });
+        }
+        let mut rt = rune::Runtime::new(state, |s, cx| view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.5);
+        rt
+    }
+
+    fn info(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} missing"))
+    }
+
+    fn timeline(rt: &rune::Runtime<State>) -> ([f32; 4], [f32; 2]) {
+        let e = info(rt, "timeline");
+        (e.rect, e.scrolled)
+    }
+
+    /// Steps the clock through the slide and checks no popup part is visible below the composer's top.
+    fn assert_clean(rt: &mut rune::Runtime<State>, keys: &[&str], label: &str) {
+        for step in 0..10 {
+            let top = info(rt, "composer-card").rect[1];
+            for e in rt.elements() {
+                if e.key.as_deref().is_some_and(|k| keys.contains(&k)) || e.path.contains("composer-anchor") {
+                    let v = e.visible;
+                    assert!(v[3] <= 0.0 || v[1] + v[3] <= top + 0.5, "{label} frame {step}: {:?} visible {v:?} below composer top {top}", e.key);
+                }
+            }
+            rt.frame(0.016);
+        }
+    }
+
+    fn check(open: impl Fn(&mut State, &mut rune::Tx), shrink: impl Fn(&mut State), close: impl Fn(&mut State), keys: &[&str], label: &str) {
+        for reduced in [false, true] {
+            let mut rt = runtime(reduced);
+            let before = timeline(&rt);
+            rt.update(|s, tx| { open(s, tx); tx.animated(); });
+            rt.frame(0.0);
+            assert_eq!(timeline(&rt), before, "{label}: opening moved the timeline");
+            assert_clean(&mut rt, keys, label);
+            rt.frame(0.5);
+            let shown = info(&rt, keys[0]);
+            assert!(shown.visible[3] > 20.0 && shown.rect[1] + shown.rect[3] <= info(&rt, "composer-card").rect[1] + 0.5, "{label}: popup not shown above the composer: {:?}", shown.rect);
+            assert_eq!(timeline(&rt), before, "{label}: the settled popup moved the timeline");
+            rt.update(|s, _| shrink(s));
+            rt.frame(0.0);
+            assert_eq!(timeline(&rt), before, "{label}: filtering moved the timeline");
+            assert_clean(&mut rt, keys, label);
+            assert_eq!(timeline(&rt), before, "{label}: a shorter list moved the timeline");
+            rt.update(|s, _| close(s));
+            rt.frame(0.0);
+            rt.frame(0.5);
+            assert_eq!(timeline(&rt), before, "{label}: closing moved the timeline");
+        }
+    }
+
+    #[test]
+    fn phone_slash_popup_is_an_overlay() {
+        check(|s, _| s.draft = rune::TextEdit::new("/"), |s| s.draft = rune::TextEdit::new("/mo"),
+            |s| s.draft = rune::TextEdit::new(""), &["slash"], "slash");
+    }
+
+    #[test]
+    fn phone_model_picker_is_an_overlay() {
+        check(|s, tx| crate::pickers::open(s, crate::pickers::Kind::Model, tx),
+            |s| s.picker.as_mut().unwrap().query = rune::TextEdit::new("mini"), |s| s.picker = None, &["picker"], "picker");
+    }
+
+    #[test]
+    fn phone_model_picker_slides_up_through_the_composer_edge() {
+        let mut rt = runtime(false);
+        rt.update(|s, tx| { crate::pickers::open(s, crate::pickers::Kind::Model, tx); tx.animated(); });
+        rt.frame(0.0);
+        let list = |rt: &rune::Runtime<State>| {
+            rt.elements().into_iter().find(|e| e.path.ends_with("/picker/#0")).expect("picker list")
+        };
+        let start_y = list(&rt).rect[1];
+        let end_y = {
+            let mut t = 0.0;
+            while t < 0.12 { rt.frame(0.016); t += 0.016; }
+            list(&rt).rect[1]
+        };
+        assert!(end_y < start_y - 1.0, "the phone model picker did not slide: start {start_y}, end {end_y}");
+        let l = list(&rt);
+        assert!(l.visible[1] + l.visible[3] <= info(&rt, "composer-card").rect[1] + 0.5, "the picker does not land inside the composer edge: {:?}", l.visible);
+    }
+
+    #[test]
+    fn phone_slash_popup_slides_up_through_the_composer_edge() {
+        let mut rt = runtime(false);
+        rt.update(|s, tx| { s.draft = rune::TextEdit::new("/"); tx.animated(); });
+        rt.frame(0.0);
+        let list = |rt: &rune::Runtime<State>| {
+            rt.elements().into_iter().find(|e| e.path.ends_with("/slash/#0")).expect("slash list")
+        };
+        let start_y = list(&rt).rect[1];
+        let top = info(&rt, "composer-card").rect[1];
+        let mut seen_mid = false;
+        for _ in 0..10 {
+            rt.frame(0.016);
+            let l = list(&rt);
+            let v = l.visible;
+            if v[3] > 1.0 && v[1] + v[3] <= top + 0.5 && l.rect[1] < start_y - 1.0 {
+                seen_mid = true;
+            }
+        }
+        assert!(seen_mid, "no frame showed the phone popup mid-slide inside the composer edge; start {start_y}, end {:?}", list(&rt).rect);
+    }
 }
