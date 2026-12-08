@@ -815,7 +815,12 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if commands::dispatch_context_key(s, "composer", ev, tx) { return true; }
     if image_delete_key(s, ev) { return true; }
     if ev.key == Key::Left && !ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd
-        && draft_empty(s) && !any_overlay(s) && s.model.selected().is_some() {
+        && draft_empty(s) && !any_overlay(s) && s.centre == crate::app::Centre::Session
+        && s.turn_picker.is_none() && s.inspector.is_none() && s.projects_overview.is_none()
+        && !s.resources.open && s.row_menu.is_none() && !s.onboarding.open && s.image_edit.is_none()
+        && s.btw.is_none() && !s.automations.open && !s.recorder.open
+        && s.context_detail.is_none() && s.text_detail.is_none() && s.subagent_done.is_none()
+        && s.manager_ui.context.is_none() && s.model.selected().is_some() {
         commands::run(s, "sidebar.step_back", tx);
         return true;
     }
