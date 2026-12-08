@@ -11,6 +11,8 @@ pub enum HostMsg<'a> {
     SetVisibleTabs { tab_ids: Vec<u64> },
     Resize { tab_id: u64, width_pt: f32, height_pt: f32, scale: f32 },
     FocusTab { tab_id: u64 },
+    Reload { tab_id: u64, ignore_cache: bool },
+    SetColorScheme { dark: bool },
     MouseMove { tab_id: u64, x: f32, y: f32, mods: u8, leave: bool },
     MouseButton { tab_id: u64, x: f32, y: f32, button: PointerBtn, up: bool, clicks: u32, mods: u8 },
     Wheel { tab_id: u64, x: f32, y: f32, dx: f32, dy: f32, mods: u8 },
@@ -36,6 +38,12 @@ pub struct TabSnapshot {
     #[serde(default)]
     pub title: String,
     #[serde(default)]
+    pub loading: bool,
+    #[serde(default)]
+    pub load_error: Option<String>,
+    #[serde(default)]
+    pub agent_driven: bool,
+    #[serde(default)]
     pub cursor: CursorKind,
 }
 
@@ -60,11 +68,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn toolbar_commands_match_engine_wire_format() {
+        assert_eq!(serde_json::to_value(HostMsg::Reload { tab_id: 42, ignore_cache: false }).unwrap(),
+            serde_json::json!({"type":"reload", "tab_id":42, "ignore_cache":false}));
+        assert_eq!(serde_json::to_value(HostMsg::SetColorScheme { dark: true }).unwrap(),
+            serde_json::json!({"type":"set_color_scheme", "dark":true}));
+    }
+
+    #[test]
     fn accepts_old_and_new_tab_lists_without_guessing_target_ids() {
         let EngineMsg::Tabs { tabs } = serde_json::from_str(r#"{"type":"tab_list","tabs":[{"tab_id":1,"url":"https://a"},{"tab_id":2,"target_id":"cdp","url":"https://b"}]}"#).unwrap() else { panic!() };
         assert_eq!(resolve(&tabs, "cdp").unwrap().tab_id, 2);
+        assert!(!tabs[0].loading && tabs[0].load_error.is_none() && !tabs[0].agent_driven);
         assert!(resolve(&tabs, "old").is_none());
         let EngineMsg::Tabs { tabs } = serde_json::from_str(r#"{"type":"tabs","tabs":[{"tab_id":1,"url":"x"},{"tab_id":2,"url":"x"}]}"#).unwrap() else { panic!() };
         assert!(resolve(&tabs, "x").is_none());
+    }
+
+    #[test]
+    fn reads_toolbar_status() {
+        let tab: TabSnapshot = serde_json::from_str(r#"{"tab_id":3,"loading":true,"load_error":"net_error","agent_driven":true}"#).unwrap();
+        assert!(tab.loading && tab.agent_driven);
+        assert_eq!(tab.load_error.as_deref(), Some("net_error"));
     }
 }

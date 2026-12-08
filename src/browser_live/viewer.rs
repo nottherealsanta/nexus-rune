@@ -43,6 +43,7 @@ pub struct Viewer {
     first_frames: Vec<u64>,
     pub focused: Option<String>,
     activity: HashMap<String, Activity>,
+    pub pages_prefer_dark: bool,
 }
 
 impl Viewer {
@@ -66,6 +67,11 @@ impl Viewer {
         if self.transport.is_none() { self.retry_at = 0.0; }
     }
     pub fn tab_id(&self, id: &str) -> Option<u64> { Some(protocol::resolve(&self.tabs, id)?.tab_id) }
+    pub fn snapshot(&self, id: &str) -> Option<&TabSnapshot> { protocol::resolve(&self.tabs, id) }
+    pub fn set_pages_prefer_dark(&mut self, dark: bool) {
+        self.pages_prefer_dark = dark;
+        self.send(&HostMsg::SetColorScheme { dark });
+    }
     pub fn send(&self, msg: &HostMsg<'_>) {
         if let Some(transport) = &self.transport { let _ = transport.send(msg); }
     }
@@ -205,7 +211,7 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx, pane_ids: &[String]) -> bool {
                 handle.update(move |s: &mut State, _| {
                     s.live_browser.pending = false;
                     match result {
-                        Ok((receiver, transport, surfaces)) => { s.live_browser.receiver = Some(receiver); s.live_browser.transport = Some(transport); s.live_browser.surfaces = surfaces; s.model.bump(); }
+                        Ok((receiver, transport, surfaces)) => { s.live_browser.receiver = Some(receiver); s.live_browser.transport = Some(transport); s.live_browser.surfaces = surfaces; s.live_browser.send(&HostMsg::SetColorScheme { dark: s.live_browser.pages_prefer_dark }); s.model.bump(); }
                         Err(_) => { s.live_browser.retry_at = s.now + 2.0; }
                     }
                 });
