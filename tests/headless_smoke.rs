@@ -2438,7 +2438,7 @@ fn left_in_a_child_timeline_returns_to_the_root_session() {
 
 #[test]
 fn command_shift_f_in_the_session_sidebar_opens_the_switcher() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"s1"},{"t":2.2,"type":"key","name":"f","cmd":true,"shift":true}]"#;
+    let script = r#"[{"t":1.5,"type":"key","name":"0","cmd":true},{"t":2.2,"type":"key","name":"f","cmd":true,"shift":true}]"#;
     let r = run_client("keys-search", "1200x800", Some("s1"), Some(script), "3");
     assert!(r.keyed("switcher-input"), "⌘⇧F opens the sessions switcher");
 }
