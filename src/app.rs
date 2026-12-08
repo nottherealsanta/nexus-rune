@@ -613,7 +613,7 @@ fn needs_second_redraw(s: &State) -> bool {
         || s.manager_ui.live
 }
 
-pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
+pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
     match m {
         SyncMsg::Connecting => {
             s.conn = Conn::Connecting;
@@ -691,7 +691,6 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
         }
         SyncMsg::Event(v) => {
             let sel = s.model.selected().map(str::to_owned);
-            let stuck = sel.clone().filter(|id| s.model.busy(id));
             let ty = v.get("type").and_then(Value::as_str).unwrap_or("");
             let owner = v.get("session_id").and_then(Value::as_str);
             let root = owner.filter(|_| matches!(ty, "session.status" | "turn.recovered" | "session.created" | "session.updated" | "session.deleted" | "project.deleted"))
@@ -753,8 +752,6 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::btw::event(s, &v);
             crate::automations::event(s, &v);
             if ty.starts_with("input.") { if let Some(o) = owner.map(str::to_owned) { crate::compose::load_inputs(s, &o); } }
-            // Follow the end of the timeline while the open session works.
-            if stuck.is_some() { tx.scroll_to_bottom("timeline"); }
         }
     }
 }
