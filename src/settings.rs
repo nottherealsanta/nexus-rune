@@ -26,7 +26,7 @@ struct ClientPrefs {
     show_archived: Option<bool>,
     show_automation_runs: Option<bool>,
     all_projects: Option<bool>,
-    push_to_talk: Option<String>,
+    option_key: Option<bool>,
     notification_sounds: Option<bool>,
     turn_rail: Option<bool>,
     scrollbar: Option<bool>,
@@ -78,7 +78,7 @@ pub fn restore_prefs(s: &mut State) {
         s.show_archived = p.show_archived.unwrap_or(s.show_archived);
         s.show_automation_runs = p.show_automation_runs.unwrap_or(s.show_automation_runs);
         s.phone.all_projects = p.all_projects.unwrap_or(s.phone.all_projects);
-        s.voice.push_to_talk = p.push_to_talk;
+        s.voice.option_key = p.option_key;
         s.voice.notification_sounds = p.notification_sounds;
         s.rail_on = p.turn_rail.unwrap_or(s.rail_on);
         s.scrollbar_on = p.scrollbar.unwrap_or(s.scrollbar_on);
@@ -87,7 +87,7 @@ pub fn restore_prefs(s: &mut State) {
 }
 
 fn prefs_json(s: &State) -> String {
-    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open), show_archived: Some(s.show_archived), show_automation_runs: Some(s.show_automation_runs), all_projects: Some(s.phone.all_projects), push_to_talk: s.voice.push_to_talk.clone(), notification_sounds: s.voice.notification_sounds, turn_rail: Some(s.rail_on), scrollbar: Some(s.scrollbar_on) };
+    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open), show_archived: Some(s.show_archived), show_automation_runs: Some(s.show_automation_runs), all_projects: Some(s.phone.all_projects), option_key: s.voice.option_key, notification_sounds: s.voice.notification_sounds, turn_rail: Some(s.rail_on), scrollbar: Some(s.scrollbar_on) };
     serde_json::to_string(&p).unwrap_or_default()
 }
 
@@ -797,6 +797,7 @@ fn current(s: &State, id: &str, options: &[String]) -> Option<String> {
         "appearance.show_archived" => on_off(s.show_archived),
         "appearance.show_automation_runs" => on_off(s.show_automation_runs),
         "notifications.sound" => on_off(s.voice.notification_sounds.unwrap_or(true)),
+        "dictation.option_key" => on_off(s.voice.option_key.unwrap_or(true)),
         "appearance.turn_rail" => on_off(s.rail_on),
         "appearance.scrollbar" => on_off(s.scrollbar_on),
         "appearance.session_scope" => if s.phone.all_projects { "all projects" } else { "this project" }.to_owned(),
@@ -823,6 +824,7 @@ fn set(s: &mut State, id: &str, value: &str) {
         "appearance.show_archived" => { s.show_archived = value == "on"; s.model.bump(); }
         "appearance.show_automation_runs" => { s.show_automation_runs = value == "on"; s.model.bump(); }
         "notifications.sound" => { s.voice.notification_sounds = Some(value == "on"); }
+        "dictation.option_key" => { s.voice.option_key = Some(value == "on"); }
         "appearance.turn_rail" => { s.rail_on = value == "on"; s.model.bump(); }
         "appearance.scrollbar" => { s.scrollbar_on = value == "on"; s.model.bump(); }
         "appearance.session_scope" => { s.phone.all_projects = value == "all projects"; s.model.bump(); }
@@ -846,7 +848,7 @@ fn wired(id: &str) -> bool {
         | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
         | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
-        | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list" | "dictation.push_to_talk" | "notifications.sound"
+        | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
         | "tools.search_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
         | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
         | "browser.user_browser" | "browser.user_browser_path" | "browser.user_browser_profile" | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
@@ -995,11 +997,6 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
                     .on_submit(|s: &mut State, _| save_mcp_limit(s)).build(k).key("mcp-max-listed-tools").w(300.0))
                 .child(el().h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Save")
                     .child(text("Save").font(BASE).color(t.accent)).on_press(|s: &mut State| save_mcp_limit(s)))
-        }
-        ("dictation.push_to_talk", _) => {
-            let label = if s.settings_confirm.as_deref() == Some("capture-ptt") { "Press a shortcut · Esc cancels".into() }
-                else { commands::key_label(s.voice.push_to_talk.as_deref().unwrap_or("ctrl+space")) };
-            provider_button(label, "push-to-talk-capture".into(), t, |s| s.settings_confirm = Some("capture-ptt".into()))
         }
         ("tools.defaults", _) => {
             let off: Vec<String> = config_value(s, "tools.disabled").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
@@ -1543,7 +1540,7 @@ mod tests {
 
     #[test]
     fn client_prefs_round_trip_and_accept_missing_fields() {
-        let p = ClientPrefs { dark: Some(true), left_open: Some(false), right_open: Some(true), show_archived: Some(true), show_automation_runs: Some(true), all_projects: Some(true), push_to_talk: Some("ctrl+space".into()), notification_sounds: Some(false), turn_rail: Some(false), scrollbar: Some(true) };
+        let p = ClientPrefs { dark: Some(true), left_open: Some(false), right_open: Some(true), show_archived: Some(true), show_automation_runs: Some(true), all_projects: Some(true), option_key: Some(false), notification_sounds: Some(false), turn_rail: Some(false), scrollbar: Some(true) };
         assert_eq!(serde_json::from_str::<ClientPrefs>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
         assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());
         let restored: ClientPrefs = serde_json::from_str(r#"{"show_automation_runs":true}"#).unwrap();

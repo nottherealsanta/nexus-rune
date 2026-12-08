@@ -363,7 +363,6 @@ fn typing_starts_dictation(s: &State, ev: &KeyEvent) -> bool {
     if s.voice.recording.is_none() && !s.dictation_fx.listening { return false; }
     if matches!(ev.key, Key::Escape | Key::Enter | Key::Modifier { .. }) { return false; }
     if commands::chord_matches(commands::LEADER_PREFIX, ev)
-        || commands::chord_matches(s.voice.push_to_talk.as_deref().unwrap_or("ctrl+space"), ev)
         || commands::by_id("voice.dictate").is_some_and(|c| c.key.iter().chain(&c.aliases).any(|k| commands::chord_matches(k, ev)))
     { return false; }
     true
@@ -374,7 +373,7 @@ pub fn cancel_dictation(s: &mut State) -> bool {
     if !dictation_pending(s) && !s.dictation_fx.listening { return false; }
     crate::voice::cancel_capture(s, crate::voice::CaptureOwner::Dictation);
     s.voice.busy = false;
-    s.voice.holding = false;
+    s.voice.option_gesture.reset();
     s.send_after_dictation = None;
     s.dictation_fx.reset();
     s.model.bump();

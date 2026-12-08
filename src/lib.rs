@@ -77,6 +77,9 @@ pub mod timeline_images;
 pub mod timeline_menu;
 pub mod usage_ui;
 pub mod voice;
+pub mod option_gesture;
+#[cfg(target_arch = "wasm32")]
+mod option_web;
 pub mod ui;
 
 use rune::{App, AppSpec, Chrome};
@@ -109,8 +112,10 @@ pub fn start() {
     let handle = app.handle();
     #[cfg(target_arch = "wasm32")]
     paste_web::install(handle.clone());
+    #[cfg(target_arch = "wasm32")]
+    option_web::install(handle.clone());
     let init = handle.clone();
-    let app = app.on_key_capture(app::on_key_capture)
+    let app = app.modifier_keys().on_key_capture(app::on_key_capture)
         .on_modifiers(crate::browser_comment::modifiers)
         .on_quit_request(crate::recorder_ui::quit_request)
         .init(move || {

@@ -579,6 +579,11 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::voice::poll_dictation(s);
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     let n = fmt::now();
+    let gesture = s.voice.option_gesture.poll(n, s.voice.recording.is_some());
+    option_action(s, gesture);
+    if s.voice.recording.is_none() && let Some(deadline) = s.voice.option_gesture.deadline() {
+        tx.wake_after(std::time::Duration::from_secs_f64((deadline - n).max(0.001)));
+    }
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
     tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
     let settled: Vec<String> = s.scroll_settle.iter().filter(|(_, at)| **at <= n).map(|(k, _)| k.clone()).collect();
@@ -1297,6 +1302,8 @@ pub fn answer_question(s: &mut State, q: &Question) {
 /// command. It stays off overlays, Settings and a focused terminal, as NSH's arm does.
 pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let now = crate::fmt::now();
+    #[cfg(not(target_arch = "wasm32"))]
+    if !matches!(ev.key, Key::Modifier { .. }) { option_other(s); }
     if ev.key == Key::Escape && crate::browser_comment::escape(s) { return true; }
     if let Some(until) = s.leader_until.take() {
         match crate::commands::leader_action(ev, until - now) {
@@ -1348,7 +1355,16 @@ fn leader_allowed(s: &State) -> bool {
 }
 
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ptt_key_down(s, ev, tx) { return true; }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Key::Modifier { modifier, pressed } = ev.key {
+        match modifier {
+            rune::Modifier::AltLeft | rune::Modifier::AltRight => {
+                option_event(s, modifier == rune::Modifier::AltRight, pressed, !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.shift, tx.key_inferred(), tx);
+            }
+            _ if pressed => option_other(s),
+            _ => {}
+        }
+    }
     // An incompatible Core blocks every action; the dialog clears itself when Core changes.
     if matches!(s.conn, Conn::Incompatible { .. }) { return true; }
     // The alert's full text and the retry history are top layers (`alert.dismiss` / `alert.cancel`).
@@ -1435,35 +1451,38 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     crate::commands::dispatch_key(s, ev, tx)
 }
 
-pub fn ptt_key_down(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
-    if s.settings_confirm.as_deref() == Some("capture-ptt") {
-        if ev.key == Key::Escape { s.settings_confirm = None; return true; }
-        if let Some(chord) = crate::voice::chord(ev) {
-            if ev.mods.ctrl || ev.mods.alt || ev.mods.cmd || matches!(ev.key, Key::Function(_)) {
-                s.voice.push_to_talk = Some(chord);
-                s.settings_confirm = None;
-                crate::settings::save_changed_prefs(s);
-            } else { s.notice = Some("Choose a shortcut with a modifier or a function key.".into()); }
+fn option_action(s: &mut State, action: crate::option_gesture::Action) {
+    use crate::option_gesture::Action;
+    match action {
+        Action::Start | Action::Toggle => dictate(s),
+        Action::Stop => {
+            if s.voice.recording.is_some() { crate::compose::stop_dictation(s); }
+            else if s.voice.dictation != crate::voice::DictationPhase::Idle { crate::voice::cancel_dictation(s); }
         }
-        return true;
+        Action::Cancel => {
+            if !crate::compose::cancel_dictation(s) && s.voice.dictation != crate::voice::DictationPhase::Idle {
+                crate::voice::cancel_dictation(s);
+            }
+        }
+        Action::None => {}
     }
-    if s.centre != Centre::Session || s.is_phone() || s.palette.is_some() || s.picker.is_some() || s.switcher.is_some() { return false; }
-    if crate::voice::chord(ev).as_deref() != Some(s.voice.push_to_talk.as_deref().unwrap_or("ctrl+space")) { return false; }
-    if !s.voice.holding && s.voice.recording.is_none() {
-        dictate(s);
-        s.voice.holding = s.voice.recording.is_some();
-    }
-    true
 }
 
-pub fn ptt_key_up(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
-    if !s.voice.holding { return false; }
-    let released = crate::voice::chord(ev);
-    let expected = s.voice.push_to_talk.as_deref().unwrap_or("ctrl+space");
-    if released.as_deref().and_then(|c| c.rsplit('+').next()) != expected.rsplit('+').next() { return false; }
-    s.voice.holding = false;
-    if s.voice.recording.is_some() { dictate(s); }
-    true
+pub fn option_other(s: &mut State) {
+    let action = s.voice.option_gesture.other();
+    option_action(s, action);
+}
+
+pub fn option_event(s: &mut State, right: bool, pressed: bool, alone: bool, inferred: bool, tx: &mut Tx) {
+    if !s.voice.option_key.unwrap_or(true) || s.centre != Centre::Session || s.is_phone() || s.palette.is_some() || s.picker.is_some() || s.switcher.is_some() {
+        s.voice.option_gesture.reset();
+        return;
+    }
+    let now = crate::fmt::now();
+    let action = if pressed { s.voice.option_gesture.press(right, now, alone) }
+        else { s.voice.option_gesture.release(right, now, inferred) };
+    option_action(s, action);
+    if pressed { tx.wake_after(std::time::Duration::from_millis(300)); }
 }
 
 #[cfg(test)]

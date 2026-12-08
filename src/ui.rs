@@ -127,7 +127,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::btw::dialog(s, k, t, &mut layer);
     crate::automations::dialog(s, k, t, &mut layer);
     dialogs_enter_with_scale(&mut layer, reduced);
-    rune_kit::root(base, layer).on_key_preview(app::ptt_key_down).on_key_up(app::ptt_key_up)
+    rune_kit::root(base, layer)
 }
 
 /// `rune-kit`'s Dialog has no transition hook, so its panel and scrim mount on the runtime's
