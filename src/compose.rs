@@ -1470,11 +1470,7 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
 }
 
 /// The draft's image attachments over the text, each removable. Pastes show only as their inline marker.
-pub fn attachments(s: &State, t: &Tokens) -> Option<El> { attachments_dim(s, t, false) }
-
-/// The strip with every label and chip in `text.muted` and the thumbnails faded while the composer is unfocused.
-pub fn attachments_dim(s: &State, t: &Tokens, dim: bool) -> Option<El> {
-    let ink = |c: rune::Color| if dim { t.muted } else { c };
+pub fn attachments(s: &State, t: &Tokens) -> Option<El> {
     if s.images.is_empty() { return None; }
     let mut r = row().w_full().gap(6.0).flex_wrap().pb(8.0);
     for img in &s.images {
@@ -1482,14 +1478,13 @@ pub fn attachments_dim(s: &State, t: &Tokens, dim: bool) -> Option<El> {
         let tile = col().key(img.id.clone()).w(72.0).gap(3.0);
         let mut thumb = el().key(format!("thumb-{}", img.id)).w_full().h(56.0).radius(3.0).border(1.0, t.border).fill(t.panel);
         if let Some(preview) = &img.preview { thumb = thumb.pixels_fit(preview.pixels(), rune::SurfaceFit::Fill); }
-        if dim { thumb = thumb.opacity(0.6); }
         thumb = thumb.role("button").label(format!("Mark up {}", img.name)).on_press({ let id = id.clone(); move |s: &mut State| crate::image_edit::open_for(s, &id) });
         thumb = thumb.child(el().key("remove").pin(None, Some(2.0), Some(2.0), None).size(20.0, 20.0).radius(3.0).center().role("button").label("Remove image")
             .fill(t.raised).hover_fill(t.hover)
             .child(icon(&ic::X, 11.0).color(t.muted))
             .on_press({ let id = id.clone(); move |s: &mut State| remove_image(s, &id) }));
         r = r.child(tile.child(thumb)
-            .child(text(img.name.clone()).font(META).color(ink(t.secondary)).truncate()));
+            .child(text(img.name.clone()).font(META).color(t.secondary).truncate()));
     }
     Some(r)
 }
