@@ -3638,9 +3638,12 @@ fn inside(r: &[f64; 4], e: &serde_json::Value) -> bool {
 #[test]
 fn the_composer_row_orders_agent_model_provider_effort_then_usage_mic_and_send() {
     let r = run_client("composer-row", "1200x800", Some("s1"), None, "3.2");
-    let keys = ["agent", "model", "provider", "effort", "usage", "mic", "send"];
+    let keys = ["agent", "model", "effort", "usage", "mic", "send"];
     let xs: Vec<f64> = keys.iter().map(|k| rect(&r, k)[0]).collect();
     assert!(xs.windows(2).all(|w| w[0] < w[1]), "row order {keys:?} is {xs:?}");
+    // The provider is part of the model control, not a separate label.
+    assert!(r.texts().contains(&"copilot"), "model control carries its provider: {:?}", r.texts());
+    assert!(inside(&rect(&r, "model"), element(&r, "provider")), "provider sits inside the model picker");
     let card = rect(&r, "composer-card");
     let plus = r.elements.iter().any(|e| {
         inside(&card, e)
@@ -3821,8 +3824,13 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
             let (a, b) = (pair[0].1, pair[1].1);
             assert!(a[0] + a[2] <= b[0] + 0.5, "{name}: {} overlaps {}", pair[0].0, pair[1].0);
         }
-        let gap = working[0] - indicators[0] - indicators[2];
-        assert!((gap - 8.0).abs() < 1.0, "{name}: chips-to-status gap is {gap}, not 8");
+        // The chips sit on the row's horizontal middle; the timer stays at its right edge.
+        let card = rect(&r, "composer-surface");
+        let card_mid = card[0] + card[2] / 2.0;
+        let chips_mid = indicators[0] + indicators[2] / 2.0;
+        assert!((chips_mid - card_mid).abs() <= 1.5, "{name}: chips centre {chips_mid} vs row centre {card_mid}");
+        let right = card[0] + card[2] - 21.0;
+        assert!((working[0] + working[2] - right).abs() <= 1.5, "{name}: timer right {} vs row right {right}", working[0] + working[2]);
     }
 }
 

@@ -2163,10 +2163,9 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .on_input_paste(crate::compose::on_paste)
         .build(composer_kit(dark)).key("composer").w_full().pr(12.0);
 
-    // Agent · model · provider · effort, then context use, mic and send/stop. The pickers are plain
-    // text with a small chevron and generous spacing, not boxes; only the send button is filled.
+    // Agent · model (with its provider) · effort, then context use, mic and send/stop. The pickers are
+    // plain text with generous spacing, not boxes; only the send button is filled.
     let (agent, model_ref, effort) = pickers::current(s);
-    let chevron = |t: &Tokens| glyph(&ic::CHEVRON_DOWN, 11.0, t.muted);
     let pick = |kind: pickers::Kind, label: &str, body: El| row().h(24.0).px(6.0).gap(5.0).center_y().shrink().min_w(0.0).radius(6.0).role("button").label(label.to_owned())
         .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.hover } else { rune::Color::TRANSPARENT })
         .hover_fill(t.hover).child(body)
@@ -2174,25 +2173,25 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     // The first pill's 6 px padding extends into the card padding, keeping its text on the input's edge.
     let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y().gap(6.0).ml(-6.0)
         .child(pick(pickers::Kind::Agent, "Change agent",
-            row().gap(5.0).center_y().shrink().min_w(0.0)
-                .child(text(rows::capitalise(&agent)).font(BASE).color(agent_color(t, &agent)).truncate().shrink().min_w(0.0))
-                .child(chevron(t))).key("agent"));
-    let (model_label, provider) = if model_ref.is_empty() {
-        (text("Choose model").font(BASE).color(t.accent), String::new())
+            text(rows::capitalise(&agent)).font(BASE).color(agent_color(t, &agent)).truncate().shrink().min_w(0.0)).key("agent"));
+    // The provider rides in the model control as a muted suffix, so the two read as one choice.
+    let model_body = if model_ref.is_empty() {
+        text("Choose model").font(BASE).color(t.accent)
     } else {
         let provider = s.catalog.get(&model_ref).map(|c| c.provider.clone()).unwrap_or_else(|| model_ref.split('/').next().unwrap_or_default().to_owned());
-        (text(s.model_name(&model_ref)).font(BASE).color(t.text).truncate().shrink().min_w(0.0), provider)
+        let body = row().gap(4.0).center_y().shrink().min_w(0.0)
+            .child(text(s.model_name(&model_ref)).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
+        if provider.is_empty() {
+            body
+        } else {
+            body.child(text("·").font(BASE).color(t.muted))
+                .child(text(provider).font(BASE).color(t.muted).truncate().shrink().min_w(0.0).key("provider"))
+        }
     };
     selectors = selectors
-        .child(pick(pickers::Kind::Model, "Change model", row().gap(5.0).center_y().shrink().min_w(0.0).child(model_label).child(chevron(t))).key("model"));
-    if !provider.is_empty() {
-        selectors = selectors.child(text(provider.clone()).font(BASE).color(t.muted).truncate().shrink().min_w(0.0).key("provider"));
-    }
-    selectors = selectors
+        .child(pick(pickers::Kind::Model, "Change model", model_body.key("model-body")).key("model"))
         .child(pick(pickers::Kind::Effort, "Reasoning effort",
-            row().gap(5.0).center_y().shrink().min_w(0.0)
-                .child(text(if effort.is_empty() { "default".to_owned() } else { effort }).font(BASE).color(t.secondary).truncate().shrink().min_w(0.0))
-                .child(chevron(t))).key("effort"));
+            text(if effort.is_empty() { "default".to_owned() } else { effort }).font(BASE).color(t.secondary).truncate().shrink().min_w(0.0)).key("effort"));
     let mut controls = row().w_full().min_h(32.0).center_y().gap(10.0).child(selectors.key("selectors"));
     let usage = match id {
         Some(id) => s.context.get(id).filter(|c| c.0 > 0).map(|&(used, window)| (used, window, s.context_exact.get(id).copied().unwrap_or(true))),
@@ -2256,20 +2255,17 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     if let Some(b) = ses.and_then(|x| s.branch_of(&x.project_id, &x.directory)).or_else(|| project.and_then(|p| s.branch_of(&p.id, &p.path))) {
         place = format!("{place} ⌥ {b}");
     }
-    // One right-hand group, so the chips and the timer share a centre line and a fixed gap, and
-    // shrink together instead of drawing over each other when the path is long.
-    let mut meta = row().gap(8.0).center_y().shrink().min_w(0.0).key("location-meta")
-        .child(crate::resources_ui::indicators(s, t));
+    // The running turn's start, else the last user message (NSH's WorkingRow).
+    let mut status = row().grow(1.0).shrink().min_w(0.0).center_y().justify_end().key("location-status");
     if busy {
-        // The running turn's start, else the last user message (NSH's WorkingRow).
         let since = m.view.as_ref().and_then(|v| {
             v.turns.iter().rev().find(|x| x.status == "running").map(|x| x.started)
                 .or_else(|| v.messages.iter().rev().find(|x| x.role == "user").map(|x| x.created))
         });
         let word = since.map_or("Working".to_owned(), |at| format!("Working · {}", fmt::duration((s.now - at).max(0.0))));
-        meta = meta.child(text(word).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key("working"));
+        status = status.child(text(word).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key("working"));
     }
-    let mut place_row = row().grow(1.0).shrink().min_w(140.0).gap(6.0).center_y().key("place-row")
+    let mut place_row = row().grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().key("place-row")
         .child(text(place).font(MONO).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0).key("place"));
     if app::linked_worktree(s) {
         place_row = place_row.child(el().key("place-worktree").size(22.0, 22.0).center().radius(3.0)
@@ -2277,9 +2273,12 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
             .child(icon(&ic::BRANCH, 13.0).color(t.secondary))
             .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.worktree_info", tx)));
     }
+    // Equal grown sides: the path stays left, the timer right, and the resource chips sit on the row's
+    // horizontal middle instead of huddling against the timer.
     let line = row().w_full().h(22.0).px(21.0).center_y()
         .child(place_row)
-        .child(meta);
+        .child(crate::resources_ui::indicators(s, t))
+        .child(status);
     col().w_full().child(card).child(el().h(5.0)).child(line).child(crate::activity::bar(s, id, &agent, t))
 }
 

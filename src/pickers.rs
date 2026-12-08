@@ -45,9 +45,16 @@ pub fn current(s: &State) -> (String, String, String) {
         Some(x) => (x.agent.clone(), x.model.clone(), x.effort.clone()),
         None => {
             let d = &s.draft_choice;
-            (if d.agent.is_empty() { "build".into() } else { d.agent.clone() }, d.model.clone(), d.effort.clone())
+            (if d.agent.is_empty() { "build".into() } else { d.agent.clone() }, d.model.clone(),
+             if d.effort.is_empty() { planned_effort(s).unwrap_or_default() } else { d.effort.clone() })
         }
     }
+}
+
+/// Core's planned effort for the draft (`session.effort`): the last selected for the model, else the agent,
+/// else the configured default. `None` until Core answers.
+fn planned_effort(s: &State) -> Option<String> {
+    s.draft_ctx.answer.as_ref()?.get("session")?.get("effort")?.as_str().filter(|e| !e.is_empty()).map(str::to_owned)
 }
 
 /// A fresh draft: the default agent and the model Core remembers for it.
@@ -336,6 +343,25 @@ mod tests {
         assert_eq!(shown(&p).iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["openrouter/gpt-6-luna"]);
         p.query = TextEdit::new("openrouter");
         assert_eq!(shown(&p).iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["openrouter/gpt-6-luna"]);
+    }
+
+    #[test]
+    fn a_new_draft_shows_the_effort_core_remembers_without_masking_an_explicit_choice() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.draft_choice.agent = "build".into();
+        s.draft_choice.model = "claude/opus-5.5".into();
+        assert_eq!(current(&s).2, "", "nothing is known before Core answers");
+        s.draft_ctx.answer = Some(json!({"session": {"model": "claude/opus-5.5", "effort": "high"}}));
+        assert_eq!(current(&s).2, "high", "the model's remembered effort is the draft's");
+        let mut tx = Tx::default();
+        open(&mut s, Kind::Effort, &mut tx);
+        let p = s.picker.as_ref().expect("effort picker opened");
+        assert!(p.items.iter().any(|i| i.id == "high" && i.current), "the picker highlights the resolved effort: {:?}",
+            p.items.iter().map(|i| (&i.id, i.current)).collect::<Vec<_>>());
+        s.picker = None;
+        s.draft_choice.effort = "low".into();
+        assert_eq!(current(&s).2, "low", "an explicit draft choice wins");
     }
 
     #[test]
