@@ -111,6 +111,12 @@ pub struct Comments {
     pub tabs: HashMap<String, TabComments>,
     pub notice: Option<String>,
     pub popup: Option<String>,
+    /// The pane whose toolbar overflow menu is open.
+    pub more: Option<String>,
+    /// Each pane toolbar's laid-out width, which decides what the strip collapses into the overflow menu.
+    pub toolbar_w: HashMap<String, f32>,
+    /// Where each pane's overflow button sits: x, bottom y, width.
+    pub more_anchor: HashMap<String, (f32, f32, f32)>,
 }
 
 impl Comments {
@@ -493,7 +499,9 @@ fn stack_or_send(s: &mut State, id: &str, stack_current: bool) {
 
 /// Esc: cancel voice, close the popover and leave pick mode. True when the comment UI owned it.
 pub fn escape(s: &mut State) -> bool {
-    if s.browser_comment.popup.take().is_some() { s.model.bump(); return true; }
+    let closed_pins = s.browser_comment.popup.take().is_some();
+    let closed_more = s.browser_comment.more.take().is_some();
+    if closed_pins || closed_more { s.model.bump(); return true; }
     let ids: Vec<String> = s.browser_comment.tabs.iter()
         .filter(|(_, t)| t.expanded || t.mode != Mode::Off || t.active.is_some() || t.voice.is_some() || t.space.is_some())
         .map(|(id, _)| id.clone()).collect();
@@ -739,11 +747,12 @@ pub fn wrap(s: &State, id: &str, t: &Tokens, preview: El) -> El {
         .child(overlay(s, id, t))
 }
 
-fn small_button(label: &'static str, key: String, enabled: bool, t: &Tokens,
+pub(crate) fn small_button(label: impl Into<String>, key: String, enabled: bool, t: &Tokens,
                 run: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let color = if enabled { t.secondary } else { t.muted };
-    let mut b = el().key(key).h(24.0).px(8.0).center().radius(5.0).role("button").label(label)
-        .opacity(if enabled { 1.0 } else { 0.8 });
+    let label: String = label.into();
+    let color = if enabled { t.secondary } else { t.faint };
+    let mut b = el().key(key).h(24.0).px(8.0).center().radius(5.0).role("button").label(label.clone())
+        .opacity(if enabled { 1.0 } else { 0.5 });
     if enabled { b = b.hover_fill(t.hover).on_press_tx(move |s: &mut State, tx: &mut Tx| run(s, tx)); }
     b.child(text(label).font(META).color(color))
 }

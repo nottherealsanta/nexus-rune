@@ -35,36 +35,32 @@ pub(crate) fn fixture(s: &State, cx: &mut rune::Cx<State>, _fixture: &str) -> El
     let t = crate::theme::tokens(cx.system_dark());
     let mut layers = Vec::new();
     popup(s, t, cx.window_size(), &mut layers);
-    let mut root = col().w_full().h_full().fill(t.canvas).child(controls(s, "fixture", true, t));
+    let mut root = col().w_full().h_full().fill(t.canvas).child(controls(s, "fixture", true, true, t));
     for layer in layers { root = root.child(layer); }
     root
 }
 
-pub(crate) fn controls(s: &State, id: &str, live: bool, t: &Tokens) -> El {
+/// Pause or resume page animations (the strip button and the overflow menu both use it).
+pub(crate) fn toggle_pause(s: &mut State, id: &str) {
+    let action = if s.browser_comment.tab_mut(id).paused { "resume" } else { "pause" };
+    animations(s, id, action);
+}
+
+/// Open or close the pins list (anchored under the strip's Pins button, or its overflow button).
+pub(crate) fn toggle_pins(s: &mut State, id: &str) {
+    s.browser_comment.popup = if s.browser_comment.popup.as_deref() == Some(id) { None } else { Some(id.to_owned()) };
+    s.model.bump();
+}
+
+/// The comment actions for the strip. `full` adds Pause, Send all and Pins; without it they live in the strip's
+/// overflow menu and only the Comment on/off toggle stays.
+pub(crate) fn controls(s: &State, id: &str, live: bool, full: bool, t: &Tokens) -> El {
     let tab = s.browser_comment.tab(id);
     let count = tab.map_or(0, |t| t.pins.len());
     let on = tab.is_some_and(|t| t.mode != Mode::Off);
     let paused = tab.is_some_and(|t| t.paused);
     let toggle_id = id.to_owned();
-    let pause_id = id.to_owned();
-    let send_id = id.to_owned();
-    let popup_id = id.to_owned();
-    let layout_id = id.to_owned();
-    let mut pins = el().key(format!("browser-comment-pins-{id}")).h(24.0).px(6.0).center().radius(5.0)
-        .role("button").label(format!("{count} comment pins")).help("Comment pins")
-        .opacity(if live { 1.0 } else { 0.5 })
-        .on_layout_tx(move |s: &mut State, [x, y, w, h], tx: &mut Tx| {
-            let anchor = (x, y + h, w);
-            if s.browser_comment.tab_mut(&layout_id).anchor != anchor {
-                s.browser_comment.tab_mut(&layout_id).anchor = anchor;
-                tx.live_only();
-            }
-        }).child(text(format!("Pins {count}")).font(META).color(t.secondary));
-    if live { pins = pins.hover_fill(t.hover).on_press(move |s: &mut State| {
-        s.browser_comment.popup = if s.browser_comment.popup.as_deref() == Some(&popup_id) { None } else { Some(popup_id.clone()) };
-        s.model.bump();
-    }); }
-    row().key("browser-comment-controls").center_y()
+    let mut bar = row().key("browser-comment-controls").gap(4.0).center_y()
         .child(small_button(if on { "● Comment on" } else { "○ Comment off" }, format!("browser-comment-toggle-{id}"), live, t,
             move |s, tx| {
                 let mode = if s.browser_comment.tab_mut(&toggle_id).mode == Mode::Off { Mode::Element } else { Mode::Off };
@@ -73,15 +69,27 @@ pub(crate) fn controls(s: &State, id: &str, live: bool, t: &Tokens) -> El {
                 super::set_mode(s, &toggle_id, mode);
                 s.browser_comment.tab_mut(&toggle_id).pins = pins;
                 if mode != Mode::Off { animations(s, &toggle_id, "state"); tx.focus("browser-comment-input-layer", false); }
-            }))
+            }));
+    if !full { return bar; }
+    let pause_id = id.to_owned();
+    let send_id = id.to_owned();
+    let pins_id = id.to_owned();
+    let layout_id = id.to_owned();
+    bar = bar
         .child(small_button(if paused { "Resume" } else { "Pause" }, format!("browser-comment-animations-{id}"), live, t,
-            move |s, _| {
-                let action = if s.browser_comment.tab_mut(&pause_id).paused { "resume" } else { "pause" };
-                animations(s, &pause_id, action);
-            }).help("Pause or resume page animations"))
+            move |s, _| toggle_pause(s, &pause_id)).help("Pause or resume page animations"))
         .child(small_button("Send all", format!("browser-comment-send-all-{id}"), live && count > 0, t,
             move |s, _| send(s, &send_id)))
-        .child(pins)
+        .child(small_button(format!("Pins {count}"), format!("browser-comment-pins-{id}"), live, t, move |s, _| toggle_pins(s, &pins_id))
+            .help("Comment pins")
+            .on_layout_tx(move |s: &mut State, [x, y, w, h], tx: &mut Tx| {
+                let anchor = (x, y + h, w);
+                if s.browser_comment.tab_mut(&layout_id).anchor != anchor {
+                    s.browser_comment.tab_mut(&layout_id).anchor = anchor;
+                    tx.live_only();
+                }
+            }));
+    bar
 }
 
 pub(crate) fn popup(s: &State, t: &Tokens, window: (f32, f32), layers: &mut Vec<El>) {

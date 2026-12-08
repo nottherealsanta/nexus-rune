@@ -2,10 +2,13 @@
 //! other clients and unavailable viewers use Core's refreshing screenshot. Controls are shared
 //! with the browser chip.
 
-use rune::{El, col, el, row, text};
+use std::rc::Rc;
+use rune::{El, Icon, col, el, icon, row, text};
 use rune_kit::{Kit, ScrollBar};
 use crate::app::State;
 use crate::browser_ui::{self, BrowserWindowState};
+use crate::browser_comment::small_button;
+use crate::icons;
 use crate::layout::Tab;
 use crate::net;
 use crate::resources;
@@ -76,45 +79,62 @@ fn close_tab(s: &mut State, id: &str) {
     s.model.bump();
 }
 
-fn button(label: &'static str, key: String, enabled: bool, t: &Tokens, run: impl Fn(&mut State) + 'static) -> El {
-    let color = if enabled { t.secondary } else { t.faint };
-    let mut b = el().key(key).h(26.0).px(9.0).center().radius(3.0).role("button").label(label).opacity(if enabled { 1.0 } else { 0.5 });
-    if enabled { b = b.hover_fill(t.hover).on_press(move |s: &mut State| run(s)); }
-    b.child(text(label).font(BASE).color(color))
-}
+type Run = Rc<dyn Fn(&mut State, &mut rune::Tx)>;
+
+/// A browser-window action the strip shows inline, or lists in its overflow menu when it is narrow.
+struct Action { key: String, label: &'static str, enabled: bool, run: Run }
 
 fn tab_of<'a>(s: &'a State, id: &str) -> Option<&'a resources::BrowserTab> {
     s.resources.tabs.iter().find(|t| t.id == id)
 }
 
-/// The controls that make sense for this tab and browser.
-fn controls(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &Tokens) -> El {
+/// How much of the strip fits. The widest sizes show everything; below that Pause, Send all and Pins move into the
+/// overflow menu, then the browser-window actions and the mode chip follow, so nothing is ever clipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fit { Full, Compact, Narrow }
+
+const FULL_W: f32 = 820.0;
+const COMPACT_W: f32 = 600.0;
+
+fn fit(width: f32) -> Fit {
+    if width <= 0.0 || width >= FULL_W { Fit::Full } else if width >= COMPACT_W { Fit::Compact } else { Fit::Narrow }
+}
+
+fn fit_of(s: &State, id: &str) -> Fit { fit(s.browser_comment.toolbar_w.get(id).copied().unwrap_or(0.0)) }
+
+/// The show / hide / bring-to-front actions that make sense for this tab and browser.
+fn window_actions(s: &State, tab: &resources::BrowserTab, id: &str, live: bool) -> Vec<Action> {
     let nexus = tab.browser == "nexus";
     let chrome = tab.browser == "chrome" || tab.mode == "chrome";
     let headless = matches!(s.browser.window, Some(BrowserWindowState::Headless));
     let stopped = matches!(s.browser.window, Some(BrowserWindowState::Stopped));
     let busy = s.browser.busy.is_some();
-    let show_id = id.to_owned();
-    let close_id = id.to_owned();
-    let mut bar = row().key("browser-pane-controls").center_y();
-    if nexus {
-        if !live {
-        let can_show = !headless && !stopped && !busy;
-        bar = bar.child(button("Show browser", format!("browser-pane-show-{id}"), can_show, t,
-            move |s| browser_ui::show_window(s, Some(show_id.clone()))));
+    let mut actions = Vec::new();
+    if nexus && !live {
+        let show_id = id.to_owned();
+        actions.push(Action { key: format!("browser-pane-show-{id}"), label: "Show browser", enabled: !headless && !stopped && !busy,
+            run: Rc::new(move |s, _| browser_ui::show_window(s, Some(show_id.clone()))) });
         if s.browser.window == Some(BrowserWindowState::Normal) {
-            bar = bar.child(button("Hide", format!("browser-pane-hide-{id}"), !busy, t, browser_ui::hide_window));
-        }
+            actions.push(Action { key: format!("browser-pane-hide-{id}"), label: "Hide", enabled: !busy,
+                run: Rc::new(|s, _| browser_ui::hide_window(s)) });
         }
     }
     if chrome {
         let front_id = id.to_owned();
-        bar = bar.child(button("Bring to front", format!("browser-pane-front-{id}"), !busy, t,
-            move |s| browser_ui::bring_front(s, front_id.clone())));
+        actions.push(Action { key: format!("browser-pane-front-{id}"), label: "Bring to front", enabled: !busy,
+            run: Rc::new(move |s, _| browser_ui::bring_front(s, front_id.clone())) });
     }
-    bar = bar.child(button("Close tab", format!("browser-pane-close-{id}"), true, t,
-        move |s| close_tab(s, &close_id)));
-    bar
+    actions
+}
+
+/// A square icon button for the strip: hover state, tooltip, and an accent tint while it is switched on.
+fn icon_button(glyph: &'static Icon, key: String, label: &'static str, help: &str, enabled: bool, active: bool, t: &Tokens,
+               run: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
+    let mut b = el().key(key).w(28.0).h(24.0).center().radius(5.0).role("button").label(label).help(help.to_owned())
+        .opacity(if enabled { 1.0 } else { 0.5 });
+    if active { b = b.fill(t.hover); }
+    if enabled { b = b.hover_fill(t.hover).on_press_tx(move |s: &mut State, tx: &mut rune::Tx| run(s, tx)); }
+    b.child(icon(glyph, 14.0).color(if active { t.accent } else { t.secondary }))
 }
 
 fn toolbar(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &Tokens) -> El {
@@ -130,14 +150,13 @@ fn toolbar(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &Tok
     #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
     let (title, url, loading, error, agent, dark) = (tab.title.as_str(), tab.url.as_str(), false, None::<&str>, false, false);
     let title = if title.is_empty() { tab.label() } else { title.to_owned() };
+    let fit = fit_of(s, id);
     let target = url.to_owned();
     let can_open = url.starts_with("https://") || url.starts_with("http://");
     let reload_id = id.to_owned();
-    let mut refresh = el().key(format!("browser-pane-refresh-{id}")).h(26.0).px(8.0).center().role("button")
-        .label("Refresh").help(if live { "Refresh page" } else { "Refresh requires the live viewer" })
-        .opacity(if live { 1.0 } else { 0.45 }).child(text("↻").font(BASE_MED).color(t.secondary));
-    if live {
-        refresh = refresh.hover_fill(t.hover).on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+    let refresh = icon_button(&icons::REFRESH, format!("browser-pane-refresh-{id}"), "Refresh",
+        if live { "Refresh page (Shift or Option skips the cache)" } else { "Refresh needs the live viewer" }, live, false, t,
+        move |s, tx| {
             #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
             if let Some(tab_id) = s.live_browser.tab_id(&reload_id) {
                 s.live_browser.send(&crate::browser_live::protocol::HostMsg::Reload { tab_id, ignore_cache: tx.mods().shift || tx.mods().alt });
@@ -145,33 +164,120 @@ fn toolbar(s: &State, tab: &resources::BrowserTab, id: &str, live: bool, t: &Tok
             #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
             let _ = (s, tx, &reload_id);
         });
-    }
-    let mut open = el().key(format!("browser-pane-external-{id}")).h(26.0).px(8.0).center().role("button")
-        .label("Open in browser").help("Open in browser").opacity(if can_open { 1.0 } else { 0.45 })
-        .child(text("↗").font(BASE_MED).color(t.secondary));
-    if can_open { open = open.hover_fill(t.hover).on_press_tx(move |_: &mut State, tx: &mut rune::Tx| { let _ = tx.open_url(&target); }); }
-    let mut scheme = el().key(format!("browser-pane-dark-{id}")).h(26.0).px(8.0).center().role("button")
-        .label("Pages prefer dark").help("Pages prefer dark for all browser tabs (not the OS theme)")
-        .opacity(if live { 1.0 } else { 0.45 }).child(text(if dark { "☾ On" } else { "☾" }).font(BASE).color(t.secondary));
-    if live { scheme = scheme.hover_fill(t.hover).on_press(move |s: &mut State| {
-        #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
-        { s.live_browser.set_pages_prefer_dark(!s.live_browser.pages_prefer_dark); s.model.bump(); }
-        #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
-        let _ = s;
-    }); }
-    let mut status = row().key("browser-pane-status").grow(1.0).shrink().min_w(100.0).gap(6.0).center_y()
-        .child(text(title).font(BASE_MED).color(t.text).truncate().shrink().min_w(0.0))
-        .child(text(url.to_owned()).font(META).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0));
+    let open = icon_button(&icons::EXTERNAL_LINK, format!("browser-pane-external-{id}"), "Open in browser",
+        if can_open { "Open this page in your browser" } else { "Only http and https pages can be opened" }, can_open, false, t,
+        move |_, tx| { let _ = tx.open_url(&target); });
+    let scheme = icon_button(&icons::MOON, format!("browser-pane-dark-{id}"), "Pages prefer dark",
+        if !live { "Pages prefer dark needs the live viewer" }
+        else if dark { "Pages prefer dark: on for all browser tabs (not the OS theme). Click to turn off" }
+        else { "Pages prefer dark: off. Click to make all browser tabs prefer dark (not the OS theme)" },
+        live, dark, t, move |s, _| {
+            #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+            { s.live_browser.set_pages_prefer_dark(!s.live_browser.pages_prefer_dark); s.model.bump(); }
+            #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
+            let _ = s;
+        });
+
+    let mut status = row().key("browser-pane-status").grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().help(url.to_owned())
+        .child(text(title).font(META).color(t.text).truncate().shrink().min_w(40.0).max_w(220.0))
+        .child(text(url.to_owned()).font(META).color(t.muted).truncate().shrink().min_w(0.0));
     if loading { status = status.child(text("Loading…").font(META).color(t.muted)); }
     if let Some(error) = error { status = status.child(text(error.to_owned()).font(META).color(t.warning).truncate().shrink().min_w(0.0)); }
     if agent { status = status.child(text("Agent driving").font(META).color(t.warning)); }
-    status = status.child(text(if live { "Live" } else { "Screenshot" }).font(META).color(t.muted));
-    let strip = row().w_full().min_w(800.0).h(36.0).px(6.0).center_y()
-        .child(refresh).child(status).child(open).child(scheme)
-        .child(crate::browser_comment::browser_comment_bar::controls(s, id, live, t))
-        .child(controls(s, tab, id, live, t));
-    row().key("browser-pane-toolbar").w_full().h(36.0).fill(t.panel).border(1.0, t.border).scroll_x().child(strip)
+
+    let measure = id.to_owned();
+    let anchor_id = id.to_owned();
+    let sep = || el().w(1.0).h(16.0).fill(t.border);
+    let mut right = row().key("browser-pane-actions").gap(4.0).center_y();
+    if fit != Fit::Narrow {
+        right = right.child(row().h(18.0).px(7.0).center().radius(9.0).fill(t.raised)
+            .child(text(if live { "Live" } else { "Screenshot" }).font(META).color(t.muted)));
+    }
+    right = right.child(open).child(scheme).child(sep())
+        .child(crate::browser_comment::browser_comment_bar::controls(s, id, live, fit == Fit::Full, t));
+    let windows = window_actions(s, tab, id, live);
+    if fit != Fit::Full {
+        let more = icon_button(&icons::MORE, format!("browser-pane-more-{id}"), "More", "More browser actions", true,
+            s.browser_comment.more.as_deref() == Some(id), t, move |s, _| {
+                s.browser_comment.more = if s.browser_comment.more.as_deref() == Some(&anchor_id) { None } else { Some(anchor_id.clone()) };
+                s.model.bump();
+            });
+        let layout_id = id.to_owned();
+        right = right.child(more.on_layout_tx(move |s: &mut State, [x, y, w, h], tx: &mut rune::Tx| {
+            let anchor = (x, y + h, w);
+            if s.browser_comment.more_anchor.get(&layout_id) != Some(&anchor) {
+                s.browser_comment.more_anchor.insert(layout_id.clone(), anchor);
+                tx.live_only();
+            }
+        }));
+    }
+    if fit != Fit::Narrow {
+        for action in windows {
+            let run = action.run;
+            right = right.child(small_button(action.label, action.key, action.enabled, t, move |s, tx| run(s, tx)));
+        }
+    }
+    let close_id = id.to_owned();
+    right = right.child(small_button("Close tab", format!("browser-pane-close-{id}"), true, t, move |s, _| close_tab(s, &close_id)));
+
+    row().key("browser-pane-toolbar").w_full().h(36.0).px(8.0).gap(8.0).center_y().fill(t.panel)
+        .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
+        .on_layout_tx(move |s: &mut State, [_, _, w, _], _| {
+            if (s.browser_comment.toolbar_w.get(&measure).copied().unwrap_or(0.0) - w).abs() > 0.5 {
+                s.browser_comment.toolbar_w.insert(measure.clone(), w);
+                s.model.bump();
+            }
+        })
+        .child(refresh).child(status).child(right)
 }
+
+/// The strip's overflow menu: what no longer fits inline. A click-away backdrop and a popup under the ⋯ button.
+pub(crate) fn more_popup(s: &State, t: &Tokens, window: (f32, f32), layers: &mut Vec<El>) {
+    let Some(id) = s.browser_comment.more.as_deref() else { return };
+    let Some(tab) = tab_of(s, id) else { return };
+    let live = crate::browser_comment::live(s, id);
+    let fit = fit_of(s, id);
+    let count = s.browser_comment.tab(id).map_or(0, |c| c.pins.len());
+    let paused = s.browser_comment.tab(id).is_some_and(|c| c.paused);
+    let anchor = s.browser_comment.more_anchor.get(id).copied().unwrap_or((8.0, 40.0, 28.0));
+    let mut items: Vec<Action> = Vec::new();
+    if fit != Fit::Full {
+        let (pause_id, send_id, pins_id) = (id.to_owned(), id.to_owned(), id.to_owned());
+        items.push(Action { key: format!("browser-comment-animations-{id}"), label: if paused { "Resume animations" } else { "Pause animations" }, enabled: live,
+            run: Rc::new(move |s, _| crate::browser_comment::browser_comment_bar::toggle_pause(s, &pause_id)) });
+        items.push(Action { key: format!("browser-comment-send-all-{id}"), label: "Send all comments", enabled: live && count > 0,
+            run: Rc::new(move |s, _| crate::browser_comment::send(s, &send_id)) });
+        items.push(Action { key: format!("browser-comment-pins-{id}"), label: "Comment pins…", enabled: live,
+            run: Rc::new(move |s, _| {
+                s.browser_comment.tab_mut(&pins_id).anchor = anchor;
+                crate::browser_comment::browser_comment_bar::toggle_pins(s, &pins_id);
+            }) });
+    }
+    if fit == Fit::Narrow { items.extend(window_actions(s, tab, id, live)); }
+    if items.is_empty() { return; }
+    let mut list = col().key("browser-pane-more-menu").w(MENU_W).padding(4.0).gap(1.0).radius(4.0).fill(t.raised).border(1.0, t.border_strong);
+    for action in items {
+        let run = action.run;
+        let enabled = action.enabled;
+        let mut item = el().key(action.key).w_full().h(28.0).px(10.0).center_y().radius(3.0).role("button").label(action.label)
+            .opacity(if enabled { 1.0 } else { 0.45 })
+            .child(text(action.label).font(BASE).color(t.text));
+        if enabled { item = item.hover_fill(t.hover); }
+        list = list.child(item.on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+            s.browser_comment.more = None;
+            s.model.bump();
+            if enabled { run(s, tx); }
+        }));
+    }
+    let x = (anchor.0 + anchor.2 - MENU_W).clamp(8.0, (window.0 - MENU_W - 8.0).max(8.0));
+    let y = anchor.1.min((window.1 - 160.0).max(8.0));
+    layers.push(el().key("browser-pane-more-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .on_press(|s: &mut State| { s.browser_comment.more = None; s.model.bump(); })
+        .on_secondary_press(|s: &mut State, _, _| { s.browser_comment.more = None; s.model.bump(); })
+        .child(list.absolute(x, y)));
+}
+
+const MENU_W: f32 = 220.0;
 
 pub(crate) fn preview(s: &State, id: &str, t: &Tokens) -> El {
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]

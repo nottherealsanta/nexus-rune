@@ -107,6 +107,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::manager_ui::context_dialog(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, h), &mut layer);
     crate::browser_comment::browser_comment_bar::popup(s, t, (w, h), &mut layer);
+    crate::browser_pane::more_popup(s, t, (w, h), &mut layer);
     crate::timeline_menu::view(s, t, (w, h), &mut layer);
     crate::panes::file_menu_view(s, t, (w, h), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
