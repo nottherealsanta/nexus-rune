@@ -114,7 +114,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::compose::history_dialog(s, k, t, &mut layer);
     crate::timeline_images::dialog(s, k, &mut layer);
     crate::image_edit::dialog(s, k, t, &mut layer);
-    text_detail_dialog(s, k, t, &mut layer);
+    text_detail_dialog(s, k, t, (w, h), &mut layer);
     subagent_done_dialog(s, k, t, &mut layer);
     notifications(s, k, t, &mut layer);
     crate::alerts::toasts_view(s, t, w, &mut layer);
@@ -1937,9 +1937,11 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
                 let mut output = col().w_full();
                 for line in shown.split('\n') {
                     if let Some((number, body)) = read_numbered_line(line) {
+                        let body = body.replace('\t', "    ");
+                        let (pad, body) = hang_indent(&body, (window_w - 58.0).max(1.0));
                         output = output.child(row().w_full().items_start()
                             .child(text(number.to_owned()).font(MONO).color(color).w(58.0))
-                            .child(text(body.to_owned()).font(MONO).color(color).wrap().selectable(true).grow(1.0).shrink().min_w(0.0)));
+                            .child(text(body.to_owned()).font(MONO).color(color).wrap().selectable(true).grow(1.0).shrink().min_w(0.0).pl(pad)));
                     } else {
                         output = output.child(text(line.to_owned()).font(MONO).color(color).wrap().selectable(true));
                     }
@@ -2322,6 +2324,52 @@ diff --git a/gone.txt b/gone.txt
             assert_eq!(left[1], right[1]);
             assert_eq!(left[3], right[3]);
         }
+    }
+
+    #[test]
+    fn wrapped_read_lines_hang_under_their_indent() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (500.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.open_tools.insert("read".into());
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            let out = format!("     1\t        ALPHA beta gamma {}", "delta ".repeat(40));
+            let tool = ToolItem { key: "read".into(), id: "id", name: "read", args: "{}", state: ToolState::Done,
+                output: Some(&out), diff: None, media: &[], sidechain: None, duration: None, fork_id: None, live: false };
+            col().w(500.0).child(tool_row(s, &tool, 500.0, crate::theme::kit(false), crate::theme::tokens(false)))
+        };
+        let mut rt = rune::Runtime::new(state, render, (500.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let body = elements.iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("ALPHA"))).unwrap();
+        assert!(body.rect[3] > 40.0, "the long line wraps: {:?}", body.rect);
+        assert!((body.inset[0] - 8.0 * mono_advance()).abs() < 0.5, "8 spaces of indent is padding: {:?}", body.inset);
+    }
+
+    #[test]
+    fn pasted_text_modal_uses_prose_scrolls_and_is_large() {
+        let (w, h) = (1800.0_f32, 1000.0_f32);
+        let app = rune::App::new(rune::AppSpec::new("Test", (w, h), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        let long = (0..200).map(|i| format!("line {i} {}", "word ".repeat(30))).collect::<Vec<_>>().join("\n");
+        state.text_detail = Some(crate::app::TextDetail { title: "Pasted text".into(), detail: long });
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            let mut layer = Vec::new();
+            text_detail_dialog(s, crate::theme::kit(false), crate::theme::tokens(false), (1800.0, 1000.0), &mut layer);
+            let reference = text("Please review it").key("ref-user-text").font(PROSE).color(crate::theme::tokens(false).text).wrap();
+            rune::el().w_full().h_full().child(reference).children(layer)
+        };
+        let mut rt = rune::Runtime::new(state, render, (w, h), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let body = elements.iter().find(|e| e.key.as_deref() == Some("context-detail-text")).unwrap();
+        let reference = elements.iter().find(|e| e.key.as_deref() == Some("ref-user-text")).unwrap();
+        let (a, b) = (body.text_style.as_ref().unwrap(), reference.text_style.as_ref().unwrap());
+        assert_eq!((&a.family, a.size, a.line_height), (&b.family, 16.0, b.line_height));
+        assert_eq!(body.text_color, reference.text_color);
+        let scroll = elements.iter().find(|e| e.key.as_deref() == Some("context-detail-scroll")).unwrap();
+        assert!(body.rect[3] > scroll.rect[3], "content overflows the scroll area");
+        assert!(scroll.rect[2] >= w * 0.85, "modal body width {:?}", scroll.rect);
+        assert!(body.rect[2] <= 1400.5, "text column {:?}", body.rect);
     }
 
     #[test]
@@ -2890,7 +2938,7 @@ fn notifications(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-fn text_detail_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+fn text_detail_dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
     let Some(cd) = &s.text_detail else { return };
     let detail_copy = cd.detail.clone();
     let footer = row().w_full().gap(12.0).center_y()
@@ -2899,11 +2947,21 @@ fn text_detail_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(detail_copy.clone())).build(k).key("context-detail-copy"))
         .child(Button::new("Close").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
             .on_press(|s: &mut State| s.text_detail = None).build(k).key("context-detail-close"));
-    rune_kit::Dialog::new("text-detail", cd.title.clone()).open(true).width(720.0).fit()
+    let (w, h) = window;
+    let width = (w * 0.9).min((w - 32.0).max(1.0));
+    let body_h = (h * 0.85 - 120.0).max(120.0);
+    // Pasted text reads like the message it came from; other details may be code or JSON, so they stay mono.
+    let pasted = cd.title == "Pasted text";
+    let body = if pasted {
+        text(cd.detail.clone()).font(PROSE).color(t.text).wrap().selectable(true).max_w(1400.0).key("context-detail-text")
+    } else {
+        text(cd.detail.clone()).font(MONO).color(t.secondary).wrap().selectable(true).key("context-detail-text")
+    };
+    rune_kit::Dialog::new("text-detail", cd.title.clone()).open(true).width(width).fit()
         .on_close(|s: &mut State| s.text_detail = None)
-        .child(col().w_full().max_h(480.0).scroll(ScrollSpec::default()).px(4.0)
-            .child(text(cd.detail.clone()).font(MONO).color(t.secondary).wrap().selectable(true).key("context-detail-text"))
-            .scroll_bar_styled(crate::theme::scroll_style(t)))
+        .child(col().key("context-detail-scroll").w_full().max_h(body_h).scroll(ScrollSpec::default()).px(4.0)
+            .child(body)
+            .scroll_bar_styled(crate::theme::scroll_style(t).always_visible()))
         .footer(footer)
         .build(k, layer);
 }

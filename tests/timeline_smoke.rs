@@ -192,6 +192,34 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
             ],
             "messages_more": false, "turns": [], "starting": null
         }).to_string()),
+        ("paste-long-light", "/api/session/s1/open") => {
+            let long = (0..120).map(|i| format!("pasted line {i}: {}", "lorem ipsum dolor sit amet ".repeat(8))).collect::<Vec<_>>().join("\n");
+            Some(serde_json::json!({
+                "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+                "messages": [
+                    {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "parts": [
+                        {"type": "text", "text": "Please review ", "collapsed": false},
+                        {"type": "text", "text": long, "collapsed": true},
+                        {"type": "text", "text": " and fix it", "collapsed": false}
+                    ]}
+                ],
+                "messages_more": false, "turns": [], "starting": null
+            }).to_string())
+        }
+        ("read-wrap-light", "/api/session/s1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "parts": [{"type": "text", "text": "Show main"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "created": 2.0, "parts": [
+                    {"type": "tool_call", "id": "call_r", "name": "read", "arguments": r#"{"path":"src/main.rs"}"#}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "created": 3.0, "parts": [
+                    {"type": "tool_result", "call_id": "call_r", "is_error": false,
+                     "output": format!("     1\tfn main() {{\n     2\t        let message = \"{}\";\n     3\t}}", "a long indented line that must wrap ".repeat(6))}
+                ]}
+            ],
+            "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
         ("user-only", "/api/session/s1/open") => Some(serde_json::json!({
             "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
             "messages": [
@@ -424,4 +452,30 @@ fn a_sent_paste_shows_inline_in_order_and_opens_its_full_text() {
     let open = run_client("paste-inline-open", "paste-mid", "1000x600", Some(r#"[{"t":1.5,"type":"tap","key":"chip0"}]"#), "2.1", None);
     assert!(open.keyed("context-detail-text"), "dialog did not open: {:?}", open.texts());
     assert!(open.texts().iter().any(|t| t.contains("pasted payload line 1")), "{:?}", open.texts());
+}
+
+#[test]
+fn pasted_text_modal_is_large_prose_and_scrolls() {
+    let snap = snap_dir().join("paste-modal-long-light.png");
+    let r = run_client("paste-modal", "paste-long-light", "1800x1100", Some(r#"[{"t":1.5,"type":"tap","key":"chip0"}]"#), "2.1", Some(&snap));
+    let body = r.elements.iter().find(|e| e["key"] == "context-detail-text").expect("modal body");
+    let user = run_client("paste-modal-ref", "paste-long-light", "1800x1100", None, "2.0", None);
+    let reference = user.elements.iter().find(|e| e["key"] == "chip0").expect("timeline user text");
+    for field in ["family", "size", "weight"] {
+        assert_eq!(body["textStyle"][field], reference["textStyle"][field], "{field}: {body} vs {reference}");
+    }
+    assert_eq!(body["textStyle"]["size"], 16.0);
+    let scroll = r.rect("context-detail-scroll");
+    assert!(scroll[2] >= 1800.0 * 0.85, "modal body is wide: {scroll:?}");
+    assert!(r.rect("context-detail-text")[3] > scroll[3], "content overflows its scroll area");
+}
+
+#[test]
+fn read_preview_wrapped_line_hangs_under_its_indent() {
+    let snap = snap_dir().join("read-wrap-hang-light.png");
+    let r = run_client("read-wrap", "read-wrap-light", "700x700", Some(r#"[{"t":1.5,"type":"tap","key":"tool:call_r:toggle"}]"#), "2.2", Some(&snap));
+    let line = r.elements.iter().find(|e| e["text"].as_str().is_some_and(|t| t.starts_with("let message"))).expect("indented read line");
+    assert!(line["rect"][3].as_f64().unwrap_or(0.0) > 30.0, "wraps: {line}");
+    let pad = line["rect"][2].as_f64().unwrap() - line["textSize"][0].as_f64().unwrap();
+    assert!(pad >= 8.0 * 7.0, "the 8-space indent is padding, so wrapped rows hang under it: {line}");
 }
