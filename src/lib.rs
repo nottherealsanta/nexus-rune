@@ -115,6 +115,8 @@ pub fn start() {
     #[cfg(target_arch = "wasm32")]
     option_web::install(handle.clone());
     let init = handle.clone();
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    let frame_handle = handle.clone();
     let app = app.modifier_keys().on_key_capture(app::on_key_capture)
         .on_modifiers(crate::browser_comment::modifiers)
         .on_quit_request(crate::recorder_ui::quit_request)
@@ -128,6 +130,8 @@ pub fn start() {
         }).on_ready(move |_| handle.update(|s, tx| { tx.instant(); tx.focus_when_shown("composer", true); app::start(s); }));
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     let app = app.on_ime(crate::browser_live::surface::ime);
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    let app = app.on_frame_encoded(crate::browser_live::viewer::frame_rate_hook(frame_handle));
     #[cfg(not(target_arch = "wasm32"))]
     let app = app.chrome(Chrome { full_size_content: true, traffic_lights: Some((16.0, 17.0)), drag_regions: true });
     #[cfg(target_arch = "wasm32")]

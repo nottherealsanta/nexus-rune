@@ -8,6 +8,17 @@ use super::{mach_pipe::{MachReceiver, Surfaces}, protocol::{self, EngineMsg, Hos
 
 static NEXT_SERVICE: AtomicU64 = AtomicU64::new(1);
 
+/// An `App::on_frame_encoded` hook that feeds the window's display refresh to the engine, only when it changes.
+pub fn frame_rate_hook(handle: rune::AppHandle<State>) -> impl FnMut(&rune::FrameEncoded) + 'static {
+    let mut last = None;
+    move |frame| {
+        let Some(fps) = frame.refresh_hz().and_then(protocol::frame_rate) else { return };
+        if last == Some(fps) { return; }
+        last = Some(fps);
+        handle.update(move |s: &mut State, _| s.live_browser.set_display_hz(f64::from(fps)));
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Activity {
     /// `acting` (a recent action point) or `waiting` (the agent yields to the user).
@@ -44,6 +55,7 @@ pub struct Viewer {
     pub focused: Option<String>,
     activity: HashMap<String, Activity>,
     pub pages_prefer_dark: bool,
+    display_fps: Option<u32>,
 }
 
 impl Viewer {
@@ -56,12 +68,24 @@ impl Viewer {
     pub fn resize(&mut self, id: &str, w: f32, h: f32, scale: f32) {
         let Some(tab) = protocol::resolve(&self.tabs, id) else { return };
         let size = (w.max(1.0), h.max(1.0), scale.max(0.01));
-        if self.sizes.get(&tab.tab_id) == Some(&size) { return; }
+        if let Some(old) = self.sizes.get(&tab.tab_id)
+            && (old.0 - size.0).abs() <= 0.5 && (old.1 - size.1).abs() <= 0.5 && (old.2 - size.2).abs() <= 0.01 { return; }
         if let Some(transport) = &self.transport {
             if transport.send(&HostMsg::Resize { tab_id: tab.tab_id, width_pt: size.0, height_pt: size.1, scale: size.2 }).is_ok() {
                 self.sizes.insert(tab.tab_id, size);
             }
         }
+    }
+    /// The display's refresh rate sets the engine's frame rate; it is sent when it changes and again on every (re)connect.
+    pub fn set_display_hz(&mut self, hz: f64) {
+        let Some(fps) = protocol::frame_rate(hz) else { return };
+        if self.display_fps == Some(fps) { return; }
+        self.display_fps = Some(fps);
+        self.send(&HostMsg::SetFrameRate { fps });
+    }
+    fn send_settings(&self) {
+        self.send(&HostMsg::SetColorScheme { dark: self.pages_prefer_dark });
+        if let Some(fps) = self.display_fps { self.send(&HostMsg::SetFrameRate { fps }); }
     }
     pub fn browser_event(&mut self) {
         if self.transport.is_none() { self.retry_at = 0.0; }
@@ -211,7 +235,7 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx, pane_ids: &[String]) -> bool {
                 handle.update(move |s: &mut State, _| {
                     s.live_browser.pending = false;
                     match result {
-                        Ok((receiver, transport, surfaces)) => { s.live_browser.receiver = Some(receiver); s.live_browser.transport = Some(transport); s.live_browser.surfaces = surfaces; s.live_browser.send(&HostMsg::SetColorScheme { dark: s.live_browser.pages_prefer_dark }); s.model.bump(); }
+                        Ok((receiver, transport, surfaces)) => { s.live_browser.receiver = Some(receiver); s.live_browser.transport = Some(transport); s.live_browser.surfaces = surfaces; s.live_browser.send_settings(); s.model.bump(); }
                         Err(_) => { s.live_browser.retry_at = s.now + 2.0; }
                     }
                 });

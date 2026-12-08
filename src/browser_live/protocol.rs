@@ -13,6 +13,7 @@ pub enum HostMsg<'a> {
     FocusTab { tab_id: u64 },
     Reload { tab_id: u64, ignore_cache: bool },
     SetColorScheme { dark: bool },
+    SetFrameRate { fps: u32 },
     MouseMove { tab_id: u64, x: f32, y: f32, mods: u8, leave: bool },
     MouseButton { tab_id: u64, x: f32, y: f32, button: PointerBtn, up: bool, clicks: u32, mods: u8 },
     Wheel { tab_id: u64, x: f32, y: f32, dx: f32, dy: f32, mods: u8 },
@@ -63,6 +64,11 @@ pub fn resolve<'a>(tabs: &'a [TabSnapshot], target: &str) -> Option<&'a TabSnaps
     tabs.iter().find(|tab| tab.target_id.as_deref() == Some(target))
 }
 
+/// The engine frame rate for a display refresh in Hz: rounded and clamped to 30..=240.
+pub fn frame_rate(hz: f64) -> Option<u32> {
+    (hz.is_finite() && hz > 0.0).then(|| (hz.round() as u32).clamp(30, 240))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +79,18 @@ mod tests {
             serde_json::json!({"type":"reload", "tab_id":42, "ignore_cache":false}));
         assert_eq!(serde_json::to_value(HostMsg::SetColorScheme { dark: true }).unwrap(),
             serde_json::json!({"type":"set_color_scheme", "dark":true}));
+        assert_eq!(serde_json::to_value(HostMsg::SetFrameRate { fps: 120 }).unwrap(),
+            serde_json::json!({"type":"set_frame_rate", "fps":120}));
+    }
+
+    #[test]
+    fn display_refresh_rounds_and_clamps_to_a_frame_rate() {
+        assert_eq!(frame_rate(59.94), Some(60));
+        assert_eq!(frame_rate(119.88), Some(120));
+        assert_eq!(frame_rate(24.0), Some(30));
+        assert_eq!(frame_rate(1000.0), Some(240));
+        assert_eq!(frame_rate(f64::NAN), None);
+        assert_eq!(frame_rate(0.0), None);
     }
 
     #[test]

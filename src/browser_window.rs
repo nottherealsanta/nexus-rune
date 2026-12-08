@@ -66,6 +66,7 @@ pub fn run() {
     let app = App::new(spec);
     let handle = app.handle();
     let init = handle.clone();
+    let frame_handle = handle.clone();
     let app = app
         .on_modifiers(crate::browser_comment::modifiers)
         .init(move || {
@@ -77,6 +78,10 @@ pub fn run() {
         // A normal titled window keeps the browser chrome simple (the title is "Nexus Browser").
         .chrome(Chrome { full_size_content: false, traffic_lights: None, drag_regions: false })
         .on_ime(crate::browser_live::surface::ime);
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    let app = app.on_frame_encoded(crate::browser_live::viewer::frame_rate_hook(frame_handle));
+    #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
+    let _ = frame_handle;
     app.run();
 }
 
