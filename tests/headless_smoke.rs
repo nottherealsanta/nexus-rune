@@ -1912,7 +1912,8 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     if name.ends_with("-light") { cmd.args(["--theme", "light"]); }
     if name == "dictation-fx-silence" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "listening").args(["--theme", "light"]); }
     if name == "dictation-fx-text" || name == "dictation-fx-text-send" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "text").args(["--theme", "light"]); }
-    if name.contains("images") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
+    if name.contains("images-one") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "1"); }
+    else if name.contains("images") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
     if name.starts_with("recorder-") {
         cmd.env("NEXUS_RUNE_RECORDER_TEST", "1");
         cmd.env("NEXUS10_HOME", dir.join("home"));
@@ -3898,6 +3899,18 @@ fn pasted_images_show_markers_in_the_draft_and_removal_renames_the_rest() {
     assert!(both.contains("[Image A] [Image B]") && both.contains("Image B"), "markers or images missing: {both}");
     let one = sent("images-remove", r#"[{"t":1.5,"type":"tap","key":"remove"},{"t":2.7,"type":"tap","key":"send"}]"#);
     assert!(one.contains("[Image A]") && !one.contains("[Image B]") && !one.contains("Image B"), "removal did not rename: {one}");
+}
+
+#[test]
+fn backspacing_a_pasted_image_removes_its_thumbnail_and_attachment() {
+    let script = r#"[{"t":2.2,"type":"tap","key":"composer"},{"t":2.4,"type":"key","name":"End"},{"t":2.6,"type":"key","name":"Backspace"},{"t":2.9,"type":"type","text":"hello"},{"t":3.4,"type":"tap","key":"send"}]"#;
+    let r = run_client("images-one-backspace", "1200x800", Some("s1"), Some(script), "4.2");
+    assert!(!r.keyed("attachments"), "the thumbnail survived: {:?}", r.texts());
+    let body = r.log.iter().find_map(|l| l.strip_prefix("PROMPT_BODY ")).unwrap_or_else(|| panic!("nothing sent: {:?}", r.log));
+    let body: serde_json::Value = serde_json::from_str(body).expect("prompt body");
+    assert_eq!(body["images"], serde_json::json!([]), "the deleted image was still sent: {body}");
+    assert_eq!(body["text"], "hello", "the draft lost its text: {body}");
+    assert!(!body["text"].as_str().unwrap_or_default().contains("[Image A]"), "the marker was still sent: {body}");
 }
 
 #[test]

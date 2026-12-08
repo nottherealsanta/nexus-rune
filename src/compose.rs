@@ -493,17 +493,23 @@ fn insert_marker(draft: &mut TextEdit, marker: &str) {
     draft.insert(&insertion);
 }
 
+/// A marker's range plus one adjacent space, preferring the following one, so removing it leaves
+/// no double space.
+fn marker_with_space(text: &str, start: usize, end: usize) -> (usize, usize) {
+    if text[end..].starts_with(' ') {
+        (start, end + 1)
+    } else if start > 0 && text[..start].ends_with(' ') {
+        (start - 1, end)
+    } else {
+        (start, end)
+    }
+}
+
 /// Remove one marker and one space against it, so no double space is left where it sat.
 fn remove_marker(text: &mut String, marker: &str) {
     let Some(at) = text.find(marker) else { return };
-    let end = at + marker.len();
-    if text[end..].starts_with(' ') {
-        text.replace_range(at..end + 1, "");
-    } else if at > 0 && text[..at].ends_with(' ') {
-        text.replace_range(at - 1..end, "");
-    } else {
-        text.replace_range(at..end, "");
-    }
+    let (start, end) = marker_with_space(text, at, at + marker.len());
+    text.replace_range(start..end, "");
 }
 
 /// Drop an image's marker and rename the markers after it in order.
@@ -537,6 +543,50 @@ pub fn remove_image(s: &mut State, id: &str) {
         image.name = image_name(n);
     }
     if text != s.draft.text { s.draft.replace_text(text); }
+}
+
+/// Drop images whose marker text an ordinary edit removed (selection delete, cut, typing over it,
+/// undo), so a thumbnail never outlives the marker that refers to it.
+pub fn reconcile_images(s: &mut State) {
+    let missing: Vec<String> = s.images.iter()
+        .filter(|i| !s.draft.text.contains(&format!("[{}]", i.name)))
+        .map(|i| i.id.clone())
+        .collect();
+    for id in missing.iter().rev() { remove_image(s, id); }
+}
+
+/// The image marker a Backspace or Delete at a collapsed caret acts on, as `(start, end, id)`.
+fn image_marker_key(s: &State, ev: &KeyEvent) -> Option<(usize, usize, String)> {
+    let (anchor, focus) = s.draft.range();
+    if anchor != focus { return None; }
+    let forward = match ev.key {
+        Key::Backspace => false,
+        Key::Delete => true,
+        _ => return None,
+    };
+    for image in &s.images {
+        let marker = format!("[{}]", image.name);
+        for (start, _) in s.draft.text.match_indices(&marker) {
+            let end = start + marker.len();
+            let hit = if forward {
+                focus >= start && focus < end
+            } else {
+                focus > start && (focus <= end || (focus == end + 1 && s.draft.text[end..].starts_with(' ')))
+            };
+            if hit { return Some((start, end, image.id.clone())); }
+        }
+    }
+    None
+}
+
+/// Backspace or Delete on an image marker removes it and its attachment as one unit.
+pub fn image_delete_key(s: &mut State, ev: &KeyEvent) -> bool {
+    if ev.mods.alt || ev.mods.ctrl || ev.mods.cmd { return false; }
+    let Some((start, end, id)) = image_marker_key(s, ev) else { return false };
+    let caret = marker_with_space(&s.draft.text, start, end).0;
+    remove_image(s, &id);
+    s.draft.set_caret(caret.min(s.draft.text.len()));
+    true
 }
 
 /// A paste into the composer: an image becomes an attachment, a long text a marker.
@@ -661,6 +711,8 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
         }
         return;
     }
+    // A marker edited away must not leave an attachment that was never in the draft.
+    reconcile_images(s);
     let raw = s.draft.text.trim().to_owned();
     if raw.is_empty() && s.images.is_empty() || s.sending { return; }
     if s.is_phone() { crate::phone_device::impact(crate::phone_device::Impact::Medium); }
@@ -760,6 +812,7 @@ pub fn recall_step(entries: &[String], current: &str, recall: &mut Option<Recall
 pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if typing_starts_dictation(s, ev) { stop_dictation_for_typing(s); }
     if commands::dispatch_context_key(s, "composer", ev, tx) { return true; }
+    if image_delete_key(s, ev) { return true; }
     if commands::chord_matches("ctrl+r", ev) { open_history(s, tx); return true; }
     let busy = s.model.selected().is_some_and(|id| s.model.busy(id));
     if mention_key(s, ev) { return true; }
@@ -1737,6 +1790,57 @@ mod tests {
         draft.set_caret(5);
         insert_marker(&mut draft, "[Image A]");
         assert_eq!(draft.text, "hello [Image A] ");
+    }
+
+    fn image_state(names: &[&str]) -> (State, Tx) {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        for (n, name) in names.iter().enumerate() {
+            insert_marker(&mut s.draft, &format!("[{name}]"));
+            s.images.push(Image { id: format!("id{n}"), name: (*name).to_owned(), data_url: String::new(), preview: None });
+        }
+        (s, Tx::default())
+    }
+
+    #[test]
+    fn backspace_and_delete_remove_an_image_marker_and_its_attachment() {
+        for (caret, k) in [(9, Key::Backspace), (10, Key::Backspace), (4, Key::Backspace), (0, Key::Delete), (4, Key::Delete)] {
+            let (mut s, mut tx) = image_state(&["Image A"]);
+            s.draft.insert("tail");
+            s.draft.set_caret(caret);
+            let ev = KeyEvent { key: k, mods: rune::Mods::default() };
+            assert!(key(&mut s, &ev, &mut tx), "caret {caret}: the image key was not consumed");
+            assert_eq!(s.draft.text, "tail", "caret {caret}");
+            assert!(s.images.is_empty(), "caret {caret}: the attachment survived");
+            assert_eq!(s.draft.range(), (0, 0), "caret {caret}: the caret did not land at the marker start");
+        }
+    }
+
+    #[test]
+    fn selection_deletion_reconciles_and_renames_the_remaining_image() {
+        let (mut s, _) = image_state(&["Image A", "Image B"]);
+        s.draft.insert("tail");
+        s.draft.set_selection(0, 10);
+        s.draft.insert("");
+        reconcile_images(&mut s);
+        assert_eq!(s.draft.text, "[Image A] tail");
+        assert_eq!(s.images.len(), 1);
+        assert_eq!(s.images[0].name, "Image A");
+    }
+
+    #[test]
+    fn removing_either_of_two_images_keeps_the_renamed_marker_consistent() {
+        let (mut first, _) = image_state(&["Image A", "Image B"]);
+        remove_image(&mut first, "id0");
+        assert_eq!(first.draft.text, "[Image A] ");
+        assert_eq!(first.images.len(), 1);
+        assert_eq!(first.images[0].name, "Image A");
+
+        let (mut second, _) = image_state(&["Image A", "Image B"]);
+        remove_image(&mut second, "id1");
+        assert_eq!(second.draft.text, "[Image A] ");
+        assert_eq!(second.images.len(), 1);
+        assert_eq!(second.images[0].name, "Image A");
     }
 
     #[test]
