@@ -3013,6 +3013,8 @@ fn context_detail_selection_follows_keyboard_and_clicks() {
     let skills = r#"[{"t":1.2,"type":"key","name":"n","cmd":true},{"t":2.0,"type":"tap","key":"ctx:skills"}]"#;
     let r = run_client("ctx-skills-master-light", "1440x900", None, Some(skills), "3.5");
     assert_eq!(element(&r, "context-selected-name")["text"], "pdf");
+    assert!(r.texts().contains(&"Skills [1] · ~120"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"~120"), "the header uses the same estimate: {:?}", r.texts());
 }
 
 #[test]

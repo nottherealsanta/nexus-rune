@@ -65,9 +65,9 @@ pub fn started_sections(st: &Value, session: Option<&Session>) -> (Vec<CtxSectio
         instruction(st),
         CtxSection { key: "tools", title: "Tools".into(), count: Some(tools.len()), tokens: (tool_tokens > 0).then_some(tool_tokens),
             meta: inventory::off_meta(&tools, ""), detail: "Nothing here.".into(), entries: tools, inventory: true },
-        CtxSection { key: "skills", title: "Skills".into(), count: Some(skills.len()), tokens: None,
+        CtxSection { key: "skills", title: "Skills".into(), count: Some(skills.len()), tokens: st["parts"]["skills"].as_u64(),
             meta: inventory::off_meta(&skills, "none"), detail: "No skills found.".into(), entries: skills, inventory: true },
-        CtxSection { key: "mcp", title: "MCP".into(), count: Some(mcp.len()), tokens: None,
+        CtxSection { key: "mcp", title: "MCP".into(), count: Some(mcp.len()), tokens: st["parts"]["mcp"].as_u64(),
             meta: inventory::off_meta(&mcp, ""), detail: "No servers found.".into(), entries: mcp, inventory: true },
     ];
     if st["workspace"].get("active").and_then(Value::as_bool) == Some(true) {
@@ -96,9 +96,9 @@ pub fn draft_sections(a: &Value, off: &[String], project: &str) -> (Vec<CtxSecti
         instruction_section,
         CtxSection { key: "tools", title: "Tools".into(), count: Some(tools.len()), tokens: (tool_tokens > 0).then_some(tool_tokens),
             meta: inventory::off_meta(&tools, ""), detail: "Nothing here.".into(), entries: tools, inventory: true },
-        CtxSection { key: "skills", title: "Skills".into(), count: Some(skills.len()), tokens: None,
+        CtxSection { key: "skills", title: "Skills".into(), count: Some(skills.len()), tokens: tok("skills"),
             meta: inventory::off_meta(&skills, "none"), detail: "No skills found.".into(), entries: skills, inventory: true },
-        CtxSection { key: "mcp", title: "MCP".into(), count: Some(mcp.len()), tokens: None,
+        CtxSection { key: "mcp", title: "MCP".into(), count: Some(mcp.len()), tokens: tok("mcp"),
             meta: inventory::off_meta(&mcp, ""), detail: "No servers found.".into(), entries: mcp, inventory: true },
     ];
     (sections, sys_tokens + tool_tokens)
@@ -304,6 +304,8 @@ mod tests {
         assert_eq!(secs[2].meta, "2 off");
         assert_eq!(secs[2].entries[0].description, "Read a file.\nMore.");
         assert_eq!(secs[3].meta, "2 off");
+        assert_eq!(secs[3].tokens, Some(120));
+        assert_eq!(secs[4].tokens, Some(80));
         assert_eq!(secs[3].entries[1].switch.as_ref().map(|s| (s.on, s.locked)), Some((false, false)), "a draft can switch its own rows");
         assert_eq!(secs[4].entries[1].error.as_deref(), Some("no such command"));
         assert_eq!(secs[4].entries[0].meta, ["3 tools", "on"]);
