@@ -646,7 +646,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             let mods = tx.mods();
             if mods.cmd || mods.ctrl { crate::layout::open_session_to_side(s, id.clone()); }
-            else { app::open_session(s, id.clone()); }
+            else { app::open_session(s, id.clone()); tx.focus_when_shown("composer", true); }
             tx.instant();
         })
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
