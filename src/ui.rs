@@ -427,7 +427,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         let mut usage_layer = Vec::new();
         usage_btn = crate::rail_hover::wrap_usage(s, usage_btn, k, t, &mut usage_layer);
         col().w(RAIL_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], if !s.left_open && (s.project_rail_focused || s.session_list_focused) { t.accent } else { t.border })
-            .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true)
+            .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true).no_focus_ring()
                 .on_focus_within_change(|s: &mut State, on, _| s.project_rail_focused = on)
                 .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
                     if !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift {
@@ -534,13 +534,38 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 .on_press(|s: &mut State| { s.show_archived = !s.show_archived; s.model.bump(); }));
         col().w_full().h_full()
             .child(head)
-            .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true)
-                .on_focus_within_change(|s: &mut State, on, _| s.session_list_focused = on)
+            .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true).no_focus_ring()
+                .on_focus_within_change(|s: &mut State, on, _| {
+                    s.session_list_focused = on;
+                    if !on { s.focused_session_row = None; }
+                })
                 .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
                     if !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift {
                         match ev.key {
                             rune::Key::Right | rune::Key::Escape => { tx.focus("composer", true); return true; }
                             rune::Key::Left => { tx.focus("tiles", true); return true; }
+                            rune::Key::Up | rune::Key::Down => {
+                                let projects: Vec<String> = if s.phone.all_projects {
+                                    s.model.ordered_projects().iter().map(|p| p.id.clone()).collect()
+                                } else { s.project.iter().cloned().collect() };
+                                let ids: Vec<String> = projects.iter().flat_map(|p| s.model.roots_of(p, s.show_archived))
+                                    .filter(|session| s.model.automation_run_listed(session, s.show_automation_runs))
+                                    .map(|session| session.id.clone()).collect();
+                                if !ids.is_empty() {
+                                    let current = s.focused_session_row.as_deref().or_else(|| s.model.selected());
+                                    let at = current.and_then(|id| ids.iter().position(|v| v == id)).unwrap_or(0);
+                                    let next = if ev.key == rune::Key::Up { at.saturating_sub(1) } else { (at + 1).min(ids.len() - 1) };
+                                    s.focused_session_row = Some(ids[next].clone());
+                                }
+                                return true;
+                            }
+                            rune::Key::Enter => {
+                                if let Some(id) = s.focused_session_row.clone().or_else(|| s.model.selected().map(str::to_owned)) {
+                                    app::open_session(s, id);
+                                    tx.focus_when_shown("composer", true);
+                                }
+                                return true;
+                            }
                             _ => {}
                         }
                     }
@@ -606,7 +631,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             let at = tx.press_point().map_or((0.0, 0.0), |p| (p.window_x, p.window_y));
             crate::row_menu::open_session(s, actions_id.clone(), at);
         });
-    let mut r = col().key(ses.id.clone()).w_full().min_h(44.0).px(14.0).py(6.0).role("button").focusable(true).label(format!("{title}, {state}")).focus_selected(selected).hover_group()
+    let mut r = col().key(ses.id.clone()).w_full().min_h(44.0).px(14.0).py(6.0).role("button").focusable(true).no_focus_ring().label(format!("{title}, {state}")).focus_selected(selected).hover_group()
         .child(row().w_full().h(20.0).gap(8.0).center_y()
             .child(el().w(16.0).center().child(status_slot(s, &ses.id, k, t)))
             .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if focused { t.accent } else if selected { t.highlight } else { t.text })
