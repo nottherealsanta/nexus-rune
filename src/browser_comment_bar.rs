@@ -1,7 +1,9 @@
 use super::{Mode, TabComments, BAR_TOP, open_pin, remove_pin, send, small_button};
 use crate::{app::State, net, theme::Tokens, ui::META};
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, Icon, Tx, col, el, icon, row, text};
 use serde_json::json;
+
+static CHEVRON_UP: Icon = Icon::svg("browser-comment-chevron-up", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg>"#);
 
 fn animations(s: &mut State, id: &str, action: &'static str) {
     let owner = id.to_owned();
@@ -77,8 +79,11 @@ pub(super) fn bar(_s: &State, id: &str, tab: &TabComments, t: &Tokens) -> El {
         controls = controls.child(small_button("Send all", format!("browser-comment-send-all-{id}"), count > 0, t,
             move |s, _| send(s, &send_id)))
             .child(el().grow(1.0))
-            .child(small_button("Collapse ⌃", format!("browser-comment-collapse-{id}"), true, t,
-                move |s, _| { s.browser_comment.tab_mut(&collapse_id).expanded = false; s.model.bump(); }));
+            .child(row().key(format!("browser-comment-collapse-{id}")).h(24.0).px(8.0).gap(4.0).center_y()
+                .radius(5.0).role("button").label("Collapse").hover_fill(t.hover)
+                .on_press_tx(move |s: &mut State, _: &mut Tx| { s.browser_comment.tab_mut(&collapse_id).expanded = false; s.model.bump(); })
+                .child(text("Collapse").font(META).color(t.secondary))
+                .child(icon(&CHEVRON_UP, 14.0).color(t.secondary)));
         shell = shell.w(340.0).child(controls);
         if count > 0 {
             let mut list = col().w_full().px(10.0).gap(4.0);
