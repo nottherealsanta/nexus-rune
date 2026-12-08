@@ -350,16 +350,18 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let minute = (s.now / 60.0) as i64;
     let hovered_open = s.rail_hover.open.clone();
     let usage_open = s.usage_hover.open;
-    let mut rail_body = memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark, s.centre, hovered_open.clone(), usage_open, s.project_rail_focused, s.session_list_focused), || {
+    let mut rail_body = memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark, s.centre, hovered_open.clone(), usage_open, s.project_rail_focused, s.session_list_focused, s.focused_rail_project.clone()), || {
         let marks = m.project_marks();
         let mut tiles = col().w_full().pb(8.0);
         let order: Vec<String> = m.ordered_projects().iter().map(|p| p.id.clone()).collect();
         for (index, p) in m.ordered_projects().into_iter().enumerate() {
             let counts = m.project_counts(&p.id);
             let current = s.project.as_deref() == Some(p.id.as_str());
+            let keyed = s.project_rail_focused && s.focused_rail_project.as_deref().map_or(current, |id| id == p.id);
             let (label, colour) = marks.get(&p.id).cloned().unwrap_or_else(|| ("?".to_owned(), None));
             let label_color = match colour {
                 Some(slot) => crate::theme::rail_color(t, slot, m.sessions.values().any(|s| s.project_id == p.id && (m.running.contains(&s.id) || s.status == "busy"))),
+                None if keyed => t.accent,
                 None if current => t.highlight,
                 None if m.project_active(&p.id, s.now) => t.text.alpha(0.7),
                 None => t.muted.alpha(0.6),
@@ -387,8 +389,11 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                     else { s.rail_hover.leave(&hover_pid); }
                 })
                 .on_focus_change(move |s: &mut State, focused, _: &mut Tx| {
-                    if focused { s.rail_hover.show_now(focus_pid.clone()); }
-                    else { s.rail_hover.leave(&focus_pid); }
+                    if focused { s.rail_hover.show_now(focus_pid.clone()); s.focused_rail_project = Some(focus_pid.clone()); }
+                    else {
+                        s.rail_hover.leave(&focus_pid);
+                        if s.focused_rail_project.as_deref() == Some(&focus_pid) { s.focused_rail_project = None; }
+                    }
                 })
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.rail_hover.dismiss(); app::press_project(s, pid.clone()); if s.model.selected().is_none() { tx.focus("composer", false); } tx.instant(); })
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| { s.rail_hover.dismiss(); crate::row_menu::open_project(s, menu_pid.clone(), (p.x, p.y)); })
@@ -402,7 +407,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                     }
                 });
             if counts.iter().all(|n| *n == 0) { tile = tile.child(el().w(12.0).h(1.0).fill(t.border.alpha(0.5))); }
-            tile = if current { tile.fill(t.row_selected) } else { tile.hover_fill(t.hover) };
+            tile = if current { tile.fill(t.row_selected) } else if keyed { tile.fill(t.active) } else { tile.hover_fill(t.hover) };
             let mut tile_layer = Vec::new();
             tile = crate::rail_hover::wrap_tile(s, &p.id, &p.name, counts, tile, k, t, &mut tile_layer);
             tiles = tiles.child(tile);
@@ -437,6 +442,30 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                             rune::Key::Left => { crate::projects_overview::open(s); return true; }
                             rune::Key::Right | rune::Key::Escape => {
                                 crate::commands::run(s, "sidebar.step_back", tx);
+                                return true;
+                            }
+                            rune::Key::Up | rune::Key::Down => {
+                                let ids: Vec<String> = s.model.ordered_projects().iter().map(|p| p.id.clone()).collect();
+                                if !ids.is_empty() {
+                                    let current = s.focused_rail_project.as_deref().or(s.project.as_deref());
+                                    let at = current.and_then(|id| ids.iter().position(|v| v == id)).unwrap_or(0);
+                                    let next = if ev.key == rune::Key::Up { at.saturating_sub(1) } else { (at + 1).min(ids.len() - 1) };
+                                    s.focused_rail_project = Some(ids[next].clone());
+                                    s.rail_hover.show_now(ids[next].clone());
+                                    tx.scroll_into_view_in("tiles", ids[next].clone());
+                                }
+                                return true;
+                            }
+                            rune::Key::Enter => {
+                                if let Some(id) = s.focused_rail_project.clone().or_else(|| s.project.clone()) {
+                                    s.rail_hover.dismiss();
+                                    if s.project.as_deref() == Some(id.as_str()) {
+                                        crate::commands::run(s, "sidebar.step_back", tx);
+                                    } else {
+                                        app::press_project(s, id);
+                                        if s.model.selected().is_none() { tx.focus("composer", false); } else { tx.focus_when_shown("composer", true); }
+                                    }
+                                }
                                 return true;
                             }
                             _ => {}

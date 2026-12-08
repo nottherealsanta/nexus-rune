@@ -82,6 +82,7 @@ pub struct State {
     pub session_list_focused: bool,
     pub project_rail_focused: bool,
     pub focused_session_row: Option<String>,
+    pub focused_rail_project: Option<String>,
     pub answer_focused: bool,
     /// Tab groups (session, file and diff tabs), the focused one owning the composer.
     pub layout: crate::layout::Layout,
@@ -323,6 +324,7 @@ impl State {
             session_list_focused: false,
             project_rail_focused: false,
             focused_session_row: None,
+            focused_rail_project: None,
             answer_focused: false,
             left_tab: LeftTab::Sessions,
             layout: Default::default(),

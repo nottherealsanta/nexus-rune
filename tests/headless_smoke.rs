@@ -2465,6 +2465,9 @@ fn composer_and_sidebar_arrow_focus() {
         let r = run_client("focus-sidebar-arrow", "1200x800", Some("s1"), Some(&script), "2.8");
         assert_eq!(focused_key(&r), Some(if key == "Left" { "tiles" } else { "input" }), "{key}");
     }
+    let rail = r#"[{"t":1.4,"type":"tap","key":"composer"},{"t":1.7,"type":"key","name":"Left"},{"t":2.0,"type":"key","name":"Left"},{"t":2.3,"type":"key","name":"Down"}]"#;
+    let r = run_client("focus-rail-select", "1200x800", Some("s1"), Some(rail), "3");
+    assert_eq!(focused_key(&r), Some("tiles"));
     let text = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"ab"},{"t":1.8,"type":"key","name":"Left"},{"t":2.1,"type":"type","text":"X"}]"#;
     let r = run_client("focus-text-left", "1200x800", Some("s1"), Some(text), "2.8");
     assert_eq!(focused_key(&r), Some("input"));
