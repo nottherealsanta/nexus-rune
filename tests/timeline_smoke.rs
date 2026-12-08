@@ -412,13 +412,14 @@ fn waiting_denied_duration_and_side_by_side_diff_render_and_snapshot() {
 fn a_sent_paste_shows_inline_in_order_and_opens_its_full_text() {
     let snap = snap_dir().join("paste-inline-light.png");
     let r = run_client("paste-inline", "paste-mid-light", "1000x600", None, "2.0", Some(&snap));
-    let before = r.rect("user-text:u1:0");
     let chip = r.rect("chip0");
-    let after = r.rect("user-text:u1:2");
-    let mid = |x: [f64; 4]| x[1] + x[3] / 2.0;
-    assert!(before[0] + before[2] <= chip[0] + 1.0 && chip[0] + chip[2] <= after[0] + 1.0, "not in order: {before:?} {chip:?} {after:?}");
-    assert!((mid(before) - mid(chip)).abs() < 14.0 && (mid(after) - mid(chip)).abs() < 14.0, "not on one line: {before:?} {chip:?} {after:?}");
-    assert!(r.texts().iter().any(|t| t.starts_with("[Pasted ~")), "{:?}", r.texts());
+    let prose = r.elements.iter().find(|e| e["key"] == "chip0").unwrap()["textStyle"].clone();
+    assert!(prose["family"] == "Allo" && prose["size"] == 16.0, "the marker uses the message's own font: {prose}");
+    assert!(r.texts().contains(&"Please review [Pasted ~10 tokens] and fix it"), "one run of text: {:?}", r.texts());
+    assert!(r.texts().contains(&"[Pasted ~3 tokens]"), "paste-only message is just the marker: {:?}", r.texts());
+    let line = r.rect("user-text:u1");
+    assert!(line[3] < 30.0, "a single line, no extra block: {line:?}");
+    assert!(chip[1] >= line[1] - 0.5 && chip[1] + chip[3] <= line[1] + line[3] + 0.5, "the marker sits on the text line: {chip:?} in {line:?}");
 
     let open = run_client("paste-inline-open", "paste-mid", "1000x600", Some(r#"[{"t":1.5,"type":"tap","key":"chip0"}]"#), "2.1", None);
     assert!(open.keyed("context-detail-text"), "dialog did not open: {:?}", open.texts());

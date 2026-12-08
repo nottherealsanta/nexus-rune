@@ -586,23 +586,7 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
             let mut content = col().gap(6.0).max_w((w * 0.84).max(200.0));
             if !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
             if inline.iter().any(|part| part.paste) {
-                let mut flow = row().w_full().gap(4.0).flex_wrap().items_end();
-                let mut pastes = 0;
-                for part in inline {
-                    if part.paste {
-                        let detail = part.text.clone();
-                        let marker = part.label.clone().unwrap_or_default();
-                        flow = flow.child(el().key(format!("chip{pastes}")).px(6.0).py(1.0).radius(6.0).fill(t.panel)
-                            .hover_fill(t.hover).role("button").label(format!("Open pasted text, {marker}"))
-                            .child(text(marker).font(MONO).color(t.text))
-                            .on_press(move |s: &mut State| s.text_detail = Some(crate::app::TextDetail { title: "Pasted text".to_owned(), detail: detail.clone() })));
-                        pastes += 1;
-                    } else if !part.text.is_empty() {
-                        let shown = match &part.label { Some(l) => format!("[{l}]"), None => part.text.clone() };
-                        flow = flow.child(text(shown).font(s_prose()).color(t.text).wrap().selectable(true));
-                    }
-                }
-                content = content.child(flow);
+                content = content.child(crate::ui::paste_text(inline, s_prose(), t));
             } else if !body.is_empty() { content = content.child(text(body.clone()).font(s_prose()).color(t.text).wrap().selectable(true)); }
             row().w_full().pt(10.0).justify_end().child(el().px(14.0).py(10.0).radius(16.0).fill(t.raised).child(content))
         }

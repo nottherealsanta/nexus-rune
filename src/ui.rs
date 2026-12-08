@@ -1225,6 +1225,36 @@ fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {
         .child(text(msg).font(BASE).color(t.text).wrap().shrink())
 }
 
+/// A user message whose pastes are links inside one run of text: the body font, normal word
+/// spacing, the accent colour and a faint background; pressing one opens its full text.
+pub(crate) fn paste_text(inline: &[crate::rows::InlineSegment], font: rune::TextStyle, t: &Tokens) -> El {
+    let mut body = String::new();
+    let mut spans = Vec::new();
+    let mut links = Vec::new();
+    let mut details = Vec::new();
+    for part in inline {
+        if part.paste {
+            let label = part.label.as_deref().unwrap_or_default();
+            let range = body.len()..body.len() + label.len();
+            let id = format!("chip{}", details.len());
+            spans.push(rune::Span::new(range.start, range.end).color(t.accent).bg(t.raised, 0.0));
+            links.push(rune::Link::new(range, id.clone()).role("button").label(format!("Open pasted text, {label}"))
+                .hover(rune::LinkPaint::new().bg(t.hover).underline(t.accent)));
+            details.push((id, part.text.clone()));
+            body.push_str(label);
+        } else {
+            body.push_str(&part.text);
+        }
+    }
+    let mut txt = text(body).font(font).color(t.text).wrap().selectable(true).spans(spans);
+    for link in links { txt = txt.link(link); }
+    txt.on_link(move |s: &mut State, id: &str, _: &mut Tx| {
+        if let Some((_, detail)) = details.iter().find(|(d, _)| d == id) {
+            s.text_detail = Some(crate::app::TextDetail { title: "Pasted text".to_owned(), detail: detail.clone() });
+        }
+    })
+}
+
 fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
     match r {
         Row::User { key, text: body, inline, images, meta, turn, folded, .. } => {
@@ -1265,7 +1295,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                     });
             }
             let has_labelled = inline.iter().any(|part| part.label.is_some() && !part.paste);
-            let has_flow = inline.iter().any(|part| part.label.is_some());
+            let has_flow = has_labelled;
             let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
             if !has_labelled && !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
             let big = body.len() > 4096 || body.split('\n').count() > 40;
@@ -1286,7 +1316,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                                     s.text_detail = Some(crate::app::TextDetail { title: "Pasted text".to_owned(), detail: detail.clone() });
                                 }));
                             pastes += 1;
-                        } else if let Some(lbl) = &part.label {
+                        } else if let Some(lbl) = part.label.as_ref() {
                             let detail = part.text.clone();
                             let title = lbl.clone();
                             flow = flow.child(el().key(format!("inline-chip-{i}")).px(6.0).py(1.0).radius(3.0).fill(t.raised)
@@ -1303,7 +1333,11 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                     }
                     content = content.child(flow);
                 } else {
-                    let mut txt = text(body.clone()).font(PROSE).color(t.text).wrap().selectable(true);
+                    let mut txt = if inline.iter().any(|part| part.paste) {
+                        paste_text(inline, PROSE, t).key(format!("user-text:{key}"))
+                    } else {
+                        text(body.clone()).font(PROSE).color(t.text).wrap().selectable(true)
+                    };
                     if big && !full { txt = txt.max_lines(6); }
                     content = content.child(txt);
                 }
