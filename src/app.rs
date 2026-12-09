@@ -296,7 +296,8 @@ pub struct State {
     pub drop_hint: Option<(u32, crate::layout::Zone)>,
     /// Where a dragged tab would be inserted in a group's strip (group id, index), while it hovers.
     pub strip_hint: Option<(u32, usize)>,
-    pub tab_marquee: crate::tab_marquee::Marquee,
+    /// The tab whose strip cell is under the pointer, keyed `{group}:{tab}`; its close button shows.
+    pub tab_hover: Option<String>,
     pub scrollbar_on: bool,
     /// For each open root session tab (by root session id), the currently viewed session in that tab
     /// (either the root itself or a descendant subagent).
@@ -470,7 +471,7 @@ impl State {
             git_ui: Default::default(),
             drop_hint: None,
             strip_hint: None,
-            tab_marquee: Default::default(),
+            tab_hover: None,
             scrollbar_on: true,
             tab_views: HashMap::new(),
             phone: Default::default(),
@@ -594,7 +595,6 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let activity = crate::activity::poll(s, clock, tx);
     let rail_hover = s.rail_hover.poll(clock, tx);
     let usage_hover = s.usage_hover.poll(clock, tx);
-    let marquee = s.tab_marquee.poll(clock, tx);
     crate::settings::save_changed_prefs(s);
     crate::layout_store::save(s);
     crate::draft_context::ensure(s);
@@ -660,7 +660,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // the once-a-second view rebuild; otherwise this would rebuild the whole timeline at rest.
         return minute || needs_second_redraw(s);
     }
-    dictation_changed || activity || rail_hover || usage_hover || marquee || alerts || splash || browser_live || browser_comment
+    dictation_changed || activity || rail_hover || usage_hover || alerts || splash || browser_live || browser_comment
 }
 
 fn needs_second_redraw(s: &State) -> bool {

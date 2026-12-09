@@ -71,7 +71,6 @@ pub mod scroll_follow;
 pub mod starting_context;
 pub mod terminal;
 pub mod terminal_grid;
-pub mod tab_marquee;
 pub mod timeline_rail;
 pub mod terminal_ui;
 pub mod theme;

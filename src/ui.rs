@@ -1029,12 +1029,15 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     let m = &s.model;
     let Some(g) = s.layout.group(gid) else { return row(); };
     let focused = s.layout.is_focused(gid);
-    let mut tabs = row().gap(4.0).center_y().grow(1.0).shrink().min_w(0.0);
+    let mut tabs = row().gap(0.0).center_y().grow(1.0).shrink().min_w(0.0);
     let marker = |gid: u32, at: usize, t: &Tokens| {
         if s.strip_hint == Some((gid, at)) { el().key("drop-marker").w(2.0).h(24.0).radius(1.0).fill(t.accent) } else { el().w(0.0).h(0.0) }
     };
     for (ti, tab) in g.tabs.iter().enumerate() {
         tabs = tabs.child(marker(gid, ti, t));
+        if ti > 0 {
+            tabs = tabs.child(el().w(1.0).h(18.0).fill(t.border));
+        }
         let active = g.active == Some(ti);
         let (title, status) = match tab {
             Tab::Session(id) => {
@@ -1053,37 +1056,30 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
             Tab::Browser(id) => (crate::browser_pane::title(s, id), glyph(&ic::WEB, 12.0, t.muted)),
         };
         let key = match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}") };
-        let marquee_key = format!("{gid}:{key}");
-        let (probe_key, room_key, hover_key) = (marquee_key.clone(), marquee_key.clone(), marquee_key.clone());
-        let shift = s.tab_marquee.offset(&marquee_key);
-        let moving = s.tab_marquee.hovered.as_ref().is_some_and(|(key, _)| key == &marquee_key)
-            && s.tab_marquee.widths.get(&marquee_key).is_some_and(|(n, a)| n > &(a + 0.5));
+        let tab_key = format!("{gid}:{key}");
+        let hover_key = tab_key.clone();
         let font = if active { BASE_MED } else { BASE };
         let ink = if active { t.text } else { t.muted };
+        let close_shown = s.tab_hover.as_deref() == Some(tab_key.as_str());
         let title_view = el().grow(1.0).shrink().min_w(0.0).h(24.0).center_y().clip_rounded(0.0)
-            .on_layout(move |s: &mut State, [_, _, w, _]: [f32; 4]| { s.tab_marquee.widths.entry(room_key.clone()).or_default().1 = w; })
-            .child(if moving {
-                text(title.clone()).key("tab-title").font(font).color(ink).offset(-shift, 0.0)
-            } else {
-                text(title.clone()).key("tab-title").font(font).color(ink).truncate().shrink().min_w(0.0)
-            });
-        let probe = el().h(0.0).w_full().clip_rounded(0.0).child(text(title.clone()).font(font).opacity(0.0)
-            .on_layout(move |s: &mut State, [_, _, w, _]: [f32; 4]| { s.tab_marquee.widths.entry(probe_key.clone()).or_default().0 = w; }));
+            .child(text(title.clone()).key("tab-title").font(font).color(ink).truncate().shrink().min_w(0.0));
         let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };
         // A press on the active session tab of the focused group renames it, as in NSH.
         let rename_on_press = matches!(tab, Tab::Session(id) if active && focused && s.model.selected() == Some(id.as_str()));
         let (drag_group, drag_tab, drop_gid) = (gid, tab.clone(), gid);
         let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y().focusable(true)
-            .on_hover_change(move |s: &mut State, inside, tx: &mut Tx| {
-                if inside && !s.system_reduced_motion.get() && !crate::activity::config_reduced_motion(s.config.as_ref()) {
-                    s.tab_marquee.enter(hover_key.clone(), tx);
-                } else { s.tab_marquee.leave(&hover_key); }
+            .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
+                if inside {
+                    s.tab_hover = Some(hover_key.clone());
+                } else if s.tab_hover.as_deref() == Some(hover_key.as_str()) {
+                    s.tab_hover = None;
+                }
             })
             .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
             .border_sides([0.0, 0.0, if active && focused && s.layout.groups.len() > 1 { 2.0 } else { 0.0 }, 0.0], t.accent)
             .child(row().grow(1.0).min_w(0.0).h_full().px(10.0).gap(6.0).center_y().role("tab").label(title.clone()).focus_selected(active)
                 .child(el().w(14.0).center().child(status))
-                .child(col().grow(1.0).shrink().min_w(0.0).h(24.0).child(probe).child(title_view.w_full()))
+                .child(col().grow(1.0).shrink().min_w(0.0).h(24.0).child(title_view.w_full()))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     if rename_on_press { crate::commands::run(s, "session.rename", tx); return; }
                     crate::layout::activate(s, gid, ti);
@@ -1092,7 +1088,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
                 })
                 .drag_payload(crate::layout::TabDrag { group: drag_group, tab: drag_tab }))
             .child(el().w(24.0).h_full().center().role("button").label(format!("Close {title} tab"))
-                .child(glyph(&ic::X, 14.0, t.muted))
+                .child(if close_shown { glyph(&ic::X, 14.0, t.muted).key(format!("tab-close:{gid}:{ti}")) } else { el() })
                 .on_press(move |s: &mut State| crate::layout::close(s, gid, ti)))
             // A middle click anywhere on the tab closes it, as in NSH and browsers.
             .on_middle_press(move |s: &mut State, _: &mut Tx| crate::layout::close(s, gid, ti))
@@ -3434,29 +3430,22 @@ mod tests {
     }
 
     #[test]
-    fn tab_hover_moves_only_an_overflowing_title() {
+    fn a_tab_shows_its_close_button_only_while_hovered() {
+        fn keyed(rt: &rune::Runtime<State>, key: &str) -> bool { rt.elements().into_iter().any(|e| e.key.as_deref() == Some(key)) }
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let mut state = State::new(app.handle());
-        let long = "a-very-long-file-name-which-overflows-the-tab-title-width";
-        state.layout.focused_mut().tabs = vec![Tab::Diff(long.into(), None), Tab::Diff("short".into(), None)];
+        state.layout.focused_mut().tabs = vec![Tab::Diff("one.rs".into(), None), Tab::Diff("two.rs".into(), None)];
         state.layout.focused_mut().active = Some(0);
         let mut rt = rune::Runtime::new(state, |s: &State, _: &mut rune::Cx<State>| {
             tab_strip(s, 1, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new())
         }, (600.0, 100.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
-        let tab = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("d::{long}"))).unwrap();
+        assert!(!keyed(&rt, "tab-close:1:0") && !keyed(&rt, "tab-close:1:1"), "no close button before hover");
+        let tab = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("d::two.rs")).unwrap();
         rt.pointer_move(tab.rect[0] + 30.0, tab.rect[1] + 10.0);
         rt.frame(0.1);
-        let offset = std::rc::Rc::new(std::cell::Cell::new(0.0));
-        let out = offset.clone();
-        rt.update(move |s, tx| { s.tab_marquee.poll(1.1, tx); out.set(s.tab_marquee.offset(&format!("1:d::{long}"))); });
-        assert!(offset.get() > 0.0, "overflowing title did not move");
-        let short = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("d::short")).unwrap();
-        rt.pointer_move(short.rect[0] + 30.0, short.rect[1] + 10.0);
-        rt.frame(0.1);
-        let out = offset.clone();
-        rt.update(move |s, tx| { s.tab_marquee.poll(2.2, tx); out.set(s.tab_marquee.offset("1:d::short")); });
-        assert_eq!(offset.get(), 0.0);
+        assert!(keyed(&rt, "tab-close:1:1"), "the hovered tab reveals its close button");
+        assert!(!keyed(&rt, "tab-close:1:0"), "the other tab stays bare");
     }
 
     #[test]
