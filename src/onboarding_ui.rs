@@ -7,6 +7,7 @@ use rune_kit::{Dialog, Kit, TextInput};
 use serde_json::Value;
 
 use crate::app::State;
+use crate::metrics as m;
 use crate::onboarding::{self as ob, Onboarding};
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META};
@@ -15,7 +16,7 @@ const COLUMN: f32 = 560.0;
 
 fn button(label: impl Into<String>, key: impl Into<String>, primary: bool, enabled: bool, t: &Tokens) -> El {
     let label = label.into();
-    let mut b = el().key(key).h(30.0).px(12.0).center().radius(3.0).role("button").label(label.clone())
+    let mut b = el().key(key).h(m::HEIGHT_COMPACT).px(m::SPACE_3).center().radius(m::RADIUS_CONTROL).role("button").label(label.clone())
         .fill(if primary { t.accent } else { t.raised }).opacity(if enabled { 1.0 } else { 0.45 });
     if primary { b = b.hover_fill(t.accent); } else { b = b.hover_fill(t.hover).border(1.0, t.border); }
     b
@@ -77,7 +78,7 @@ fn provider_step(s: &State, t: &Tokens) -> El {
         let pending = s.provider_logins.get(&id).and_then(|v| v["status"].as_str()) == Some("pending");
         let status = if pending { "Sign-in pending · waiting for you".to_owned() } else { ob::provider_status(s, p) };
         let press_id = id.clone();
-        c = c.child(row().key(format!("onboarding-provider-{id}")).w_full().px(12.0).py(8.0).gap(12.0).center_y().radius(3.0).fill(t.raised)
+        c = c.child(row().key(format!("onboarding-provider-{id}")).w_full().px(m::SPACE_2).py(m::SPACE_2).gap(m::SPACE_3).center_y().radius(m::RADIUS_CONTROL).fill(t.raised).hover_fill(t.hover)
             .child(col().grow(1.0).gap(2.0)
                 .child(text(label).font(BASE).color(t.text))
                 .child(text(status).font(META).color(if pending { t.warning } else { t.muted })))
@@ -124,9 +125,10 @@ fn agents_step(s: &State, t: &Tokens) -> El {
             }
         }
         info = info.child(text(a["hint"].as_str().unwrap_or_default()).font(META).color(t.muted).wrap());
-        let mut r = row().key(format!("onboarding-agent-{name}")).w_full().px(12.0).py(8.0).gap(12.0).items_start().radius(3.0)
+        let mut r = row().key(format!("onboarding-agent-{name}")).w_full().min_h(m::HEIGHT_ROW).px(m::SPACE_2).py(m::SPACE_2).gap(m::SPACE_2).items_start().radius(m::RADIUS_CONTROL)
             .fill(if i == s.onboarding.row { t.row_selected } else { t.raised })
             .child(info).child(controls);
+        if i != s.onboarding.row { r = r.hover_fill(t.hover); }
         let at = i;
         r = r.on_press(move |s: &mut State| s.onboarding.row = at);
         c = c.child(r);

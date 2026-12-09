@@ -259,11 +259,12 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     let total = items.len();
     let idx = p.idx.min(total.saturating_sub(1));
     let title = match p.kind { Kind::Model => "Change model", Kind::Agent => "Change agent", Kind::Effort => "Reasoning effort" };
-    let input = TextInput::new(&p.query).placeholder("type to filter").label(title).text_style(BASE)
+    let input = TextInput::new(&p.query).placeholder("Filter…").label(title).text_style(BASE)
+        .plain().leading_icon(&crate::icons::SEARCH).leading_icon_size(14.0).height(m::HEIGHT_COMPACT).width(None)
         .on_edit(|s: &mut State| &mut s.picker.as_mut().expect("picker open").query)
         .on_change(|s: &mut State, _| { if let Some(p) = s.picker.as_mut() { p.idx = 0; } })
         .on_key(picker_key)
-        .build(k).key("picker-input").grow(1.0).shrink().min_w(0.0);
+        .build(k).key("picker-input");
     let rh = if s.is_phone() { m::HEIGHT_TOUCH } else { m::HEIGHT_ROW };
     let mut list = col().w_full().gap(1.0);
     if let Some(n) = &p.note { list = list.child(text(n.clone()).font(BASE).color(t.muted).px(m::SPACE_3).py(m::SPACE_2).key("note")); }
@@ -281,13 +282,14 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     let matches = format!("{total} {}", if total == 1 { "match" } else { "matches" });
     let mut card = col().w_full().radius(m::RADIUS_CARD).fill(t.raised).border(1.0, t.border).py(m::POPOVER_PADDING)
         .child(row().key("head").w_full().px(m::CARD_PADDING).pb(m::SPACE_2).gap(m::SPACE_2).center_y()
-            .child(text(title).font(BASE_MED).color(t.text))
-            .child(input)
+            .child(text(title).font(META).color(t.muted))
+            .child(row().key("picker-search").w_full().grow(1.0).shrink().min_w(0.0).h(m::HEIGHT_COMPACT)
+                .px(m::SPACE_2).radius(m::RADIUS_CONTROL).fill(t.panel).border(1.0, t.border.alpha(0.6)).child(input))
             .child(text(matches).font(META).color(t.muted)))
         .child(col().key("items").w_full().px(m::POPOVER_PADDING).max_h(260.0).scroll(ScrollSpec::default()).child(list));
     if let Some(sel) = items.get(idx).filter(|i| !i.detail.is_empty() && !i.detail[0].is_empty()) {
         card = card.child(col().key("detail").w_full().px(m::CARD_PADDING).pt(m::SPACE_2).max_h(40.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
-            .child(text(sel.detail.join(" · ")).font(META).color(t.muted).wrap()));
+            .child(text(sel.detail.join(" · ")).font(META).color(t.muted).wrap().max_lines(2)));
     } else if !s.is_phone() {
         let pos = format!("{} of {total}", if total == 0 { 0 } else { idx + 1 });
         card = card.child(row().key("foot").w_full().px(m::CARD_PADDING).pt(m::SPACE_2).gap(m::SPACE_2).center_y()

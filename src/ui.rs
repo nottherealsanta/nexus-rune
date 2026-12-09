@@ -21,6 +21,7 @@ use crate::app::{self, LeftTab, State};
 use crate::fmt;
 use crate::icons as ic;
 use crate::layout::Tab;
+use crate::metrics as m;
 use crate::pickers;
 use crate::model::{Approval, Conn, Question, Session};
 use crate::rows::{self, Item, Row, Thought, ToolItem, ToolState};
@@ -536,18 +537,18 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let minute = (s.now / 60.0) as i64;
     let sel = m.selected().map(str::to_owned);
     let body = memo("sessions", (m.version, s.project.clone(), sel.clone(), s.show_archived, s.phone.all_projects, minute, s.worktrees.len(), dark, s.session_list_focused, s.focused_session_row.clone()), || {
-        let new_row = row().key("new").w_full().h(32.0).px(10.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover)
+        let new_row = row().key("new").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).hover_fill(t.hover)
             .role("button").label("New session")
             .child(glyph(&ic::PLUS, 16.0, t.muted))
             .child(text("New session").font(BASE).color(t.muted))
             .on_press_tx(|s: &mut State, tx: &mut Tx| app::start_new(s, tx));
-        let search = row().key("search").w_full().h(32.0).px(10.0).gap(8.0).center_y().radius(3.0)
+        let search = row().key("search").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL)
             .fill(t.panel).border(1.0, t.border.alpha(0.6)).hover_fill(t.hover).role("button").label("Search sessions")
             .child(glyph(&ic::SEARCH, 14.0, t.muted))
             .child(text("Search sessions").font(BASE).color(t.muted).grow(1.0).truncate())
             .child(text("⌘K").font(META).color(t.muted))
             .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::open_switcher(s, tx));
-        let head = col().key("head").w_full().px(12.0).py(8.0).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        let head = col().key("head").w_full().px(m::SPACE_3).py(m::SPACE_2).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .child(new_row).child(search);
 
         let mut list = col().w_full().pb(8.0);
@@ -582,8 +583,8 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), None, k, t));
             }
         }
-        let foot = row().key("foot").w_full().px(12.0).py(8.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
-            .child(row().h(32.0).px(10.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover).role("button").label("Show archived")
+        let foot = row().key("foot").w_full().px(m::SPACE_3).py(m::SPACE_2).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+            .child(row().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).hover_fill(t.hover).role("button").label("Show archived")
                 .fill(if s.show_archived { t.row_selected } else { rune::Color::TRANSPARENT })
                 .child(glyph(&ic::ARCHIVE, 16.0, if s.show_archived { t.violet } else { t.muted }))
                 .child(text("Show archived").font(BASE).color(t.text))
@@ -688,7 +689,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             let at = tx.press_point().map_or((0.0, 0.0), |p| (p.window_x, p.window_y));
             crate::row_menu::open_session(s, actions_id.clone(), at);
         });
-    let mut r = col().key(ses.id.clone()).w_full().min_h(44.0).px(14.0).py(6.0).role("button").focusable(true).no_focus_ring().label(format!("{title}, {state}")).focus_selected(selected).hover_group()
+    let mut r = col().key(ses.id.clone()).w_full().min_h(m::HEIGHT_TOUCH).px(m::SPACE_3).py(m::SPACE_1).radius(m::RADIUS_CONTROL).role("button").focusable(true).no_focus_ring().label(format!("{title}, {state}")).focus_selected(selected).hover_group()
         .child(row().w_full().h(20.0).gap(8.0).center_y()
             .child(el().w(16.0).center().child(status_slot(s, &ses.id, k, t)))
             .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if focused { t.accent } else if selected { t.highlight } else { t.text })

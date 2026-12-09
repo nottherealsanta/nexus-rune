@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::app::{self, State};
 use crate::commands::{self, all, key_label, manifest};
+use crate::metrics as metrics;
 use crate::net;
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META};
@@ -447,13 +448,13 @@ pub fn open_provider(s: &mut State, id: String) {
 }
 
 fn provider_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut State) + 'static) -> El {
-    el().key(key).h(30.0).px(10.0).center().border(1.0, t.border).hover_fill(t.hover).role("button").label(label.clone())
+    el().key(key).h(metrics::HEIGHT_COMPACT).px(metrics::SPACE_3).center().radius(metrics::RADIUS_CONTROL).border(1.0, t.border).hover_fill(t.hover).role("button").label(label.clone())
         .child(text(label).font(BASE).color(t.text)).on_press(on)
 }
 
 /// A quiet text link, as the settings design uses for row actions.
 fn link_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut State) + 'static) -> El {
-    el().key(key).w_fit().h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label.clone())
+    el().key(key).w_fit().h(24.0).px(metrics::SPACE_1).center().radius(metrics::RADIUS_CONTROL).hover_fill(t.hover).role("button").label(label.clone())
         .child(text(label).font(BASE).color(t.accent)).on_press(on)
 }
 
@@ -859,13 +860,13 @@ fn wired(id: &str) -> bool {
 
 fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
     let cur = current(s, id, options);
-    let mut r = row().gap(2.0).padding(2.0).radius(3.0).fill(t.panel);
+    let mut r = row().gap(2.0).padding(2.0).radius(metrics::RADIUS_CONTROL).fill(t.panel);
     if s.is_phone() { r = r.flex_wrap(); }
     for o in options {
         let on = cur.as_deref() == Some(o.as_str());
         let (rid, val) = (id.to_owned(), o.clone());
         let label = if id == "appearance.theme" { crate::rows::capitalise(o) } else { o.clone() };
-        r = r.child(el().key(o.clone()).h(if s.is_phone() { 44.0 } else { 26.0 }).px(10.0).center().radius(3.0).role("radio").checked(on).label(label.clone())
+        r = r.child(el().key(o.clone()).h(if s.is_phone() { metrics::HEIGHT_TOUCH } else { 26.0 }).px(metrics::SPACE_2).center().radius(metrics::RADIUS_CONTROL).role("radio").checked(on).label(label.clone())
             .fill(if on { t.raised } else { rune::Color::TRANSPARENT }).hover_fill(if on { t.raised } else { t.hover })
             .child(text(label).font(if on { BASE_MED } else { BASE }).color(if on { t.text } else { t.muted }))
             .on_press(move |s: &mut State| set(s, &rid, &val)));
@@ -879,7 +880,7 @@ fn stepper(s: &State, id: &str, t: &Tokens) -> El {
     let phone = s.is_phone();
     let btn = |label: &'static str, to: i64| {
         let rid = id.to_owned();
-        el().key(label).size(if phone { 44.0 } else { 26.0 }, if phone { 44.0 } else { 26.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label(label)
+        el().key(label).size(if phone { metrics::HEIGHT_TOUCH } else { 26.0 }, if phone { metrics::HEIGHT_TOUCH } else { 26.0 }).center().radius(metrics::RADIUS_CONTROL).hover_fill(t.hover).role("button").label(label)
             .child(text(label).font(BASE).color(t.muted))
             .on_press(move |s: &mut State| { if let Some(p) = config_path(&rid) { app::set_config(s, p, json!(to)); } })
     };
@@ -998,8 +999,8 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
                 .child(TextInput::new(edit).label("Tools listed by name (limit)").placeholder("1–1000").text_style(BASE)
                     .on_edit(|s: &mut State| s.settings_text.get_mut("mcp.max_listed_tools").expect("MCP limit initialized"))
                     .on_submit(|s: &mut State, _| save_mcp_limit(s)).build(k).key("mcp-max-listed-tools").w(300.0))
-                .child(el().h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Save")
-                    .child(text("Save").font(BASE).color(t.accent)).on_press(|s: &mut State| save_mcp_limit(s)))
+                .child(crate::dialog_footer::button("Save", rune_kit::ButtonVariant::Ghost)
+                    .on_press(|s: &mut State| save_mcp_limit(s)).build(k).key("mcp-max-listed-tools-save"))
         }
         ("tools.defaults", _) => {
             let off: Vec<String> = config_value(s, "tools.disabled").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
@@ -1024,19 +1025,22 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
                     let confirm_id = rid.clone();
                     let label = if id == "browser.clear" { "Delete the Nexus browser's sign-ins, cookies and history?" } else if id == "browser.download" { "Download about 200 MB to Core's machine?" } else if id.ends_with("remove") { "Remove this model from Core's Hugging Face cache?" } else { "Download this model to Core's Hugging Face cache?" };
                     return col().gap(6.0).child(text(label).font(META).color(t.secondary).wrap())
-                        .child(row().gap(6.0).child(el().h(28.0).px(8.0).center().role("button").label("Cancel").hover_fill(t.hover).child(text("Cancel").font(BASE).color(t.text)).on_press(|s: &mut State| s.settings_confirm = None))
-                            .child(el().h(28.0).px(8.0).center().role("button").label("Confirm").hover_fill(t.hover).child(text("Confirm").font(BASE).color(t.text)).on_press(move |s: &mut State| perform_action(s, &confirm_id, None))));
+                        .child(row().gap(6.0)
+                            .child(crate::dialog_footer::button("Cancel", rune_kit::ButtonVariant::Ghost)
+                                .on_press(|s: &mut State| s.settings_confirm = None).build(k).key("settings-cancel"))
+                            .child(crate::dialog_footer::button("Confirm", rune_kit::ButtonVariant::Neutral)
+                                .on_press(move |s: &mut State| perform_action(s, &confirm_id, None)).build(k).key("settings-confirm")));
                 }
-                return el().h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover).role("button")
-                    .label(r["label"].as_str().unwrap_or_default().to_owned()).child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE).color(t.accent))
-                    .on_press(move |s: &mut State| s.settings_confirm = Some(rid.clone()));
+                return crate::dialog_footer::button(r["label"].as_str().unwrap_or_default().to_owned(), rune_kit::ButtonVariant::Neutral)
+                    .on_press(move |s: &mut State| s.settings_confirm = Some(rid.clone()))
+                    .build(k).key(format!("{id}-action"));
             }
             let cmd = r["command"].as_str().unwrap_or_default().to_owned();
             let ok = commands::implemented(&cmd);
-            el().key(format!("{id}-action")).h(24.0).px(4.0).center().radius(3.0).role("button").label(r["label"].as_str().unwrap_or_default().to_owned())
-                .hover_fill(t.hover).opacity(if ok { 1.0 } else { 0.5 })
-                .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE).color(t.accent))
+            crate::dialog_footer::button(r["label"].as_str().unwrap_or_default().to_owned(), rune_kit::ButtonVariant::Neutral)
+                .disabled(!ok)
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| commands::run(s, &cmd, tx))
+                .build(k).key(format!("{id}-action"))
         }
         (_, "number") => stepper(s, id, t),
         (_, "text") if matches!(id, "context.title_models" | "manager.model" | "browser.user_browser_path" | "browser.user_browser_profile") => {
@@ -1048,9 +1052,8 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
                 .child(TextInput::new(edit).label(r["label"].as_str().unwrap_or_default().to_owned()).text_style(BASE)
                     .on_edit(move |s: &mut State| s.settings_text.get_mut(&edit_id).expect("settings text initialized"))
                     .on_submit(move |s: &mut State, _| save_text(s, &submit_id)).build(k).w(300.0))
-                .child(el().h(24.0).px(4.0).center().radius(3.0).hover_fill(t.hover)
-                    .role("button").label("Save").child(text("Save").font(BASE).color(t.accent))
-                    .on_press(move |s: &mut State| save_text(s, &button_id)))
+                .child(crate::dialog_footer::button("Save", rune_kit::ButtonVariant::Ghost)
+                    .on_press(move |s: &mut State| save_text(s, &button_id)).build(k).key(format!("{id}-save")))
         }
         (_, "info" | "text") => text(info(s, id)).font(BASE).color(t.secondary).wrap().max_w(340.0),
         (_, "toggle") => match popups {
@@ -1256,22 +1259,22 @@ fn settings_row(key: &str, title: String, note: Option<String>, right: El, wide:
         left
     };
     if wide {
-        col().key(key.to_owned()).w_full().px(20.0).py(14.0).gap(12.0)
+        col().key(key.to_owned()).w_full().px(metrics::CARD_PADDING).py(metrics::SPACE_3).gap(metrics::SPACE_3)
             .child(label(false))
             .child(right)
     } else {
-        row().key(key.to_owned()).w_full().min_h(70.0).px(20.0).py(14.0).gap(24.0).center_y()
+        row().key(key.to_owned()).w_full().min_h(70.0).px(metrics::CARD_PADDING).py(metrics::SPACE_3).gap(metrics::SPACE_6).center_y()
             .child(label(true))
             .child(col().shrink().min_w(0.0).max_w(340.0).items_end().child(right))
     }
 }
 
 fn card(t: &Tokens) -> El {
-    col().key("settings-card").w_full().radius(12.0).border(1.0, t.border).fill(t.raised)
+    col().key("settings-card").w_full().radius(metrics::RADIUS_CARD).border(1.0, t.border).fill(t.raised)
 }
 
 fn divider(t: &Tokens) -> El {
-    row().w_full().px(20.0).child(el().h(1.0).grow(1.0).fill(t.border))
+    row().w_full().px(metrics::CARD_PADDING).child(el().h(1.0).grow(1.0).fill(t.border))
 }
 
 fn add_row(card: El, first: &mut bool, key: &str, title: String, note: Option<String>, right: El, t: &Tokens) -> El {

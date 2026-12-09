@@ -7,6 +7,7 @@ use rune::{El, Tx, col, el, text};
 
 use crate::app::{self, State};
 use crate::commands::{self, Cmd};
+use crate::metrics as m;
 use crate::theme::Tokens;
 use crate::ui::BASE;
 
@@ -37,7 +38,6 @@ pub fn drop_move(ids: &[String], id: &str, target: usize) -> Option<serde_json::
 }
 
 const WIDTH: f32 = 220.0;
-const ITEM_H: f32 = 30.0;
 
 /// The phone sheet's bottom padding: NSH uses `max(safeArea.bottom, 12)` so a home-indicator inset never
 /// crowds the last action.
@@ -74,12 +74,12 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
     let rows = items(s, &menu.target);
     if rows.is_empty() { return; }
     let phone = s.is_phone();
-    let item_h = if phone { 48.0 } else { ITEM_H };
-    let mut list = col().key("row-menu").gap(1.0).padding(4.0).radius(4.0).fill(t.raised).border(1.0, t.border_strong);
+    let item_h = if phone { m::HEIGHT_TOUCH } else { m::HEIGHT_ROW };
+    let mut list = col().key("row-menu").gap(1.0).padding(m::POPOVER_PADDING).radius(m::RADIUS_CARD).fill(t.raised).border(1.0, t.border);
     for (c, avail) in &rows {
         let id = c.id.clone();
         let ok = avail.is_ok();
-        let mut item = el().key(c.id.clone()).w_full().h(item_h).px(10.0).center_y().radius(3.0).role("button").label(c.title.clone())
+        let mut item = el().key(c.id.clone()).w_full().h(item_h).px(m::SPACE_2).gap(m::SPACE_1).center_y().radius(m::RADIUS_CONTROL).role("button").label(c.title.clone())
             .opacity(if ok { 1.0 } else { 0.45 })
             .child(text(c.title.clone()).font(BASE).color(if c.id.ends_with("delete") || c.id.ends_with("remove") { t.error } else { t.text }));
         if ok { item = item.hover_fill(t.hover); } else if let Err(why) = avail { item = item.help(why.clone()); }
@@ -89,9 +89,9 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
         }));
     }
     let popup = if phone {
-        list.w_full().pb(sheet_bottom(window.1)).radius(10.0).pin(Some(0.0), None, Some(0.0), Some(0.0))
+        list.w_full().pb(sheet_bottom(window.1)).pin(Some(0.0), None, Some(0.0), Some(0.0))
     } else {
-        let height = rows.len() as f32 * (ITEM_H + 1.0) + 8.0;
+        let height = rows.len() as f32 * (item_h + 1.0) + m::POPOVER_PADDING * 2.0;
         let x = menu.at.0.min(window.0 - WIDTH - 8.0).max(8.0);
         let y = menu.at.1.min(window.1 - height - 8.0).max(8.0);
         list.w(WIDTH).absolute(x, y)
