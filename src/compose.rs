@@ -1208,9 +1208,9 @@ pub fn history_dialog(s: &State, k: &rune_kit::Kit, t: &Tokens, layer: &mut Vec<
         line = line.on_press(move |s: &mut State| { s.history_search = None; s.draft.replace_text(chosen.clone()); });
         list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
-    let footer = row().w_full().px(16.0).py(10.0).justify_between()
-        .child(text("↑↓ move · enter insert · esc close").font(META).color(t.muted))
-        .child(text(format!("{} prompts", rows.len())).font(META).color(t.muted));
+    let footer = crate::dialog_footer::bar(t, Some("↑↓ move · enter insert · esc close"), vec![
+        text(format!("{} prompts", rows.len())).font(META).color(t.muted),
+    ]);
     rune_kit::Dialog::new("history", "Prompt history").open(true).width(620.0).fit()
         .on_close(|s: &mut State| s.history_search = None)
         .child(col().w_full().px(16.0).gap(8.0)

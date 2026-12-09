@@ -1203,6 +1203,7 @@ fn action_button(button: &RecorderButton, first: bool, k: &Kit) -> El {
     }).build(k)
         .key(action_key(id))
         .press_on_return()
+        .tab_always(true)
         .on_focus_change(|s: &mut State, focused, _: &mut Tx| {
             if focused { s.recorder.ui.focus = id.to_owned(); }
         })
@@ -1223,7 +1224,7 @@ fn recent_page(v: &View, focus: &str, t: &Tokens) -> El {
         let row_el = row().key(key.clone()).h(36.0).px(12.0).center_y().radius(4.0)
             .fill(if selected { t.row_selected } else { t.raised })
             .hover_fill(t.hover)
-            .role("button").label(label.clone()).focusable(true).press_on_return().keyboard_focus_only()
+            .role("button").label(label.clone()).focusable(true).press_on_return().keyboard_focus_only().tab_always(true)
             .focus_fill(t.hover).focus_selected(selected)
             .on_focus_change(move |s: &mut State, focused, _: &mut Tx| {
                 if focused {
@@ -1251,8 +1252,7 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
     let v = current(s, if compact { Width::Compact } else { Width::Wide });
     let focus = effective_focus(s, &v);
 
-    let mut body = col().w_full().gap(12.0).min_h(0.0).key("recorder-dialog");
-    body = body.child(el().key("recorder-title").size(0.0, 0.0));
+    let mut body = col().w_full().gap(12.0).min_h(0.0).key("recorder-title");
     if let Some(source) = &v.source {
         body = body.child(text(source.clone()).font(META).color(t.secondary).key("recorder-source"));
     }
@@ -1299,21 +1299,19 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
     if s.recorder.recovering {
         body = body.child(text("Recovering recordings…").font(BASE).color(t.warning).wrap().key("recorder-startup-notice"));
     }
-    let mut buttons = row().w_full().gap(8.0).flex_wrap().items_center().key("recorder-actions");
+    let mut actions: Vec<El> = Vec::new();
     for (i, button) in v.buttons.iter().enumerate() {
-        buttons = buttons.child(action_button(button, i == 0, k));
+        actions.push(action_button(button, i == 0, k));
     }
     if v.jump_live {
-        buttons = buttons.child(Button::new(txt("recorder.jump_live")).variant(ButtonVariant::Neutral)
+        actions.push(Button::new(txt("recorder.jump_live")).variant(ButtonVariant::Neutral)
             .on_press_tx(|s: &mut State, tx: &mut Tx| jump_live(s, tx)).build(k)
-            .key("jump-live").press_on_return()
+            .key("jump-live").press_on_return().tab_always(true)
             .on_focus_change(|s: &mut State, focused, _: &mut Tx| {
                 if focused { s.recorder.ui.focus = "jump_live".into(); }
             }));
     }
-    let footer = col().w_full().gap(8.0).padding(12.0)
-        .child(buttons)
-        .child(text(v.hint.clone()).font(META).color(t.muted).key("recorder-hint"));
+    let footer = crate::dialog_footer::bar(t, Some(&v.hint), actions);
     Dialog::new("recorder-modal", txt("recorder.title")).open(s.recorder.open).width(740.0).fit()
         .close_button(false).click_outside(false)
         .on_close(|s: &mut State| {
@@ -1325,37 +1323,37 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
         .build(k, layer);
 
     if s.recorder.confirm_delete.is_some() {
-        let buttons = row().w_full().gap(8.0).center_y()
-            .child(el().grow(1.0))
-            .child(Button::new(txt("recorder.delete.cancel")).variant(ButtonVariant::Ghost)
+        let footer = crate::dialog_footer::actions(t, vec![
+            Button::new(txt("recorder.delete.cancel")).variant(ButtonVariant::Ghost)
                 .on_press_tx(|s: &mut State, tx: &mut Tx| { recorder::cancel_delete(s); focus_default(s, tx); })
-                .build(k).key("recorder-delete-cancel").press_on_return())
-            .child(Button::new(txt("recorder.delete.confirm")).variant(ButtonVariant::Danger)
+                .build(k).key("recorder-delete-cancel").press_on_return().tab_always(true),
+            Button::new(txt("recorder.delete.confirm")).variant(ButtonVariant::Danger)
                 .on_press_tx(|s: &mut State, tx: &mut Tx| { recorder::confirm_delete(s); focus_default(s, tx); })
-                .build(k).key("recorder-delete-confirm").press_on_return());
+                .build(k).key("recorder-delete-confirm").press_on_return().tab_always(true),
+        ]);
         Dialog::new("recorder-delete-modal", txt("recorder.delete.title")).open(true).width(460.0).fit()
             .close_button(false).click_outside(false)
             .on_close(|s: &mut State| { recorder::cancel_delete(s); })
             .child(text(txt("recorder.delete.body")).font(BASE).color(t.muted).wrap().padding(16.0).key("recorder-delete-body"))
-            .footer(buttons.padding(12.0))
+            .footer(footer)
             .build(k, layer);
     }
 
     if s.recorder.ui.quit_prompt {
-        let buttons = row().w_full().gap(8.0).center_y()
-            .child(el().grow(1.0))
-            .child(Button::new(txt("recorder.quit.cancel")).variant(ButtonVariant::Ghost)
+        let footer = crate::dialog_footer::actions(t, vec![
+            Button::new(txt("recorder.quit.cancel")).variant(ButtonVariant::Ghost)
                 .on_press_tx(|s: &mut State, tx: &mut Tx| cancel_quit(s, tx))
-                .build(k).key("recorder-quit-keep").press_on_return())
-            .child(Button::new(txt("recorder.quit.confirm")).variant(ButtonVariant::Danger)
+                .build(k).key("recorder-quit-keep").press_on_return().tab_always(true),
+            Button::new(txt("recorder.quit.confirm")).variant(ButtonVariant::Danger)
                 .on_press_tx(|s: &mut State, tx: &mut Tx| confirm_quit(s, tx))
-                .build(k).key("recorder-quit-exit").press_on_return());
+                .build(k).key("recorder-quit-exit").press_on_return().tab_always(true),
+        ]);
         Dialog::new("recorder-quit", txt("recorder.quit.title")).open(true).width(460.0).fit()
             .close_button(false).click_outside(false)
             .on_close(|s: &mut State| { s.recorder.ui.quit_prompt = false; })
             .child(col().gap(12.0).padding(16.0).key("recorder-quit-dialog")
-                .child(text(txt("recorder.quit.body")).font(BASE).color(t.muted).wrap().key("recorder-quit-body"))
-                .child(buttons))
+                .child(text(txt("recorder.quit.body")).font(BASE).color(t.muted).wrap().key("recorder-quit-body")))
+            .footer(footer)
             .build(k, layer);
     }
 }

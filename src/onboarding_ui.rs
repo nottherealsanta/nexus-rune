@@ -233,9 +233,9 @@ fn pick_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         list = list.child(r);
     }
     if items.is_empty() { list = list.child(text("No models match.").font(BASE).color(t.muted).py(8.0)); }
-    let footer = row().w_full().px(16.0).py(10.0).justify_between()
-        .child(text("↑↓ move · enter choose · esc close").font(META).color(t.muted))
-        .child(text(format!("{} models", items.len())).font(META).color(t.muted));
+    let footer = crate::dialog_footer::bar(t, Some("↑↓ move · enter choose · esc close"), vec![
+        text(format!("{} models", items.len())).font(META).color(t.muted),
+    ]);
     Dialog::new("onboarding-pick", ob::pick_title(&s.onboarding)).open(true).width(560.0).fit()
         .on_close(|s: &mut State| s.onboarding.pick = None)
         .child(col().w_full().px(16.0).gap(8.0)

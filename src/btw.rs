@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use rune::{El, Key, KeyEvent, ScrollSpec, col, el, row, text};
+use rune::{El, Key, KeyEvent, ScrollSpec, col, el, text};
 use rune_kit::{Dialog, Kit, Markdown, ScrollBar};
 use serde_json::{Value, json};
 
@@ -329,9 +329,9 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if !p.context_body.is_empty() { body = body.child(prose(s, p.context_body, k)); }
     body = body.child(text(p.tail).font(META).color(t.muted));
     let hints = if run.running { "↑↓ scroll · esc close and cancel" } else { "↑↓ scroll · esc close" };
-    let footer = row().w_full().px(16.0).py(10.0).justify_between()
-        .child(text(hints).font(META).color(t.muted))
-        .child(text(format!("{} messages", run.inherited)).font(META).color(t.muted));
+    let footer = crate::dialog_footer::bar(t, Some(hints), vec![
+        text(format!("{} messages", run.inherited)).font(META).color(t.muted),
+    ]);
     Dialog::new("btw", format!("Side question · {}", run.question)).open(true).width(720.0).fit().on_close(close)
         .child(col().w_full().px(16.0).max_h(480.0).scroll(ScrollSpec::default()).focusable(true).autofocus()
             .child(body).scroll_bar_styled(crate::theme::scroll_style(t)))

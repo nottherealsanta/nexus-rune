@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use rune::{El, Tx, col, el, row, text};
-use rune_kit::{Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 use serde_json::Value;
 
 use crate::app::State;
@@ -395,20 +395,22 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .child(text(a.text.clone()).font(BASE).color(t.text).wrap().selectable(true)));
     let body_text = a.text.clone();
     let go_id = session.clone();
-    let copy = el().key("alert-detail-copy").h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Copy")
-        .child(text("Copy").font(BASE).color(t.text))
-        .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.copy(body_text.clone()));
-    let mut buttons = row().w_full().gap(8.0).justify_end();
+    let copy = Button::new("Copy").variant(ButtonVariant::Ghost)
+        .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.copy(body_text.clone()))
+        .build(k).key("alert-detail-copy");
+    let mut actions = Vec::new();
     if let Some(id) = go_id {
-        buttons = buttons.child(el().key("alert-detail-session").h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Go to session")
-            .child(text("Go to session").font(BASE).color(t.text))
-            .on_press(move |s: &mut State| { s.alerts.detail = None; crate::app::open_session(s, id.clone()); }));
+        actions.push(Button::new("Go to session").variant(ButtonVariant::Neutral)
+            .on_press(move |s: &mut State| { s.alerts.detail = None; crate::app::open_session(s, id.clone()); })
+            .build(k).key("alert-detail-session"));
     }
-    body = body.child(buttons.child(copy));
-    body = body.child(row().w_full().justify_end().child(text(crate::fmt::clock_with(a.at, s.time_format())).font(META).color(t.muted).key("alert-detail-time")));
+    actions.push(copy);
+    let time = text(crate::fmt::clock_with(a.at, s.time_format())).font(META).color(t.muted).key("alert-detail-time");
+    let footer = crate::dialog_footer::with_left(time, actions);
     Dialog::new("alert-detail", "Notification").open(true).width(460.0).fit()
         .on_close(|s: &mut State| s.alerts.detail = None)
         .child(body)
+        .footer(footer)
         .build(k, layer);
 }
 

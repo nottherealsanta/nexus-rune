@@ -279,9 +279,9 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     controls = controls
         .child(cmd("Cache info", "inspect-info", i.info, "inspector.cache_info", t))
         .child(cmd(if selected.is_some() { "Copy row" } else { "Copy view" }, "inspect-copy", false, "inspector.copy", t));
-    let footer = row().w_full().px(16.0).py(10.0).justify_between()
-        .child(text("1-6 view · j/k select · enter expand · / search · esc close").font(META).color(t.muted))
-        .child(text(format!("{} {}", items.len(), if i.view == 0 { "timings" } else { "records" })).font(META).color(t.muted));
+    let footer = crate::dialog_footer::bar(t, Some("1-6 view · j/k select · enter expand · / search · esc close"), vec![
+        text(format!("{} {}", items.len(), if i.view == 0 { "timings" } else { "records" })).font(META).color(t.muted),
+    ]);
 
     let scroll_y = page.scroll_y.clone();
     Dialog::new("inspector", "Session inspector").open(true).width(980.0).fit().on_close(inspector::close)

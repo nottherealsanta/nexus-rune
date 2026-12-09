@@ -221,9 +221,9 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if !jobs.is_empty() { hints.push("s stop"); }
     if !tabs.is_empty() { hints.extend(["x close tab", "f front"]); }
     hints.push("esc close");
-    let footer = row().w_full().px(16.0).py(10.0).justify_between()
-        .child(text(hints.join(" · ")).font(META).color(t.muted))
-        .child(text(format!("{total} {}", if total == 1 { "entry" } else { "entries" })).font(META).color(t.muted));
+    let footer = crate::dialog_footer::bar(t, Some(&hints.join(" · ")), vec![
+        text(format!("{total} {}", if total == 1 { "entry" } else { "entries" })).font(META).color(t.muted),
+    ]);
     Dialog::new("resources", kind.title()).open(true).width(620.0).fit().on_close(resources::close)
         .child(col().key("resources-list").w_full().px(16.0).gap(4.0).focusable(true).autofocus().on_key(key)
             .child(col().w_full().max_h(460.0).scroll(ScrollSpec::default()).child(list)))

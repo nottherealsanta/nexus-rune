@@ -171,9 +171,9 @@ pub fn switcher(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         line = line.on_press(move |s: &mut State| choose(s, Some(id.clone())));
         list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
-    let footer = row().w_full().px(16.0).py(10.0).justify_between()
-        .child(text("tab scope · ↑↓ move · enter run · esc close").font(META).color(t.muted))
-        .child(text(if rows.is_empty() { String::new() } else { format!("{} of {}", idx + 1, rows.len()) }).font(META).color(t.muted));
+    let footer = crate::dialog_footer::bar(t, Some("tab scope · ↑↓ move · enter run · esc close"), vec![
+        text(if rows.is_empty() { String::new() } else { format!("{} of {}", idx + 1, rows.len()) }).font(META).color(t.muted),
+    ]);
     let title = format!("Search sessions · {}", if sw.all { "Global" } else { "Project" });
     Dialog::new("switcher", title).open(true).width(560.0).fit()
         .on_close(|s: &mut State| s.switcher = None)
@@ -695,10 +695,11 @@ pub fn file_dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .on_edit(|s: &mut State| &mut s.files.op.as_mut().expect("file operation open").edit)
         .on_submit(|s: &mut State, _| commit_op(s))
         .build(k).key("file-operation-input").w_full();
-    let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
-        .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost)
-            .on_press(|s: &mut State| s.files.op = None).build(k).key("cancel"))
-        .child(rune_kit::Button::new(action).on_press(|s: &mut State| commit_op(s)).build(k).key("file-operation-save"));
+    let buttons = crate::dialog_footer::actions(t, vec![
+        rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost)
+            .on_press(|s: &mut State| s.files.op = None).build(k).key("cancel"),
+        rune_kit::Button::new(action).on_press(|s: &mut State| commit_op(s)).build(k).key("file-operation-save"),
+    ]);
     Dialog::new("file-operation", title).open(true).width(440.0).fit()
         .on_close(|s: &mut State| s.files.op = None)
         .child(col().w_full().px(16.0).pb(8.0).gap(8.0)
