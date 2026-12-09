@@ -2835,12 +2835,11 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
         .child(glyph(&ic::MIC, 17.0, mic_color))
         .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }));
-    // A quiet neutral surface in both themes; a draft only tightens it, never turns it black or white.
-    let quiet = t.text.mix(card_fill, 0.9);
-    let strong = t.text.mix(card_fill, 0.76);
+    let quiet = t.panel;
+    let strong = if dark { t.raised } else { t.row_selected };
     let send = if busy && empty {
         el().key("stop").size(30.0, 30.0).radius(8.0).center().role("button").label("Interrupt")
-            .fill(quiet).child(el().size(9.0, 9.0).radius(2.0).fill(t.text))
+            .fill(strong).child(el().size(9.0, 9.0).radius(2.0).fill(t.text))
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
             .on_press(|s: &mut State| app::interrupt(s))
     } else {
@@ -2848,7 +2847,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         el().key("send").size(30.0, 30.0).radius(8.0).center().role("button").label("Send message").disabled(!can)
             .fill(if can { strong } else { quiet })
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-            .child(glyph(&ic::ARROW_UP, 15.0, t.text))
+            .child(glyph(&ic::ARROW_UP, 15.0, if can { t.text } else { t.muted }))
             .on_press_tx(app::send_prompt)
     };
     controls = controls.child(send);

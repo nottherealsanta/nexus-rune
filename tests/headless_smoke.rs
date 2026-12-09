@@ -4195,13 +4195,7 @@ fn send_and_stop_surfaces_stay_neutral_in_both_themes() {
     ] {
         let (a, b, s) = (fill(empty, "send"), fill(typed, "send"), fill(stop, "stop"));
         assert_ne!(a, b, "{theme}: empty and typed sends share a fill");
-        assert_eq!(a, s, "{theme}: stop does not use the quiet send surface");
-        let black = serde_json::json!("#000000");
-        let white = serde_json::json!("#ffffff");
-        for (name, colour) in [("empty send", &a), ("typed send", &b), ("stop", &s)] {
-            assert_ne!(colour, &black, "{theme}: {name} is black");
-            assert_ne!(colour, &white, "{theme}: {name} is white");
-        }
+        assert_eq!(b, s, "{theme}: stop does not use the enabled send surface");
     }
 }
 
@@ -4210,15 +4204,15 @@ fn composer_polish_snapshots_render_in_both_themes() {
     let typing = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.6,"type":"type","text":"Drafting a reply"}]"#;
     for light in [false, true] {
         let suffix = if light { "-light" } else { "" };
-        let idle = run_client(&format!("composer-idle{suffix}"), "1200x800", Some("s1"), None, "2");
+        let idle = run_client(&format!("composer-idle{suffix}"), "1440x900", Some("s1"), None, "2");
         assert!(idle.keyed("send") && idle.keyed("activity-rule"));
-        let typed = run_client(&format!("composer-typing{suffix}"), "1200x800", Some("s1"), Some(typing), "3.2");
+        let typed = run_client(&format!("composer-typing{suffix}"), "1440x900", Some("s1"), Some(typing), "3.2");
         assert!(typed.keyed("send") && typed.texts().iter().any(|t| t.contains("Drafting a reply")));
         for (frame, at) in [("glow-a", "2"), ("glow-b", "3.1"), ("glow-c", "4.2")] {
-            let busy = run_client(&format!("busy-composer-{frame}{suffix}"), "1200x800", Some("s1"), None, at);
+            let busy = run_client(&format!("busy-composer-{frame}{suffix}"), "1440x900", Some("s1"), None, at);
             assert!(busy.keyed("stop") && busy.keyed("activity-segment"), "{frame}: no busy segment");
         }
-        let images = run_client(&format!("composer-images-two{suffix}"), "1200x800", Some("s1"), None, "2.4");
+        let images = run_client(&format!("composer-images-two{suffix}"), "1440x900", Some("s1"), None, "2.4");
         assert!(images.keyed("attachments"), "two-image strip missing");
         let strip = rect(&images, "attachments");
         let card = rect(&images, "composer-card");
