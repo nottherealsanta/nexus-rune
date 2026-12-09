@@ -2032,7 +2032,7 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     if name.starts_with("alerts-continue-hang") || name.starts_with("alerts-prompt-hang") { cmd.env("NEXUS_RUNE_PENDING_SLOW_MS", "500"); }
     if name.starts_with("dictation-fx-listening") { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "listening"); }
     if name.ends_with("-light") { cmd.args(["--theme", "light"]); }
-    if name == "dictation-fx-silence" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "listening").args(["--theme", "light"]); }
+    if name.ends_with("-dark") { cmd.args(["--theme", "dark"]); }
     if name == "dictation-fx-text" || name == "dictation-fx-text-send" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "text").args(["--theme", "light"]); }
     if name.contains("images-one") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "1"); }
     else if name.contains("images") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
@@ -4709,16 +4709,26 @@ fn browser_chip_stopped_body(path: &str, d: &Deleted) -> Option<String> {
 }
 
 fn rail_hover_body(path: &str, d: &Deleted) -> Option<String> {
-    let session = |id: &str, title: &str, status: &str| {
-        serde_json::json!({"id":id,"project_id":"p1","title":title,"agent":"build","model":"copilot/gpt-6-luna",
+    let session = |id: &str, project: &str, title: &str, status: &str| {
+        serde_json::json!({"id":id,"project_id":project,"title":title,"agent":"build","model":"copilot/gpt-6-luna",
             "status":status,"revision":1,"created":1.0,"updated":1.0,"archived":false})
     };
     match path.split('?').next() {
         Some("/api/snapshot") => Some(serde_json::json!({
             "watermark":{"generation":"log_rail_hover","head":1,"head_cursor":"log_rail_hover:1","floor":0},
-            "projects":[{"id":"p1","name":"Alpha Project","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}],
-            "sessions":[session("s1", "Idle one", "idle"), session("s2", "Busy one", "busy")],
-            "running":[{"session_id":"s2"}],
+            "projects":[
+                {"id":"p1","name":"Alpha Project","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0},
+                {"id":"p2","name":"Bravo Project","path":"/tmp/nexus-rune-bravo","position":1,"status":"idle","created":1.0},
+                {"id":"p3","name":"Charlie Project","path":"/tmp/nexus-rune-charlie","position":2,"status":"idle","created":1.0}
+            ],
+            "sessions":[
+                session("s1", "p1", "Idle one", "idle"),
+                session("s2", "p1", "Busy one", "busy"),
+                session("s3", "p2", "Bravo running", "busy"),
+                session("s4", "p2", "Bravo idle", "idle"),
+                session("s5", "p3", "Charlie idle", "idle")
+            ],
+            "running":[{"session_id":"s2"},{"session_id":"s3"}],
             "approvals":[{"id":"ap1","session_id":"s1","tool":"bash","title":"Run","arguments":{},"grantable":false}],
             "questions":[]
         }).to_string()),
@@ -4811,10 +4821,45 @@ fn project_rail_hover_card_opens_after_delay_with_counts_and_auto_hides() {
     assert!(ys.windows(2).all(|pair| pair[0] < pair[1]), "counts must be vertical: {ys:?}");
     let card_rect = rect(&open, "rail-popup-p1");
     let tile_rect = tile["rect"].as_array().unwrap();
-    assert!(card_rect[0] > tile_rect[0].as_f64().unwrap(), "card should open to the right of the rail: card={card_rect:?}, tile={tile_rect:?}");
+    let rail_right = tile_rect[0].as_f64().unwrap() + tile_rect[2].as_f64().unwrap();
+    assert!((card_rect[0] - rail_right - 5.0).abs() <= 1.0, "card gutter should be ~5 pt: card={card_rect:?}, rail_right={rail_right}");
+    // The top project's card stays below the 48 pt title bar and aligned with its tile (the body
+    // boundary keeps its own 8 pt inset, which lines the card up with the tile's content).
+    assert!(card_rect[1] >= 56.0, "card covers the title bar: card={card_rect:?}");
+    assert!(card_rect[1] <= tile_rect[1].as_f64().unwrap() + 8.0, "top card should align with its tile: card={card_rect:?}, tile={tile_rect:?}");
 
     let hidden = run_client("rail-hover-autohide", "1200x800", Some("s1"), Some(&open_script), "5.0");
     assert!(!hidden.keyed("rail-popup-p1"), "hover card should auto-hide after 3 s");
+}
+
+#[test]
+fn project_rail_hover_card_switches_instantly_between_projects() {
+    let probe = run_client("rail-hover-switch-probe", "1440x900", Some("s1"), None, "1.6");
+    let centre = |key: &str| {
+        let r = rect(&probe, key);
+        (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+    };
+    let (p2x, p2y) = centre("p2");
+    let (p3x, p3y) = centre("p3");
+    let hover = |x: f64, y: f64| format!(r#"[{{"t":1.5,"type":"move","x":{x},"y":{y}}}]"#);
+    for theme in ["dark", "light"] {
+        let middle = run_client(&format!("rail-hover-middle-{theme}"), "1440x900", Some("s1"), Some(&hover(p2x, p2y)), "1.9");
+        assert!(middle.keyed("rail-popup-p2"), "{theme}: middle card missing: {:?}", middle.texts());
+        assert!(!middle.keyed("rail-popup-p1"), "{theme}: a stale card is still open");
+        let top = run_client(&format!("rail-hover-top-{theme}"), "1440x900", Some("s1"), Some(&hover(centre("p1").0, centre("p1").1)), "1.9");
+        assert!(top.keyed("rail-popup-p1"), "{theme}: top card missing");
+        assert!(!top.keyed("rail-popup-p2"));
+    }
+
+    // Moving from one open project straight to the next swaps the card in the same frame: no
+    // fade, no slide, and no second 120 ms open delay.
+    let switch_script = format!(r#"[{{"t":1.5,"type":"move","x":{p2x},"y":{p2y}}},{{"t":2.0,"type":"move","x":{p3x},"y":{p3y}}}]"#);
+    let switched = run_client("rail-hover-switch-dark", "1440x900", Some("s1"), Some(&switch_script), "2.02");
+    assert!(switched.keyed("rail-popup-p3"), "the new project's card should show at once: {:?}", switched.texts());
+    assert!(!switched.keyed("rail-popup-p2"), "the old card should be gone at once");
+    let card = rect(&switched, "rail-popup-p3");
+    let tile = rect(&switched, "p3");
+    assert!((card[1] - tile[1]).abs() <= 1.0, "switched card should align with project p3: card={card:?}, tile={tile:?}");
 }
 
 #[test]
