@@ -708,7 +708,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             tx.instant();
         })
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
-    if selected { r = r.fill(t.row_selected); } else { r = r.hover_fill(t.hover); }
+    if selected { r = r.fill(t.row_selected).radius(0.0); } else { r = r.hover_fill(t.hover); }
     r
 }
 
