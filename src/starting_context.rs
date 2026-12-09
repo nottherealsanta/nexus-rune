@@ -140,7 +140,7 @@ fn grid(sec: &CtxSection, width: f32, read_only: bool, t: &Tokens) -> El {
 fn card(s: &State, secs: &[CtxSection], total: u64, window: u64, read_only: bool, scope: &str, draft: Option<&Value>, t: &Tokens) -> El {
     let width = s.context_widths.get(scope).copied().unwrap_or(600.0);
     let scope = scope.to_owned();
-    let mut c = col().w_full().px(16.0).pt(4.0).pb(8.0).gap(2.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border.alpha(0.5))
+    let mut c = col().w_full().px(16.0).pt(4.0).pb(8.0).gap(2.0)
         .on_layout_tx(move |s: &mut State, [_, _, w, _], tx: &mut rune::Tx| {
             let old = s.context_widths.insert(scope.clone(), w);
             if old.is_some_and(|old| (old - w).abs() < 0.5) { tx.live_only(); }
