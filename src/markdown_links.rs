@@ -3,9 +3,14 @@
 //! pure so they are tested without a window.
 
 use rune::Tx;
+use serde_json::json;
 
 use crate::app::State;
 use crate::layout::Tab;
+use crate::net;
+
+/// The notice when Core cannot open a tab in the Nexus browser and the link goes to the system one.
+pub const NEXUS_UNAVAILABLE: &str = "Nexus browser unavailable — opened in system browser";
 
 fn scheme(url: &str) -> Option<&str> {
     let mut chars = url.char_indices();
@@ -89,13 +94,59 @@ fn strip_line_suffix(path: &str) -> &str {
     keep
 }
 
-/// Open a Markdown link: a web URL externally, a workspace path as a file tab. The phone has no
-/// file tabs, so it returns for file links (as NSH does).
+/// `links.open_in`: the Nexus browser (the default) or the system browser.
+fn configured(s: &State) -> &'static str {
+    match s.config.as_ref().and_then(|c| c.pointer("/values/links/open_in")).and_then(serde_json::Value::as_str) {
+        Some("system") => "system",
+        _ => "nexus",
+    }
+}
+
+/// The destination for one web link: `links.open_in`, or the other one for a Cmd-click (Ctrl on
+/// other platforms).
+fn destination(configured: &str, alternate: bool) -> &'static str {
+    match (configured, alternate) {
+        ("system", false) | ("nexus", true) => "system",
+        _ => "nexus",
+    }
+}
+
+/// Open a web link in the Nexus browser (a tab owned by the viewed session, which Core shows in
+/// Rune's browser pane) or the system browser. A failed Core call falls back to the system browser.
+fn open_web(s: &mut State, tx: &mut Tx, url: &str) {
+    let configured = configured(s);
+    let alternate = if cfg!(target_os = "macos") { tx.mods().cmd } else { tx.mods().ctrl };
+    if destination(configured, alternate) == "system" {
+        if let Err(e) = tx.open_url(url) { s.notice = Some(format!("Could not open the link: {e}")); }
+        return;
+    }
+    let Some(session) = s.model.selected().map(str::to_owned) else {
+        let _ = tx.open_url(url);
+        s.notice = Some(NEXUS_UNAVAILABLE.into());
+        return;
+    };
+    let target = url.to_owned();
+    let body = json!({"session_id": session, "url": url});
+    net::send(&s.handle, "POST", "/api/browser/tabs", Some(body), move |s: &mut State, r, tx: &mut Tx| {
+        if r.is_err() {
+            let _ = tx.open_url(&target);
+            s.notice = Some(NEXUS_UNAVAILABLE.into());
+        }
+        s.model.bump();
+    });
+}
+
+/// Open a Markdown link: a web URL in the configured browser (Nexus by default), a workspace path
+/// as a file tab. The phone has no file tabs, so it returns for file links (as NSH does).
 pub fn open_link(s: &mut State, tx: &mut Tx, url: &str) {
     if let Some(scheme) = scheme(url)
         && scheme != "file"
     {
-        let _ = tx.open_url(url);
+        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+            open_web(s, tx, url);
+        } else {
+            let _ = tx.open_url(url);
+        }
         return;
     }
     if s.is_phone() { return; }
@@ -118,6 +169,26 @@ mod tests {
         assert_eq!(markdown_file_path("/work/demo/docs/guide.md", Some("/work/demo"), None).as_deref(), Some("docs/guide.md"));
         assert_eq!(markdown_file_path("../../outside", Some("/work/demo"), Some("docs/readme.md")), None);
         assert_eq!(markdown_file_path("https://example.test", Some("/work/demo"), None), None);
+    }
+
+    #[test]
+    fn a_cmd_click_takes_the_other_browser() {
+        assert_eq!(destination("nexus", false), "nexus");
+        assert_eq!(destination("system", false), "system");
+        assert_eq!(destination("nexus", true), "system");
+        assert_eq!(destination("system", true), "nexus");
+    }
+
+    #[test]
+    fn only_http_and_https_are_web_links() {
+        for url in ["https://example.test/a", "HTTP://example.test", "http://example.test"] {
+            let scheme = scheme(url).expect("scheme");
+            assert!(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"), "{url}");
+        }
+        for url in ["mailto:dev@example.test", "file:///tmp/a", "nexus://thing"] {
+            let scheme = scheme(url).expect("scheme");
+            assert!(!(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")), "{url}");
+        }
     }
 
     #[test]

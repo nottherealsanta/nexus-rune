@@ -364,6 +364,24 @@ fn scroll_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// The link reply with `links.open_in = "system"`.
+fn link_system_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/config") {
+        Some(r#"{"values":{"links":{"open_in":"system"}},"revision":"rev1"}"#.into())
+    } else {
+        link_body(path, d)
+    }
+}
+
+/// The link reply for a Core whose Nexus browser is unavailable.
+fn link_fail_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/browser/tabs") {
+        Some("unavailable".into())
+    } else {
+        link_body(path, d)
+    }
+}
+
 /// A reply with a workspace file link and a web link.
 fn link_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -1044,6 +1062,7 @@ fn onboarding_body(path: &str, d: &Deleted) -> Option<String> {
 /// Providers and a model catalog for the Providers page.
 fn settings_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
+        Some("/api/mcp") | Some("/api/project/p1/mcp") => Some(r#"{"servers":[]}"#.into()),
         Some("/api/provider") => Some(r#"[
             {"id":"copilot","label":"GitHub Copilot","connected":true,"methods":["api_key","browser"],"verified":true,"key_source":"env","key_env":"GITHUB_TOKEN"},
             {"id":"local","label":"Local","connected":false,"methods":["api_key"],"verified":false,"key_env":"LOCAL_KEY","key_hint":"Keys start with sk-"},
@@ -1394,6 +1413,17 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     }
     if method == "PATCH" && path == "/api/config" {
         log.lock().unwrap().push(format!("CONFIG_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
+    }
+    if method == "POST" && path == "/api/browser/tabs" {
+        log.lock().unwrap().push(format!("BROWSER_TAB_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
+        if serve(path, &deleted).as_deref() == Some("unavailable") {
+            let body = r#"{"error":"Nexus browser unavailable"}"#;
+            let _ = write!(stream, "HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+        } else {
+            let body = r#"{"tab_id":"tab-test"}"#;
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+        }
+        return;
     }
     if method == "POST" && (path == "/api/browser/show" || path == "/api/browser/hide" || path.ends_with("/control") || path == "/api/browser/install" || path == "/api/browser/clear") {
         log.lock().unwrap().push(format!("BROWSER_BODY {} {}", path, request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
@@ -1882,6 +1912,7 @@ fn retry_body(path: &str, d: &Deleted) -> Option<String> {
 struct Run {
     elements: Vec<serde_json::Value>,
     log: Vec<String>,
+    stderr: String,
 }
 
 impl Run {
@@ -2010,7 +2041,7 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     /* let (url, log) = fake_core(if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body }); */
     static RUN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}-{}", std::process::id(), RUN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let (url, log) = fake_core(if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let tree = dir.join("tree.json");
@@ -2062,8 +2093,9 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).expect("tree was written")).expect("tree is JSON");
     let elements = value["elements"].as_array().expect("elements").clone();
     let log = log.lock().unwrap().clone();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let _ = std::fs::remove_dir_all(&dir);
-    Run { elements, log }
+    Run { elements, log, stderr }
 }
 
 #[test]
@@ -4647,6 +4679,72 @@ fn a_markdown_reply_renders_its_links() {
     assert!(r.texts().iter().any(|t| t.contains("the guide")), "{:?}", r.texts());
     assert!(r.elements.iter().any(|e| e.get("role").and_then(|r| r.as_str()) == Some("link")), "no link element: {:?}",
         r.elements.iter().filter_map(|e| e.get("role").and_then(|r| r.as_str())).collect::<Vec<_>>());
+}
+
+/// The centre of the web link `https://example.test/page` in a `link-*` run.
+fn web_link_at(r: &Run) -> (f64, f64) {
+    let link = r.elements.iter().find(|e| {
+        e.get("role").and_then(|r| r.as_str()) == Some("link")
+            && e.get("text").and_then(|t| t.as_str()).is_some_and(|t| t.contains("the web"))
+    }).expect("the web link");
+    let rect = link["rect"].as_array().unwrap();
+    (rect[0].as_f64().unwrap() + rect[2].as_f64().unwrap() / 2.0,
+     rect[1].as_f64().unwrap() + rect[3].as_f64().unwrap() / 2.0)
+}
+
+#[test]
+fn a_web_link_opens_a_nexus_browser_tab_for_the_viewed_session() {
+    let first = run_client("link-nexus-a", "1200x800", Some("s1"), None, "2");
+    let (x, y) = web_link_at(&first);
+    let script = format!(r#"[{{"t":1.5,"type":"tap","x":{x},"y":{y}}}]"#);
+    let r = run_client("link-nexus-b", "1200x800", Some("s1"), Some(&script), "3");
+    let body = r.log.iter().find_map(|l| l.strip_prefix("BROWSER_TAB_BODY ")).expect("no browser tab POST");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["session_id"], "s1");
+    assert_eq!(body["url"], "https://example.test/page");
+    assert!(!r.stderr.contains("open_url https://example.test/page"), "the system browser was also used: {}", r.stderr);
+}
+
+#[test]
+fn links_open_in_system_mode_and_cmd_click_takes_the_nexus_browser() {
+    let first = run_client("link-system-a", "1200x800", Some("s1"), None, "2");
+    let (x, y) = web_link_at(&first);
+    let script = format!(r#"[{{"t":1.5,"type":"tap","x":{x},"y":{y}}}]"#);
+    let r = run_client("link-system-b", "1200x800", Some("s1"), Some(&script), "3");
+    assert!(!r.log.iter().any(|l| l.starts_with("BROWSER_TAB_BODY ")), "{:?}", r.log);
+    assert!(r.stderr.contains("open_url https://example.test/page"), "system mode did not open the URL: {}", r.stderr);
+
+    let first = run_client("link-system-cmd-a", "1200x800", Some("s1"), None, "2");
+    let (x, y) = web_link_at(&first);
+    let script = format!(r#"[{{"t":1.4,"hold":"cmd"}},{{"t":1.5,"type":"tap","x":{x},"y":{y}}},{{"t":1.8,"hold":""}}]"#);
+    let r = run_client("link-system-cmd-b", "1200x800", Some("s1"), Some(&script), "3");
+    let body = r.log.iter().find_map(|l| l.strip_prefix("BROWSER_TAB_BODY "))
+        .unwrap_or_else(|| panic!("Cmd-click did not use the Nexus browser: {:?}\n{}", r.log, r.stderr));
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["url"], "https://example.test/page");
+    assert!(!r.stderr.contains("open_url https://example.test/page"), "{}", r.stderr);
+}
+
+#[test]
+fn a_failed_nexus_browser_open_falls_back_to_the_system_browser() {
+    let first = run_client("link-fail-a", "1200x800", Some("s1"), None, "2");
+    let (x, y) = web_link_at(&first);
+    let script = format!(r#"[{{"t":1.5,"type":"tap","x":{x},"y":{y}}}]"#);
+    let r = run_client("link-fail-b", "1200x800", Some("s1"), Some(&script), "3");
+    assert!(r.log.iter().any(|l| l.starts_with("BROWSER_TAB_BODY ")), "{:?}", r.log);
+    assert!(r.stderr.contains("open_url https://example.test/page"), "no system fallback: {}", r.stderr);
+    let all = r.texts().join("\n");
+    assert!(all.contains("Nexus browser unavailable"), "{all}");
+    assert!(all.contains("opened in system browser"), "{all}");
+}
+
+#[test]
+fn the_browser_settings_row_shows_and_writes_the_link_destination() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"browser"},{"t":2.5,"type":"tap","key":"browser.open_links-trigger"},{"t":3.0,"type":"tap","key":"option1"}]"#;
+    let r = run_client("settings-open-links", "1440x900", Some("s1"), Some(script), "4.0");
+    assert!(r.keyed("browser.open_links-trigger"), "the Browser settings row is missing: {:?}", r.texts());
+    assert!(r.texts().contains(&"Open links in") && r.texts().contains(&"Nexus browser"), "{:?}", r.texts());
+    assert!(r.log.iter().any(|l| l.starts_with("CONFIG_BODY ") && l.contains(r#""links.open_in":"system""#)), "{:?}", r.log);
 }
 
 #[test]

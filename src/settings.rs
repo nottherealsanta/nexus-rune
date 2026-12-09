@@ -114,6 +114,7 @@ fn config_path(id: &str) -> Option<&'static str> {
         "browser.always_allow_user" => "browser.always_allow_user",
         "browser.show_window" => "browser.show_window",
         "browser.engine" => "browser.engine",
+        "browser.open_links" => "links.open_in",
         "browser.user_browser" => "browser.user_browser",
         "browser.user_browser_path" => "browser.user_browser_path",
         "browser.user_browser_profile" => "browser.user_browser_profile",
@@ -833,6 +834,10 @@ fn current(s: &State, id: &str, options: &[String]) -> Option<String> {
         "appearance.session_scope" => if s.phone.all_projects { "all projects" } else { "this project" }.to_owned(),
         "appearance.animations" => on_off(!config_value(s, "ui.reduced_motion").and_then(Value::as_bool).unwrap_or(false)),
         "workers.antigravity" => if config_value(s, "workers.antigravity").and_then(Value::as_bool).unwrap_or(false) { "ACP" } else { "off" }.to_owned(),
+        "browser.open_links" => match config_value(s, "links.open_in").and_then(Value::as_str) {
+            Some("system") => "System browser",
+            _ => "Nexus browser",
+        }.to_owned(),
         "agents.default_root" | "agents.default_effort" => config_value(s, config_path(id)?).and_then(Value::as_str).filter(|x| !x.is_empty()).unwrap_or("automatic").to_owned(),
         _ => match config_value(s, config_path(id)?)? {
             Value::Bool(b) => on_off(*b),
@@ -861,6 +866,7 @@ fn set(s: &mut State, id: &str, value: &str) {
         "appearance.timeline_detail" => { s.detail = value.to_owned(); s.toggled.clear(); s.ui_version += 1; app::set_config(s, "ui.detail", json!(value)); }
         "appearance.animations" => app::set_config(s, "ui.reduced_motion", json!(value == "off")),
         "workers.antigravity" => app::set_config(s, "workers.antigravity", json!(value == "ACP")),
+        "browser.open_links" => app::set_config(s, "links.open_in", json!(if value == "System browser" { "system" } else { "nexus" })),
         "agents.default_root" | "agents.default_effort" => {
             let v = if value == "automatic" { "" } else { value };
             app::set_config(s, config_path(id).unwrap_or_default(), json!(v));
@@ -876,7 +882,7 @@ fn set(s: &mut State, id: &str, value: &str) {
 fn wired(id: &str) -> bool {
     matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.session_scope" | "appearance.show_archived" | "appearance.show_automation_runs" | "appearance.animations"
         | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
-        | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "mcp.full_definitions"
+        | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "browser.open_links" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
         | "tools.search_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
@@ -1588,6 +1594,7 @@ mod tests {
         assert_eq!(config_path("context.handoff_percent"), Some("context.handoff_percent"));
         assert_eq!(config_path("manager.enabled"), Some("manager.enabled"));
         assert_eq!(config_path("browser.engine"), Some("browser.engine"));
+        assert_eq!(config_path("browser.open_links"), Some("links.open_in"));
         assert_eq!(config_path("appearance.theme"), None);
         assert_eq!(config_path("not.a.row"), None);
     }
@@ -1602,6 +1609,17 @@ mod tests {
         assert_eq!(row["options"], json!(["auto", "cef", "chrome-for-testing", "system"]));
         assert!(wired("browser.engine"));
         assert_eq!(config_path("browser.engine"), Some("browser.engine"));
+    }
+
+    #[test]
+    fn the_browser_link_row_names_the_two_destinations() {
+        let row = manifest()["settings"]["section"].as_array().into_iter().flatten()
+            .flat_map(|sec| sec["row"].as_array().into_iter().flatten())
+            .find(|r| r["id"] == "browser.open_links").expect("the manifest has browser.open_links");
+        assert_eq!(row["kind"], "choice");
+        assert_eq!(row["default"], "Nexus browser");
+        assert_eq!(row["options"], json!(["Nexus browser", "System browser"]));
+        assert!(wired("browser.open_links"));
     }
 
     #[test]
