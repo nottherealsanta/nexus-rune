@@ -1022,8 +1022,8 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .on_submit(|s: &mut State, _| commit_rename(s))
             .build(k).key("rename-input").w_full();
         let buttons = crate::dialog_footer::actions(t, vec![
-            rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.rename = None).build(k).key("cancel"),
-            rune_kit::Button::new("Rename").on_press(|s: &mut State| commit_rename(s)).build(k).key("ok"),
+            crate::dialog_footer::button("Cancel", rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.rename = None).build(k).key("cancel"),
+            crate::dialog_footer::button("Rename", rune_kit::ButtonVariant::Neutral).on_press(|s: &mut State| commit_rename(s)).build(k).key("ok"),
         ]);
         Dialog::new("rename", "Rename session").open(true).width(440.0).fit().on_close(|s: &mut State| s.rename = None)
             .child(col().w_full().px(16.0).pb(8.0).child(input)).footer(buttons).build(k, layer);
@@ -1039,8 +1039,8 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             body = body.child(text(error.clone()).font(BASE).color(t.error).wrap().key("project-add-error"));
         }
         let buttons = crate::dialog_footer::actions(t, vec![
-            rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.project_add = None).build(k).key("cancel"),
-            rune_kit::Button::new("Add").on_press(|s: &mut State| commit_project_add(s)).build(k).key("ok"),
+            crate::dialog_footer::button("Cancel", rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.project_add = None).build(k).key("cancel"),
+            crate::dialog_footer::button("Add", rune_kit::ButtonVariant::Neutral).on_press(|s: &mut State| commit_project_add(s)).build(k).key("ok"),
         ]);
         Dialog::new("project-add", "Add project").open(true).width(440.0).fit().on_close(|s: &mut State| s.project_add = None)
             .child(body.child(input)).footer(buttons).build(k, layer);
@@ -1051,18 +1051,18 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .on_submit(|s: &mut State, _| commit_wait_note(s))
             .build(k).key("wait-note-input").w_full();
         let buttons = crate::dialog_footer::actions(t, vec![
-            rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.wait_note = None).build(k).key("cancel"),
-            rune_kit::Button::new("Deny").variant(rune_kit::ButtonVariant::Danger).on_press(|s: &mut State| commit_wait_note(s)).build(k).key("ok"),
+            crate::dialog_footer::button("Cancel", rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.wait_note = None).build(k).key("cancel"),
+            crate::dialog_footer::button("Deny", rune_kit::ButtonVariant::Danger).on_press(|s: &mut State| commit_wait_note(s)).build(k).key("ok"),
         ]);
         Dialog::new("wait-note", "Deny with a note").open(true).width(440.0).fit().on_close(|s: &mut State| s.wait_note = None)
             .child(col().w_full().px(16.0).pb(8.0).child(input)).footer(buttons).build(k, layer);
     }
     if let Some(c) = &s.confirm {
         let busy = c.busy;
-        let mut cancel = rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost);
+        let mut cancel = crate::dialog_footer::button("Cancel", rune_kit::ButtonVariant::Ghost);
         if !busy { cancel = cancel.on_press(|s: &mut State| s.confirm = None); }
-        let mut ok = rune_kit::Button::new(if busy { "Working…".to_owned() } else { c.action.clone() })
-            .variant(if matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..) | ConfirmRun::PasteTerminal(..) | ConfirmRun::BrowserDownload | ConfirmRun::VoiceDownload(..)) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger });
+        let mut ok = crate::dialog_footer::button(if busy { "Working…".to_owned() } else { c.action.clone() },
+            if matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..) | ConfirmRun::PasteTerminal(..) | ConfirmRun::BrowserDownload | ConfirmRun::VoiceDownload(..)) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger });
         if busy {
             ok = ok.leading(rune_kit::Spinner::new().size(14.0).color(t.text).build(k));
         } else {
@@ -1103,7 +1103,7 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .child(field("worktree-branch", "Branch", info.branch.clone()))
             .child(field("worktree-main-path", "Main checkout", info.main.clone()));
         let footer = crate::dialog_footer::actions(t, vec![
-            rune_kit::Button::new("Close").variant(rune_kit::ButtonVariant::Ghost)
+            crate::dialog_footer::button("Close", rune_kit::ButtonVariant::Ghost)
                 .on_press(|s: &mut State| s.worktree_info = None).build(k).key("close"),
         ]);
         Dialog::new("worktree-info", "Worktree").open(true).width(560.0).fit()

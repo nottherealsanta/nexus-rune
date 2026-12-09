@@ -294,8 +294,8 @@ fn checklist_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     }
     let footer = crate::dialog_footer::bar(t, Some("↑↓ move · space toggle · enter install · esc cancel"), vec![
         text(format!("{new} new, {replaced} will be replaced")).font(META).color(t.muted),
-        Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(close).build(k).key("learn-cancel"),
-        Button::new(if learn.busy { "Installing…" } else { "Install" }).on_press(install_selected).build(k).key("learn-install"),
+        crate::dialog_footer::button("Cancel", ButtonVariant::Ghost).on_press(close).build(k).key("learn-cancel"),
+        crate::dialog_footer::button(if learn.busy { "Installing…" } else { "Install" }, ButtonVariant::Neutral).on_press(install_selected).build(k).key("learn-install"),
     ]);
     Dialog::new("learn", "Choose skills to install").open(true).width(620.0).height(560.0).on_close(close)
         .child(col().w_full().grow(1.0).shrink().min_h(0.0).focusable(true).autofocus().on_key(key).child(body))

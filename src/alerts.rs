@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use rune::{El, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use rune_kit::{ButtonVariant, Dialog, Kit};
 use serde_json::Value;
 
 use crate::app::State;
@@ -395,12 +395,12 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .child(text(a.text.clone()).font(BASE).color(t.text).wrap().selectable(true)));
     let body_text = a.text.clone();
     let go_id = session.clone();
-    let copy = Button::new("Copy").variant(ButtonVariant::Ghost)
+    let copy = crate::dialog_footer::button("Copy", ButtonVariant::Ghost)
         .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.copy(body_text.clone()))
         .build(k).key("alert-detail-copy");
     let mut actions = Vec::new();
     if let Some(id) = go_id {
-        actions.push(Button::new("Go to session").variant(ButtonVariant::Neutral)
+        actions.push(crate::dialog_footer::button("Go to session", ButtonVariant::Neutral)
             .on_press(move |s: &mut State| { s.alerts.detail = None; crate::app::open_session(s, id.clone()); })
             .build(k).key("alert-detail-session"));
     }

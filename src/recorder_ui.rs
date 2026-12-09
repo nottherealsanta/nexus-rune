@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use rune_kit::{ButtonVariant, Dialog, Kit};
 use serde::Deserialize;
 
 use crate::app::State;
@@ -1183,7 +1183,7 @@ fn transcript_row(r: &TranscriptRow, t: &Tokens) -> El {
         rune::rich(r.text.clone(), vec![rune::Span::new(0, r.text.len()).italic()])
     } else { text(r.text.clone()) };
     body = body.font(BASE).color(color).wrap();
-    row().w_full().items_start().gap(8.0).key(format!("recorder-row-{id}"))
+    row().w_full().items_start().gap(12.0).key(format!("recorder-row-{id}"))
         .child(text(time).font(META).color(t.muted).w(96.0).shrink().key(format!("recorder-row-time-{id}")))
         .child(el().grow(1.0).min_w(0.0).child(body))
 }
@@ -1191,9 +1191,7 @@ fn transcript_row(r: &TranscriptRow, t: &Tokens) -> El {
 fn action_key(id: &str) -> String { button_key(id) }
 
 fn action_button(button: &RecorderButton, first: bool, k: &Kit) -> El {
-    let mut b = Button::new(button.label.clone())
-        .variant(if first { ButtonVariant::Contrast } else { ButtonVariant::Neutral })
-        .control_size(rune_kit::ControlSize::Regular)
+    let mut b = crate::dialog_footer::button(button.label.clone(), if first { ButtonVariant::Contrast } else { ButtonVariant::Neutral })
         .disabled(!button.enabled);
     if let Some(reason) = &button.reason { b = b.help(reason.clone()); }
     let id = button.id;
@@ -1304,7 +1302,7 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
         actions.push(action_button(button, i == 0, k));
     }
     if v.jump_live {
-        actions.push(Button::new(txt("recorder.jump_live")).variant(ButtonVariant::Neutral)
+        actions.push(crate::dialog_footer::button(txt("recorder.jump_live"), ButtonVariant::Neutral)
             .on_press_tx(|s: &mut State, tx: &mut Tx| jump_live(s, tx)).build(k)
             .key("jump-live").press_on_return().tab_always(true)
             .on_focus_change(|s: &mut State, focused, _: &mut Tx| {
@@ -1318,16 +1316,16 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
             if matches!(s.recorder.phase, Phase::Interrupted | Phase::Failed) { s.recorder.ui.seen_interrupted = true; }
             recorder::close(s);
         })
-        .child(body.padding(16.0))
+        .child(body.px(16.0).pb(16.0))
         .footer(footer)
         .build(k, layer);
 
     if s.recorder.confirm_delete.is_some() {
         let footer = crate::dialog_footer::actions(t, vec![
-            Button::new(txt("recorder.delete.cancel")).variant(ButtonVariant::Ghost)
+            crate::dialog_footer::button(txt("recorder.delete.cancel"), ButtonVariant::Ghost)
                 .on_press_tx(|s: &mut State, tx: &mut Tx| { recorder::cancel_delete(s); focus_default(s, tx); })
                 .build(k).key("recorder-delete-cancel").press_on_return().tab_always(true),
-            Button::new(txt("recorder.delete.confirm")).variant(ButtonVariant::Danger)
+            crate::dialog_footer::button(txt("recorder.delete.confirm"), ButtonVariant::Danger)
                 .on_press_tx(|s: &mut State, tx: &mut Tx| { recorder::confirm_delete(s); focus_default(s, tx); })
                 .build(k).key("recorder-delete-confirm").press_on_return().tab_always(true),
         ]);
@@ -1341,10 +1339,10 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
 
     if s.recorder.ui.quit_prompt {
         let footer = crate::dialog_footer::actions(t, vec![
-            Button::new(txt("recorder.quit.cancel")).variant(ButtonVariant::Ghost)
+            crate::dialog_footer::button(txt("recorder.quit.cancel"), ButtonVariant::Ghost)
                 .on_press_tx(|s: &mut State, tx: &mut Tx| cancel_quit(s, tx))
                 .build(k).key("recorder-quit-keep").press_on_return().tab_always(true),
-            Button::new(txt("recorder.quit.confirm")).variant(ButtonVariant::Danger)
+            crate::dialog_footer::button(txt("recorder.quit.confirm"), ButtonVariant::Danger)
                 .on_press_tx(|s: &mut State, tx: &mut Tx| confirm_quit(s, tx))
                 .build(k).key("recorder-quit-exit").press_on_return().tab_always(true),
         ]);

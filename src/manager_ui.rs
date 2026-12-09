@@ -193,8 +193,10 @@ fn caption(s: &State) -> (String, bool) {
 pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El>) {
     if let Some(consent) = &s.manager_ui.consent {
         let buttons = crate::dialog_footer::actions(t, vec![
-            action("Cancel", "manager-consent-cancel", t).on_press(|s: &mut State| manager::consent_answer(s, false)),
-            action("Accept", "manager-consent-accept", t).fill(t.accent).on_press(|s: &mut State| manager::consent_answer(s, true)),
+            crate::dialog_footer::button("Cancel", rune_kit::ButtonVariant::Ghost)
+                .on_press(|s: &mut State| manager::consent_answer(s, false)).build(k).key("manager-consent-cancel"),
+            crate::dialog_footer::button("Accept", rune_kit::ButtonVariant::Contrast)
+                .on_press(|s: &mut State| manager::consent_answer(s, true)).build(k).key("manager-consent-accept"),
         ]);
         Dialog::new("manager-consent", "Privacy").open(true).width(560.0).fit()
             .on_close(|s: &mut State| manager::consent_answer(s, false))

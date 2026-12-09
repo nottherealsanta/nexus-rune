@@ -393,7 +393,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .child(text(format!("Removes {} and its check history.", d.path)).font(BASE).color(t.secondary).wrap())
             .child(text("This cannot be undone.").font(BASE).color(t.warning));
         let footer = crate::dialog_footer::bar(t, Some("enter delete · esc cancel"), vec![
-            rune_kit::Button::new("Delete").variant(rune_kit::ButtonVariant::Danger)
+            crate::dialog_footer::button("Delete", rune_kit::ButtonVariant::Danger)
                 .on_press(|s: &mut State| delete_confirmed(s)).build(k)
                 .key("automation-delete-confirm").tab_always(true),
         ]);
