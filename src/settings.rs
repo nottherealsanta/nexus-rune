@@ -634,8 +634,8 @@ fn change_builtin_agent(s: &mut State, name: &str, action: &str) {
 
 fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
     let refs = agent_refs(s, kind, name);
-    let label = if kind == "models" { "Models · one picked at random" } else { "Fallbacks · tried in order on failure" };
-    let mut c = col().w_full().gap(5.0).pt(10.0).px(20.0).child(text(label).font(META).color(t.secondary));
+    let (label, note) = if kind == "models" { ("Models", "One connected model is picked at random.") } else { ("Fallbacks", "Tried in order on failure.") };
+    let mut c = col().w_full().gap(5.0).pt(14.0).px(20.0).child(text(label).font(BASE_MED).color(t.text)).child(text(note).font(META).color(t.muted));
     if refs.is_empty() && kind == "models" {
         let agent = s.settings_data.get("agents").and_then(|v| v["agents"].as_array())
             .and_then(|agents| agents.iter().find(|a| a["name"] == name));
@@ -649,7 +649,7 @@ fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
         if !agent_connected(s, model) { line = line.child(text("not connected · skipped").font(META).color(t.muted)); }
         else if kind == "models" {
             let eligible = refs.iter().filter(|r| agent_connected(s, r)).count();
-            line = line.child(text(format!("{:.1}%", 100.0 / eligible as f64)).font(META).color(t.muted));
+            line = line.child(text(format!("{:.1}% chance", 100.0 / eligible as f64)).font(META).color(t.muted));
         }
         let levels = s.catalog.get(model).map(|m| m.efforts.clone()).unwrap_or_default();
         let current = config_value(s, "agents.efforts").and_then(|v| v.get(name)).and_then(|v| v.get(model)).and_then(Value::as_str);
@@ -1145,7 +1145,8 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
         }
         "agents" => {
             let selected = s.settings_data.get("agent_detail").and_then(Value::as_str);
-            if selected.is_none() { c = c.child(text("Subagents").font(BASE_MED).color(t.text).px(20.0).pt(14.0).pb(4.0)); }
+            if selected.is_none() { c = c.child(text("Subagents").font(BASE_MED).color(t.text).px(20.0).pt(18.0))
+                .child(text("Choose models and fallbacks for each subagent.").font(META).color(t.muted).wrap().px(20.0).pb(4.0)); }
             for a in s.settings_data.get("agents").map(|v| v["agents"].as_array().cloned().unwrap_or_default()).unwrap_or_default() {
                 let name = a["name"].as_str().unwrap_or_default();
                 if !matches!(a["mode"].as_str(), Some("all" | "subagent")) { continue; }
@@ -1342,7 +1343,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                 .child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(if on { BASE_MED } else { BASE })
                     .color(if on { t.text } else { t.secondary }).grow(1.0))
                 .on_press(move |s: &mut State| { s.settings_section = id.clone(); s.settings_search = rune::TextEdit::new(""); });
-            group = group.child(if on { r.fill(t.hover) } else { r.hover_fill(t.hover) });
+            group = group.child(if on { r.fill(t.row_selected) } else { r.hover_fill(t.hover) });
         }
         if !any { continue; }
         if !label.is_empty() { list = list.child(col().w_full().pt(if gi == 0 { 4.0 } else { 12.0 }).pb(4.0)
@@ -1395,7 +1396,10 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
         if let Some(note) = sec["note"].as_str() {
             pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().px(4.0).pt(4.0).pb(16.0).key("note"));
         }
-        if sec["page"].as_bool() == Some(true) { first = false; card = card.child(page(s, &current_id, k, t).key("page")); }
+        if sec["page"].as_bool() == Some(true) && current_id != "agents" { first = false; card = card.child(page(s, &current_id, k, t).key("page")); }
+        if current_id == "agents" && !s.settings_data.contains_key("agent_detail") {
+            card = card.child(text("Defaults").font(BASE_MED).color(t.text).px(20.0).pt(16.0));
+        }
         let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && !(current_id == "agents" && s.settings_data.contains_key("agent_detail"))).collect();
         for r in rows {
             let id = r["id"].as_str().unwrap_or_default();
@@ -1413,6 +1417,10 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                 card = add_row(card, &mut first, id, r["label"].as_str().unwrap_or_default().to_owned(), note, right, t);
             }
         }
+        if current_id == "agents" {
+            if !first { card = card.child(divider(t)); }
+            card = card.child(page(s, &current_id, k, t).key("page"));
+        }
         // The header's "Core" button moved here: About is the settings page for the app and the Core
         // it talks to, and the native Connect screen is where the address can be changed.
         #[cfg(not(target_arch = "wasm32"))]
@@ -1423,10 +1431,12 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
         }
         pane = pane.child(card);
     }
+    let content = col().key("settings-pane").focusable(true).grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default())
+        .child(pane).scroll_bar_styled(crate::theme::scroll_style(t));
+    let content = if s.resolved_dark.get() { content } else { content.fill(t.sidebar) };
     row().key("settings-body").w_full().grow(1.0).min_w(0.0).min_h(0.0)
         .child(rail.key("rail"))
-        .child(col().key("settings-pane").focusable(true).grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default())
-            .child(pane).scroll_bar_styled(crate::theme::scroll_style(t)))
+        .child(content)
 }
 
 /// Settings as a centred modal over the app (the TUI's modal): the two-pane body, its detail

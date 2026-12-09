@@ -3495,7 +3495,7 @@ fn agent_pool_adds_models_and_fallbacks_from_the_picker() {
 fn agent_detail_shows_connected_odds_and_skipped_models() {
     let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"}]"#;
     let r = run_client("agents-odds", "1440x900", Some("s1"), Some(script), "4.0");
-    assert!(r.texts().contains(&"100.0%"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"100.0% chance"), "{:?}", r.texts());
     assert!(r.texts().contains(&"not connected · skipped"), "{:?}", r.texts());
 }
 
