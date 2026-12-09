@@ -2712,15 +2712,13 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .on_input_paste(crate::compose::on_paste)
         .build(composer_kit(dark)).key("composer").w_full().pr(12.0);
 
-    // Agent · model (with its provider) · effort, then context use, mic and send/stop. The pickers are
-    // plain text with generous spacing, not boxes; only the send button is filled.
+    // Agent · model (with its provider) · effort, then context use, mic and send/stop.
     let (agent, model_ref, effort) = pickers::current(s);
-    let pick = |kind: pickers::Kind, label: &str, body: El| row().h(24.0).px(6.0).gap(5.0).center_y().shrink().min_w(0.0).radius(6.0).role("button").label(label.to_owned())
-        .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.hover } else { rune::Color::TRANSPARENT })
-        .hover_fill(t.hover).child(body)
+    let pick = |kind: pickers::Kind, label: &str, body: El| row().h(crate::metrics::HEIGHT_COMPACT).px(crate::metrics::SPACE_2).gap(crate::metrics::SPACE_1).center_y().shrink().min_w(0.0).radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
+        .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { t.panel })
+        .hover_fill(t.hover).child(body).child(text("⌄").font(META).color(t.muted))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
-    // The first pill's 6 px padding extends into the card padding, keeping its text on the input's edge.
-    let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y().gap(6.0).ml(-6.0)
+    let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y().gap(crate::metrics::SPACE_1)
         .child(pick(pickers::Kind::Agent, "Change agent",
             text(rows::capitalise(&agent)).font(BASE).color(agent_color(t, &agent)).truncate().shrink().min_w(0.0)).key("agent"));
     // The provider rides in the model control as a muted suffix, so the two read as one choice.

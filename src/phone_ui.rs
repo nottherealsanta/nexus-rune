@@ -824,15 +824,15 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .build(composer_kit(dark)).key("composer").w_full();
 
     let (agent, model_ref, effort) = crate::pickers::current(s);
-    let pick = |kind: crate::pickers::Kind, label: &str, body: El| row().min_h(TARGET).px(10.0).center_y().shrink().min_w(0.0).radius(10.0).role("button").label(label.to_owned())
-        .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { t.panel }).hover_fill(t.hover).child(body)
+    let pick = |kind: crate::pickers::Kind, label: &str, body: El| row().min_h(crate::metrics::HEIGHT_TOUCH).px(crate::metrics::SPACE_2).gap(crate::metrics::SPACE_1).center_y().shrink().min_w(0.0).radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
+        .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { t.panel }).hover_fill(t.hover).child(body).child(text("⌄").font(crate::ui::META).color(t.muted))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::pickers::open(s, kind, tx));
     let model_name = if model_ref.is_empty() { "Choose model".to_owned() } else { s.model_name(&model_ref) };
-    let agent_pill = pick(crate::pickers::Kind::Agent, &format!("Agent: {agent}"), text(phone::agent_label(&agent)).font(wt(SECONDARY, 500.0)).color(agent_color(t, &agent))).key("agent");
+    let agent_pill = pick(crate::pickers::Kind::Agent, &format!("Agent: {agent}"), text(phone::agent_label(&agent)).font(wt(SECONDARY, 500.0)).color(agent_color(t, &agent)).truncate().shrink().min_w(0.0)).key("agent").min_w(72.0);
     let model_pill = pick(crate::pickers::Kind::Model, &format!("Model: {model_name}"), text(model_name).font(s_secondary())
         .color(if model_ref.is_empty() { t.accent } else { t.text }).truncate_middle().shrink().min_w(0.0)).key("model").grow(1.0);
     let effort_pill = pick(crate::pickers::Kind::Effort, &format!("Reasoning effort: {}", if effort.is_empty() { "default" } else { &effort }),
-        text(phone::effort_short(&effort)).font(s_secondary()).color(t.text)).key("effort");
+        text(phone::effort_short(&effort)).font(s_secondary()).color(t.text)).key("effort").min_w(68.0);
 
     let send = if busy && empty {
         el().key("stop").size(TARGET, TARGET).center().role("button").label("Interrupt")

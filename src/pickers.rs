@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::app::State;
 use crate::net;
+use crate::metrics as m;
 use crate::panes::fuzzy;
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META};
@@ -258,38 +259,38 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     let total = items.len();
     let idx = p.idx.min(total.saturating_sub(1));
     let title = match p.kind { Kind::Model => "Change model", Kind::Agent => "Change agent", Kind::Effort => "Reasoning effort" };
-    let input = TextInput::new(&p.query).plain().placeholder("type to filter").label(title).text_style(BASE)
+    let input = TextInput::new(&p.query).placeholder("type to filter").label(title).text_style(BASE)
         .on_edit(|s: &mut State| &mut s.picker.as_mut().expect("picker open").query)
         .on_change(|s: &mut State, _| { if let Some(p) = s.picker.as_mut() { p.idx = 0; } })
         .on_key(picker_key)
         .build(k).key("picker-input").grow(1.0).shrink().min_w(0.0);
-    let rh = if s.is_phone() { 44.0 } else { 32.0 };
+    let rh = if s.is_phone() { m::HEIGHT_TOUCH } else { m::HEIGHT_ROW };
     let mut list = col().w_full().gap(1.0);
-    if let Some(n) = &p.note { list = list.child(text(n.clone()).font(BASE).color(t.muted).px(12.0).py(8.0).key("note")); }
-    else if items.is_empty() { list = list.child(text("No match.").font(BASE).color(t.muted).px(12.0).py(8.0).key("none")); }
+    if let Some(n) = &p.note { list = list.child(text(n.clone()).font(BASE).color(t.muted).px(m::SPACE_3).py(m::SPACE_2).key("note")); }
+    else if items.is_empty() { list = list.child(text("No matches").font(BASE).color(t.muted).px(m::SPACE_3).py(m::SPACE_2).key("none")); }
     for (i, it) in items.iter().enumerate() {
         let id = it.id.clone();
         let on = i == idx;
-        let line = row().key(format!("item-{}", it.id)).w_full().h(rh).px(10.0).gap(8.0).center_y().radius(6.0).role("button").label(it.label.clone())
+        let line = row().key(format!("item-{}", it.id)).w_full().h(rh).px(m::SPACE_2).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).role("button").label(it.label.clone())
             .child(text(if it.current { "✓" } else { "" }).font(BASE_MED).color(t.accent).w(14.0))
             .child(text(it.label.clone()).font(if on { BASE_MED } else { BASE }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
-            .child(text(it.hint.clone()).font(META).color(t.muted))
+            .child(text(it.hint.clone()).font(META).color(t.muted).truncate().shrink().min_w(0.0))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| choose(s, tx, Some(id.clone())));
         list = list.child(if on { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
     let matches = format!("{total} {}", if total == 1 { "match" } else { "matches" });
-    let mut card = col().w_full().radius(10.0).fill(t.raised).py(6.0)
-        .child(row().key("head").w_full().px(14.0).pb(6.0).gap(10.0).center_y()
+    let mut card = col().w_full().radius(m::RADIUS_CARD).fill(t.raised).border(1.0, t.border).py(m::POPOVER_PADDING)
+        .child(row().key("head").w_full().px(m::CARD_PADDING).pb(m::SPACE_2).gap(m::SPACE_2).center_y()
             .child(text(title).font(BASE_MED).color(t.text))
             .child(input)
             .child(text(matches).font(META).color(t.muted)))
-        .child(col().key("items").w_full().px(4.0).max_h(260.0).scroll(ScrollSpec::default()).child(list));
+        .child(col().key("items").w_full().px(m::POPOVER_PADDING).max_h(260.0).scroll(ScrollSpec::default()).child(list));
     if let Some(sel) = items.get(idx).filter(|i| !i.detail.is_empty() && !i.detail[0].is_empty()) {
-        card = card.child(col().key("detail").w_full().px(14.0).pt(6.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+        card = card.child(col().key("detail").w_full().px(m::CARD_PADDING).pt(m::SPACE_2).max_h(40.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
             .child(text(sel.detail.join(" · ")).font(META).color(t.muted).wrap()));
     } else if !s.is_phone() {
         let pos = format!("{} of {total}", if total == 0 { 0 } else { idx + 1 });
-        card = card.child(row().key("foot").w_full().px(14.0).pt(6.0).gap(8.0).center_y()
+        card = card.child(row().key("foot").w_full().px(m::CARD_PADDING).pt(m::SPACE_2).gap(m::SPACE_2).center_y()
             .child(text("↑↓ move · tab/enter accept · esc close").font(META).color(t.muted).grow(1.0).shrink().min_w(0.0))
             .child(text(pos).font(META).color(t.muted)));
     }
