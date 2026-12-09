@@ -1764,10 +1764,15 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
     // NSH's default: waiting stays open; open while running (unless detail is low), always at high detail.
     let open = waiting || s.is_open(key, s.detail == "high" || (running && s.detail != "low"));
     let k2 = key.to_owned();
+    let animate = !s.system_reduced_motion.get() && !crate::activity::config_reduced_motion(s.config.as_ref());
     let mut head = row().key(format!("{key}:toggle")).w_full().min_h(28.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("{summary}, {}", if open { "collapse" } else { "expand" }))
-        .child(row_icon(text(if open { "⏷" } else { "⏵" }).font(META).color(t.muted)))
-        .child(text(summary.to_owned()).font(BASE).color(t.secondary).truncate().shrink());
+        .child(row_icon(text(if open { "⏷" } else { "⏵" }).font(META).color(t.muted)));
+    if running {
+        head = head.child(working_label(summary, animate, t));
+    } else {
+        head = head.child(text(summary.to_owned()).font(BASE).color(t.secondary).truncate().shrink());
+    }
     if let Some((add, del)) = diff {
         head = head.child(el().w(8.0))
             .child(text(format!("+{add}")).font(META).color(t.success))
@@ -1777,7 +1782,6 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
     if denied > 0 {
         head = head.child(text(format!(" · {denied} denied")).font(META).color(t.muted));
     }
-    if running { head = head.child(el().w(8.0)).child(Spinner::new().size(10.0).color(t.muted).build(k)); }
     let head = head.on_press(move |s: &mut State| s.toggle(&k2));
     let mut c = col().w_full().px(16.0).py(6.0).child(head);
     if open {
@@ -1824,6 +1828,26 @@ fn detail_lines(value: &str) -> Vec<&str> {
 fn read_numbered_line(line: &str) -> Option<(&str, &str)> {
     let (number, body) = line.split_once('\t')?;
     (!number.trim().is_empty() && number.trim().bytes().all(|b| b.is_ascii_digit())).then_some((number, body))
+}
+
+/// A running group's "Working" label, animated like the TUI's `theme::shimmer`: a dim word under
+/// a soft bright copy that sweeps across it once every 1.5 s (12 frames × 125 ms), from
+/// `secondary` up to `text.highlight`. Rune's text shimmer: the window slides one way and the
+/// bright copy inside it slides back, so the highlight passes over the glyphs rather than the word.
+fn working_label(word: &str, animate: bool, t: &Tokens) -> El {
+    if !animate {
+        return text(word.to_owned()).font(BASE).color(t.text).key("working-label");
+    }
+    // "Working" at BASE is 52 px; the window's own width sets the sweep, so a near match is enough.
+    let width = 54.0;
+    let spec = |from: f32, to: f32| rune::LoopSpec::slide(1.5, [from, 0.0], [to, 0.0]).easing(Easing::LINEAR);
+    row().key("working-label").clip_soft(0.0).center_y()
+        .child(text(word.to_owned()).font(BASE).color(t.secondary))
+        .child(el().key("working-shimmer").absolute(0.0, 0.0).w(width).h(20.0)
+            .clip_fade(12.0, 0.0, 12.0, 0.0).looping(spec(-1.0, 1.0))
+            .child(el().key("working-shimmer-lit").absolute(0.0, 0.0).w(width).h(20.0)
+                .looping(spec(1.0, -1.0))
+                .child(text(word.to_owned()).font(BASE).color(t.highlight).absolute(0.0, 0.0))))
 }
 
 /// A tool header's summary with its `+N` count in the diff-add colour and `−N` in the diff-remove colour.

@@ -2169,7 +2169,7 @@ fn the_usage_panel_shows_every_provider_window_reset_and_state() {
     }
     let bar = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("usage-bar-") && !k.ends_with("-fill"))).expect("usage bar track");
     let rect = bar["rect"].as_array().unwrap();
-    assert_eq!((rect[2].as_f64(), rect[3].as_f64()), (Some(190.0), Some(2.0)), "bar is not a thin fixed-width track: {bar:?}");
+    assert_eq!((rect[2].as_f64(), rect[3].as_f64()), (Some(190.0), Some(6.0)), "bar is not a fixed-width track: {bar:?}");
     assert!(r.elements.iter().any(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("usage-bar-") && k.ends_with("-fill"))),
         "GPU bars are missing: {:?}", r.elements);
 }

@@ -5,7 +5,7 @@
 //! their plan and reset credits, each limit window's bar, remaining budget and reserve, notes and
 //! the provider error, plus the snapshot's age.
 
-use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
+use rune::{El, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, ScrollBar};
 use serde_json::Value;
 
@@ -14,6 +14,8 @@ use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META};
 
 const WEEK: f64 = 604_800.0;
+/// The percentage columns: a step above the 12 px metadata, tabular so the figures line up.
+const NUM: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0).features("'tnum' 1");
 
 pub const EMPTY: &str = "No provider is connected. Connect one in Settings.";
 
@@ -338,11 +340,12 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
                 Row::Gap => c = c.child(el().h(14.0)),
                 Row::Header => {
                     c = c.child(row().w_full().gap(12.0).center_y().pb(8.0).key("usage-header")
-                        .child(text("Window").font(META).color(t.muted).w(190.0))
+                        .child(row().grow(1.0).shrink().min_w(0.0)
+                            .child(text("Window").font(META).color(t.muted)))
                         .child(text("Progress").font(META).color(t.muted).w(190.0))
                         .child(column("Left", 56.0, t))
                         .child(column("Reserve", 64.0, t))
-                        .child(text("Expires").font(META).color(t.muted).w(76.0)))
+                        .child(column("Expires", 76.0, t)))
                         .child(el().w_full().h(1.0).fill(t.border).mb(6.0));
                 }
                 Row::Provider { id, name, plan, url } => {
@@ -366,12 +369,16 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
                     let frac = (*used).filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 100.0) as f32 / 100.0;
                     let bar_key = format!("usage-bar-{i}-{kind}");
                     c = c.child(row().w_full().gap(12.0).center_y().min_h(28.0).key(format!("usage-window-{i}"))
-                        .child(text(label.clone()).font(BASE).color(t.secondary).w(190.0).truncate().shrink().min_w(0.0))
+                        // The window label and its leader share the row's variable width, so every bar
+                        // starts at the same x and the columns on the right meet the content edge.
+                        .child(row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y()
+                            .child(text(label.clone()).font(BASE).color(t.secondary).truncate().shrink().min_w(0.0))
+                            .child(el().key(format!("usage-leader-{i}-{kind}")).h(1.0).grow(1.0).min_w(0.0).fill(t.border)))
                         .child(el().key(bar_key.clone()).w(190.0).h(6.0).radius(3.0).fill(t.border.alpha(0.6))
                             .child(el().key(format!("{bar_key}-fill")).h(6.0).radius(3.0).w_frac(frac).fill(tone(t, *used))))
-                        .child(column(left, 56.0, t))
-                        .child(row().w(64.0).justify_end().child(text(reserve.clone()).font(META).color(level_color(t, *level))))
-                        .child(text(expires.clone()).font(META).color(if expires.as_str() == "—" { t.muted } else { t.text }).w(76.0)));
+                        .child(row().w(56.0).justify_end().child(text(left.clone()).font(NUM).color(t.text)))
+                        .child(row().w(64.0).justify_end().child(text(reserve.clone()).font(NUM).color(level_color(t, *level))))
+                        .child(row().w(76.0).justify_end().child(text(expires.clone()).font(META).color(if expires.as_str() == "—" { t.muted } else { t.text }))));
                 }
                 Row::Note(n) => {
                     let key = if n == EMPTY {
