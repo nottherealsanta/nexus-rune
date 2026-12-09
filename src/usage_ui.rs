@@ -325,7 +325,7 @@ fn column(label: &str, width: f32, t: &Tokens) -> El {
 /// The popup itself, as a rune-kit dialog below the shell.
 pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if !s.usage_open { return; }
-    let mut c = col().w_full().gap(6.0);
+    let mut c = col().w_full().gap(2.0);
     if s.usage_loading {
         c = c.child(text("Reading provider usage…").font(BASE).color(t.muted).key("usage-loading"));
     } else if let Some(v) = &s.usage {
@@ -335,35 +335,40 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         let rows = rows(v, s.now);
         for (i, r) in rows.iter().enumerate() {
             match r {
-                Row::Gap => c = c.child(el().h(6.0)),
+                Row::Gap => c = c.child(el().h(14.0)),
                 Row::Header => {
-                    c = c.child(row().w_full().gap(8.0).center_y().key("usage-header")
+                    c = c.child(row().w_full().gap(12.0).center_y().pb(8.0).key("usage-header")
                         .child(text("Window").font(META).color(t.muted).w(190.0))
                         .child(text("Progress").font(META).color(t.muted).w(190.0))
                         .child(column("Left", 56.0, t))
                         .child(column("Reserve", 64.0, t))
-                        .child(text("Expires").font(META).color(t.muted).w(76.0)));
+                        .child(text("Expires").font(META).color(t.muted).w(76.0)))
+                        .child(el().w_full().h(1.0).fill(t.border).mb(6.0));
                 }
                 Row::Provider { id, name, plan, url } => {
-                    let mut line = row().w_full().gap(8.0).center_y().key(format!("usage-provider-{id}"))
-                        .child(text(name.clone()).font(BASE_MED).color(t.text))
-                        .child(text(plan.clone()).font(META).color(t.muted));
+                    let mut line = row().w_full().gap(8.0).center_y().min_h(28.0).key(format!("usage-provider-{id}"))
+                        .child(text(name.clone()).font(BASE_MED).color(t.text));
+                    if !plan.is_empty() {
+                        line = line.child(el().px(7.0).h(20.0).radius(10.0).center().fill(t.border.alpha(0.55))
+                            .child(text(plan.clone()).font(META).color(t.secondary)));
+                    }
+                    line = line.child(el().grow(1.0));
                     if !url.is_empty() { line = line.child(link(id, url, t)); }
                     c = c.child(line);
                 }
                 Row::Resets { text: t_text, url } => {
-                    let mut line = row().w_full().gap(6.0).center_y().key(format!("usage-resets-{i}"))
+                    let mut chip = row().h(22.0).px(8.0).gap(4.0).radius(11.0).center_y().fill(t.success.alpha(0.12))
                         .child(text(t_text.clone()).font(META).color(t.success));
-                    if !url.is_empty() { line = line.child(link(&format!("resets-{i}"), url, t)); }
-                    c = c.child(line);
+                    if !url.is_empty() { chip = chip.child(link(&format!("resets-{i}"), url, t).h(18.0).px(2.0)); }
+                    c = c.child(row().w_full().pb(4.0).key(format!("usage-resets-{i}")).child(chip));
                 }
                 Row::Window { label, used, kind, left, reserve, level, expires } => {
                     let frac = (*used).filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 100.0) as f32 / 100.0;
                     let bar_key = format!("usage-bar-{i}-{kind}");
-                    c = c.child(row().w_full().gap(8.0).center_y().key(format!("usage-window-{i}"))
+                    c = c.child(row().w_full().gap(12.0).center_y().min_h(28.0).key(format!("usage-window-{i}"))
                         .child(text(label.clone()).font(BASE).color(t.secondary).w(190.0).truncate().shrink().min_w(0.0))
-                        .child(el().key(bar_key.clone()).w(190.0).h(2.0).radius(1.0).fill(t.border)
-                            .child(el().key(format!("{bar_key}-fill")).h(2.0).radius(1.0).w_frac(frac).fill(tone(t, *used))))
+                        .child(el().key(bar_key.clone()).w(190.0).h(6.0).radius(3.0).fill(t.border.alpha(0.6))
+                            .child(el().key(format!("{bar_key}-fill")).h(6.0).radius(3.0).w_frac(frac).fill(tone(t, *used))))
                         .child(column(left, 56.0, t))
                         .child(row().w(64.0).justify_end().child(text(reserve.clone()).font(META).color(level_color(t, *level))))
                         .child(text(expires.clone()).font(META).color(if expires.as_str() == "—" { t.muted } else { t.text }).w(76.0)));
@@ -410,7 +415,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .on_press(|s: &mut State| app::refresh_usage(s))
             .build(k).key("usage-refresh"),
     ]);
-    Dialog::new("usage", "Provider usage").open(true).width(760.0).fit()
+    Dialog::new("usage", "Provider usage").open(true).width(720.0).fit()
         .on_close(|s: &mut State| s.usage_open = false)
         .child(col().w_full().px(16.0).pb(16.0).max_h(540.0).scroll(ScrollSpec::default())
             .child(c).scroll_bar_styled(crate::theme::scroll_style(t)))
