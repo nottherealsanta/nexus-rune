@@ -17,13 +17,13 @@ pub const VISIBLE: f64 = 1.0;
 pub const FADE: f64 = 0.4;
 /// The gutter the rail and scroll bar draw in, and its inset from the window edge.
 pub const RAIL_W: f32 = 20.0;
-const RAIL_INSET: f32 = 7.0;
+const RAIL_INSET: f32 = 2.0;
 /// The thumb at rest and under the pointer; fully rounded, centred in the gutter.
-const THUMB: f32 = 6.0;
-const THUMB_HOVER: f32 = 10.0;
+const THUMB: f32 = 3.6;
+const THUMB_HOVER: f32 = 6.0;
 const TRACK: f32 = 4.0;
 /// The rail's visible-range band.
-const BAND: f32 = 10.0;
+const BAND: f32 = 6.0;
 /// A tick, and a tick with focus (the current or hovered one).
 const MARK: f32 = 7.0;
 const MARK_ACTIVE: f32 = 10.0;
@@ -44,6 +44,8 @@ pub struct Measure {
     pub content_y: f32,
     pub content_h: f32,
     pub first_spacer: f32,
+    pub first_animation: Option<(String, bool)>,
+    pub first_motion: Option<(f64, f32)>,
     /// User rows by key: window y and height.
     pub users: HashMap<String, (f32, f32)>,
     /// When the offset last changed (seconds), for the scroll bar's life.
@@ -572,12 +574,12 @@ mod tests {
         rt.frame(0.0);
         rt.frame(1.0 / 60.0);
         let rest = key(&rt, "timeline-scrollbar-thumb").rect;
-        assert!(rest[2] < 7.0, "rest width: {rest:?}");
-        rt.pointer_move(203.0, 100.0);
+        assert!((rest[2] - THUMB).abs() < 0.5, "rest width: {rest:?}");
+        rt.pointer_move(rest[0] + rest[2] / 2.0, 100.0);
         rt.frame(10.0);
         settle(&mut rt);
         let hover = key(&rt, "timeline-scrollbar-thumb").rect;
-        assert!(hover[2] > 9.0, "hover width: {hover:?}");
+        assert!((hover[2] - THUMB_HOVER).abs() < 0.5, "hover width: {hover:?}");
         assert!(hover[0] < rest[0], "the thumb grows left from its right edge: {rest:?} -> {hover:?}");
     }
 

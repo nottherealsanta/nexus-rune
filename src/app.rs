@@ -562,6 +562,26 @@ pub fn start(s: &mut State) {
 
 /// Called every frame: keeps `now` current to the second.
 pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
+    let selected = s.model.selected();
+    if let Some(m) = s.rail.get_mut("timeline") {
+        if (m.first_spacer > 0.0 || m.content_h > m.view_h) && m.first_animation.as_ref().is_some_and(|(id, done)| !done && selected == Some(id.as_str()) && s.first_prompt_sessions.contains(id)) {
+            let offset = m.offset();
+            let (start, from) = *m.first_motion.get_or_insert((clock, offset));
+            let t = if reduced { 1.0 } else { ((clock - start) / 0.3).clamp(0.0, 1.0) };
+            if t >= 1.0 {
+                if let Some((_, done)) = &mut m.first_animation { *done = true; }
+                m.first_motion = None;
+                tx.scroll_to_bottom_instant("timeline");
+            } else {
+                let progress = 1.0 - (1.0 - t).powi(3);
+                let target = (m.content_h - m.view_h).max(0.0);
+                tx.scroll_to_y("timeline", from + (target - from) * progress as f32);
+                tx.wake_after(std::time::Duration::from_millis(16));
+            }
+            return true;
+        }
+    }
     if std::mem::take(&mut s.composer_focus_pending) && !s.is_phone() {
         tx.focus_when_shown("composer", true);
     }
@@ -954,7 +974,10 @@ fn load_selected(s: &mut State) {
     let sid = id.clone();
     net::send(&s.handle, "GET", path, None, move |s: &mut State, r, tx| {
         match r {
-            Ok(b) => { s.model.apply_history(&sid, &b); tx.scroll_to_bottom_instant("timeline"); }
+            Ok(b) => {
+                s.model.apply_history(&sid, &b);
+                if !s.first_prompt_sessions.contains(&sid) { tx.scroll_to_bottom_instant("timeline"); }
+            }
             Err(e) => s.model.history_failed(&sid, e),
         }
     });

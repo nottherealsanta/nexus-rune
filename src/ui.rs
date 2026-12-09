@@ -1165,6 +1165,8 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
 
 // ----------------------------------------------------------------------------------------- timeline
 
+const FIRST_MESSAGE_GAP: f32 = 28.0;
+
 /// A session's timeline: the selected one (`peer: None`), or another group's session.
 fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Option<(u32, &crate::model::View)>) -> El {
     let m = &s.model;
@@ -1184,7 +1186,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             let first_prompt = s.first_prompt_sessions.contains(&v.session_id);
             if first_prompt {
                 first_spacer = s.rail.get(&scroll_key).and_then(|m| first_key.and_then(|key| m.users.get(key).map(|&(y, _)| {
-                    (m.view_h - (m.content_y + m.content_h - m.first_spacer - y)).max(0.0)
+                    (m.view_h - FIRST_MESSAGE_GAP - (m.content_y + m.content_h - m.first_spacer - y)).max(0.0)
                 }))).unwrap_or(0.0);
             }
             let mut c = col().w_full();
@@ -1193,6 +1195,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             if let Some(st) = v.starting.as_ref().filter(|_| !v.more) {
                 let window = m.sessions.get(&v.session_id).and_then(|x| s.catalog.get(&x.model)).map_or(0, |c| c.context);
                 c = c.child(memo(format!("{scope}starting"), (m.version, s.ui_version, window, dark), || pickers::starting_card(s, &v.session_id, st, window, t)).key("starting"));
+                if !rows.is_empty() { c = c.child(el().w_full().h(FIRST_MESSAGE_GAP)); }
             }
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             if rows.is_empty() && v.error.is_none() {
@@ -1216,8 +1219,14 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 if let Row::User { key, .. } = r {
                     let (rail_scope, user_key) = (scroll_key.clone(), (*key).to_owned());
                     let first = first_prompt && Some(*key) == first_key;
+                    let session_id = v.session_id.clone();
                     element = element.on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
                         let m = s.rail.entry(rail_scope.clone()).or_default();
+                        if first && m.first_animation.as_ref().is_none_or(|(id, _)| id != &session_id) {
+                            m.first_animation = Some((session_id.clone(), false));
+                            m.first_motion = None;
+                            tx.release_stick_bottom(rail_scope.clone());
+                        }
                         if m.users.get(&user_key).is_some_and(|&(py, ph)| (py - y).abs() < 0.5 && (ph - h).abs() < 0.5) { tx.live_only(); return; }
                         m.users.insert(user_key.clone(), (y, h));
                         // The first row also determines the spacer; other rows need only live rail updates.
@@ -1275,8 +1284,10 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
     if let Some(m) = s.rail.get(&scroll_key) { m.rail_shown.set(rail.is_some()); }
     let bar = if rail.is_none() { crate::timeline_rail::bar(s, &scroll_key, t) } else { None };
     let claims_blank_clicks = peer.is_none();
+    let waiting_first = view.is_some_and(|v| s.first_prompt_sessions.contains(&v.session_id)
+        && s.rail.get(&scroll_key).and_then(|m| m.first_animation.as_ref()).is_none_or(|(id, done)| id != &v.session_id || !done));
     let scroller = col().key(scroll_key).w_full().grow(1.0).shrink().min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().scroll_edge_fade(12.0).focusable(true)
+        .scroll(ScrollSpec { stick_bottom: !waiting_first }).scroll_anchor().scroll_edge_fade(12.0).focusable(true)
         // A primary click that no control, link, fold toggle, card header or selectable-text row inside
         // the timeline claims (each has its own press handler or focus target) lands here and gives the
         // composer the keys. Presses on those children never reach this handler.
@@ -1303,6 +1314,9 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 m.content_y = y;
                 m.content_h = h;
                 m.first_spacer = first_spacer;
+                if (first_spacer > 0.0 || h > m.view_h) && m.first_animation.as_ref().is_some_and(|(_, done)| !done) {
+                    tx.wake_after(std::time::Duration::from_millis(16));
+                }
                 s.scroll_active.insert(scope.clone());
                 crate::timeline_rail::sync_live(m, &scope);
                 s.scroll_fade.insert(scope.clone(), [now + crate::timeline_rail::VISIBLE, now + crate::timeline_rail::VISIBLE + crate::timeline_rail::FADE]);
