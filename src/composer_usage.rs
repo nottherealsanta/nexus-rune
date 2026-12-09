@@ -30,9 +30,6 @@ pub fn panel(s: &State, id: Option<&str>, t: &crate::theme::Tokens) -> El {
     let pct = if window == 0 { 0.0 } else { 100.0 * used as f64 / window as f64 };
     let title = format!("{}{} / {} · {:.0}%", if v.get("exact").and_then(serde_json::Value::as_bool) == Some(true) { "" } else { "~" }, crate::fmt::count(used), crate::fmt::count(window), pct);
     body = body.child(row().w_full().justify_between().child(text("Context").font(crate::ui::BASE).color(t.text)).child(text(title).font(crate::ui::META).color(t.muted)));
-    let model = model_ref(s, id);
-    let provider = s.catalog.get(&model).map(|c| c.provider.clone()).unwrap_or_else(|| model.split('/').next().unwrap_or_default().to_owned());
-    body = body.child(text(format!("{} · {}", s.model_name(&model), provider)).font(crate::ui::META).color(t.muted));
     let section = |label: &str| text(label.to_owned()).font(crate::ui::BASE).color(t.text).pt(8.0);
     let line = |label: &str, value: String| row().w_full().justify_between().child(text(label.to_owned()).font(crate::ui::META).color(t.secondary)).child(text(value).font(crate::ui::META).color(t.text));
     body = body.child(section("Breakdown"));
