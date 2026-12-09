@@ -1,7 +1,7 @@
 //! The composer's inline pickers (model, agent, reasoning effort; NSH's `openInlinePicker`) and the
 //! starting-context card at the top of a session (NSH's `StartingContext`, fixed form).
 
-use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, row, text};
+use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, icon, row, text};
 use rune_kit::{Kit, TextInput};
 use serde_json::{Value, json};
 
@@ -272,11 +272,25 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     for (i, it) in items.iter().enumerate() {
         let id = it.id.clone();
         let on = i == idx;
-        let line = row().key(format!("item-{}", it.id)).w_full().h(rh).px(m::SPACE_2).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).role("button").label(it.label.clone())
+        let provider_row = p.kind == Kind::Model && !it.hint.is_empty();
+        let mut body = row().gap(6.0).grow(1.0).shrink().min_w(0.0).center_y();
+        if p.kind == Kind::Model {
+            body = body.child(icon(crate::icons::provider_mark(&it.hint), 16.0).color(t.text)
+                .key(format!("item-logo-{}", it.id)));
+        }
+        body = body.child(text(it.label.clone()).font(if on { BASE_MED } else { BASE }).color(t.text).truncate().shrink().min_w(0.0)
+            .key(format!("item-label-{}", it.id)));
+        if provider_row {
+            body = body.child(text(it.hint.clone()).font(META).color(t.muted).truncate().shrink().min_w(0.0)
+                .key(format!("item-provider-{}", it.id)));
+        }
+        let mut line = row().key(format!("item-{}", it.id)).w_full().h(rh).px(m::SPACE_2).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).role("button").label(it.label.clone())
             .child(text(if it.current { "✓" } else { "" }).font(BASE_MED).color(t.accent).w(14.0))
-            .child(text(it.label.clone()).font(if on { BASE_MED } else { BASE }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
-            .child(text(it.hint.clone()).font(META).color(t.muted).truncate().shrink().min_w(0.0))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| choose(s, tx, Some(id.clone())));
+            .child(body);
+        if !provider_row {
+            line = line.child(text(it.hint.clone()).font(META).color(t.muted).truncate().shrink().min_w(0.0));
+        }
+        let line = line.on_press_tx(move |s: &mut State, tx: &mut Tx| choose(s, tx, Some(id.clone())));
         list = list.child(if on { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
     let matches = format!("{total} {}", if total == 1 { "match" } else { "matches" });

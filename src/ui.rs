@@ -2788,8 +2788,11 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         text("Choose model").font(BASE).color(t.accent)
     } else {
         let provider = s.catalog.get(&model_ref).map(|c| c.provider.clone()).unwrap_or_else(|| model_ref.split('/').next().unwrap_or_default().to_owned());
-        let body = row().gap(4.0).center_y().shrink().min_w(0.0)
-            .child(text(s.model_name(&model_ref)).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
+        let mut body = row().gap(4.0).center_y().shrink().min_w(0.0);
+        if !provider.is_empty() {
+            body = body.child(icon(crate::icons::provider_mark(&provider), 14.0).color(t.text).key("model-logo"));
+        }
+        body = body.child(text(s.model_name(&model_ref)).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
         if provider.is_empty() {
             body
         } else {

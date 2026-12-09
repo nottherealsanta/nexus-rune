@@ -41,6 +41,16 @@ icons! {
     PALETTE = "palette",
     PLUS = "plus",
     PLUG = "plug",
+    PROVIDER_ANTHROPIC = "anthropic",
+    PROVIDER_GITHUB_COPILOT = "github-copilot",
+    PROVIDER_GOOGLE = "google",
+    PROVIDER_GROQ = "groq",
+    PROVIDER_NVIDIA = "nvidia",
+    PROVIDER_OLLAMA = "ollama",
+    PROVIDER_OPENAI = "openai",
+    PROVIDER_OPENCODE = "opencode",
+    PROVIDER_OPENROUTER = "openrouter",
+    PROVIDER_XAI = "xai",
     READ = "read",
     REFRESH = "refresh",
     SEARCH = "search",
@@ -55,4 +65,49 @@ icons! {
     WEB = "web",
     WRENCH = "wrench",
     X = "x",
+}
+
+/// A provider's mark: the models.dev logo (MIT, `icons/README.md`) for its Nexus id, else its models.dev
+/// catalog id. Tint it with the theme text colour; an unknown provider gets the generic plug.
+pub fn provider_mark(provider: &str) -> &'static Icon {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "codex" | "openai" => &PROVIDER_OPENAI,
+        "claude" | "anthropic" => &PROVIDER_ANTHROPIC,
+        "grok" | "xai" => &PROVIDER_XAI,
+        "copilot" | "github-copilot" => &PROVIDER_GITHUB_COPILOT,
+        "opencode" | "opencode-go" => &PROVIDER_OPENCODE,
+        "groq" => &PROVIDER_GROQ,
+        "nvidia" => &PROVIDER_NVIDIA,
+        "ollama" => &PROVIDER_OLLAMA,
+        "openrouter" => &PROVIDER_OPENROUTER,
+        "google" | "gemini" => &PROVIDER_GOOGLE,
+        _ => &PLUG,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nexus_providers_map_to_their_models_dev_marks() {
+        for (provider, mark) in [
+            ("codex", &PROVIDER_OPENAI),
+            ("openai", &PROVIDER_OPENAI),
+            ("claude", &PROVIDER_ANTHROPIC),
+            ("grok", &PROVIDER_XAI),
+            ("copilot", &PROVIDER_GITHUB_COPILOT),
+            ("opencode", &PROVIDER_OPENCODE),
+            ("opencode-go", &PROVIDER_OPENCODE),
+            ("groq", &PROVIDER_GROQ),
+            ("nvidia", &PROVIDER_NVIDIA),
+            ("ollama", &PROVIDER_OLLAMA),
+            ("openrouter", &PROVIDER_OPENROUTER),
+            ("google", &PROVIDER_GOOGLE),
+        ] {
+            assert!(std::ptr::eq(provider_mark(provider), mark), "{provider} mapped to another mark");
+        }
+        assert!(std::ptr::eq(provider_mark("  GitHub-Copilot "), &PROVIDER_GITHUB_COPILOT), "ids are case-insensitive");
+        assert!(std::ptr::eq(provider_mark("a-custom-endpoint"), &PLUG), "an unknown provider falls back");
+    }
 }
