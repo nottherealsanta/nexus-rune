@@ -43,6 +43,7 @@ pub mod manager_live;
 pub mod manager_ui;
 pub mod markdown_links;
 pub mod markdown_tables;
+pub mod metrics;
 pub mod model;
 pub mod net;
 pub mod onboarding;
