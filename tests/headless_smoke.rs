@@ -1041,7 +1041,7 @@ fn git_not_repo_body(path: &str, d: &Deleted) -> Option<String> {
 
 fn agent_settings_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
-        Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","effort":"high","builtin":true}],"problems":[]}"#.into()),
+        Some("/api/agent") => Some(r#"{"agents":[{"name":"scout","mode":"subagent","effort":"high","builtin":true,"description":"Explore the codebase and report what you find."}],"problems":[]}"#.into()),
         Some("/api/agent/scout/customize") => Some(r#"{"custom_path":"/tmp/agents/scout.md"}"#.into()),
         Some("/api/provider") => Some(r#"[
             {"id":"copilot","label":"GitHub Copilot","connected":true,"methods":["api_key","browser"],"verified":true,"key_source":"stored","key_env":"GITHUB_TOKEN"},
@@ -1059,7 +1059,7 @@ fn agent_settings_body(path: &str, d: &Deleted) -> Option<String> {
 
 fn visual_agent_body(path: &str, d: &Deleted) -> Option<String> {
     if path.split('?').next() == Some("/api/config") {
-        Some(r#"{"values":{"agents":{"models":{"scout":["copilot/gpt-6-luna","copilot/gpt-6-sol"]},"fallbacks":{"scout":["ghost/model"]}}},"revision":"rev1"}"#.into())
+        Some(r#"{"values":{"agents":{"models":{"scout":["copilot/gpt-6-luna","copilot/gpt-6-sol"]},"fallbacks":{"scout":["ghost/model","copilot/gpt-6-sol"]}}},"revision":"rev1"}"#.into())
     } else { agent_settings_body(path, d) }
 }
 
@@ -3462,7 +3462,7 @@ fn agent_effort_picker_shows_the_agent_default() {
 
 #[test]
 fn agent_effort_step_writes_the_override() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":2.8,"type":"tap","key":"agent-row-scout"},{"t":3.2,"type":"tap","key":"agent-effort-up-scout-copilot/gpt-6-luna"}]"#;
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":2.8,"type":"tap","key":"agent-row-scout"},{"t":3.2,"type":"tap","key":"agent-effort-scout-copilot/gpt-6-luna"},{"t":3.5,"type":"tap","key":"agent-effort-pick-low"}]"#;
     let r = run_client("agents-step", "1440x900", Some("s1"), Some(script), "4.2");
     assert!(r.log.iter().any(|l| l == "PATCH /api/config"), "{:?}", r.log);
 }
@@ -3502,7 +3502,7 @@ fn agent_detail_populated_visual() {
     let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"}]"#;
     for name in ["agents-visual-dark", "agents-visual-light"] {
         let r = run_client(name, "1440x900", Some("s1"), Some(script), "4.0");
-        assert!(r.texts().contains(&"50.0% chance"), "{:?}", r.texts());
+        assert!(r.texts().contains(&"50%"), "{:?}", r.texts());
     }
 }
 
@@ -3510,8 +3510,8 @@ fn agent_detail_populated_visual() {
 fn agent_detail_shows_connected_odds_and_skipped_models() {
     let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"}]"#;
     let r = run_client("agents-odds", "1440x900", Some("s1"), Some(script), "4.0");
-    assert!(r.texts().contains(&"100.0% chance"), "{:?}", r.texts());
-    assert!(r.texts().contains(&"not connected · skipped"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"100%"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Not connected"), "{:?}", r.texts());
 }
 
 #[test]
