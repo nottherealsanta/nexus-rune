@@ -2728,7 +2728,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     // Agent · model (with its provider) · effort, then context use, mic and send/stop.
     let (agent, model_ref, effort) = pickers::current(s);
     let pick = |kind: pickers::Kind, label: &str, body: El| row().h(crate::metrics::HEIGHT_COMPACT).px(crate::metrics::SPACE_2).gap(crate::metrics::SPACE_1).center_y().shrink().min_w(0.0).radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
-        .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { t.panel })
+        .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT })
         .hover_fill(t.hover).child(body).child(text("⌄").font(META).color(t.muted))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
     let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y().gap(crate::metrics::SPACE_1)
@@ -2805,7 +2805,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     };
     controls = controls.child(send);
 
-    let mut card = col().key("composer-surface").w_full().px(20.0).pt(22.0).pb(10.0).radius(14.0).fill(card_fill).border(1.0, if focused { t.border } else { t.muted });
+    let mut card = col().key("composer-surface").w_full().px(20.0).pt(22.0).pb(10.0).radius(14.0).fill(card_fill).border(1.0, if focused { t.border } else { rune::Color::TRANSPARENT });
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
     // Dictation lines are out of flow over the input's own first line, so turning dictation on or
     // off changes the words and their colour, never the text's position.

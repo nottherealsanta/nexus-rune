@@ -17,7 +17,7 @@ use crate::ui::{BASE, META, MONO};
 /// A paste of at least this many characters becomes a `[Pasted ~N tokens]` marker, as in the TUI and NSH.
 const COLLAPSE_CHARS: usize = 500;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-const VOICE_NOTE: &str = "[Voice transcript — may contain errors.]";
+const VOICE_NOTE: &str = "[ transcribed voice ]";
 
 /// Presentation state only: the canonical draft is never changed by a preview.
 #[derive(Default)]
@@ -101,7 +101,7 @@ pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
     {
         s.dictation_fx.fixture_text_pending = false;
         if std::env::var("NEXUS_RUNE_DICTATION_DISPLAY_TEST").as_deref() == Ok("voice-note") {
-            s.draft.replace_text(&format!("{VOICE_NOTE}\n\nhello from dictation"));
+            s.draft.replace_text(&format!("{VOICE_NOTE}\nhello from dictation"));
             s.dictation_fx.fixture_listening = false;
         } else {
             s.draft.replace_text("hello from dictation");
@@ -269,8 +269,8 @@ fn apply_final(s: &mut State, generation: u64, r: Result<Value, String>, tx: &mu
                 if s.dictation_fx.final_seconds >= 10.0 && !s.draft.text.contains(VOICE_NOTE) {
                     let caret = s.draft.focus;
                     s.draft.set_selection(0, 0);
-                    s.draft.insert(&format!("{VOICE_NOTE}\n\n"));
-                    s.draft.set_caret(caret + VOICE_NOTE.len() + 2);
+                    s.draft.insert(&format!("{VOICE_NOTE}\n"));
+                    s.draft.set_caret(caret + VOICE_NOTE.len() + 1);
                 }
                 finished = true;
             }
