@@ -2649,7 +2649,8 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         .on_close(|s: &mut State| { s.context_popover = false; s.model.bump(); })
         .child(panel).build(k, layer);
     c = c.child(col().w_full().child(anchor).child(card));
-    col().w_full().items_center().px(32.0).pb(0.0).pt(8.0).child(c)
+    // The dock itself participates in its parent's layout, so snapping only the card is too late.
+    col().w_full().items_center().px(32.0).pb(0.0).pt(8.0).instant_changes().child(c)
 }
 
 /// A completion popup's clipped band: it keeps the list's gap below it, so the mask edge sits on
@@ -3327,6 +3328,31 @@ mod tests {
         rt.frame(0.3);
         assert_eq!(count(&rt), 0, "nothing of the transcript remains drawn after select-all and delete");
         assert!(rt.state.draft.text.is_empty());
+    }
+
+    #[test]
+    fn attachment_growth_lands_immediately() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (900.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let state = State::new(app.handle());
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            let mut layer = Vec::new();
+            col().w(900.0).h(600.0).justify_end().child(dock(s, composer_kit(true), &crate::theme::tokens(true), true, &mut layer))
+        };
+        let mut rt = rune::Runtime::new(state, render, (900.0, 600.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(|s, tx| {
+            s.images.push(crate::compose::Image { id: "image".into(), name: "Image A".into(), data_url: String::new(), preview: None });
+            tx.animated();
+        });
+        rt.frame(0.01);
+        let rect = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.key.as_deref() == Some("composer-surface")).unwrap().rect;
+        let early = rect(&rt);
+        rt.frame(0.03);
+        let later = rect(&rt);
+        rt.frame(1.0);
+        let settled = rect(&rt);
+        assert_eq!(early, settled, "composer was not at its final size immediately");
+        assert_eq!(later, settled, "composer moved after attachment");
     }
 
     #[test]

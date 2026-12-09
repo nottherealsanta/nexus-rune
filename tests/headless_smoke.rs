@@ -4221,6 +4221,38 @@ fn composer_polish_snapshots_render_in_both_themes() {
 }
 
 #[test]
+fn pasted_image_lands_without_composer_motion() {
+    let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fixtures/clipboard.png");
+    let script = serde_json::json!([
+        {"t": 1.2, "type": "tap", "key": "composer"},
+        {"t": 1.6, "type": "paste", "png": png.to_str().unwrap()}
+    ]).to_string();
+    for suffix in ["", "-light"] {
+        let mut positions = Vec::new();
+        for (frame, at) in [("early", "1.65"), ("later", "1.72"), ("settled", "2.4")] {
+            let run = run_client(&format!("composer-paste-{frame}{suffix}"), "1440x900", Some("s1"), Some(&script), at);
+            assert!(run.keyed("attachments"), "{frame}{suffix}: image not pasted");
+            positions.push(rect(&run, "composer-surface"));
+        }
+        assert_eq!(positions[0], positions[2], "{suffix}: composer did not land at its final position");
+        assert_eq!(positions[1], positions[2], "{suffix}: composer moved after paste");
+    }
+}
+
+#[test]
+fn multiline_typing_grows_composer_immediately() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.35,"type":"type","text":"first line"},{"t":1.6,"type":"key","name":"Enter","shift":true}]"#;
+    let before = run_client("composer-multiline-before", "1440x900", Some("s1"), Some(script), "1.5");
+    let early = run_client("composer-multiline-early", "1440x900", Some("s1"), Some(script), "1.65");
+    let later = run_client("composer-multiline-later", "1440x900", Some("s1"), Some(script), "2.4");
+    let before = rect(&before, "composer-surface");
+    let early = rect(&early, "composer-surface");
+    let later = rect(&later, "composer-surface");
+    assert!(early[3] > before[3], "multiline text did not grow the composer");
+    assert_eq!(early, later, "typing should continue to land immediately");
+}
+
+#[test]
 fn bundled_fonts_render_prose_and_code_in_both_themes() {
     let typing = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.6,"type":"type","text":"Review the bundled faces"}]"#;
     for light in [false, true] {
