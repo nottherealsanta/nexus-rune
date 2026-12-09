@@ -1407,6 +1407,14 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                 card = add_row(card, &mut first, id, r["label"].as_str().unwrap_or_default().to_owned(), note, right, t);
             }
         }
+        // The header's "Core" button moved here: About is the settings page for the app and the Core
+        // it talks to, and the native Connect screen is where the address can be changed.
+        #[cfg(not(target_arch = "wasm32"))]
+        if current_id == "about" {
+            let core = crate::net::current_core_url().unwrap_or_else(|| "No address configured".into());
+            let right = link_button("Change…".into(), "core-connect".into(), t, |s| { close(s); crate::connect_ui::open(s); });
+            card = add_row(card, &mut first, "core-connect-row", "Core connection".into(), Some(core), right, t);
+        }
         pane = pane.child(card);
     }
     row().key("settings-body").w_full().grow(1.0).min_w(0.0).min_h(0.0)

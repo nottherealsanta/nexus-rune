@@ -285,14 +285,6 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
                 .child(text(word).font(BASE).color(c).help(detail)));
         }
     }
-    // A native window can change the Core it talks to (NSH's header "Core connection" button).
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        right = right.child(el().key("core-connect").h(28.0).px(8.0).center().radius(3.0).hover_fill(t.hover)
-            .role("button").label(format!("Core connection, {}", crate::net::current_core_url().unwrap_or_default()))
-            .child(text("Core").font(BASE).color(t.muted))
-            .on_press(|s: &mut State| crate::connect_ui::open(s)));
-    }
     // Recorder → Notifications → Manager, then the right sidebar toggle (navigation.header.order).
     let text_button = |key: &'static str, label: String, color: rune::Color, cmd: &'static str| {
         el().key(key).h(28.0).px(8.0).radius(3.0).center().hover_fill(t.hover).role("button").label(label.clone())
@@ -305,7 +297,27 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
         crate::recorder_ui::Tone::Warning => t.warning,
         crate::recorder_ui::Tone::Secondary => t.muted,
     };
-    right = right.child(text_button("record", record, record_color, "recorder.open"));
+    // A round mic, not a word button: the red border and glyph carry "recording", and the state
+    // text ("REC 00:12", "Saving audio…") stays beside it so the status remains readable.
+    let active = s.recorder.phase.active();
+    let idle = record == crate::commands::ui_text("recorder.header.idle", &[])
+        || record == crate::commands::ui_text("recorder.title", &[]);
+    let state_text = record.trim_start_matches('●').trim().to_owned();
+    let glyph_color = if active { t.error } else { record_color };
+    let mut record_button = el().key("record").size(28.0, 28.0).radius(14.0).center().role("button")
+        .label(if idle { "Record".to_owned() } else { format!("Recorder, {state_text}") })
+        .help(if idle { "Record".to_owned() } else { state_text.clone() })
+        .border(1.0, if active { t.error } else { t.border })
+        .focusable(true).press_on_return().keyboard_focus_only()
+        .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
+        .child(glyph(&ic::MIC, 15.0, glyph_color))
+        .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "recorder.open", tx));
+    record_button = if active { record_button.hover_fill(t.error.alpha(0.12)) } else { record_button.hover_fill(t.hover) };
+    let mut recorder = row().key("recorder").gap(6.0).center_y().child(record_button);
+    if !idle && !state_text.is_empty() {
+        recorder = recorder.child(text(state_text).font(BASE).color(record_color).key("record-state"));
+    }
+    right = right.child(recorder);
     let unread = s.model.unread.len();
     if unread > 0 { right = right.child(text_button("notifications", format!("● {unread}"), t.info, "notifications.open")); }
     let manager_on = s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false);

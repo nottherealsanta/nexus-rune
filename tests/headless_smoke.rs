@@ -4642,18 +4642,48 @@ fn no_daemon_banner_offers_start_core_and_retry() {
 }
 
 #[test]
+fn settings_about_offers_the_core_connection() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.5,"type":"tap","key":"about"}]"#;
+    let r = run_client("settings-core-row-light", "1200x800", Some("s1"), Some(script), "2.2");
+    assert!(r.keyed("core-connect"), "the Core connection row is missing: {:?}", r.texts());
+    assert!(r.texts().contains(&"Core connection") && r.texts().contains(&"Change…"), "{:?}", r.texts());
+}
+
+#[test]
 fn the_desktop_core_connection_screen_checks_and_uses_the_address() {
     let open = run_client("alerts-connect-open", "1200x800", Some("s1"),
-        Some(r#"[{"t":1.5,"type":"tap","key":"core-connect"}]"#), "2.6");
+        Some(r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.5,"type":"tap","key":"about"},{"t":2.0,"type":"tap","key":"core-connect"}]"#), "3.2");
     for key in ["connect", "connect-address", "connect-submit", "connect-cancel"] {
         assert!(open.keyed(key), "missing {key}: {:?}", open.texts());
     }
     assert!(open.texts().contains(&"Connect to Core"), "{:?}", open.texts());
 
     let acted = run_client("alerts-connect-submit", "1200x800", Some("s1"),
-        Some(r#"[{"t":1.0,"type":"tap","key":"core-connect"},{"t":1.8,"type":"tap","key":"connect-submit"}]"#), "3.2");
+        Some(r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.5,"type":"tap","key":"about"},{"t":2.0,"type":"tap","key":"core-connect"},{"t":3.0,"type":"tap","key":"connect-submit"}]"#), "6.0");
     assert!(acted.log.iter().filter(|l| l.as_str() == "GET /api/info").count() >= 2, "the address was not checked: {:?}", acted.log);
     assert!(!acted.keyed("connect"), "the Connect screen stayed open: {:?}", acted.texts());
+}
+
+#[test]
+fn the_header_has_no_core_button_and_a_round_record_button() {
+    let r = run_client("header-record-light", "1440x900", Some("s1"), None, "2");
+    assert!(!r.keyed("core-connect"), "the header still offers Core: {:?}", r.texts());
+    let record = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("record"))
+        .expect("the record button is missing");
+    let rect = record["rect"].as_array().expect("record rect");
+    assert_eq!(rect[2].as_f64(), Some(28.0), "record is not 28 wide: {record}");
+    assert_eq!(rect[3].as_f64(), Some(28.0), "record is not 28 tall: {record}");
+    let dark = run_client("header-record-dark", "1440x900", Some("s1"), None, "2");
+    assert!(!dark.keyed("core-connect") && dark.keyed("record"), "dark header: {:?}", dark.texts());
+}
+
+#[test]
+fn the_header_keeps_the_recording_state_beside_the_mic() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":3.0,"type":"key","name":"Escape"}]"#;
+    let r = run_client("recorder-header-active-light", "1440x900", Some("s1"), Some(script), "4");
+    assert!(r.keyed("record"), "the mic button is missing");
+    assert!(r.keyed("record-state"), "the recording state text is missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.starts_with("REC ")), "{:?}", r.texts());
 }
 
 #[test]
