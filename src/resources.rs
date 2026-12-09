@@ -75,6 +75,9 @@ pub struct Resources {
     pub kind: Kind,
     pub selected: usize,
     pub expanded: Option<usize>,
+    /// A shell's captured output, fetched when its row opens (`GET /api/bash/{id}`).
+    pub job_outputs: HashMap<String, Result<String, String>>,
+    job_output_at: HashMap<String, f64>,
     shots: HashMap<String, rune::Image>,
     shot_errors: HashMap<String, String>,
     pending: HashMap<String, Vec<u8>>,
@@ -113,27 +116,76 @@ fn in_tree(m: &Model, selected: Option<&str>, id: &str) -> bool {
 
 pub fn view_kernels(s: &State) -> Vec<&Value> {
     let tree = tree(&s.model, s.model.selected());
-    s.resources.kernels.iter().filter(|k| {
+    let mut out: Vec<&Value> = s.resources.kernels.iter().filter(|k| {
         k.get("created_by").and_then(Value::as_str).is_some_and(|id| tree.contains(id))
             || k["users"].as_array().is_some_and(|users| users.iter().filter_map(Value::as_str).any(|id| tree.contains(id)))
-    }).collect()
+    }).collect();
+    out.sort_by_key(|k| !kernel_active(k));
+    out
 }
 
 pub fn view_jobs(s: &State) -> Vec<&Value> {
     let tree = tree(&s.model, s.model.selected());
-    s.resources.jobs.iter().filter(|j| {
+    let mut out: Vec<&Value> = s.resources.jobs.iter().filter(|j| {
         j.get("root").and_then(Value::as_str).is_some_and(|id| tree.contains(id))
             || j.get("session_id").and_then(Value::as_str).is_some_and(|id| tree.contains(id))
-    }).collect()
+    }).collect();
+    out.sort_by_key(|j| !job_active(j));
+    out
 }
 
 pub fn view_tabs(s: &State) -> Vec<&BrowserTab> {
-    s.resources.tabs.iter().filter(|t| in_tree(&s.model, s.model.selected(), &t.session)).collect()
+    let mut out: Vec<&BrowserTab> = s.resources.tabs.iter().filter(|t| in_tree(&s.model, s.model.selected(), &t.session)).collect();
+    out.sort_by_key(|t| tab_rank(s, t));
+    out
 }
 
 /// The viewed session's child sessions (running and done), oldest first, for the subagents chip and list.
 pub fn view_children(s: &State) -> Vec<&crate::model::Session> {
-    s.model.selected().map_or_else(Vec::new, |id| s.model.children_of(id))
+    let mut out = s.model.selected().map_or_else(Vec::new, |id| s.model.children_of(id));
+    out.sort_by_key(|child| !child_active(s, child));
+    out
+}
+
+pub fn kernel_active(kernel: &Value) -> bool {
+    kernel.get("busy").and_then(Value::as_bool).unwrap_or(false)
+}
+
+pub fn job_active(job: &Value) -> bool {
+    job.get("status").and_then(Value::as_str) == Some("running")
+}
+
+/// A subagent counts as live while its turn runs or it waits for input.
+pub fn child_active(s: &State, child: &crate::model::Session) -> bool {
+    s.model.busy(&child.id) || s.model.waiting(&child.id)
+}
+
+/// Where a browser tab is shown: the focused group's active tab, elsewhere on screen, or only in
+/// Core's tab list (its pane is closed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TabState {
+    Active,
+    Open,
+    Background,
+}
+
+pub fn tab_state(s: &State, tab: &BrowserTab) -> TabState {
+    let tab = crate::layout::Tab::Browser(tab.id.clone());
+    if s.layout.focused().active_tab() == Some(&tab) {
+        TabState::Active
+    } else if s.layout.groups.iter().any(|g| g.tabs.contains(&tab)) {
+        TabState::Open
+    } else {
+        TabState::Background
+    }
+}
+
+fn tab_rank(s: &State, tab: &BrowserTab) -> u8 {
+    match tab_state(s, tab) {
+        TabState::Active => 0,
+        TabState::Open => 1,
+        TabState::Background => 2,
+    }
 }
 
 /// `(active, total)` child sessions for the subagents chip. Active means the child's turn is
@@ -225,6 +277,43 @@ pub fn close(s: &mut State) {
 pub fn toggle_expanded(s: &mut State, index: usize) {
     s.resources.expanded = if s.resources.expanded == Some(index) { None } else { Some(index) };
     if let Some(id) = preview_id(s) { ensure_shot(s, &id); }
+    let (k, j, _) = lenses(s);
+    if index >= k && index < k + j {
+        if let Some(id) = view_jobs(s).get(index - k).and_then(|job| job.get("id")).and_then(Value::as_str).map(str::to_owned) {
+            load_job_output(s, &id, false);
+        }
+    }
+}
+
+pub fn job_output<'a>(s: &'a State, id: &str) -> Option<&'a Result<String, String>> {
+    s.resources.job_outputs.get(id)
+}
+
+/// The shell under the open details, and whether it is still running.
+fn expanded_job(s: &State) -> Option<(String, bool)> {
+    let (k, j, _) = lenses(s);
+    let index = s.resources.expanded?;
+    if index < k || index >= k + j { return None; }
+    let jobs = view_jobs(s);
+    let job = jobs.get(index - k)?;
+    Some((job.get("id").and_then(Value::as_str)?.to_owned(), job_active(job)))
+}
+
+/// Read one shell's captured output. Core keeps the text behind `GET /api/bash/{id}`; the list
+/// only carries its size, so the details fetch it on demand and refresh it while the shell runs.
+fn load_job_output(s: &mut State, id: &str, refresh: bool) {
+    if !refresh && s.resources.job_outputs.contains_key(id) { return; }
+    if refresh && s.resources.job_output_at.get(id).is_some_and(|at| s.now - at < RELOAD) { return; }
+    s.resources.job_output_at.insert(id.to_owned(), s.now);
+    let key = id.to_owned();
+    net::send(&s.handle, "GET", format!("/api/bash/{}", crate::panes::encode(id)), None, move |s: &mut State, r, _| {
+        let value = match r {
+            Ok(v) => Ok(v.get("output").and_then(Value::as_str).unwrap_or_default().to_owned()),
+            Err(e) => Err(e),
+        };
+        s.resources.job_outputs.insert(key.clone(), value);
+        s.model.bump();
+    });
 }
 
 /// The browser tab under the expanded entry, when the expanded entry is a tab.
@@ -301,6 +390,7 @@ pub fn poll(s: &mut State) {
     if (busy || s.resources.open || !panes.is_empty()) && s.resources.last_load.is_none_or(|at| s.now - at >= RELOAD) { load(s); }
     if s.resources.open {
         if let Some(id) = preview_id(s) { refresh_shot(s, &id); }
+        if let Some((id, true)) = expanded_job(s) { load_job_output(s, &id, true); }
     }
     // A screenshot remains the fallback until a live surface has its first frame.
     for id in panes {
