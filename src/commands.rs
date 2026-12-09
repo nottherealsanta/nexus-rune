@@ -536,15 +536,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "voice.remove_stt" => crate::voice::ask_remove(s, "stt"),
         "voice.download_tts" => crate::voice::ask_download(s, "tts"),
         "voice.remove_tts" => crate::voice::ask_remove(s, "tts"),
-        "project.add" => {
-            // The folder picker (native and web alike through Rune's dialog).
-            let options = rune::FileDialogOptions { title: "Add project".into(), ..Default::default() };
-            tx.open_folder(options, |s: &mut State, r, _| match r {
-                Ok(Some(path)) => net::send(&s.handle, "POST", "/api/project", Some(json!({"path": path.to_string_lossy()})), report),
-                Ok(None) => {}
-                Err(e) => s.notice = Some(format!("Could not pick a folder: {e}")),
-            });
-        }
+        "project.add" => add_project(s),
         "project.overview" => crate::projects_overview::open(s),
         "project.remove" => if let Some(p) = s.project.clone() {
             let name = s.model.projects.get(&p).map(|x| x.name.clone()).unwrap_or_default();
@@ -590,6 +582,48 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
 
 fn report(s: &mut State, r: Result<Value, String>, _: &mut Tx) {
     if let Err(e) = r { s.notice = Some(e); }
+}
+
+/// Ask Core to open its native folder picker (the client may be on another machine), then add the
+/// chosen folder. A picker that is unavailable or already open, or that fails, falls back to the
+/// typed-path dialog with the error; a cancel does nothing.
+fn add_project(s: &mut State) {
+    let directory = s.project.as_ref().and_then(|id| s.model.projects.get(id)).map(|p| p.path.as_str()).and_then(parent_directory);
+    net::send(&s.handle, "POST", "/api/project/pick", Some(json!({"directory": directory})), |s: &mut State, r, tx| match r {
+        Ok(v) => match v.get("path") {
+            Some(Value::String(path)) => add_project_path(s, path),
+            None | Some(Value::Null) => {}
+            Some(other) => open_project_add_prompt(s, Some(format!("The picker answered with a path that is not a string: {other}")), tx),
+        },
+        Err(e) => open_project_add_prompt(s, Some(e), tx),
+    });
+}
+
+fn add_project_path(s: &mut State, path: &str) {
+    let path = path.to_owned();
+    net::send(&s.handle, "POST", "/api/project", Some(json!({"path": path})), |s: &mut State, r, _| {
+        if let Err(e) = r { s.notice = Some(format!("Could not add project: {e}")); }
+    });
+}
+
+/// The typed-path fallback, prefilled with the current project's parent directory.
+fn open_project_add_prompt(s: &mut State, error: Option<String>, tx: &mut Tx) {
+    let parent = s.project.as_ref().and_then(|id| s.model.projects.get(id)).map(|p| p.path.as_str()).and_then(parent_directory);
+    let prefill = parent.map(|p| if p.ends_with('/') { p.to_owned() } else { format!("{p}/") }).unwrap_or_default();
+    s.project_add = Some((error.unwrap_or_default(), TextEdit::new(prefill)));
+    s.model.bump();
+    tx.focus("project-add-input", false);
+}
+
+/// The directory holding `path` (the picker's starting point); `/foo` is in `/`, a bare name in none.
+fn parent_directory(path: &str) -> Option<&str> {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() { return (!path.is_empty()).then_some("/"); }
+    match trimmed.rfind(['/', '\\']) {
+        Some(0) => Some("/"),
+        Some(i) => Some(&trimmed[..i]),
+        None => None,
+    }
 }
 
 /// `session.export`'s Markdown transcript URL, on the Core this client is talking to.
@@ -993,6 +1027,22 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         Dialog::new("rename", "Rename session").open(true).width(440.0).fit().on_close(|s: &mut State| s.rename = None)
             .child(col().w_full().px(16.0).pb(8.0).child(input)).footer(buttons).build(k, layer);
     }
+    if let Some((error, edit)) = &s.project_add {
+        let input = TextInput::new(edit).label("Directory").placeholder("/Users/you/projects").text_style(BASE)
+            .on_edit(|s: &mut State| &mut s.project_add.as_mut().expect("add project open").1)
+            .on_submit(|s: &mut State, _| commit_project_add(s))
+            .build(k).key("project-add-input").w_full();
+        let mut body = col().w_full().px(16.0).pb(8.0).gap(8.0)
+            .child(text("Absolute path of a directory on the machine running Core").font(META).color(t.muted).wrap());
+        if !error.is_empty() {
+            body = body.child(text(error.clone()).font(BASE).color(t.error).wrap().key("project-add-error"));
+        }
+        let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
+            .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.project_add = None).build(k).key("cancel"))
+            .child(rune_kit::Button::new("Add").on_press(|s: &mut State| commit_project_add(s)).build(k).key("ok"));
+        Dialog::new("project-add", "Add project").open(true).width(440.0).fit().on_close(|s: &mut State| s.project_add = None)
+            .child(body.child(input)).footer(buttons).build(k, layer);
+    }
     if let Some((_, edit)) = &s.wait_note {
         let input = TextInput::new(edit).label("Deny with a note").text_style(BASE)
             .on_edit(|s: &mut State| &mut s.wait_note.as_mut().expect("wait note open").1)
@@ -1063,6 +1113,15 @@ fn commit_rename(s: &mut State) {
     let title = edit.text.trim().to_owned();
     if title.is_empty() { return; }
     net::send(&s.handle, "PATCH", format!("/api/session/{id}"), Some(json!({"title": title})), report);
+}
+
+fn commit_project_add(s: &mut State) {
+    let Some((_, edit)) = &s.project_add else { return };
+    let path = edit.text.trim().to_owned();
+    if path.is_empty() { return; }
+    s.project_add = None;
+    s.model.bump();
+    add_project_path(s, &path);
 }
 
 fn commit_wait_note(s: &mut State) {
@@ -1267,5 +1326,15 @@ mod tests {
             "turn.prev", "turn.next", "turn.go_to"] {
             assert!(implemented(id), "{id} is bound by context but not implemented");
         }
+    }
+
+    #[test]
+    fn the_project_picker_starts_in_the_current_projects_parent() {
+        assert_eq!(parent_directory("/Users/me/projects/thing"), Some("/Users/me/projects"));
+        assert_eq!(parent_directory("/Users/me/projects/thing/"), Some("/Users/me/projects"));
+        assert_eq!(parent_directory("/thing"), Some("/"));
+        assert_eq!(parent_directory("/"), Some("/"));
+        assert_eq!(parent_directory("relative"), None);
+        assert_eq!(parent_directory(""), None);
     }
 }

@@ -220,6 +220,9 @@ pub struct State {
     pub saved_prefs: String,
     pub palette: Option<crate::commands::Palette>,
     pub rename: Option<(String, TextEdit)>,
+    /// The typed-path fallback for `project.add`: the picker's error (empty when the picker was
+    /// never tried) and the path being typed.
+    pub project_add: Option<(String, TextEdit)>,
     pub confirm: Option<crate::commands::Confirm>,
     /// Timeline detail (`ui.detail`): low, medium or high.
     pub detail: String,
@@ -421,6 +424,7 @@ impl State {
             saved_prefs: String::new(),
             palette: None,
             rename: None,
+            project_add: None,
             confirm: None,
             detail: "medium".into(),
             pastes: Vec::new(),
