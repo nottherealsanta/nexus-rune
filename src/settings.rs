@@ -646,11 +646,12 @@ fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
     }
     for (i, model) in refs.iter().enumerate() {
         let mut line = row().w_full().min_w(0.0).gap(6.0).center_y().py(6.0).child(text(model.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
-        if !agent_connected(s, model) { line = line.child(text("not connected · skipped").font(META).color(t.muted)); }
+        let status = if !agent_connected(s, model) { "not connected · skipped".to_owned() }
         else if kind == "models" {
             let eligible = refs.iter().filter(|r| agent_connected(s, r)).count();
-            line = line.child(text(format!("{:.1}% chance", 100.0 / eligible as f64)).font(META).color(t.muted));
-        }
+            format!("{:.1}% chance", 100.0 / eligible as f64)
+        } else { String::new() };
+        line = line.child(col().w(150.0).child(text(status).font(META).color(t.muted)));
         let levels = s.catalog.get(model).map(|m| m.efforts.clone()).unwrap_or_default();
         let current = config_value(s, "agents.efforts").and_then(|v| v.get(name)).and_then(|v| v.get(model)).and_then(Value::as_str);
         if !levels.is_empty() || current.is_some() {
@@ -1143,10 +1144,9 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     .on_press(move |s: &mut State| open_provider(s, id.clone())));
             }
         }
-        "agents" => {
+        "agents" | "agents-subagents" | "agents-builtins" => {
             let selected = s.settings_data.get("agent_detail").and_then(Value::as_str);
-            if selected.is_none() { c = c.child(text("Subagents").font(BASE_MED).color(t.text).px(20.0).pt(18.0))
-                .child(text("Choose models and fallbacks for each subagent.").font(META).color(t.muted).wrap().px(20.0).pb(4.0)); }
+            let mut sub_first = true;
             for a in s.settings_data.get("agents").map(|v| v["agents"].as_array().cloned().unwrap_or_default()).unwrap_or_default() {
                 let name = a["name"].as_str().unwrap_or_default();
                 if !matches!(a["mode"].as_str(), Some("all" | "subagent")) { continue; }
@@ -1155,10 +1155,12 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                         .child(text(name.to_owned()).font(TITLE).color(t.text).px(20.0).pt(8.0))
                         .child(text(a["description"].as_str().unwrap_or_default().to_owned()).font(META).color(t.muted).wrap().px(20.0).pb(8.0))
                         .child(agent_pool(s, name, "models", t)).child(agent_pool(s, name, "fallbacks", t));
-                } else if selected.is_none() {
+                } else if selected.is_none() && id == "agents-subagents" {
+                    if !sub_first { c = c.child(divider(t)); }
+                    sub_first = false;
                     let pool = agent_refs(s, "models", name); let fallbacks = agent_refs(s, "fallbacks", name);
                     let skipped = pool.iter().chain(&fallbacks).filter(|m| !agent_connected(s, m)).count();
-                    let mut summary = match pool.len() { 0 => "parent's model".to_owned(), 1 => pool[0].clone(), n => format!("{n} models") };
+                    let mut summary = match pool.len() { 0 => "Uses the parent's model".to_owned(), 1 => pool[0].clone(), n => format!("{n} models") };
                     if !fallbacks.is_empty() { summary.push_str(&format!(" · {} fallback{}", fallbacks.len(), if fallbacks.len() == 1 { "" } else { "s" })); }
                     if skipped > 0 { summary.push_str(&format!(" · {skipped} skipped")); }
                     let n = name.to_owned();
@@ -1171,10 +1173,11 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                         .on_press(move |s: &mut State| { s.settings_data.insert("agent_detail", json!(n)); }));
                 }
             }
-            if selected.is_none() {
-                c = c.child(text(commands::ui_text("agents.builtin_heading", &[])).font(BASE_MED).color(t.text).px(20.0).pt(14.0))
-                    .child(text(commands::ui_text("agents.builtin_note", &[])).font(META).color(t.muted).wrap().px(20.0).pb(6.0));
+            if selected.is_none() && id == "agents-builtins" {
+                let mut builtin_first = true;
                 for a in s.settings_data.get("agents").and_then(|v| v["agents"].as_array()).into_iter().flatten().filter(|a| a["builtin"] == true) {
+                    if !builtin_first { c = c.child(divider(t)); }
+                    builtin_first = false;
                     let name = a["name"].as_str().unwrap_or_default();
                     let customized = a["customized"] == true;
                     let status = if !customized { commands::ui_text("agents.builtin_status", &[]) }
@@ -1185,7 +1188,7 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     let n = name.to_owned();
                     c = c.child(row().w_full().px(20.0).py(12.0).gap(12.0).center_y()
                         .child(col().grow(1.0).child(text(name.to_owned()).font(BASE).color(t.text)).child(text(status).font(META).color(t.muted)))
-                        .child(link_button(label, format!("agent-{action}-{name}"), t, move |s| change_builtin_agent(s, &n, action))));
+                        .child(provider_button(label, format!("agent-{action}-{name}"), t, move |s| change_builtin_agent(s, &n, action))));
                 }
             }
         }
@@ -1398,7 +1401,8 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
         }
         if sec["page"].as_bool() == Some(true) && current_id != "agents" { first = false; card = card.child(page(s, &current_id, k, t).key("page")); }
         if current_id == "agents" && !s.settings_data.contains_key("agent_detail") {
-            card = card.child(text("Defaults").font(BASE_MED).color(t.text).px(20.0).pt(16.0));
+            pane = pane.child(text("Defaults").font(BASE_MED).color(t.text).px(4.0))
+                .child(text("Defaults for new sessions.").font(META).color(t.muted).px(4.0).pt(3.0).pb(8.0));
         }
         let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && !(current_id == "agents" && s.settings_data.contains_key("agent_detail"))).collect();
         for r in rows {
@@ -1418,8 +1422,17 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
             }
         }
         if current_id == "agents" {
-            if !first { card = card.child(divider(t)); }
-            card = card.child(page(s, &current_id, k, t).key("page"));
+            if s.settings_data.contains_key("agent_detail") {
+                card = card.child(page(s, "agents", k, t).key("page"));
+            } else {
+                pane = pane.child(card)
+                    .child(text("Subagents").font(BASE_MED).color(t.text).px(4.0).pt(20.0))
+                    .child(text("Choose models and fallbacks for each subagent.").font(META).color(t.muted).wrap().px(4.0).pt(3.0).pb(8.0))
+                    .child(crate::settings::card(t).key("agents-subagents-card").child(page(s, "agents-subagents", k, t).key("page")))
+                    .child(text("Built-in agents").font(BASE_MED).color(t.text).px(4.0).pt(20.0))
+                    .child(text("Agent definitions shipped with Nexus. Customize copies one to ~/.nexus/agents so you can edit it; Reset restores the built-in.").font(META).color(t.muted).wrap().px(4.0).pt(3.0).pb(8.0));
+                card = crate::settings::card(t).key("agents-builtins-card").child(page(s, "agents-builtins", k, t).key("builtins"));
+            }
         }
         // The header's "Core" button moved here: About is the settings page for the app and the Core
         // it talks to, and the native Connect screen is where the address can be changed.
