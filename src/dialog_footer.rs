@@ -5,6 +5,8 @@
 //! horizontal inset with the body, instead of each dialog inventing its own padding.
 
 use rune::{El, el, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize};
+
 use crate::theme::Tokens;
 use crate::ui::META;
 
@@ -45,6 +47,11 @@ pub fn with_left(left: El, actions: Vec<El>) -> El {
         .my(-4.0)
         .child(left)
         .child(right)
+}
+
+/// A footer action button: the compact size every dialog footer uses.
+pub fn button(label: impl Into<String>, variant: ButtonVariant) -> Button {
+    Button::new(label).variant(variant).control_size(ControlSize::Small)
 }
 
 /// A footer with actions only (confirmations and forms): no hint, buttons on the right.

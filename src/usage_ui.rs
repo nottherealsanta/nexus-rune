@@ -6,7 +6,7 @@
 //! the provider error, plus the snapshot's age.
 
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, ScrollBar};
+use rune_kit::{Button, ButtonVariant, Dialog, Kit, ScrollBar};
 use serde_json::Value;
 
 use crate::app::{self, State};
@@ -406,7 +406,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         c = c.child(text("Reading provider usage…").font(BASE).color(t.muted).key("usage-loading"));
     }
     let footer = crate::dialog_footer::bar(t, Some("r refresh · esc close"), vec![
-        Button::new("Refresh").variant(ButtonVariant::Neutral).control_size(ControlSize::Small)
+        crate::dialog_footer::button("Refresh", ButtonVariant::Neutral)
             .on_press(|s: &mut State| app::refresh_usage(s))
             .build(k).key("usage-refresh"),
     ]);

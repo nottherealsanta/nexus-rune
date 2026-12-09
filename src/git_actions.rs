@@ -4,7 +4,7 @@
 //! naming them; Core rechecks that list under its lock. Hooks run on commit and push never forces.
 
 use rune::{El, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput};
+use rune_kit::{ButtonVariant, Dialog, Kit, TextInput};
 use serde_json::{Value, json};
 
 use crate::app::State;
@@ -157,8 +157,8 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .on_submit(|s: &mut State, _| submit(s))
             .build(k).key("git-input").w_full();
         let buttons = crate::dialog_footer::actions(t, vec![
-            Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut State| s.git_ui.input = None).build(k).key("cancel"),
-            Button::new(if action == "commit" { "Commit" } else { "Continue" }).on_press(|s: &mut State| submit(s)).build(k).key("ok"),
+            crate::dialog_footer::button("Cancel", ButtonVariant::Ghost).on_press(|s: &mut State| s.git_ui.input = None).build(k).key("cancel"),
+            crate::dialog_footer::button(if action == "commit" { "Commit" } else { "Continue" }, ButtonVariant::Neutral).on_press(|s: &mut State| submit(s)).build(k).key("ok"),
         ]);
         Dialog::new("git-input-dialog", title(action)).open(true).width(460.0).fit().on_close(|s: &mut State| s.git_ui.input = None)
             .child(col().w_full().px(16.0).pb(8.0).child(input)).footer(buttons).build(k, layer);
@@ -177,7 +177,7 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         }
         if !any { list = list.child(text("No local branches.").font(BASE).color(t.muted).px(10.0).py(8.0)); }
         let buttons = crate::dialog_footer::actions(t, vec![
-            Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut State| s.git_ui.picker = false).build(k).key("cancel"),
+            crate::dialog_footer::button("Cancel", ButtonVariant::Ghost).on_press(|s: &mut State| s.git_ui.picker = false).build(k).key("cancel"),
         ]);
         Dialog::new("git-branches", "Switch branch").open(true).width(420.0).fit().on_close(|s: &mut State| s.git_ui.picker = false)
             .child(col().w_full().px(8.0).pb(8.0).max_h(360.0).scroll(rune::ScrollSpec::default()).child(list)).footer(buttons).build(k, layer);

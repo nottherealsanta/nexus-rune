@@ -696,9 +696,9 @@ pub fn file_dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .on_submit(|s: &mut State, _| commit_op(s))
         .build(k).key("file-operation-input").w_full();
     let buttons = crate::dialog_footer::actions(t, vec![
-        rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost)
+        crate::dialog_footer::button("Cancel", rune_kit::ButtonVariant::Ghost)
             .on_press(|s: &mut State| s.files.op = None).build(k).key("cancel"),
-        rune_kit::Button::new(action).on_press(|s: &mut State| commit_op(s)).build(k).key("file-operation-save"),
+        crate::dialog_footer::button(action, rune_kit::ButtonVariant::Neutral).on_press(|s: &mut State| commit_op(s)).build(k).key("file-operation-save"),
     ]);
     Dialog::new("file-operation", title).open(true).width(440.0).fit()
         .on_close(|s: &mut State| s.files.op = None)

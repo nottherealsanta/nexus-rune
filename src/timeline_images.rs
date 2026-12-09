@@ -97,7 +97,7 @@ pub fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let mut image = if s.is_phone() { el().size(300.0, 300.0) } else { el().size(560.0, 440.0) };
     if let Some(pixels) = s.timeline_images.loaded.get(id) { image = image.pixels_fit(pixels.pixels(), rune::SurfaceFit::Fit); }
     let footer = crate::dialog_footer::bar(t, Some("esc close"), vec![
-        rune_kit::Button::new("Close").variant(rune_kit::ButtonVariant::Ghost).control_size(rune_kit::ControlSize::Small)
+        crate::dialog_footer::button("Close", rune_kit::ButtonVariant::Ghost)
             .on_press(|s: &mut State| s.timeline_images.preview = None).build(k).key("image-preview-close"),
     ]);
     rune_kit::Dialog::new("image-preview", name.clone()).open(true).width(if s.is_phone() { 340.0 } else { 620.0 }).fit()

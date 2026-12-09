@@ -370,9 +370,9 @@ fn mcp_dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         let note = if scope == "global" { "MCP server address (https://…)" } else { "MCP server address, added to this project (https://…). It is written to .mcp.json, which may be committed." };
         let content = col().w_full().px(16.0).gap(10.0).child(text(note).font(META).color(t.muted).wrap()).child(input);
         let footer = crate::dialog_footer::actions(t, vec![
-            rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost)
+            crate::dialog_footer::button("Cancel", rune_kit::ButtonVariant::Ghost)
                 .on_press(|s: &mut State| { s.settings_data.remove("mcp_ui"); }).build(k).key("mcp-cancel"),
-            rune_kit::Button::new("Add").variant(rune_kit::ButtonVariant::Neutral)
+            crate::dialog_footer::button("Add", rune_kit::ButtonVariant::Neutral)
                 .on_press(move |s: &mut State| mcp_add(s, &button_scope)).build(k).key("mcp-add-confirm"),
         ]);
         rune_kit::Dialog::new("mcp-add-modal", "Add MCP server").open(true).width(440.0).fit()
