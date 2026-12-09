@@ -1173,12 +1173,20 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
         None => (m.view.as_ref(), String::new(), "timeline".to_owned()),
     };
     let mut rail_users: Vec<(String, u32, String)> = Vec::new();
+    let mut first_spacer = 0.0;
     let body = match view {
         None => empty_state(s, t),
         Some(v) if !v.loaded => col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)),
         Some(v) => {
             let name = |r: &str| s.model_name(r);
             let rows = rows::build(m, v, &name, &s.folded, s.time_format());
+            let first_key = rows.iter().find_map(|r| match r { Row::User { key, .. } => Some(*key), _ => None });
+            let first_prompt = s.first_prompt_sessions.contains(&v.session_id);
+            if first_prompt {
+                first_spacer = s.rail.get(&scroll_key).and_then(|m| first_key.and_then(|key| m.users.get(key).map(|&(y, _)| {
+                    (m.view_h - (m.content_y + m.content_h - m.first_spacer - y)).max(0.0)
+                }))).unwrap_or(0.0);
+            }
             let mut c = col().w_full();
             // Subagent navigation now uses the left-side back rail and session heading above the timeline.
             // The starting context opens the session, before its first turn.
@@ -1207,13 +1215,13 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 let mut element = memo(format!("{scope}row:{}", r.key()), (base, live, first), || row_view(s, r, first, k, t, dark, window_w)).key(r.key().to_owned());
                 if let Row::User { key, .. } = r {
                     let (rail_scope, user_key) = (scroll_key.clone(), (*key).to_owned());
+                    let first = first_prompt && Some(*key) == first_key;
                     element = element.on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
                         let m = s.rail.entry(rail_scope.clone()).or_default();
                         if m.users.get(&user_key).is_some_and(|&(py, ph)| (py - y).abs() < 0.5 && (ph - h).abs() < 0.5) { tx.live_only(); return; }
                         m.users.insert(user_key.clone(), (y, h));
-                        // Rail marks keep content coordinates; the band and scroll bar move through
-                        // their live values, so a scrolled row needs no view rebuild.
-                        tx.live_only();
+                        // The first row also determines the spacer; other rows need only live rail updates.
+                        if !first { tx.live_only(); }
                     });
                 }
                 if let Some(ref mut current) = section {
@@ -1257,6 +1265,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 } else { c = c.child(element); }
             }
             if let Some(previous) = section { c = c.child(previous); }
+            if first_prompt { c = c.child(el().key("first-message-spacer").w_full().h(first_spacer)); }
             c
         }
     };
@@ -1285,7 +1294,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 let scope = content_key.clone();
                 let m = s.rail.entry(scope.clone()).or_default();
                 let moved = (m.content_y - y).abs() >= 0.5;
-                let resized = (m.content_h - h).abs() >= 0.5;
+                let resized = (m.content_h - h).abs() >= 0.5 || (m.first_spacer - first_spacer).abs() >= 0.5;
                 if !moved && !resized { tx.live_only(); return; }
                 // A gesture's first step rebuilds once: the accessible sticky bar is mounted only
                 // outside a gesture. Later steps move the rail, bar and sticky fills live.
@@ -1293,6 +1302,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 if moved { m.scrolled_at = now.max(s.now); }
                 m.content_y = y;
                 m.content_h = h;
+                m.first_spacer = first_spacer;
                 s.scroll_active.insert(scope.clone());
                 crate::timeline_rail::sync_live(m, &scope);
                 s.scroll_fade.insert(scope.clone(), [now + crate::timeline_rail::VISIBLE, now + crate::timeline_rail::VISIBLE + crate::timeline_rail::FADE]);

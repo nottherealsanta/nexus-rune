@@ -728,6 +728,7 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
         return;
     }
     let id = s.model.selected().unwrap_or_default().to_owned();
+    s.first_prompt_sessions.remove(&id);
     let busy = s.model.busy(&id);
     let mode = match mode { "send" if busy => "steer", "queue" | "interrupt" if !busy => "send", m => m }.to_owned();
     // A send that starts a turn gets the same pending row as /continue, until Core's events show it.
@@ -755,6 +756,7 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
             Ok(_) => if mode != "send" { load_inputs(s, &id) },
             Err(e) => {
                 s.pending.remove(&id);
+                s.first_prompt_sessions.remove(&id);
                 s.notice = Some(format!("Not sent: {e}"));
                 if s.draft.text.is_empty() { s.draft = TextEdit::new(draft); s.pastes = kept_pastes; s.images = kept_images; }
             }

@@ -257,6 +257,8 @@ pub struct State {
     pub turn_picker: Option<crate::commands::TurnPicker>,
     /// Each timeline's measured layout for the message rail and scroll bar, by scroll key.
     pub rail: HashMap<String, crate::timeline_rail::Measure>,
+    /// Sessions whose first prompt was sent from this client, rather than opened from history.
+    pub first_prompt_sessions: HashSet<String>,
     /// The message whose sticky header is currently held, by timeline and message key.
     pub sticky_pinned: HashSet<String>,
     /// Timelines with a scroll gesture in progress; their accessible sticky bars wait for the settle.
@@ -447,6 +449,7 @@ impl State {
             wait_note: None,
             turn_picker: None,
             rail: HashMap::new(),
+            first_prompt_sessions: HashSet::new(),
             sticky_pinned: HashSet::new(),
             scroll_active: HashSet::new(),
             scroll_settle: HashMap::new(),
@@ -1227,12 +1230,13 @@ pub fn new_session(s: &mut State, project: String, first: Option<String>) {
             let id = ses.id.clone();
             s.model.sessions.insert(id.clone(), ses);
             crate::draft_context::reset(s);
-            open_session(s, id);
+            open_session(s, id.clone());
             tx.focus("composer", false);
             s.sending = false;
             if let Some(draft) = first_draft {
                 restore_first(s, draft);
                 send_prompt(s, tx);
+                s.first_prompt_sessions.insert(id);
             }
         }
         Err(e) => {

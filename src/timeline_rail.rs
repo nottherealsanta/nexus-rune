@@ -43,6 +43,7 @@ pub struct Measure {
     pub view_h: f32,
     pub content_y: f32,
     pub content_h: f32,
+    pub first_spacer: f32,
     /// User rows by key: window y and height.
     pub users: HashMap<String, (f32, f32)>,
     /// When the offset last changed (seconds), for the scroll bar's life.
