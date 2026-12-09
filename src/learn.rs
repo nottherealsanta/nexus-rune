@@ -190,9 +190,9 @@ fn scope_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .on_press(move |s: &mut State| preview(s, &scope));
         list = list.child(if i == learn.scope_idx { row.fill(t.row_selected) } else { row.hover_fill(t.hover) });
     }
-    let footer = row().w_full().px(16.0).py(10.0).justify_between()
-        .child(text("↑↓ move · enter choose · esc close").font(META).color(t.muted))
-        .child(text(learn.source.clone()).font(META).color(t.muted));
+    let footer = crate::dialog_footer::bar(t, Some("↑↓ move · enter choose · esc close"), vec![
+        text(learn.source.clone()).font(META).color(t.muted),
+    ]);
     Dialog::new("learn", "Install skills for").open(true).width(520.0).fit().on_close(close)
         .child(col().w_full().px(16.0).gap(2.0).child(list))
         .footer(footer)
@@ -292,11 +292,11 @@ fn checklist_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if !learn.problems.is_empty() {
         body = body.child(text(learn.problems.join(" · ")).font(META).color(t.muted).wrap());
     }
-    let footer = row().w_full().px(16.0).py(10.0).gap(8.0).center_y()
-        .child(text("↑↓ move · space toggle · enter install · esc cancel").font(META).color(t.muted).grow(1.0))
-        .child(text(format!("{new} new, {replaced} will be replaced")).font(META).color(t.muted))
-        .child(Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(close).build(k).key("learn-cancel"))
-        .child(Button::new(if learn.busy { "Installing…" } else { "Install" }).on_press(install_selected).build(k).key("learn-install"));
+    let footer = crate::dialog_footer::bar(t, Some("↑↓ move · space toggle · enter install · esc cancel"), vec![
+        text(format!("{new} new, {replaced} will be replaced")).font(META).color(t.muted),
+        Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(close).build(k).key("learn-cancel"),
+        Button::new(if learn.busy { "Installing…" } else { "Install" }).on_press(install_selected).build(k).key("learn-install"),
+    ]);
     Dialog::new("learn", "Choose skills to install").open(true).width(620.0).height(560.0).on_close(close)
         .child(col().w_full().grow(1.0).shrink().min_h(0.0).focusable(true).autofocus().on_key(key).child(body))
         .footer(footer)
@@ -309,7 +309,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     match learn.stage {
         Stage::Scope => scope_dialog(s, k, t, layer),
         Stage::Loading => {
-            let footer = row().w_full().px(16.0).py(10.0).child(text("esc close").font(META).color(t.muted));
+            let footer = crate::dialog_footer::hint(t, "esc close");
             Dialog::new("learn", "Install skills for").open(true).width(480.0).fit().on_close(close)
                 .child(col().w_full().px(16.0).py(12.0).gap(6.0)
                     .child(text(format!("Fetching {}…", learn.source)).font(BASE).color(t.secondary).key("learn-loading"))

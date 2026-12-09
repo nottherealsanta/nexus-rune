@@ -59,6 +59,14 @@ fn recording(path: &str) -> Option<String> {
     None
 }
 
+fn body_stopped(path: &str, _d: &Deleted) -> Option<String> {
+    let bare = path.split('?').next().unwrap_or(path);
+    if bare.ends_with("/stop") {
+        return Some(format!(r#"{{"recording":{{"id":"{REC_ID}","capture_state":"stopped","active":false,"sealed":true,"final_sample_count":32000,"durable_offset":32000,"transcription_state":"complete","transcription_progress":{{"failed":0}}}}}}"#));
+    }
+    body_empty(path, _d)
+}
+
 fn body_empty(path: &str, _d: &Deleted) -> Option<String> {
     if path.starts_with("/api/recordings") {
         if path.contains('?') && path.split('?').next() == Some("/api/recordings") { return Some(r#"{"recordings":[]}"#.into()); }
@@ -180,7 +188,7 @@ impl Run {
 }
 
 fn run_client(name: &str, script: Option<&str>, at: &str) -> Run {
-    let serve: Body = if name.contains("recent") || name.contains("delete") || name.contains("open-row") { body_recent } else { body_empty };
+    let serve: Body = if name.contains("stopped") { body_stopped } else if name.contains("recent") || name.contains("delete") || name.contains("open-row") { body_recent } else { body_empty };
     let (url, log) = fake_core(serve);
     let dir = std::env::temp_dir().join(format!("nexus-rune-rec-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -228,11 +236,35 @@ fn idle_shows_labelled_rows_and_only_reads_core() {
 
 #[test]
 fn tab_moves_focus_from_start_to_recent_and_enter_opens_the_page() {
+    let script = format!(r#"[{OPEN},{{"t":2.0,"type":"key","name":"Tab"}}]"#);
+    let r = run_client("recorder-ui-focus", Some(&script), "2.8");
+    assert_eq!(r.focused(), ["recorder-recent"], "Tab must move focus from Start to Recent: {:?}", r.focused());
+
     let script = format!(r#"[{OPEN},{{"t":2.0,"type":"key","name":"Tab"}},{{"t":2.6,"type":"key","name":"Enter"}}]"#);
-    let r = run_client("recorder-ui-focus", Some(&script), "3.4");
+    let r = run_client("recorder-ui-focus-enter", Some(&script), "3.4");
     assert!(r.keyed("recorder-recent-empty"), "Tab+Enter did not open the Recent page; focus {:?}; {:?}", r.focused(), r.texts());
     assert!(r.has_text("enter open · delete… · esc back"), "{:?}", r.texts());
     assert!(r.request("GET", "/api/recordings?limit=50"), "{:?}", r.log);
+}
+
+#[test]
+fn tab_cycles_the_stopped_actions_and_shift_tab_reverses() {
+    // Stop with a complete transcription so the stopped state is exactly Copy · Recent · Start.
+    let stopped = format!(r#"[{OPEN},{{"t":1.8,"type":"tap","key":"recorder-start"}},{{"t":2.6,"type":"tap","key":"recorder-stop"}}]"#);
+    let run = |tabs: usize, shift: bool| {
+        let keys: String = (0..tabs).map(|_| if shift {
+            r#",{"t":3.2,"type":"key","name":"Tab","shift":true}"#
+        } else {
+            r#",{"t":3.2,"type":"key","name":"Tab"}"#
+        }).collect();
+        let script = format!("{}{keys}]", stopped.trim_end_matches(']'));
+        run_client("recorder-ui-stopped", Some(&script), "4.0").focused().join(",")
+    };
+    assert_eq!(run(0, false), "recorder-copy", "the stopped state starts on Copy transcript");
+    assert_eq!(run(1, false), "recorder-recent", "Tab must move Copy → Recent");
+    assert_eq!(run(2, false), "recorder-start", "Tab must move Recent → Start");
+    assert_eq!(run(3, false), "recorder-copy", "Tab must wrap Start → Copy");
+    assert_eq!(run(1, true), "recorder-start", "Shift+Tab must move Copy → Start");
 }
 
 #[test]

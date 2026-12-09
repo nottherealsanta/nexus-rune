@@ -880,9 +880,9 @@ pub fn turn_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
     let count = rows.len();
-    let footer = row().w_full().px(16.0).py(10.0).justify_between()
-        .child(text("↑↓ move · enter jump · esc close").font(META).color(t.muted))
-        .child(text(format!("{count} {}", if count == 1 { "turn" } else { "turns" })).font(META).color(t.muted));
+    let footer = crate::dialog_footer::bar(t, Some("↑↓ move · enter jump · esc close"), vec![
+        text(format!("{count} {}", if count == 1 { "turn" } else { "turns" })).font(META).color(t.muted),
+    ]);
     let start = layer.len();
     Dialog::new("turn-picker", "Go to turn").open(true).width(600.0).height(PALETTE_HEIGHT)
         .on_close(|s: &mut State| s.turn_picker = None)
@@ -960,9 +960,9 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
     let count = rows.len();
-    let footer = row().w_full().px(16.0).py(10.0).justify_between()
-        .child(text("↑↓ move · enter run · esc close").font(META).color(t.muted))
-        .child(text(format!("{count} {}", if count == 1 { "command" } else { "commands" })).font(META).color(t.muted));
+    let footer = crate::dialog_footer::bar(t, Some("↑↓ move · enter run · esc close"), vec![
+        text(format!("{count} {}", if count == 1 { "command" } else { "commands" })).font(META).color(t.muted),
+    ]);
     let start = layer.len();
     Dialog::new("palette", "Command palette").open(true).width(620.0).height(PALETTE_HEIGHT)
         .on_close(|s: &mut State| s.palette = None)
@@ -1021,9 +1021,10 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .on_edit(|s: &mut State| &mut s.rename.as_mut().expect("rename open").1)
             .on_submit(|s: &mut State, _| commit_rename(s))
             .build(k).key("rename-input").w_full();
-        let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
-            .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.rename = None).build(k).key("cancel"))
-            .child(rune_kit::Button::new("Rename").on_press(|s: &mut State| commit_rename(s)).build(k).key("ok"));
+        let buttons = crate::dialog_footer::actions(t, vec![
+            rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.rename = None).build(k).key("cancel"),
+            rune_kit::Button::new("Rename").on_press(|s: &mut State| commit_rename(s)).build(k).key("ok"),
+        ]);
         Dialog::new("rename", "Rename session").open(true).width(440.0).fit().on_close(|s: &mut State| s.rename = None)
             .child(col().w_full().px(16.0).pb(8.0).child(input)).footer(buttons).build(k, layer);
     }
@@ -1037,9 +1038,10 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         if !error.is_empty() {
             body = body.child(text(error.clone()).font(BASE).color(t.error).wrap().key("project-add-error"));
         }
-        let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
-            .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.project_add = None).build(k).key("cancel"))
-            .child(rune_kit::Button::new("Add").on_press(|s: &mut State| commit_project_add(s)).build(k).key("ok"));
+        let buttons = crate::dialog_footer::actions(t, vec![
+            rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.project_add = None).build(k).key("cancel"),
+            rune_kit::Button::new("Add").on_press(|s: &mut State| commit_project_add(s)).build(k).key("ok"),
+        ]);
         Dialog::new("project-add", "Add project").open(true).width(440.0).fit().on_close(|s: &mut State| s.project_add = None)
             .child(body.child(input)).footer(buttons).build(k, layer);
     }
@@ -1048,9 +1050,10 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .on_edit(|s: &mut State| &mut s.wait_note.as_mut().expect("wait note open").1)
             .on_submit(|s: &mut State, _| commit_wait_note(s))
             .build(k).key("wait-note-input").w_full();
-        let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
-            .child(rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.wait_note = None).build(k).key("cancel"))
-            .child(rune_kit::Button::new("Deny").variant(rune_kit::ButtonVariant::Danger).on_press(|s: &mut State| commit_wait_note(s)).build(k).key("ok"));
+        let buttons = crate::dialog_footer::actions(t, vec![
+            rune_kit::Button::new("Cancel").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.wait_note = None).build(k).key("cancel"),
+            rune_kit::Button::new("Deny").variant(rune_kit::ButtonVariant::Danger).on_press(|s: &mut State| commit_wait_note(s)).build(k).key("ok"),
+        ]);
         Dialog::new("wait-note", "Deny with a note").open(true).width(440.0).fit().on_close(|s: &mut State| s.wait_note = None)
             .child(col().w_full().px(16.0).pb(8.0).child(input)).footer(buttons).build(k, layer);
     }
@@ -1068,9 +1071,10 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         let cancel = if busy {
             el().h(28.0).px(10.0).center().child(text("Cancel").font(BASE).color(t.muted)).key("cancel")
         } else { cancel.build(k).key("cancel") };
-        let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
-            .child(cancel)
-            .child(ok.build(k).opacity(if busy { 0.65 } else { 1.0 }).key("ok"));
+        let buttons = crate::dialog_footer::actions(t, vec![
+            cancel,
+            ok.build(k).opacity(if busy { 0.65 } else { 1.0 }).key("ok"),
+        ]);
         let mut body = col().w_full().px(16.0).pb(8.0).gap(8.0)
             .child(text(c.body.clone()).font(BASE).color(t.secondary).wrap());
         if let Some(e) = &c.error {
@@ -1098,9 +1102,10 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .child(field("worktree-path", "Worktree path", info.path.clone()))
             .child(field("worktree-branch", "Branch", info.branch.clone()))
             .child(field("worktree-main-path", "Main checkout", info.main.clone()));
-        let footer = row().w_full().px(16.0).py(10.0).justify_end()
-            .child(rune_kit::Button::new("Close").variant(rune_kit::ButtonVariant::Ghost)
-                .on_press(|s: &mut State| s.worktree_info = None).build(k).key("close"));
+        let footer = crate::dialog_footer::actions(t, vec![
+            rune_kit::Button::new("Close").variant(rune_kit::ButtonVariant::Ghost)
+                .on_press(|s: &mut State| s.worktree_info = None).build(k).key("close"),
+        ]);
         Dialog::new("worktree-info", "Worktree").open(true).width(560.0).fit()
             .on_close(|s: &mut State| s.worktree_info = None)
             .child(body).footer(footer).build(k, layer);

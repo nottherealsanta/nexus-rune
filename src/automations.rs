@@ -392,9 +392,11 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .child(text(format!("Delete {}?", d.name)).font(BASE).color(t.text))
             .child(text(format!("Removes {} and its check history.", d.path)).font(BASE).color(t.secondary).wrap())
             .child(text("This cannot be undone.").font(BASE).color(t.warning));
-        let footer = row().w_full().px(16.0).py(10.0).justify_between()
-            .child(text("enter delete · esc cancel").font(META).color(t.muted))
-            .child(text("Delete").font(BASE_MED).color(t.error));
+        let footer = crate::dialog_footer::bar(t, Some("enter delete · esc cancel"), vec![
+            rune_kit::Button::new("Delete").variant(rune_kit::ButtonVariant::Danger)
+                .on_press(|s: &mut State| delete_confirmed(s)).build(k)
+                .key("automation-delete-confirm").tab_always(true),
+        ]);
         Dialog::new("automation-delete", "Delete automation").open(true).width(480.0).fit()
             .on_close(|s: &mut State| { s.automations.confirm = None; s.model.bump(); })
             .child(col().w_full().px(16.0).child(body))
@@ -474,9 +476,9 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         hints.push(if all { "a this project" } else { "a all projects" });
     }
     hints.push("esc close");
-    let footer = row().w_full().px(16.0).py(10.0).justify_between()
-        .child(text(hints.join(" · ")).font(META).color(t.muted))
-        .child(text(format!("{} {}", entries.len(), if entries.len() == 1 { "automation" } else { "automations" })).font(META).color(t.muted));
+    let footer = crate::dialog_footer::bar(t, Some(&hints.join(" · ")), vec![
+        text(format!("{} {}", entries.len(), if entries.len() == 1 { "automation" } else { "automations" })).font(META).color(t.muted),
+    ]);
     Dialog::new("automations", title).open(true).width(760.0).fit().on_close(close)
         .child(col().w_full().px(16.0).max_h(480.0).scroll(ScrollSpec::default()).focusable(true).autofocus()
             .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| key(s, ev))

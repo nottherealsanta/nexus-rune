@@ -93,9 +93,9 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer: &mut Ve
     let selected = s.entry_ui.selected.get(SCOPE).copied().unwrap_or(0).min(list.len().saturating_sub(1));
     let can_toggle = d.frozen.is_none();
     let hints = if can_toggle { "↑↓ select · space toggle · esc close" } else { "↑↓ select · esc close" };
-    let footer = row().w_full().px(16.0).py(10.0).justify_between()
-        .child(text(hints).font(META).color(t.muted))
-        .child(text(format!("{} {}", list.len(), if list.len() == 1 { "entry" } else { "entries" })).font(META).color(t.muted));
+    let footer = crate::dialog_footer::bar(t, Some(hints), vec![
+        text(format!("{} {}", list.len(), if list.len() == 1 { "entry" } else { "entries" })).font(META).color(t.muted),
+    ]);
     let width = (window.0 * 0.9).min(1400.0).min((window.0 - 32.0).max(1.0));
     let height = window.1 * 0.85;
     let body_height = (height - 120.0).max(100.0);

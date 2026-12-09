@@ -6,7 +6,7 @@
 //! the provider error, plus the snapshot's age.
 
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, ScrollBar};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, ScrollBar};
 use serde_json::Value;
 
 use crate::app::{self, State};
@@ -379,7 +379,9 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
                         "usage-note"
                     };
                     let color = if n.starts_with("Could not read the limits:") { t.error } else { t.muted };
-                    c = c.child(text(n.clone()).font(META).color(color).wrap().key(key));
+                    let mut note = text(n.clone()).font(META).color(color).wrap().key(key);
+                    if key == "usage-updated" { note = note.pt(8.0); }
+                    c = c.child(note);
                     if n == EMPTY {
                         c = c.child(
                             row().key("usage-open-settings-row").pt(4.0).child(
@@ -403,15 +405,14 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     } else {
         c = c.child(text("Reading provider usage…").font(BASE).color(t.muted).key("usage-loading"));
     }
-    let footer = row().w_full().px(16.0).py(10.0).justify_between()
-        .child(text("r refresh · esc close").font(META).color(t.muted))
-        .child(el().key("usage-refresh").h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover)
-            .role("button").label("Refresh")
-            .child(text("Refresh").font(BASE).color(t.secondary))
-            .on_press(|s: &mut State| app::refresh_usage(s)));
+    let footer = crate::dialog_footer::bar(t, Some("r refresh · esc close"), vec![
+        Button::new("Refresh").variant(ButtonVariant::Neutral).control_size(ControlSize::Small)
+            .on_press(|s: &mut State| app::refresh_usage(s))
+            .build(k).key("usage-refresh"),
+    ]);
     Dialog::new("usage", "Provider usage").open(true).width(760.0).fit()
         .on_close(|s: &mut State| s.usage_open = false)
-        .child(col().w_full().px(16.0).max_h(540.0).scroll(ScrollSpec::default())
+        .child(col().w_full().px(16.0).pb(16.0).max_h(540.0).scroll(ScrollSpec::default())
             .child(c).scroll_bar_styled(crate::theme::scroll_style(t)))
         .footer(footer).build(k, layer);
 }

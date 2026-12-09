@@ -9,7 +9,7 @@ use rune_kit::{Dialog, Kit};
 
 use crate::app::State;
 use crate::theme::Tokens;
-use crate::ui::{BASE_MED, META};
+use crate::ui::BASE_MED;
 
 /// The four pen colours from `nexus-interface` `theme.toml` (`[annotation].ink`), kept independent of the UI theme
 /// because they are baked into the sent image.
@@ -365,11 +365,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .child(action_btn("image-edit-cancel", "Cancel", true, close))
         .child(done_btn);
 
-    let footer = row()
-        .w_full()
-        .px(16.0)
-        .py(10.0)
-        .child(text("1-4 colour · ⌘Z/u undo · ⌘⇧Z redo · x clear · enter done · esc cancel").font(META).color(t.muted));
+    let footer = crate::dialog_footer::hint(t, "1-4 colour · ⌘Z/u undo · ⌘⇧Z redo · x clear · enter done · esc cancel");
 
     let body = col()
         .key("image-edit-body")

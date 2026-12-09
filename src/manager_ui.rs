@@ -192,9 +192,10 @@ fn caption(s: &State) -> (String, bool) {
 
 pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El>) {
     if let Some(consent) = &s.manager_ui.consent {
-        let buttons = row().w_full().px(16.0).py(10.0).gap(8.0).justify_end()
-            .child(action("Cancel", "manager-consent-cancel", t).on_press(|s: &mut State| manager::consent_answer(s, false)))
-            .child(action("Accept", "manager-consent-accept", t).fill(t.accent).on_press(|s: &mut State| manager::consent_answer(s, true)));
+        let buttons = crate::dialog_footer::actions(t, vec![
+            action("Cancel", "manager-consent-cancel", t).on_press(|s: &mut State| manager::consent_answer(s, false)),
+            action("Accept", "manager-consent-accept", t).fill(t.accent).on_press(|s: &mut State| manager::consent_answer(s, true)),
+        ]);
         Dialog::new("manager-consent", "Privacy").open(true).width(560.0).fit()
             .on_close(|s: &mut State| manager::consent_answer(s, false))
             .child(col().w_full().px(16.0).gap(10.0)
@@ -301,7 +302,7 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
 /// `manager.context`: NSH's read-only, scrollable debug modal above the call stage.
 pub fn context_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let Some(context) = &s.manager_ui.context else { return };
-    let footer = row().w_full().px(16.0).py(10.0).child(text("esc close").font(META).color(t.muted));
+    let footer = crate::dialog_footer::hint(t, "esc close");
     Dialog::new("manager-context", context.title.clone()).open(true).width(720.0).height(600.0)
         .on_close(|s: &mut State| s.manager_ui.context = None)
         .child(col().w_full().px(16.0).pb(8.0).gap(8.0)

@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::app::{self, State};
 use crate::model::Model;
 use crate::theme::Tokens;
-use crate::ui::{BASE, BASE_MED, META};
+use crate::ui::{BASE, BASE_MED};
 
 #[derive(Default)]
 pub struct Overview { pub cursor: usize, pub archived: HashSet<String> }
@@ -132,7 +132,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         list = list.child(line);
     }
     if items.is_empty() { list = list.child(text("No projects yet.").font(BASE).color(t.secondary)); }
-    let footer = row().w_full().px(16.0).py(10.0).child(text("↑↓ select · a archived · 1/2/3 current/passive/inactive · r restore · enter open · esc back").font(META).color(t.muted));
+    let footer = crate::dialog_footer::hint(t, "↑↓ select · a archived · 1/2/3 current/passive/inactive · r restore · enter open · esc back");
     Dialog::new("projects-overview", "Projects").open(true).width(800.0).fit().on_close(|s: &mut State| s.projects_overview = None)
         .child(col().key("projects-overview-body").focusable(true).autofocus().on_key(key).w_full().px(16.0)
             .child(col().w_full().max_h(480.0).scroll(ScrollSpec::default()).child(list)))
