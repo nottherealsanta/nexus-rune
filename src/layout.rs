@@ -741,6 +741,19 @@ pub fn close_session(s: &mut State, id: &str) {
     }
 }
 
+/// Close archived session tabs in every group, without affecting other tabs.
+pub fn close_archived_sessions(s: &mut State, ids: &std::collections::HashSet<String>) {
+    while let Some((gid, ti, id)) = s.layout.groups.iter().find_map(|g| {
+        g.tabs.iter().enumerate().find_map(|(i, t)| match t {
+            Tab::Session(id) if ids.contains(id) => Some((g.id, i, id.clone())),
+            _ => None,
+        })
+    }) {
+        s.tab_views.remove(&id);
+        close_tab(s, gid, ti);
+    }
+}
+
 /// Drop tabs whose session no longer exists.
 pub fn prune(s: &mut State) {
     let known = |t: &Tab| match t {
@@ -870,6 +883,18 @@ mod tests {
     use super::*;
 
     fn tabs(n: usize) -> Vec<Tab> { (0..n).map(|i| Tab::Session(format!("s{i}"))).collect() }
+    #[test]
+    fn archive_closes_session_tabs_in_all_groups() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply_snapshot(&serde_json::json!({"sessions":[{"id":"s0"},{"id":"s1"}]}));
+        s.layout.groups[0].tabs = tabs(2);
+        s.layout.groups[0].active = Some(0);
+        s.layout.split_group(false).unwrap();
+        close_archived_sessions(&mut s, &["s0".to_owned()].into_iter().collect());
+        assert!(s.layout.groups.iter().all(|g| !g.tabs.contains(&Tab::Session("s0".into()))));
+        assert!(s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::Session("s1".into()))));
+    }
     #[test]
     fn new_session_survives_snapshot_prune_and_tab_reconciliation() {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));

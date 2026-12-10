@@ -735,7 +735,12 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
         }
         SyncMsg::Snapshot(v) => {
             let first = s.model.generation.is_none();
+            let previously_archived: std::collections::HashSet<String> = s.model.sessions.values()
+                .filter(|session| session.archived).map(|session| session.id.clone()).collect();
             s.model.apply_snapshot(&v);
+            let newly_archived = s.model.sessions.values().filter(|session| session.archived && !previously_archived.contains(&session.id))
+                .map(|session| session.id.clone()).collect();
+            crate::layout::close_archived_sessions(s, &newly_archived);
             // The snapshot is the truth: a local row it does not confirm may be lost.
             crate::compose::clear_pending_rows(s);
             // A headless screenshot wants the row back after the snapshot it just cleared.
@@ -774,6 +779,11 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
                 s.alerts.resynced(why);
             }
             if matches!(applied, Applied::Applied) {
+                if ty == "session.archived" {
+                    let ids = v.pointer("/data/sessions").and_then(Value::as_array).into_iter().flatten()
+                        .filter_map(Value::as_str).map(str::to_owned).collect();
+                    crate::layout::close_archived_sessions(s, &ids);
+                }
                 // Core's own event replaces the local row it confirms (FIFO per session and kind).
                 crate::compose::settle_pending_row(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
                 crate::alerts::settle_pending(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
