@@ -427,7 +427,25 @@ fn image_target(width: u32, height: u32, bytes: usize, alpha: bool, encoded: Opt
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = "
-export async function optimize_attachment(url, decide) {
+const attachmentJobs = new Map();
+export function optimize_attachment(url, decide) {
+  const job = optimize(url, decide);
+  attachmentJobs.set(url, job);
+  job.finally(() => setTimeout(() => { if (attachmentJobs.get(url) === job) attachmentJobs.delete(url); }, 10000));
+  return job;
+}
+export async function await_attachments(urls) {
+  const ready = Array.from(urls);
+  const jobs = ready.map((url, i) => {
+    const job = attachmentJobs.get(url);
+    return job ? job.then(result => { ready[i] = result; }, () => {}) : Promise.resolve();
+  });
+  let timer;
+  await Promise.race([Promise.all(jobs), new Promise(resolve => { timer = setTimeout(resolve, 3000); })]);
+  clearTimeout(timer);
+  return ready;
+}
+async function optimize(url, decide) {
   try {
     const blob = await (await fetch(url)).blob();
     const bitmap = await createImageBitmap(blob);
@@ -452,6 +470,7 @@ export async function optimize_attachment(url, decide) {
 }")]
 extern "C" {
     async fn optimize_attachment(url: String, decide: &js_sys::Function) -> wasm_bindgen::JsValue;
+    fn await_attachments(urls: &js_sys::Array) -> js_sys::Promise;
 }
 
 #[derive(Clone, Debug)]
@@ -811,6 +830,28 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
     s.mention = None;
     tx.scroll_to_bottom("timeline");
     let body = json!({"text": raw, "images": images, "pastes": pastes, "mode": mode});
+    #[cfg(target_arch = "wasm32")]
+    if !kept_images.is_empty() {
+        let urls = js_sys::Array::new();
+        for image in &kept_images { urls.push(&image.data_url.as_str().into()); }
+        let waiting = await_attachments(&urls);
+        let handle = s.handle.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = wasm_bindgen_futures::JsFuture::from(waiting).await.ok().map(|v| js_sys::Array::from(&v));
+            let mut body = body;
+            if let (Some(urls), Some(images)) = (result, body["images"].as_array_mut()) {
+                for (image, url) in images.iter_mut().zip(urls.iter()) {
+                    if let Some(url) = url.as_string() { image["data_url"] = Value::String(url); }
+                }
+            }
+            handle.update(move |s: &mut State, _| post_prompt(s, id, body, draft, kept_pastes, kept_images));
+        });
+        return;
+    }
+    post_prompt(s, id, body, draft, kept_pastes, kept_images);
+}
+
+fn post_prompt(s: &mut State, id: String, body: Value, draft: String, kept_pastes: Vec<Paste>, kept_images: Vec<Image>) {
     net::send(&s.handle, "POST", format!("/api/session/{id}/prompt"), Some(body), move |s: &mut State, r, _| {
         s.sending = false;
         match r {
