@@ -1199,7 +1199,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 c = c.child(text("No messages yet. Say what you want done.").font(PROSE).color(t.muted).key("empty").px(16.0).wrap());
             }
             let split = window_w >= SPLIT_MIN_WIDTH;
-            let base = (m.version, s.ui_version, s.open_tools.len(), dark, s.folded.len(), split);
+            let base = (m.version, s.ui_version, s.open_tools.len(), dark, s.folded.len(), split, s.groups.tick.get());
             let mut section = None;
             for (i, r) in rows.iter().enumerate() {
                 if let Row::User { key, text: body, meta, .. } = r {
@@ -1868,11 +1868,17 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
         head = head.child(text(format!(" · {denied} denied")).font(META).color(t.muted));
     }
     let head = head.on_press(move |s: &mut State| s.toggle(&k2));
-    let mut c = col().w_full().px(16.0).py(6.0).child(head);
-    if open {
+    let shape = s.groups.observe(key, open, items.len(), animate);
+    let mut c = col().w_full().px(16.0).py(6.0).instant_changes().child(head);
+    if open || shape != crate::group_motion::Shape::Rest {
         // A running group keeps its last five members unless opened on purpose.
         let hidden = if running && !waiting && !s.toggled.contains(key) { items.len().saturating_sub(5) } else { 0 };
-        let mut list = col().w_full().ml(7.0).pl(14.0).mt(2.0).border_sides([0.0, 0.0, 0.0, 1.0], t.border.alpha(0.5));
+        let measure = key.to_owned();
+        let mut list = col().key("members").w_full().ml(7.0).pl(14.0).mt(2.0).border_sides([0.0, 0.0, 0.0, 1.0], t.border.alpha(0.5))
+            .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
+                s.groups.measured(&measure, h);
+                tx.live_only();
+            });
         if hidden > 0 { list = list.child(text(format!("… {hidden} earlier")).font(META).color(t.muted).key("earlier").pl(4.0)); }
         for item in &items[hidden..] {
             let el = match item {
@@ -1881,7 +1887,11 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
             };
             list = list.child(el.key(item.key().to_owned()));
         }
-        c = c.child(list);
+        c = match shape {
+            crate::group_motion::Shape::Rest => c.child(list),
+            // The clipped box carries the eased height; the list keeps its natural size inside it.
+            crate::group_motion::Shape::Height(h) => c.child(col().key("members-box").w_full().h(h.max(0.0)).clip_soft(0.0).child(list)),
+        };
     }
     c
 }
@@ -3399,6 +3409,98 @@ mod tests {
                     "{label}: the input text must stay on the input line");
             }
         }
+    }
+
+    thread_local! {
+        static GROUP: std::cell::RefCell<(usize, usize)> = const { std::cell::RefCell::new((0, 0)) };
+    }
+
+    fn group_runtime() -> rune::Runtime<State> {
+        let app = rune::App::new(rune::AppSpec::new("Test", (900.0, 400.0), || unreachable!(), |_, _| rune::el()));
+        let state = State::new(app.handle());
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            let (total, done) = GROUP.with(|g| *g.borrow());
+            let args: Vec<String> = (0..total).map(|i| format!(r#"{{"filePath":"/tmp/file{i}.rs"}}"#)).collect();
+            let items: Vec<Item> = (0..total).map(|i| Item::Tool(ToolItem {
+                key: format!("tool:{i}"), id: "x", name: "read", args: &args[i],
+                state: if i < done { ToolState::Done } else { ToolState::Running },
+                output: (i < done).then_some("a\nb\nc"), diff: None, media: &[], sidechain: None,
+                duration: None, fork_id: None, live: i >= done,
+            })).collect();
+            let t = crate::theme::tokens(false);
+            let k = crate::theme::kit(false);
+            let g = activity(s, "group", &items, done < total, false, "Working", None, 0, 900.0, k, &t);
+            let content = col().key("content").w_full().px(32.0)
+                .child(el().key("above").w_full().h(300.0))
+                .child(g.key("group-root"));
+            col().w(900.0).h(400.0).child(col().key("scroller").w_full().grow(1.0).min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(content))
+        };
+        rune::Runtime::new(state, render, (900.0, 400.0), rune::Env::new(false, 1.0))
+    }
+
+    fn frame_at(rt: &mut rune::Runtime<State>, clock: f64) -> (f32, f32) {
+        rt.update(|s, tx| { crate::group_motion::step(s, clock, tx); });
+        rt.frame(clock);
+        let by = |k: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.rect).unwrap();
+        (by("group-root")[1], by("group-root")[3])
+    }
+
+    /// Calls arriving and finishing in a running group, then the finished group closing, followed
+    /// by the bottom-pinned scroller: no frame moves more than 30 pt.
+    /// (Before the group animated, the finish collapsed 138 pt in one frame.)
+    #[test]
+    fn a_running_group_never_jumps_while_calls_arrive_and_finish() {
+        let mut rt = group_runtime();
+        rt.frame(0.0);
+        let mut clock = 0.0;
+        let mut last: Option<(f32, f32)> = None;
+        let mut worst: f32 = 0.0;
+        for (total, done) in [(1, 0), (2, 1), (3, 2), (4, 3), (5, 4), (6, 5), (7, 6), (8, 7), (8, 8)] {
+            GROUP.with(|g| *g.borrow_mut() = (total, done));
+            rt.update(|s, _| { s.ui_version += 1; });
+            for _ in 0..12 {
+                clock += 1.0 / 60.0;
+                let now = frame_at(&mut rt, clock);
+                if let Some(p) = last { let d = (now.0 - p.0).abs().max((now.1 - p.1).abs()); worst = worst.max(d); }
+                last = Some(now);
+            }
+        }
+        assert!(worst <= 30.0, "a frame moved the group by {worst} pt");
+    }
+
+    #[test]
+    fn expanding_and_collapsing_ease_over_150_ms_and_reduced_motion_snaps() {
+        let height_after = |rt: &mut rune::Runtime<State>, clock: &mut f64, frames: usize| {
+            let mut out = Vec::new();
+            for _ in 0..frames { *clock += 1.0 / 60.0; out.push(frame_at(rt, *clock).1); }
+            out
+        };
+        let mut rt = group_runtime();
+        GROUP.with(|g| *g.borrow_mut() = (4, 4));
+        rt.update(|s, _| { s.ui_version += 1; });
+        rt.frame(0.0);
+        let mut clock = 0.0;
+        height_after(&mut rt, &mut clock, 3);
+        rt.click("group:toggle");
+        let open = height_after(&mut rt, &mut clock, 14);
+        assert!(open[0] < 60.0 && open[4] > 60.0 && open.windows(2).all(|w| w[1] >= w[0]), "eases open: {open:?}");
+        assert_eq!(*open.last().unwrap(), 138.0);
+        assert_eq!(open[10], 138.0, "settled within about 150 ms: {open:?}");
+        rt.click("group:toggle");
+        let shut = height_after(&mut rt, &mut clock, 14);
+        assert!(shut.windows(2).all(|w| w[1] <= w[0]) && shut[3] > 40.0, "eases shut: {shut:?}");
+        assert_eq!(*shut.last().unwrap(), 40.0);
+
+        let mut rt = group_runtime();
+        rt.state.system_reduced_motion.set(true);
+        GROUP.with(|g| *g.borrow_mut() = (4, 4));
+        rt.update(|s, _| { s.ui_version += 1; });
+        rt.frame(0.0);
+        let mut clock = 0.0;
+        height_after(&mut rt, &mut clock, 3);
+        rt.click("group:toggle");
+        assert_eq!(height_after(&mut rt, &mut clock, 2), vec![138.0, 138.0], "reduced motion snaps open");
     }
 
     #[test]

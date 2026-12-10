@@ -87,6 +87,7 @@ pub mod option_gesture;
 mod option_web;
 #[cfg(target_arch = "wasm32")]
 mod web_shell;
+pub mod group_motion;
 pub mod ui;
 
 use rune::{App, AppSpec, Chrome};

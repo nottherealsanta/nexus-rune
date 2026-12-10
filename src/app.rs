@@ -181,6 +181,8 @@ pub struct State {
     pub toggled: HashSet<String>,
     /// Bumped by every open/close, so memoised rows rebuild.
     pub ui_version: u64,
+    /// Expand/collapse animation of activity groups: see `crate::group_motion`.
+    pub groups: crate::group_motion::Groups,
     /// Selected options and free-text drafts, keyed by request and question item.
     pub picks: HashMap<(String, String), Vec<String>>,
     pub answers: HashMap<(String, String), TextEdit>,
@@ -404,6 +406,7 @@ impl State {
             open_tools: HashSet::new(),
             toggled: HashSet::new(),
             ui_version: 0,
+            groups: Default::default(),
             picks: Default::default(),
             answers: HashMap::new(),
             answering: HashSet::new(),
@@ -584,6 +587,7 @@ pub fn start(s: &mut State) {
 pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
     let selected = s.model.selected();
+    let groups_moving = crate::group_motion::step(s, clock, tx);
     if let Some(m) = s.rail.get_mut("timeline") {
         if (m.first_spacer > 0.0 || m.content_h > m.view_h) && m.first_animation.as_ref().is_some_and(|(id, done)| !done && selected == Some(id.as_str()) && s.first_prompt_sessions.contains(id)) {
             let offset = m.offset();
@@ -680,7 +684,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // the once-a-second view rebuild; otherwise this would rebuild the whole timeline at rest.
         return minute || needs_second_redraw(s);
     }
-    dictation_changed || activity || rail_hover || usage_hover || alerts || splash || browser_live || browser_comment || videos
+    groups_moving || dictation_changed || activity || rail_hover || usage_hover || alerts || splash || browser_live || browser_comment || videos
 }
 
 fn needs_second_redraw(s: &State) -> bool {
