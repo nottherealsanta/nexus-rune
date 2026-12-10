@@ -1,0 +1,87 @@
+//! Web-only shell glue for the phone PWA: measure the software keyboard from `visualViewport`, keep the document
+//! from scrolling, and resync the event stream when the page comes back to the foreground.
+//!
+//! Rune's web host keeps a full-layout-viewport canvas and shifts it up when a focused field would sit under the
+//! keyboard. That shift moves the whole app (the conversation header included), so the phone shell needs the same
+//! keyboard height as padding instead: the composer then stays above the keyboard and Rune has nothing to shift.
+//! `visualViewport` is also where iOS hides the form accessory bar, so a standalone home-screen app adds it in
+//! `phone::keyboard_inset`.
+
+use rune::AppHandle;
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen(inline_js = r#"
+let installed = false;
+
+export function install(callback) {
+  if (installed) return;
+  installed = true;
+  let gap = 0;
+
+  const editableFocused = () => {
+    const el = document.activeElement;
+    return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable === true);
+  };
+
+  const read = () => {
+    const layoutH = Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 0;
+    const v = window.visualViewport;
+    let covered = 0;
+    if (v && layoutH > 0) {
+      const top = Number.isFinite(v.offsetTop) ? Math.max(0, v.offsetTop) : 0;
+      const h = Number.isFinite(v.height) && v.height > 0 ? v.height : layoutH;
+      covered = Math.max(0, layoutH - Math.min(layoutH, top + h));
+    }
+    // A standalone black-translucent PWA can report the status-bar gap as a small keyboard height at rest. Record
+    // it while no editable is focused and zero only that phantom reading, as NSH's mobile-viewport does.
+    if (!editableFocused() && covered >= 0 && covered < 120) gap = covered;
+    return { inset: covered <= gap ? 0 : covered, standalone: navigator.standalone === true };
+  };
+
+  const emit = (resume) => {
+    const { inset, standalone } = read();
+    callback(inset, standalone, !!resume);
+  };
+
+  const lock = () => {
+    if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
+    if (document.documentElement.scrollTop !== 0) document.documentElement.scrollTop = 0;
+    if (document.body && document.body.scrollTop !== 0) document.body.scrollTop = 0;
+  };
+
+  const update = () => { lock(); emit(false); };
+
+  // iOS scrolls a focused (even hidden) field into view; keep the document at the origin so the fixed canvas
+  // cannot be pushed up with it.
+  document.addEventListener('focusin', update, true);
+  document.addEventListener('focusout', update, true);
+  window.addEventListener('resize', update, { passive: true });
+  window.visualViewport?.addEventListener('resize', update, { passive: true });
+  window.visualViewport?.addEventListener('scroll', update, { passive: true });
+  window.addEventListener('scroll', lock, { passive: true });
+  // A resumed PWA owns a stale stream and may sit in a backoff sleep: ask the supervisor to snapshot at once.
+  window.addEventListener('pageshow', () => { lock(); emit(true); });
+  window.addEventListener('online', () => { lock(); emit(true); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { lock(); emit(true); } });
+
+  update();
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(js_name = install)]
+    fn js_install(callback: &js_sys::Function);
+}
+
+pub fn install(handle: AppHandle<crate::app::State>) {
+    let callback = Closure::<dyn FnMut(f32, bool, bool)>::new(move |inset: f32, standalone: bool, resume: bool| {
+        if resume { crate::net::resume(); }
+        handle.update_if(move |s: &mut crate::app::State, _tx: &mut rune::Tx| {
+            if s.phone.web_keyboard == inset && s.phone.ios_standalone == standalone { return false; }
+            s.phone.web_keyboard = inset;
+            s.phone.ios_standalone = standalone;
+            true
+        });
+    });
+    js_install(callback.as_ref().unchecked_ref());
+    callback.forget();
+}

@@ -84,6 +84,8 @@ pub mod voice;
 pub mod option_gesture;
 #[cfg(target_arch = "wasm32")]
 mod option_web;
+#[cfg(target_arch = "wasm32")]
+mod web_shell;
 pub mod ui;
 
 use rune::{App, AppSpec, Chrome};
@@ -118,6 +120,8 @@ pub fn start() {
     paste_web::install(handle.clone());
     #[cfg(target_arch = "wasm32")]
     option_web::install(handle.clone());
+    #[cfg(target_arch = "wasm32")]
+    web_shell::install(handle.clone());
     let init = handle.clone();
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     let frame_handle = handle.clone();

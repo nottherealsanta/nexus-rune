@@ -85,6 +85,17 @@ static OVERRIDE: std::sync::Mutex<Option<(String, Option<String>)>> = std::sync:
 static WEB_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// Set when a Connect changes the address, so the event stream drops and reconnects to the new Core.
 static RECONNECT: AtomicBool = AtomicBool::new(false);
+/// Web only: the page came back to the foreground. Skip the remaining backoff and take a fresh snapshot.
+#[cfg(target_arch = "wasm32")]
+static RESUME: AtomicBool = AtomicBool::new(false);
+
+/// Web only: a resumed page (`visibilitychange`, `pageshow`, `online`) drops the stream so the supervisor
+/// reconnects and snapshots immediately instead of waiting out its backoff sleep.
+#[cfg(target_arch = "wasm32")]
+pub fn resume() {
+    RESUME.store(true, Ordering::SeqCst);
+    RECONNECT.store(true, Ordering::SeqCst);
+}
 
 fn trimmed(url: &str) -> String { url.trim().trim_end_matches('/').to_owned() }
 
@@ -374,6 +385,14 @@ mod imp {
         });
     }
 
+    /// A media URL the platform player can open, with Core's auth as request headers (never in the URL).
+    pub fn media_url(path: &str) -> Result<(String, Vec<(String, String)>), String> {
+        let d = daemon()?;
+        let mut headers = Vec::new();
+        if let Some(token) = d.token.filter(|t| !t.is_empty()) { headers.push(("authorization".to_owned(), format!("Bearer {token}"))); }
+        Ok((format!("{}{}", d.url, path), headers))
+    }
+
     pub fn call<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, done: Done<S>) {
         call_keyed(h, method, path, body, None, done)
     }
@@ -645,6 +664,17 @@ mod imp {
         let _ = JsFuture::from(p).await;
     }
 
+    /// A backoff sleep a `visibilitychange` resume can cut short; the loop then consumes both flags and snapshots.
+    async fn sleep_unless_resumed(secs: f64) {
+        let deadline = js_sys::Date::now() + secs * 1000.0;
+        loop {
+            if RESUME.load(Ordering::SeqCst) { return; }
+            let left = deadline - js_sys::Date::now();
+            if left <= 0.0 { return; }
+            sleep((left / 1000.0).min(0.05)).await;
+        }
+    }
+
     async fn fetch(method: &str, path: &str, body: Option<&Value>, accept: &str) -> Result<web_sys::Response, String> { fetch_keyed(method, path, body, accept, None).await }
 
     /// A path on the current Core: same-origin normally, the address a PWA Connect screen saved otherwise.
@@ -729,6 +759,14 @@ mod imp {
             }.await;
             h.update(move |s, tx| done(s, r, tx));
         });
+    }
+
+    /// A media URL the browser can play. It is same-origin through the host proxy, which adds Core's token;
+    /// HTML media elements cannot send custom headers, so none are returned.
+    pub fn media_url(path: &str) -> Result<(String, Vec<(String, String)>), String> {
+        let base = WEB_BASE.lock().ok().and_then(|b| b.clone()).or_else(web_origin)
+            .ok_or_else(|| "no browser origin for video".to_owned())?;
+        Ok((format!("{base}{path}"), Vec::new()))
     }
 
     /// The page's own WebSocket URL (or the PWA Connect address); the host proxies `/api/*` and adds Core's token.
@@ -878,6 +916,7 @@ mod imp {
             send(SyncMsg::Connecting);
             loop {
                 let r: Result<(), String> = async {
+                    if RESUME.swap(false, Ordering::SeqCst) { cursor = None; failures = 0; }
                     if RECONNECT.swap(false, Ordering::SeqCst) { cursor = None; }
                     let info = request("GET", "/api/info", None).await?;
                     let now = info.get("pid").and_then(Value::as_i64);
@@ -950,7 +989,7 @@ mod imp {
                             SyncMsg::Offline(e)
                         };
                         send(msg);
-                        sleep(wait).await;
+                        sleep_unless_resumed(wait).await;
                     }
                 }
             }
@@ -958,7 +997,7 @@ mod imp {
     }
 }
 
-pub use imp::{after, call, call_binary, call_bytes, call_detailed_plain, call_keyed, call_raw, call_raw_detailed, open_post_stream, open_stream, socket_url, start_sync};
+pub use imp::{after, call, call_binary, call_bytes, call_detailed_plain, call_keyed, call_raw, call_raw_detailed, media_url, open_post_stream, open_stream, socket_url, start_sync};
 
 /// What a long-lived GET (a terminal's SSE stream) reports: opened, a chunk of its body, ended (with why).
 pub enum StreamMsg {

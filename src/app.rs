@@ -602,6 +602,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::compose::refresh_mention(s);
     crate::panes::poll_watch(s);
     crate::timeline_images::poll(s);
+    let videos = crate::editor::poll_videos(s, clock, tx);
     crate::resources::poll(s);
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     let browser_live = {
@@ -660,7 +661,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // the once-a-second view rebuild; otherwise this would rebuild the whole timeline at rest.
         return minute || needs_second_redraw(s);
     }
-    dictation_changed || activity || rail_hover || usage_hover || alerts || splash || browser_live || browser_comment
+    dictation_changed || activity || rail_hover || usage_hover || alerts || splash || browser_live || browser_comment || videos
 }
 
 fn needs_second_redraw(s: &State) -> bool {
@@ -1505,6 +1506,12 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
         || s.btw.is_some() || s.automations.open
         || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.manager_ui.context.is_some();
+    // A video file tab owns bare Space when no control has focus. The manifest's Space bindings are scoped to
+    // a focused turn or Manager card, so a file tab does not collide with them.
+    let space = matches!(&ev.key, Key::Text(t) if t == " ") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift;
+    // The video stage is the tab's own focus target; a focused button or slider keeps Space for itself.
+    let video_focus = tx.focused().is_none() || matches!(tx.focused(), Some(k) if k == "video-stage" || k == "video-surface");
+    if !modal && space && video_focus && !tx.text_focused() && crate::editor::toggle_active_video(s) { return true; }
     if !modal && tx.focused().is_none() && !tx.text_focused() && crate::commands::dispatch_context_key(s, "timeline", ev, tx) { return true; }
     crate::commands::dispatch_key(s, ev, tx)
 }

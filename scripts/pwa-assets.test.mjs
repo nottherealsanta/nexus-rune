@@ -46,6 +46,16 @@ test("the worker precaches a shell versioned by its own bytes", () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test("the page pins the document and resets any focus scroll", () => {
+  const { dir, html } = build();
+  assert.match(html, /html,body\{position:fixed;inset:0/);
+  assert.match(html, /overscroll-behavior:none/);
+  assert.match(html, /addEventListener\("focusin",lock/);
+  assert.match(html, /visualViewport\.addEventListener\("scroll",lock/);
+  assert.match(html, /window\.scrollTo\(0,0\)/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test("the page carries the PWA marker, manifest link and standalone meta", () => {
   const { dir, html } = build();
   assert.match(html, /window\.__NEXUS_PWA__\s*=\s*true/);

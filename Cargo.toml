@@ -23,7 +23,7 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273
 serde = { version = "1", features = ["derive"] }
 nexus-recorder-spool = { git = "https://github.com/nottherealsanta/nexus-recorder-spool", rev = "17c5dd6d90dd60fadf310e288049ea895b4172db" }
 serde_json = "1"
-nexus-interface = { git = "https://github.com/nottherealsanta/nexus-interface", rev = "99971f32104b0ffefac64b5802c365fda2c5c869" }
+nexus-interface = { git = "https://github.com/nottherealsanta/nexus-interface", rev = "38af91ade71a0d0151e6625387c33bc0c12539f7" }
 nexus-annotate = { git = "https://github.com/nottherealsanta/nexus-annotate", rev = "3a0d727f50d8a264504dcc72aa597647786297f5" }
 nexus-vt = { git = "https://github.com/nottherealsanta/nexus-vt", rev = "86e71f403a0f2433e54d2983e93a847a372eb78a" }
 toml = { version = "0.8", default-features = false, features = ["parse"] }

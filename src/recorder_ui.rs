@@ -378,11 +378,6 @@ impl View {
 
 fn txt(key: &str) -> String { ui_text(key, &[]) }
 fn txtf(key: &str, args: &[(&str, String)]) -> String { ui_text(key, args) }
-fn library_text(key: &str, fallback: &str) -> String {
-    let value = txt(key);
-    if value == key { fallback.to_owned() } else { value }
-}
-
 pub fn format_elapsed(samples: u64) -> String {
     let seconds = samples / SAMPLE_RATE;
     let hours = seconds / 3600;
@@ -1308,7 +1303,7 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
         let fraction = if duration > 0 { pos as f64 / duration as f64 } else { 0.0 };
         let active = active_segment(&s.recorder.detail_transcript, pos);
         page = page.child(row().gap(12.0).center_y()
-            .child(el().key("recorder-back").role("button").label(library_text("recorder.library.back", "Back")).on_press_tx(|s: &mut State, tx: &mut Tx| {
+            .child(el().key("recorder-back").role("button").label(txt("recorder.library.back")).on_press_tx(|s: &mut State, tx: &mut Tx| {
                 recorder::command(s, "recorder.back", tx); s.model.bump();
             }).child(text("←").font(BASE).color(t.text)))
             .child(text(name).font(k.ty.ui_medium.lh(16.0)).color(t.text)));
@@ -1317,19 +1312,19 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
                 let sample = (s.recorder.player.duration_samples() as f64 * progress) as u64;
                 detail_seek(s, sample, tx);
             }).w_full().h(32.0));
-        let label = if player.is_playing() { library_text("recorder.detail.pause", "Pause") } else { library_text("recorder.detail.play", "Play") };
+        let label = if player.is_playing() { txt("recorder.detail.pause") } else { txt("recorder.detail.play") };
         let enabled = player.is_loaded();
         let mut playback = row().w_full().gap(12.0).center_y()
             .child(el().key("recorder-detail-play").w(32.0).h(32.0).radius(16.0).fill(t.raised).hover_fill(t.row_selected).center().role("button").label(label).focusable(enabled).press_on_return().tab_always(enabled)
                 .on_press(|s: &mut State| { if s.recorder.player.is_loaded() { s.recorder.player.toggle(); s.model.bump(); } })
                 .child(text(if player.is_playing() { "❚❚" } else { "▶" }).font(BASE).color(if enabled { t.text } else { t.muted })))
             .child(text(format!("{} / {}", playback_time(player.position_seconds() as u64), playback_time(player.duration_seconds() as u64))).font(META).color(t.secondary));
-        if player.loading() { playback = playback.child(text(library_text("recorder.detail.loading", "Loading audio…")).font(META).color(t.muted)); }
+        if player.loading() { playback = playback.child(text(txt("recorder.detail.loading")).font(META).color(t.muted)); }
         else if let Some(error) = player.error() { playback = playback.child(text(error).font(META).color(t.muted).wrap()); }
         page = page.child(playback);
         let mut transcript = col().w_full().gap(4.0);
         if s.recorder.detail_transcript.is_empty() {
-            transcript = transcript.child(text(library_text("recorder.detail.empty", "No transcript yet.")).font(BASE).color(t.muted));
+            transcript = transcript.child(text(txt("recorder.detail.empty")).font(BASE).color(t.muted));
         }
         for (i, segment) in s.recorder.detail_transcript.iter().enumerate() {
             let sample = segment.start;
@@ -1349,7 +1344,7 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
     let Some(recent) = &v.recent else { return page };
     if let Some(empty) = &recent.empty {
         let _ = empty;
-        page = page.child(text(library_text("recorder.library.empty", "No recordings yet.")).font(BASE).color(t.secondary).wrap().key("recorder-recent-empty"));
+        page = page.child(text(txt("recorder.library.empty")).font(BASE).color(t.secondary).wrap().key("recorder-recent-empty"));
     }
     if s.recorder.recoverable {
         page = page.child(crate::dialog_footer::button(txt("recorder.action.recover"), ButtonVariant::Neutral)
@@ -1432,7 +1427,7 @@ fn menu_popup(s: &State, v: &View, t: &Tokens, width: f32, layer: &mut Vec<El>) 
     let Some((i, item)) = v.recent.as_ref().and_then(|r| r.rows.iter().enumerate().find(|(_, row)| row.id == id)) else { return };
             let label = recording_title(&item.recording);
             let mut menu = col().w(220.0).padding(4.0).fill(t.raised).border(1.0, t.border).key(format!("recorder-menu-{i}"));
-            for (action, caption) in [("copy", txt("recorder.action.copy_transcript")), ("rename", library_text("recorder.library.rename", "Rename")), ("audio", library_text("recorder.library.export_audio", "Export audio")), ("transcript", library_text("recorder.library.export_transcript", "Export transcript"))] {
+            for (action, caption) in [("copy", txt("recorder.action.copy_transcript")), ("rename", txt("recorder.library.rename")), ("audio", txt("recorder.library.export_audio")), ("transcript", txt("recorder.library.export_transcript"))] {
                 if cfg!(target_os = "ios") && matches!(action, "audio" | "transcript") { continue; }
                 let id = id.to_owned();
                 let title = label.clone();
@@ -1529,15 +1524,15 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
             col().w_full().center().gap(6.0).pb(16.0)
                 .child(el().key("recorder-start").w(64.0).h(64.0).radius(32.0).fill(crate::theme::tokens(false).error).border(2.0, crate::theme::tokens(false).error).center()
                     .hover_fill(crate::theme::tokens(false).error)
-                    .role("button").label(library_text("recorder.library.new", "New recording")).focusable(true).press_on_return().tab_always(true)
+                    .role("button").label(txt("recorder.library.new")).focusable(true).press_on_return().tab_always(true)
                     .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "recorder.start", tx); })
                     .child(el().w(26.0).h(26.0).radius(13.0).fill(rune::Color::WHITE)))
-                .child(text(library_text("recorder.library.new", "New recording")).font(META).color(t.text))
+                .child(text(txt("recorder.library.new")).font(META).color(t.text))
         }
     } else { crate::dialog_footer::bar(t, Some(&v.hint), actions) };
     let detail = v.state.page == Page::Recent && s.recorder.ui.selected_detail.is_some();
     if detail { body = body.pt(16.0); }
-    Dialog::new("recorder-modal", if v.state.page == Page::Recent { library_text("recorder.library.title", "Recordings") } else { txt("recorder.title") }).open(s.recorder.open).width(740.0).fit()
+    Dialog::new("recorder-modal", if v.state.page == Page::Recent { txt("recorder.library.title") } else { txt("recorder.title") }).open(s.recorder.open).width(740.0).fit()
         .header(!detail)
         .close_button(false).click_outside(false)
         .on_close(|s: &mut State| {

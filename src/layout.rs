@@ -541,6 +541,7 @@ pub fn zone_at(x: f32, y: f32, w: f32, h: f32) -> Zone {
 pub enum FileDoc {
     Text(String),
     Image(ImageDoc),
+    Video(VideoDoc),
     Info(FileInfo),
     Error(String),
 }
@@ -552,6 +553,17 @@ pub struct ImageDoc {
     pub mime: Option<String>,
     pub size: Option<u64>,
     pub error: Option<String>,
+}
+
+/// An in-app video player over Core's raw file route. Dropping the last handle stops playback.
+#[derive(Clone)]
+pub struct VideoDoc {
+    pub player: rune::Player,
+    pub info: FileInfo,
+    pub muted: bool,
+    /// The last state and poll tick the controls were drawn for, so `poll` wakes the view while it changes.
+    pub last_state: rune::PlayerState,
+    pub last_tick: f64,
 }
 
 /// Why Core's text route answered 415: the MIME type, byte size and whether it is binary or over the limit.
@@ -805,6 +817,10 @@ pub fn load_file(s: &mut State, mut file: FileRef) {
     let project = file.project.clone();
     let generation = crate::layout_store::generation(s);
     let key = file.id();
+    if crate::editor::is_video(&file.path) {
+        crate::editor::load_video(s, file, generation);
+        return;
+    }
     if crate::editor::is_image(&file.path) {
         s.docs.files.insert(key, FileDoc::Image(ImageDoc { image: None, mime: crate::editor::mime_for(&file.path), size: None, error: None }));
         crate::editor::load_image(s, file, generation);

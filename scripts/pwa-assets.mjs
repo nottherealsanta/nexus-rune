@@ -154,6 +154,12 @@ self.addEventListener("notificationclick", (event) => {
 fs.writeFileSync(path.join(appDir, "sw.js"), sw);
 
 let html = fs.readFileSync(path.join(appDir, "index.html"), "utf8");
+// A home-screen PWA focuses a hidden 1 px field to open the keyboard; iOS then scrolls the document to reveal it
+// even with `overflow:hidden`, sliding the fixed canvas (and the conversation header) off screen. Pin the document
+// to the origin and put it back after every focus/viewport settle. The app itself keeps the layout viewport and
+// pads the phone shell for the keyboard (see `src/web_shell.rs`).
+const shellLock = `<style data-nexus-pwa-shell>html,body{position:fixed;inset:0;width:100%;height:100%;margin:0;overflow:hidden;overscroll-behavior:none;touch-action:none}</style>
+<script data-nexus-pwa-shell>(function(){var lock=function(){if(window.scrollX!==0||window.scrollY!==0)window.scrollTo(0,0);if(document.documentElement.scrollTop!==0)document.documentElement.scrollTop=0;if(document.body&&document.body.scrollTop!==0)document.body.scrollTop=0};document.addEventListener("focusin",lock,true);window.addEventListener("scroll",lock,{passive:true});window.addEventListener("resize",lock,{passive:true});if(window.visualViewport){window.visualViewport.addEventListener("scroll",lock,{passive:true});window.visualViewport.addEventListener("resize",lock,{passive:true})}window.addEventListener("pageshow",lock);lock()})()</script>`;
 const head = [
   `<link rel="manifest" href="manifest.webmanifest">`,
   `<link rel="apple-touch-icon" href="icons/pwa-180.png">`,
@@ -166,7 +172,7 @@ const head = [
   `<meta name="apple-mobile-web-app-title" content="Nexus">`,
   `<script>window.__NEXUS_PWA__=true;if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js",{scope:"/"}).catch(()=>{})</script>`,
 ].join("\n");
-html = html.replace(/<title>[^<]*<\/title>/, `<title>Nexus</title>\n${head}`);
+html = html.replace(/<title>[^<]*<\/title>/, `<title>Nexus</title>\n${head}\n${html.includes("data-nexus-pwa-shell") ? "" : shellLock}`);
 fs.writeFileSync(path.join(appDir, "index.html"), html);
 
 console.log(`pwa-assets: manifest.webmanifest, sw.js and icons written to ${appDir}`);
