@@ -189,7 +189,7 @@ fn dialogs_enter_with_scale(layer: &mut Vec<El>, reduced: bool) {
 
 fn glyph(i: &'static Icon, size: f32, c: rune::Color) -> El { icon(i, size).color(c) }
 
-fn dots_full(size: f32, ink: rune::Color) -> El {
+pub(crate) fn dots_full(size: f32, ink: rune::Color) -> El {
     let u = size / 16.0;
     let side = 2.0 * u;
     let mut e = el().size(size, size).pixel_snap(false);

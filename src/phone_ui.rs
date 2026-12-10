@@ -13,16 +13,16 @@ use crate::model::{Approval, Question};
 use crate::phone::{self, Page, Tone};
 use crate::rows::{self, ChildState, Row};
 use crate::theme::{Tokens, agent_color, composer_kit, kit, prose, tokens};
-use crate::ui::{META, MONO};
+use crate::ui::{BASE, META, MONO};
 
-const DISPLAY: TextStyle = TextStyle::new(28.0, 500.0).lh(34.0);
-const TITLE: TextStyle = TextStyle::new(17.0, 500.0).lh(22.0);
-const BODY: TextStyle = TextStyle::new(16.0, 400.0).lh(22.0);
-const LABEL: TextStyle = TextStyle::new(16.0, 500.0).lh(22.0);
-const SECONDARY: TextStyle = TextStyle::new(14.0, 400.0).lh(19.0);
-const SECTION: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
+const DISPLAY: TextStyle = TextStyle::new(20.0, 500.0).lh(26.0);
+const TITLE: TextStyle = TextStyle::new(16.0, 500.0).lh(21.0);
+const BODY: TextStyle = TextStyle::new(15.0, 400.0).lh(21.0);
+const LABEL: TextStyle = TextStyle::new(15.0, 500.0).lh(21.0);
+const SECONDARY: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0);
+const SECTION: TextStyle = TextStyle::new(11.0, 500.0).lh(15.0);
 const NOTE: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0).features("'tnum' 1");
-const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(23.0);
+const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
 const TAB: TextStyle = TextStyle::new(11.0, 500.0).lh(13.0);
 const TARGET: f32 = 44.0;
 
@@ -106,9 +106,6 @@ fn icon_target(i: &'static Icon, label: &str, size: f32, t: &Tokens) -> El {
         .child(glyph(i, size, t.text))
 }
 
-/// A round status badge: a tinted disc with a glyph (or a spinner while running).
-fn badge(c: El, tone: rune::Color) -> El { el().size(20.0, 20.0).radius(10.0).center().fill(tone.alpha(0.16)).child(c) }
-
 fn project_dot(t: &Tokens, id: &str) -> rune::Color {
     let h = id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
     [t.accent, t.info, t.success, t.warning, t.violet][(h % 5) as usize]
@@ -164,7 +161,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         .child(text(proj_name).font(s_secondary()).color(t.secondary).truncate().shrink().min_w(0.0))
         .child(glyph(&ic::CHEVRON_DOWN, 13.0, t.secondary))
         .on_press(|s: &mut State| s.phone.project_menu = !s.phone.project_menu);
-    let search = row().key("search").w_full().h(40.0).px(12.0).gap(8.0).center_y().radius(10.0).fill(t.raised)
+    let search = row().key("search").w_full().h(40.0).px(12.0).gap(8.0).center_y().radius(8.0).fill(t.raised)
         .child(glyph(&ic::SEARCH, 16.0, t.muted))
         .child(TextInput::new(&s.phone.query).plain().placeholder("Search").label("Search sessions").text_style(BODY)
             .on_edit(|s: &mut State| &mut s.phone.query).build(k).key("search-input").grow(1.0).shrink().min_w(0.0));
@@ -199,15 +196,14 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
             .child(text(title).font(s_title()).color(t.text)).child(text(body).font(s_secondary()).color(t.muted).wrap()));
     }
     for g in &groups {
-        list = list.child(row().key(format!("h-{}", g.id)).w_full().px(20.0).pt(24.0).pb(8.0).gap(8.0).center_y()
+        list = list.child(row().key(format!("h-{}", g.id)).w_full().px(12.0).pt(24.0).pb(4.0).gap(8.0).center_y()
             .label(format!("{}, {}", g.title, g.items.len()))
             .child(text(g.title.to_uppercase()).font(s_section()).color(t.muted))
             .child(text(g.items.len().to_string()).font(wt(NOTE, 500.0)).color(t.muted)));
-        let mut card = col().key(format!("c-{}", g.id)).w_full().radius(10.0).clip_rounded(10.0).fill(t.panel);
-        for (i, id) in g.items.iter().enumerate() {
-            card = card.child(session_row(s, id, i + 1 < g.items.len(), k, t));
-        }
-        list = list.child(col().w_full().px(16.0).child(card));
+        // Flat rows, not cards: the desktop session list's shape.
+        let mut rows = col().key(format!("c-{}", g.id)).w_full();
+        for id in &g.items { rows = rows.child(session_row(s, id, k, t)); }
+        list = list.child(rows);
     }
     let mut body = col().w_full().grow(1.0).min_h(0.0);
     if s.now < s.phone.refreshing_until {
@@ -233,7 +229,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         .child(body)
 }
 
-fn session_row(s: &State, id: &str, divider: bool, k: &Kit, t: &Tokens) -> El {
+fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     let m = &s.model;
     let Some(ses) = m.sessions.get(id) else { return el().key(id.to_owned()) };
     let waiting = m.attention(id);
@@ -241,53 +237,62 @@ fn session_row(s: &State, id: &str, divider: bool, k: &Kit, t: &Tokens) -> El {
     let ask = if waiting { phone::pending_approval(s, id) } else { None };
     let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
     let kids = phone::tree(s, id).len() - 1;
-    let running_kids = phone::tree(s, id).iter().skip(1).filter(|c| m.busy(c)).count();
-    let sub = phone::subagents_text(kids, running_kids);
+    let branch = s.branch_of(&ses.project_id, &ses.directory).map(|b| format!("⌥ {b}"));
     let project = if s.phone.all_projects { m.projects.get(&ses.project_id).map(|p| p.name.clone()).unwrap_or_default() } else { String::new() };
+    let idle_detail = if s.phone.all_projects && !project.is_empty() {
+        branch.as_ref().map_or(project.clone(), |b| format!("{project} · {b}"))
+    } else { branch.clone().unwrap_or_default() };
     let state_line = if waiting {
         match ask { Some(a) => format!("Wants to run {}", a.tool), None => "Needs your input".to_owned() }
-    } else if busy { "Working".to_owned() } else { project };
-    let state_color = if waiting { t.warning } else if busy { t.info } else { t.secondary };
-    let (state_line_empty, sub_empty) = (state_line.is_empty(), sub.is_empty());
-    let mut line2 = row().w_full().gap(6.0).center_y();
-    if !state_line.is_empty() { line2 = line2.child(text(state_line).font(s_secondary()).color(state_color).truncate().shrink().min_w(0.0)); }
-    if !sub.is_empty() {
-        line2 = line2.child(text(if waiting || busy { format!("· {sub}") } else { sub }).font(s_secondary()).color(t.secondary).truncate().shrink().min_w(0.0).key("subagents"));
-    }
+    } else if busy { "Working".to_owned() } else { idle_detail };
+    let state_color = if waiting { t.warning } else if busy { t.info } else { t.muted };
     // The same row marks and precedence as the desktop sidebar: waiting, running, failed, finished unread.
     let mark = format!("row-status-{id}");
     let lead = if waiting { text("◆").font(s_body()).color(t.warning).key(mark) }
         else if busy { Spinner::new().size(12.0).color(t.info).build(k).key(mark) }
         else if m.failed.contains(id) { text("●").font(s_body()).color(t.error).key(mark) }
         else if m.unread.contains(id) { text("●").font(s_body()).color(t.info).key(mark) }
-        else { el().size(8.0, 8.0).radius(4.0).fill(project_dot(t, &ses.project_id)).key(mark) };
+        else { glyph(&ic::SESSIONS, 14.0, t.muted).key(mark) };
     let oid = id.to_owned();
     let state = if waiting { "needs your input" } else if m.failed.contains(id) { "failed" }
         else if busy { "running" } else if m.unread.contains(id) { "finished" } else { "idle" };
-    let header = row().key("open").w_full().min_h(TARGET).gap(12.0).items_start().role("button").label(format!("{title}, {state}"))
-        .child(el().w(16.0).h(22.0).center().child(lead))
+    // Line two is the desktop row's detail line: state or branch, the time at the end, then the child count.
+    let mut line2 = row().w_full().min_h(20.0).pl(22.0).gap(4.0).center_y();
+    if !state_line.is_empty() {
+        line2 = line2.child(text(state_line).font(s_note()).color(state_color).truncate().shrink().min_w(0.0));
+    }
+    if (waiting || busy) && branch.is_some() {
+        line2 = line2.child(text("·").font(s_note()).color(t.muted))
+            .child(text(branch.unwrap()).font(s_note()).color(t.muted).truncate().shrink().min_w(0.0));
+    }
+    line2 = line2.child(el().grow(1.0))
+        .child(text(fmt::rel_time(ses.updated, s.now)).font(s_note()).color(t.muted));
+    if kids > 0 {
+        line2 = line2.child(text(format!("· {kids}")).font(s_note()).color(t.muted))
+            .child(glyph(&ic::SESSION, 12.0, t.muted)).key("subagents");
+    }
+    let header = row().key("open").w_full().min_h(TARGET).gap(8.0).center_y().role("button").label(format!("{title}, {state}"))
+        .child(el().w(16.0).center().child(lead))
         .child(col().grow(1.0).shrink().min_w(0.0)
-            .child(row().w_full().min_h(22.0).gap(8.0).center_y()
-                .child(text(title.clone()).font(if waiting || busy { wt(LABEL, 500.0) } else { s_label() }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
-                .child(text(fmt::rel_time(ses.updated, s.now)).font(s_note()).color(t.muted)))
-            .child(if state_line_empty && sub_empty { el() } else { line2.min_h(20.0) }))
+            .child(row().w_full().min_h(22.0).center_y()
+                .child(text(title.clone()).font(s_label()).color(t.text).truncate().grow(1.0).shrink().min_w(0.0)))
+            .child(line2))
         .on_press(move |s: &mut State| phone::open(s, oid.clone()))
         .on_secondary_press({ let mid = id.to_owned(); move |s: &mut State, _, _: &mut Tx| crate::row_menu::open_session(s, mid.clone(), (0.0, 0.0)) });
-    let mut r = col().key(id.to_owned()).w_full().px(16.0).py(8.0).child(header);
+    let mut r = col().key(id.to_owned()).w_full().px(12.0).py(4.0).child(header);
     if let Some(a) = ask {
         let open_id = id.to_owned();
         let a2 = a.clone();
-        r = r.child(text(phone::compact_approval(a)).font(sz(MONO, 13.0)).color(t.secondary).truncate().pl(28.0).pt(2.0).key("ask"))
-            .child(row().w_full().gap(8.0).pt(10.0).pb(2.0).pl(28.0)
-                .child(el().key("open-btn").grow(1.0).h(TARGET).radius(10.0).center().fill(t.raised).role("button").label(format!("Open {title}"))
+        r = r.child(text(phone::compact_approval(a)).font(sz(MONO, 13.0)).color(t.secondary).truncate().pl(24.0).pt(2.0).key("ask"))
+            .child(row().w_full().gap(8.0).pt(8.0).pb(4.0).pl(24.0)
+                .child(el().key("open-btn").grow(1.0).h(TARGET).radius(8.0).center().fill(t.raised).role("button").label(format!("Open {title}"))
                     .child(text("Open").font(s_label()).color(t.text))
                     .on_press(move |s: &mut State| phone::open(s, open_id.clone())))
-                .child(el().key("allow-btn").grow(1.0).h(TARGET).radius(10.0).center().fill(t.text).role("button")
+                .child(el().key("allow-btn").grow(1.0).h(TARGET).radius(8.0).center().fill(t.text).role("button")
                     .label(format!("Allow once: {}", phone::compact_approval(a)))
                     .child(text("Allow once").font(wt(LABEL, 500.0)).color(t.canvas))
                     .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", None))));
     }
-    if divider { r = r.border_sides([0.0, 0.0, 1.0, 0.0], t.border); }
     r
 }
 
@@ -479,7 +484,7 @@ fn conversation_page(s: &State, k: &Kit, t: &Tokens, dark: bool, top: f32, w: f3
     col().key("conversation").w_full().h_full()
         .child(conversation_header(s, k, t, top))
         .child(timeline(s, k, t, dark, w))
-        .child(dock(s, k, t, dark))
+        .child(dock(s, k, t, dark, w))
 }
 
 fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
@@ -546,9 +551,9 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
                 any = true;
                 let live = if r.live() { m.stream_version } else { 0 };
                 let element = if let Row::Text { text, live, .. } = r {
-                    memo(format!("prow:{}", r.key()), (text.to_string(), *live, s.ui_version, dark), || row_view(s, r, waiting, k, t, dark, w))
+                    memo(format!("prow:{}", r.key()), (text.to_string(), *live, s.ui_version, dark), || row_view(s, r, waiting, k, t, dark))
                 } else {
-                    memo(format!("prow:{}", r.key()), (base, live), || row_view(s, r, waiting, k, t, dark, w))
+                    memo(format!("prow:{}", r.key()), (base, live), || row_view(s, r, waiting, k, t, dark))
                 };
                 c = c.child(element.key(r.key().to_owned()));
             }
@@ -556,7 +561,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
             for pending in s.pending_rows.get(&v.session_id).into_iter().flatten() {
                 any = true;
                 let row = rows::pending_row(pending);
-                let element = memo(format!("prow:{}", pending.key), (base, 0u64), || row_view(s, &row, waiting, k, t, dark, w));
+                let element = memo(format!("prow:{}", pending.key), (base, 0u64), || row_view(s, &row, waiting, k, t, dark));
                 c = c.child(element.key(pending.key.clone()));
             }
             if !any && v.error.is_none() {
@@ -608,18 +613,21 @@ fn empty_state(s: &State, t: &Tokens) -> El {
     col().w_full().pt(80.0).gap(6.0).child(text(title).font(s_title()).color(t.text).wrap()).child(text(hint).font(s_secondary()).color(t.muted).wrap())
 }
 
-fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
+fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool) -> El {
     match r {
         Row::User { text: body, inline, images, .. } => {
-            let mut content = col().gap(6.0).max_w((w * 0.84).max(200.0));
+            // The desktop user band: full width, a left rule, no bubble.
+            let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
             if !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
             if inline.iter().any(|part| part.paste) {
                 content = content.child(crate::ui::paste_text(inline, s_prose(), t));
             } else if !body.is_empty() { content = content.child(text(body.clone()).font(s_prose()).color(t.text).wrap().selectable(true)); }
-            row().w_full().pt(10.0).justify_end().child(el().px(14.0).py(10.0).radius(16.0).fill(t.raised).child(content))
+            col().w_full().pt(10.0).child(row().key("user-band").w_full().fill(t.band)
+                .child(el().w(2.0).self_stretch().fill(t.border_strong))
+                .child(row().grow(1.0).min_w(0.0).pl(14.0).pr(16.0).py(10.0).child(content)))
         }
         Row::Pending { text: body, inline, images, note, .. } => {
-            let mut content = col().gap(6.0).max_w((w * 0.84).max(200.0));
+            let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
             if !images.is_empty() {
                 content = content.child(el().opacity(0.6).child(crate::timeline_images::thumbnails(s, images, t)));
             }
@@ -629,7 +637,9 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
                 content = content.child(text(body.clone()).font(s_prose()).color(t.muted).wrap().selectable(true));
             }
             content = content.child(text(note.clone()).font(s_note()).color(t.faint));
-            row().w_full().pt(10.0).justify_end().child(el().px(14.0).py(10.0).radius(16.0).fill(t.raised).child(content))
+            col().w_full().pt(10.0).child(row().w_full().fill(t.band)
+                .child(el().w(2.0).self_stretch().fill(t.border))
+                .child(row().grow(1.0).min_w(0.0).pl(14.0).pr(16.0).py(10.0).child(content)))
         }
         Row::Text { text: body, live, .. } => {
             col().w_full().py(4.0).child(phone_markdown(body, *live, dark, k, t))
@@ -641,58 +651,54 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
                 ("Done", _) if !has_error => t.success,
                 (_, tone) => tone_color(t, tone),
             };
-            let mark = match g.word {
-                "Working" => Spinner::new().size(11.0).color(c).build(k),
-                "Waiting" => text("◆").font(s_note()).color(c),
-                _ => text("✓").font(s_note()).color(c),
-            };
-            let mut line = row().w_full().min_h(32.0).gap(10.0).center_y().role("group").label(format!("Tool activity: {}. {}.", g.counts, g.word))
-                .child(badge(mark, c))
-                .child(text(g.counts.clone()).font(s_secondary()).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("counts"));
+            // Desktop's collapsed activity header: a quiet disclosure mark, the summary, then the diff.
+            let mut line = row().w_full().min_h(32.0).gap(4.0).center_y().role("group").label(format!("Tool activity: {}. {}.", g.counts, g.word))
+                .child(el().w(16.0).center().child(text("⏵").font(META).color(t.muted)))
+                .child(text(g.counts.clone()).font(s_body()).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("counts"));
             if g.add + g.del > 0 {
-                line = line.child(text(format!("+{}", g.add)).font(s_note()).color(t.success)).child(text(format!("−{}", g.del)).font(s_note()).color(t.error));
+                line = line.child(el().w(4.0))
+                    .child(text(format!("+{}", g.add)).font(s_note()).color(t.success))
+                    .child(el().w(4.0))
+                    .child(text(format!("−{}", g.del)).font(s_note()).color(t.error));
             }
-            line.child(text(g.word).font(wt(NOTE, 500.0)).color(c).key("word"))
+            line.child(el().w(6.0)).child(text(g.word).font(wt(NOTE, 500.0)).color(c).key("word"))
         }
         Row::Child { child, agent, title, state, background, meta, outcome, .. } => {
             let (word, tone) = phone::child_status(*state);
             let c = if *state == ChildState::Done { t.success } else if *state == ChildState::Failed { t.error } else { tone_color(t, tone) };
+            let mark_color = if *state == ChildState::Failed { t.error } else { agent_color(t, agent) };
+            // The desktop child row: mark, agent, title, then an indented meta/outcome line. The mobile
+            // status word rides at the end of the first line; the row opens the child.
             let mark = match state {
-                ChildState::Running => Spinner::new().size(11.0).color(c).build(k),
-                ChildState::Waiting => text("◆").font(s_note()).color(c),
-                ChildState::Done => text("✓").font(s_note()).color(c),
-                ChildState::Failed => text("!").font(wt(NOTE, 500.0)).color(c),
-                ChildState::Idle => text("•").font(s_note()).color(c),
+                ChildState::Running => Spinner::new().size(11.0).color(mark_color).build(k),
+                ChildState::Waiting => text("◆").font(BASE).color(t.accent),
+                ChildState::Done | ChildState::Failed => crate::ui::dots_full(11.0, mark_color),
+                ChildState::Idle => text("·").font(BASE).color(t.muted),
             };
             let name = rows::capitalise(agent);
-            let task = if title.is_empty() { "Subagent".to_owned() } else { title.clone() };
-            let sub = if *state == ChildState::Failed && !outcome.is_empty() {
-                outcome.clone()
-            } else {
-                meta.clone()
-            };
-            // NSH's phone child row has no card: the badge, agent and title sit on the text edge.
+            let task = if title.is_empty() { "Sub agent".to_owned() } else { title.clone() };
             let mut head = row().w_full().gap(6.0).center_y()
-                .child(text(name.to_uppercase()).font(s_section()).color(agent_color(t, agent)));
+                .child(el().w(14.0).center().child(mark))
+                .child(text(name.clone()).font(wt(BODY, 500.0)).color(agent_color(t, agent)))
+                .child(text(task.clone()).font(s_body()).color(t.secondary).truncate().shrink().min_w(0.0));
             if *background {
-                head = head.child(text("· background").font(s_note()).color(t.muted));
+                head = head.child(el().px(6.0).py(1.0).radius(3.0).fill(t.sidebar)
+                    .child(text("Background").font(sz(MONO, 10.0)).color(t.secondary)));
             }
             head = head.child(el().grow(1.0)).child(text(word).font(wt(NOTE, 500.0)).color(c));
-            let mut body = col().grow(1.0).shrink().min_w(0.0)
-                .child(head)
-                .child(text(task.clone()).font(s_label()).color(t.text).truncate());
-            if !sub.is_empty() {
-                body = body.child(text(sub.clone()).font(s_note()).color(if *state == ChildState::Failed { t.error } else { t.muted }).truncate());
+            let mut inner = col().w_full().gap(2.0).child(head);
+            if !meta.is_empty() {
+                inner = inner.child(el().pl(20.0).child(text(meta.clone()).font(s_note()).color(t.muted).truncate()));
             }
-            let mut card = row().w_full().min_h(56.0).px(12.0).py(8.0).gap(10.0).items_start().radius(10.0)
-                .role("button").label(format!("Subagent {name}: {task}. {word}{}", if sub.is_empty() { String::new() } else { format!(", {sub}") }))
-                .child(el().pt(1.0).child(badge(mark, c)))
-                .child(body);
+            if !outcome.is_empty() {
+                inner = inner.child(el().pl(20.0).child(text(outcome.clone()).font(s_note())
+                    .color(if *state == ChildState::Failed { t.error } else { t.muted }).truncate()));
+            }
+            let mut card = el().w_full().min_h(TARGET).py(4.0).radius(4.0).hover_fill(t.hover)
+                .role("button").label(format!("Subagent {name}: {task}. {word}")).child(inner);
             if let Some(id) = child.clone() {
-                card = card.child(el().h(40.0).items_center().justify_center().child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted)))
-                    .on_press(move |s: &mut State| phone::open(s, id.clone()));
+                card = card.on_press(move |s: &mut State| phone::open(s, id.clone()));
             }
-            let _ = s;
             col().w_full().py(2.0).child(card)
         }
         Row::Handoff { from, summary, .. } => {
@@ -722,7 +728,7 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
 
 // ------------------------------------------------------------------------------------------------ dock
 
-fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     let m = &s.model;
     let id = m.selected().map(str::to_owned);
     let mut c = col().w_full().px(12.0).pb(8.0).pt(4.0).gap(8.0);
@@ -749,13 +755,13 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "picker", 8.0, reduced)); }
     if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "slash", 8.0, reduced)); }
     if let Some(p) = crate::compose::pending_view(s, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "pending", 8.0, reduced)); }
-    let card = composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1);
+    let card = composer(s, id.as_deref(), t, dark, w).key("composer-card").paint_order(1);
     // The anchor sits directly on the composer's top edge (no gap between the two).
     c.child(col().w_full().child(anchor).child(card))
 }
 
 fn pill(key: &str, label: &str, fill: rune::Color, fg: rune::Color, weight: f32) -> El {
-    el().key(key.to_owned()).grow(1.0).min_h(48.0).px(6.0).radius(12.0).center().fill(fill).role("button").label(label.to_owned())
+    el().key(key.to_owned()).grow(1.0).min_h(48.0).px(6.0).radius(8.0).center().fill(fill).role("button").label(label.to_owned())
         .child(text(label.to_owned()).font(wt(LABEL, weight)).color(fg).truncate())
 }
 
@@ -782,7 +788,7 @@ fn approval_card(a: &Approval, _k: &Kit, t: &Tokens) -> El {
             crate::phone_device::outcome(crate::phone_device::Outcome::Success);
             app::reply_approval(s, &a3, "allow", None);
         }));
-    let mut card = col().key(format!("approval-{}", a.id)).w_full().gap(10.0).padding(12.0).radius(16.0).fill(t.panel).border(1.0, t.border)
+    let mut card = col().key(format!("approval-{}", a.id)).w_full().gap(10.0).padding(12.0).radius(12.0).fill(t.panel).border(1.0, t.border)
         .child(row().gap(8.0).center_y().child(text("◆").font(s_note()).color(t.warning)).child(text(title).font(wt(SECONDARY, 500.0)).color(t.text).truncate()))
         .child(el().w_full().px(12.0).py(10.0).radius(10.0).fill(t.canvas)
             .child(text(phone::compact_approval(a)).font(sz(MONO, 14.0)).color(t.text).wrap().selectable(true).w_full()));
@@ -792,7 +798,7 @@ fn approval_card(a: &Approval, _k: &Kit, t: &Tokens) -> El {
 }
 
 fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> El {
-    let mut card = col().key(format!("question-{}", q.id)).w_full().gap(10.0).padding(12.0).radius(16.0).fill(t.panel).border(1.0, t.border);
+    let mut card = col().key(format!("question-{}", q.id)).w_full().gap(10.0).padding(12.0).radius(12.0).fill(t.panel).border(1.0, t.border);
     card = card.child(text("Nexus asks").font(s_label()).color(t.text));
     if q.session_id != viewed {
         let title = s.model.sessions.get(&q.session_id).map(|x| x.title.as_str()).filter(|x| !x.is_empty()).unwrap_or("child");
@@ -834,7 +840,7 @@ fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> 
 }
 
 fn send_choice(t: &Tokens) -> El {
-    col().key("send-choice").w_full().gap(8.0).padding(12.0).radius(16.0).fill(t.raised).border(1.0, t.border)
+    col().key("send-choice").w_full().gap(8.0).padding(12.0).radius(12.0).fill(t.raised).border(1.0, t.border)
         .child(text("The agent is working. Send this message:").font(s_secondary()).color(t.secondary).wrap())
         .child(row().w_full().gap(8.0)
             .child(pill("queue", "Queue", t.panel, t.text, 500.0).on_press_tx(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "queue", tx); }))
@@ -842,7 +848,10 @@ fn send_choice(t: &Tokens) -> El {
         .child(pill("cancel", "Cancel", t.panel, t.secondary, 500.0).on_press(|s: &mut State| s.phone.send_choice = false))
 }
 
-fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
+/// A rough advance-width estimate, used only to decide whether a full composer label fits.
+fn text_width_guess(text: &str, size: f32) -> f32 { text.chars().count() as f32 * size * 0.56 }
+
+fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     let m = &s.model;
     let ses = id.and_then(|id| m.sessions.get(id));
     let busy = id.is_some_and(|id| m.busy(id));
@@ -859,35 +868,77 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .on_input_paste(crate::compose::on_paste)
         .build(composer_kit(dark)).key("composer").w_full();
 
+    // Desktop's borderless text chips: agent, model with its provider mark, effort. Full names when the
+    // row has room; the phone's existing short forms take over when it does not.
     let (agent, model_ref, effort) = crate::pickers::current(s);
-    let pick = |kind: crate::pickers::Kind, label: &str, body: El| row().min_h(crate::metrics::HEIGHT_TOUCH).px(crate::metrics::SPACE_2).gap(crate::metrics::SPACE_1).center_y().shrink().min_w(0.0).radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
-        .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { t.panel }).hover_fill(t.hover).child(body).child(text("⌄").font(crate::ui::META).color(t.muted))
+    let pick = |kind: crate::pickers::Kind, label: &str, body: El| row().min_h(TARGET).px(4.0).gap(1.0).center_y().shrink().min_w(0.0).radius(8.0).role("button").label(label.to_owned())
+        .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover).child(body).child(text("⌄").font(META).color(t.muted))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::pickers::open(s, kind, tx));
     let model_name = if model_ref.is_empty() { "Choose model".to_owned() } else { s.model_name(&model_ref) };
-    let agent_pill = pick(crate::pickers::Kind::Agent, &format!("Agent: {agent}"), text(phone::agent_label(&agent)).font(wt(SECONDARY, 500.0)).color(agent_color(t, &agent)).truncate().shrink().min_w(0.0)).key("agent").min_w(72.0);
-    let model_pill = pick(crate::pickers::Kind::Model, &format!("Model: {model_name}"), text(model_name).font(s_secondary())
-        .color(if model_ref.is_empty() { t.accent } else { t.text }).truncate_middle().shrink().min_w(0.0)).key("model").grow(1.0);
-    let effort_pill = pick(crate::pickers::Kind::Effort, &format!("Reasoning effort: {}", if effort.is_empty() { "default" } else { &effort }),
-        text(phone::effort_short(&effort)).font(s_secondary()).color(t.text)).key("effort").min_w(68.0);
+    let provider = s.catalog.get(&model_ref).map(|c| c.provider.clone())
+        .unwrap_or_else(|| model_ref.split('/').next().unwrap_or_default().to_owned());
+    let full_agent = rows::capitalise(&agent);
+    let short_agent = phone::agent_label(&agent);
+    let full_effort = if effort.is_empty() { "default".to_owned() } else { effort.clone() };
+    let short_effort = phone::effort_short(&effort);
+    let chip_w = |label: &str| text_width_guess(label, 15.0) + 21.0;
+    let room = (w - 108.0).max(0.0);
+    // The model keeps its name and provider before the agent/effort labels give up their full forms.
+    let model_need = (14.0 + 3.0 + text_width_guess(&model_name, 15.0)
+        + if provider.is_empty() { 0.0 } else { 10.0 + text_width_guess(&provider, 15.0) }
+        + 19.0).min(room * 0.7);
+    let (agent_name, effort_name) = if chip_w(&full_agent) + chip_w(&full_effort) + model_need <= room {
+        (full_agent.clone(), full_effort.clone())
+    } else if chip_w(&full_agent) + chip_w(&short_effort) + model_need <= room {
+        (full_agent.clone(), short_effort)
+    } else {
+        (short_agent, short_effort)
+    };
+    let agent_pill = pick(crate::pickers::Kind::Agent, &format!("Agent: {full_agent}"), text(agent_name.clone()).font(s_body()).color(agent_color(t, &agent)).truncate().shrink().min_w(0.0)).key("agent");
+    let mut model_body = row().grow(1.0).shrink().min_w(0.0).gap(3.0).center_y();
+    if !provider.is_empty() { model_body = model_body.child(icon(crate::icons::provider_mark(&provider), 14.0).color(t.text).key("model-logo")); }
+    model_body = model_body.child(text(model_name.clone()).font(s_body())
+        .color(if model_ref.is_empty() { t.accent } else { t.text }).truncate_middle().shrink().min_w(0.0));
+    if !provider.is_empty() {
+        model_body = model_body.child(text("·").font(s_body()).color(t.muted))
+            .child(text(provider).font(s_body()).color(t.muted).truncate().shrink().min_w(0.0).key("provider"));
+    }
+    let model_pill = pick(crate::pickers::Kind::Model, &format!("Model: {model_name}"), model_body).key("model").grow(1.0).min_w(0.0);
+    let effort_pill = pick(crate::pickers::Kind::Effort, &format!("Reasoning effort: {full_effort}"),
+        text(effort_name.clone()).font(s_body()).color(t.secondary).truncate().shrink().min_w(0.0)).key("effort");
 
+    // The desktop's context meter, only when it leaves the model name a readable width.
+    let meter = id.and_then(|id| s.context.get(id).filter(|c| c.0 > 0).map(|&(used, window)| (used, window)))
+        .and_then(|(used, window)| {
+            let pct = if window > 0 { format!(" · {}%", (100.0 * used as f64 / window as f64).round()) } else { String::new() };
+            let label = format!("{}{pct}", fmt::count(used));
+            let need = text_width_guess(&label, 13.0) + 4.0;
+            let spare = room - chip_w(&agent_name) - chip_w(&effort_name) - need;
+            (spare >= model_need).then(|| row().key("composer-meter").h(TARGET).px(2.0).center_y().role("button").label(label.clone())
+                .child(text(label).font(s_note()).color(t.faint).key("usage")))
+        });
+
+    let strong = if dark { t.raised } else { t.row_selected };
     let send = if busy && empty {
         el().key("stop").size(TARGET, TARGET).center().role("button").label("Interrupt")
-            .child(el().size(32.0, 32.0).radius(16.0).center().fill(t.text).child(el().size(11.0, 11.0).radius(3.0).fill(t.canvas)))
+            .child(el().size(32.0, 32.0).radius(8.0).center().fill(strong).child(el().size(9.0, 9.0).radius(2.0).fill(t.text)))
             .on_press(|s: &mut State| app::interrupt(s))
     } else {
         let can = !empty && !s.sending;
         let b = el().key("send").size(TARGET, TARGET).center().role("button").label("Send message").disabled(!can)
-            .child(el().size(32.0, 32.0).radius(16.0).center().fill(if can { t.text } else { t.raised })
-                .child(glyph(&ic::ARROW_UP, 18.0, if can { t.canvas } else { t.secondary })))
+            .child(el().size(32.0, 32.0).radius(8.0).center().fill(if can { strong } else { t.panel })
+                .child(glyph(&ic::ARROW_UP, 16.0, if can { t.text } else { t.muted })))
             .on_press_tx(app::send_prompt);
         // A long press while the agent works offers Queue / Interrupt and send.
         if busy && can { b.on_secondary_press(|s: &mut State, _, _| s.phone.send_choice = true) } else { b }
     };
-    let controls = row().w_full().gap(6.0).center_y().child(agent_pill).child(model_pill).child(effort_pill).child(send);
-    let mut card = col().w_full().px(14.0).pt(10.0).pb(4.0).radius(20.0).fill(t.card).border(1.0, t.border);
+    let mut controls = row().w_full().gap(4.0).center_y().child(agent_pill).child(model_pill).child(effort_pill);
+    if let Some(meter) = meter { controls = controls.child(meter); }
+    let controls = controls.child(send);
+    let mut card = col().w_full().px(14.0).pt(10.0).pb(6.0).radius(14.0).fill(t.card).border(1.0, t.border);
     if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
-    card.child(area).child(el().h(6.0)).child(controls)
+    card.child(area).child(el().h(8.0)).child(controls)
 }
 
 // ------------------------------------------------------------------------------------------------ Files
