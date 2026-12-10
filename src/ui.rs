@@ -2724,7 +2724,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let panel = crate::composer_usage::quick(s, id.as_deref(), t);
     let card = Popover::new("context-meter")
         .trigger(card).open(s.context_popover && s.context_popover_session == id).placement(Placement::TopEnd)
-        .gutter(7.0).padding(12.0).min_width(248.0).max_width(280.0)
+        .gutter(7.0).padding(12.0).min_width(296.0).max_width(352.0)
         .label("Context")
         .on_close(|s: &mut State| { s.context_popover = false; s.model.bump(); })
         .child(panel).build(k, layer);
@@ -2899,7 +2899,6 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         // The digits sit high inside their line box; lower the ink by one point, not the hit target.
         let mut meter = el().key("composer-meter").px(2.0).pt(2.0).h(28.0).center_y().role("button").label(label.clone())
             .child(text(label).font(META).color(t.faint).key("usage"));
-        meter = meter.help("Context").help_above();
         let meter_id = id.map(str::to_owned);
         meter = meter.on_press(move |s: &mut State| {
             s.context_popover = !s.context_popover || s.context_popover_session != meter_id;

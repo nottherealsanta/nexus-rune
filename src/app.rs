@@ -207,6 +207,7 @@ pub struct State {
     pub context: HashMap<String, (u64, u64)>,
     /// Whether each context reading is Core's measured request (`exact`) or an estimate.
     pub context_exact: HashMap<String, bool>,
+    pub context_usage: HashMap<String, crate::composer_usage::UsageSummary>,
     pub context_popover: bool,
     pub context_breakdown: Option<Value>,
     pub context_popover_session: Option<String>,
@@ -423,6 +424,7 @@ impl State {
             picker: None,
             context: HashMap::new(),
             context_exact: HashMap::new(),
+            context_usage: HashMap::new(),
             context_popover: false,
             context_breakdown: None,
             context_popover_session: None,
@@ -1026,11 +1028,14 @@ fn load_context(s: &mut State) {
     let Some(id) = s.model.selected().map(str::to_owned) else { return };
     net::send(&s.handle, "GET", format!("/api/session/{id}/context?summary=1"), None, move |s: &mut State, r, _| {
         if let Ok(v) = r {
-            let used = v.get("used").and_then(Value::as_u64).unwrap_or(0);
+            let used = v.get("used").and_then(Value::as_u64);
             let window = v.get("window").and_then(Value::as_u64).unwrap_or(0);
             let exact = v.get("exact").and_then(Value::as_bool).unwrap_or(true);
-            s.context.insert(id.clone(), (used, window));
-            s.context_exact.insert(id, exact);
+            if let Some(used) = used { s.context.insert(id.clone(), (used, window)); }
+            else { s.context.remove(&id); }
+            s.context_exact.insert(id.clone(), exact);
+            s.context_usage.insert(id, crate::composer_usage::UsageSummary::from_totals(&v["totals"]));
+            s.model.bump();
         }
     });
 }

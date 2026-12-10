@@ -43,9 +43,10 @@ On desktop, the composer uses compact agent, model and effort controls. The agen
 same left edge as the draft and the folder line below the card. The context count and percentage use
 smaller type, visually centred beside the mic and send controls.
 
-Click the context count for a quick readout of used tokens, the window and the percentage.
-**More** opens **Context** in the right sidebar, with window occupancy, the estimated token breakdown,
-session counts and usage. The **Subagents** tab shows the viewed session’s descendants, their status,
+Click the context count for occupancy, remaining tokens, price tiers when known, cached-input
+percentage, and session token usage and cost. There is no hover readout. **More** opens **Context** in
+the right sidebar, with an occupancy grid, a cache bar, the estimated breakdown and session details.
+The **Subagents** tab shows the viewed session’s descendants, their status,
 agent and model. Choose a row to open that session. The composer’s subagent count and `/subagents`
 open the tab directly on desktop.
 

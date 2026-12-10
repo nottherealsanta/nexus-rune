@@ -48,7 +48,7 @@ fn core(session: bool, slow: bool) -> (String, Arc<Mutex<Vec<String>>>) {
                     }
                     format!(r#"{{"watermark":{{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0}},"projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}}],"sessions":{},"running":[],"approvals":[],"questions":[]}}"#, serde_json::json!(sessions))
                 },
-                "/api/model" => r#"{"models":[{"ref":"copilot/gpt-6","name":"GPT-6","context":1000000}]}"#.into(),
+                "/api/model" => serde_json::json!({"models":[fixture()["model"]]}).to_string(),
                 "/api/config" => r#"{"values":{},"revision":"rev1"}"#.into(),
                 "/api/manager" => r#"{"enabled":false}"#.into(),
                 "/api/session/s1/open" => format!(r#"{{"session":{SESSION},"messages":[],"messages_more":false,"turns":[],"starting":null}}"#),
@@ -95,7 +95,7 @@ fn run(name: &str, script: &str, session: bool) -> (Vec<String>, Vec<String>) {
         let gap = card[1] - panel[1] - panel[3];
         assert!((6.0..=8.0).contains(&gap), "gap {gap}: card {card:?}, panel {panel:?}");
         assert!(((card[0] + card[2]) - (panel[0] + panel[2])).abs() < 1.0, "card {card:?}, panel {panel:?}");
-        assert!(panel[3] < 100.0, "quick popover is too tall: {panel:?}");
+        assert!(panel[3] < 300.0, "quick popover is too tall: {panel:?}");
     }
     let texts = tree["elements"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str().map(str::to_owned)).collect();
     let requests = log.lock().unwrap().clone();
@@ -110,6 +110,10 @@ fn quick_context_only_loads_details_on_more() {
     let (texts, log) = run("open", &format!("[{METER}]"), true);
     assert!(texts.iter().any(|t| t == "More"), "{texts:?}");
     assert!(texts.iter().any(|t| t == "45.0K / 200K · 23%"), "{texts:?}");
+    for expected in ["Price tiers: 56.2% at 80.0K", "Provider usage", "Remaining", "155K", "Cached input", "89.2%", "$3.46", "Input $1.25 · cached $1.85 · output $0.36"] {
+        assert!(texts.iter().any(|t| t == expected), "missing {expected}: {texts:?}");
+    }
+    assert!(texts.iter().any(|t| t.starts_with("Session: 650K in (580K cached)")), "{texts:?}");
     assert!(!texts.iter().any(|t| t == "Breakdown"));
     assert!(!log.iter().any(|p| p.ends_with("breakdown=1")), "{log:?}");
 
@@ -119,6 +123,7 @@ fn quick_context_only_loads_details_on_more() {
         assert!(texts.iter().any(|t| t == expected), "missing {expected}: {texts:?}");
     }
     assert!(!texts.iter().any(|t| t == "More"));
+    assert!(texts.iter().any(|t| t == "89.2%"));
 }
 
 #[test]
