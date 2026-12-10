@@ -56,6 +56,7 @@ fn core(session: bool, slow: bool) -> (String, Arc<Mutex<Vec<String>>>) {
                 "/api/session/s1/context" if slow && path.contains("breakdown=1") && first_breakdown => fixture()["context"].to_string().replace("3.46", "0.04"),
                 "/api/session/s1/context" => fixture()["context"].to_string(),
                 "/api/session/s2/context" => fixture()["context"].to_string().replace("45000", "22000").replace("3.46", "1.25"),
+                "/api/session/s1/subagent-usage" => fixture()["subagent_usage"].to_string(),
                 "/api/draft/context" => r#"{"used":11000,"window":1000000,"parts":{"instructions":1400,"instruction_file":500,"tools":3000}}"#.into(),
                 "/api/session/s1/input" => r#"{"inputs":[],"held":false}"#.into(),
                 "/api/event" => { let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"test\"}\n\n"); return; },
@@ -124,19 +125,24 @@ fn quick_context_only_loads_details_on_more() {
 
     let (texts, log) = run("details", &format!("[{METER},{MORE}]"), true);
     assert!(log.iter().any(|p| p == "/api/session/s1/context?summary=1&breakdown=1"), "{log:?}");
-    for expected in ["Context", "Subagents", "Context window", "Breakdown", "System prompt", "AGENTS.md", "Tools", "Skills", "MCP", "Messages", "Session", "Started", "Turns", "Tool calls", "Requests", "Usage", "Input", "Cached", "Output", "Reasoning", "Cost", "$3.46"] {
+    for expected in ["Context", "Subagents", "Context window", "Breakdown", "System prompt", "AGENTS.md", "Tool definitions", "Skills", "MCP", "Conversation", "Tool calls & results", "Session", "Started", "Turns", "Tool calls", "Requests", "Usage", "Input", "Cached", "Output", "Reasoning", "Cost", "$3.46"] {
         assert!(texts.iter().any(|t| t == expected), "missing {expected}: {texts:?}");
     }
     assert!(!texts.iter().any(|t| t == "More"));
     assert!(!texts.iter().any(|t| t == "Copy"));
+    assert!(!texts.iter().any(|t| t == "Conversation & tools"));
     assert!(texts.iter().any(|t| t == "89.2%"));
 }
 
 #[test]
 fn subagents_tab_lists_the_viewed_sessions_children() {
-    let (texts, _) = run("subagents", &format!(r#"[{METER},{MORE},{{"t":2.5,"type":"tap","key":"details-tab-subagents"}}]"#), true);
+    let (texts, log) = run("subagents", &format!(r#"[{METER},{MORE},{{"t":2.5,"type":"tap","key":"details-tab-subagents"}}]"#), true);
+    assert!(log.iter().any(|p| p == "/api/session/s1/subagent-usage"), "{log:?}");
     for expected in ["2 total", "Background research", "Review findings", "scout · mock/fast"] {
         assert!(texts.iter().any(|t| t.starts_with(expected)), "missing {expected}: {texts:?}");
+    }
+    for expected in ["Last context", "34.4K / 200K · 17%", "Tool calls", "15", "0", "Est. cost", "$0.0042", "Not reported"] {
+        assert!(texts.iter().any(|t| t == expected), "missing {expected}: {texts:?}");
     }
     assert!(!texts.iter().any(|t| t == "Breakdown"));
 }
@@ -146,7 +152,7 @@ fn draft_breakdown_omits_session_and_usage() {
     let (texts, _) = run("draft", &format!("[{METER},{MORE}]"), false);
     assert!(texts.iter().any(|t| t == "Breakdown"), "{texts:?}");
     assert!(!texts.iter().any(|t| t == "Tool calls"));
-    assert!(!texts.iter().any(|t| t == "Messages"));
+    assert!(!texts.iter().any(|t| t == "Conversation" || t == "Tool calls & results"));
 }
 
 #[test]

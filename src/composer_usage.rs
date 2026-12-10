@@ -37,7 +37,7 @@ impl UsageSummary {
     }
 }
 
-fn money(usd: f64) -> String {
+pub(crate) fn money(usd: f64) -> String {
     if usd > 0.0 && usd < 0.01 { format!("${usd:.4}") } else { format!("${usd:.2}") }
 }
 
@@ -48,7 +48,7 @@ fn reading(s: &State, id: Option<&str>) -> Option<(u64, u64, bool)> {
     }
 }
 
-fn budget(used: u64, window: u64, exact: bool) -> String {
+pub(crate) fn budget(used: u64, window: u64, exact: bool) -> String {
     let prefix = if exact { "" } else { "~" };
     let used_text = crate::fmt::count(used);
     if window == 0 { return format!("{prefix}{used_text} tokens · window unknown"); }
@@ -139,7 +139,7 @@ fn panel(t: &Tokens) -> El {
 
 fn heading(label: &str, t: &Tokens) -> El { text(label.to_owned()).font(BASE_MED).color(t.text) }
 fn note(label: impl Into<String>, t: &Tokens) -> El { text(label.into()).font(META).color(t.muted).wrap() }
-fn field(label: &str, value: impl Into<String>, t: &Tokens) -> El {
+pub(crate) fn field(label: &str, value: impl Into<String>, t: &Tokens) -> El {
     row().w_full().justify_between().gap(10.0).items_start()
         .child(text(label.to_owned()).font(META).color(t.secondary))
         .child(text(value.into()).font(META).color(t.text).wrap().shrink().min_w(0.0).selectable(true))
@@ -218,9 +218,11 @@ pub fn details(s: &State, t: &Tokens) -> El {
     let parts = &v["parts"];
     let breakdown = [
         ("instructions", "System prompt", t.violet), ("instruction_file", "AGENTS.md", t.warning),
-        ("tools", "Tools", t.success), ("skills", "Skills", t.info), ("mcp", "MCP", t.secondary),
-        ("messages", "Messages", t.accent),
-    ].into_iter().filter_map(|(key, label, tone)| Some((label, parts[key].as_u64()?, tone))).collect::<Vec<_>>();
+        ("tools", "Tool definitions", t.success), ("skills", "Skills", t.info), ("mcp", "MCP", t.secondary),
+        ("conversation", "Conversation", t.accent), ("tool_history", "Tool calls & results", t.success),
+        ("messages", "Conversation & tools", t.accent),
+    ].into_iter().filter(|(key, _, _)| *key != "messages" || parts.get("conversation").is_none())
+        .filter_map(|(key, label, tone)| Some((label, parts[key].as_u64()?, tone))).collect::<Vec<_>>();
     let sum = breakdown.iter().map(|(_, n, _)| *n as f64).sum::<f64>();
     let mut card = panel(t).key("context-breakdown").child(heading("Breakdown", t));
     if sum > 0.0 && id.is_some() {

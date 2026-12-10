@@ -3024,6 +3024,11 @@ fn subagent_details(s: &State, t: &Tokens) -> El {
         let status = status(child);
         let tone = match status { "working" => t.accent, "waiting" => t.warning, "failed" => t.error, _ => t.muted };
         let model = if child.model.is_empty() { child.agent.clone() } else { format!("{} · {}", child.agent, child.model) };
+        let usage = &s.subagent_usage[&id];
+        let context = usage["used"].as_u64().map_or_else(|| "Not reported".into(), |used|
+            crate::composer_usage::budget(used, usage["window"].as_u64().unwrap_or(0), true));
+        let calls = usage["tool_calls"].as_u64().map_or_else(|| "Not reported".into(), |n| n.to_string());
+        let cost = usage["cost"].as_f64().map_or_else(|| "Not reported".into(), crate::composer_usage::money);
         body = body.child(col().key(format!("details-subagent-{id}")).w_full().padding(10.0).gap(5.0)
             .radius(8.0).fill(t.panel).border(1.0, t.border).hover_fill(t.hover)
             .role("button").label(format!("Open {title}")).focusable(true)
@@ -3032,6 +3037,9 @@ fn subagent_details(s: &State, t: &Tokens) -> El {
                 .child(text(title).font(BASE_MED).color(t.text).wrap().grow(1.0).shrink().min_w(0.0))
                 .child(text(status).font(META).color(tone)))
             .child(text(model).font(META).color(t.muted).wrap())
+            .child(crate::composer_usage::field("Last context", context, t))
+            .child(crate::composer_usage::field("Tool calls", calls, t))
+            .child(crate::composer_usage::field("Est. cost", cost, t))
             .on_press(move |s: &mut State| app::open_session(s, id.clone())));
     }
     body
