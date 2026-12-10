@@ -1069,7 +1069,10 @@ pub fn recall_step(entries: &[String], current: &str, recall: &mut Option<Recall
 /// the pending stack or prompt history.
 pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if typing_starts_dictation(s, ev) { stop_dictation_for_typing(s); }
-    if commands::dispatch_context_key(s, "composer", ev, tx) { return true; }
+    let slash = slash_items(s);
+    let slash_accept = !slash.is_empty() && matches!(ev.key, Key::Tab | Key::Enter)
+        && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd;
+    if !slash_accept && commands::dispatch_context_key(s, "composer", ev, tx) { return true; }
     if commands::chord_matches("ctrl+u", ev) && commands::dispatch_key(s, ev, tx) { return true; }
     if image_delete_key(s, ev) { return true; }
     if ev.key == Key::Left && !ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd
@@ -1085,12 +1088,11 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if commands::chord_matches("ctrl+r", ev) { open_history(s, tx); return true; }
     let busy = s.model.selected().is_some_and(|id| s.model.busy(id));
     if mention_key(s, ev) { return true; }
-    let slash = slash_items(s);
     if !slash.is_empty() {
         match ev.key {
             Key::Down => { s.slash_idx = (s.slash_idx + 1).min(slash.len() - 1); return true; }
             Key::Up => { s.slash_idx = s.slash_idx.saturating_sub(1); return true; }
-            Key::Tab | Key::Enter if !ev.mods.shift => {
+            Key::Tab | Key::Enter if slash_accept => {
                 let name = slash[s.slash_idx.min(slash.len() - 1)].0.clone();
                 s.draft = TextEdit::new(format!("/{name} "));
                 if ev.key == Key::Enter { send(s, "send", tx); }

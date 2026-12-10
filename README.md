@@ -39,6 +39,9 @@ truth. Local rows are never stored or sent anywhere but the prompt request.
 Pending steers and queued messages reserve their own space between the timeline and composer, rather than
 covering the latest timeline rows. The list scrolls when it has more than four rows.
 
+When a slash-command suggestion is highlighted, Enter runs it and Tab completes its name without sending.
+Up and Down select a suggestion; modified send shortcuts retain their usual behavior.
+
 On desktop, the composer uses compact agent, model and effort controls. The agent label starts at the
 same left edge as the draft and the folder line below the card. The context count and percentage use
 smaller type, visually centred beside the mic and send controls.
