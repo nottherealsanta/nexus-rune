@@ -628,6 +628,12 @@ impl Model {
         let sid = e.get("session_id").and_then(Value::as_str).map(str::to_owned);
         let d = e.get("data").cloned().unwrap_or(Value::Null);
         let live = matches!(ty, "text_delta" | "reasoning_delta" | "tool_call_started" | "tool_args_delta");
+        if matches!(ty, "step_start" | "message.added") {
+            if let Some(v) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref()) {
+                v.live_error = None;
+                v.retries.clear();
+            }
+        }
         match ty {
             "project.created" | "project.updated" => { let p = project_of(&d); self.projects.insert(p.id.clone(), p); }
             "project.deleted" => {
@@ -921,6 +927,23 @@ pub(crate) fn rail_marks(names: &[String]) -> Vec<(String, Option<usize>)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn resumed_activity_clears_only_its_session_live_error() {
+        for kind in ["step_start", "message.added"] {
+            let mut m = Model::default();
+            m.apply_snapshot(&snap());
+            m.select(Some("s1".into()));
+            m.apply(&json!({"type":"session.error", "session_id":"s1", "data":{"kind":"provider", "message":"ReadError"}}));
+            m.apply(&json!({"type":"retry_started", "session_id":"s1", "data":{}}));
+            m.apply(&json!({"type":kind, "session_id":"other", "data":{}}));
+            assert!(m.view.as_ref().unwrap().live_error.is_some());
+            m.apply(&json!({"type":kind, "session_id":"s1", "data":{}}));
+            let v = m.view.as_ref().unwrap();
+            assert!(v.live_error.is_none());
+            assert!(v.retries.is_empty());
+        }
+    }
 
     #[test]
     fn sparse_snapshot_preserves_derived_inventory_but_explicit_empty_replaces_it() {

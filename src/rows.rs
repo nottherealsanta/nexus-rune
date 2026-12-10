@@ -377,8 +377,10 @@ fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy:
         running: busy && last,
         diags: group.iter().filter(|t| t.status != "running").flat_map(|t| {
             let mut d = Vec::new();
-            if let Some((k, m, status)) = &t.error {
-                let text = error_text(k, m) + &status.map(|s| format!(" (HTTP {s})")).unwrap_or_default();
+            // Provider failures are status, not permanent timeline rows. Interruptions remain history.
+            if let Some((k, m, status)) = t.error.as_ref().filter(|(k, _, _)| k == "interrupted" || (!busy && turns.last().is_some_and(|last| last.id == t.id))) {
+                let mut text = error_text(k, m);
+                if let Some(s) = status.filter(|s| !text.contains(&format!("HTTP {s}"))) { text += &format!(" (HTTP {s})"); }
                 d.push((format!("error-{}", t.id), text, if k == "interrupted" { Tone::Warning } else { Tone::Error }));
             }
             if t.recovered { d.push((format!("recovered-{}", t.id), format!("turn {}: recovered after a daemon restart", t.status), Tone::Warning)); }
@@ -866,6 +868,36 @@ mod tests {
 
     fn call(id: &str, name: &str, args: Value) -> Value {
         json!({"type": "tool_call", "id": id, "name": name, "arguments": args.to_string()})
+    }
+
+    #[test]
+    fn provider_error_is_status_until_a_later_turn_finishes() {
+        let mut m = model_with(json!([
+            {"id":"u", "seq":1, "role":"user", "created":1.0, "parts":[{"type":"text", "text":"hi"}]},
+            {"id":"a", "seq":2, "role":"assistant", "created":2.0, "parts":[{"type":"text", "text":"done"}]}
+        ]), false);
+        let failed = Turn { id:"failed".into(), start_seq:0, status:"failed".into(), error:Some(("provider".into(), "ReadError".into(), None)), ..Turn::default() };
+        m.view.as_mut().unwrap().turns.push(failed);
+        let has_error = |m: &Model| build(m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h")
+            .iter().any(|r| matches!(r, Row::Diag { text, .. } if text.contains("ReadError")));
+        assert!(has_error(&m));
+        m.view.as_mut().unwrap().turns.push(Turn { id:"completed".into(), start_seq:1, status:"completed".into(), ..Turn::default() });
+        assert!(!has_error(&m));
+        assert!(m.view.as_ref().unwrap().turns[0].error.is_some());
+
+        // A newer turn is running and has no summary yet: the failures are not shown as current.
+        let mut busy = model_with(json!([
+            {"id":"u", "seq":1, "role":"user", "created":1.0, "parts":[{"type":"text", "text":"hi"}]},
+            {"id":"a", "seq":2, "role":"assistant", "created":2.0, "parts":[{"type":"text", "text":"working"}]}
+        ]), true);
+        for (n, id) in ["one", "two"].into_iter().enumerate() {
+            busy.view.as_mut().unwrap().turns.push(Turn { id: id.into(), start_seq: n as i64, status: "failed".into(), error: Some(("provider".into(), "codex: HTTP 429".into(), Some(429))), ..Turn::default() });
+        }
+        assert!(!has_error(&busy));
+        let text = |m: &Model| build(m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h").iter()
+            .filter_map(|r| match r { Row::Diag { text, .. } => Some(text.clone()), _ => None }).collect::<Vec<_>>();
+        busy.sessions.get_mut("s").unwrap().status = "idle".into();
+        assert_eq!(text(&busy), ["provider: codex: HTTP 429"], "one error row, no doubled HTTP status");
     }
 
     #[test]

@@ -36,6 +36,8 @@ sessions' events leave it alone. If the prompt POST fails, the row goes and the 
 empty composer with the error notice. A snapshot or reconnect drops every local row, because the snapshot is the
 truth. Local rows are never stored or sent anywhere but the prompt request.
 
+A provider error is current status, not permanent history: it goes when the session starts another step or message, or while a newer turn runs, even if that turn has no summary yet. Once the session is idle only the latest turn's error shows (as in the TUI); the inspector keeps every failure. Interruptions stay in the timeline.
+
 Pending steers and queued messages reserve their own space between the timeline and composer, rather than
 covering the latest timeline rows. The list scrolls when it has more than four rows.
 
