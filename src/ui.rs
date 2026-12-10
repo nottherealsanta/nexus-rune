@@ -806,7 +806,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
             if let Some(status) = crate::alerts::session_status(s, t) { main = main.child(status); }
             if let Some(retry) = crate::retry_notices::view(s, t) { main = main.child(retry); }
         }
-        main = main.child(timeline(s, k, t, dark, window_w, peer).key("timeline-box")).child(bottom);
+        main = main.child(timeline(s, k, t, dark, window_w, peer, gid).key("timeline-box")).child(bottom);
         if !is_child {
             return main;
         }
@@ -818,12 +818,12 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
         let back_rail = el().key("session-back").w(40.0).h_full().fill(t.raised).hover_fill(t.active)
             .center().role("button").label(format!("Back to root session {root_title}")).help(format!("Back to {root_title}"))
             .child(glyph(&ic::ARROW_LEFT, 14.0, t.muted))
-            .on_press(move |s: &mut State| app::open_session(s, root_id.clone()));
+            .on_press(move |s: &mut State| { crate::layout::focus_group(s, gid); app::open_session(s, root_id.clone()); });
         row().grow(1.0).min_w(0.0).min_h(0.0).w_full().child(back_rail).child(main)
     };
     match g.active_tab() {
         Some(Tab::Session(root)) => {
-            let id = app::tab_session(s, root);
+            let id = app::tab_session(s, gid, root);
             if focused || s.model.selected() == Some(id.as_str()) {
                 session_pane(s, &id, None, dock(s, k, t, dark, layer).key("dock"))
             } else {
@@ -844,7 +844,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
         None if focused => {
             let mut c = col().grow(1.0).min_h(0.0).w_full();
             if let Some(banner) = crate::alerts::banner_view(s, t) { c = c.child(banner); }
-            c.child(timeline(s, k, t, dark, window_w, None).key("timeline-box")).child(dock(s, k, t, dark, layer).key("dock"))
+            c.child(timeline(s, k, t, dark, window_w, None, gid).key("timeline-box")).child(dock(s, k, t, dark, layer).key("dock"))
         }
         None => col().grow(1.0).w_full().items_center().justify_center().child(text("No open tabs").font(META).color(t.muted)),
     }
@@ -1165,7 +1165,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
 const FIRST_MESSAGE_GAP: f32 = 28.0;
 
 /// A session's timeline: the selected one (`peer: None`), or another group's session.
-fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Option<(u32, &crate::model::View)>) -> El {
+fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Option<(u32, &crate::model::View)>, group: u32) -> El {
     let m = &s.model;
     let (view, scope, scroll_key) = match peer {
         Some((gid, v)) => (Some(v), format!("g{gid}:"), format!("timeline-{gid}")),
@@ -1212,7 +1212,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 }
                 let live = if r.live() { m.stream_version } else { 0 };
                 let first = i == 0;
-                let mut element = memo(format!("{scope}row:{}", r.key()), (base, live, first), || row_view(s, r, first, k, t, dark, window_w)).key(r.key().to_owned());
+                let mut element = memo(format!("{scope}row:{}", r.key()), (base, live, first, group), || row_view(s, r, first, k, t, dark, window_w, group)).key(r.key().to_owned());
                 if let Row::User { key, .. } = r {
                     let (rail_scope, user_key) = (scroll_key.clone(), (*key).to_owned());
                     let first = first_prompt && Some(*key) == first_key;
@@ -1278,7 +1278,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             for (n, pending) in s.pending_rows.get(&v.session_id).into_iter().flatten().enumerate() {
                 let row = rows::pending_row(pending);
                 let first = rows.is_empty() && n == 0;
-                c = c.child(memo(format!("{scope}row:{}", pending.key), (base, 0u64, first), || row_view(s, &row, first, k, t, dark, window_w)).key(pending.key.clone()));
+                c = c.child(memo(format!("{scope}row:{}", pending.key), (base, 0u64, first, group), || row_view(s, &row, first, k, t, dark, window_w, group)).key(pending.key.clone()));
             }
             if first_prompt { c = c.child(el().key("first-message-spacer").w_full().h(first_spacer)); }
             c
@@ -1435,7 +1435,7 @@ pub(crate) fn paste_text_colored(inline: &[crate::rows::InlineSegment], font: ru
     })
 }
 
-fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
+fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, window_w: f32, group: u32) -> El {
     match r {
         Row::User { key, text: body, inline, images, meta, turn, folded, .. } => {
             let fold_key = turn.clone();
@@ -1666,7 +1666,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
             let mut card = el().w_full().py(4.0).radius(4.0).hover_fill(t.hover).child(inner);
             if let Some(id) = child.clone() {
                 card = card.key(format!("{key}:open")).role("button").label(format!("{} {}", rows::capitalise(agent), title))
-                    .on_press(move |s: &mut State| app::open_session(s, id.clone()));
+                    .on_press(move |s: &mut State| { crate::layout::focus_group(s, group); app::open_session(s, id.clone()); });
             }
             col().w_full().px(16.0).py(4.0).child(card)
         }

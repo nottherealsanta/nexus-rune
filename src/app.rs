@@ -322,7 +322,6 @@ pub struct State {
     pub scrollbar_on: bool,
     /// For each open root session tab (by root session id), the currently viewed session in that tab
     /// (either the root itself or a descendant subagent).
-    pub tab_views: HashMap<String, String>,
     /// The phone client's state, and whether the last frame was phone-width (set by the view).
     pub phone: crate::phone::Phone,
     pub phone_layout: std::cell::Cell<bool>,
@@ -505,7 +504,6 @@ impl State {
             strip_hint: None,
             tab_hover: None,
             scrollbar_on: true,
-            tab_views: HashMap::new(),
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),
             hidden_groups: std::cell::Cell::new(0),
@@ -1112,18 +1110,19 @@ pub fn load_diags(s: &mut State, id: &str, peer: bool) {
 /// Subagents stay inside their root session's tab rather than opening a separate tab.
 pub fn open_session(s: &mut State, id: String) {
     let root = s.model.root_of(&id).to_owned();
+    crate::layout::switch_to_session_project(s, &root);
+    let views = &mut s.layout.focused_mut().tab_views;
     if root != id {
-        s.tab_views.insert(root.clone(), id.clone());
+        views.insert(root.clone(), id.clone());
     } else {
-        s.tab_views.remove(&root);
+        views.remove(&root);
     }
     crate::layout::open(s, crate::layout::Tab::Session(root));
 }
 
 /// The session currently shown inside a `Tab::Session(root)` tab.
-pub fn tab_session(s: &State, root: &str) -> String {
-    s.tab_views
-        .get(root)
+pub fn tab_session(s: &State, group: u32, root: &str) -> String {
+    s.layout.group(group).and_then(|g| g.tab_views.get(root))
         .filter(|id| s.model.sessions.contains_key(*id))
         .cloned()
         .unwrap_or_else(|| root.to_owned())

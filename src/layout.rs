@@ -60,6 +60,8 @@ pub struct Group {
     pub id: u32,
     pub tabs: Vec<Tab>,
     pub active: Option<usize>,
+    #[serde(skip)]
+    pub tab_views: HashMap<String, String>,
 }
 
 impl Group {
@@ -183,7 +185,7 @@ impl Layout {
         let id = self.next_id;
         self.next_id += 1;
         let active = if tabs.is_empty() { None } else { Some(active.unwrap_or(0).min(tabs.len() - 1)) };
-        self.groups.push(Group { id, tabs, active });
+        self.groups.push(Group { id, tabs, active, ..Group::default() });
         id
     }
 
@@ -201,8 +203,11 @@ impl Layout {
     /// Add a group beside the focused one, showing its active tab. Returns the new group id.
     pub fn split_group(&mut self, column: bool) -> Option<u32> {
         let tab = self.focused().active_tab().cloned();
+        let view = match &tab { Some(Tab::Session(root)) => self.focused().tab_views.get(root).cloned().map(|v| (root.clone(), v)), _ => None };
         let side = if column { Zone::Bottom } else { Zone::Right };
-        self.split_with(self.focus, side, tab.into_iter().collect())
+        let id = self.split_with(self.focus, side, tab.into_iter().collect())?;
+        if let Some((root, view)) = view { self.group_mut(id)?.tab_views.insert(root, view); }
+        Some(id)
     }
 
     /// Add an empty group beside the focused one (a terminal opens in it).
@@ -235,6 +240,7 @@ impl Layout {
         let Some(g) = self.group_mut(id) else { return false };
         let Some(ti) = g.tabs.iter().position(|t| t == tab) else { return false };
         g.tabs.remove(ti);
+        if let Tab::Session(root) = tab { g.tab_views.remove(root); }
         g.active = group_active(g, ti);
         if g.tabs.is_empty() && self.groups.len() > 1 { self.remove_group(id); } else { self.refresh(); }
         true
@@ -243,6 +249,7 @@ impl Layout {
     /// Drop a dragged tab on a strip at `index` (`copy` keeps the source, except a terminal).
     pub fn drop_on_strip(&mut self, drag: &TabDrag, to: u32, index: usize, copy: bool) -> bool {
         if self.group(to).is_none() { return false; }
+        let view = match &drag.tab { Tab::Session(root) => self.group(drag.group).and_then(|g| g.tab_views.get(root)).cloned().map(|v| (root.clone(), v)), _ => None };
         let copy = copy && !matches!(drag.tab, Tab::Terminal(_)) && drag.group != to;
         let mut index = index.min(self.group(to).map_or(0, |g| g.tabs.len()));
         if let Some(at) = self.group(to).and_then(|g| g.tabs.iter().position(|t| *t == drag.tab)) {
@@ -254,6 +261,10 @@ impl Layout {
             g.active = Some(index);
             if !copy && drag.group != to { self.take(drag.group, &drag.tab); }
             if self.group(to).is_some() {
+                if drag.group != to {
+                    if let Tab::Session(root) = &drag.tab { self.group_mut(to).unwrap().tab_views.remove(root); }
+                    if let Some((root, view)) = view { self.group_mut(to).unwrap().tab_views.insert(root, view); }
+                }
                 self.focus = to;
                 self.refresh();
                 return true;
@@ -262,6 +273,8 @@ impl Layout {
         }
         if !copy && !self.take(drag.group, &drag.tab) { return false; }
         let Some(g) = self.group_mut(to) else { return false };
+        if let Tab::Session(root) = &drag.tab { g.tab_views.remove(root); }
+        if let Some((root, view)) = view { g.tab_views.insert(root, view); }
         index = index.min(g.tabs.len());
         g.tabs.insert(index, drag.tab.clone());
         g.active = Some(index);
@@ -277,7 +290,9 @@ impl Layout {
             return self.drop_on_strip(drag, to, end, copy);
         }
         let copy = copy && !matches!(drag.tab, Tab::Terminal(_));
+        let view = match &drag.tab { Tab::Session(root) => self.group(drag.group).and_then(|g| g.tab_views.get(root)).cloned().map(|v| (root.clone(), v)), _ => None };
         let Some(fresh) = self.split_with(to, zone, vec![drag.tab.clone()]) else { return false };
+        if let Some((root, view)) = view { self.group_mut(fresh).unwrap().tab_views.insert(root, view); }
         if !copy { self.take(drag.group, &drag.tab); }
         if self.group(fresh).is_some() {
             self.focus = fresh;
@@ -334,6 +349,8 @@ impl Layout {
         let Some(src) = self.group(from).cloned() else { return false };
         let active = src.active_tab().cloned();
         let Some(dst) = self.group_mut(to) else { return false };
+        for tab in &src.tabs { if let Tab::Session(root) = tab { dst.tab_views.remove(root); } }
+        dst.tab_views.extend(src.tab_views);
         for t in src.tabs { if !dst.tabs.contains(&t) { dst.tabs.push(t); } }
         if let Some(t) = active {
             dst.active = dst.tabs.iter().position(|x| *x == t).or(dst.active);
@@ -648,7 +665,7 @@ pub(crate) fn follow(s: &mut State) {
     }
     match s.layout.focused().active_tab().cloned() {
         Some(Tab::Session(root)) => {
-            let id = app::tab_session(s, &root);
+            let id = app::tab_session(s, s.layout.focus_id(), &root);
             app::select_session(s, id);
         }
         Some(Tab::File(file)) => {
@@ -673,14 +690,14 @@ pub(crate) fn follow(s: &mut State) {
             } else {
                 format!("timeline-{}", g.id)
             };
-            Some((key, app::tab_session(s, root)))
+            Some((key, app::tab_session(s, g.id, root)))
         })
         .collect();
     s.timeline_scrolls.borrow_mut().retain_viewports(&visible);
     if s.context_popover && s.context_popover_session.as_deref() != s.model.selected() {
         s.context_popover = false;
     }
-    let visible_sessions: Vec<String> = s.layout.sessions().map(|root| app::tab_session(s, root)).collect();
+    let visible_sessions: Vec<String> = s.layout.groups.iter().flat_map(|g| g.tabs.iter().filter_map(|t| match t { Tab::Session(root) => Some(app::tab_session(s, g.id, root)), _ => None })).collect();
     for id in &visible_sessions {
         if s.model.selected() != Some(id.as_str()) && !s.peers.contains_key(id) { load_peer(s, id.clone()); }
     }
@@ -716,7 +733,8 @@ pub fn close_file(s: &mut State, id: &str) {
 fn close_tab(s: &mut State, group: u32, tab: usize) {
     let Some(g) = s.layout.group_mut(group) else { return };
     if tab >= g.tabs.len() { return; }
-    g.tabs.remove(tab);
+    let removed = g.tabs.remove(tab);
+    if let Tab::Session(root) = removed { g.tab_views.remove(&root); }
     g.active = group_active(g, tab);
     if g.tabs.is_empty() && s.layout.groups.len() > 1 {
         s.layout.remove_group(group);
@@ -754,7 +772,7 @@ pub fn close_session(s: &mut State, id: &str) {
     let gid = s.layout.focus_id();
     let root = s.model.root_of(id).to_owned();
     if let Some(ti) = s.layout.group(gid).and_then(|g| g.tabs.iter().position(|t| *t == Tab::Session(root.clone()))) {
-        s.tab_views.remove(&root);
+        if let Some(g) = s.layout.group_mut(gid) { g.tab_views.remove(&root); }
         close(s, gid, ti);
     }
 }
@@ -767,7 +785,7 @@ pub fn close_archived_sessions(s: &mut State, ids: &std::collections::HashSet<St
             _ => None,
         })
     }) {
-        s.tab_views.remove(&id);
+        if let Some(g) = s.layout.group_mut(gid) { g.tab_views.remove(&id); }
         close_tab(s, gid, ti);
     }
 }
@@ -778,8 +796,8 @@ pub fn prune(s: &mut State) {
         Tab::Session(id) => s.model.sessions.get(id).is_some_and(|x| x.parent_id.is_none()),
         _ => true,
     };
-    s.tab_views.retain(|root, child| s.model.sessions.contains_key(root) && s.model.sessions.contains_key(child));
     for g in &mut s.layout.groups {
+        g.tab_views.retain(|root, child| s.model.sessions.contains_key(root) && s.model.sessions.contains_key(child));
         let active = g.active_tab().cloned();
         g.tabs.retain(known);
         g.active = active.and_then(|a| g.tabs.iter().position(|t| *t == a)
@@ -901,6 +919,38 @@ mod tests {
     use super::*;
 
     fn tabs(n: usize) -> Vec<Tab> { (0..n).map(|i| Tab::Session(format!("s{i}"))).collect() }
+    #[test]
+    fn subagent_navigation_is_local_to_the_group() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply_snapshot(&serde_json::json!({"sessions":[{"id":"root"},{"id":"child","parent_id":"root"}]}));
+        app::open_session(&mut s, "root".into());
+        let left = s.layout.focus_id();
+        let right = s.layout.split_group(false).unwrap();
+        app::open_session(&mut s, "child".into());
+        assert_eq!(app::tab_session(&s, left, "root"), "root");
+        assert_eq!(app::tab_session(&s, right, "root"), "child");
+        assert!(s.layout.groups.iter().all(|g| g.tabs == vec![Tab::Session("root".into())]));
+        focus_group(&mut s, left);
+        app::open_session(&mut s, "child".into());
+        app::open_session(&mut s, "root".into());
+        assert_eq!(app::tab_session(&s, left, "root"), "root");
+        assert_eq!(app::tab_session(&s, right, "root"), "child");
+    }
+    #[test]
+    fn splitting_and_moving_a_session_carries_its_subagent_view() {
+        let mut l = Layout::default();
+        l.focused_mut().tabs = vec![Tab::Session("root".into())];
+        l.focused_mut().active = Some(0);
+        l.focused_mut().tab_views.insert("root".into(), "child".into());
+        let left = l.focus_id();
+        let right = l.split_group(false).unwrap();
+        assert_eq!(l.group(right).unwrap().tab_views.get("root").map(String::as_str), Some("child"));
+        l.focused_mut().tab_views.insert("root".into(), "other".into());
+        assert_eq!(l.group(left).unwrap().tab_views.get("root").map(String::as_str), Some("child"));
+        assert!(l.move_toward(Dir::Left));
+        assert_eq!(l.focused().tab_views.get("root").map(String::as_str), Some("other"));
+    }
     #[test]
     fn archive_closes_session_tabs_in_all_groups() {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));

@@ -58,6 +58,7 @@ The **Subagents** tab shows the viewed session’s descendants, their status,
 agent and model, last measured context, retained tool-call count, and estimated cost. Choose a row to
 open that session. The composer’s subagent count and `/subagents`
 open the tab directly on desktop.
+In split layouts, navigating into a subagent or back to its root changes only that group's session view.
 
 While a session is working, the composer shows Interrupt only when it has no message or active dictation.
 Typing, attaching an image, or starting dictation switches it to Send. Sending during dictation waits for the
