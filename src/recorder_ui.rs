@@ -191,6 +191,7 @@ pub struct TranscriptInput {
 #[serde(default)]
 pub struct RecentRecording {
     pub id: String,
+    pub title: Option<String>,
     pub capture_state: Option<String>,
     pub created_at: Option<String>,
     pub durable_offset: Option<u64>,
@@ -662,7 +663,10 @@ fn recent_view(input: &Input) -> Option<RecentView> {
         let elapsed = format_elapsed(recording.final_sample_count.or(recording.durable_offset).unwrap_or(0));
         RecentRow {
             id: recording.id.clone(),
-            label: txtf("recorder.recent.row", &[("date", date), ("t", elapsed), ("status", recent_status(recording))]),
+            label: match recording.title.as_deref().map(str::trim).filter(|title| !title.is_empty()) {
+                Some(title) => format!("{title} · {date} · {elapsed}"),
+                None => txtf("recorder.recent.row", &[("date", date), ("t", elapsed), ("status", recent_status(recording))]),
+            },
             recording: recording.clone(),
         }
     }).collect::<Vec<_>>();
@@ -856,6 +860,7 @@ fn destination_host() -> String {
 fn recent_recordings(rows: &[serde_json::Value]) -> Vec<RecentRecording> {
     rows.iter().map(|v| RecentRecording {
         id: v.get("id").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+        title: v.get("title").and_then(serde_json::Value::as_str).map(str::to_owned),
         capture_state: v.get("capture_state").and_then(serde_json::Value::as_str).map(str::to_owned),
         created_at: v.get("created_at").and_then(serde_json::Value::as_str).map(str::to_owned),
         durable_offset: v.get("durable_offset").and_then(serde_json::Value::as_u64),
@@ -1435,6 +1440,18 @@ mod tests {
         assert_eq!(rows[4], (RowKind::Provisional, "00:04", None, "and this…"));
         assert!(rows[4].2.is_none());
         assert!(view.jump_live);
+    }
+
+    #[test]
+    fn recent_recordings_preserve_titles_from_core() {
+        let rows = recent_recordings(&[serde_json::json!({"id": "one", "title": "Interview"})]);
+        assert_eq!(rows[0].title.as_deref(), Some("Interview"));
+        let input = Input {
+            recent: Some(RecentInput { recordings: rows, limit: 50 }),
+            view: ViewFlags { page: Page::Recent, ..ViewFlags::default() },
+            ..Input::default()
+        };
+        assert!(recent_view(&input).unwrap().rows[0].label.starts_with("Interview ·"));
     }
 
     #[test]
