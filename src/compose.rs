@@ -914,6 +914,8 @@ pub fn placeholder(s: &State, has_session: bool, busy: bool) -> &'static str {
 
 /// Send the draft. `mode`: `send` (a steer while busy), `queue`, or `interrupt`.
 pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::presence::active(s);
     if !s.is_live() {
         s.notice = Some(s.connection_status().map_or("Core is not connected: the view is read-only.", |(_, msg)| msg).into());
         return;

@@ -13,10 +13,16 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen(inline_js = r#"
 let installed = false;
 
-export function install(callback) {
+export function install(callback, activity) {
   if (installed) return;
   installed = true;
   let gap = 0;
+
+  for (const type of ['pointerdown', 'wheel', 'keydown', 'input', 'paste']) {
+    window.addEventListener(type, event => { if (event.isTrusted) activity(); }, { capture: true, passive: true });
+  }
+  window.addEventListener('visibilitychange', () => { if (!document.hidden) activity(); }, true);
+  window.addEventListener('focus', event => { if (event.target === window) activity(); });
 
   const editableFocused = () => {
     const el = document.activeElement;
@@ -69,10 +75,17 @@ export function install(callback) {
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = install)]
-    fn js_install(callback: &js_sys::Function);
+    fn js_install(callback: &js_sys::Function, activity: &js_sys::Function);
 }
 
 pub fn install(handle: AppHandle<crate::app::State>) {
+    let activity_handle = handle.clone();
+    let activity = Closure::<dyn FnMut()>::new(move || {
+        activity_handle.update_if(|s: &mut crate::app::State, _tx: &mut rune::Tx| {
+            crate::presence::active(s);
+            false
+        });
+    });
     let callback = Closure::<dyn FnMut(f32, bool, bool)>::new(move |inset: f32, standalone: bool, resume: bool| {
         if resume { crate::net::resume(); }
         handle.update_if(move |s: &mut crate::app::State, _tx: &mut rune::Tx| {
@@ -82,6 +95,7 @@ pub fn install(handle: AppHandle<crate::app::State>) {
             true
         });
     });
-    js_install(callback.as_ref().unchecked_ref());
+    js_install(callback.as_ref().unchecked_ref(), activity.as_ref().unchecked_ref());
     callback.forget();
+    activity.forget();
 }

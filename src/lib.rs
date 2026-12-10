@@ -58,6 +58,7 @@ pub mod phone_connect;
 pub mod phone_device;
 pub mod phone_push;
 pub mod phone_ui;
+mod presence;
 pub mod pickers;
 pub mod projects_overview;
 pub mod rail_hover;
@@ -126,6 +127,7 @@ pub fn start() {
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     let frame_handle = handle.clone();
     let app = app.modifier_keys().on_key_capture(app::on_key_capture)
+        .on_focus(presence::focus)
         .on_modifiers(crate::browser_comment::modifiers)
         .on_quit_request(crate::recorder_ui::quit_request)
         .init(move || {

@@ -81,6 +81,7 @@ pub struct State {
     pub model: Model,
     pub conn: Conn,
     pub handle: AppHandle<State>,
+    pub(crate) presence: crate::presence::Throttle,
     pub resync: Arc<AtomicBool>,
     /// The project the rail and the sessions sidebar show.
     pub project: Option<String>,
@@ -334,6 +335,7 @@ impl State {
             model: Model::default(),
             conn: Conn::Connecting,
             handle,
+            presence: Default::default(),
             resync: Arc::new(AtomicBool::new(false)),
             project: None,
             left_open: true,
@@ -1399,6 +1401,8 @@ pub fn answer_question(s: &mut State, q: &Question) {
 /// editing could take Ctrl+X as Cut. Esc or another key cancels it; the next leader key runs its
 /// command. It stays off overlays, Settings and a focused terminal, as NSH's arm does.
 pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::presence::active(s);
     let now = crate::fmt::now();
     #[cfg(not(target_arch = "wasm32"))]
     if !matches!(ev.key, Key::Modifier { .. }) { option_other(s); }
