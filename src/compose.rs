@@ -417,12 +417,49 @@ pub struct Paste { pub marker: String, pub text: String }
 #[derive(Clone, Debug)]
 pub struct Image { pub id: String, pub name: String, pub data_url: String, pub preview: Option<rune::Image> }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+fn image_target(width: u32, height: u32, bytes: usize, alpha: bool, encoded: Option<usize>) -> Option<(u32, u32, &'static str)> {
+    if width == 0 || height == 0 || bytes == 0 || encoded.is_some_and(|n| n >= bytes) { return None; }
+    let edge = width.max(height) as u64;
+    let dimension = |n: u32| ((n as u64 * edge.min(2000) / edge).max(1)) as u32;
+    Some((dimension(width), dimension(height), if alpha { "image/png" } else { "image/jpeg" }))
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "
+export async function optimize_attachment(url, decide) {
+  try {
+    const blob = await (await fetch(url)).blob();
+    const bitmap = await createImageBitmap(blob);
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width; canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d', {willReadFrequently: true});
+    ctx.drawImage(bitmap, 0, 0);
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let alpha = false;
+    for (let i = 3; i < pixels.length; i += 4) if (pixels[i] !== 255) { alpha = true; break; }
+    const width = bitmap.width, height = bitmap.height;
+    const target = decide(width, height, blob.size, alpha, 0);
+    if (!target) return url;
+    canvas.width = target[0];
+    canvas.height = target[1];
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const encoded = await new Promise(resolve => canvas.toBlob(resolve, target[2], 0.85));
+    if (!encoded || !decide(width, height, blob.size, alpha, encoded.size)) return url;
+    return await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = reject; r.readAsDataURL(encoded); });
+  } catch (_) { return url; }
+}")]
+extern "C" {
+    async fn optimize_attachment(url: String, decide: &js_sys::Function) -> wasm_bindgen::JsValue;
+}
+
 #[derive(Clone, Debug)]
 pub struct Input { pub id: String, pub mode: String, pub label: String }
 
 /// Queued and steering inputs per session, and whether the queue is held.
 #[derive(Default)]
-pub struct Inputs { pub by_session: HashMap<String, (Vec<Input>, bool)> }
+pub struct Inputs { pub by_session: HashMap<String, (Vec<Input>, bool)>, pub revisions: HashMap<String, u64> }
 
 /// This project's earlier prompts, newest first (Core's `/prompts`).
 #[derive(Default)]
@@ -531,6 +568,30 @@ fn add_image(s: &mut State, _name: String, mime: &str, bytes: &[u8]) {
     let name = image_name(s.images.len());
     insert_marker(&mut s.draft, &format!("[{name}]"));
     s.images.push(Image { id, name, data_url: format!("data:{mime};base64,{}", base64(bytes)), preview });
+    #[cfg(target_arch = "wasm32")]
+    {
+        let image = s.images.last().unwrap();
+        let (id, original, handle) = (image.id.clone(), image.data_url.clone(), s.handle.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            use wasm_bindgen::JsCast;
+            let decide = wasm_bindgen::closure::Closure::<dyn Fn(u32, u32, u32, bool, u32) -> wasm_bindgen::JsValue>::new(|w, h, bytes, alpha, encoded| {
+                match image_target(w, h, bytes as usize, alpha, (encoded != 0).then_some(encoded as usize)) {
+                    Some((w, h, mime)) => {
+                        let target = js_sys::Array::new();
+                        target.push(&w.into()); target.push(&h.into()); target.push(&mime.into());
+                        target.into()
+                    }
+                    None => wasm_bindgen::JsValue::NULL,
+                }
+            });
+            let optimized = optimize_attachment(original.clone(), decide.as_ref().unchecked_ref()).await.as_string();
+            if let Some(optimized) = optimized {
+                handle.update(move |s: &mut State, _| {
+                    if let Some(image) = s.images.iter_mut().find(|i| i.id == id && i.data_url == original) { image.data_url = optimized; }
+                });
+            }
+        });
+    }
 }
 
 /// Remove an attachment and its `[Image X]` marker, then rename the rest in order and rewrite their
@@ -753,7 +814,7 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
     net::send(&s.handle, "POST", format!("/api/session/{id}/prompt"), Some(body), move |s: &mut State, r, _| {
         s.sending = false;
         match r {
-            Ok(_) => if mode != "send" { load_inputs(s, &id) },
+            Ok(_) => {},
             Err(e) => {
                 s.pending.remove(&id);
                 s.first_prompt_sessions.remove(&id);
@@ -1295,18 +1356,32 @@ pub fn slash_view(s: &State, t: &Tokens) -> Option<El> {
 
 // -------------------------------------------------------------------------------- pending inputs
 
+fn input_of(i: &Value) -> Option<Input> {
+    let id = i["id"].as_str().filter(|id| !id.is_empty())?;
+    let parts = i["parts"].as_array()?;
+    let text = parts.iter().find(|x| x["type"] == "text").map(|p| {
+        if p["collapsed"] == true { paste_label(p["text"].as_str().unwrap_or_default()) } else { p["text"].as_str().unwrap_or_default().lines().next().unwrap_or_default().to_owned() }
+    }).unwrap_or_else(|| "[image]".into());
+    let via = i["origin"].as_str().filter(|o| *o != "user").map(|o| format!("via {} · ", crate::rows::capitalise(o))).unwrap_or_default();
+    Some(Input { id: id.to_owned(), mode: i["mode"].as_str().unwrap_or("queue").to_owned(), label: format!("{via}{text}") })
+}
+
+pub fn input_added(inputs: &mut Inputs, sid: &str, item: &Value) -> bool {
+    if item["session_id"].as_str() != Some(sid) { return false; }
+    let (Some(input), Some(held)) = (input_of(item), item["held"].as_bool()) else { return false };
+    let Some((items, current_held)) = inputs.by_session.get_mut(sid) else { return false };
+    *current_held = held;
+    if let Some(existing) = items.iter_mut().find(|i| i.id == input.id) { *existing = input; } else { items.push(input); }
+    true
+}
+
 pub fn load_inputs(s: &mut State, id: &str) {
     let sid = id.to_owned();
+    let revision = *s.inputs.revisions.get(id).unwrap_or(&0);
     net::send(&s.handle, "GET", format!("/api/session/{id}/input"), None, move |s: &mut State, r, _| {
         let Ok(v) = r else { return };
-        let items = v["inputs"].as_array().into_iter().flatten().map(|i| {
-            let parts = i["parts"].as_array();
-            let text = parts.and_then(|p| p.iter().find(|x| x["type"] == "text")).map(|p| {
-                if p["collapsed"] == true { paste_label(p["text"].as_str().unwrap_or_default()) } else { p["text"].as_str().unwrap_or_default().lines().next().unwrap_or_default().to_owned() }
-            }).unwrap_or_else(|| "[image]".into());
-            let via = i["origin"].as_str().filter(|o| *o != "user").map(|o| format!("via {} · ", crate::rows::capitalise(o))).unwrap_or_default();
-            Input { id: i["id"].as_str().unwrap_or_default().to_owned(), mode: i["mode"].as_str().unwrap_or("queue").to_owned(), label: format!("{via}{text}") }
-        }).collect();
+        if s.inputs.revisions.get(&sid).copied().unwrap_or(0) != revision { return; }
+        let items = v["inputs"].as_array().into_iter().flatten().filter_map(input_of).collect();
         s.inputs.by_session.insert(sid, (items, v["held"].as_bool().unwrap_or(false)));
     });
 }
@@ -1494,6 +1569,30 @@ pub fn attachments(s: &State, t: &Tokens) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_target_limits_dimensions_preserves_alpha_and_requires_savings() {
+        assert_eq!(image_target(1179, 2556, 1_000_000, false, None), Some((922, 2000, "image/jpeg")));
+        assert_eq!(image_target(400, 200, 1000, true, Some(999)), Some((400, 200, "image/png")));
+        assert_eq!(image_target(400, 200, 1000, true, Some(1000)), None);
+        assert_eq!(image_target(0, 200, 1000, false, None), None);
+    }
+
+    #[test]
+    fn input_added_uses_event_item_and_deduplicates() {
+        let mut inputs = Inputs::default();
+        inputs.by_session.insert("s".into(), (Vec::new(), false));
+        let item = json!({"id":"inp1", "session_id":"s", "mode":"steer", "held":true,
+            "origin":"manager", "parts":[{"type":"text", "text":"hello\nworld"}]});
+        assert!(input_added(&mut inputs, "s", &item));
+        assert!(input_added(&mut inputs, "s", &item));
+        let (items, held) = &inputs.by_session["s"];
+        assert!(*held);
+        assert_eq!(items.len(), 1);
+        assert_eq!((&*items[0].mode, &*items[0].label), ("steer", "via Manager · hello"));
+        assert!(!input_added(&mut inputs, "other", &item));
+        assert!(!input_added(&mut inputs, "s", &json!({"id":"bad"})));
+    }
 
     #[test]
     fn wrapped_composer_arrows_move_before_recalling_history() {

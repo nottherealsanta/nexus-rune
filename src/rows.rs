@@ -436,6 +436,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
     }
     let fallback = model.sessions.get(sid).map(|s| name(&s.model)).unwrap_or_default();
     let metas: Vec<TurnMeta> = (0..starts.len()).map(|n| turn_meta(msgs, &starts, n, &v.turns, busy, name)).collect();
+    let start_set: HashSet<usize> = starts.iter().copied().collect();
     // The latest `message_session` call per child re-renders its card; earlier ones stay quiet.
     let mut followups: HashMap<String, &str> = HashMap::new();
     for m in msgs.iter().filter(|m| m.role == "assistant") {
@@ -483,7 +484,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
                 } else {
                     let steer = msg.delivery.as_deref() == Some("steer") && turn_at > 0;
                     let n = if steer { turn_at - 1 } else { turn_at };
-                    if !steer && starts.contains(&mi) { turn_at += 1; turn_start = mi; }
+                    if !steer && start_set.contains(&mi) { turn_at += 1; turn_start = mi; }
                     let turn = format!("turn:{n}");
                     if steer && hide { continue; }
                     let mut meta: Vec<String> = Vec::new();
@@ -550,7 +551,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
             _ => {}
         }
         // A finished turn's diagnostics, then its footer, follow its last message.
-        let next_starts = msgs.get(mi + 1).is_none() || starts.contains(&(mi + 1));
+        let next_starts = msgs.get(mi + 1).is_none() || start_set.contains(&(mi + 1));
         if turn_at > 0 && next_starts && !hide {
             let meta = &metas[turn_at - 1];
             for (key, text, tone) in &meta.diags { flat.push(Row::Diag { key: key.clone(), text: text.clone(), tone: *tone }); }
@@ -837,6 +838,20 @@ mod tests {
         m.select(Some("s".into()));
         m.apply_history("s", &json!({"messages": messages, "turns": []}));
         m
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_200_messages() {
+        let messages: Vec<Value> = (0..200).map(|i| json!({"id": format!("m{i}"), "seq": i + 1,
+            "role": if i % 2 == 0 { "user" } else { "assistant" }, "created": i as f64,
+            "parts": [{"type": "text", "text": "A representative message with some markdown."}]})).collect();
+        let m = model_with(json!(messages), false);
+        let v = m.view.as_ref().unwrap();
+        let folded = HashSet::new();
+        let start = std::time::Instant::now();
+        for _ in 0..1000 { std::hint::black_box(build(&m, v, &|r| r.to_owned(), &folded, "24h")); }
+        eprintln!("200 messages, 1000 builds: {:?}", start.elapsed());
     }
 
     fn call(id: &str, name: &str, args: Value) -> Value {

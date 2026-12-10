@@ -810,7 +810,14 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
             crate::recorder::event(s, &v);
             crate::btw::event(s, &v);
             crate::automations::event(s, &v);
-            if ty.starts_with("input.") { if let Some(o) = owner.map(str::to_owned) { crate::compose::load_inputs(s, &o); } }
+            if ty.starts_with("input.") {
+                if let Some(o) = owner {
+                    *s.inputs.revisions.entry(o.to_owned()).or_default() += 1;
+                    if ty != "input.added" || !crate::compose::input_added(&mut s.inputs, o, &v["data"]) {
+                        crate::compose::load_inputs(s, o);
+                    }
+                }
+            }
         }
     }
 }

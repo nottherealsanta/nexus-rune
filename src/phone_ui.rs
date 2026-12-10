@@ -545,7 +545,12 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
             for r in rows.iter().filter(|r| phone::keeps(r)) {
                 any = true;
                 let live = if r.live() { m.stream_version } else { 0 };
-                c = c.child(memo(format!("prow:{}", r.key()), (base, live), || row_view(s, r, waiting, k, t, dark, w)).key(r.key().to_owned()));
+                let element = if let Row::Text { text, live, .. } = r {
+                    memo(format!("prow:{}", r.key()), (text.to_string(), *live, s.ui_version, dark), || row_view(s, r, waiting, k, t, dark, w))
+                } else {
+                    memo(format!("prow:{}", r.key()), (base, live), || row_view(s, r, waiting, k, t, dark, w))
+                };
+                c = c.child(element.key(r.key().to_owned()));
             }
             if !any && v.error.is_none() {
                 c = c.child(text("No messages yet. Say what you want done.").font(s_prose()).color(t.muted).key("empty").pt(8.0));
