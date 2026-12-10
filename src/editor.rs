@@ -4,16 +4,17 @@
 //! here, over rune-kit's `CodeEditor` and `FindBar`.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use rune::{El, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
 use rune_kit::{CodeEditor, FindBar, Kit, Markdown, ScrollBar};
 use serde_json::{Value, json};
 
 use crate::app::State;
-use crate::layout::{FileRef, Tab};
+use crate::layout::{FileDoc, FileInfo, FileRef, ImageDoc, Tab};
 use crate::net;
 use crate::theme::Tokens;
-use crate::ui::{BASE, META, MONO};
+use crate::ui::{BASE, BASE_MED, META, MONO};
 
 /// One open file: the text being edited and what Core last had.
 pub struct FileBuf {
@@ -60,9 +61,73 @@ pub struct Find {
 pub struct Editor {
     pub bufs: HashMap<String, FileBuf>,
     pub find: Option<Find>,
+    /// The tab body's measured height per open file: the editor fills it instead of shrinking to its text.
+    pub heights: HashMap<String, f32>,
 }
 
 pub fn is_markdown(path: &str) -> bool { path.ends_with(".md") || path.ends_with(".markdown") }
+
+/// Rune's `ImageCache` decodes these (SVG included): a file tab for one shows the image viewer instead of text.
+pub fn is_image(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg")
+}
+
+/// The MIME type a file's extension names, for the image header and the info card.
+pub fn mime_for(path: &str) -> Option<String> {
+    let ext = path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp",
+        "bmp" => "image/bmp", "ico" => "image/x-icon", "svg" => "image/svg+xml", "mp4" => "video/mp4",
+        "webm" => "video/webm", "mov" => "video/quicktime", "pdf" => "application/pdf",
+        "rs" => "text/plain", "md" => "text/markdown", "json" => "application/json", "toml" => "text/plain",
+        _ => return None,
+    }.to_owned())
+}
+
+/// Core's text route said the file is not text (`415 not_text`): its body names why.
+pub fn not_text(e: &net::ApiError) -> bool {
+    e.status == Some(415) && (e.code.as_deref() == Some("not_text")
+        || e.body.as_ref().is_some_and(|b| b.get("error").and_then(serde_json::Value::as_str) == Some("not_text")))
+}
+
+/// The facts the info card shows from the 415 body (and the message as a fallback).
+pub fn file_info(e: &net::ApiError) -> FileInfo {
+    let body = e.body.as_ref();
+    let text = |k: &str| body.and_then(|b| b.get(k)).and_then(serde_json::Value::as_str).map(str::to_owned);
+    FileInfo {
+        mime: text("mime"),
+        size: body.and_then(|b| b.get("size")).and_then(serde_json::Value::as_u64),
+        reason: text("reason").unwrap_or_else(|| "binary".into()),
+    }
+}
+
+/// The info card's reason line, exactly as the TUI says it.
+pub fn reason_label(reason: &str) -> &'static str {
+    match reason {
+        "too_large" => "File too large for the editor (max 1 MiB)",
+        _ => "Binary file",
+    }
+}
+
+pub fn format_bytes(n: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut v = n as f64;
+    let mut unit = 0;
+    while v >= 1024.0 && unit + 1 < UNITS.len() { v /= 1024.0; unit += 1; }
+    if unit == 0 { format!("{n} B") } else { format!("{v:.1} {}", UNITS[unit]) }
+}
+
+/// The image viewer's one-line facts: dimensions once decoded, plus the file size.
+pub fn image_caption(doc: &ImageDoc) -> String {
+    let size = doc.size.map(format_bytes);
+    match (doc.image.as_ref().and_then(rune::Image::intrinsic_size), size) {
+        (Some([w, h]), Some(s)) => format!("{} × {} · {s}", w.round() as u64, h.round() as u64),
+        (Some([w, h]), None) => format!("{} × {}", w.round() as u64, h.round() as u64),
+        (None, Some(s)) => s,
+        (None, None) => String::new(),
+    }
+}
 
 /// Rune-kit's highlighter name for a path's extension.
 fn language(path: &str) -> Option<String> {
@@ -192,6 +257,57 @@ fn file_query(buf: &FileBuf) -> String {
     q
 }
 
+/// File images may be larger than timeline attachments; stream up to this and report anything bigger.
+const IMAGE_FILE_LIMIT: usize = 64 * 1024 * 1024;
+
+enum PendingImage { Bytes(Vec<u8>), TooLarge }
+
+/// Read a workspace image from Core's raw file route and decode it through Rune's `ImageCache`.
+pub fn load_image(s: &mut State, file: FileRef, generation: u64) {
+    let key = file.id();
+    let mut q = format!("/api/project/{}/file/raw?path={}", crate::panes::encode(&file.project), crate::panes::encode(&file.path));
+    if let Some(sid) = session_for_root(s, &file.project, &file.root) { q.push_str(&format!("&session={sid}")); }
+    let mime = mime_for(&file.path);
+    let pending = Arc::new(Mutex::new(PendingImage::Bytes(Vec::new())));
+    let p = pending.clone();
+    let f = file.clone();
+    net::open_stream(&s.handle, q, Arc::new(AtomicBool::new(false)), Arc::new(move |s: &mut State, msg, _| {
+        match msg {
+            net::StreamMsg::Open => if let Ok(mut b) = p.lock() { *b = PendingImage::Bytes(Vec::new()); },
+            net::StreamMsg::Data(chunk) => if let Ok(mut b) = p.lock() {
+                if let PendingImage::Bytes(bytes) = &mut *b {
+                    if bytes.len().saturating_add(chunk.len()) <= IMAGE_FILE_LIMIT { bytes.extend(chunk); }
+                    else { *b = PendingImage::TooLarge; }
+                }
+            },
+            net::StreamMsg::End(error) => {
+                if crate::layout_store::generation(s) != generation
+                    || !s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::File(f.clone()))) { return; }
+                let done = std::mem::replace(&mut *p.lock().unwrap(), PendingImage::Bytes(Vec::new()));
+                let update = |s: &mut State, doc: ImageDoc| { s.docs.files.insert(key.clone(), FileDoc::Image(doc)); s.model.bump(); };
+                if let Some(error) = error {
+                    update(s, ImageDoc { image: None, mime: mime.clone(), size: None, error: Some(error) });
+                    return;
+                }
+                let bytes = match done {
+                    PendingImage::Bytes(bytes) if !bytes.is_empty() => bytes,
+                    PendingImage::TooLarge => {
+                        update(s, ImageDoc { image: None, mime: mime.clone(), size: None, error: Some(format!("Image is too large to display (max {})", format_bytes(IMAGE_FILE_LIMIT as u64))) });
+                        return;
+                    }
+                    _ => {
+                        update(s, ImageDoc { image: None, mime: mime.clone(), size: None, error: Some("Could not read the image".into()) });
+                        return;
+                    }
+                };
+                let size = bytes.len() as u64;
+                let image = s.image_cache.as_ref().map(|cache| cache.load(bytes));
+                update(s, ImageDoc { image, mime: mime.clone(), size: Some(size), error: None });
+            }
+        }
+    }));
+}
+
 /// A `files.changed` event: Core says a project file moved on disk. A clean buffer follows the file; a dirty
 /// buffer only turns stale, as NSH's `refreshChangedFile` does (the user's text stays and Reload is offered).
 pub fn files_changed(s: &mut State, ev: &Value) {
@@ -219,7 +335,7 @@ fn refresh(s: &mut State, id: &str) {
                     buf.revision = revision;
                     buf.stale = false;
                     buf.error = None;
-                    s.docs.files.insert(p.clone(), Ok(content));
+                    s.docs.files.insert(p.clone(), FileDoc::Text(content));
                 }
                 s.model.bump();
             }
@@ -248,7 +364,7 @@ pub fn save(s: &mut State, id: &str) {
                 buf.revision = done.get("revision").and_then(Value::as_str).unwrap_or_default().to_owned();
                 buf.stale = false;
                 buf.error = None;
-                s.docs.files.insert(p.clone(), Ok(buf.base.clone()));
+                s.docs.files.insert(p.clone(), FileDoc::Text(buf.base.clone()));
                 s.notice = Some("Saved".into());
             }
             Err(e) => {
@@ -286,6 +402,7 @@ pub fn may_close(s: &mut State, id: &str) -> bool {
 pub fn forget_unused(s: &mut State) {
     let open: std::collections::HashSet<String> = s.layout.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::File(f) => Some(f.id()), _ => None }).collect();
     s.editor.bufs.retain(|id, _| open.contains(id));
+    s.docs.files.retain(|id, _| open.contains(id));
     if open.is_empty() { s.editor.find = None; }
 }
 
@@ -334,12 +451,65 @@ fn button(label: &'static str, enabled: bool, t: &Tokens) -> El {
         .hover_fill(if enabled { t.hover } else { rune::Color::TRANSPARENT }).child(text(label).font(META).color(t.secondary))
 }
 
+/// The absolute path of a project file on this machine (the default app opens it).
+fn absolute(file: &FileRef) -> String {
+    format!("{}/{}", file.root.trim_end_matches('/'), file.path.trim_start_matches('/'))
+}
+
+/// The info card for a binary or oversized file, centered in its tab. Wording is shared with the TUI.
+fn info_view(file: &FileRef, info: &FileInfo, t: &Tokens) -> El {
+    let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_owned();
+    let path = absolute(file);
+    let line = |label: &'static str, value: String| row().w_full().gap(8.0).center_y()
+        .child(text(label).font(META).color(t.muted).w(72.0))
+        .child(text(value).font(BASE).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0));
+    let mut card = col().key("file-info").w_full().max_w(440.0).padding(20.0).gap(10.0).radius(6.0).fill(t.card).border(1.0, t.border)
+        .child(text(name.clone()).font(BASE_MED).color(t.text).truncate());
+    if file.path != name { card = card.child(text(file.path.clone()).font(META).color(t.muted).truncate_middle()); }
+    card = card.child(el().h(1.0).w_full().fill(t.border))
+        .child(line("Type", info.mime.clone().unwrap_or_else(|| "Unknown".into())))
+        .child(line("Size", info.size.map(format_bytes).unwrap_or_else(|| "Unknown".into())))
+        .child(text(reason_label(&info.reason)).font(BASE).color(t.text).py(2.0))
+        .child(row().w_full().justify_center().child(el().h(24.0).px(10.0).center().radius(4.0).fill(t.panel).border(1.0, t.border)
+            .hover_fill(t.hover).role("button").label("Open in default app").key("open-default-app")
+            .child(text("Open in default app").font(META).color(t.text))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| match tx.open_path(&path) {
+                Ok(()) => s.notice = Some(format!("Opened {name} in the default app")),
+                Err(e) => s.notice = Some(format!("Could not open the file: {e}")),
+            })));
+    col().key("file-info-wrap").w_full().h_full().items_center().justify_center().padding(24.0).child(card)
+}
+
+/// The image viewer: a filename/dimensions/size line over the image, centered and fit to the tab.
+fn image_view(file: &FileRef, doc: &ImageDoc, t: &Tokens) -> El {
+    let caption = image_caption(doc);
+    let head = row().key("image-head").w_full().min_h(36.0).px(12.0).gap(8.0).center_y().fill(t.sidebar)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(text(file.path.clone()).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0))
+        .child(text(caption).font(META).color(t.muted).key("image-caption"));
+    let body = if let Some(error) = &doc.error {
+        col().key("image-error").grow(1.0).w_full().items_center().justify_center().padding(24.0)
+            .child(text(error.clone()).font(BASE).color(t.error).wrap())
+    } else if let (Some(image), Some([w, h])) = (doc.image.as_ref(), doc.image.as_ref().and_then(rune::Image::intrinsic_size)) {
+        let ratio = if h > 0.0 { w / h } else { 1.0 };
+        row().key("image-stage").grow(1.0).w_full().min_h(0.0).items_center().justify_center().padding(16.0)
+            .child(el().key("file-image").aspect_fit(ratio).max_w(w.max(1.0)).max_h(h.max(1.0))
+                .pixels_fit(image.pixels(), rune::SurfaceFit::Fit))
+    } else {
+        col().key("image-loading").grow(1.0).w_full().items_center().justify_center()
+            .child(text("Loading image…").font(BASE).color(t.muted))
+    };
+    col().key("image-view").w_full().h_full().child(head).child(body)
+}
+
 pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
     let path = &file.path;
     let id = file.id();
     let Some(buf) = s.editor.bufs.get(&id) else {
         return match s.docs.files.get(&id) {
-            Some(Err(e)) => col().grow(1.0).w_full().padding(16.0).child(text(e.clone()).font(BASE).color(t.error).wrap()),
+            Some(FileDoc::Info(info)) => info_view(file, info, t),
+            Some(FileDoc::Image(doc)) => image_view(file, doc, t),
+            Some(FileDoc::Error(e)) => col().grow(1.0).w_full().padding(16.0).child(text(e.clone()).font(BASE).color(t.error).wrap()),
             _ => col().grow(1.0).w_full().padding(16.0).child(text("Loading…").font(BASE).color(t.muted)),
         };
     };
@@ -428,13 +598,25 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
     } else {
         let p = id.clone();
         let mut ed = CodeEditor::new(&buf.edit).language_opt(language(path)).style(MONO).wrap(true).label(format!("Editing {path}"))
+            .scroll_bar_styled(crate::theme::scroll_style(t))
             .on_edit(move |s: &mut State| &mut s.editor.bufs.get_mut(&p).expect("file open").edit);
         if !spans.is_empty() { ed = ed.spans(spans); }
-        // The editor's content is as tall as the file: a scroll viewport bounds it, and the find bar
-        // reveals the caret's active-line marker through it.
-        col().key(format!("editor-scroll:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
-            .child(ed.build(k).key(format!("editor:{path}")).w_full())
-            .scroll_bar_styled(crate::theme::scroll_style(t))
+        // A real editor fills its tab: measure the body, give the CodeEditor that height (its gutter and text
+        // background cover it, a click anywhere places the caret, long files scroll inside), and keep the
+        // measured viewport as the scroll scope the find bar reveals matches through.
+        if let Some(h) = s.editor.heights.get(&id).copied().filter(|h| *h > 0.0) {
+            ed = ed.height(h);
+        }
+        let measure = id.clone();
+        let mut body = col().key(format!("editor-scroll:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+            .on_layout(move |s: &mut State, rect: [f32; 4]| {
+                let h = rect[3];
+                let changed = h > 0.0 && s.editor.heights.get(&measure).is_none_or(|old| (old - h).abs() > 0.5);
+                if changed { s.editor.heights.insert(measure.clone(), h); s.model.bump(); }
+            })
+            .child(ed.build(k).key(format!("editor:{path}")).w_full());
+        body = body.scroll_bar_styled(crate::theme::scroll_style(t));
+        body
     };
     out.child(body)
 }
@@ -494,6 +676,39 @@ mod tests {
         let got: Vec<(DiffKind, &str)> = d.iter().map(|l| (l.kind, l.text.as_str())).collect();
         assert_eq!(got, [(DiffKind::Same, "a"), (DiffKind::Del, "b"), (DiffKind::Add, "B"), (DiffKind::Same, "c"), (DiffKind::Add, "d"), (DiffKind::Same, "")]);
         assert_eq!(diff_lines("", ""), [DiffLine { kind: DiffKind::Same, text: String::new() }]);
+    }
+
+    #[test]
+    fn image_extensions_choose_the_image_viewer_and_text_stays_text() {
+        for path in ["a.png", "b.JPG", "c.jpeg", "d.gif", "e.webp", "f.bmp", "g.ico", "h.svg"] {
+            assert!(is_image(path), "{path} opens as an image");
+        }
+        for path in ["main.rs", "README.md", "movie.mp4", "archive.zip", "noext"] {
+            assert!(!is_image(path), "{path} is not an image");
+        }
+        assert_eq!(mime_for("a.PNG").as_deref(), Some("image/png"));
+        assert_eq!(mime_for("clip.webm").as_deref(), Some("video/webm"));
+    }
+
+    #[test]
+    fn a_415_not_text_names_the_reason_the_info_card_shows() {
+        let err = |body: serde_json::Value| net::ApiError { status: Some(415), code: Some("not_text".into()), message: "text".into(), body: Some(body) };
+        let binary = err(json!({"error": "file is binary", "code": "not_text", "mime": "image/png", "size": 2048, "reason": "binary"}));
+        assert!(not_text(&binary));
+        assert_eq!(file_info(&binary), FileInfo { mime: Some("image/png".into()), size: Some(2048), reason: "binary".into() });
+        assert_eq!(reason_label(&file_info(&binary).reason), "Binary file");
+        let large = err(json!({"error": "file exceeds 1048576 bytes", "code": "not_text", "mime": null, "size": 2097152, "reason": "too_large"}));
+        assert_eq!(file_info(&large).size, Some(2_097_152));
+        assert_eq!(reason_label(&file_info(&large).reason), "File too large for the editor (max 1 MiB)");
+        let other = net::ApiError { status: Some(404), code: None, message: "missing".into(), body: None };
+        assert!(!not_text(&other));
+    }
+
+    #[test]
+    fn sizes_read_like_a_file_manager() {
+        assert_eq!(format_bytes(999), "999 B");
+        assert_eq!(format_bytes(1024), "1.0 KiB");
+        assert_eq!(format_bytes(1024 * 1024), "1.0 MiB");
     }
 
     #[test]

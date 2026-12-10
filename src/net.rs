@@ -47,16 +47,23 @@ fn needs_snapshot(cursor: Option<&str>, resync_now: bool) -> bool {
 pub type Done<S> = Box<dyn FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send>;
 
 #[derive(Debug)]
-pub struct ApiError { pub status: Option<u16>, pub code: Option<String>, pub message: String }
+pub struct ApiError {
+    pub status: Option<u16>,
+    pub code: Option<String>,
+    pub message: String,
+    /// The JSON error body Core sent, when it was JSON.
+    pub body: Option<Value>,
+}
 
 impl ApiError {
     fn http(status: u16, body: &str) -> Self {
-        let code = serde_json::from_str::<Value>(body).ok().and_then(|v| v["code"].as_str().map(str::to_owned));
-        Self { status: Some(status), code, message: error_text(status, body) }
+        let parsed = serde_json::from_str::<Value>(body).ok();
+        let code = parsed.as_ref().and_then(|v| v.get("code").and_then(Value::as_str).map(str::to_owned));
+        Self { status: Some(status), code, message: error_text(status, body), body: parsed }
     }
 }
 impl From<String> for ApiError {
-    fn from(message: String) -> Self { Self { status: None, code: None, message } }
+    fn from(message: String) -> Self { Self { status: None, code: None, message, body: None } }
 }
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.message.fmt(f) }
@@ -352,6 +359,14 @@ mod imp {
         let h = h.clone();
         std::thread::spawn(move || {
             let r = blocking_detailed(method, &path, body.as_ref(), Some(&key));
+            h.update(move |s, tx| done(s, r, tx));
+        });
+    }
+
+    pub fn call_detailed_plain<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, done: DetailedDone<S>) {
+        let h = h.clone();
+        std::thread::spawn(move || {
+            let r = blocking_detailed(method, &path, body.as_ref(), None);
             h.update(move |s, tx| done(s, r, tx));
         });
     }
@@ -660,6 +675,19 @@ mod imp {
         });
     }
 
+    pub fn call_detailed_plain<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, done: DetailedDone<S>) {
+        let h = h.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let r: Result<Value, ApiError> = async {
+                let response = fetch_keyed(method, &path, body.as_ref(), "application/json", None).await?;
+                let t = text(&response).await;
+                if !response.ok() { return Err(ApiError::http(response.status(), &t)); }
+                if t.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&t).map_err(|e| ApiError::from(e.to_string())) }
+            }.await;
+            h.update(move |s, tx| done(s, r, tx));
+        });
+    }
+
     /// The page's own WebSocket URL (or the PWA Connect address); the host proxies `/api/*` and adds Core's token.
     pub fn socket_url(path: &str) -> Result<String, String> {
         let win = web_sys::window().ok_or("no window")?;
@@ -887,7 +915,7 @@ mod imp {
     }
 }
 
-pub use imp::{after, call, call_bytes, call_keyed, call_raw, call_raw_detailed, open_post_stream, open_stream, socket_url, start_sync};
+pub use imp::{after, call, call_bytes, call_detailed_plain, call_keyed, call_raw, call_raw_detailed, open_post_stream, open_stream, socket_url, start_sync};
 
 /// What a long-lived GET (a terminal's SSE stream) reports: opened, a chunk of its body, ended (with why).
 pub enum StreamMsg {
@@ -907,6 +935,17 @@ pub fn send<S: 'static>(
     done: impl FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send + 'static,
 ) {
     call(h, method, path.into(), body, Box::new(done));
+}
+
+/// Fire a request and keep Core's error status and JSON body (the file route's 415 names the reason).
+pub fn send_detailed<S: 'static>(
+    h: &AppHandle<S>,
+    method: &'static str,
+    path: impl Into<String>,
+    body: Option<Value>,
+    done: impl FnOnce(&mut S, Result<Value, ApiError>, &mut Tx) + Send + 'static,
+) {
+    call_detailed_plain(h, method, path.into(), body, Box::new(done));
 }
 
 /// Fire a request with a non-JSON body (a WAV, say) and hand its JSON answer to `done`.

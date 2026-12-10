@@ -1,0 +1,194 @@
+//! File tabs and the Git tree against a fake Core: a short text file fills its tab, images come from
+//! `/file/raw`, 415 answers become the shared info card, and Git changes render as a nested tree.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+const PROJECT: &str = "/tmp/nexus-rune-file-views";
+const SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"Files","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":1.0,"archived":false,"directory":"/tmp/nexus-rune-file-views"}"#;
+const FILES: &str = r#"{"path":"","entries":[
+    {"name":"short.txt","kind":"file"},
+    {"name":"long.txt","kind":"file"},
+    {"name":"hero.svg","kind":"file"},
+    {"name":"binary.bin","kind":"file"},
+    {"name":"big.txt","kind":"file"}
+]}"#;
+const SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2b6cff"/><stop offset="1" stop-color="#f2a65a"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><circle cx="470" cy="120" r="64" fill="#ffffff" fill-opacity="0.35"/><rect x="48" y="250" width="320" height="18" rx="9" fill="#ffffff" fill-opacity="0.55"/></svg>"##;
+const GIT: &str = r#"{"worktree":"/tmp/nexus-rune-file-views","branch":"main","changes":[
+    {"path":"src/ui/button.tsx","status":"M ","staged":true,"unstaged":false,"added":4,"removed":2},
+    {"path":"src/ui/tree.rs","status":"A ","staged":true,"unstaged":false,"added":80,"removed":0},
+    {"path":"src/main.rs","status":" M","staged":false,"unstaged":true,"added":3,"removed":1},
+    {"path":"src/core/engine.rs","status":"??","staged":false,"unstaged":true,"added":0,"removed":0},
+    {"path":"README.md","status":" D","staged":false,"unstaged":true,"added":0,"removed":9},
+    {"path":"docs/guide/intro.md","status":" M","staged":false,"unstaged":true,"added":1,"removed":1},
+    {"path":"a/b/c/deep.txt","status":"??","staged":false,"unstaged":true,"added":0,"removed":0}
+],"branches":[],"push_upstream":null}"#;
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+fn text_file(content: &str) -> String { serde_json::json!({"content": content, "revision": "rev1"}).to_string() }
+
+fn long_file() -> String {
+    let mut s = String::new();
+    for i in 1..=120 { s.push_str(&format!("line {i:03}: the quick brown fox jumps over the lazy dog\n")); }
+    text_file(&s)
+}
+
+fn body(path: &str, log: &Log) -> Response {
+    let bare = path.split('?').next().unwrap_or(path);
+    let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+    match bare {
+        "/api/info" => json(r#"{"pid":4242,"home":"/tmp/nexus-rune-file-views/home"}"#),
+        "/api/snapshot" => json(&format!(r#"{{"watermark":{{"generation":"log_fv","head":1,"head_cursor":"log_fv:1","floor":0}},
+            "projects":[{{"id":"p1","name":"views","path":"{PROJECT}","position":0,"status":"current","created":1.0}}],
+            "sessions":[{SESSION}],"running":[],"approvals":[],"questions":[]}}"#)),
+        "/api/model" => json(r#"{"models":[]}"#),
+        "/api/config" => json(r#"{"values":{},"revision":"rev1"}"#),
+        "/api/manager" => json(r#"{"enabled":false}"#),
+        "/api/project/p1/worktrees" => json(&format!(r#"{{"worktrees":[{{"path":"{PROJECT}","branch":"main","main":true}}]}}"#)),
+        "/api/project/p1/files" => json(FILES),
+        "/api/project/p1/git" => json(GIT),
+        "/api/project/p1/git/diff" => json(r#"{"staged":"","unstaged":"--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new"}"#),
+        "/api/terminal" | "/api/kernel" | "/api/bash" => json("[]"),
+        "/api/browser/tabs" => json(r#"{"tabs":[]}"#),
+        "/api/session/s1/open" => json(&format!(r#"{{"session":{SESSION},"messages":[],"messages_more":false,"turns":[],"starting":null}}"#)),
+        "/api/session/s1/context" => json(r#"{"used":0,"window":0}"#),
+        "/api/session/s1/input" => json(r#"{"inputs":[],"held":false}"#),
+        "/api/session/s1/seen" => Response::ok("text/plain", Vec::new()),
+        "/api/project/p1/file/raw" if query.contains("hero.svg") => {
+            log.lock().unwrap().push("RAW hero.svg".into());
+            Response::ok("image/svg+xml", SVG.to_vec())
+        }
+        "/api/project/p1/file" if query.contains("short.txt") => json(&text_file("fn main() {\n    println!(\"hi\");\n}\n")),
+        "/api/project/p1/file" if query.contains("long.txt") => json(&long_file()),
+        "/api/project/p1/file" if query.contains("binary.bin") => Response::status(415,
+            r#"{"error":"file is binary","code":"not_text","mime":"application/octet-stream","size":2048,"reason":"binary"}"#),
+        "/api/project/p1/file" if query.contains("big.txt") => Response::status(415,
+            r#"{"error":"file exceeds 1048576 bytes","code":"not_text","mime":"text/plain","size":2097152,"reason":"too_large"}"#),
+        _ => Response::status(404, ""),
+    }
+}
+
+struct Response { status: u16, content_type: &'static str, body: Vec<u8> }
+impl Response {
+    fn ok(content_type: &'static str, body: Vec<u8>) -> Self { Self { status: 200, content_type, body } }
+    fn status(status: u16, body: &str) -> Self { Self { status, content_type: "application/json", body: body.as_bytes().to_vec() } }
+}
+fn json(body: &str) -> Response { Response::ok("application/json", body.as_bytes().to_vec()) }
+
+fn answer(mut stream: TcpStream, log: Log) {
+    let mut data = Vec::new();
+    let mut buf = [0u8; 16384];
+    loop {
+        if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..at]).to_ascii_lowercase();
+            let want = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+            if data.len() >= at + 4 + want { break; }
+        }
+        match stream.read(&mut buf) { Ok(0) | Err(_) => break, Ok(n) => data.extend_from_slice(&buf[..n]) }
+    }
+    let raw = String::from_utf8_lossy(&data);
+    let path = raw.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+    log.lock().unwrap().push(path.to_owned());
+    if path.starts_with("/api/event") {
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"fv\"}\n\n");
+        for _ in 0..60 { thread::sleep(std::time::Duration::from_millis(100)); if stream.write_all(b": keepalive\n\n").is_err() { break; } }
+        return;
+    }
+    let r = body(path, &log);
+    let reason = match r.status { 200 => "OK", 415 => "Unsupported Media Type", _ => "Not Found" };
+    let _ = write!(stream, "HTTP/1.1 {} {reason}\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        r.status, r.content_type, r.body.len());
+    let _ = stream.write_all(&r.body);
+}
+
+fn run(name: &str, script: &str, at: &str) -> (Vec<serde_json::Value>, Vec<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a fake Core");
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let log: Log = Arc::default();
+    let seen = log.clone();
+    thread::spawn(move || { for conn in listener.incoming().flatten() { let log = seen.clone(); thread::spawn(move || answer(conn, log)); } });
+    let dir = std::env::temp_dir().join(format!("nexus-rune-file-views-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (tree, snap, script_file) = (dir.join("tree.json"), dir.join("shot.png"), dir.join("script.json"));
+    std::fs::write(&script_file, script).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
+        .args(["--realtime", "--at", at, "--size", "1440x900", "--theme", "light", "--snap"]).arg(&snap)
+        .arg("--tree").arg(&tree).arg("--script").arg(&script_file)
+        .env("NEXUS_URL", &url).env("NEXUS_RUNE_SESSION", "s1").env("NEXUS10_HOME", &dir)
+        .output().expect("run the Rune binary");
+    assert!(out.status.success(), "client exited: {:?}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
+    if let Ok(keep) = std::env::var("NEXUS_RUNE_SNAP_DIR") {
+        let _ = std::fs::create_dir_all(&keep);
+        let _ = std::fs::copy(&snap, std::path::Path::new(&keep).join(format!("{name}.png")));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).expect("tree was written")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    (value["elements"].as_array().unwrap().clone(), log.lock().unwrap().clone())
+}
+
+fn has(els: &[serde_json::Value], key: &str) -> bool { els.iter().any(|e| e.get("key").and_then(|k| k.as_str()) == Some(key)) }
+fn texts(els: &[serde_json::Value]) -> Vec<&str> { els.iter().filter_map(|e| e.get("text").and_then(|t| t.as_str())).collect() }
+
+#[test]
+fn a_short_text_file_fills_its_tab_and_a_long_one_scrolls() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"short.txt"}]"#;
+    let (els, _) = run("short", script, "3.2");
+    let body = els.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("editor-scroll:short.txt"))
+        .or_else(|| els.iter().find(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("editor-scroll:"))))
+        .expect("the editor viewport is in the tree");
+    let h = body.get("rect").and_then(|r| r.get(3)).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    assert!(h > 500.0, "the editor fills the tab body, got {h}: {body}");
+    assert!(has(&els, "gutter"), "the gutter is drawn");
+
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"long.txt"}]"#;
+    let (els, _) = run("long", script, "3.2");
+    assert!(els.iter().any(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("editor-scroll:"))));
+}
+
+#[test]
+fn an_image_file_opens_the_viewer_from_the_raw_route() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"hero.svg"}]"#;
+    let (els, reqs) = run("image", script, "7.0");
+    assert!(reqs.iter().any(|r| r.starts_with("/api/project/p1/file/raw?path=hero.svg")), "{reqs:?}");
+    assert!(has(&els, "image-stage") && has(&els, "file-image"), "{:?}", texts(&els));
+    let t = texts(&els);
+    assert!(t.iter().any(|s| s.contains("640 × 360")), "the caption shows pixel dimensions: {t:?}");
+}
+
+#[test]
+fn binary_and_oversized_files_show_the_shared_info_card() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"binary.bin"}]"#;
+    let (els, _) = run("binary", script, "3.2");
+    let t = texts(&els);
+    assert!(has(&els, "file-info") && has(&els, "open-default-app"), "{t:?}");
+    assert!(t.contains(&"Binary file") && t.contains(&"application/octet-stream"), "{t:?}");
+    assert!(t.contains(&"Open in default app"), "{t:?}");
+
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"big.txt"}]"#;
+    let (els, _) = run("too-large", script, "3.2");
+    assert!(texts(&els).contains(&"File too large for the editor (max 1 MiB)"), "{:?}", texts(&els));
+}
+
+#[test]
+fn the_git_pane_is_a_nested_tree_with_staged_and_changes_sections() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Git"}]"#;
+    let (els, _) = run("git-tree", script, "2.4");
+    let t = texts(&els);
+    assert!(t.contains(&"Staged Changes") && t.contains(&"Changes"), "{t:?}");
+    for key in ["git-section:Staged Changes", "git-section:Changes", "git-folder:Changes:src", "git-folder:Changes:src/core", "git-folder:Changes:docs/guide", "git-folder:Changes:a/b/c",
+        "Staged-src/ui/button.tsx", "Changes-src/main.rs", "Changes-src/core/engine.rs", "Changes-a/b/c/deep.txt"] {
+        assert!(has(&els, key), "{key} is in the Git tree: {t:?}");
+    }
+    assert!(!t.iter().any(|s| s.contains("Untracked") || s.contains("Unstaged")), "the old groups are gone: {t:?}");
+
+    let script = r#"[{"t":1.2,"type":"tap","key":"Git"},{"t":2.0,"type":"tap","key":"Changes-src/core/engine.rs"}]"#;
+    let (els, reqs) = run("git-untracked-diff", script, "3.2");
+    assert!(reqs.iter().any(|r| r.starts_with("/api/project/p1/git/diff?path=src%2Fcore%2Fengine.rs")), "{reqs:?}");
+    let t = texts(&els);
+    assert!(t.iter().any(|s| s.contains("src/core/engine.rs · diff")), "the diff tab opens: {t:?}");
+}

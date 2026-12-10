@@ -162,20 +162,36 @@ fn reconcile(s: &mut State, project: &str, generation: u64) {
     for file in files {
         let key = file.id();
         if s.editor.bufs.get(&key).is_some_and(|b| b.dirty()) { continue; }
+        if crate::editor::is_image(&file.path) {
+            s.docs.files.insert(key, crate::layout::FileDoc::Image(crate::layout::ImageDoc {
+                image: None, mime: crate::editor::mime_for(&file.path), size: None, error: None,
+            }));
+            crate::editor::load_image(s, file, generation);
+            continue;
+        }
         let mut url = format!("/api/project/{}/file?path={}", crate::panes::encode(&file.project), crate::panes::encode(&file.path));
         if let Some(id) = crate::editor::session_for_root(s, &file.project, &file.root) { url.push_str(&format!("&session={}", crate::panes::encode(&id))); }
-        net::send(&s.handle, "GET", url, None, move |s: &mut State, result, _| {
+        net::send_detailed(&s.handle, "GET", url, None, move |s: &mut State, result, _| {
             if s.layout_store.generation != generation { return; }
             if s.editor.bufs.get(&key).is_some_and(|b| b.dirty()) { return; }
             if !s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::File(file.clone()))) { return; }
-            if result.is_err() {
-                s.docs.files.remove(&key);
-                s.editor.bufs.remove(&key);
-                s.layout.retain_tabs(|t| t != &Tab::File(file.clone()));
-                crate::layout::follow(s);
-            } else {
-                crate::editor::loaded(s, file.clone(), &result);
-                s.docs.files.insert(key, result.map(|v| v.get("content").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()));
+            match result {
+                Err(e) if crate::editor::not_text(&e) => {
+                    s.editor.bufs.remove(&key);
+                    s.docs.files.insert(key, crate::layout::FileDoc::Info(crate::editor::file_info(&e)));
+                }
+                Err(_) => {
+                    s.docs.files.remove(&key);
+                    s.editor.bufs.remove(&key);
+                    s.layout.retain_tabs(|t| t != &Tab::File(file.clone()));
+                    crate::layout::follow(s);
+                }
+                Ok(value) => {
+                    let result = Ok(value);
+                    let text = result.as_ref().map(|v| v.get("content").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()).unwrap_or_default();
+                    crate::editor::loaded(s, file.clone(), &result);
+                    s.docs.files.insert(key, crate::layout::FileDoc::Text(text));
+                }
             }
             s.model.bump();
         });
