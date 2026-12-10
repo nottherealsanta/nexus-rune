@@ -265,7 +265,10 @@ pub fn enabled(_s: &State) -> bool { true }
 pub fn open(s: &mut State) {
     s.recorder.open = true;
     s.recorder.minimized = false;
-    s.recorder.ui.page = crate::recorder_ui::Page::Recorder;
+    s.recorder.ui.page = if s.recorder.phase.active() || s.recorder.remote_active.is_some() { crate::recorder_ui::Page::Recorder } else { crate::recorder_ui::Page::Recent };
+    s.recorder.ui.selected_detail = None;
+    s.recorder.ui.menu = None;
+    s.recorder.ui.rename = None;
     s.recorder.ui.quit_prompt = false;
     #[cfg(target_arch = "wasm32")]
     if s.recorder.web_busy && !s.recorder.web_discovering { s.recorder.web_discovering = true; discover_web_spools(s); }
@@ -1036,6 +1039,10 @@ fn maybe_stop(s: &mut State) {
                     if let Some(id) = s.recorder.recording.clone() { cleanup_web_spool(id); }
                     s.recorder.recoverable = s.recorder.phase == Phase::Interrupted && s.recorder.pending_samples() > 0;
                     load_transcript(s);
+                    if s.recorder.phase == Phase::Stopped {
+                        s.recorder.ui.page = crate::recorder_ui::Page::Recent;
+                        load_recent(s);
+                    }
                 }
                 Err(e) => on_transport_error(s, e, ErrorSite::Stop),
             }
@@ -1106,6 +1113,10 @@ fn mark_spool_interrupted(s: &mut State) {
 
 pub fn copy_transcript(s: &mut State, _tx: &mut rune::Tx) {
     let Some(id) = s.recorder.recording.clone() else { return };
+    copy_recording_transcript(s, id);
+}
+
+pub fn copy_recording_transcript(s: &mut State, id: String) {
     net::send::<State>(&s.handle, "GET", format!("/api/recordings/{id}/transcript.json"), None,
         |s: &mut State, r: Result<Value, String>, tx: &mut rune::Tx| {
             let Ok(v) = r else { s.notice = Some(format!("Transcript: {}", r.unwrap_err())); return };
@@ -1120,9 +1131,25 @@ pub fn copy_transcript(s: &mut State, _tx: &mut rune::Tx) {
                 s.notice = Some("The transcript is empty".into());
             } else {
                 tx.copy(parts.join(" "));
-                let incomplete = v.get("complete").and_then(Value::as_bool) == Some(false)
-                    || s.recorder.transcription != "complete";
+                let incomplete = v.get("complete").and_then(Value::as_bool) == Some(false);
                 s.notice = Some(if incomplete { "Transcript copied · incomplete".into() } else { "Transcript copied".into() });
+            }
+            s.model.bump();
+        });
+}
+
+pub fn rename_recording(s: &mut State, id: String, title: String) {
+    let request_id = id.clone();
+    net::send::<State>(&s.handle, "PATCH", format!("/api/recordings/{id}"), Some(json!({"title": title})),
+        move |s: &mut State, r: Result<Value, String>, _: &mut rune::Tx| {
+            match r {
+                Ok(v) => {
+                    let updated = state_object(&v);
+                    if let Some(row) = s.recorder.recent.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(&request_id)) {
+                        if let Some(title) = updated.get("title") { row["title"] = title.clone(); }
+                    }
+                }
+                Err(e) => s.notice = Some(format!("Rename recording: {e}")),
             }
             s.model.bump();
         });
@@ -1801,16 +1828,6 @@ pub fn load_recent(s: &mut State) {
         |s: &mut State, r: Result<Value, String>, tx: &mut rune::Tx| {
             if let Ok(v) = r {
                 s.recorder.recent = v["recordings"].as_array().cloned().unwrap_or_default();
-                // Opening on no current recording shows the most recent one, as NSH's refresh does.
-                if s.recorder.recording.is_none() && !s.recorder.phase.active()
-                    && s.recorder.ui.page == crate::recorder_ui::Page::Recorder
-                    && let Some(row) = s.recorder.recent.first().cloned()
-                {
-                    adopt_recent_row(s, &row);
-                    refresh_state(s);
-                    load_transcript(s);
-                    crate::recorder_ui::focus_default(s, tx);
-                }
                 if s.recorder.ui.page == crate::recorder_ui::Page::Recent {
                     let last = s.recorder.recent.len().saturating_sub(1);
                     s.recorder.ui.recent_index = s.recorder.ui.recent_index.min(last);
@@ -1936,6 +1953,8 @@ pub fn command(s: &mut State, id: &str, tx: &mut rune::Tx) -> bool {
         "recorder.stop" => { stop(s); crate::recorder_ui::focus_default(s, tx); true }
         "recorder.minimize" => { crate::recorder_ui::minimize(s, tx); true }
         "recorder.copy_transcript" => { copy_transcript(s, tx); true }
+        "recorder.export_audio" | "recorder.export_transcript" => { s.notice = Some("Export not available yet".into()); true }
+        "recorder.back" => { s.recorder.ui.selected_detail = None; crate::recorder_ui::focus_default(s, tx); true }
         "recorder.recent" => { show_recent(s); crate::recorder_ui::focus_default(s, tx); true }
         "recorder.recover" => { recover(s); crate::recorder_ui::focus_default(s, tx); true }
         "recorder.retry" => { retry_transcript(s); true }

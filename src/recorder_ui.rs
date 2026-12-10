@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{ButtonVariant, Dialog, Kit};
+use rune_kit::{ButtonVariant, Dialog, Kit, TextInput};
 use serde::Deserialize;
 
 use crate::app::State;
@@ -66,6 +66,10 @@ pub struct UiState {
     /// The transcript viewport's last offset, for the arrow/page keys.
     pub scroll: Rc<Cell<f32>>,
     pub quit_deadline: Option<f64>,
+    pub selected_detail: Option<String>,
+    pub hovered: Option<String>,
+    pub menu: Option<String>,
+    pub rename: Option<(String, rune::TextEdit)>,
 }
 
 impl Default for UiState {
@@ -80,6 +84,10 @@ impl Default for UiState {
             dropped: 0,
             scroll: Rc::new(Cell::new(0.0)),
             quit_deadline: None,
+            selected_detail: None,
+            hovered: None,
+            menu: None,
+            rename: None,
         }
     }
 }
@@ -192,6 +200,7 @@ pub struct TranscriptInput {
 pub struct RecentRecording {
     pub id: String,
     pub title: Option<String>,
+    pub sample_rate: Option<u64>,
     pub capture_state: Option<String>,
     pub created_at: Option<String>,
     pub durable_offset: Option<u64>,
@@ -360,6 +369,10 @@ impl View {
 
 fn txt(key: &str) -> String { ui_text(key, &[]) }
 fn txtf(key: &str, args: &[(&str, String)]) -> String { ui_text(key, args) }
+fn library_text(key: &str, fallback: &str) -> String {
+    let value = txt(key);
+    if value == key { fallback.to_owned() } else { value }
+}
 
 pub fn format_elapsed(samples: u64) -> String {
     let seconds = samples / SAMPLE_RATE;
@@ -861,6 +874,7 @@ fn recent_recordings(rows: &[serde_json::Value]) -> Vec<RecentRecording> {
     rows.iter().map(|v| RecentRecording {
         id: v.get("id").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
         title: v.get("title").and_then(serde_json::Value::as_str).map(str::to_owned),
+        sample_rate: v.get("sample_rate").and_then(serde_json::Value::as_u64),
         capture_state: v.get("capture_state").and_then(serde_json::Value::as_str).map(str::to_owned),
         created_at: v.get("created_at").and_then(serde_json::Value::as_str).map(str::to_owned),
         durable_offset: v.get("durable_offset").and_then(serde_json::Value::as_u64),
@@ -1019,11 +1033,6 @@ fn select_recent(s: &mut State, delta: isize, tx: &mut Tx) {
     tx.scroll_into_view(format!("recent.{next}"));
 }
 
-fn open_recent_row(s: &mut State, index: usize, tx: &mut Tx) {
-    recorder::open_recent(s, index);
-    focus_default(s, tx);
-}
-
 /// The quit confirmation and the delete confirmation own Escape while they are open.
 pub fn key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     use rune::Key;
@@ -1038,6 +1047,21 @@ pub fn key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     // The command palette (and its quit command) is above the recorder modal; it owns its keys.
     if s.palette.is_some() { return false; }
     if !s.recorder.open { return false; }
+    if ev.key == Key::Escape {
+        if s.recorder.ui.rename.take().is_some() || s.recorder.ui.menu.take().is_some() {
+            s.model.bump();
+            return true;
+        }
+        if s.recorder.ui.selected_detail.take().is_some() {
+            s.model.bump();
+            focus_default(s, tx);
+            return true;
+        }
+        if s.recorder.ui.page == Page::Recent {
+            recorder::close(s);
+            return true;
+        }
+    }
     match ev.key {
         Key::Escape => { minimize(s, tx); true }
         Key::Down if s.recorder.ui.page == Page::Recent => { select_recent(s, 1, tx); true }
@@ -1212,19 +1236,45 @@ fn action_button(button: &RecorderButton, first: bool, k: &Kit) -> El {
         })
 }
 
-fn recent_page(v: &View, focus: &str, t: &Tokens) -> El {
+fn recording_title(recording: &RecentRecording) -> String {
+    recording.title.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        .map(str::to_owned).unwrap_or_else(|| format_recent_date(recording.created_at.as_deref()))
+}
+
+fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
     let mut page = col().w_full().gap(8.0).key("recorder-recent");
-    page = page.child(text(txt("recorder.action.recent")).font(META).color(t.muted));
+    if let Some(id) = &s.recorder.ui.selected_detail {
+        let name = v.recent.as_ref().and_then(|r| r.rows.iter().find(|r| &r.id == id))
+            .map(|r| recording_title(&r.recording)).unwrap_or_default();
+        return page.child(row().gap(12.0).center_y()
+            .child(el().key("recorder-back").role("button").label(library_text("recorder.library.back", "Back")).on_press_tx(|s: &mut State, tx: &mut Tx| {
+                recorder::command(s, "recorder.back", tx); s.model.bump();
+            }).child(text("←").font(BASE).color(t.text)))
+            .child(text(name).font(BASE).color(t.text)));
+    }
     let Some(recent) = &v.recent else { return page };
     if let Some(empty) = &recent.empty {
-        page = page.child(text(empty.clone()).font(BASE).color(t.secondary).wrap().key("recorder-recent-empty"));
+        let _ = empty;
+        page = page.child(text(library_text("recorder.library.empty", "No recordings yet.")).font(BASE).color(t.secondary).wrap().key("recorder-recent-empty"));
     }
     let mut list = col().w_full().gap(2.0);
     for (i, item) in recent.rows.iter().enumerate() {
         let key = format!("recent.{i}");
         let selected = focus == key;
-        let label = item.label.clone();
-        let row_el = row().key(key.clone()).h(36.0).px(12.0).center_y().radius(4.0)
+        let label = recording_title(&item.recording);
+        let date = format_recent_date(item.recording.created_at.as_deref());
+        let samples = item.recording.final_sample_count.or(item.recording.durable_offset).unwrap_or(0);
+        let rate = item.recording.sample_rate.unwrap_or(SAMPLE_RATE).max(1);
+        let duration = format_elapsed(samples.saturating_mul(SAMPLE_RATE) / rate);
+        let id = item.id.clone();
+        let hover_id = id.clone();
+        let detail_id = id.clone();
+        let mut row_el = row().key(key.clone()).h(60.0).px(12.0).center_y().radius(4.0)
+            .on_hover_change(move |s: &mut State, inside, _| {
+                if inside { s.recorder.ui.hovered = Some(hover_id.clone()); }
+                else if s.recorder.ui.hovered.as_deref() == Some(&hover_id) { s.recorder.ui.hovered = None; }
+                s.model.bump();
+            })
             .fill(if selected { t.row_selected } else { t.raised })
             .hover_fill(t.hover)
             .role("button").label(label.clone()).focusable(true).press_on_return().keyboard_focus_only().tab_always(true)
@@ -1235,11 +1285,54 @@ fn recent_page(v: &View, focus: &str, t: &Tokens) -> El {
                     s.recorder.ui.focus = format!("recent.{i}");
                 }
             })
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                open_recent_row(s, i, tx);
-            })
-            .child(text(label).font(BASE).color(if selected { t.text } else { t.secondary }).truncate());
+            .on_press(move |s: &mut State| {
+                s.recorder.ui.selected_detail = Some(detail_id.clone()); s.model.bump();
+            });
+        if let Some((rename_id, edit)) = &s.recorder.ui.rename {
+            if rename_id == &id {
+                row_el = row_el.child(TextInput::new(edit).label("Recording title").text_style(BASE)
+                    .on_edit(|s: &mut State| &mut s.recorder.ui.rename.as_mut().expect("rename open").1)
+                    .on_submit(|s: &mut State, _| {
+                        if let Some((id, edit)) = s.recorder.ui.rename.take() { recorder::rename_recording(s, id, edit.text.trim().to_owned()); }
+                    }).build(k).key("recorder-rename-input").grow(1.0));
+            } else {
+                row_el = row_el.child(col().grow(1.0).min_w(0.0).child(text(label.clone()).font(BASE).color(t.text).truncate())
+                    .child(text(format!("{date} · {duration}")).font(META).color(t.muted)));
+            }
+        } else {
+            row_el = row_el.child(col().grow(1.0).min_w(0.0).child(text(label.clone()).font(BASE).color(t.text).truncate())
+                .child(text(format!("{date} · {duration}")).font(META).color(t.muted)));
+        }
+        if s.recorder.ui.hovered.as_deref() == Some(&id) || s.recorder.ui.menu.as_deref() == Some(&id) {
+            let delete_id = id.clone();
+            let menu_id = id.clone();
+            row_el = row_el.child(el().key(format!("recorder-trash-{i}")).w(32.0).h(32.0).center().role("button").label("Delete recording")
+                .hover_fill(t.hover).on_press(move |s: &mut State| { s.recorder.confirm_delete = Some(delete_id.clone()); })
+                .child(text("🗑").font(BASE).color(t.error)))
+                .child(el().key(format!("recorder-more-{i}")).w(32.0).h(32.0).center().role("button").label("More actions")
+                    .hover_fill(t.hover).on_press(move |s: &mut State| { s.recorder.ui.menu = Some(menu_id.clone()); s.model.bump(); })
+                    .child(text("⋯").font(BASE).color(t.text)));
+        }
         list = list.child(row_el);
+        if s.recorder.ui.menu.as_deref() == Some(&id) {
+            let mut menu = col().w_full().padding(4.0).fill(t.raised).border(1.0, t.border).key(format!("recorder-menu-{i}"));
+            for (action, caption) in [("copy", txt("recorder.action.copy_transcript")), ("rename", library_text("recorder.library.rename", "Rename")), ("audio", library_text("recorder.library.export_audio", "Export audio")), ("transcript", library_text("recorder.library.export_transcript", "Export transcript"))] {
+                let id = id.clone();
+                let title = label.clone();
+                menu = menu.child(el().key(format!("recorder-menu-{action}-{i}")).h(30.0).px(10.0).center_y().role("button").label(caption.clone())
+                    .hover_fill(t.hover).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                        s.recorder.ui.menu = None;
+                        match action {
+                            "copy" => recorder::copy_recording_transcript(s, id.clone()),
+                            "rename" => { s.recorder.ui.rename = Some((id.clone(), rune::TextEdit::new(title.clone()))); tx.focus_when_shown("recorder-rename-input", true); }
+                            "audio" => { recorder::command(s, "recorder.export_audio", tx); }
+                            _ => { recorder::command(s, "recorder.export_transcript", tx); }
+                        }
+                        s.model.bump();
+                    }).child(text(caption).font(BASE).color(t.text)));
+            }
+            list = list.child(menu);
+        }
     }
     page = page.child(col().w_full().max_h(300.0).scroll(ScrollSpec::default()).key("recorder-recent-list")
         .focusable(false).child(list));
@@ -1256,11 +1349,11 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
     let focus = effective_focus(s, &v);
 
     let mut body = col().w_full().gap(12.0).min_h(0.0).key("recorder-title");
-    if let Some(source) = &v.source {
+    if let Some(source) = &v.source && v.state.page != Page::Recent {
         body = body.child(text(source.clone()).font(META).color(t.secondary).key("recorder-source"));
     }
     if v.state.page == Page::Recent {
-        body = body.child(recent_page(&v, &focus, t));
+        body = body.child(recent_page(s, &v, &focus, t, k));
     } else {
         let mut capture_row = status_row(
             "capture", "Capture", v.capture.as_deref(), None, None, None,
@@ -1314,8 +1407,17 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
                 if focused { s.recorder.ui.focus = "jump_live".into(); }
             }));
     }
-    let footer = crate::dialog_footer::bar(t, Some(&v.hint), actions);
-    Dialog::new("recorder-modal", txt("recorder.title")).open(s.recorder.open).width(740.0).fit()
+    let footer = if v.state.page == Page::Recent {
+        if s.recorder.ui.selected_detail.is_some() { col().w_full() } else {
+            col().w_full().center().gap(6.0).pb(16.0)
+                .child(el().key("recorder-start").w(48.0).h(48.0).radius(24.0).fill(t.error).center()
+                    .role("button").label(library_text("recorder.library.new", "New recording")).focusable(true).press_on_return().tab_always(true)
+                    .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "recorder.start", tx); })
+                    .child(text("●").font(BASE).color(rune::Color::WHITE)))
+                .child(text(library_text("recorder.library.new", "New recording")).font(META).color(t.text))
+        }
+    } else { crate::dialog_footer::bar(t, Some(&v.hint), actions) };
+    Dialog::new("recorder-modal", if v.state.page == Page::Recent { library_text("recorder.library.title", "Recordings") } else { txt("recorder.title") }).open(s.recorder.open).width(740.0).fit()
         .close_button(false).click_outside(false)
         .on_close(|s: &mut State| {
             if matches!(s.recorder.phase, Phase::Interrupted | Phase::Failed) { s.recorder.ui.seen_interrupted = true; }
