@@ -1938,6 +1938,19 @@ pub fn confirm_delete(s: &mut State) {
         });
 }
 
+pub fn export_recording(s: &mut State, id: &str, title: &str, audio: bool) {
+    let done = |s: &mut State, result: Result<String, String>, _: &mut rune::Tx| {
+        s.notice = Some(match result {
+            Ok(path) if cfg!(target_arch = "wasm32") => format!("Downloaded {}", path.rsplit('/').next().unwrap_or(&path)),
+            Ok(path) => format!("Saved to {path}"),
+            Err(error) => error,
+        });
+        s.model.bump();
+    };
+    if audio { crate::file_export::save_recording_audio(&s.handle, id, title, done); }
+    else { crate::file_export::save_recording_transcript(&s.handle, id, title, done); }
+}
+
 pub fn command(s: &mut State, id: &str, tx: &mut rune::Tx) -> bool {
     match id {
         "recorder.open" => { open(s); crate::recorder_ui::focus_default(s, tx); true }
@@ -1952,7 +1965,14 @@ pub fn command(s: &mut State, id: &str, tx: &mut rune::Tx) -> bool {
         "recorder.stop" => { stop(s); crate::recorder_ui::focus_default(s, tx); true }
         "recorder.minimize" => { crate::recorder_ui::minimize(s, tx); true }
         "recorder.copy_transcript" => { copy_transcript(s, tx); true }
-        "recorder.export_audio" | "recorder.export_transcript" => { s.notice = Some("Export not available yet".into()); true }
+        "recorder.export_audio" | "recorder.export_transcript" => {
+            if let Some(recording) = s.recorder.recording.clone() {
+                let title = s.recorder.recent.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(&recording))
+                    .and_then(|r| r.get("title")).and_then(Value::as_str).unwrap_or("recording").to_owned();
+                export_recording(s, &recording, &title, id == "recorder.export_audio");
+            }
+            true
+        }
         "recorder.back" => { s.recorder.ui.selected_detail = None; crate::recorder_ui::focus_default(s, tx); true }
         "recorder.recent" => { show_recent(s); crate::recorder_ui::focus_default(s, tx); true }
         "recorder.recover" => { recover(s); crate::recorder_ui::focus_default(s, tx); true }

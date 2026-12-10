@@ -1344,6 +1344,7 @@ fn menu_popup(s: &State, v: &View, t: &Tokens, width: f32, layer: &mut Vec<El>) 
             let label = recording_title(&item.recording);
             let mut menu = col().w(220.0).padding(4.0).fill(t.raised).border(1.0, t.border).key(format!("recorder-menu-{i}"));
             for (action, caption) in [("copy", txt("recorder.action.copy_transcript")), ("rename", library_text("recorder.library.rename", "Rename")), ("audio", library_text("recorder.library.export_audio", "Export audio")), ("transcript", library_text("recorder.library.export_transcript", "Export transcript"))] {
+                if cfg!(target_os = "ios") && matches!(action, "audio" | "transcript") { continue; }
                 let id = id.to_owned();
                 let title = label.clone();
                 menu = menu.child(el().key(format!("recorder-menu-{action}-{i}")).w_full().h(30.0).px(10.0).center_y().role("button").label(caption.clone())
@@ -1352,8 +1353,8 @@ fn menu_popup(s: &State, v: &View, t: &Tokens, width: f32, layer: &mut Vec<El>) 
                         match action {
                             "copy" => recorder::copy_recording_transcript(s, id.clone()),
                             "rename" => { s.recorder.ui.rename = Some((id.clone(), rune::TextEdit::new(title.clone()))); tx.focus_when_shown("recorder-rename-input", true); }
-                            "audio" => { recorder::command(s, "recorder.export_audio", tx); }
-                            _ => { recorder::command(s, "recorder.export_transcript", tx); }
+                            "audio" => recorder::export_recording(s, &id, &title, true),
+                            _ => recorder::export_recording(s, &id, &title, false),
                         }
                         s.model.bump();
                     }).child(text(caption).font(BASE).color(t.text)));
