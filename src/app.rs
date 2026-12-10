@@ -269,8 +269,10 @@ pub struct State {
     pub turn_picker: Option<crate::commands::TurnPicker>,
     /// Each timeline's measured layout for the message rail and scroll bar, by scroll key.
     pub rail: HashMap<String, crate::timeline_rail::Measure>,
+    pub timeline_scrolls: std::rc::Rc<std::cell::RefCell<crate::scroll_follow::Memory>>,
     /// Sessions whose first prompt was sent from this client, rather than opened from history.
     pub first_prompt_sessions: HashSet<String>,
+    pub first_prompt_animated: HashSet<String>,
     /// The message whose sticky header is currently held, by timeline and message key.
     pub sticky_pinned: HashSet<String>,
     /// Timelines with a scroll gesture in progress; their accessible sticky bars wait for the settle.
@@ -465,7 +467,9 @@ impl State {
             wait_note: None,
             turn_picker: None,
             rail: HashMap::new(),
+            timeline_scrolls: Default::default(),
             first_prompt_sessions: HashSet::new(),
+            first_prompt_animated: HashSet::new(),
             sticky_pinned: HashSet::new(),
             scroll_active: HashSet::new(),
             scroll_settle: HashMap::new(),
@@ -1018,7 +1022,10 @@ fn load_selected(s: &mut State) {
         match r {
             Ok(b) => {
                 s.model.apply_history(&sid, &b);
-                if !s.first_prompt_sessions.contains(&sid) { tx.scroll_to_bottom_instant("timeline"); }
+                if s.model.selected() == Some(sid.as_str())
+                    && !s.first_prompt_sessions.contains(&sid)
+                    && !s.timeline_scrolls.borrow().sessions.contains_key(&sid)
+                { tx.scroll_to_bottom_instant("timeline"); }
             }
             Err(e) => s.model.history_failed(&sid, e),
         }
@@ -1064,10 +1071,20 @@ pub fn tab_session(s: &State, root: &str) -> String {
         .unwrap_or_else(|| root.to_owned())
 }
 
+/// Stop a first-prompt animation and detach the focused viewport from its session.
+pub(crate) fn leave_timeline(s: &mut State) {
+    if let Some(old) = s.model.selected().filter(|id| s.first_prompt_sessions.contains(*id)) {
+        s.first_prompt_animated.insert(old.to_owned());
+    }
+    if let Some(m) = s.rail.get_mut("timeline") { m.first_animation = None; m.first_motion = None; }
+    s.timeline_scrolls.borrow_mut().leave("timeline");
+}
+
 /// Make a session the selected one (the focused group's session): its history, context and inputs.
 pub fn select_session(s: &mut State, id: String) {
     if s.model.selected() == Some(id.as_str()) { return; }
     s.composer_focus_pending = true;
+    leave_timeline(s);
     if let Some(old) = s.model.selected().map(str::to_owned) {
         s.drafts.insert(old, s.draft.clone());
     }
@@ -1319,6 +1336,7 @@ pub fn start_new(s: &mut State, tx: &mut Tx) {
 }
 
 fn show_new(s: &mut State) {
+    leave_timeline(s);
     s.centre = Centre::Session;
     s.layout.clear_active();
     s.model.select(None);

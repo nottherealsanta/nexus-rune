@@ -570,8 +570,30 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
             c
         }
     };
+    let session = m.view.as_ref().filter(|v| v.loaded).map(|v| v.session_id.clone());
+    let identity = session.as_deref().unwrap_or("loading");
+    let watch_session = session.clone();
+    let scrolls = s.timeline_scrolls.clone();
     col().key("timeline").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: true })
-        .child(col().w_full().px(16.0).pt(12.0).pb(16.0).child(body))
+        .on_scroll_offset(move |pos| {
+            if let Some(id) = &watch_session { scrolls.borrow_mut().observe("timeline", id, pos); }
+        })
+        .on_layout_tx(|s: &mut State, [_, _, _, h], tx: &mut Tx| {
+            s.rail.entry("timeline".into()).or_default().view_h = h;
+            tx.live_only();
+        })
+        .child(col().key(format!("phone-timeline-content:{identity}")).w_full().px(16.0).pt(12.0).pb(16.0)
+            .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
+                if let Some(id) = &session {
+                    let saved = s.timeline_scrolls.borrow_mut().show("timeline", id);
+                    if let Some(saved) = saved {
+                        let view_h = s.rail.get("timeline").map_or(0.0, |m| m.view_h);
+                        tx.scroll_to_y("timeline", if saved.follow { (h - view_h).max(0.0) } else { saved.offset });
+                        if !saved.follow { tx.release_stick_bottom("timeline"); }
+                    }
+                }
+                tx.live_only();
+            }).child(body))
 }
 
 fn phone_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens) -> El {

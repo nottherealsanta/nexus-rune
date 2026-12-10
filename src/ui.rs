@@ -1218,7 +1218,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                     let session_id = v.session_id.clone();
                     element = element.on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
                         let m = s.rail.entry(rail_scope.clone()).or_default();
-                        if first && m.first_animation.as_ref().is_none_or(|(id, _)| id != &session_id) {
+                        if first && rail_scope == "timeline" && s.first_prompt_animated.insert(session_id.clone()) {
                             m.first_animation = Some((session_id.clone(), false));
                             m.first_motion = None;
                             tx.release_stick_bottom(rail_scope.clone());
@@ -1286,10 +1286,19 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
     if let Some(m) = s.rail.get(&scroll_key) { m.rail_shown.set(rail.is_some()); }
     let bar = if rail.is_none() { crate::timeline_rail::bar(s, &scroll_key, t) } else { None };
     let claims_blank_clicks = peer.is_none();
-    let waiting_first = view.is_some_and(|v| s.first_prompt_sessions.contains(&v.session_id)
-        && s.rail.get(&scroll_key).and_then(|m| m.first_animation.as_ref()).is_none_or(|(id, done)| id != &v.session_id || !done));
+    let waiting_first = peer.is_none() && view.is_some_and(|v| s.first_prompt_sessions.contains(&v.session_id)
+        && (!s.first_prompt_animated.contains(&v.session_id)
+            || s.rail.get(&scroll_key).and_then(|m| m.first_animation.as_ref()).is_some_and(|(id, done)| id == &v.session_id && !done)));
+    let observed = s.timeline_scrolls.clone();
+    let observed_scope = scroll_key.clone();
+    let observed_session = view.filter(|v| v.loaded).map(|v| v.session_id.clone());
+    let layout_session = observed_session.clone();
+    let content_identity = observed_session.as_deref().unwrap_or("loading").to_owned();
     let scroller = col().key(scroll_key).w_full().grow(1.0).shrink().min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: !waiting_first }).scroll_anchor().scroll_edge_fade(12.0).focusable(true)
+        .on_scroll_offset(move |pos| {
+            if let Some(id) = &observed_session { observed.borrow_mut().observe(&observed_scope, id, pos); }
+        })
         // A primary click that no control, link, fold toggle, card header or selectable-text row inside
         // the timeline claims (each has its own press handler or focus target) lands here and gives the
         // composer the keys. Presses on those children never reach this handler.
@@ -1301,10 +1310,18 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             m.view_y = y;
             m.view_h = h;
         })
-        .child(col().w_full().items_center().px(32.0).pt(16.0).pb(24.0)
+        .child(col().key(format!("timeline-content:{content_identity}")).w_full().items_center().px(32.0).pt(16.0).pb(24.0)
             .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
                 let now = fmt::now();
                 let scope = content_key.clone();
+                if let Some(id) = &layout_session {
+                    let saved = s.timeline_scrolls.borrow_mut().show(&scope, id);
+                    if let Some(saved) = saved {
+                        let view_h = s.rail.get(&scope).map_or(0.0, |m| m.view_h);
+                        tx.scroll_to_y(scope.clone(), if saved.follow { (h - view_h).max(0.0) } else { saved.offset });
+                        if !saved.follow { tx.release_stick_bottom(scope.clone()); }
+                    }
+                }
                 let m = s.rail.entry(scope.clone()).or_default();
                 let moved = (m.content_y - y).abs() >= 0.5;
                 let resized = (m.content_h - h).abs() >= 0.5 || (m.first_spacer - first_spacer).abs() >= 0.5;
@@ -3832,6 +3849,105 @@ mod popup_overlay_tests {
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("pending")), "the pending list did not show");
         assert_eq!(timeline(&rt), before);
         rt.frame(0.5);
+        assert_eq!(timeline(&rt), before);
+    }
+
+    #[test]
+    fn switching_sessions_restores_a_detached_timeline_and_bottom_follow() {
+        let mut rt = runtime(false);
+        rt.update(|s, tx| { tx.scroll_to_y("timeline", 350.0); tx.release_stick_bottom("timeline");
+            s.model.sessions.insert("other".into(), crate::model::Session { id: "other".into(), ..Default::default() }); });
+        rt.frame(0.1);
+        let before = rt.state.timeline_scrolls.borrow().sessions["s"];
+        assert!(!before.follow && before.offset > 1.0, "{before:?}");
+        rt.update(|s, _| {
+            app::select_session(s, "other".into());
+            s.model.apply_history("other", &json!({"messages": [], "turns": []}));
+            s.layout.focused_mut().tabs = vec![Tab::Session("other".into())];
+        });
+        rt.frame(0.1);
+        rt.update(|s, _| {
+            app::select_session(s, "s".into());
+            let messages: Vec<_> = (0..30).map(|i| json!({"id": format!("m{i}"), "seq": i + 1, "role": if i % 2 == 0 { "user" } else { "assistant" },
+                "created": i as f64, "parts": [{"type": "text", "text": format!("message number {i}")}]})).collect();
+            s.model.apply_history("s", &json!({"messages": messages, "turns": []}));
+            s.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+        });
+        rt.frame(0.1);
+        rt.frame(0.1);
+        let after = rt.state.timeline_scrolls.borrow().sessions["s"];
+        assert!((after.offset - before.offset).abs() < 1.0 && !after.follow, "before {before:?}, after {after:?}");
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("timeline"));
+        rt.frame(0.1);
+        assert!(rt.state.timeline_scrolls.borrow().sessions["s"].follow);
+        rt.update(|s, _| {
+            app::select_session(s, "other".into());
+            s.model.apply_history("other", &json!({"messages": [], "turns": []}));
+            s.layout.focused_mut().tabs = vec![Tab::Session("other".into())];
+        });
+        rt.frame(0.1);
+        rt.update(|s, _| {
+            app::select_session(s, "s".into());
+            let messages: Vec<_> = (0..30).map(|i| json!({"id": format!("m{i}"), "seq": i + 1, "role": if i % 2 == 0 { "user" } else { "assistant" },
+                "created": i as f64, "parts": [{"type": "text", "text": format!("message number {i}")}]})).collect();
+            s.model.apply_history("s", &json!({"messages": messages, "turns": []}));
+            s.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+        });
+        rt.frame(0.1);
+        rt.frame(0.1);
+        assert!(rt.state.timeline_scrolls.borrow().sessions["s"].follow);
+        rt.update(|s, _| {
+            let message = crate::model::message_of(&json!({"id": "extra", "seq": 40, "role": "assistant", "parts": [{"type": "text", "text": "new output\n".repeat(40)}]}));
+            s.model.view.as_mut().unwrap().messages.push(message);
+            s.model.bump();
+        });
+        rt.frame(0.1);
+        rt.frame(0.1);
+        assert_eq!(rt.scroll_at_bottom("timeline"), Some(true), "new output should still follow");
+    }
+
+    #[test]
+    fn first_prompt_animation_does_not_restart_after_switching_away() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 800.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({"sessions": [{"id": "s"}, {"id": "other"}]}));
+        state.model.select(Some("s".into()));
+        state.model.apply_history("s", &json!({"starting": {}, "messages": [{"id": "m0", "seq": 1, "role": "user", "parts": [{"type": "text", "text": "first"}]}], "turns": []}));
+        state.first_prompt_sessions.insert("s".into());
+        state.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+        state.layout.focused_mut().active = Some(0);
+        let mut rt = rune::Runtime::new(state, view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.1);
+        assert!(rt.state.first_prompt_animated.contains("s"), "the first visit starts the animation");
+        rt.update(|s, tx| { app::poll(s, 1.0, tx); });
+        rt.frame(0.1);
+        rt.update(|s, tx| { app::poll(s, 1.4, tx); });
+        rt.frame(0.1);
+        rt.update(|s, tx| { app::poll(s, 1.8, tx); });
+        rt.frame(0.1);
+        assert!(rt.state.rail["timeline"].first_animation.as_ref().is_some_and(|(_, done)| *done), "the first animation completes: {:?}", rt.state.rail["timeline"]);
+        rt.update(|_, tx| { tx.scroll_to_y("timeline", 0.0); tx.release_stick_bottom("timeline"); });
+        rt.frame(0.1);
+        let saved = rt.state.timeline_scrolls.borrow().sessions["s"];
+        rt.update(|s, _| {
+            app::select_session(s, "other".into());
+            s.model.apply_history("other", &json!({"messages": [], "turns": []}));
+            s.layout.focused_mut().tabs = vec![Tab::Session("other".into())];
+        });
+        rt.frame(0.1);
+        rt.update(|s, _| {
+            app::select_session(s, "s".into());
+            s.model.apply_history("s", &json!({"starting": {}, "messages": [{"id": "m0", "seq": 1, "role": "user", "parts": [{"type": "text", "text": "first"}]}], "turns": []}));
+            s.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+        });
+        rt.frame(0.1);
+        assert!(rt.state.rail.get("timeline").and_then(|m| m.first_animation.as_ref()).is_none(), "a revisit must not schedule the first-prompt animation");
+        assert!((rt.state.timeline_scrolls.borrow().sessions["s"].offset - saved.offset).abs() < 1.0);
+        assert!(info(&rt, "starting").visible[3] > 0.0, "the starting context remains visible");
+        let before = timeline(&rt);
+        rt.update(|s, tx| { app::poll(s, 10.0, tx); });
+        rt.frame(0.1);
         assert_eq!(timeline(&rt), before);
     }
 }
