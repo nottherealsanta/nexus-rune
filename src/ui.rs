@@ -941,7 +941,8 @@ fn peer_dock(s: &State, gid: u32, id: &str, t: &Tokens) -> El {
     let send = el().key("peer-send").size(30.0, 30.0).radius(15.0).center().fill(t.raised)
         .child(glyph(&ic::ARROW_UP, 15.0, t.muted));
 
-    let card = col().key(format!("peer-composer-{gid}")).w_full().max_w(COLUMN).px(14.0).pt(12.0).pb(8.0)
+    let content_inset = 14.0;
+    let card = col().key(format!("peer-composer-{gid}")).w_full().max_w(COLUMN).px(content_inset).pt(12.0).pb(8.0)
         .radius(4.0).fill(t.card).border(1.0, t.border)
         .on_layout_tx(move |s: &mut State, [_, _, w, _], tx: &mut Tx| {
             let old = s.peer_widths.insert(gid, w);
@@ -963,7 +964,7 @@ fn peer_dock(s: &State, gid: u32, id: &str, t: &Tokens) -> El {
             }
             tx.focus("composer", true);
         }))
-        .child(row().key(format!("peer-location-{id}")).w_full().max_w(COLUMN).min_h(28.0).px(21.0).center_y()
+        .child(row().key(format!("peer-location-{id}")).w_full().max_w(COLUMN).min_h(28.0).pl(content_inset).pr(21.0).center_y()
             .child(text(place).font(MONO).color(t.muted).truncate().shrink().min_w(0.0)));
     if busy {
         c = c.child(row().key(format!("activity-bar-{gid}")).w_full().max_w(COLUMN).h(2.0).fill(t.accent.alpha(0.7)));
@@ -2846,7 +2847,9 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
 
     // Agent · model (with its provider) · effort, then context use, mic and send/stop.
     let (agent, model_ref, effort) = pickers::current(s);
-    let pick = |kind: pickers::Kind, label: &str, body: El| row().h(crate::metrics::HEIGHT_COMPACT).px(crate::metrics::SPACE_2).gap(crate::metrics::SPACE_1).center_y().shrink().min_w(0.0).radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
+    let content_inset = 20.0;
+    let picker_pad = crate::metrics::SPACE_1;
+    let pick = |kind: pickers::Kind, label: &str, body: El| row().h(crate::metrics::HEIGHT_COMPACT).px(picker_pad).gap(crate::metrics::SPACE_1).center_y().shrink().min_w(0.0).radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
         .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT })
         .hover_fill(t.hover).child(body).child(text("⌄").font(META).color(t.muted))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
@@ -2874,7 +2877,8 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .child(pick(pickers::Kind::Model, "Change model", model_body.key("model-body")).key("model"))
         .child(pick(pickers::Kind::Effort, "Reasoning effort",
             text(if effort.is_empty() { "default".to_owned() } else { effort }).font(BASE).color(t.secondary).truncate().shrink().min_w(0.0)).key("effort"));
-    let mut controls = row().w_full().min_h(32.0).center_y().gap(10.0).child(selectors.key("selectors"));
+    // Keep the picker's hover padding without indenting its label past the draft text.
+    let mut controls = row().w_full().pl(content_inset - picker_pad).pr(content_inset).min_h(32.0).center_y().gap(10.0).child(selectors.key("selectors"));
     let usage = match id {
         Some(id) => s.context.get(id).filter(|c| c.0 > 0).map(|&(used, window)| (used, window, s.context_exact.get(id).copied().unwrap_or(true))),
         None => s.draft_ctx.answer.as_ref().and_then(|a| a.get("used").and_then(Value::as_u64)).filter(|used| *used > 0)
@@ -2926,15 +2930,15 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     };
     controls = controls.child(send);
 
-    let mut card = col().key("composer-surface").w_full().px(20.0).pt(22.0).pb(10.0).radius(14.0).fill(card_fill).border(1.0, if focused { t.border } else { rune::Color::TRANSPARENT });
-    if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
+    let mut card = col().key("composer-surface").w_full().pt(22.0).pb(10.0).radius(14.0).fill(card_fill).border(1.0, if focused { t.border } else { rune::Color::TRANSPARENT });
+    let mut content = col().w_full().px(content_inset);
+    if let Some(a) = crate::compose::attachments(s, t) { content = content.child(a.key("attachments")); }
     // Dictation lines are out of flow over the input's own first line, so turning dictation on or
     // off changes the words and their colour, never the text's position.
     let mut text_slot = col().w_full().child(area);
     if let Some(field) = field { text_slot = text_slot.child(field); }
     if let Some(status) = status { text_slot = text_slot.child(status); }
-    card = card.child(text_slot);
-    card = card.child(el().h(10.0)).child(controls);
+    card = card.child(content.child(text_slot)).child(el().h(10.0)).child(controls);
     #[cfg(not(target_arch = "wasm32"))]
     { card = card.on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _| crate::compose::drop_files(s, files)); }
     #[cfg(target_arch = "wasm32")]
@@ -2967,7 +2971,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     }
     // Equal grown sides: the path stays left, the timer right, and the resource chips sit on the row's
     // horizontal middle instead of huddling against the timer.
-    let line = row().w_full().h(22.0).px(21.0).center_y()
+    let line = row().w_full().h(22.0).pl(content_inset).pr(21.0).center_y()
         .child(place_row)
         .child(crate::resources_ui::indicators(s, t))
         .child(status);
@@ -3282,6 +3286,25 @@ mod tests {
             |_, _| view("Before\n\n| Name | Value |\n| --- | --- |\n| partial |", true)
         } else { |_, _| view(TABLE_REPLY, false) };
         rune::Runtime::new(state, render, (800.0, 600.0), rune::Env::new(false, 1.0))
+    }
+
+    #[test]
+    fn desktop_composer_aligns_agent_label_with_input_and_folder() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "path": "/tmp/nexus"}],
+            "sessions": [{"id": "s", "project_id": "p", "title": "Example", "agent": "orchestrate", "directory": "/tmp/nexus"}],
+        }));
+        state.model.select(Some("s".into()));
+        let mut rt = rune::Runtime::new(state, |s, _| composer(s, Some("s"), tokens(false), false), (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let nodes = rt.elements();
+        let x = |key| nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect[0];
+        let agent_x = nodes.iter().find(|e| e.text.as_deref() == Some("Orchestrate")).unwrap().rect[0];
+        assert_eq!(agent_x, x("composer"));
+        assert_eq!(agent_x, x("place"));
     }
 
     #[test]
