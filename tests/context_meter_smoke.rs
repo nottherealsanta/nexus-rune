@@ -75,7 +75,8 @@ fn run(name: &str, script: &str, session: bool) -> (Vec<String>, Vec<String>) {
     let script_file = dir.join("script.json");
     std::fs::write(&script_file, script).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexus-rune"));
-    cmd.args(["--realtime", "--at", "4", "--size", if name == "short" { "1200x480" } else { "1200x800" }, "--theme", "light", "--tree"]).arg(&tree)
+    let size = if name == "details" { "1200x1160" } else { "1200x800" };
+    cmd.args(["--realtime", "--at", "4", "--size", size, "--theme", "light", "--tree"]).arg(&tree)
         .arg("--snap").arg(dir.join("shot.png")).arg("--script").arg(script_file)
         .env("NEXUS_URL", url).env("NEXUS10_HOME", &dir);
     if session { cmd.env("NEXUS_RUNE_SESSION", "s1"); } else { cmd.env_remove("NEXUS_RUNE_SESSION"); }
@@ -96,6 +97,10 @@ fn run(name: &str, script: &str, session: bool) -> (Vec<String>, Vec<String>) {
         assert!((6.0..=8.0).contains(&gap), "gap {gap}: card {card:?}, panel {panel:?}");
         assert!(((card[0] + card[2]) - (panel[0] + panel[2])).abs() < 1.0, "card {card:?}, panel {panel:?}");
         assert!(panel[3] < 300.0, "quick popover is too tall: {panel:?}");
+    }
+    if name == "details" {
+        let copy = tree["elements"].as_array().unwrap().iter().find(|e| e["key"] == "copy-session-id").expect("session ID copy icon");
+        assert_eq!(copy["help"], "Copy session id");
     }
     let texts = tree["elements"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str().map(str::to_owned)).collect();
     let requests = log.lock().unwrap().clone();
@@ -123,6 +128,7 @@ fn quick_context_only_loads_details_on_more() {
         assert!(texts.iter().any(|t| t == expected), "missing {expected}: {texts:?}");
     }
     assert!(!texts.iter().any(|t| t == "More"));
+    assert!(!texts.iter().any(|t| t == "Copy"));
     assert!(texts.iter().any(|t| t == "89.2%"));
 }
 

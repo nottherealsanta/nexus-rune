@@ -44,8 +44,9 @@ same left edge as the draft and the folder line below the card. The context coun
 smaller type, visually centred beside the mic and send controls.
 
 Click the context count for occupancy, remaining tokens, price tiers when known, cached-input
-percentage, and session token usage and cost. There is no hover readout. **More** opens **Context** in
+percentage, and session token usage and cost. There is no hover readout. The **More** button opens **Context** in
 the right sidebar, with an occupancy grid, a cache bar, the estimated breakdown and session details.
+Use the copy icon beside the session ID to copy it.
 The **Subagents** tab shows the viewed session’s descendants, their status,
 agent and model. Choose a row to open that session. The composer’s subagent count and `/subagents`
 open the tab directly on desktop.
