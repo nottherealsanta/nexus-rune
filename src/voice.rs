@@ -110,10 +110,10 @@ fn frequencies(cue: Cue) -> &'static [f32] {
     }
 }
 
-pub fn event_cue(ty: &str, has_session: bool, was_busy: bool, now_busy: bool, phone: bool) -> Option<Cue> {
+pub fn event_cue(ty: &str, has_session: bool, root_finished: bool, phone: bool) -> Option<Cue> {
     if has_session && matches!(ty, "permission.asked" | "question.asked") || ty == "automation.notified" && !phone {
         Some(Cue::Input)
-    } else if was_busy && !now_busy { Some(Cue::Finished) } else { None }
+    } else if root_finished { Some(Cue::Finished) } else { None }
 }
 
 /// Track a `voice.progress` event (the speech model's download); other targets are ignored.
@@ -893,12 +893,12 @@ mod tests {
 
     #[test]
     fn notification_events_follow_the_reference_cues() {
-        assert_eq!(event_cue("permission.asked", true, false, false, false), Some(Cue::Input));
-        assert_eq!(event_cue("question.asked", true, false, false, false), Some(Cue::Input));
-        assert_eq!(event_cue("automation.notified", false, false, false, false), Some(Cue::Input));
-        assert_eq!(event_cue("automation.notified", false, false, false, true), None);
-        assert_eq!(event_cue("session.status", true, true, false, false), Some(Cue::Finished));
-        assert_eq!(event_cue("session.status", true, true, true, false), None);
+        assert_eq!(event_cue("permission.asked", true, false, false), Some(Cue::Input));
+        assert_eq!(event_cue("question.asked", true, false, false), Some(Cue::Input));
+        assert_eq!(event_cue("automation.notified", false, false, false), Some(Cue::Input));
+        assert_eq!(event_cue("automation.notified", false, false, true), None);
+        assert_eq!(event_cue("session.status", true, true, false), Some(Cue::Finished));
+        assert_eq!(event_cue("session.status", true, false, false), None);
         assert_eq!(frequencies(Cue::Input), &[880.0, 1174.7]);
     }
 }

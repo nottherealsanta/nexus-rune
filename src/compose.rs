@@ -120,6 +120,7 @@ pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
     let recording = s.voice.recording.is_some() || cfg!(debug_assertions) && fixture_listening(&s.dictation_fx);
     let changed = recording != s.dictation_fx.listening;
     s.dictation_fx.listening = recording;
+    if changed && recording { _tx.focus("composer", true); }
     if recording { request_preview(s); }
     changed || capped
 }
@@ -151,6 +152,9 @@ pub fn dictation_test_fixture(s: &mut State) {
 }
 
 pub fn dictation_listening(s: &State) -> bool { s.dictation_fx.listening }
+
+#[cfg(test)]
+pub(crate) fn start_test_listening(s: &mut State) { s.dictation_fx.fixture_listening = true; }
 
 /// Test seam: drive the listening state without a microphone.
 #[cfg(test)]
