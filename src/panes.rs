@@ -895,6 +895,8 @@ pub struct Git {
     pub data: Option<Result<(String, String, Vec<GitChange>), String>>,
     pub error_raw_open: bool,
     pub open: HashSet<String>,
+    /// The file row under the pointer, so its stage action shows only while hovered or selected.
+    pub hover: Option<String>,
     /// The checkout's branches and the remote a first push would set as upstream (`GET …/git`).
     pub branches: Vec<crate::git_actions::Branch>,
     pub push_upstream: Option<(String, String)>,
@@ -970,21 +972,38 @@ fn git_folder_rows(mut c: El, section: &str, folder: &GitTreeFolder, depth: usiz
         let letter = git_letter(ch, section);
         let deleted = letter == 'D';
         let name = file_name(&ch.path).to_owned();
-        let (open_path, act_path) = (ch.path.clone(), ch.path.clone());
+        let (hover_path, act_path, press_path) = (ch.path.clone(), ch.path.clone(), ch.path.clone());
         let action = if section == "Staged Changes" { "unstage" } else { "stage" };
         let selected = s.git.selected.as_deref() == Some(ch.path.as_str());
+        let hovered = s.git.hover.as_deref() == Some(ch.path.as_str());
+        let mut counts = row().gap(4.0).center_y();
+        if ch.added > 0 { counts = counts.child(text(format!("+{}", ch.added)).font(META).color(t.success).key("added")); }
+        if ch.removed > 0 { counts = counts.child(text(format!("−{}", ch.removed)).font(META).color(t.error).key("removed")); }
         let mut label = text(name.clone()).font(BASE).color(if deleted { t.muted } else { t.secondary }).truncate_middle().grow(1.0).shrink().min_w(0.0);
         if deleted { label = label.strike(0, name.len(), Some(t.muted)); }
-        c = c.child(row().key(format!("{}-{}", if section == "Staged Changes" { "Staged" } else { "Changes" }, ch.path))
+        let mut row = row().key(format!("{}-{}", if section == "Staged Changes" { "Staged" } else { "Changes" }, ch.path))
             .w_full().h(28.0).pl(8.0 + below as f32 * 14.0).pr(4.0).gap(6.0).center_y().radius(3.0)
-            .fill(if selected { t.row_selected } else { t.panel }).hover_fill(t.hover)
             .role("button").focusable(true).label(format!("Open diff of {}", ch.path))
+            .on_hover_change(move |s: &mut State, inside, _| {
+                if inside {
+                    s.git.hover = Some(hover_path.clone());
+                } else if s.git.hover.as_deref() == Some(hover_path.as_str()) {
+                    s.git.hover = None;
+                }
+            })
             .child(label)
-            .child(el().key("act").size(22.0, 22.0).center().radius(3.0).hover_fill(t.row_selected).role("button").label(crate::rows::capitalise(action)).help(crate::rows::capitalise(action))
-                .child(text(if action == "stage" { "+" } else { "−" }).font(BASE).color(t.muted))
-                .on_press(move |s: &mut State| git_action(s, action, act_path.clone())))
+            .child(counts)
+            .child(if hovered || selected {
+                el().key("act").size(22.0, 22.0).center().radius(3.0).hover_fill(t.row_selected).role("button").label(crate::rows::capitalise(action)).help(crate::rows::capitalise(action))
+                    .child(text(if action == "stage" { "+" } else { "−" }).font(BASE).color(t.muted))
+                    .on_press(move |s: &mut State| git_action(s, action, act_path.clone()))
+            } else {
+                el().size(22.0, 22.0)
+            })
             .child(el().w(14.0).center().child(text(letter.to_string()).font(BASE_MED).color(git_letter_color(letter, t))))
-            .on_press(move |s: &mut State| { s.git.selected = Some(open_path.clone()); crate::layout::open(s, crate::layout::Tab::Diff(open_path.clone(), s.git.worktree.clone())); }));
+            .on_press(move |s: &mut State| { s.git.selected = Some(press_path.clone()); crate::layout::open(s, crate::layout::Tab::Diff(press_path.clone(), s.git.worktree.clone())); });
+        if selected { row = row.fill(t.row_selected); } else { row = row.hover_fill(t.hover); }
+        c = c.child(row);
     }
     c
 }
