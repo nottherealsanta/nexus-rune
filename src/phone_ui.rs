@@ -257,7 +257,7 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     let state = if waiting { "needs your input" } else if m.failed.contains(id) { "failed" }
         else if busy { "running" } else if m.unread.contains(id) { "finished" } else { "idle" };
     // Line two is the desktop row's detail line: state or branch, the time at the end, then the child count.
-    let mut line2 = row().w_full().min_h(20.0).pl(22.0).gap(4.0).center_y();
+    let mut line2 = row().w_full().min_h(20.0).gap(4.0).center_y();
     if !state_line.is_empty() {
         line2 = line2.child(text(state_line).font(s_note()).color(state_color).truncate().shrink().min_w(0.0));
     }
@@ -735,10 +735,12 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     if let Some((oid, n)) = phone::other_waiting(s) {
         let title = m.sessions.get(&oid).map(|x| if x.title.is_empty() { "Untitled".to_owned() } else { x.title.clone() }).unwrap_or_default();
         let more = if n > 1 { format!(" +{}", n - 1) } else { String::new() };
-        c = c.child(row().key("other-waiting").w_full().min_h(40.0).px(14.0).gap(8.0).center_y().radius(20.0).fill(t.warning.alpha(0.14))
+        // The desktop notice bar's shape: full width, a tinted glyph, square-ish corners, a bottom rule.
+        c = c.child(row().key("other-waiting").w_full().min_h(TARGET).px(12.0).gap(8.0).center_y().radius(4.0).fill(t.card)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .role("button").label(format!("Open {title}, which needs you"))
             .child(text("◆").font(s_note()).color(t.warning))
-            .child(text(format!("{title} needs you{more}")).font(s_secondary()).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text(format!("{title} needs you{more}")).font(wt(SECONDARY, 500.0)).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
             .child(glyph(&ic::CHEVRON_RIGHT, 14.0, t.muted))
             .on_press(move |s: &mut State| phone::open(s, oid.clone())));
     }
@@ -765,32 +767,42 @@ fn pill(key: &str, label: &str, fill: rune::Color, fg: rune::Color, weight: f32)
         .child(text(label.to_owned()).font(wt(LABEL, weight)).color(fg).truncate())
 }
 
+/// A desktop-style approval action: contrast, outline or ghost, still on a 44 pt target.
+fn action_button(key: &str, label: &str, fill: rune::Color, fg: rune::Color, outline: bool, t: &Tokens) -> El {
+    let mut b = el().key(key.to_owned()).grow(1.0).min_h(TARGET).px(10.0).radius(6.0).center().fill(fill)
+        .role("button").label(label.to_owned());
+    if outline { b = b.border(1.0, t.border); }
+    b.child(text(label.to_owned()).font(wt(LABEL, 500.0)).color(fg).truncate())
+}
+
 fn approval_card(a: &Approval, _k: &Kit, t: &Tokens) -> El {
     let title = a.title.clone().unwrap_or_else(|| format!("Allow {}?", a.tool));
     let (a1, a2, a3) = (a.clone(), a.clone(), a.clone());
+    // Desktop's order and variants: Allow (contrast), Allow for session (outline), Deny (ghost).
     let mut buttons = row().w_full().gap(8.0)
-        .child(pill(&format!("deny-{}", a.id), "Deny", t.del_bg, t.error, 500.0)
+        .child(action_button(&format!("allow-{}", a.id), "Allow once", t.text, t.canvas, false, t)
             .on_press(move |s: &mut State| {
-                // The composer's text is "what to do instead": Deny sends it as the note.
-                let note = std::mem::take(&mut s.draft.text);
-                crate::phone_device::outcome(crate::phone_device::Outcome::Warning);
-                if note.trim().is_empty() { app::reply_approval(s, &a1, "deny", None); } else { s.draft.clear(); app::reply_approval_note(s, &a1, &note); }
+                crate::phone_device::outcome(crate::phone_device::Outcome::Success);
+                app::reply_approval(s, &a1, "allow", None);
             }));
     if a.grantable {
-        buttons = buttons.child(pill(&format!("grant-{}", a.id), "Always allow", t.raised, t.text, 500.0)
+        buttons = buttons.child(action_button(&format!("grant-{}", a.id), "Always allow", rune::Color::TRANSPARENT, t.text, true, t)
             .on_press(move |s: &mut State| {
                 crate::phone_device::outcome(crate::phone_device::Outcome::Success);
                 app::reply_approval(s, &a2, "allow", Some("session"));
             }));
     }
-    buttons = buttons.child(pill(&format!("allow-{}", a.id), "Allow once", t.text, t.canvas, 500.0)
+    buttons = buttons.child(action_button(&format!("deny-{}", a.id), "Deny", rune::Color::TRANSPARENT, t.secondary, false, t)
         .on_press(move |s: &mut State| {
-            crate::phone_device::outcome(crate::phone_device::Outcome::Success);
-            app::reply_approval(s, &a3, "allow", None);
+            // The composer's text is "what to do instead": Deny sends it as the note.
+            let note = std::mem::take(&mut s.draft.text);
+            crate::phone_device::outcome(crate::phone_device::Outcome::Warning);
+            if note.trim().is_empty() { app::reply_approval(s, &a3, "deny", None); } else { s.draft.clear(); app::reply_approval_note(s, &a3, &note); }
         }));
-    let mut card = col().key(format!("approval-{}", a.id)).w_full().gap(10.0).padding(12.0).radius(12.0).fill(t.panel).border(1.0, t.border)
-        .child(row().gap(8.0).center_y().child(text("◆").font(s_note()).color(t.warning)).child(text(title).font(wt(SECONDARY, 500.0)).color(t.text).truncate()))
-        .child(el().w_full().px(12.0).py(10.0).radius(10.0).fill(t.canvas)
+    let mut card = col().key(format!("approval-{}", a.id)).w_full().gap(10.0).padding(14.0).radius(4.0).fill(t.raised)
+        .border(1.0, t.border).border_sides([0.0, 0.0, 0.0, 3.0], t.accent)
+        .child(row().gap(8.0).center_y().child(text("◆").font(BASE).color(t.accent)).child(text(title).font(wt(BODY, 500.0)).color(t.text).truncate()))
+        .child(el().w_full().px(10.0).py(10.0).radius(4.0).fill(t.panel)
             .child(text(phone::compact_approval(a)).font(sz(MONO, 14.0)).color(t.text).wrap().selectable(true).w_full()));
     card = card.child(buttons);
     if a.grantable { card = card.child(text("Always allow covers this session only.").font(s_note()).color(t.muted).wrap().key("note")); }
@@ -883,27 +895,23 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     let short_effort = phone::effort_short(&effort);
     let chip_w = |label: &str| text_width_guess(label, 15.0) + 21.0;
     let room = (w - 108.0).max(0.0);
-    // The model keeps its name and provider before the agent/effort labels give up their full forms.
-    let model_need = (14.0 + 3.0 + text_width_guess(&model_name, 15.0)
-        + if provider.is_empty() { 0.0 } else { 10.0 + text_width_guess(&provider, 15.0) }
-        + 19.0).min(room * 0.7);
-    let (agent_name, effort_name) = if chip_w(&full_agent) + chip_w(&full_effort) + model_need <= room {
+    // Full labels first; the model name truncates before either label gives up its full form.
+    let min_model = 90.0;
+    let (agent_name, effort_name) = if chip_w(&full_agent) + chip_w(&full_effort) + min_model <= room {
         (full_agent.clone(), full_effort.clone())
-    } else if chip_w(&full_agent) + chip_w(&short_effort) + model_need <= room {
+    } else if chip_w(&full_agent) + chip_w(&short_effort) + min_model <= room {
         (full_agent.clone(), short_effort)
     } else {
         (short_agent, short_effort)
     };
+    let model_max = (room - chip_w(&agent_name) - chip_w(&effort_name)).max(80.0);
     let agent_pill = pick(crate::pickers::Kind::Agent, &format!("Agent: {full_agent}"), text(agent_name.clone()).font(s_body()).color(agent_color(t, &agent)).truncate().shrink().min_w(0.0)).key("agent");
-    let mut model_body = row().grow(1.0).shrink().min_w(0.0).gap(3.0).center_y();
+    // The phone drops the provider name (the mark still carries it) so the model label has room.
+    let mut model_body = row().shrink().min_w(0.0).gap(3.0).center_y();
     if !provider.is_empty() { model_body = model_body.child(icon(crate::icons::provider_mark(&provider), 14.0).color(t.text).key("model-logo")); }
     model_body = model_body.child(text(model_name.clone()).font(s_body())
         .color(if model_ref.is_empty() { t.accent } else { t.text }).truncate_middle().shrink().min_w(0.0));
-    if !provider.is_empty() {
-        model_body = model_body.child(text("·").font(s_body()).color(t.muted))
-            .child(text(provider).font(s_body()).color(t.muted).truncate().shrink().min_w(0.0).key("provider"));
-    }
-    let model_pill = pick(crate::pickers::Kind::Model, &format!("Model: {model_name}"), model_body).key("model").grow(1.0).min_w(0.0);
+    let model_pill = pick(crate::pickers::Kind::Model, &format!("Model: {model_name}"), model_body).key("model").max_w(model_max).min_w(0.0);
     let effort_pill = pick(crate::pickers::Kind::Effort, &format!("Reasoning effort: {full_effort}"),
         text(effort_name.clone()).font(s_body()).color(t.secondary).truncate().shrink().min_w(0.0)).key("effort");
 
@@ -914,7 +922,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
             let label = format!("{}{pct}", fmt::count(used));
             let need = text_width_guess(&label, 13.0) + 4.0;
             let spare = room - chip_w(&agent_name) - chip_w(&effort_name) - need;
-            (spare >= model_need).then(|| row().key("composer-meter").h(TARGET).px(2.0).center_y().role("button").label(label.clone())
+            (spare >= min_model).then(|| row().key("composer-meter").h(TARGET).px(2.0).center_y().role("button").label(label.clone())
                 .child(text(label).font(s_note()).color(t.faint).key("usage")))
         });
 
@@ -934,7 +942,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     };
     let mut controls = row().w_full().gap(4.0).center_y().child(agent_pill).child(model_pill).child(effort_pill);
     if let Some(meter) = meter { controls = controls.child(meter); }
-    let controls = controls.child(send);
+    let controls = controls.child(el().grow(1.0)).child(send);
     let mut card = col().w_full().px(14.0).pt(10.0).pb(6.0).radius(14.0).fill(t.card).border(1.0, t.border);
     if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }

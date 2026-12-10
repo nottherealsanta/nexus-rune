@@ -2419,8 +2419,9 @@ fn a_phone_conversation_hides_the_tab_bar_and_shows_only_the_cut_down_timeline()
     assert!(t.iter().any(|x| x.contains("1 read") && x.contains("1 command")), "{t:?}");
     assert!(t.contains(&"Scout child") || t.contains(&"Scan the repo"), "{t:?}");
     assert!(!t.iter().any(|x| x.contains("thinking about it") || x.contains("tools ·")), "context leaked: {t:?}");
-    // Agent as three letters, effort short.
-    assert!(t.contains(&"Bui") && t.contains(&"med"), "{t:?}");
+    // At 390 the full agent/effort names fit; the provider name is left to the mark.
+    assert!(t.contains(&"Build") && t.contains(&"medium") && t.contains(&"GPT-6 Luna"), "{t:?}");
+    assert!(!t.contains(&"copilot"), "the phone composer drops the provider name: {t:?}");
 }
 
 /// The shared phone scenario at both themes plus one desktop frame, for the design comparison.
@@ -2434,6 +2435,8 @@ fn phone_design_snapshots_cover_sessions_conversation_and_picker() {
         ("phone-design-conversation-dark", Some("s1"), None),
         ("phone-design-picker-light", Some("s1"), Some(picker)),
         ("phone-design-picker-dark", Some("s1"), Some(picker)),
+        ("phone-design-approval-light", Some("s3"), None),
+        ("phone-design-approval-dark", Some("s3"), None),
         ("phone-design-desktop-light", Some("s1"), None),
     ] {
         let size = if name.ends_with("desktop-light") { "1280x800" } else { "390x844" };
@@ -2441,7 +2444,8 @@ fn phone_design_snapshots_cover_sessions_conversation_and_picker() {
         if name.ends_with("desktop-light") {
             for key in ["top", "composer", "send"] { assert!(r.keyed(key), "{name}: missing {key}"); }
         } else if session.is_some() {
-            for key in ["conversation", "header", "composer", "send"] { assert!(r.keyed(key), "{name}: missing {key}"); }
+            for key in ["conversation", "header", "composer"] { assert!(r.keyed(key), "{name}: missing {key}"); }
+            assert!(r.keyed("send") || r.keyed("stop"), "{name}: no send/stop control");
         } else {
             assert!(r.keyed("tabs"), "{name}: missing the tab bar");
         }
