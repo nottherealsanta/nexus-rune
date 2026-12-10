@@ -4,8 +4,7 @@
 //! Rune's web host keeps a full-layout-viewport canvas and shifts it up when a focused field would sit under the
 //! keyboard. That shift moves the whole app (the conversation header included), so the phone shell needs the same
 //! keyboard height as padding instead: the composer then stays above the keyboard and Rune has nothing to shift.
-//! `visualViewport` is also where iOS hides the form accessory bar, so a standalone home-screen app adds it in
-//! `phone::keyboard_inset`.
+//! The measured height already includes iOS's form accessory bar, so `phone::keyboard_inset` adds nothing for it.
 
 use rune::AppHandle;
 use wasm_bindgen::prelude::*;

@@ -65,14 +65,12 @@ pub fn shell_bottom_inset(page: Page, keyboard: f32, safe_bottom: f32) -> f32 {
     if keyboard > 0.0 { keyboard } else { safe_bottom }
 }
 
-/// The iOS form accessory bar (previous/next/✓) sits above the software keyboard but outside the visual viewport
-/// Rune measures on a home-screen PWA. Native iOS and desktop browsers have no such bar.
-pub const IOS_INPUT_ACCESSORY: f32 = 44.0;
-
-/// The keyboard inset the phone shell pads with. A standalone iOS PWA needs the accessory bar added; every other
-/// case uses the measured keyboard height unchanged.
+/// The keyboard inset the phone shell pads with: the measured keyboard height, unchanged. A standalone iOS PWA's
+/// form accessory bar (previous/next/✓) is already inside the measured height (seen on device 2026-12-10: adding
+/// another 44 pt left that much empty space under the composer), so nothing is added for it.
 pub fn keyboard_inset(measured: f32, ios_standalone: bool) -> f32 {
-    if measured > 0.0 && ios_standalone { measured + IOS_INPUT_ACCESSORY } else { measured }
+    let _ = ios_standalone;
+    measured
 }
 
 /// A rightward drag from the left edge goes back: far enough and mostly horizontal.
@@ -872,10 +870,9 @@ mod tests {
     }
 
     #[test]
-    fn a_standalone_ios_keyboard_adds_the_form_accessory_bar() {
-        assert_eq!(keyboard_inset(291.0, true), 335.0);
+    fn the_keyboard_inset_is_the_measured_height_with_no_extra_accessory_bar() {
+        assert_eq!(keyboard_inset(291.0, true), 291.0);
         assert_eq!(keyboard_inset(291.0, false), 291.0);
-        // No keyboard: nothing to lift the composer over, so no accessory bar either.
         assert_eq!(keyboard_inset(0.0, true), 0.0);
         assert_eq!(keyboard_inset(0.0, false), 0.0);
     }

@@ -994,10 +994,11 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     let mut controls = row().w_full().gap(4.0).center_y().child(agent_pill).child(model_pill).child(effort_pill);
     if let Some(meter) = meter { controls = controls.child(meter); }
     let controls = controls.child(el().grow(1.0)).child(send);
-    let mut card = col().w_full().px(14.0).pt(10.0).pb(6.0).radius(14.0).fill(t.card).border(1.0, t.border);
+    // The draft sits as far from the card's top edge as the chips' text sits from its bottom edge.
+    let mut card = col().w_full().px(14.0).pt(16.0).pb(6.0).radius(14.0).fill(t.card).border(1.0, t.border);
     if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
-    card.child(area).child(el().h(8.0)).child(controls)
+    card.child(area).child(el().h(4.0)).child(controls)
 }
 
 // ------------------------------------------------------------------------------------------------ Files
