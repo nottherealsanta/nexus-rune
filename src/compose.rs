@@ -1800,6 +1800,36 @@ mod tests {
     }
 
     #[test]
+    fn trailing_newline_stays_visible_in_a_full_composer() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.draft = TextEdit::new("");
+        s.draft.focused = true;
+        let mut rt = rune::Runtime::new(s, |s, _: &mut rune::Cx<State>| {
+            rune_kit::TextArea::new(&dictation_display(s)).plain().label("Message").auto_grow(1, 9).stick_bottom(true)
+                .on_edit(|s: &mut State| &mut s.draft)
+                .on_key_preview(key)
+                .build(&rune_kit::Kit::neutral(true)).key("composer").w(240.0)
+        }, (240.0, 300.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let height = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scroll")).unwrap().target[3];
+        let (x, y) = rt.find("input").unwrap();
+        rt.pointer_down(x, y); rt.pointer_up(x, y);
+        rt.ime(rune::Ime::Commit("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine".into()));
+        for _ in 0..90 { rt.frame(1.0 / 60.0); }
+        let one = height(&rt);
+        for _ in 0..3 {
+            rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods { shift: true, ..Default::default() } });
+            for _ in 0..5 { rt.frame(1.0 / 60.0); }
+            assert!(rt.state.draft.text.ends_with('\n'));
+            let elements = rt.elements();
+            let scroll = elements.iter().find(|e| e.key.as_deref() == Some("scroll")).unwrap();
+            let caret = elements.iter().find(|e| e.key.as_deref() == Some("input")).unwrap().caret.unwrap();
+            assert!(caret[1] + caret[3] <= scroll.rect[1] + scroll.rect[3] + 1.0, "caret {caret:?} outside {:?}, prior height {one}", scroll.rect);
+        }
+    }
+
+    #[test]
     fn wrapped_composer_arrows_move_before_recalling_history() {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let mut s = State::new(app.handle());

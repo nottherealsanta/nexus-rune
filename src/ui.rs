@@ -2847,7 +2847,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let status = crate::compose::dictation_status(s, t);
     let hint = if empty && (crate::compose::dictation_listening(s) || field.is_some() || status.is_some()) { "" } else { hint };
     let display_draft = crate::compose::dictation_display(s);
-    let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 9).label("Message")
+    let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 9).stick_bottom(true).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)
         .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| crate::compose::key(s, ev, tx))
         .on_change(|s: &mut State, _| { s.slash_idx = 0; crate::compose::reconcile_images(s); })

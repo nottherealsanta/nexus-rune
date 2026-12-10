@@ -924,7 +924,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     // Return inserts a newline: no key handler sends, only the Send button.
     let hint = if empty && crate::compose::dictation_listening(s) { "" } else { hint };
     let display_draft = crate::compose::dictation_display(s);
-    let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 6).label("Message")
+    let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 6).stick_bottom(true).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)
         .on_key_preview(|s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| crate::compose::image_delete_key(s, ev))
         .on_change(|s: &mut State, _| { s.slash_idx = 0; crate::compose::reconcile_images(s); })
