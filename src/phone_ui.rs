@@ -927,12 +927,12 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
         });
 
     let strong = if dark { t.raised } else { t.row_selected };
-    let send = if busy && empty {
+    let send = if busy && !crate::compose::has_send_content(s) {
         el().key("stop").size(TARGET, TARGET).center().role("button").label("Interrupt")
             .child(el().size(32.0, 32.0).radius(8.0).center().fill(strong).child(el().size(9.0, 9.0).radius(2.0).fill(t.text)))
             .on_press(|s: &mut State| app::interrupt(s))
     } else {
-        let can = !empty && !s.sending;
+        let can = crate::compose::has_send_content(s) && !s.sending && s.send_after_dictation.is_none();
         let b = el().key("send").size(TARGET, TARGET).center().role("button").label("Send message").disabled(!can)
             .child(el().size(32.0, 32.0).radius(8.0).center().fill(if can { strong } else { t.panel })
                 .child(glyph(&ic::ARROW_UP, 16.0, if can { t.text } else { t.muted })))

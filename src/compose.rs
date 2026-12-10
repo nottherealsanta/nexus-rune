@@ -888,10 +888,14 @@ pub fn drop_handles(s: &mut State, files: &[rune::FileHandle]) {
     }
 }
 
+/// Whether the composer has text, attachments, or a dictation awaiting its final transcript.
+pub fn has_send_content(s: &State) -> bool {
+    !s.draft.text.trim().is_empty() || !s.images.is_empty() || dictation_pending(s) || dictation_listening(s)
+}
+
 /// Whether the composer can send right now (connected to Core and not already sending).
 pub fn can_send(s: &State) -> bool {
-    let empty = s.draft.text.trim().is_empty() && s.images.is_empty();
-    s.is_live() && !empty && !s.sending && s.send_after_dictation.is_none() && !commands::question_locked(s)
+    s.is_live() && has_send_content(s) && !s.sending && s.send_after_dictation.is_none() && !commands::question_locked(s)
 }
 
 /// Composer placeholder text, reflecting Core connection status before session state.
@@ -2218,6 +2222,29 @@ mod tests {
         assert_eq!(recall_step(&entries, "newer", &mut recall, false).as_deref(), Some("draft"));
         assert_eq!(recall_step(&entries, "draft", &mut recall, false), None);
         assert_eq!(recall_step(&[], "draft", &mut recall, true), None);
+    }
+
+    #[test]
+    fn composer_content_includes_live_dictation_and_returns_to_empty() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        crate::app::on_sync(&mut s, net::SyncMsg::Live(Some("stream".into())), &mut rune::Tx::default());
+        assert!(!has_send_content(&s));
+        s.draft = TextEdit::new("hello");
+        assert!(has_send_content(&s));
+        assert!(can_send(&s));
+        s.draft.clear();
+        set_test_listening(&mut s, true);
+        assert!(has_send_content(&s));
+        assert!(can_send(&s));
+        set_test_preview(&mut s, 0, "spoken words");
+        assert!(can_send(&s));
+        s.send_after_dictation = Some("send".into());
+        assert!(!can_send(&s));
+        s.send_after_dictation = None;
+        set_test_listening(&mut s, false);
+        s.dictation_fx.reset();
+        assert!(!has_send_content(&s));
     }
 
     #[test]

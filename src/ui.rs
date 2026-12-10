@@ -2871,7 +2871,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }));
     let quiet = t.panel;
     let strong = if dark { t.raised } else { t.row_selected };
-    let send = if busy && empty {
+    let send = if busy && !crate::compose::has_send_content(s) {
         el().key("stop").size(30.0, 30.0).radius(8.0).center().role("button").label("Interrupt")
             .fill(strong).child(el().size(9.0, 9.0).radius(2.0).fill(t.text))
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)

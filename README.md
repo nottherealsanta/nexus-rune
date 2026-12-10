@@ -36,6 +36,10 @@ sessions' events leave it alone. If the prompt POST fails, the row goes and the 
 empty composer with the error notice. A snapshot or reconnect drops every local row, because the snapshot is the
 truth. Local rows are never stored or sent anywhere but the prompt request.
 
+While a session is working, the composer shows Interrupt only when it has no message or active dictation.
+Typing, attaching an image, or starting dictation switches it to Send. Sending during dictation waits for the
+final transcript before delivering the message.
+
 ## Large pastes
 
 A paste of 500 characters or more shows as one inline `[Pasted ~N tokens]` marker in the composer (no separate row). Paste the same text again to reveal it in place (undoable); with a selection a new marker is inserted. In the timeline the sent message shows the marker inline, in order; click it to read the full text.
