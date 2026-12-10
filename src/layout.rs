@@ -643,7 +643,9 @@ pub fn focus_group(s: &mut State, group: u32) {
 /// The focused tab decides what is selected: a session tab selects its session (and loads it); a
 /// file or diff tab reads its text. A group without tabs is the new-session view.
 pub(crate) fn follow(s: &mut State) {
-    if !matches!(s.layout.focused().active_tab(), Some(Tab::Session(_))) { app::leave_timeline(s); }
+    if !matches!(s.layout.focused().active_tab(), Some(Tab::Session(_))) {
+        app::leave_timeline(s);
+    }
     match s.layout.focused().active_tab().cloned() {
         Some(Tab::Session(root)) => {
             let id = app::tab_session(s, &root);
@@ -658,11 +660,22 @@ pub(crate) fn follow(s: &mut State) {
         Some(Tab::Browser(_)) => {}
         None => s.model.select(None),
     }
-    let visible: HashMap<String, String> = s.layout.groups.iter().filter_map(|g| {
-        let Tab::Session(root) = g.active_tab()? else { return None };
-        let key = if s.layout.is_focused(g.id) { "timeline".to_owned() } else { format!("timeline-{}", g.id) };
-        Some((key, app::tab_session(s, root)))
-    }).collect();
+    let visible: HashMap<String, String> = s
+        .layout
+        .groups
+        .iter()
+        .filter_map(|g| {
+            let Tab::Session(root) = g.active_tab()? else {
+                return None;
+            };
+            let key = if s.layout.is_focused(g.id) {
+                "timeline".to_owned()
+            } else {
+                format!("timeline-{}", g.id)
+            };
+            Some((key, app::tab_session(s, root)))
+        })
+        .collect();
     s.timeline_scrolls.borrow_mut().retain_viewports(&visible);
     if s.context_popover && s.context_popover_session.as_deref() != s.model.selected() {
         s.context_popover = false;

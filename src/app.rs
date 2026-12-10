@@ -1025,7 +1025,9 @@ fn load_selected(s: &mut State) {
                 if s.model.selected() == Some(sid.as_str())
                     && !s.first_prompt_sessions.contains(&sid)
                     && !s.timeline_scrolls.borrow().sessions.contains_key(&sid)
-                { tx.scroll_to_bottom_instant("timeline"); }
+                {
+                    tx.scroll_to_bottom_instant("timeline");
+                }
             }
             Err(e) => s.model.history_failed(&sid, e),
         }
@@ -1073,10 +1075,17 @@ pub fn tab_session(s: &State, root: &str) -> String {
 
 /// Stop a first-prompt animation and detach the focused viewport from its session.
 pub(crate) fn leave_timeline(s: &mut State) {
-    if let Some(old) = s.model.selected().filter(|id| s.first_prompt_sessions.contains(*id)) {
+    if let Some(old) = s
+        .model
+        .selected()
+        .filter(|id| s.first_prompt_sessions.contains(*id))
+    {
         s.first_prompt_animated.insert(old.to_owned());
     }
-    if let Some(m) = s.rail.get_mut("timeline") { m.first_animation = None; m.first_motion = None; }
+    if let Some(m) = s.rail.get_mut("timeline") {
+        m.first_animation = None;
+        m.first_motion = None;
+    }
     s.timeline_scrolls.borrow_mut().leave("timeline");
 }
 

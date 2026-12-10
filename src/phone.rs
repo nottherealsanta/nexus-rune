@@ -539,7 +539,10 @@ pub fn back(s: &mut State) {
     let parent = s.model.selected().and_then(|id| s.model.sessions.get(id)).and_then(|x| x.parent_id.clone()).filter(|p| s.model.sessions.contains_key(p));
     match parent {
         Some(p) => open(s, p),
-        None => { crate::app::leave_timeline(s); s.phone.page = Page::Sessions; }
+        None => {
+            crate::app::leave_timeline(s);
+            s.phone.page = Page::Sessions;
+        }
     }
 }
 
@@ -551,7 +554,9 @@ pub fn new_session(s: &mut State, tx: &mut rune::Tx) {
 /// A tab press; leaves the Files surface and the keyboard behind.
 pub fn goto(s: &mut State, page: Page) {
     if s.phone.page != page { crate::phone_device::selection(); }
-    if s.phone.page == Page::Conversation && page != Page::Conversation { crate::app::leave_timeline(s); }
+    if s.phone.page == Page::Conversation && page != Page::Conversation {
+        crate::app::leave_timeline(s);
+    }
     s.phone.page = page;
     s.phone.settings_page = None;
     if page == Page::Manager { load_manager_status(s); }
