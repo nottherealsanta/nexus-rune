@@ -132,6 +132,8 @@ fn quick_context_only_loads_details_on_more() {
     assert!(!texts.iter().any(|t| t == "Copy"));
     assert!(!texts.iter().any(|t| t == "Conversation & tools"));
     assert!(texts.iter().any(|t| t == "89.2%"));
+    assert!(texts.iter().any(|t| t == "39.0K"));
+    assert!(!texts.iter().any(|t| t == "~39.0K" || t == "Estimated context"));
 }
 
 #[test]
@@ -151,6 +153,11 @@ fn subagents_tab_lists_the_viewed_sessions_children() {
 fn draft_breakdown_omits_session_and_usage() {
     let (texts, _) = run("draft", &format!("[{METER},{MORE}]"), false);
     assert!(texts.iter().any(|t| t == "Breakdown"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Estimated context"), "{texts:?}");
+    for count in ["11.0K", "989K", "1.4K"] {
+        assert!(texts.iter().any(|t| t == count), "missing {count}: {texts:?}");
+        assert!(!texts.iter().any(|t| t == &format!("~{count}")), "{texts:?}");
+    }
     assert!(!texts.iter().any(|t| t == "Tool calls"));
     assert!(!texts.iter().any(|t| t == "Conversation" || t == "Tool calls & results"));
 }

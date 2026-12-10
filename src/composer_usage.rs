@@ -67,9 +67,9 @@ fn bar(fraction: f64, height: f32, tone: Color, track: Color) -> El {
     bar
 }
 
-fn remaining(used: u64, window: u64, exact: bool) -> String {
+fn remaining(used: u64, window: u64, mark_estimate: bool) -> String {
     if window == 0 { return "Not reported".into(); }
-    format!("{}{}", if exact { "" } else { "~" }, crate::fmt::count(window.saturating_sub(used)))
+    format!("{}{}", if mark_estimate { "~" } else { "" }, crate::fmt::count(window.saturating_sub(used)))
 }
 
 pub fn quick(s: &State, id: Option<&str>, t: &Tokens) -> El {
@@ -100,7 +100,7 @@ pub fn quick(s: &State, id: Option<&str>, t: &Tokens) -> El {
         let fraction = used as f64 / window as f64;
         body = body.child(bar(fraction, 4.0, occupancy_tone(fraction, t), t.border));
     }
-    let remaining = info.map_or_else(|| "Not reported".into(), |(u, w, e)| remaining(u, w, e));
+    let remaining = info.map_or_else(|| "Not reported".into(), |(u, w, e)| remaining(u, w, !e));
     let mut metrics = col().w_full().gap(5.0).pt(7.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(field("Remaining", remaining, t));
     if let Some(id) = id {
@@ -187,14 +187,15 @@ pub fn details(s: &State, t: &Tokens) -> El {
     let mut hero = panel(t).key("context-window").child(heading("Context window", t));
     match reading(s, id) {
         Some((used, window, exact)) => {
-            let used_label = format!("{}{}", if exact { "" } else { "~" }, crate::fmt::count(used));
+            let used_label = crate::fmt::count(used);
             hero = hero.child(text(used_label).font(TextStyle::new(30.0, 500.0).lh(34.0)).color(t.text));
             let detail = if window == 0 { "tokens · window unknown".into() } else {
                 format!("of {} tokens · {:.0}% used", crate::fmt::count(window), (100.0 * used as f64 / window as f64).round())
             };
             hero = hero.child(note(detail, t));
             if window > 0 { hero = hero.child(window_grid(used as f64 / window as f64, t)); }
-            hero = hero.child(field("Remaining", remaining(used, window, exact), t));
+            hero = hero.child(field("Remaining", remaining(used, window, false), t));
+            if !exact { hero = hero.child(note("Estimated context", t)); }
         }
         None => hero = hero.child(note("Not reported", t)).child(field("Remaining", "Not reported", t)),
     }
@@ -241,7 +242,7 @@ pub fn details(s: &State, t: &Tokens) -> El {
             entry = entry.child(el().w(50.0).child(bar(n as f64 / sum, 3.0, tone, t.border)));
         }
         card = card.child(entry.child(row().w(48.0).justify_end()
-            .child(text(format!("~{}", crate::fmt::count(n))).font(META).color(t.text))));
+            .child(text(crate::fmt::count(n)).font(META).color(t.text))));
     }
     body = body.child(card.child(note("Breakdown is estimated and may not add up to the window reading.", t)));
     if let Some(id) = id {
