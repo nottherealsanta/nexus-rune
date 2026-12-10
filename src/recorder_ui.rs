@@ -1052,12 +1052,28 @@ pub fn key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     // The command palette (and its quit command) is above the recorder modal; it owns its keys.
     if s.palette.is_some() { return false; }
     if !s.recorder.open { return false; }
+    if s.recorder.ui.selected_detail.is_some() && !tx.text_focused()
+        && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.shift {
+        match &ev.key {
+            Key::Text(value) if value == " " => { s.recorder.player.toggle(); s.model.bump(); return true; }
+            Key::Left | Key::Right => {
+                let player = &s.recorder.player;
+                let step = u64::from(player.sample_rate()) * 5;
+                let pos = player.position_samples();
+                player.seek(if ev.key == Key::Left { pos.saturating_sub(step) } else { pos.saturating_add(step) });
+                s.model.bump();
+                return true;
+            }
+            _ => {}
+        }
+    }
     if ev.key == Key::Escape {
         if s.recorder.ui.rename.take().is_some() || s.recorder.ui.menu.take().is_some() {
             s.model.bump();
             return true;
         }
         if s.recorder.ui.selected_detail.take().is_some() {
+            s.recorder.player.stop();
             s.model.bump();
             focus_default(s, tx);
             return true;
@@ -1157,6 +1173,7 @@ pub fn confirm_quit(s: &mut State, tx: &mut Tx) {
 
 /// Finish a confirmed quit once the stopped capture has drained, or after five seconds.
 pub fn poll_quit(s: &mut State, tx: &mut Tx) {
+    s.recorder.player.poll(tx);
     let Some(at) = s.recorder.ui.quit_deadline else { return };
     if !s.recorder.phase.active() || s.now >= at {
         s.recorder.ui.quit_deadline = None;
@@ -1299,13 +1316,13 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
                     }).build(k).key("recorder-rename-input").grow(1.0));
             } else {
                 row_el = row_el.child(col().key(key.clone()).grow(1.0).min_w(0.0).role("button").label(label.clone()).focusable(true).press_on_return().keyboard_focus_only().tab_always(true)
-                    .on_press(move |s: &mut State| { if s.recorder.ui.menu.is_none() { s.recorder.ui.selected_detail = Some(detail_id.clone()); s.model.bump(); } })
+                    .on_press(move |s: &mut State| { if s.recorder.ui.menu.is_none() { recorder::open_detail(s, detail_id.clone()); } })
                     .child(text(label.clone()).font(BASE).color(t.text).truncate()).child(text(subtitle.clone()).font(META).color(t.muted)));
             }
         } else {
             row_el = row_el.child(col().key(key).grow(1.0).min_w(0.0).role("button").label(label.clone()).focusable(true).press_on_return().keyboard_focus_only().tab_always(true)
                 .on_focus_change(move |s: &mut State, focused, _: &mut Tx| { if focused { s.recorder.ui.recent_index = i; s.recorder.ui.focus = format!("recent.{i}"); } })
-                .on_press(move |s: &mut State| { if s.recorder.ui.menu.is_none() { s.recorder.ui.selected_detail = Some(detail_id.clone()); s.model.bump(); } })
+                .on_press(move |s: &mut State| { if s.recorder.ui.menu.is_none() { recorder::open_detail(s, detail_id.clone()); } })
                 .child(text(label.clone()).font(BASE).color(t.text).truncate()).child(text(subtitle).font(META).color(t.muted)));
         }
         if s.recorder.ui.hovered.as_deref() == Some(&id) || s.recorder.ui.menu.as_deref() == Some(&id) {
