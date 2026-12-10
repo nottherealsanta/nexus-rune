@@ -417,6 +417,137 @@ pub struct Paste { pub marker: String, pub text: String }
 #[derive(Clone, Debug)]
 pub struct Image { pub id: String, pub name: String, pub data_url: String, pub preview: Option<rune::Image> }
 
+/// The note a local pending row shows until Core confirms the message (the shared `optimistic-send`
+/// scenario's `sending_note`).
+pub const SENDING_NOTE: &str = "sending…";
+
+/// What confirms a pending row: a user `message.added` (send) or an `input.added` (steer/queue).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingKind { Send, Input }
+
+/// A message this client has sent but Core has not confirmed: drawn at the end of its session's
+/// timeline, never stored or sent anywhere but the prompt POST itself.
+#[derive(Clone, Debug)]
+pub struct PendingMessage {
+    pub key: String,
+    pub kind: PendingKind,
+    pub text: String,
+    pub inline: Vec<crate::rows::InlineSegment>,
+    pub images: Vec<crate::model::ImagePart>,
+}
+
+/// The text, inline chips and attachments a confirmed row would show for this draft.
+pub fn pending_parts(raw: &str, pastes: &[Paste], images: &[Image])
+    -> (String, Vec<crate::rows::InlineSegment>, Vec<crate::model::ImagePart>)
+{
+    enum Hit<'a> { Paste(&'a Paste), Image }
+    let mut text = String::new();
+    let mut inline = Vec::new();
+    let mut rest = raw;
+    loop {
+        // The earliest marker of either kind; a paste marker wins a tie.
+        let mut hit: Option<(usize, usize, Hit)> = None;
+        for p in pastes {
+            if let Some(at) = rest.find(&p.marker)
+                && hit.as_ref().is_none_or(|(best, _, _)| at < *best)
+            {
+                hit = Some((at, p.marker.len(), Hit::Paste(p)));
+            }
+        }
+        for image in images {
+            let marker = format!("[{}]", image.name);
+            if let Some(at) = rest.find(&marker)
+                && hit.as_ref().is_none_or(|(best, _, _)| at < *best)
+            {
+                hit = Some((at, marker.len(), Hit::Image));
+            }
+        }
+        let Some((at, len, hit)) = hit else { break };
+        if at > 0 {
+            let piece = &rest[..at];
+            text.push_str(piece);
+            inline.push(crate::rows::InlineSegment { text: piece.to_owned(), label: None, paste: false });
+        }
+        match hit {
+            Hit::Paste(p) => {
+                text.push_str(&p.marker);
+                inline.push(crate::rows::InlineSegment { text: p.text.clone(), label: Some(p.marker.clone()), paste: true });
+            }
+            // Core labels images by attachment; a confirmed row shows the thumbnail, not the marker.
+            Hit::Image => {}
+        }
+        rest = &rest[at + len..];
+    }
+    if !rest.is_empty() {
+        text.push_str(rest);
+        inline.push(crate::rows::InlineSegment { text: rest.to_owned(), label: None, paste: false });
+    }
+    let images = images.iter().map(|i| crate::model::ImagePart {
+        name: i.name.clone(), data_url: Some(i.data_url.clone()), artifact: None, mime: None,
+    }).collect();
+    (text, inline, images)
+}
+
+/// Seed a pending row for headless snapshots (`NEXUS_RUNE_PENDING_SEND_TEST=<session id>`), from the
+/// shared `optimistic-send` scenario and a decodable attachment.
+#[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+pub fn pending_send_test_fixture(s: &mut State) {
+    let Ok(session) = std::env::var("NEXUS_RUNE_PENDING_SEND_TEST") else { return };
+    if session.is_empty() { return; }
+    let scenario: Value = serde_json::from_str(nexus_interface::scenarios::get("optimistic-send").unwrap()).unwrap();
+    let send = &scenario["send"];
+    let png = include_bytes!("../assets/fixtures/clipboard.png");
+    let preview = s.image_cache.as_ref().map(|cache| cache.load(&png[..]));
+    let images: Vec<Image> = send["images"].as_array().into_iter().flatten().map(|i| Image {
+        id: i["id"].as_str().unwrap_or_default().to_owned(),
+        name: i["name"].as_str().unwrap_or_default().to_owned(),
+        data_url: format!("data:image/png;base64,{}", base64(png)),
+        preview: preview.clone(),
+    }).collect();
+    push_pending(s, &session, "send", send["text"].as_str().unwrap_or_default(), &[], &images);
+}
+
+fn push_pending(s: &mut State, id: &str, mode: &str, raw: &str, pastes: &[Paste], images: &[Image]) -> String {
+    let (text, inline, images) = pending_parts(raw, pastes, images);
+    s.pending_row_seq += 1;
+    let key = format!("pending:{id}:{}", s.pending_row_seq);
+    let kind = if matches!(mode, "steer" | "queue") { PendingKind::Input } else { PendingKind::Send };
+    s.pending_rows.entry(id.to_owned()).or_default().push(PendingMessage { key: key.clone(), kind, text, inline, images });
+    s.model.bump();
+    key
+}
+
+fn remove_pending_key(s: &mut State, key: &str) {
+    let mut removed = false;
+    s.pending_rows.retain(|_, list| {
+        if let Some(at) = list.iter().position(|p| p.key == key) { list.remove(at); removed = true; }
+        !list.is_empty()
+    });
+    if removed { s.model.bump(); }
+}
+
+/// Core confirmed a message: drop the oldest local row of the matching kind for that session.
+pub fn settle_pending_row(s: &mut State, ty: &str, owner: Option<&str>, data: &Value) {
+    let Some(id) = owner else { return };
+    let kind = match ty {
+        "message.added" if data.get("role").and_then(Value::as_str) == Some("user") => PendingKind::Send,
+        "input.added" => PendingKind::Input,
+        _ => return,
+    };
+    let Some(list) = s.pending_rows.get_mut(id) else { return };
+    let Some(at) = list.iter().position(|p| p.kind == kind) else { return };
+    list.remove(at);
+    if list.is_empty() { s.pending_rows.remove(id); }
+    s.model.bump();
+}
+
+/// A snapshot or reconnect is the truth: local rows may have been confirmed or lost unseen.
+pub fn clear_pending_rows(s: &mut State) {
+    if s.pending_rows.is_empty() { return; }
+    s.pending_rows.clear();
+    s.model.bump();
+}
+
 #[cfg(any(test, target_arch = "wasm32"))]
 fn image_target(width: u32, height: u32, bytes: usize, alpha: bool, encoded: Option<usize>) -> Option<(u32, u32, &'static str)> {
     if width == 0 || height == 0 || bytes == 0 || encoded.is_some_and(|n| n >= bytes) { return None; }
@@ -823,6 +954,10 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
     }
     let pastes: Vec<Value> = s.pastes.iter().filter(|p| raw.contains(&p.marker)).map(|p| json!({"marker": p.marker, "text": p.text})).collect();
     let images: Vec<Value> = s.images.iter().map(|i| json!({"id": i.id, "name": i.name, "data_url": i.data_url})).collect();
+    // The local row shows immediately; Core's own event replaces it (or the failure removes it).
+    let kept: Vec<Paste> = s.pastes.iter().filter(|p| raw.contains(&p.marker)).cloned().collect();
+    let row_images = s.images.clone();
+    let pending_key = push_pending(s, &id, &mode, &raw, &kept, &row_images);
     let (draft, kept_pastes, kept_images) = (s.draft.text.clone(), std::mem::take(&mut s.pastes), std::mem::take(&mut s.images));
     s.sending = true;
     s.notice = None;
@@ -846,24 +981,30 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
                     if let Some(url) = url.as_string() { image["data_url"] = Value::String(url); }
                 }
             }
-            handle.update(move |s: &mut State, _| post_prompt(s, id, body, draft, kept_pastes, kept_images));
+            handle.update(move |s: &mut State, _| post_prompt(s, id, body, draft, kept_pastes, kept_images, pending_key));
         });
         return;
     }
-    post_prompt(s, id, body, draft, kept_pastes, kept_images);
+    post_prompt(s, id, body, draft, kept_pastes, kept_images, pending_key);
 }
 
-fn post_prompt(s: &mut State, id: String, body: Value, draft: String, kept_pastes: Vec<Paste>, kept_images: Vec<Image>) {
+/// The POST was refused: drop the local row, say why, and give the draft and attachments back when
+/// the composer is still empty (the scenario's `restore_if_empty`).
+fn restore_failed_send(s: &mut State, id: &str, pending_key: &str, draft: String, kept_pastes: Vec<Paste>, kept_images: Vec<Image>, error: &str) {
+    remove_pending_key(s, pending_key);
+    s.pending.remove(id);
+    s.first_prompt_sessions.remove(id);
+    s.notice = Some(if error.starts_with("Not sent:") { error.to_owned() } else { format!("Not sent: {error}") });
+    if s.draft.text.is_empty() { s.draft = TextEdit::new(draft); s.pastes = kept_pastes; s.images = kept_images; }
+    s.model.bump();
+}
+
+fn post_prompt(s: &mut State, id: String, body: Value, draft: String, kept_pastes: Vec<Paste>, kept_images: Vec<Image>, pending_key: String) {
     net::send(&s.handle, "POST", format!("/api/session/{id}/prompt"), Some(body), move |s: &mut State, r, _| {
         s.sending = false;
         match r {
             Ok(_) => {},
-            Err(e) => {
-                s.pending.remove(&id);
-                s.first_prompt_sessions.remove(&id);
-                s.notice = Some(format!("Not sent: {e}"));
-                if s.draft.text.is_empty() { s.draft = TextEdit::new(draft); s.pastes = kept_pastes; s.images = kept_images; }
-            }
+            Err(e) => restore_failed_send(s, &id, &pending_key, draft, kept_pastes, kept_images, &e.to_string()),
         }
     });
 }
@@ -2203,5 +2344,170 @@ mod tests {
         // A second press does not replace the mode already waiting.
         send(&mut s, "queue", &mut tx);
         assert_eq!(s.send_after_dictation.as_deref(), Some("send"));
+    }
+
+    fn optimistic() -> Value {
+        serde_json::from_str(nexus_interface::scenarios::get("optimistic-send").expect("optimistic-send scenario")).unwrap()
+    }
+
+    fn live_state(session: &str) -> (State, Tx) {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        let mut tx = Tx::default();
+        crate::app::on_sync(&mut s, net::SyncMsg::Live(Some("stream-1".into())), &mut tx);
+        s.model.sessions.insert(session.to_owned(), crate::model::Session { id: session.to_owned(), ..Default::default() });
+        s.model.view = Some(crate::model::View { session_id: session.to_owned(), loaded: true, ..Default::default() });
+        (s, tx)
+    }
+
+    fn scenario_images(send: &Value) -> Vec<Image> {
+        send["images"].as_array().into_iter().flatten().map(|i| Image {
+            id: i["id"].as_str().unwrap_or_default().to_owned(),
+            name: i["name"].as_str().unwrap_or_default().to_owned(),
+            data_url: i["data_url"].as_str().unwrap_or_default().to_owned(),
+            preview: None,
+        }).collect()
+    }
+
+    #[test]
+    fn a_send_shows_the_scenario_row_immediately_and_message_added_replaces_it() {
+        let scenario = optimistic();
+        let session = scenario["session"].as_str().unwrap();
+        let (mut s, mut tx) = live_state(session);
+        let send_spec = &scenario["send"];
+        s.draft = TextEdit::new(send_spec["text"].as_str().unwrap());
+        s.images = scenario_images(send_spec);
+        send(&mut s, "send", &mut tx);
+
+        let rows = &s.pending_rows[session];
+        assert_eq!(rows.len(), 1, "the local row is there before Core answers");
+        let pending = &rows[0];
+        assert_eq!(pending.kind, PendingKind::Send);
+        assert_eq!(pending.text, "Please inspect ", "the image marker becomes a thumbnail, as on a confirmed row");
+        assert_eq!(pending.images.len(), 1);
+        assert_eq!(pending.images[0].name, "Image A");
+        assert_eq!(SENDING_NOTE, scenario["sending_note"].as_str().unwrap(), "the note is the shared wording");
+        let rendered = crate::rows::pending_row(pending);
+        let crate::rows::Row::Pending { key, text, note, .. } = &rendered else { panic!("not a pending row") };
+        assert_eq!(key, &pending.key);
+        assert_eq!(text, &pending.text);
+        assert_eq!(note, SENDING_NOTE);
+        assert!(s.model.view.as_ref().unwrap().messages.is_empty(), "a local row never enters model context");
+
+        // Another session's confirmation leaves it alone.
+        let confirmation = &send_spec["confirmation"];
+        let data = &confirmation["data"];
+        settle_pending_row(&mut s, "message.added", Some(scenario["other_session"].as_str().unwrap()), data);
+        assert_eq!(s.pending_rows[session].len(), 1);
+        // A reply is not the user's message either.
+        settle_pending_row(&mut s, "message.added", Some(session), &json!({"role": "assistant"}));
+        assert_eq!(s.pending_rows[session].len(), 1);
+        // Core's own user message replaces it.
+        settle_pending_row(&mut s, "message.added", Some(session), data);
+        assert!(!s.pending_rows.contains_key(session));
+        // The replacement is idempotent: a second identical event changes nothing.
+        settle_pending_row(&mut s, "message.added", Some(session), data);
+        assert!(!s.pending_rows.contains_key(session));
+    }
+
+    #[test]
+    fn steer_and_queue_rows_wait_for_input_added_and_keep_fifo_order() {
+        let scenario = optimistic();
+        let session = scenario["session"].as_str().unwrap();
+        let (mut s, mut tx) = live_state(session);
+        s.model.running.insert(session.to_owned());
+
+        let steer = &scenario["steer"];
+        s.draft = TextEdit::new(steer["text"].as_str().unwrap());
+        send(&mut s, "steer", &mut tx);
+        s.sending = false;
+        assert_eq!(s.pending_rows[session][0].kind, PendingKind::Input);
+        let confirmation = &steer["confirmation"];
+        settle_pending_row(&mut s, "input.added", Some(scenario["other_session"].as_str().unwrap()), &confirmation["data"]);
+        assert_eq!(s.pending_rows[session].len(), 1, "other sessions' input rows are untouched");
+        settle_pending_row(&mut s, "input.added", Some(session), &confirmation["data"]);
+        assert!(!s.pending_rows.contains_key(session));
+
+        // Two queued rows are replaced oldest first.
+        let queue = &scenario["queue"];
+        for text in [queue["text"].as_str().unwrap(), "a second queued message"] {
+            s.draft = TextEdit::new(text);
+            send(&mut s, "queue", &mut tx);
+            s.sending = false;
+        }
+        let keys: Vec<String> = s.pending_rows[session].iter().map(|p| p.key.clone()).collect();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(s.pending_rows[session][1].text, "a second queued message");
+        settle_pending_row(&mut s, "message.added", Some(session), &json!({"role": "user"}));
+        assert_eq!(s.pending_rows[session].len(), 2, "a send confirmation does not consume a queued row");
+        settle_pending_row(&mut s, "input.added", Some(session), &queue["confirmation"]["data"]);
+        assert_eq!(s.pending_rows[session].len(), 1);
+        assert_eq!(s.pending_rows[session][0].key, keys[1], "the first row went first");
+        settle_pending_row(&mut s, "input.added", Some(session), &queue["confirmation"]["data"]);
+        assert!(!s.pending_rows.contains_key(session));
+    }
+
+    #[test]
+    fn a_failed_post_removes_the_row_and_restores_the_draft_and_attachments() {
+        let scenario = optimistic();
+        let session = scenario["session"].as_str().unwrap();
+        let (mut s, mut tx) = live_state(session);
+        let failure = &scenario["failure"];
+        s.draft = TextEdit::new(failure["text"].as_str().unwrap());
+        s.images = scenario_images(&scenario["send"]);
+        let (kept_images, kept_pastes) = (s.images.clone(), s.pastes.clone());
+        send(&mut s, "send", &mut tx);
+        let pending = s.pending_rows[session][0].clone();
+        assert!(s.draft.text.is_empty(), "the draft cleared when the row appeared");
+
+        restore_failed_send(&mut s, session, &pending.key, scenario["failure"]["text"].as_str().unwrap().to_owned(),
+            kept_pastes, kept_images, failure["error"].as_str().unwrap());
+        assert!(!s.pending_rows.contains_key(session));
+        assert_eq!(s.draft.text, failure["text"].as_str().unwrap(), "the text returns to the empty composer");
+        assert_eq!(s.images.len(), 1, "the attachments return too");
+        assert_eq!(s.notice.as_deref(), Some(failure["error"].as_str().unwrap()), "the existing error notice shows");
+
+        // A composer that is no longer empty keeps what the user typed.
+        s.draft = TextEdit::new("typed since");
+        restore_failed_send(&mut s, session, "missing", "old".into(), Vec::new(), Vec::new(), "offline");
+        assert_eq!(s.draft.text, "typed since");
+    }
+
+    #[test]
+    fn the_sync_handler_uses_core_events_to_replace_local_rows() {
+        let scenario = optimistic();
+        let session = scenario["session"].as_str().unwrap();
+        let (mut s, mut tx) = live_state(session);
+        s.draft = TextEdit::new(scenario["send"]["text"].as_str().unwrap());
+        s.images = scenario_images(&scenario["send"]);
+        send(&mut s, "send", &mut tx);
+        assert_eq!(s.pending_rows[session].len(), 1);
+        crate::app::on_sync(&mut s, net::SyncMsg::Event(scenario["send"]["confirmation"].clone()), &mut tx);
+        assert!(!s.pending_rows.contains_key(session), "the stream's confirmation replaces the row");
+
+        s.sending = false;
+        s.model.running.insert(session.to_owned());
+        s.draft = TextEdit::new(scenario["queue"]["text"].as_str().unwrap());
+        send(&mut s, "queue", &mut tx);
+        assert_eq!(s.pending_rows[session][0].kind, PendingKind::Input);
+        crate::app::on_sync(&mut s, net::SyncMsg::Event(scenario["queue"]["confirmation"].clone()), &mut tx);
+        assert!(!s.pending_rows.contains_key(session), "the queued input's event replaces its row");
+    }
+
+    #[test]
+    fn a_snapshot_clears_local_rows() {
+        let scenario = optimistic();
+        let session = scenario["session"].as_str().unwrap();
+        let (mut s, mut tx) = live_state(session);
+        s.draft = TextEdit::new(scenario["send"]["text"].as_str().unwrap());
+        s.images = scenario_images(&scenario["send"]);
+        send(&mut s, "send", &mut tx);
+        assert_eq!(s.pending_rows[session].len(), 1);
+        s.model.generation = Some("gen-before".into());
+        crate::app::on_sync(&mut s, net::SyncMsg::Snapshot(json!({
+            "watermark": {"generation": "gen-after", "head": 1},
+            "projects": [], "sessions": [], "approvals": [], "questions": [], "running": []
+        })), &mut tx);
+        assert!(s.pending_rows.is_empty(), "the snapshot holds the truth");
     }
 }

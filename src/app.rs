@@ -157,6 +157,9 @@ pub struct State {
     /// Starts waiting for Core's acknowledgement, and the last refusal, by session id.
     pub pending: HashMap<String, crate::alerts::PendingTurn>,
     pub pending_failed: HashMap<String, String>,
+    /// Locally sent messages Core has not confirmed yet, FIFO per session.
+    pub pending_rows: HashMap<String, Vec<crate::compose::PendingMessage>>,
+    pub pending_row_seq: u64,
     /// The provider retry history dialog's text, while open.
     pub retry_detail: Option<String>,
     /// The native Core connection screen (see `connect_ui.rs`).
@@ -381,6 +384,8 @@ impl State {
             alerts: Default::default(),
             pending: HashMap::new(),
             pending_failed: HashMap::new(),
+            pending_rows: HashMap::new(),
+            pending_row_seq: 0,
             retry_detail: None,
             connect: Default::default(),
             splash: Default::default(),
@@ -713,12 +718,14 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
             let offline = format!("reconnecting: attempt {attempt} in {retry_in:.1}s ({reason})");
             crate::alerts::classify_offline(s, &offline);
             s.conn = Conn::Offline(offline);
+            crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Offline(why) => {
             s.stream_id = None;
             s.browser.registered_stream = None;
             crate::alerts::classify_offline(s, &why);
             s.conn = Conn::Offline(why);
+            crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Incompatible { core, client_older } => {
             s.stream_id = None;
@@ -729,6 +736,11 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
         SyncMsg::Snapshot(v) => {
             let first = s.model.generation.is_none();
             s.model.apply_snapshot(&v);
+            // The snapshot is the truth: a local row it does not confirm may be lost.
+            crate::compose::clear_pending_rows(s);
+            // A headless screenshot wants the row back after the snapshot it just cleared.
+            #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+            crate::compose::pending_send_test_fixture(s);
             crate::inspector::invalidate_snapshot(s);
             if first {
                 load_catalog(s);
@@ -762,6 +774,8 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
                 s.alerts.resynced(why);
             }
             if matches!(applied, Applied::Applied) {
+                // Core's own event replaces the local row it confirms (FIFO per session and kind).
+                crate::compose::settle_pending_row(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
                 crate::alerts::settle_pending(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
                 let now_busy = root.as_deref().is_some_and(|id| s.model.busy(id));
                 let cue = crate::voice::event_cue(ty, owner.is_some(), was_busy, now_busy, s.is_phone());

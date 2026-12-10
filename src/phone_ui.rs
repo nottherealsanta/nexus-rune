@@ -552,6 +552,13 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
                 };
                 c = c.child(element.key(r.key().to_owned()));
             }
+            // Locally sent messages Core has not confirmed yet sit after the last confirmed row.
+            for pending in s.pending_rows.get(&v.session_id).into_iter().flatten() {
+                any = true;
+                let row = rows::pending_row(pending);
+                let element = memo(format!("prow:{}", pending.key), (base, 0u64), || row_view(s, &row, waiting, k, t, dark, w));
+                c = c.child(element.key(pending.key.clone()));
+            }
             if !any && v.error.is_none() {
                 c = c.child(text("No messages yet. Say what you want done.").font(s_prose()).color(t.muted).key("empty").pt(8.0));
             }
@@ -609,6 +616,19 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool, 
             if inline.iter().any(|part| part.paste) {
                 content = content.child(crate::ui::paste_text(inline, s_prose(), t));
             } else if !body.is_empty() { content = content.child(text(body.clone()).font(s_prose()).color(t.text).wrap().selectable(true)); }
+            row().w_full().pt(10.0).justify_end().child(el().px(14.0).py(10.0).radius(16.0).fill(t.raised).child(content))
+        }
+        Row::Pending { text: body, inline, images, note, .. } => {
+            let mut content = col().gap(6.0).max_w((w * 0.84).max(200.0));
+            if !images.is_empty() {
+                content = content.child(el().opacity(0.6).child(crate::timeline_images::thumbnails(s, images, t)));
+            }
+            if inline.iter().any(|part| part.paste) {
+                content = content.child(crate::ui::paste_text_colored(inline, s_prose(), t, t.muted, t.muted));
+            } else if !body.is_empty() {
+                content = content.child(text(body.clone()).font(s_prose()).color(t.muted).wrap().selectable(true));
+            }
+            content = content.child(text(note.clone()).font(s_note()).color(t.faint));
             row().w_full().pt(10.0).justify_end().child(el().px(14.0).py(10.0).radius(16.0).fill(t.raised).child(content))
         }
         Row::Text { text: body, live, .. } => {

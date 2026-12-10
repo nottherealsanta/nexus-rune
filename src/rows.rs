@@ -76,6 +76,8 @@ pub struct SubagentNotice {
 pub enum Row<'a> {
     /// A user message. `turn` is its turn's fold key; `folded` carries the folded row's summary.
     User { key: &'a str, text: String, inline: Vec<InlineSegment>, images: Vec<ImagePart>, meta: String, turn: String, folded: Option<String> },
+    /// A locally sent message Core has not confirmed yet: drawn like a user row, dimmed, with `note`.
+    Pending { key: String, text: String, inline: Vec<InlineSegment>, images: Vec<ImagePart>, note: String },
     Notice { key: &'a str, text: &'a str, subagent: Option<SubagentNotice> },
     Text { key: String, text: &'a str, live: bool },
     Thought(Thought<'a>),
@@ -93,12 +95,20 @@ pub enum Row<'a> {
     Older { key: String, loading: bool },
 }
 
+/// The row a local, unconfirmed send shows in its session's timeline.
+pub fn pending_row(p: &crate::compose::PendingMessage) -> Row<'static> {
+    Row::Pending {
+        key: p.key.clone(), text: p.text.clone(), inline: p.inline.clone(),
+        images: p.images.clone(), note: crate::compose::SENDING_NOTE.to_owned(),
+    }
+}
+
 impl Row<'_> {
     pub fn key(&self) -> &str {
         match self {
             Row::User { key, .. } | Row::Notice { key, .. } => key,
             Row::Text { key, .. } | Row::Activity { key, .. } | Row::Footer { key, .. } | Row::Child { key, .. }
-            | Row::Diag { key, .. } | Row::Older { key, .. } | Row::Compacting { key, .. } => key,
+            | Row::Diag { key, .. } | Row::Older { key, .. } | Row::Compacting { key, .. } | Row::Pending { key, .. } => key,
             Row::Handoff { key, .. } => key,
             Row::Thought(t) => &t.key,
         }
@@ -914,6 +924,7 @@ mod tests {
             Row::Footer { .. } => "footer", Row::Thought(_) => "thought", Row::Notice { .. } => "notice",
             Row::Child { .. } => "child", Row::Diag { .. } => "diag", Row::Older { .. } => "older",
             Row::Handoff { .. } => "handoff", Row::Compacting { .. } => "compacting",
+            Row::Pending { .. } => "pending",
         }).collect();
         // Folding the turn leaves only its band, with the turn's summary.
         let folded: HashSet<String> = ["turn:0".to_owned()].into();

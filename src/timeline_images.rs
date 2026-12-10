@@ -72,6 +72,8 @@ pub fn poll(s: &mut State) {
             }
         }
     }
+    // A local pending row shows its attachments before Core confirms them.
+    for pending in s.pending_rows.values().flatten() { images.extend(pending.images.iter().cloned()); }
     for image in images { load(s, image); }
 }
 

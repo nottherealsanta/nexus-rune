@@ -1270,6 +1270,12 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 } else { c = c.child(element); }
             }
             if let Some(previous) = section { c = c.child(previous); }
+            // Locally sent messages Core has not confirmed yet sit after the last confirmed row.
+            for (n, pending) in s.pending_rows.get(&v.session_id).into_iter().flatten().enumerate() {
+                let row = rows::pending_row(pending);
+                let first = rows.is_empty() && n == 0;
+                c = c.child(memo(format!("{scope}row:{}", pending.key), (base, 0u64, first), || row_view(s, &row, first, k, t, dark, window_w)).key(pending.key.clone()));
+            }
             if first_prompt { c = c.child(el().key("first-message-spacer").w_full().h(first_spacer)); }
             c
         }
@@ -1356,6 +1362,11 @@ fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {
 /// A user message whose pastes are links inside one run of text: the body font, normal word
 /// spacing, the accent colour and a faint background; pressing one opens its full text.
 pub(crate) fn paste_text(inline: &[crate::rows::InlineSegment], font: rune::TextStyle, t: &Tokens) -> El {
+    paste_text_colored(inline, font, t, t.text, t.accent)
+}
+
+/// `paste_text` in explicit colours, so a dimmed pending row keeps its chips readable.
+pub(crate) fn paste_text_colored(inline: &[crate::rows::InlineSegment], font: rune::TextStyle, t: &Tokens, body_color: rune::Color, chip_color: rune::Color) -> El {
     let mut body = String::new();
     let mut spans = Vec::new();
     let mut links = Vec::new();
@@ -1365,16 +1376,16 @@ pub(crate) fn paste_text(inline: &[crate::rows::InlineSegment], font: rune::Text
             let label = part.label.as_deref().unwrap_or_default();
             let range = body.len()..body.len() + label.len();
             let id = format!("chip{}", details.len());
-            spans.push(rune::Span::new(range.start, range.end).color(t.accent).bg(t.raised, 0.0));
+            spans.push(rune::Span::new(range.start, range.end).color(chip_color).bg(t.raised, 0.0));
             links.push(rune::Link::new(range, id.clone()).role("button").label(format!("Open pasted text, {label}"))
-                .hover(rune::LinkPaint::new().bg(t.hover).underline(t.accent)));
+                .hover(rune::LinkPaint::new().bg(t.hover).underline(chip_color)));
             details.push((id, part.text.clone()));
             body.push_str(label);
         } else {
             body.push_str(&part.text);
         }
     }
-    let mut txt = text(body).font(font).color(t.text).wrap().selectable(true).spans(spans);
+    let mut txt = text(body).font(font).color(body_color).wrap().selectable(true).spans(spans);
     for link in links { txt = txt.link(link); }
     txt.on_link(move |s: &mut State, id: &str, _: &mut Tx| {
         if let Some((_, detail)) = details.iter().find(|(d, _)| d == id) {
@@ -1500,6 +1511,29 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                     .child(row().key(format!("user-actions:{key}")).pin(None, Some(6.0), Some(8.0), None)
                         .gap(2.0).padding(2.0).radius(3.0).fill(t.raised).group_opacity(0.0, 1.0)
                         .child(copy_button)))
+        }
+        Row::Pending { key, text: body, inline, images, note } => {
+            // The same shape as the user's own row, in muted tokens and without its actions: Core
+            // has not confirmed this message, so it has no turn, fold, copy target or rail entry.
+            let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
+            if !images.is_empty() {
+                content = content.child(el().opacity(0.6).child(crate::timeline_images::thumbnails(s, images, t)));
+            }
+            if !body.is_empty() {
+                let mut txt = if inline.iter().any(|part| part.paste) {
+                    paste_text_colored(inline, PROSE, t, t.muted, t.muted).key(format!("pending-text:{key}"))
+                } else {
+                    text(body.clone()).font(PROSE).color(t.muted).wrap().selectable(true)
+                };
+                if body.len() > 4096 || body.split('\n').count() > 40 { txt = txt.max_lines(6); }
+                content = content.child(txt);
+            }
+            col().w_full().pt(if first { 0.0 } else { 16.0 }).pb(4.0)
+                .child(row().key(format!("pending-band:{key}")).w_full().fill(t.band)
+                    .child(el().w(2.0).self_stretch().fill(t.border))
+                    .child(row().grow(1.0).min_w(0.0).pl(14.0).pr(16.0).py(10.0).gap(12.0).items_start()
+                        .child(content)
+                        .child(row().shrink().center_y().child(text(note.clone()).font(META).color(t.faint).key(format!("pending-note:{key}"))))))
         }
         Row::Notice { key, text: body, subagent } => {
             if let Some(n) = subagent.clone() {

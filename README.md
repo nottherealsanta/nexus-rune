@@ -27,6 +27,15 @@ PWA assets are added with `node scripts/pwa-assets.mjs dist-pwa`. The latter fin
 `../interface/brand` (Prime layout) or `../nexus-interface/brand` (sibling checkout); set `NEXUS_BRAND_DIR` to
 override and `NEXUS_NSH_THEME` to read the PWA colours from a generated `nexus-nsh/gen/theme.json`.
 
+## Sending
+
+A sent, steered or queued message appears at the end of its session's timeline immediately, dimmed and marked
+`sending…`, with the same text, paste chips and attachment thumbnails a confirmed row shows. Core's own event
+replaces it (FIFO per session: a send by the user's message, a steer or queue by its pending input); other
+sessions' events leave it alone. If the prompt POST fails, the row goes and the text and attachments return to an
+empty composer with the error notice. A snapshot or reconnect drops every local row, because the snapshot is the
+truth. Local rows are never stored or sent anywhere but the prompt request.
+
 ## Large pastes
 
 A paste of 500 characters or more shows as one inline `[Pasted ~N tokens]` marker in the composer (no separate row). Paste the same text again to reveal it in place (undoable); with a selection a new marker is inserted. In the timeline the sent message shows the marker inline, in order; click it to read the full text.
