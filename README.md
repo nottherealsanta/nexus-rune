@@ -40,7 +40,8 @@ Pending steers and queued messages reserve their own space between the timeline 
 covering the latest timeline rows. The list scrolls when it has more than four rows.
 
 On desktop, the composer uses compact agent, model and effort controls. The agent label starts at the
-same left edge as the draft and the folder line below the card.
+same left edge as the draft and the folder line below the card. The context count and percentage use
+smaller type, visually centred beside the mic and send controls.
 
 While a session is working, the composer shows Interrupt only when it has no message or active dictation.
 Typing, attaching an image, or starting dictation switches it to Send. Sending during dictation waits for the

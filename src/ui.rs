@@ -2897,8 +2897,9 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     if let Some((used, window, exact)) = usage {
         let pct = if window > 0 { format!(" · {}%", (100.0 * used as f64 / window as f64).round()) } else { String::new() };
         let label = format!("{}{}{pct}", if exact { "" } else { "~" }, fmt::count(used));
-        let mut meter = el().key("composer-meter").px(2.0).h(28.0).center_y().role("button").label(label.clone())
-            .child(text(label).font(BASE).color(t.faint).key("usage"));
+        // The digits sit high inside their line box; lower the ink by one point, not the hit target.
+        let mut meter = el().key("composer-meter").px(2.0).pt(2.0).h(28.0).center_y().role("button").label(label.clone())
+            .child(text(label).font(META).color(t.faint).key("usage"));
         // The hover card explains occupancy, the price tiers and the session's totals (NSH's usageLines).
         let lines = crate::composer_usage::lines(s, id);
         if let Some(first) = lines.first() {
