@@ -110,6 +110,7 @@ fn config_path(id: &str) -> Option<&'static str> {
         "appearance.time_format" => "ui.time_format",
         "tools.default_permission" => "defaults.permission",
         "tools.defaults" => "tools.disabled",
+        "tools.pwa" => "pwa.enabled",
         "workers.antigravity" => "workers.antigravity",
         "browser.always_allow_user" => "browser.always_allow_user",
         "browser.show_window" => "browser.show_window",
@@ -885,7 +886,7 @@ fn wired(id: &str) -> bool {
         | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "browser.open_links" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
-        | "tools.search_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
+        | "tools.search_status" | "tools.pwa" | "tools.pwa_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
         | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
         | "browser.user_browser" | "browser.user_browser_path" | "browser.user_browser_profile" | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
 }
@@ -957,6 +958,76 @@ fn info(s: &State, id: &str) -> String {
         }).unwrap_or_default(),
         "manager.privacy" => "See the note.".into(),
         _ => String::new(),
+    }
+}
+
+/// The phone app's row: Core's `pwa` service state, its address while running, and its error.
+#[derive(PartialEq, Debug)]
+struct PwaStatus {
+    text: String,
+    url: Option<String>,
+    note: Option<String>,
+    failed: bool,
+}
+
+fn pwa_status(row: Option<&Value>) -> PwaStatus {
+    let plain = |text: &str| PwaStatus { text: text.to_owned(), url: None, note: None, failed: false };
+    let Some(row) = row else { return plain("Off"); };
+    match row["state"].as_str().unwrap_or("off") {
+        "off" => plain("Off"),
+        "building" => plain("Building the phone app…"),
+        "starting" => plain("Starting…"),
+        "running" => {
+            let url = row["url"].as_str().filter(|u| !u.is_empty()).map(str::to_owned);
+            let note = row["note"].as_str().filter(|n| !n.is_empty()).map(str::to_owned);
+            let text = url.clone().unwrap_or_else(|| "Running".to_owned());
+            PwaStatus { text, url, note, failed: false }
+        }
+        "failed" => PwaStatus {
+            text: row["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("Could not start the phone app.").to_owned(),
+            url: None,
+            note: None,
+            failed: true,
+        },
+        other => plain(other),
+    }
+}
+
+/// Replace the `pwa` row in the loaded `/api/services` list, or append the first one.
+fn merge_pwa_row(services: &mut Value, row: &Value) -> bool {
+    let Some(list) = services["services"].as_array_mut() else { return false; };
+    if let Some(existing) = list.iter_mut().find(|x| x["id"] == "pwa") { *existing = row.clone(); }
+    else { list.push(row.clone()); }
+    true
+}
+
+/// A live `pwa.changed` carries the row `/api/services` would return; apply it where it is shown.
+pub fn pwa_event(s: &mut State, event: &Value) {
+    let row = event.get("data").unwrap_or(event);
+    if !row.is_object() { return; }
+    let services = s.settings_data.entry("services".into()).or_insert_with(|| json!({"services":[]}));
+    if !services["services"].is_array() { services["services"] = json!([]); }
+    merge_pwa_row(services, row);
+}
+
+fn pwa_status_control(s: &State, t: &Tokens) -> El {
+    let Some(services) = s.settings_data.get("services") else { return text("reading…").font(BASE).color(t.muted); };
+    let row = services["services"].as_array().and_then(|rows| rows.iter().find(|x| x["id"] == "pwa"));
+    let status = pwa_status(row);
+    let note_line = |note: String| text(note).font(META).color(t.muted).wrap();
+    if let Some(url) = status.url {
+        let open = url.clone();
+        let mut c = col().w_full().gap(3.0)
+            .child(el().key("tools.pwa_status-url").role("button").label(url.clone())
+                .child(text(url).font(BASE).color(t.text).wrap())
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| { if let Err(e) = tx.open_url(&open) { s.notice = Some(e.to_string()); } }));
+        if let Some(note) = status.note { c = c.child(note_line(note)); }
+        c
+    } else {
+        let mut c = col().w_full().gap(3.0)
+            .child(text(status.text).font(BASE).color(if status.failed { t.error } else { t.secondary }).wrap());
+        if let Some(note) = status.note { c = c.child(note_line(note)); }
+        c
     }
 }
 
@@ -1087,6 +1158,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
                 .child(crate::dialog_footer::button("Save", rune_kit::ButtonVariant::Ghost)
                     .on_press(move |s: &mut State| save_text(s, &button_id)).build(k).key(format!("{id}-save")))
         }
+        ("tools.pwa_status", _) => pwa_status_control(s, t),
         (_, "info" | "text") => text(info(s, id)).font(BASE).color(t.secondary).wrap().max_w(340.0),
         (_, "toggle") => match popups {
             Some(layer) => picker(s, id, r["label"].as_str().unwrap_or_default(), &["off".into(), "on".into()], r["default"].as_str(), k, t, layer),
@@ -1650,6 +1722,43 @@ mod tests {
     fn editable_text_maps_to_core_types() {
         assert_eq!(text_value("context.title_models", "a/b, c/d, ,"), json!(["a/b", "c/d"]));
         assert_eq!(text_value("manager.model", " a/b "), json!("a/b"));
+    }
+
+    #[test]
+    fn pwa_status_text_maps_each_core_state() {
+        assert_eq!(pwa_status(Some(&json!({"id":"pwa","state":"off"}))).text, "Off");
+        assert_eq!(pwa_status(Some(&json!({"id":"pwa","state":"building"}))).text, "Building the phone app…");
+        assert_eq!(pwa_status(Some(&json!({"id":"pwa","state":"starting"}))).text, "Starting…");
+        let running = pwa_status(Some(&json!({"id":"pwa","state":"running","url":"https://nexus.example.ts.net/","note":"Open it in Safari."})));
+        assert_eq!(running.text, "https://nexus.example.ts.net/");
+        assert_eq!(running.url.as_deref(), Some("https://nexus.example.ts.net/"));
+        assert_eq!(running.note.as_deref(), Some("Open it in Safari."));
+        assert!(!running.failed);
+        let failed = pwa_status(Some(&json!({"id":"pwa","state":"failed","error":"Tailscale is not running."})));
+        assert_eq!(failed.text, "Tailscale is not running.");
+        assert!(failed.failed && failed.url.is_none());
+    }
+
+    #[test]
+    fn pwa_changed_replaces_the_services_row() {
+        let mut services = json!({"services":[{"id":"search","state":"running"},{"id":"pwa","state":"off","url":null}]});
+        let row = json!({"id":"pwa","label":"Phone app (PWA)","state":"running","url":"https://nexus.example.ts.net/","error":null,"note":null});
+        assert!(merge_pwa_row(&mut services, &row));
+        assert_eq!(services["services"].as_array().unwrap().len(), 2);
+        assert_eq!(services["services"][1]["state"], "running");
+        assert_eq!(services["services"][1]["url"], "https://nexus.example.ts.net/");
+        assert_eq!(services["services"][0]["id"], "search");
+    }
+
+    #[test]
+    fn pwa_status_row_is_wired_and_reads_the_core_toggle_path() {
+        let row = manifest()["settings"]["section"].as_array().into_iter().flatten()
+            .flat_map(|sec| sec["row"].as_array().into_iter().flatten())
+            .find(|r| r["id"] == "tools.pwa").expect("the manifest has tools.pwa");
+        assert_eq!(row["kind"], "toggle");
+        assert_eq!(row["default"], false);
+        assert_eq!(config_path("tools.pwa"), Some("pwa.enabled"));
+        assert!(wired("tools.pwa") && wired("tools.pwa_status"));
     }
 
     #[test]

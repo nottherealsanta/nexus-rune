@@ -818,6 +818,8 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
                 crate::settings::refresh_status(s, ty);
             } else if ty == "browser.install" {
                 crate::settings::refresh_status(s, ty);
+            } else if ty == "pwa.changed" {
+                crate::settings::pwa_event(s, &v);
             }
             if matches!(ty, "code.cell" | "kernel.deleted" | "bash.started" | "bash.finished" | "browser.tabs") {
                 crate::resources::load(s);
