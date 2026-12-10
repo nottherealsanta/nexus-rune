@@ -1234,6 +1234,17 @@ mod tests {
     }
 
     #[test]
+    fn provider_usage_accepts_ctrl_u_and_the_existing_gui_shortcut() {
+        use rune::{Key, KeyEvent, Mods};
+        let ctrl_u = KeyEvent { key: Key::Command('u'), mods: Mods { ctrl: true, ..Mods::default() } };
+        let web_ctrl_u = KeyEvent { key: Key::Text("u".into()), mods: Mods { ctrl: true, cmd: true, ..Mods::default() } };
+        let cmd_shift_u = KeyEvent { key: Key::Command('u'), mods: Mods { cmd: true, shift: true, ..Mods::default() } };
+        for ev in [&ctrl_u, &web_ctrl_u, &cmd_shift_u] {
+            assert_eq!(binding_for("global", ev).map(|c| c.id.as_str()), Some("app.usage"));
+        }
+    }
+
+    #[test]
     fn the_ctrl_x_leader_runs_manifest_leader_keys_for_three_seconds() {
         use rune::{Key, KeyEvent, Mods};
         let plain = |k: Key| KeyEvent { key: k, mods: Mods::default() };
