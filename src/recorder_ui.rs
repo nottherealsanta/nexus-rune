@@ -73,6 +73,9 @@ pub struct UiState {
     pub menu: Option<String>,
     pub menu_anchor: (f32, f32, f32),
     pub rename: Option<(String, rune::TextEdit)>,
+    pub detail_width: Rc<Cell<f32>>,
+    pub detail_scroll_until: f64,
+    pub detail_active: Option<usize>,
 }
 
 impl Default for UiState {
@@ -93,6 +96,9 @@ impl Default for UiState {
             menu: None,
             menu_anchor: (0.0, 0.0, 0.0),
             rename: None,
+            detail_width: Rc::new(Cell::new(0.0)),
+            detail_scroll_until: 0.0,
+            detail_active: None,
         }
     }
 }
@@ -1174,6 +1180,13 @@ pub fn confirm_quit(s: &mut State, tx: &mut Tx) {
 /// Finish a confirmed quit once the stopped capture has drained, or after five seconds.
 pub fn poll_quit(s: &mut State, tx: &mut Tx) {
     s.recorder.player.poll(tx);
+    if s.recorder.ui.selected_detail.is_some() && s.now >= s.recorder.ui.detail_scroll_until {
+        let active = active_segment(&s.recorder.detail_transcript, s.recorder.player.position_samples());
+        if active != s.recorder.ui.detail_active && s.recorder.player.is_playing() {
+            if let Some(index) = active { tx.scroll_into_view_in("recorder-detail-transcript", format!("recorder-detail-segment-{index}")); }
+        }
+        s.recorder.ui.detail_active = active;
+    }
     let Some(at) = s.recorder.ui.quit_deadline else { return };
     if !s.recorder.phase.active() || s.now >= at {
         s.recorder.ui.quit_deadline = None;
@@ -1263,16 +1276,83 @@ fn recording_title(recording: &RecentRecording) -> String {
         .map(str::to_owned).unwrap_or_else(|| format_recent_date(recording.created_at.as_deref()))
 }
 
+fn active_segment(segments: &[recorder::Segment], sample: u64) -> Option<usize> {
+    segments.iter().enumerate().find(|(i, segment)| {
+        let end = segment.end.or_else(|| segments.get(i + 1).map(|next| next.start)).unwrap_or(u64::MAX);
+        sample >= segment.start && sample < end
+    }).map(|(i, _)| i)
+}
+
+fn playback_time(seconds: u64) -> String {
+    if seconds >= 3600 { format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60) }
+    else { format!("{}:{:02}", seconds / 60, seconds % 60) }
+}
+
+fn detail_seek(s: &mut State, sample: u64, tx: &mut Tx) {
+    s.recorder.player.seek(sample);
+    if s.now >= s.recorder.ui.detail_scroll_until {
+        if let Some(index) = active_segment(&s.recorder.detail_transcript, s.recorder.player.position_samples()) {
+            tx.scroll_into_view_in("recorder-detail-transcript", format!("recorder-detail-segment-{index}"));
+            s.recorder.ui.detail_active = Some(index);
+        }
+    }
+    s.model.bump();
+}
+
 fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
     let mut page = col().w_full().gap(8.0).key("recorder-recent");
     if let Some(id) = &s.recorder.ui.selected_detail {
         let name = v.recent.as_ref().and_then(|r| r.rows.iter().find(|r| &r.id == id))
             .map(|r| recording_title(&r.recording)).unwrap_or_default();
-        return page.child(row().gap(12.0).center_y()
+        let player = &s.recorder.player;
+        let pos = player.position_samples();
+        let duration = player.duration_samples();
+        let fraction = if duration > 0 { pos as f32 / duration as f32 } else { 0.0 };
+        let width = s.recorder.ui.detail_width.clone();
+        let progress_width = width.get() * fraction.clamp(0.0, 1.0);
+        let active = active_segment(&s.recorder.detail_transcript, pos);
+        page = page.child(row().gap(12.0).center_y()
             .child(el().key("recorder-back").role("button").label(library_text("recorder.library.back", "Back")).on_press_tx(|s: &mut State, tx: &mut Tx| {
                 recorder::command(s, "recorder.back", tx); s.model.bump();
             }).child(text("←").font(BASE).color(t.text)))
             .child(text(name).font(BASE).color(t.text)));
+        // WAVEFORM SLOT
+        page = page.child(el().key("recorder-waveform-slot").w_full().h(32.0).center_y().fill(t.raised)
+            .on_layout_tx(move |_: &mut State, [_, _, w, _], tx| { if (width.get() - w).abs() > 1.0 { width.set(w); tx.instant(); } })
+            .on_drag(|s: &mut State, d: &mut rune::Drag, tx| {
+                if !d.cancelled() && d.w > 0.0 {
+                    let sample = (s.recorder.player.duration_samples() as f64 * (d.x / d.w).clamp(0.0, 1.0) as f64) as u64;
+                    detail_seek(s, sample, tx);
+                }
+            })
+            .child(el().w(progress_width).h(4.0).fill(t.accent)));
+        let label = if player.is_playing() { library_text("recorder.detail.pause", "Pause") } else { library_text("recorder.detail.play", "Play") };
+        let enabled = player.is_loaded();
+        let mut playback = row().w_full().gap(12.0).center_y()
+            .child(el().key("recorder-detail-play").w(32.0).h(32.0).center().role("button").label(label).focusable(enabled)
+                .on_press(|s: &mut State| { if s.recorder.player.is_loaded() { s.recorder.player.toggle(); s.model.bump(); } })
+                .child(text(if player.is_playing() { "❚❚" } else { "▶" }).font(BASE).color(if enabled { t.text } else { t.muted })))
+            .child(text(format!("{} / {}", playback_time(player.position_seconds() as u64), playback_time(player.duration_seconds() as u64))).font(META).color(t.secondary));
+        if player.loading() { playback = playback.child(text(library_text("recorder.detail.loading", "Loading audio…")).font(META).color(t.muted)); }
+        else if let Some(error) = player.error() { playback = playback.child(text(error).font(META).color(t.muted).wrap()); }
+        page = page.child(playback);
+        let mut transcript = col().w_full().gap(4.0);
+        if s.recorder.detail_transcript.is_empty() {
+            transcript = transcript.child(text(library_text("recorder.detail.empty", "No transcript yet.")).font(BASE).color(t.muted));
+        }
+        for (i, segment) in s.recorder.detail_transcript.iter().enumerate() {
+            let sample = segment.start;
+            let selected = active == Some(i);
+            let content = if segment.text.is_empty() { txt("recorder.segment.pending") } else { segment.text.clone() };
+            transcript = transcript.child(col().key(format!("recorder-detail-segment-{i}")).w_full().padding(8.0).radius(4.0)
+                .fill(if selected { t.selection } else { t.raised }).role("button").label(content.clone())
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| detail_seek(s, sample, tx))
+                .child(text(playback_time(sample / u64::from(player.sample_rate()).max(1))).font(META).color(t.muted))
+                .child(text(content).font(BASE).color(if selected { t.text } else { t.secondary }).wrap()));
+        }
+        return page.child(el().w_full().h(280.0).scroll(ScrollSpec::default()).key("recorder-detail-transcript")
+            .on_wheel(|s: &mut State, _: rune::WheelEvent, _| { s.recorder.ui.detail_scroll_until = s.now + 3.0; false })
+            .child(transcript));
     }
     let Some(recent) = &v.recent else { return page };
     if let Some(empty) = &recent.empty {
@@ -1449,7 +1529,11 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
             }));
     }
     let footer = if v.state.page == Page::Recent {
-        if s.recorder.ui.selected_detail.is_some() { col().w_full() } else {
+        if let Some(id) = s.recorder.ui.selected_detail.clone() {
+            crate::dialog_footer::actions(t, vec![crate::dialog_footer::button(txt("recorder.action.copy_transcript"), ButtonVariant::Neutral)
+                .on_press_tx(move |s: &mut State, _| recorder::copy_recording_transcript(s, id.clone()))
+                .build(k).key("recorder-detail-copy").press_on_return().tab_always(true)])
+        } else {
             col().w_full().center().gap(6.0).pb(16.0)
                 .child(el().key("recorder-start").w(64.0).h(64.0).radius(32.0).fill(crate::theme::tokens(false).error).border(2.0, crate::theme::tokens(false).error).center()
                     .hover_fill(crate::theme::tokens(false).error)
