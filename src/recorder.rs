@@ -1831,8 +1831,7 @@ pub fn load_recent(s: &mut State) {
                 if s.recorder.ui.page == crate::recorder_ui::Page::Recent {
                     let last = s.recorder.recent.len().saturating_sub(1);
                     s.recorder.ui.recent_index = s.recorder.ui.recent_index.min(last);
-                    s.recorder.ui.focus = if s.recorder.recent.is_empty() { "recorder.start".into() }
-                        else { format!("recent.{}", s.recorder.ui.recent_index) };
+                    s.recorder.ui.focus = "recorder.start".into();
                     crate::recorder_ui::focus_default(s, tx);
                 }
                 s.model.bump();

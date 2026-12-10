@@ -18,6 +18,7 @@ use crate::theme::Tokens;
 use crate::ui::{BASE, META};
 
 const SAMPLE_RATE: u64 = 16_000;
+static TRASH: rune::Icon = rune::Icon { name: "recorder-trash-icon", view: 24.0, body: r#"<path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"# };
 
 // --- view flags kept in the recorder's view state -------------------------------------------
 
@@ -68,6 +69,7 @@ pub struct UiState {
     pub quit_deadline: Option<f64>,
     pub selected_detail: Option<String>,
     pub hovered: Option<String>,
+    pub hovered_action: Option<String>,
     pub menu: Option<String>,
     pub menu_anchor: (f32, f32, f32),
     pub rename: Option<(String, rune::TextEdit)>,
@@ -87,6 +89,7 @@ impl Default for UiState {
             quit_deadline: None,
             selected_detail: None,
             hovered: None,
+            hovered_action: None,
             menu: None,
             menu_anchor: (0.0, 0.0, 0.0),
             rename: None,
@@ -1274,14 +1277,14 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
         let id = item.id.clone();
         let hover_id = id.clone();
         let detail_id = id.clone();
-        let mut row_el = row().key(format!("recorder-list-row-{i}")).h(60.0).px(12.0).center_y().radius(4.0)
+        let mut row_el = row().key(format!("recorder-list-row-{i}")).w_full().h(60.0).px(12.0).center_y().radius(4.0)
             .on_hover_change(move |s: &mut State, inside, _| {
                 if inside { s.recorder.ui.hovered = Some(hover_id.clone()); }
                 else if s.recorder.ui.hovered.as_deref() == Some(&hover_id) { s.recorder.ui.hovered = None; }
                 s.model.bump();
             })
             .fill(if selected { t.row_selected } else { t.raised })
-            .hover_fill(t.hover);
+            .hover_fill(t.row_selected);
         if let Some((rename_id, edit)) = &s.recorder.ui.rename {
             if rename_id == &id {
                 row_el = row_el.child(TextInput::new(edit).label("Recording title").text_style(BASE)
@@ -1290,12 +1293,12 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
                         if let Some((id, edit)) = s.recorder.ui.rename.take() { recorder::rename_recording(s, id, edit.text.trim().to_owned()); }
                     }).build(k).key("recorder-rename-input").grow(1.0));
             } else {
-                row_el = row_el.child(col().key(key.clone()).grow(1.0).min_w(0.0).role("button").label(label.clone()).focusable(true).press_on_return().tab_always(true)
+                row_el = row_el.child(col().key(key.clone()).grow(1.0).min_w(0.0).role("button").label(label.clone()).focusable(true).press_on_return().keyboard_focus_only().tab_always(true)
                     .on_press(move |s: &mut State| { if s.recorder.ui.menu.is_none() { s.recorder.ui.selected_detail = Some(detail_id.clone()); s.model.bump(); } })
                     .child(text(label.clone()).font(BASE).color(t.text).truncate()).child(text(subtitle.clone()).font(META).color(t.muted)));
             }
         } else {
-            row_el = row_el.child(col().key(key).grow(1.0).min_w(0.0).role("button").label(label.clone()).focusable(true).press_on_return().tab_always(true)
+            row_el = row_el.child(col().key(key).grow(1.0).min_w(0.0).role("button").label(label.clone()).focusable(true).press_on_return().keyboard_focus_only().tab_always(true)
                 .on_focus_change(move |s: &mut State, focused, _: &mut Tx| { if focused { s.recorder.ui.recent_index = i; s.recorder.ui.focus = format!("recent.{i}"); } })
                 .on_press(move |s: &mut State| { if s.recorder.ui.menu.is_none() { s.recorder.ui.selected_detail = Some(detail_id.clone()); s.model.bump(); } })
                 .child(text(label.clone()).font(BASE).color(t.text).truncate()).child(text(subtitle).font(META).color(t.muted)));
@@ -1303,16 +1306,22 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
         if s.recorder.ui.hovered.as_deref() == Some(&id) || s.recorder.ui.menu.as_deref() == Some(&id) {
             let delete_id = id.clone();
             let menu_id = id.clone();
+            let trash_key = format!("trash-{id}");
+            let trash_color = if s.recorder.ui.hovered_action.as_deref() == Some(&trash_key) { t.text } else { t.muted };
+            let more_key = format!("more-{id}");
+            let more_color = if s.recorder.ui.hovered_action.as_deref() == Some(&more_key) { t.text } else { t.muted };
             row_el = row_el.child(el().key(format!("recorder-trash-{i}")).w(32.0).h(32.0).center().role("button").label("Delete recording")
+                .on_hover_change(move |s: &mut State, inside, _| { s.recorder.ui.hovered_action = if inside { Some(trash_key.clone()) } else { None }; s.model.bump(); })
                 .hover_fill(t.hover).on_press(move |s: &mut State| { s.recorder.confirm_delete = Some(delete_id.clone()); })
-                .child(text("🗑").font(BASE).color(t.error)))
+                .child(rune::icon(&TRASH, 16.0).color(trash_color)))
                 .child(el().key(format!("recorder-more-{i}")).w(32.0).h(32.0).center().role("button").label("More actions")
+                    .on_hover_change(move |s: &mut State, inside, _| { s.recorder.ui.hovered_action = if inside { Some(more_key.clone()) } else { None }; s.model.bump(); })
                     .on_layout_tx(|s: &mut State, [x, y, w, h], tx| {
                         let anchor = (x, y + h, w);
                         if s.recorder.ui.menu_anchor != anchor { s.recorder.ui.menu_anchor = anchor; tx.live_only(); }
                     })
                     .hover_fill(t.hover).on_press(move |s: &mut State| { s.recorder.ui.menu = Some(menu_id.clone()); s.model.bump(); })
-                    .child(text("⋯").font(BASE).color(t.text)));
+                    .child(rune::icon(&crate::icons::MORE, 16.0).color(more_color)));
         }
         list = list.child(row_el);
     }
@@ -1348,7 +1357,7 @@ fn menu_popup(s: &State, v: &View, t: &Tokens, width: f32, layer: &mut Vec<El>) 
     let x = (x + w - 220.0).clamp(8.0, (width - 228.0).max(8.0));
     layer.push(el().key("recorder-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .on_press(|s: &mut State| { s.recorder.ui.menu = None; s.model.bump(); })
-        .child(menu.absolute(x, y)));
+        .child(menu.modal(true, |s: &mut State| { s.recorder.ui.menu = None; s.model.bump(); }).absolute(x, y)));
 }
 
 pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
@@ -1428,7 +1437,7 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
         }
     } else { crate::dialog_footer::bar(t, Some(&v.hint), actions) };
     Dialog::new("recorder-modal", if v.state.page == Page::Recent { library_text("recorder.library.title", "Recordings") } else { txt("recorder.title") }).open(s.recorder.open).width(740.0).fit()
-        .modal(s.recorder.ui.menu.is_none()).close_button(false).click_outside(false)
+        .close_button(false).click_outside(false)
         .on_close(|s: &mut State| {
             if matches!(s.recorder.phase, Phase::Interrupted | Phase::Failed) { s.recorder.ui.seen_interrupted = true; }
             recorder::close(s);

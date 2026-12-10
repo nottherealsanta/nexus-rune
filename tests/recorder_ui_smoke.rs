@@ -268,6 +268,20 @@ fn selected_recording_shows_placeholder_detail() {
 }
 
 #[test]
+fn menu_actions_reach_the_popup_not_the_row_beneath() {
+    for action in ["copy", "audio", "transcript"] {
+        let script = format!(r#"[{OPEN},{{"t":2.0,"type":"move","x":300,"y":320}},{{"t":2.5,"type":"tap","key":"recorder-more-0"}},{{"t":3.0,"type":"tap","key":"recorder-menu-{action}-0"}}]"#);
+        let r = run_client(&format!("recorder-ui-recent-action-{action}"), Some(&script), "3.8");
+        assert!(!r.keyed("recorder-menu-0") && !r.keyed("recorder-back"), "{action}: {:?}", r.texts());
+        if action == "copy" {
+            assert!(r.request("GET", &format!("/api/recordings/{ROW1}/transcript.json")), "{:?}", r.log);
+        } else {
+            assert!(r.has_text("Export not available yet"), "{action}: {:?}", r.texts());
+        }
+    }
+}
+
+#[test]
 fn delete_from_list_confirms_and_deletes_one_recording() {
     let script = format!(r#"[{OPEN},{{"t":2.0,"type":"key","name":"Delete"}},{{"t":2.7,"type":"tap","key":"recorder-delete-confirm"}}]"#);
     let r = run_client("recorder-ui-delete", Some(&script), "3.7");
