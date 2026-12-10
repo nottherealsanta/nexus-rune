@@ -136,7 +136,7 @@ fn the_commit_dialog_and_the_branch_picker_render() {
 
 #[test]
 fn discard_selected_file_asks_before_sending() {
-    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":4.0,"type":"tap","key":"folder-./"},{"t":5.0,"type":"tap","key":"Staged-a.txt"},{"t":6.0,"type":"tap","key":"git.discard"},{"t":7.0,"type":"tap","key":"ok"}]"#;
+    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":5.0,"type":"tap","key":"Staged-a.txt"},{"t":6.0,"type":"tap","key":"git.discard"},{"t":7.0,"type":"tap","key":"ok"}]"#;
     let (_, reqs) = run("git-discard", script, "9");
     let post = reqs.iter().find(|r| r.0 == "POST /api/project/p1/git/action").expect("discard sent");
     assert!(post.1.contains("idempotency-key: rune-"));
@@ -156,7 +156,7 @@ fn live_conflict_reasks_before_retry_with_a_new_key() {
 
 #[test]
 fn selected_worktree_drives_status_diff_and_actions() {
-    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":4.0,"type":"tap","key":"worktree-selector"},{"t":4.8,"type":"tap","key":"worktree:/tmp/feature"},{"t":5.8,"type":"tap","key":"folder-./"},{"t":6.7,"type":"tap","key":"Staged-a.txt"},{"t":7.7,"type":"tap","key":"git.discard"},{"t":9.0,"type":"tap","key":"ok"}]"#;
+    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":4.0,"type":"tap","key":"worktree-selector"},{"t":4.8,"type":"tap","key":"worktree:/tmp/feature"},{"t":6.7,"type":"tap","key":"Staged-a.txt"},{"t":7.7,"type":"tap","key":"git.discard"},{"t":9.0,"type":"tap","key":"ok"}]"#;
     let (_, reqs) = run("git-worktree", script, "11");
     let paths: Vec<_> = reqs.iter().map(|r| r.0.as_str()).collect();
     assert!(paths.iter().any(|p| p.starts_with("GET /api/project/p1/git?worktree=%2Ftmp%2Ffeature")), "{paths:?}");

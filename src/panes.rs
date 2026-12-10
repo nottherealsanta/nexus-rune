@@ -1,9 +1,9 @@
 //! The session switcher (⌘K) and the left sidebar's Files and Git panes, as NSH has them
 //! (`nexus-nsh/src/ui/switcher.tsx`, `FilesTab` and `GitTab` in `sidebar.tsx`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use rune::{Curve, Easing, El, Key, KeyEvent, ScrollSpec, TextEdit, Transition, Tx, col, el, row, text};
+use rune::{Color, Curve, Easing, El, Key, KeyEvent, ScrollSpec, TextEdit, Transition, Tx, col, el, row, text};
 use rune_kit::{Dialog, Kit, ScrollBar, Spinner, TextInput};
 use serde_json::Value;
 
@@ -800,7 +800,7 @@ fn walk<'a>(f: &'a Files, dir: &str, depth: usize, out: &mut Vec<(String, usize,
 
 // ----------------------------------------------------------------------------------------------- git
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitChange {
     pub path: String,
     pub status: String,
@@ -808,6 +808,81 @@ pub struct GitChange {
     pub unstaged: bool,
     pub added: u64,
     pub removed: u64,
+}
+
+/// One directory of a section's changed-file tree. `name` is VS Code's compact label: a chain of
+/// single-child folders (`src/ui`) is one row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitTreeFolder {
+    pub name: String,
+    pub path: String,
+    pub folders: Vec<GitTreeFolder>,
+    pub files: Vec<GitChange>,
+}
+
+#[derive(Default)]
+struct TreeBuild {
+    name: String,
+    path: String,
+    folders: BTreeMap<String, TreeBuild>,
+    files: Vec<GitChange>,
+}
+
+/// The nested folder tree of one section's changes: folders first, then files, each alphabetically;
+/// folder chains with a single child and no files of their own become one row.
+pub fn git_tree(changes: impl IntoIterator<Item = GitChange>) -> GitTreeFolder {
+    let mut root = TreeBuild::default();
+    for change in changes {
+        let mut node = &mut root;
+        let parts: Vec<&str> = change.path.split('/').collect();
+        for part in &parts[..parts.len().saturating_sub(1)] {
+            let path = if node.path.is_empty() { (*part).to_owned() } else { format!("{}/{part}", node.path) };
+            node = node.folders.entry((*part).to_owned()).or_insert_with(|| TreeBuild { name: (*part).to_owned(), path, ..TreeBuild::default() });
+        }
+        node.files.push(change);
+    }
+    finish(root, false)
+}
+
+fn finish(build: TreeBuild, compact: bool) -> GitTreeFolder {
+    let mut folder = GitTreeFolder { name: build.name, path: build.path, folders: Vec::new(), files: build.files };
+    for child in build.folders.into_values() {
+        folder.folders.push(finish(child, true));
+    }
+    folder.files.sort_by(|a, b| file_name(&a.path).cmp(&file_name(&b.path)).then_with(|| a.path.cmp(&b.path)));
+    folder.folders.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()).then_with(|| a.name.cmp(&b.name)));
+    if compact && folder.files.is_empty() && folder.folders.len() == 1 {
+        let mut child = folder.folders.remove(0);
+        child.name = format!("{}/{}", folder.name, child.name);
+        return child;
+    }
+    folder
+}
+
+fn file_name(path: &str) -> &str { path.rsplit('/').next().unwrap_or(path) }
+
+/// A change belongs to the staged section when its index entry differs, otherwise to Changes
+/// (unstaged and untracked), as VS Code shows them.
+pub fn in_git_section(c: &GitChange, section: &str) -> bool { if section == "Staged Changes" { c.staged } else { c.status == "??" || c.unstaged } }
+
+/// The single-letter status: the index side in Staged Changes, the worktree side in Changes.
+pub fn git_letter(c: &GitChange, section: &str) -> char {
+    if c.status == "??" || c.status.trim().is_empty() { return if section == "Staged Changes" { 'A' } else { 'U' }; }
+    let raw = if section == "Staged Changes" { c.status.chars().next() } else { c.status.chars().nth(1).or_else(|| c.status.chars().next()) };
+    match raw.unwrap_or(' ') {
+        'A' => 'A', 'D' => 'D', 'R' => 'R', 'M' => 'M', 'U' => 'U', '?' => 'U', _ => 'M',
+    }
+}
+
+/// The theme role each status letter uses: modified amber, added/untracked green, deleted red, renamed blue.
+pub fn git_letter_color(letter: char, t: &Tokens) -> Color {
+    match letter {
+        'A' | 'U' => t.success,
+        'D' => t.error,
+        'R' => t.info,
+        'M' => t.warning,
+        _ => t.muted,
+    }
 }
 
 #[derive(Default)]
@@ -820,20 +895,14 @@ pub struct Git {
     pub data: Option<Result<(String, String, Vec<GitChange>), String>>,
     pub error_raw_open: bool,
     pub open: HashSet<String>,
+    /// The file row under the pointer, so its stage action shows only while hovered or selected.
+    pub hover: Option<String>,
     /// The checkout's branches and the remote a first push would set as upstream (`GET …/git`).
     pub branches: Vec<crate::git_actions::Branch>,
     pub push_upstream: Option<(String, String)>,
 }
 
-const GROUPS: [&str; 3] = ["Staged", "Unstaged", "Untracked"];
-
-fn in_group(c: &GitChange, g: &str) -> bool {
-    match g {
-        "Staged" => c.staged,
-        "Untracked" => c.status == "??",
-        _ => c.status != "??" && c.unstaged,
-    }
-}
+const GROUPS: [&str; 2] = ["Staged Changes", "Changes"];
 
 /// `git.stage` / `git.unstage` on one path, then read the pane again.
 pub fn git_action(s: &mut State, action: &'static str, path: String) {
@@ -879,6 +948,64 @@ pub fn load_git(s: &mut State) {
             (s_(&v, "worktree"), s_(&v, "branch"), changes)
         }));
     });
+}
+
+/// One section's folder tree: compact folder rows (chevron, collapsible, open by default), then files
+/// indented by depth with their right-aligned status letter.
+fn git_folder_rows(mut c: El, section: &str, folder: &GitTreeFolder, depth: usize, s: &State, t: &Tokens) -> El {
+    if !folder.name.is_empty() {
+        let key = format!("git-folder:{section}:{}", folder.path);
+        let collapsed = s.git.open.contains(&key);
+        let toggle = key.clone();
+        c = c.child(row().key(key).w_full().h(28.0).pl(8.0 + depth as f32 * 14.0).pr(8.0).gap(6.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
+            .label(format!("{} folder", folder.name))
+            .child(el().w(12.0).center().child(text(if collapsed { "▸" } else { "▾" }).font(META).color(t.muted)))
+            .child(text(folder.name.clone()).font(BASE).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0))
+            .on_press(move |s: &mut State| { if !s.git.open.remove(&toggle) { s.git.open.insert(toggle.clone()); } }));
+        if collapsed { return c; }
+    }
+    let below = depth + usize::from(!folder.name.is_empty());
+    for child in &folder.folders {
+        c = git_folder_rows(c, section, child, below, s, t);
+    }
+    for ch in &folder.files {
+        let letter = git_letter(ch, section);
+        let deleted = letter == 'D';
+        let name = file_name(&ch.path).to_owned();
+        let (hover_path, act_path, press_path) = (ch.path.clone(), ch.path.clone(), ch.path.clone());
+        let action = if section == "Staged Changes" { "unstage" } else { "stage" };
+        let selected = s.git.selected.as_deref() == Some(ch.path.as_str());
+        let hovered = s.git.hover.as_deref() == Some(ch.path.as_str());
+        let mut counts = row().gap(4.0).center_y();
+        if ch.added > 0 { counts = counts.child(text(format!("+{}", ch.added)).font(META).color(t.success).key("added")); }
+        if ch.removed > 0 { counts = counts.child(text(format!("−{}", ch.removed)).font(META).color(t.error).key("removed")); }
+        let mut label = text(name.clone()).font(BASE).color(if deleted { t.muted } else { t.secondary }).truncate_middle().grow(1.0).shrink().min_w(0.0);
+        if deleted { label = label.strike(0, name.len(), Some(t.muted)); }
+        let mut row = row().key(format!("{}-{}", if section == "Staged Changes" { "Staged" } else { "Changes" }, ch.path))
+            .w_full().h(28.0).pl(8.0 + below as f32 * 14.0).pr(4.0).gap(6.0).center_y().radius(3.0)
+            .role("button").focusable(true).label(format!("Open diff of {}", ch.path))
+            .on_hover_change(move |s: &mut State, inside, _| {
+                if inside {
+                    s.git.hover = Some(hover_path.clone());
+                } else if s.git.hover.as_deref() == Some(hover_path.as_str()) {
+                    s.git.hover = None;
+                }
+            })
+            .child(label)
+            .child(counts)
+            .child(if hovered || selected {
+                el().key("act").size(22.0, 22.0).center().radius(3.0).hover_fill(t.row_selected).role("button").label(crate::rows::capitalise(action)).help(crate::rows::capitalise(action))
+                    .child(text(if action == "stage" { "+" } else { "−" }).font(BASE).color(t.muted))
+                    .on_press(move |s: &mut State| git_action(s, action, act_path.clone()))
+            } else {
+                el().size(22.0, 22.0)
+            })
+            .child(el().w(14.0).center().child(text(letter.to_string()).font(BASE_MED).color(git_letter_color(letter, t))))
+            .on_press(move |s: &mut State| { s.git.selected = Some(press_path.clone()); crate::layout::open(s, crate::layout::Tab::Diff(press_path.clone(), s.git.worktree.clone())); });
+        if selected { row = row.fill(t.row_selected); } else { row = row.hover_fill(t.hover); }
+        c = c.child(row);
+    }
+    c
 }
 
 fn git_error_view(s: &State, e: &str, t: &Tokens) -> El {
@@ -950,44 +1077,23 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
             } else {
                 let (added, removed): (u64, u64) = changes.iter().fold((0, 0), |a, x| (a.0 + x.added, a.1 + x.removed));
                 let n = changes.len();
-                let count = |g: &str| changes.iter().filter(|x| in_group(x, g)).count().to_string();
                 let summary = ui_text(if n == 1 { "git.summary.one" } else { "git.summary.many" },
                     &[("files", n.to_string()), ("added", added.to_string()), ("removed", removed.to_string())]);
-                c = c.child(text(summary).font(BASE).color(t.text).px(8.0).key("summary"))
-                    .child(text(ui_text("git.groups", &[("staged", count("Staged")), ("unstaged", count("Unstaged")), ("untracked", count("Untracked"))]))
-                        .font(META).color(t.muted).px(8.0).pb(8.0).key("groups"));
-                // Changes by top-level folder (`./` for root files), sorted by name.
-                let mut folders: Vec<(String, Vec<&GitChange>)> = Vec::new();
-                for ch in changes {
-                    let name = ch.path.find('/').map_or("./".to_owned(), |i| ch.path[..=i].to_owned());
-                    match folders.iter_mut().find(|f| f.0 == name) { Some(f) => f.1.push(ch), None => folders.push((name, vec![ch])) }
-                }
-                folders.sort_by(|a, b| a.0.cmp(&b.0));
-                for (name, files) in folders {
-                    let open = s.git.open.contains(&name);
-                    let key = name.clone();
-                    c = c.child(row().key(format!("folder-{name}")).w_full().h(28.0).px(8.0).gap(8.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
-                        .child(text(if open { "▾" } else { "▸" }).font(META).color(t.muted))
-                        .child(text(name.clone()).font(BASE).color(t.secondary))
+                c = c.child(text(summary).font(BASE).color(t.text).px(8.0).pb(8.0).key("summary"));
+                // VS Code's two sections, each a nested changed-file tree (folders first, then files).
+                for section in GROUPS {
+                    let files: Vec<GitChange> = changes.iter().filter(|c| in_git_section(c, section)).cloned().collect();
+                    let key = format!("git-section:{section}");
+                    let collapsed = s.git.open.contains(&key);
+                    let toggle = key.clone();
+                    c = c.child(row().key(key).w_full().h(30.0).px(8.0).gap(6.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
+                        .label(format!("{section}, {} files", files.len()))
+                        .child(text(if collapsed { "▸" } else { "▾" }).font(META).color(t.muted))
+                        .child(text(section.to_owned()).font(BASE_MED).color(t.text).grow(1.0))
                         .child(text(files.len().to_string()).font(META).color(t.muted))
-                        .on_press(move |s: &mut State| { if !s.git.open.remove(&key) { s.git.open.insert(key.clone()); } }));
-                    if !open { continue; }
-                    for g in GROUPS {
-                        for ch in files.iter().filter(|x| in_group(x, g)) {
-                            let mark = match g { "Staged" => ch.status.chars().next(), "Untracked" => Some('?'), _ => ch.status.chars().nth(1) }.unwrap_or(' ');
-                            let (open_path, act_path) = (ch.path.clone(), ch.path.clone());
-                            let action = if g == "Staged" { "unstage" } else { "stage" };
-                            let selected = s.git.selected.as_deref() == Some(ch.path.as_str());
-                            c = c.child(row().key(format!("{g}-{}", ch.path)).w_full().h(28.0).pl(20.0).pr(4.0).gap(8.0).center_y().radius(3.0).fill(if selected { t.row_selected } else { t.panel }).hover_fill(t.hover)
-                                .role("button").focusable(true).label(format!("Open diff of {}", ch.path))
-                                .child(el().w(12.0).center().child(text(mark.to_string()).font(META).color(t.muted)))
-                                .child(text(ch.path.clone()).font(BASE).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0))
-                                .child(el().key("act").size(22.0, 22.0).center().radius(3.0).hover_fill(t.row_selected).role("button").label(crate::rows::capitalise(action)).help(crate::rows::capitalise(action))
-                                    .child(text(if action == "stage" { "+" } else { "−" }).font(BASE).color(t.muted))
-                                    .on_press(move |s: &mut State| git_action(s, action, act_path.clone())))
-                                .on_press(move |s: &mut State| { s.git.selected = Some(open_path.clone()); crate::layout::open(s, crate::layout::Tab::Diff(open_path.clone(), s.git.worktree.clone())); }));
-                        }
-                    }
+                        .on_press(move |s: &mut State| { if !s.git.open.remove(&toggle) { s.git.open.insert(toggle.clone()); } }));
+                    if collapsed || files.is_empty() { continue; }
+                    c = git_folder_rows(c, section, &git_tree(files), 0, s, t);
                 }
             }
         }
@@ -998,6 +1104,43 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn change(path: &str, status: &str, staged: bool, unstaged: bool) -> GitChange {
+        GitChange { path: path.into(), status: status.into(), staged, unstaged, added: 0, removed: 0 }
+    }
+
+    #[test]
+    fn the_git_tree_nests_folders_compacts_chains_and_sorts_folders_before_files() {
+        let tree = git_tree([
+            change("README.md", " M", false, true),
+            change("src/main.rs", " M", false, true),
+            change("src/ui/a.rs", "A ", true, false),
+            change("src/ui/b.rs", " M", true, true),
+        ]);
+        assert_eq!(tree.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["README.md"]);
+        assert_eq!(tree.folders.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["src"]);
+        let src = &tree.folders[0];
+        assert_eq!(src.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["src/main.rs"]);
+        assert_eq!(src.folders[0].name, "ui");
+        assert_eq!(src.folders[0].files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["src/ui/a.rs", "src/ui/b.rs"]);
+
+        let chain = git_tree([change("a/b/c/d.txt", "??", false, true)]);
+        assert_eq!(chain.folders[0].name, "a/b/c");
+        assert_eq!(chain.folders[0].files[0].path, "a/b/c/d.txt");
+    }
+
+    #[test]
+    fn untracked_files_live_in_changes_and_status_letters_follow_the_section() {
+        let untracked = change("new.txt", "??", false, true);
+        let modified = change("m.txt", " M", false, true);
+        let staged = change("s.txt", "A ", true, false);
+        assert!(in_git_section(&untracked, "Changes") && !in_git_section(&untracked, "Staged Changes"));
+        assert!(in_git_section(&modified, "Changes") && !in_git_section(&modified, "Staged Changes"));
+        assert!(in_git_section(&staged, "Staged Changes") && !in_git_section(&staged, "Changes"));
+        assert_eq!((git_letter(&untracked, "Changes"), git_letter(&modified, "Changes"), git_letter(&staged, "Staged Changes")), ('U', 'M', 'A'));
+        assert_eq!(git_letter(&change("d.txt", " D", false, true), "Changes"), 'D');
+        assert_eq!(git_letter(&change("r.txt", "R ", true, false), "Staged Changes"), 'R');
+    }
 
     #[test]
     fn fuzzy_matches_in_order() {

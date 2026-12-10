@@ -64,6 +64,7 @@ pub mod rail_hover;
 pub mod recorder;
 pub mod recorder_player;
 pub mod recorder_ui;
+pub mod recorder_waveform;
 pub mod row_menu;
 pub mod rows;
 pub mod resources;

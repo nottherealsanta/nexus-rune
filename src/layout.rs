@@ -535,10 +535,37 @@ pub fn zone_at(x: f32, y: f32, w: f32, h: f32) -> Zone {
     if d < 0.25 { zone } else { Zone::Centre }
 }
 
+/// What a file tab shows once Core has answered: text in the editor, an image, or the info card for a file
+/// the editor cannot show.
+#[derive(Clone)]
+pub enum FileDoc {
+    Text(String),
+    Image(ImageDoc),
+    Info(FileInfo),
+    Error(String),
+}
+
+/// A workspace image: decoded by Rune's `ImageCache`, with the file facts its viewer shows.
+#[derive(Clone)]
+pub struct ImageDoc {
+    pub image: Option<rune::Image>,
+    pub mime: Option<String>,
+    pub size: Option<u64>,
+    pub error: Option<String>,
+}
+
+/// Why Core's text route answered 415: the MIME type, byte size and whether it is binary or over the limit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileInfo {
+    pub mime: Option<String>,
+    pub size: Option<u64>,
+    pub reason: String,
+}
+
 /// What files and diffs the open tabs show, read from Core.
 #[derive(Default)]
 pub struct Docs {
-    pub files: HashMap<String, Result<String, String>>,
+    pub files: HashMap<String, FileDoc>,
     pub diffs: HashMap<String, Result<(String, String), String>>,
 }
 
@@ -777,15 +804,34 @@ pub fn load_file(s: &mut State, mut file: FileRef) {
     }
     let project = file.project.clone();
     let generation = crate::layout_store::generation(s);
+    let key = file.id();
+    if crate::editor::is_image(&file.path) {
+        s.docs.files.insert(key, FileDoc::Image(ImageDoc { image: None, mime: crate::editor::mime_for(&file.path), size: None, error: None }));
+        crate::editor::load_image(s, file, generation);
+        return;
+    }
     let mut q = format!("/api/project/{}/file?path={}", crate::panes::encode(&project), crate::panes::encode(&file.path));
     if let Some(sid) = crate::editor::session_for_root(s, &project, &file.root) { q.push_str(&format!("&session={sid}")); }
-    let key = file.id();
-    net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
+    net::send_detailed(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
         if crate::layout_store::generation(s) != generation || s.project.as_ref() != Some(&project)
             || !s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::File(file.clone())))
             || s.editor.bufs.get(&key).is_some_and(|b| b.dirty()) { return; }
+        if let Err(e) = &r {
+            if crate::editor::not_text(e) {
+                s.editor.bufs.remove(&key);
+                s.docs.files.insert(key, FileDoc::Info(crate::editor::file_info(e)));
+                s.model.bump();
+                return;
+            }
+            s.editor.bufs.remove(&key);
+            s.docs.files.insert(key, FileDoc::Error(e.message.clone()));
+            s.model.bump();
+            return;
+        }
+        let r = r.map_err(|e| e.message);
+        let text = r.as_ref().map(|v| v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned()).unwrap_or_default();
         crate::editor::loaded(s, file, &r);
-        s.docs.files.insert(key, r.map(|v| v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned()));
+        s.docs.files.insert(key, FileDoc::Text(text));
         s.model.bump();
     });
 }

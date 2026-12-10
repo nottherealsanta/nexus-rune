@@ -30,3 +30,21 @@ override and `NEXUS_NSH_THEME` to read the PWA colours from a generated `nexus-n
 ## Large pastes
 
 A paste of 500 characters or more shows as one inline `[Pasted ~N tokens]` marker in the composer (no separate row). Paste the same text again to reveal it in place (undoable); with a selection a new marker is inserted. In the timeline the sent message shows the marker inline, in order; click it to read the full text.
+
+## Files and Git
+
+The Files pane opens a file tab for any workspace file. The tab is decided by extension:
+
+- **Images** (`png`, `jpg`/`jpeg`, `gif`, `webp`, `bmp`, `ico`, `svg`) are read from Core's raw file route
+  (`GET /api/project/{id}/file/raw`) and shown centered, fit to the tab and never enlarged past 100%, with the
+  filename, pixel dimensions and file size above them.
+- **Text** is editable over `rune-kit`'s `CodeEditor`; the editor fills the tab (gutter, text background and click
+  target included) and scrolls for long files.
+- **Anything else**, or a text file Core answers `415 not_text`, shows the file info card: filename, MIME type,
+  size, "Binary file" or "File too large for the editor (max 1 MiB)", and "Open in default app". Video files use
+  the same card; Rune has no video playback surface.
+
+The Git pane has VS Code's two sections, "Staged Changes" and "Changes" (unstaged and untracked), each with a
+count and a collapsible nested folder tree. Single-child folder chains are compacted into one row, folders come
+before files, and every row ends with its status letter (`M`, `A`, `D`, `R`, `U`) in the shared theme colours.
+Clicking a file opens its diff tab, including an untracked file's new-file diff from Core.
