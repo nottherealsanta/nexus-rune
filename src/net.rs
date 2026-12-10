@@ -46,6 +46,9 @@ fn needs_snapshot(cursor: Option<&str>, resync_now: bool) -> bool {
 
 pub type Done<S> = Box<dyn FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send>;
 
+/// Like [`Done`], for a response whose body is bytes (a recording's WAV, a transcript text file).
+pub type BytesDone<S> = Box<dyn FnOnce(&mut S, Result<Vec<u8>, String>, &mut Tx) + Send>;
+
 #[derive(Debug)]
 pub struct ApiError { pub status: Option<u16>, pub code: Option<String>, pub message: String }
 
@@ -383,6 +386,30 @@ mod imp {
         }
     }
 
+    /// A request whose response body is not JSON (a recording's WAV or transcript): the raw bytes.
+    pub fn blocking_binary(method: &str, path: &str, accept: &str) -> Result<Vec<u8>, String> {
+        let d = daemon()?;
+        let mut req = agent().request(method, &format!("{}{}", d.url, path)).set("accept", accept);
+        if let Some(t) = &d.token { req = req.set("authorization", &format!("Bearer {t}")); }
+        match req.call() {
+            Ok(r) => {
+                let mut out = Vec::new();
+                std::io::Read::read_to_end(&mut r.into_reader(), &mut out).map_err(|e| e.to_string())?;
+                Ok(out)
+            }
+            Err(ureq::Error::Status(code, r)) => Err(error_text(code, &r.into_string().unwrap_or_default())),
+            Err(e) => Err(format!("Core unreachable: {e}")),
+        }
+    }
+
+    pub fn call_binary<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, accept: &'static str, done: BytesDone<S>) {
+        let h = h.clone();
+        std::thread::spawn(move || {
+            let r = blocking_binary(method, &path, accept);
+            h.update(move |s, tx| done(s, r, tx));
+        });
+    }
+
     /// A JSON or byte request with extra headers (the recorder's lease/recovery/chunk headers).
     pub fn blocking_raw(method: &str, path: &str, headers: &[(String, String)], body: Option<Vec<u8>>, content_type: &str) -> Result<Value, String> {
         blocking_raw_detailed(method, path, headers, body, content_type).map_err(|e| e.message)
@@ -647,6 +674,22 @@ mod imp {
         if t.is_empty() { Ok(Value::Null) } else { serde_json::from_str(&t).map_err(|e| e.to_string()) }
     }
 
+    /// A fetch whose response body is bytes (a WAV, a text export); failures carry Core's error text.
+    pub async fn request_binary(method: &str, path: &str, accept: &str) -> Result<Vec<u8>, String> {
+        let r = fetch_keyed(method, path, None, accept, None).await?;
+        if !r.ok() { return Err(error_text(r.status(), &text(&r).await)); }
+        let buf = JsFuture::from(r.array_buffer().map_err(js_err)?).await.map_err(|e| format!("network error: {}", js_err(e)))?;
+        Ok(Uint8Array::new(&buf).to_vec())
+    }
+
+    pub fn call_binary<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, accept: &'static str, done: BytesDone<S>) {
+        let h = h.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let r = request_binary(method, &path, accept).await;
+            h.update(move |s, tx| done(s, r, tx));
+        });
+    }
+
     pub fn call_detailed<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, key: String, done: DetailedDone<S>) {
         let h = h.clone();
         wasm_bindgen_futures::spawn_local(async move {
@@ -887,7 +930,7 @@ mod imp {
     }
 }
 
-pub use imp::{after, call, call_bytes, call_keyed, call_raw, call_raw_detailed, open_post_stream, open_stream, socket_url, start_sync};
+pub use imp::{after, call, call_binary, call_bytes, call_keyed, call_raw, call_raw_detailed, open_post_stream, open_stream, socket_url, start_sync};
 
 /// What a long-lived GET (a terminal's SSE stream) reports: opened, a chunk of its body, ended (with why).
 pub enum StreamMsg {
@@ -907,6 +950,16 @@ pub fn send<S: 'static>(
     done: impl FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send + 'static,
 ) {
     call(h, method, path.into(), body, Box::new(done));
+}
+
+/// Fetch a binary response (a recording's `audio.wav`, its `transcript.txt`) and hand the bytes to `done`.
+pub fn send_binary<S: 'static>(
+    h: &AppHandle<S>,
+    path: impl Into<String>,
+    accept: &'static str,
+    done: impl FnOnce(&mut S, Result<Vec<u8>, String>, &mut Tx) + Send + 'static,
+) {
+    call_binary(h, "GET", path.into(), accept, Box::new(done));
 }
 
 /// Fire a request with a non-JSON body (a WAV, say) and hand its JSON answer to `done`.
