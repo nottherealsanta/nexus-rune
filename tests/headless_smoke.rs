@@ -3851,7 +3851,7 @@ fn about_versions_show_the_client_and_core_api_versions() {
     let t = r.texts();
     assert!(t.iter().any(|x| x.contains("Core 0.10.0") && x.contains("API 1.7")), "{t:?}");
     assert!(!t.iter().any(|x| x.contains("{\"major\"")), "About shows the raw version object: {t:?}");
-    assert!(t.iter().any(|x| x.starts_with("Rune client ") && x.contains("(API 1.7)")), "{t:?}");
+    assert!(t.iter().any(|x| x.starts_with("Rune client ") && x.contains("(API 1.8)")), "{t:?}");
 }
 
 #[test]

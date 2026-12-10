@@ -16,7 +16,7 @@ use crate::ui::{BASE, BASE_MED, META};
 
 const TITLE: rune::TextStyle = rune::TextStyle::new(17.0, 500.0).lh(22.0);
 /// The API version this client understands, shown in About (NSH reports its own the same way).
-const CLIENT_API: (u32, u32) = (1, 7);
+const CLIENT_API: (u32, u32) = (1, 8);
 
 #[derive(Default, serde::Serialize, serde::Deserialize, PartialEq, Debug)]
 #[serde(default)]
@@ -1050,7 +1050,7 @@ fn browser_chromium_line(install: &Value) -> String {
     }
 }
 
-/// `/api/info` reports `{"major":1,"minor":7}`; About shows it the way the TUI does (`1.7`).
+/// `/api/info` reports `{"major":1,"minor":8}`; About shows it the way the TUI does (`1.8`).
 fn api_version(v: &Value) -> String {
     match (v["major"].as_u64(), v["minor"].as_u64()) {
         (Some(major), Some(minor)) => format!("{major}.{minor}"),

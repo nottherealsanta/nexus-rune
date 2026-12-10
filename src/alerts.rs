@@ -591,7 +591,7 @@ pub fn poll_info(s: &mut State, force: bool) {
     });
 }
 
-const CLIENT_API: (u64, u64) = (1, 7);
+const CLIENT_API: (u64, u64) = (1, 8);
 
 pub fn compat_of(v: Option<&Value>) -> Compat {
     let (major, minor) = match v {
