@@ -86,7 +86,7 @@ pub struct Recorder {
     pub transcript: Vec<Segment>,
     pub player: crate::recorder_player::RecorderPlayer,
     pub detail_transcript: Vec<Segment>,
-    pub detail_peaks: Vec<f32>,
+    pub detail_peaks: Arc<[f32]>,
     pub detail_generation: u64,
     pub transcription: String,
     pub transcription_lag: u64,
@@ -160,7 +160,7 @@ impl Default for Recorder {
         Self {
             open: false, minimized: false, phase: Phase::Idle, started: 0.0, stopped_at: 0.0, level: 0.0,
             error: None, recording: None, lease: None, recovery: None, client_id: String::new(),
-            transcript: Vec::new(), player: Default::default(), detail_transcript: Vec::new(), detail_peaks: Vec::new(), detail_generation: 0, transcription: String::new(), transcription_lag: 0,
+            transcript: Vec::new(), player: Default::default(), detail_transcript: Vec::new(), detail_peaks: Arc::from([]), detail_generation: 0, transcription: String::new(), transcription_lag: 0,
             transcription_failed: 0, transcription_reason: None, durable: 0, received: 0, next_seq: 0,
             accepted: 0, final_samples: None, holes: 0, missing: None, recent: Vec::new(),
             selected_recent: None, core_capture: None, core_active: false, core_complete: false,
@@ -1207,7 +1207,7 @@ fn load_transcript(s: &mut State) {
 pub fn open_detail(s: &mut State, id: String) {
     s.recorder.player.stop();
     s.recorder.detail_transcript.clear();
-    s.recorder.detail_peaks.clear();
+    s.recorder.detail_peaks = Arc::from([]);
     s.recorder.detail_generation = s.recorder.detail_generation.wrapping_add(1);
     let generation = s.recorder.detail_generation;
     s.recorder.ui.selected_detail = Some(id.clone());
@@ -1221,7 +1221,7 @@ pub fn open_detail(s: &mut State, id: String) {
             if s.recorder.detail_generation != generation || s.recorder.ui.selected_detail.as_deref() != Some(&peaks_id) { return; }
             if let Ok(v) = result {
                 s.recorder.detail_peaks = v.get("buckets").and_then(Value::as_array).into_iter().flatten()
-                    .filter_map(Value::as_f64).map(|v| v as f32).collect();
+                    .filter_map(Value::as_f64).map(|v| v as f32).collect::<Vec<_>>().into();
                 s.model.bump();
             }
         });

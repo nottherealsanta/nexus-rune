@@ -101,7 +101,13 @@ fn body_detail(path: &str, d: &Deleted) -> Option<String> {
         let segments: Vec<_> = (0..8).map(|i| serde_json::json!({"segment_id": i + 1, "start": i * 160000, "end": (i + 1) * 160000, "status": "final", "text": format!("Transcript segment {}", i + 1)})).collect();
         return Some(serde_json::json!({"segments": segments, "next_after": null}).to_string());
     }
-    if path.contains("/peaks?") { return Some(r#"{"recording_id":"a","sample_rate":16000,"samples":1280000,"buckets":[0.2,0.4,0.8]}"#.into()); }
+    if path.contains("/peaks?") {
+        let buckets: Vec<f32> = (0..600).map(|i| {
+            let x = i as f32;
+            (0.06 + 0.9 * (x * 0.073).sin().abs() * (x * 0.19).sin().abs()).min(1.0)
+        }).collect();
+        return Some(serde_json::json!({"recording_id": ROW1, "sample_rate": 16000, "samples": 1280000, "buckets": buckets}).to_string());
+    }
     body_recent(path, d)
 }
 
@@ -304,7 +310,9 @@ fn detail_shows_transcript_audio_states_and_peaks_request() {
     assert!(seeded.has_text("0:30 / 1:20"), "{:?}", seeded.texts());
     let playing = format!(r#"[{OPEN},{{"t":2.0,"type":"tap","key":"recent.0"}},{{"t":3.0,"type":"tap","key":"recorder-detail-segment-3"}},{{"t":3.3,"type":"tap","key":"recorder-detail-play"}}]"#);
     let playing = run_client("recorder-ui-detail-seeded-playing", Some(&playing), "4.0");
-    assert!(playing.has_text("Transcript segment 4"), "{:?}", playing.texts());
+    assert!(playing.has_text("Transcript segment 4") && playing.keyed("recording-waveform"), "{:?}", playing.texts());
+    let waveform = run_client("recorder-ui-detail-seeded-waveform", Some(&seek), "3.8");
+    assert!(waveform.keyed("recording-waveform"));
 }
 
 #[test]

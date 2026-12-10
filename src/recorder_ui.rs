@@ -73,7 +73,6 @@ pub struct UiState {
     pub menu: Option<String>,
     pub menu_anchor: (f32, f32, f32),
     pub rename: Option<(String, rune::TextEdit)>,
-    pub detail_width: Rc<Cell<f32>>,
     pub detail_scroll_until: f64,
     pub detail_active: Option<usize>,
 }
@@ -96,7 +95,6 @@ impl Default for UiState {
             menu: None,
             menu_anchor: (0.0, 0.0, 0.0),
             rename: None,
-            detail_width: Rc::new(Cell::new(0.0)),
             detail_scroll_until: 0.0,
             detail_active: None,
         }
@@ -1307,29 +1305,22 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
         let player = &s.recorder.player;
         let pos = player.position_samples();
         let duration = player.duration_samples();
-        let fraction = if duration > 0 { pos as f32 / duration as f32 } else { 0.0 };
-        let width = s.recorder.ui.detail_width.clone();
-        let progress_width = width.get() * fraction.clamp(0.0, 1.0);
+        let fraction = if duration > 0 { pos as f64 / duration as f64 } else { 0.0 };
         let active = active_segment(&s.recorder.detail_transcript, pos);
         page = page.child(row().gap(12.0).center_y()
             .child(el().key("recorder-back").role("button").label(library_text("recorder.library.back", "Back")).on_press_tx(|s: &mut State, tx: &mut Tx| {
                 recorder::command(s, "recorder.back", tx); s.model.bump();
             }).child(text("←").font(BASE).color(t.text)))
-            .child(text(name).font(BASE).color(t.text)));
-        // WAVEFORM SLOT
-        page = page.child(el().key("recorder-waveform-slot").w_full().h(32.0).center_y().fill(t.raised)
-            .on_layout_tx(move |_: &mut State, [_, _, w, _], tx| { if (width.get() - w).abs() > 1.0 { width.set(w); tx.instant(); } })
-            .on_drag(|s: &mut State, d: &mut rune::Drag, tx| {
-                if !d.cancelled() && d.w > 0.0 {
-                    let sample = (s.recorder.player.duration_samples() as f64 * (d.x / d.w).clamp(0.0, 1.0) as f64) as u64;
-                    detail_seek(s, sample, tx);
-                }
-            })
-            .child(el().w(progress_width).h(4.0).fill(t.accent)));
+            .child(text(name).font(k.ty.ui_medium.lh(16.0)).color(t.text)));
+        page = page.child(crate::recorder_waveform::waveform("recording-waveform", s.recorder.detail_peaks.clone(), fraction, !player.is_loaded(), t,
+            |s: &mut State, progress, tx| {
+                let sample = (s.recorder.player.duration_samples() as f64 * progress) as u64;
+                detail_seek(s, sample, tx);
+            }).w_full().h(32.0));
         let label = if player.is_playing() { library_text("recorder.detail.pause", "Pause") } else { library_text("recorder.detail.play", "Play") };
         let enabled = player.is_loaded();
         let mut playback = row().w_full().gap(12.0).center_y()
-            .child(el().key("recorder-detail-play").w(32.0).h(32.0).center().role("button").label(label).focusable(enabled)
+            .child(el().key("recorder-detail-play").w(32.0).h(32.0).radius(16.0).fill(t.raised).hover_fill(t.row_selected).center().role("button").label(label).focusable(enabled).press_on_return().tab_always(enabled)
                 .on_press(|s: &mut State| { if s.recorder.player.is_loaded() { s.recorder.player.toggle(); s.model.bump(); } })
                 .child(text(if player.is_playing() { "❚❚" } else { "▶" }).font(BASE).color(if enabled { t.text } else { t.muted })))
             .child(text(format!("{} / {}", playback_time(player.position_seconds() as u64), playback_time(player.duration_seconds() as u64))).font(META).color(t.secondary));
@@ -1345,7 +1336,8 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
             let selected = active == Some(i);
             let content = if segment.text.is_empty() { txt("recorder.transcript.pending_row") } else { segment.text.clone() };
             transcript = transcript.child(col().key(format!("recorder-detail-segment-{i}")).w_full().padding(8.0).radius(4.0)
-                .fill(if selected { t.selection } else { t.raised }).role("button").label(content.clone())
+                .fill(if selected { t.accent.alpha(0.25) } else { t.raised })
+                .border_sides([0.0, 0.0, 0.0, if selected { 3.0 } else { 0.0 }], t.accent).role("button").label(content.clone())
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| detail_seek(s, sample, tx))
                 .child(text(playback_time(sample / u64::from(player.sample_rate()).max(1))).font(META).color(t.muted))
                 .child(text(content).font(BASE).color(if selected { t.text } else { t.secondary }).wrap()));
@@ -1543,7 +1535,10 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
                 .child(text(library_text("recorder.library.new", "New recording")).font(META).color(t.text))
         }
     } else { crate::dialog_footer::bar(t, Some(&v.hint), actions) };
+    let detail = v.state.page == Page::Recent && s.recorder.ui.selected_detail.is_some();
+    if detail { body = body.pt(16.0); }
     Dialog::new("recorder-modal", if v.state.page == Page::Recent { library_text("recorder.library.title", "Recordings") } else { txt("recorder.title") }).open(s.recorder.open).width(740.0).fit()
+        .header(!detail)
         .close_button(false).click_outside(false)
         .on_close(|s: &mut State| {
             if matches!(s.recorder.phase, Phase::Interrupted | Phase::Failed) { s.recorder.ui.seen_interrupted = true; }
