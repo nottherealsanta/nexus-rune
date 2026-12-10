@@ -378,7 +378,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
                             .child(el().key(format!("{bar_key}-fill")).h(6.0).radius(3.0).w_frac(frac).fill(tone(t, *used))))
                         .child(row().w(56.0).justify_end().child(text(left.clone()).font(NUM).color(t.text)))
                         .child(row().w(64.0).justify_end().child(text(reserve.clone()).font(NUM).color(level_color(t, *level))))
-                        .child(row().w(76.0).justify_end().child(text(expires.clone()).font(META).color(if expires.as_str() == "—" { t.muted } else { t.text }))));
+                        .child(row().w(76.0).justify_end().child(text(expires.clone()).font(NUM).color(if expires.as_str() == "—" { t.muted } else { t.text }))));
                 }
                 Row::Note(n) => {
                     let key = if n == EMPTY {
