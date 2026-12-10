@@ -63,7 +63,7 @@ fn answer(mut stream: TcpStream, log: Log, removable: bool) {
             "messages_more":false,"turns":[],"starting":null,
             "usage":{"since":2.0,"models":{"m/one":{"requests":2,"input":50000,"cached":10000,"output":5000,"reasoning":0}}}
         })).unwrap(),
-        ("GET", "/api/session/s1/context") => r#"{"used":45000,"window":200000,"exact":true}"#.into(),
+        ("GET", "/api/session/s1/context") => r#"{"used":45000,"window":200000,"exact":true,"totals":{"input":50000,"cached":10000,"output":5000,"cost":{"total":0.198}}}"#.into(),
         ("GET", "/api/session/s1/input") => r#"{"inputs":[],"held":false}"#.into(),
         ("GET", "/api/session/s1/seen") => String::new(),
         ("GET", "/api/voice") => if removable {
@@ -145,7 +145,7 @@ fn manager_context_opens_cores_read_only_debug_text() {
 }
 
 #[test]
-fn the_composer_meter_explains_context_tiers_totals_and_cost_on_hover() {
+fn the_composer_meter_explains_context_tiers_totals_and_cost_on_click() {
     let probe = run_client("meter-probe", None, "2.2");
     let meter = probe.el("composer-meter").expect("composer meter");
     let rect = meter["rect"].as_array().expect("rect");
@@ -153,9 +153,12 @@ fn the_composer_meter_explains_context_tiers_totals_and_cost_on_hover() {
     let y = rect[1].as_f64().unwrap() + rect[3].as_f64().unwrap() / 2.0;
     let script = format!(r#"[{{"t":1.4,"type":"move","x":{x},"y":{y}}}]"#);
     let r = run_client("meter-hover", Some(&script), "2.8");
-    let help = r.el("composer-meter").and_then(|e| e["help"].as_str()).expect("meter help");
-    for want in ["Context: 45,000 of 200,000 tokens", "45.0% at 100K", "22.5% of window", "Provider usage.", "Session: 50K in (10K cached)", "Cost:"] {
-        assert!(help.contains(want), "missing {want:?} in {help:?}");
+    assert!(r.el("context-meter-content").is_none(), "hover opened the popover");
+    let script = r#"[{"t":1.4,"type":"tap","key":"composer-meter"}]"#;
+    let r = run_client("meter-click", Some(script), "2.8");
+    let texts = r.texts().join("\n");
+    for want in ["45.0K / 200K · 23%", "45.0% at 100K", "Provider usage", "Session: 50.0K in (10.0K cached)", "20.0%", "$0.20", "More"] {
+        assert!(texts.contains(want), "missing {want:?} in {texts:?}");
     }
 }
 
