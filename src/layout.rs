@@ -679,8 +679,6 @@ pub(crate) fn follow(s: &mut State) {
     s.timeline_scrolls.borrow_mut().retain_viewports(&visible);
     if s.context_popover && s.context_popover_session.as_deref() != s.model.selected() {
         s.context_popover = false;
-        s.context_breakdown = None;
-        s.context_breakdown_seq = s.context_breakdown_seq.wrapping_add(1);
     }
     let visible_sessions: Vec<String> = s.layout.sessions().map(|root| app::tab_session(s, root)).collect();
     for id in &visible_sessions {

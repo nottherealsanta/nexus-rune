@@ -348,7 +348,7 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
         right = right.child(b);
     }
     right = right.child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, s.right_open, t).key("right")
-        .on_press(|s: &mut State| s.right_open = !s.right_open));
+        .on_press(|s: &mut State| app::set_details_open(s, !s.right_open)));
     row().w_full().h(TOP_H).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border).window_drag()
         .pl(if inset > 0.0 { inset + 8.0 } else { 0.0 })
         .child(left.key("left"))
@@ -2721,11 +2721,10 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     if let Some(p) = crate::compose::mention_view(s, t) { anchor = anchor.child(completion_overlay(p, "mention-card", 10.0, reduced)); }
     if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(completion_overlay(p, "slash", 10.0, reduced)); }
     let card = composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1);
-    let panel = col().key("context-meter-scroll").w_full().shrink().min_h(0.0)
-        .scroll(rune::ScrollSpec::default()).child(crate::composer_usage::panel(s, id.as_deref(), t).shrink_by(0.0));
+    let panel = crate::composer_usage::quick(s, id.as_deref(), t);
     let card = Popover::new("context-meter")
         .trigger(card).open(s.context_popover && s.context_popover_session == id).placement(Placement::TopEnd)
-        .gutter(7.0).padding(12.0).min_width(280.0).max_width(320.0)
+        .gutter(7.0).padding(12.0).min_width(248.0).max_width(280.0)
         .label("Context")
         .on_close(|s: &mut State| { s.context_popover = false; s.model.bump(); })
         .child(panel).build(k, layer);
@@ -2900,18 +2899,11 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         // The digits sit high inside their line box; lower the ink by one point, not the hit target.
         let mut meter = el().key("composer-meter").px(2.0).pt(2.0).h(28.0).center_y().role("button").label(label.clone())
             .child(text(label).font(META).color(t.faint).key("usage"));
-        // The hover card explains occupancy, the price tiers and the session's totals (NSH's usageLines).
-        let lines = crate::composer_usage::lines(s, id);
-        if let Some(first) = lines.first() {
-            meter = meter.help(first.clone()).help_above();
-            for line in &lines[1..] { meter = meter.help_row(line.clone()); }
-        }
+        meter = meter.help("Context").help_above();
         let meter_id = id.map(str::to_owned);
         meter = meter.on_press(move |s: &mut State| {
             s.context_popover = !s.context_popover || s.context_popover_session != meter_id;
             s.context_popover_session = meter_id.clone();
-            s.context_breakdown_seq = s.context_breakdown_seq.wrapping_add(1);
-            if s.context_popover { s.context_breakdown = None; app::load_context_breakdown(s); }
             s.model.bump();
         });
         controls = controls.child(meter);
@@ -2991,173 +2983,59 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
 
 // ------------------------------------------------------------------------------- right sidebar
 
-/// The right sidebar's "Session info" (navigation.right_sidebar): the open session's facts and totals.
 fn right_sidebar(s: &State, t: &Tokens) -> El {
-    let m = &s.model;
-    let mut c = col().w_full().padding(16.0).gap(2.0)
-        .child(text("Session info").font(META).color(t.muted).pb(8.0).key("title"));
-    let field = |k: &str, v: String| row().key(k.to_owned()).w_full().min_h(24.0).gap(8.0).items_start()
-        .child(text(k.to_owned()).font(BASE).color(t.muted).w(96.0))
-        .child(text(v).font(BASE).color(t.text).wrap().grow(1.0).shrink().min_w(0.0).selectable(true));
-    match m.selected().and_then(|id| m.sessions.get(id)) {
-        None => c = c.child(text("Select a session to see its details.").font(BASE).color(t.secondary).wrap().key("none")),
-        Some(x) => {
-            let state = if m.attention(&x.id) { "needs input" } else if m.busy(&x.id) { "running" } else if x.archived { "archived" } else if m.unread.contains(&x.id) { "finished" } else { "idle" };
-            let mut kids = Vec::new();
-            let mut stack = vec![x.id.clone()];
-            while let Some(p) = stack.pop() {
-                for ch in m.children_of(&p) { stack.push(ch.id.clone()); kids.push(ch.id.clone()); }
-            }
-            let running = kids.iter().filter(|k| m.busy(k)).count();
-            let failed_kids = kids.iter().filter(|k| m.failed.contains(*k) || m.sessions.get(*k).is_some_and(|c| c.status == "failed")).count();
-            let view = m.view.as_ref().filter(|v| v.session_id == x.id);
-            let (mut input, mut cached, mut output, mut reasoning, mut calls) = (0u64, 0u64, 0u64, 0u64, 0usize);
-            let mut unknown = 0usize;
-            let mut tools: Vec<(String, usize)> = Vec::new();
-            let mut usd = 0.0f64;
-            let mut priced = false;
-            let mut partial_cost = false;
-            let mut last_input: Option<u64> = None;
-            let mut last_model: Option<String> = None;
-            let mut reported = false;
-            if let Some(v) = view {
-                if !v.usage_models.is_empty() {
-                    reported = true;
-                    for (mref, row) in &v.usage_models {
-                        calls += row.requests as usize;
-                        input += row.input;
-                        cached += row.cached;
-                        output += row.output;
-                        reasoning += row.reasoning;
-                        if let Some(cat) = s.catalog.get(mref) {
-                            if let (Some(ic), Some(oc)) = (cat.input_cost, cat.output_cost) {
-                                let cc = cat.cache_read_cost.unwrap_or(ic);
-                                usd += (row.input.saturating_sub(row.cached) as f64 * ic
-                                    + row.cached as f64 * cc
-                                    + row.output as f64 * oc) / 1_000_000.0;
-                                priced = true;
-                            } else {
-                                partial_cost = true;
-                            }
-                        } else {
-                            partial_cost = true;
-                        }
-                    }
-                } else {
-                    for tr in &v.turns {
-                        for r in &tr.requests {
-                            calls += 1;
-                            if let Some(u) = r.usage {
-                                reported = true;
-                                input += u.input; cached += u.cached; output += u.output; reasoning += u.reasoning;
-                            } else if !r.running {
-                                unknown += 1;
-                            }
-                        }
-                    }
-                }
-                if v.usage_models.is_empty() {
-                    // Already counted above; still compute unknown from turns either way.
-                } else {
-                    for tr in &v.turns {
-                        for r in &tr.requests {
-                            if r.usage.is_none() && !r.running { unknown += 1; }
-                        }
-                    }
-                }
-                for tr in v.turns.iter().rev() {
-                    if let Some(r) = tr.requests.iter().rev().find(|r| r.usage.is_some()) {
-                        last_input = r.usage.map(|u| u.input);
-                        if !r.model.is_empty() { last_model = Some(r.model.clone()); }
-                        break;
-                    }
-                }
-                for msg in &v.messages {
-                    for p in &msg.parts {
-                        if let crate::model::Part::ToolCall { name, .. } = p {
-                            match tools.iter_mut().find(|t| t.0 == *name) { Some(t) => t.1 += 1, None => tools.push((name.clone(), 1)) }
-                        }
-                    }
-                }
-            }
-            tools.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-            let date = |secs: f64| if secs > 0.0 { format!("{} · {}", fmt::clock_with(secs, s.time_format()), fmt::rel_time(secs, s.now)) } else { "—".into() };
-            let model_str = format!(
-                "{}{}",
-                if x.model.is_empty() { "default" } else { x.model.as_str() },
-                if x.model_source.is_empty() { String::new() } else { format!(" ({})", x.model_source) }
-            );
-            let copy_btn = el().key("copy-session-id").size(20.0, 20.0).radius(3.0).center().hover_fill(t.hover)
-                .role("button").label("Copy session id").help("Copy session id")
-                .child(glyph(&ic::COPY, 12.0, t.muted))
-                .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.copy_id", tx));
-            let id_row = row().key("Id").w_full().min_h(24.0).gap(8.0).items_start()
-                .child(text("Id").font(BASE).color(t.muted).w(96.0))
-                .child(row().grow(1.0).shrink().min_w(0.0).gap(4.0).center_y()
-                    .child(text(x.id.clone()).font(MONO).color(t.text).truncate().grow(1.0).shrink().min_w(0.0).selectable(true))
-                    .child(copy_btn));
-            c = c.child(field("Title", if x.title.is_empty() { "Untitled".into() } else { x.title.clone() }))
-                .child(id_row)
-                .child(field("Status", state.into()))
-                .child(row().key("agent").w_full().min_h(24.0).gap(8.0).child(text("Agent").font(BASE).color(t.muted).w(96.0))
-                    .child(text(x.agent.clone()).font(BASE).color(agent_color(t, &x.agent))))
-                .child(field("Model", model_str))
-                .child(field("Effort", if x.effort.is_empty() { "default".into() } else { x.effort.clone() }))
-                .child(field("Directory", fmt::home_path(&x.directory, &s.home)).help(x.directory.clone()))
-                .child(field("Started", date(x.created)))
-                .child(field("Last activity", date(x.updated)))
-                .child(field("Turns", format!("{}{}", view.map_or(0, |v| v.turns.len()), if calls > 0 { format!(" · {calls} calls") } else { String::new() })));
-            if !tools.is_empty() {
-                let used = tools.iter().take(2).map(|(n, c)| format!("{n} {c}")).collect::<Vec<_>>().join(" · ");
-                c = c.child(field("Used", if tools.len() > 2 { format!("{used} · +{}", tools.len() - 2) } else { used }));
-            }
-            if !x.tools.is_empty() {
-                let off = x.disabled_tools.len();
-                let on = x.tools.len().saturating_sub(off);
-                let tools_val = if off > 0 { format!("{on} on · {off} off") } else { format!("{on} on") };
-                c = c.child(field("Tools", tools_val));
-            }
-            c = c.child(field("Children", if kids.is_empty() { "none".into() } else { format!("{} ({running} running, {failed_kids} failed)", kids.len()) }))
-                .child(text("Context").font(META).color(t.muted).pt(16.0).pb(8.0).key("ctx-title"));
-            if reported {
-                c = c.child(field("Input", fmt::count(input))).child(field("Cached", fmt::count(cached)))
-                    .child(field("Output", fmt::count(output))).child(field("Reasoning", fmt::count(reasoning)));
-                let budget = s.context.get(&x.id).copied();
-                let used = budget.map(|(u, _)| u).filter(|&u| u > 0).or(last_input).unwrap_or(0);
-                let cat_ctx = last_model.as_deref().or(Some(x.model.as_str()))
-                    .and_then(|r| s.catalog.get(r))
-                    .map(|cat| cat.context)
-                    .filter(|&w| w > 0);
-                let window = budget.map(|(_, w)| w).filter(|&w| w > 0).or(cat_ctx);
-                if let Some(w) = window {
-                    let pct = (used as f64 / w as f64) * 100.0;
-                    let shown = pct.clamp(0.0, 100.0) as f32 / 100.0;
-                    let tone = if pct >= 95.0 { t.error } else if pct >= 80.0 { t.warning } else { t.accent };
-                    c = c.child(row().key("session-context").w_full().py(4.0).gap(8.0).center_y()
-                        .child(el().h(4.0).grow(1.0).min_w(32.0).radius(2.0).fill(t.border)
-                            .child(el().h(4.0).w_frac(shown).radius(2.0).fill(tone)))
-                        .child(text(format!("{pct:.0}%")).font(BASE).color(t.secondary).w(40.0)));
-                }
-                if priced {
-                    let money = if usd < 0.01 { "<$0.01".to_owned() } else { format!("${usd:.2}") };
-                    c = c.child(field("Cost", format!("{money}{}", if partial_cost { "+" } else { "" })));
-                }
-                if let (Some(since), Some(first)) = (view.and_then(|v| v.usage_since), view.and_then(|v| v.messages.first()).map(|m| m.created)) {
-                    if since > first + 60.0 {
-                        c = c.child(text(format!("Totals since {}", date(since))).font(META).color(t.muted).pt(4.0).key("usage-since"));
-                    }
-                }
-            } else {
-                c = c.child(field("Tokens", "not reported".into()));
-            }
-            if unknown > 0 {
-                c = c.child(text(format!("{unknown} request{} reported no usage (unknown, not zero)", if unknown == 1 { "" } else { "s" }))
-                    .font(META).color(t.muted).wrap().pt(4.0).key("usage-unknown"));
-            }
+    let mut tabs = row().w_full().gap(4.0).padding(4.0).radius(8.0).fill(t.panel);
+    if let Some(sections) = crate::commands::manifest()["navigation"]["right_sidebar"]["section"].as_array() {
+        for section in sections {
+            let Some(id @ ("context" | "subagents")) = section["id"].as_str() else { continue; };
+            let label = section["label"].as_str().unwrap_or(id);
+            let subagents = id == "subagents";
+            let selected = subagents == s.right_subagents;
+            tabs = tabs.child(el().key(format!("details-tab-{id}")).grow(1.0).h(29.0).radius(5.0).center()
+                .fill(if selected { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+                .role("tab").label(label).focusable(true).focus_selected(selected)
+                .child(text(label).font(META).color(if selected { t.text } else { t.secondary }))
+                .on_press(move |s: &mut State| app::open_details(s, subagents)));
         }
     }
-    col().w(300.0).h_full().fill(t.sidebar).border_sides([0.0, 0.0, 0.0, 1.0], t.border).scroll(ScrollSpec::default())
-        .child(c).scroll_bar_styled(crate::theme::scroll_style(t))
+    let content = if s.right_subagents { subagent_details(s, t) } else { crate::composer_usage::details(s, t) };
+    col().w(300.0).h_full().fill(t.sidebar).border_sides([0.0, 0.0, 0.0, 1.0], t.border)
+        .child(col().padding(12.0).child(tabs))
+        .child(col().key(format!("details-scroll-{}-{}", s.model.selected().unwrap_or("draft"), s.right_subagents))
+            .w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+            .child(col().w_full().px(12.0).pb(12.0).child(content))
+            .scroll_bar_styled(crate::theme::scroll_style(t)))
+}
+
+fn subagent_details(s: &State, t: &Tokens) -> El {
+    let root = s.model.selected();
+    let mut children = s.model.sessions.values().filter(|c| root.is_some_and(|id| c.id != id && s.model.in_tree(&c.id, id))).collect::<Vec<_>>();
+    let status = |c: &crate::model::Session| if s.model.waiting(&c.id) { "waiting" } else if s.model.busy(&c.id) { "working" }
+        else if s.model.failed.contains(&c.id) || matches!(c.status.as_str(), "error" | "failed") { "failed" }
+        else if c.archived { "archived" } else { "idle" };
+    let live = |c: &crate::model::Session| matches!(status(c), "waiting" | "working");
+    children.sort_by(|a, b| (!live(a), &a.id).cmp(&(!live(b), &b.id)));
+    let active = children.iter().filter(|c| live(c)).count();
+    let mut body = col().w_full().gap(8.0)
+        .child(text(format!("{} total · {active} active", children.len())).font(META).color(t.secondary));
+    if children.is_empty() { return body.child(text("No subagents.").font(BASE).color(t.muted)); }
+    for child in children {
+        let id = child.id.clone();
+        let title = if child.title.trim().is_empty() { child.id.clone() } else { child.title.clone() };
+        let status = status(child);
+        let tone = match status { "working" => t.accent, "waiting" => t.warning, "failed" => t.error, _ => t.muted };
+        let model = if child.model.is_empty() { child.agent.clone() } else { format!("{} · {}", child.agent, child.model) };
+        body = body.child(col().key(format!("details-subagent-{id}")).w_full().padding(10.0).gap(5.0)
+            .radius(8.0).fill(t.panel).border(1.0, t.border).hover_fill(t.hover)
+            .role("button").label(format!("Open {title}")).focusable(true)
+            .child(row().w_full().gap(7.0).center_y()
+                .child(el().size(6.0, 6.0).radius(3.0).fill(tone))
+                .child(text(title).font(BASE_MED).color(t.text).wrap().grow(1.0).shrink().min_w(0.0))
+                .child(text(status).font(META).color(tone)))
+            .child(text(model).font(META).color(t.muted).wrap())
+            .on_press(move |s: &mut State| app::open_session(s, id.clone())));
+    }
+    body
 }
 
 /// The notifications drawer (`notifications.open`): toasts and alerts, newest first (NSH's list).

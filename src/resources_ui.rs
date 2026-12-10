@@ -26,7 +26,10 @@ fn chip(label: String, key: &'static str, mark: &'static Icon, live: bool, t: &T
     el().key(key).h(20.0).px(7.0).radius(3.0).center().shrink().min_w(0.0).fill(t.raised).hover_fill(t.hover)
         .role("button").label(label.clone())
         .child(body)
-        .on_press(move |s: &mut State| resources::open(s, kind))
+        .on_press(move |s: &mut State| {
+            if kind == Kind::Subagents && !s.phone_layout.get() { crate::app::open_details(s, true); }
+            else { resources::open(s, kind); }
+        })
 }
 
 /// The location line's counts; empty when the tree has none. Each chip carries its section's icon

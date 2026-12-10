@@ -3532,8 +3532,8 @@ fn subagent_rows_name_the_working_agent_first() {
     let t = r.texts();
     assert!(t.contains(&"working"), "{t:?}");
     assert!(t.contains(&"idle"), "{t:?}");
-    assert!(t.contains(&"scout") && t.contains(&"quick"), "{t:?}");
-    assert!(rect(&r, "resource-subagent-s2")[1] < rect(&r, "resource-subagent-s4")[1], "the idle subagent is above the working one");
+    assert!(t.iter().any(|s| s.starts_with("scout ·")) && t.iter().any(|s| s.starts_with("quick ·")), "{t:?}");
+    assert!(rect(&r, "details-subagent-s2")[1] < rect(&r, "details-subagent-s4")[1], "the idle subagent is above the working one");
 }
 
 #[test]
@@ -3547,16 +3547,17 @@ fn the_activity_modal_snapshots_render_in_dark_and_light() {
         ("resource-activity-subagents-dark-light", subagents),
     ] {
         let r = run_client(name, "1440x900", Some("s1"), Some(script), "3.5");
-        assert!(r.keyed("resources-list"), "{name}: the resources modal is not open");
+        let key = if name.contains("subagents") { "details-subagent-s2" } else { "resources-list" };
+        assert!(r.keyed(key), "{name}: {key} is not open");
     }
 }
 
 #[test]
 fn clicking_a_subagent_row_opens_its_session() {
-    let script = r#"[{"t":2.0,"type":"tap","key":"location-subagents"},{"t":2.6,"type":"tap","key":"resource-subagent-s2"}]"#;
+    let script = r#"[{"t":2.0,"type":"tap","key":"location-subagents"},{"t":2.6,"type":"tap","key":"details-subagent-s2"}]"#;
     let r = run_client("resource-activity-subagent-open", "1200x800", Some("s1"), Some(script), "4");
-    assert!(!r.keyed("resources-list"), "the subagent did not open");
-    assert!(!r.keyed("resource-subagent-s2"), "the list stayed open");
+    assert!(!r.keyed("details-subagent-s2"), "the parent roster stayed open");
+    assert!(r.keyed("details-tab-subagents"), "opening a child should keep the tab available");
     assert!(r.texts().contains(&"Audit the migration"), "the child session is not shown: {:?}", r.texts());
 }
 
@@ -4516,11 +4517,11 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
 fn the_subagents_chip_counts_children_and_opens_the_list() {
     let r = run_client("resource-subagents", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"}]"#), "3.5");
     assert!(r.texts().iter().any(|x| *x == "0/2 subagents"), "{:?}", r.texts());
-    assert!(r.keyed("resource-subagent-s2") && r.keyed("resource-subagent-s4"), "a child is not listed");
+    assert!(r.keyed("details-subagent-s2") && r.keyed("details-subagent-s4"), "a child is not listed");
     assert!(r.texts().iter().any(|x| x.contains("Done child")), "{:?}", r.texts());
-    assert!(r.texts().iter().any(|x| x.starts_with("Subagents (2)")));
-    let r = run_client("resource-subagents-open", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"},{"t":2.6,"type":"tap","key":"resource-subagent-s2"}]"#), "4");
-    assert!(!r.keyed("resources-list"), "the list stays open");
+    assert!(r.texts().iter().any(|x| x.starts_with("2 total")));
+    let r = run_client("resource-subagents-open", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"},{"t":2.6,"type":"tap","key":"details-subagent-s2"}]"#), "4");
+    assert!(r.keyed("details-tab-subagents") && !r.keyed("details-subagent-s2"), "the parent roster stayed open");
     assert!(r.texts().iter().any(|x| *x == "Scout child"), "the child did not open: {:?}", r.texts());
 }
 
@@ -5281,7 +5282,13 @@ fn right_info_body(path: &str, d: &Deleted) -> Option<String> {
             "usage":{"since":200.0,"models":{"copilot/gpt-6-luna":{"requests":2,"input":100_000,"cached":20_000,"output":2_000,"reasoning":0}}},
             "starting":null
         }).to_string()),
-        Some("/api/session/s1/context") => Some(r#"{"used":100000,"window":200000}"#.into()),
+        Some("/api/session/s1/context") if path.contains("breakdown=1") => Some(serde_json::json!({
+            "used": 100_000, "window": 200_000, "exact": true,
+            "parts": {"messages": 100_000},
+            "stats": {"created": 100, "turns": 1, "tool_calls": 0, "requests": 2, "usage_since": 200},
+            "totals": {"input": 100_000, "cached": 20_000, "output": 2_000, "cost": {"total": 0.28}}
+        }).to_string()),
+        Some("/api/session/s1/context") => Some(r#"{"used":100000,"window":200000,"exact":true}"#.into()),
         _ => body(path, d),
     }
 }
@@ -5467,24 +5474,17 @@ fn sidebar_marks_a_failed_session_and_keeps_the_dot_until_it_runs_again() {
 }
 
 #[test]
-fn right_sidebar_session_info_matches_nsh_fields() {
+fn opening_the_right_sidebar_shows_context_totals() {
     let script = r#"[{"t":1.5,"type":"tap","key":"right"}]"#;
-    let r = run_client("right-info-open", "1400x900", Some("s1"), Some(script), "2.3");
-    assert!(r.keyed("copy-session-id"), "missing copy-session-id button");
-    assert!(r.keyed("session-context"), "missing ContextBar");
-    assert!(r.keyed("usage-since"), "missing Totals since note: {:?}", r.texts());
-    assert!(r.keyed("usage-unknown"), "missing unknown requests note: {:?}", r.texts());
+    let r = run_client("right-info-open", "1400x900", Some("s1"), Some(script), "2.8");
+    for key in ["copy-session-id", "context-window", "context-breakdown", "context-usage", "details-tab-subagents"] {
+        assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
+    }
     let texts = r.texts();
-    for expected in [
-        "copilot/gpt-6-luna (session)",
-        "3 on · 1 off",
-        "2 (1 running, 1 failed)",
-        "50%",
-        "$0.28",
-    ] {
+    for expected in ["of 200K tokens · 50% used", "copilot/gpt-6-luna", "$0.28"] {
         assert!(texts.contains(&expected), "missing {expected:?} in {texts:?}");
     }
-    assert!(texts.iter().any(|t| t.contains("1 request reported no usage")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("Usage since ")), "{texts:?}");
 }
 
 #[test]

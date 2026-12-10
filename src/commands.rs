@@ -412,7 +412,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "layout.move_up" => crate::layout::move_dir(s, crate::layout::Dir::Up),
         "layout.move_down" => crate::layout::move_dir(s, crate::layout::Dir::Down),
         "layout.group_menu" => s.group_menu = Some(s.layout.focus_id()),
-        "sidebar.right.toggle" => s.right_open = !s.right_open,
+        "sidebar.right.toggle" => app::set_details_open(s, !s.right_open),
         "notifications.open" => s.notifications_open = !s.notifications_open,
         "notifications.mark_all_read" => {
             let ids: Vec<String> = s.model.unread.iter().cloned().collect();
@@ -449,7 +449,11 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         },
         "session.copy_id" => if let Some(id) = sel { tx.copy(id) },
         "session.resources" => crate::resources::open(s, crate::resources::Kind::All),
-        "session.subagents" => crate::resources::open(s, crate::resources::Kind::Subagents),
+        "session.subagents" => if s.phone_layout.get() {
+            crate::resources::open(s, crate::resources::Kind::Subagents);
+        } else {
+            app::open_details(s, true);
+        },
         "session.btw" => s.notice = Some("Usage: /btw your question".into()),
         "automations.open" => crate::automations::open(s),
         "session.interrupt" => app::interrupt(s),

@@ -856,7 +856,7 @@ fn set(s: &mut State, id: &str, value: &str) {
     match id {
         "appearance.theme" => s.dark = match value { "dark" => Some(true), "light" => Some(false), _ => None },
         "appearance.sidebar" => s.left_open = value == "full",
-        "appearance.details" => s.right_open = value == "on",
+        "appearance.details" => app::set_details_open(s, value == "on"),
         "appearance.show_archived" => { s.show_archived = value == "on"; s.model.bump(); }
         "appearance.show_automation_runs" => { s.show_automation_runs = value == "on"; s.model.bump(); }
         "notifications.sound" => { s.voice.notification_sounds = Some(value == "on"); }
