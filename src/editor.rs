@@ -6,12 +6,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
-use rune::{El, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
-use rune_kit::{CodeEditor, FindBar, Kit, Markdown, ScrollBar};
+use rune::{El, Player, PlayerState, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
+use rune_kit::{CodeEditor, FindBar, Kit, Markdown, ScrollBar, Slider};
 use serde_json::{Value, json};
 
 use crate::app::State;
-use crate::layout::{FileDoc, FileInfo, FileRef, ImageDoc, Tab};
+use crate::layout::{FileDoc, FileInfo, FileRef, ImageDoc, Tab, VideoDoc};
 use crate::net;
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META, MONO};
@@ -73,13 +73,23 @@ pub fn is_image(path: &str) -> bool {
     matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg")
 }
 
+/// Containers Rune's native (AVPlayer/Media Foundation) and web video backends open: a file tab plays them.
+pub fn is_video(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "webm")
+}
+
+/// A failed player (an unsupported platform, such as iOS, or a clip Core could not serve) falls back to
+/// the same info card as other binaries.
+pub fn video_failed(state: &PlayerState) -> bool { matches!(state, PlayerState::Failed(_)) }
+
 /// The MIME type a file's extension names, for the image header and the info card.
 pub fn mime_for(path: &str) -> Option<String> {
     let ext = path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
     Some(match ext.as_str() {
         "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp",
         "bmp" => "image/bmp", "ico" => "image/x-icon", "svg" => "image/svg+xml", "mp4" => "video/mp4",
-        "webm" => "video/webm", "mov" => "video/quicktime", "pdf" => "application/pdf",
+        "m4v" => "video/x-m4v", "webm" => "video/webm", "mov" => "video/quicktime", "pdf" => "application/pdf",
         "rs" => "text/plain", "md" => "text/markdown", "json" => "application/json", "toml" => "text/plain",
         _ => return None,
     }.to_owned())
@@ -127,6 +137,22 @@ pub fn image_caption(doc: &ImageDoc) -> String {
         (None, Some(s)) => s,
         (None, None) => String::new(),
     }
+}
+
+/// A clip position as `m:ss` or `h:mm:ss`.
+pub fn format_time(seconds: f64) -> String {
+    let total = seconds.max(0.0).round() as u64;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+/// The video header's facts: resolution and duration once the player knows them, plus the file size.
+pub fn video_caption(doc: &VideoDoc) -> String {
+    let mut parts = Vec::new();
+    if let Some((w, h)) = doc.player.natural_size() { parts.push(format!("{w} × {h}")); }
+    if let Some(d) = doc.player.duration() { parts.push(format_time(d)); }
+    if let Some(size) = doc.info.size { parts.push(format_bytes(size)); }
+    parts.join(" · ")
 }
 
 /// Rune-kit's highlighter name for a path's extension.
@@ -257,16 +283,56 @@ fn file_query(buf: &FileBuf) -> String {
     q
 }
 
+/// The raw file route for `file`, resolved through its worktree's session when one exists.
+fn raw_query(file: &FileRef, session: Option<String>) -> String {
+    let mut q = format!("/api/project/{}/file/raw?path={}", crate::panes::encode(&file.project), crate::panes::encode(&file.path));
+    if let Some(sid) = session { q.push_str(&format!("&session={sid}")); }
+    q
+}
+
 /// File images may be larger than timeline attachments; stream up to this and report anything bigger.
 const IMAGE_FILE_LIMIT: usize = 64 * 1024 * 1024;
 
 enum PendingImage { Bytes(Vec<u8>), TooLarge }
 
+/// A video's text-route 415 or OK answer gives its size and MIME, then the player opens the raw URL.
+pub fn load_video(s: &mut State, file: FileRef, generation: u64) {
+    let key = file.id();
+    let mut q = format!("/api/project/{}/file?path={}", crate::panes::encode(&file.project), crate::panes::encode(&file.path));
+    if let Some(sid) = session_for_root(s, &file.project, &file.root) { q.push_str(&format!("&session={sid}")); }
+    net::send_detailed(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
+        if crate::layout_store::generation(s) != generation
+            || !s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::File(file.clone()))) { return; }
+        let info = match &r {
+            Err(e) if not_text(e) => file_info(e),
+            _ => FileInfo { mime: mime_for(&file.path), size: None, reason: "binary".into() },
+        };
+        let raw = raw_query(&file, session_for_root(s, &file.project, &file.root));
+        let (url, headers) = match net::media_url(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                s.notice = Some(format!("Could not open the video: {e}"));
+                s.docs.files.insert(key, FileDoc::Info(info));
+                s.model.bump();
+                return;
+            }
+        };
+        let player = if headers.is_empty() {
+            Player::url(url)
+        } else {
+            headers.iter().fold(Player::request(url), |r, (name, value)| r.header(name.clone(), value.clone())).video()
+        };
+        player.preload();
+        let last_state = player.state();
+        s.docs.files.insert(key, FileDoc::Video(VideoDoc { player, info, muted: true, last_state, last_tick: 0.0 }));
+        s.model.bump();
+    });
+}
+
 /// Read a workspace image from Core's raw file route and decode it through Rune's `ImageCache`.
 pub fn load_image(s: &mut State, file: FileRef, generation: u64) {
     let key = file.id();
-    let mut q = format!("/api/project/{}/file/raw?path={}", crate::panes::encode(&file.project), crate::panes::encode(&file.path));
-    if let Some(sid) = session_for_root(s, &file.project, &file.root) { q.push_str(&format!("&session={sid}")); }
+    let q = raw_query(&file, session_for_root(s, &file.project, &file.root));
     let mime = mime_for(&file.path);
     let pending = Arc::new(Mutex::new(PendingImage::Bytes(Vec::new())));
     let p = pending.clone();
@@ -480,6 +546,71 @@ fn info_view(file: &FileRef, info: &FileInfo, t: &Tokens) -> El {
     col().key("file-info-wrap").w_full().h_full().items_center().justify_center().padding(24.0).child(card)
 }
 
+/// The in-app video player: header facts, a fit-to-tab picture with neutral letterboxing, and transport
+/// controls. No autoplay: the first frame is preloaded and paused.
+fn video_view(file: &FileRef, doc: &VideoDoc, k: &Kit, t: &Tokens) -> El {
+    let caption = video_caption(doc);
+    let head = row().key("video-head").w_full().min_h(36.0).px(12.0).gap(8.0).center_y().fill(t.sidebar)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(text(file.path.clone()).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0).key("video-name"))
+        .child(text(caption).font(META).color(t.muted).key("video-caption"));
+    let duration = doc.player.duration().unwrap_or(0.0);
+    let current = doc.player.time().clamp(0.0, duration.max(0.0));
+    let playing = doc.player.is_playing();
+    let control = |key: &'static str, label: String, enabled: bool| {
+        el().key(key).h(26.0).px(10.0).radius(3.0).center().opacity(if enabled { 1.0 } else { 0.5 })
+            .hover_fill(if enabled { t.hover } else { rune::Color::TRANSPARENT }).role("button").label(label.clone())
+            .child(text(label).font(META).color(t.text))
+    };
+    let id = file.id();
+    let play_id = id.clone();
+    let play = control("video-play", if playing { "Pause".into() } else { "Play".into() }, true)
+        .on_press(move |s: &mut State| {
+            if let Some(FileDoc::Video(d)) = s.docs.files.get(&play_id) {
+                if d.player.is_playing() { d.player.pause(); } else { d.player.play(); }
+                s.model.bump();
+            }
+        });
+    let seek_id = id.clone();
+    let seek = Slider::new(format!("video-seek:{id}"), current as f32).range(0.0..=duration.max(0.001) as f32)
+        .knobless().fill().keyboard_step(5.0).label("Seek").hide_label()
+        .value_text(format!("{} of {}", format_time(current), format_time(duration)))
+        .on_change(move |s: &mut State, v: f32, done: bool| {
+            if let Some(FileDoc::Video(d)) = s.docs.files.get(&seek_id) {
+                if done { d.player.seek(v as f64); } else { d.player.seek_fast(v as f64); }
+            }
+            s.model.bump();
+        })
+        .build(k);
+    let mute_id = id.clone();
+    let mute = control("video-mute", if doc.muted { "Unmute".into() } else { "Mute".into() }, true)
+        .on_press(move |s: &mut State| {
+            if let Some(FileDoc::Video(d)) = s.docs.files.get_mut(&mute_id) {
+                d.muted = !d.muted;
+                d.player.set_muted(d.muted);
+                s.model.bump();
+            }
+        });
+    let controls = row().key("video-controls").w_full().h(44.0).px(10.0).gap(10.0).center_y()
+        .fill(t.sidebar).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+        .child(play)
+        .child(text(format_time(current)).font(META).color(t.muted).key("video-time"))
+        .child(el().grow(1.0).shrink().min_w(0.0).child(seek))
+        .child(text(format_time(duration)).font(META).color(t.muted).key("video-duration"))
+        .child(mute);
+    col().key("video-view").w_full().grow(1.0).min_h(0.0)
+        .child(head)
+        .child(row().key("video-stage").grow(1.0).w_full().min_h(0.0).fill(t.canvas).items_center().justify_center().focusable(true).label("Video player")
+            .on_press_tx(|_: &mut State, tx: &mut Tx| tx.focus("video-stage", true))
+            .on_key(|s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| {
+                let space = matches!(&ev.key, rune::Key::Text(t) if t == " ") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift;
+                space && toggle_active_video(s)
+            })
+            .child(el().key("video-surface").w_full().h_full().video(&doc.player, rune::SurfaceFit::Fit)
+                .on_press_tx(|_: &mut State, tx: &mut Tx| tx.focus("video-stage", true))))
+        .child(controls)
+}
+
 /// The image viewer: a filename/dimensions/size line over the image, centered and fit to the tab.
 fn image_view(file: &FileRef, doc: &ImageDoc, t: &Tokens) -> El {
     let caption = image_caption(doc);
@@ -502,6 +633,35 @@ fn image_view(file: &FileRef, doc: &ImageDoc, t: &Tokens) -> El {
     col().key("image-view").w_full().h_full().child(head).child(body)
 }
 
+/// The video tab's Space key: play or pause, unless the player cannot play on this platform.
+pub fn toggle_active_video(s: &mut State) -> bool {
+    let Some(Tab::File(file)) = s.layout.focused().active_tab().cloned() else { return false };
+    let Some(FileDoc::Video(doc)) = s.docs.files.get(&file.id()) else { return false };
+    if video_failed(&doc.player.state()) { return false; }
+    if doc.player.is_playing() { doc.player.pause(); } else { doc.player.play(); }
+    s.model.bump();
+    true
+}
+
+/// Wake the view while a visible video is loading, playing or seeking, so its clock and controls follow.
+pub fn poll_videos(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    let ids: Vec<String> = s.layout.groups.iter().filter_map(|g| match g.active_tab() {
+        Some(Tab::File(f)) => Some(f.id()), _ => None,
+    }).collect();
+    let (mut dirty, mut ticking) = (false, false);
+    for id in ids {
+        let Some(FileDoc::Video(doc)) = s.docs.files.get_mut(&id) else { continue };
+        let state = doc.player.state();
+        if state != doc.last_state { doc.last_state = state.clone(); dirty = true; }
+        if matches!(state, PlayerState::Loading | PlayerState::Playing) || doc.player.is_seeking() {
+            ticking = true;
+            if clock - doc.last_tick >= 0.2 { doc.last_tick = clock; dirty = true; }
+        }
+    }
+    if ticking { tx.wake_after(std::time::Duration::from_millis(200)); }
+    dirty
+}
+
 pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
     let path = &file.path;
     let id = file.id();
@@ -509,6 +669,8 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
         return match s.docs.files.get(&id) {
             Some(FileDoc::Info(info)) => info_view(file, info, t),
             Some(FileDoc::Image(doc)) => image_view(file, doc, t),
+            Some(FileDoc::Video(doc)) if video_failed(&doc.player.state()) => info_view(file, &doc.info, t),
+            Some(FileDoc::Video(doc)) => video_view(file, doc, k, t),
             Some(FileDoc::Error(e)) => col().grow(1.0).w_full().padding(16.0).child(text(e.clone()).font(BASE).color(t.error).wrap()),
             _ => col().grow(1.0).w_full().padding(16.0).child(text("Loading…").font(BASE).color(t.muted)),
         };
@@ -688,6 +850,18 @@ mod tests {
         }
         assert_eq!(mime_for("a.PNG").as_deref(), Some("image/png"));
         assert_eq!(mime_for("clip.webm").as_deref(), Some("video/webm"));
+    }
+
+    #[test]
+    fn video_extensions_open_the_player_and_failed_players_fall_back_to_the_info_card() {
+        for path in ["a.mp4", "b.M4V", "c.mov", "d.webm"] { assert!(is_video(path), "{path} plays in the tab"); }
+        for path in ["main.rs", "image.png", "notes.md", "clip.avi", "noext"] { assert!(!is_video(path), "{path} is not a video tab"); }
+        assert!(!video_failed(&PlayerState::Loading));
+        assert!(!video_failed(&PlayerState::Ready));
+        assert!(video_failed(&PlayerState::Failed("unsupported platform".into())));
+        assert_eq!(format_time(0.0), "0:00");
+        assert_eq!(format_time(65.0), "1:05");
+        assert_eq!(format_time(3661.0), "1:01:01");
     }
 
     #[test]

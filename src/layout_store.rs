@@ -162,6 +162,10 @@ fn reconcile(s: &mut State, project: &str, generation: u64) {
     for file in files {
         let key = file.id();
         if s.editor.bufs.get(&key).is_some_and(|b| b.dirty()) { continue; }
+        if crate::editor::is_video(&file.path) {
+            crate::editor::load_video(s, file, generation);
+            continue;
+        }
         if crate::editor::is_image(&file.path) {
             s.docs.files.insert(key, crate::layout::FileDoc::Image(crate::layout::ImageDoc {
                 image: None, mime: crate::editor::mime_for(&file.path), size: None, error: None,

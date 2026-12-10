@@ -14,8 +14,11 @@ const FILES: &str = r#"{"path":"","entries":[
     {"name":"long.txt","kind":"file"},
     {"name":"hero.svg","kind":"file"},
     {"name":"binary.bin","kind":"file"},
-    {"name":"big.txt","kind":"file"}
+    {"name":"big.txt","kind":"file"},
+    {"name":"clip.mp4","kind":"file"},
+    {"name":"broken.mp4","kind":"file"}
 ]}"#;
+const CLIP: &[u8] = include_bytes!("../assets/fixtures/rgbw.mp4");
 const SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2b6cff"/><stop offset="1" stop-color="#f2a65a"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><circle cx="470" cy="120" r="64" fill="#ffffff" fill-opacity="0.35"/><rect x="48" y="250" width="320" height="18" rx="9" fill="#ffffff" fill-opacity="0.55"/></svg>"##;
 const GIT: &str = r#"{"worktree":"/tmp/nexus-rune-file-views","branch":"main","changes":[
     {"path":"src/ui/button.tsx","status":"M ","staged":true,"unstaged":false,"added":4,"removed":2},
@@ -62,12 +65,21 @@ fn body(path: &str, log: &Log) -> Response {
             log.lock().unwrap().push("RAW hero.svg".into());
             Response::ok("image/svg+xml", SVG.to_vec())
         }
+        "/api/project/p1/file/raw" if query.contains("clip.mp4") => {
+            log.lock().unwrap().push("RAW clip.mp4".into());
+            Response::ok("video/mp4", CLIP.to_vec())
+        }
+        "/api/project/p1/file/raw" if query.contains("broken.mp4") => Response::ok("video/mp4", b"not a movie".to_vec()),
         "/api/project/p1/file" if query.contains("short.txt") => json(&text_file("fn main() {\n    println!(\"hi\");\n}\n")),
         "/api/project/p1/file" if query.contains("long.txt") => json(&long_file()),
         "/api/project/p1/file" if query.contains("binary.bin") => Response::status(415,
             r#"{"error":"file is binary","code":"not_text","mime":"application/octet-stream","size":2048,"reason":"binary"}"#),
         "/api/project/p1/file" if query.contains("big.txt") => Response::status(415,
             r#"{"error":"file exceeds 1048576 bytes","code":"not_text","mime":"text/plain","size":2097152,"reason":"too_large"}"#),
+        "/api/project/p1/file" if query.contains("clip.mp4") => Response::status(415, &format!(
+            r#"{{"error":"file is binary","code":"not_text","mime":"video/mp4","size":{},"reason":"binary"}}"#, CLIP.len())),
+        "/api/project/p1/file" if query.contains("broken.mp4") => Response::status(415,
+            r#"{"error":"file is binary","code":"not_text","mime":"video/mp4","size":11,"reason":"binary"}"#),
         _ => Response::status(404, ""),
     }
 }
@@ -93,15 +105,31 @@ fn answer(mut stream: TcpStream, log: Log) {
     let raw = String::from_utf8_lossy(&data);
     let path = raw.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
     log.lock().unwrap().push(path.to_owned());
+    if path.contains("/file/raw") && raw.to_ascii_lowercase().contains("authorization: bearer test-token") {
+        log.lock().unwrap().push("AUTH raw".into());
+    }
     if path.starts_with("/api/event") {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"fv\"}\n\n");
         for _ in 0..60 { thread::sleep(std::time::Duration::from_millis(100)); if stream.write_all(b": keepalive\n\n").is_err() { break; } }
         return;
     }
-    let r = body(path, &log);
-    let reason = match r.status { 200 => "OK", 415 => "Unsupported Media Type", _ => "Not Found" };
-    let _ = write!(stream, "HTTP/1.1 {} {reason}\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        r.status, r.content_type, r.body.len());
+    let mut r = body(path, &log);
+    let mut extra = String::new();
+    if let Some(spec) = raw.lines().find_map(|l| l.strip_prefix("range:").or_else(|| l.strip_prefix("Range:"))) {
+        if let Some((a, b)) = spec.trim().strip_prefix("bytes=").and_then(|v| v.split_once('-')) {
+            let start = a.trim().parse::<usize>().unwrap_or(0).min(r.body.len());
+            let end = b.trim().parse::<usize>().unwrap_or(r.body.len().saturating_sub(1)).min(r.body.len().saturating_sub(1));
+            if start <= end {
+                let total = r.body.len();
+                r.body = r.body[start..=end].to_vec();
+                r.status = 206;
+                extra = format!("content-range: bytes {start}-{end}/{total}\r\n");
+            }
+        }
+    }
+    let reason = match r.status { 200 => "OK", 206 => "Partial Content", 415 => "Unsupported Media Type", _ => "Not Found" };
+    let _ = write!(stream, "HTTP/1.1 {} {reason}\r\ncontent-type: {}\r\ncontent-length: {}\r\n{}connection: close\r\n\r\n",
+        r.status, r.content_type, r.body.len(), extra);
     let _ = stream.write_all(&r.body);
 }
 
@@ -119,7 +147,7 @@ fn run(name: &str, script: &str, at: &str) -> (Vec<serde_json::Value>, Vec<Strin
     let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
         .args(["--realtime", "--at", at, "--size", "1440x900", "--theme", "light", "--snap"]).arg(&snap)
         .arg("--tree").arg(&tree).arg("--script").arg(&script_file)
-        .env("NEXUS_URL", &url).env("NEXUS_RUNE_SESSION", "s1").env("NEXUS10_HOME", &dir)
+        .env("NEXUS_URL", &url).env("NEXUS_TOKEN", "test-token").env("NEXUS_RUNE_SESSION", "s1").env("NEXUS10_HOME", &dir)
         .output().expect("run the Rune binary");
     assert!(out.status.success(), "client exited: {:?}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
     if let Ok(keep) = std::env::var("NEXUS_RUNE_SNAP_DIR") {
@@ -172,6 +200,32 @@ fn binary_and_oversized_files_show_the_shared_info_card() {
     let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"big.txt"}]"#;
     let (els, _) = run("too-large", script, "3.2");
     assert!(texts(&els).contains(&"File too large for the editor (max 1 MiB)"), "{:?}", texts(&els));
+}
+
+#[test]
+fn a_video_file_opens_the_player_from_the_raw_route_and_a_broken_clip_falls_back() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"clip.mp4"}]"#;
+    let (els, reqs) = run("video", script, "7.0");
+    assert!(reqs.iter().any(|r| r.starts_with("/api/project/p1/file/raw?path=clip.mp4")), "{reqs:?}");
+    assert!(reqs.iter().any(|r| r == "AUTH raw"), "native media requests carry Core's token as a header: {reqs:?}");
+    let t = texts(&els);
+    assert!(has(&els, "video-surface"), "the player is built over the raw URL: {t:?}");
+    assert!(has(&els, "video-controls"), "the transport controls are drawn");
+    assert!(has(&els, "video-play") && has(&els, "video-mute"), "play and mute");
+    assert!(els.iter().any(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("video-seek:"))), "the seek bar");
+    assert!(t.iter().any(|s| s.contains("64 × 36")), "resolution in the header: {t:?}");
+
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"broken.mp4"}]"#;
+    let (els, _) = run("video-broken", script, "7.0");
+    assert!(has(&els, "file-info") && texts(&els).contains(&"Binary file"), "{:?}", texts(&els));
+}
+
+#[test]
+fn space_toggles_the_video_when_the_file_tab_has_no_focused_control() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"clip.mp4"},{"t":4.5,"type":"tap","key":"video-stage"},{"t":5.0,"type":"key","name":" "}]"#;
+    let (els, _) = run("video-space", script, "5.5");
+    let t = texts(&els);
+    assert!(t.contains(&"Pause"), "Space starts playback: {t:?}");
 }
 
 #[test]

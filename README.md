@@ -40,9 +40,12 @@ The Files pane opens a file tab for any workspace file. The tab is decided by ex
   filename, pixel dimensions and file size above them.
 - **Text** is editable over `rune-kit`'s `CodeEditor`; the editor fills the tab (gutter, text background and click
   target included) and scrolls for long files.
+- **Video** (`mp4`, `m4v`, `mov`, `webm`) plays in the tab through Rune's `Player` and Core's raw file route:
+  contain-fit with neutral letterboxing, a header with filename, resolution, duration and size, and play/pause,
+  seek and mute controls. There is no autoplay; Space toggles playback while the video stage has focus. A player
+  that cannot load (an unsupported platform such as iOS, or a broken clip) falls back to the info card below.
 - **Anything else**, or a text file Core answers `415 not_text`, shows the file info card: filename, MIME type,
-  size, "Binary file" or "File too large for the editor (max 1 MiB)", and "Open in default app". Video files use
-  the same card; Rune has no video playback surface.
+  size, "Binary file" or "File too large for the editor (max 1 MiB)", and "Open in default app".
 
 The Git pane has VS Code's two sections, "Staged Changes" and "Changes" (unstaged and untracked), each with a
 count and a collapsible nested folder tree. Single-child folder chains are compacted into one row, folders come

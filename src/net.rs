@@ -382,6 +382,14 @@ mod imp {
         });
     }
 
+    /// A media URL the platform player can open, with Core's auth as request headers (never in the URL).
+    pub fn media_url(path: &str) -> Result<(String, Vec<(String, String)>), String> {
+        let d = daemon()?;
+        let mut headers = Vec::new();
+        if let Some(token) = d.token.filter(|t| !t.is_empty()) { headers.push(("authorization".to_owned(), format!("Bearer {token}"))); }
+        Ok((format!("{}{}", d.url, path), headers))
+    }
+
     pub fn call<S: 'static>(h: &AppHandle<S>, method: &'static str, path: String, body: Option<Value>, done: Done<S>) {
         call_keyed(h, method, path, body, None, done)
     }
@@ -710,6 +718,14 @@ mod imp {
         });
     }
 
+    /// A media URL the browser can play. It is same-origin through the host proxy, which adds Core's token;
+    /// HTML media elements cannot send custom headers, so none are returned.
+    pub fn media_url(path: &str) -> Result<(String, Vec<(String, String)>), String> {
+        let base = WEB_BASE.lock().ok().and_then(|b| b.clone()).or_else(web_origin)
+            .ok_or_else(|| "no browser origin for video".to_owned())?;
+        Ok((format!("{base}{path}"), Vec::new()))
+    }
+
     /// The page's own WebSocket URL (or the PWA Connect address); the host proxies `/api/*` and adds Core's token.
     pub fn socket_url(path: &str) -> Result<String, String> {
         let win = web_sys::window().ok_or("no window")?;
@@ -938,7 +954,7 @@ mod imp {
     }
 }
 
-pub use imp::{after, call, call_bytes, call_detailed_plain, call_keyed, call_raw, call_raw_detailed, open_post_stream, open_stream, socket_url, start_sync};
+pub use imp::{after, call, call_bytes, call_detailed_plain, call_keyed, call_raw, call_raw_detailed, media_url, open_post_stream, open_stream, socket_url, start_sync};
 
 /// What a long-lived GET (a terminal's SSE stream) reports: opened, a chunk of its body, ended (with why).
 pub enum StreamMsg {
