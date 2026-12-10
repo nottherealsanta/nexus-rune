@@ -65,6 +65,16 @@ pub fn shell_bottom_inset(page: Page, keyboard: f32, safe_bottom: f32) -> f32 {
     if keyboard > 0.0 { keyboard } else { safe_bottom }
 }
 
+/// The iOS form accessory bar (previous/next/✓) sits above the software keyboard but outside the visual viewport
+/// Rune measures on a home-screen PWA. Native iOS and desktop browsers have no such bar.
+pub const IOS_INPUT_ACCESSORY: f32 = 44.0;
+
+/// The keyboard inset the phone shell pads with. A standalone iOS PWA needs the accessory bar added; every other
+/// case uses the measured keyboard height unchanged.
+pub fn keyboard_inset(measured: f32, ios_standalone: bool) -> f32 {
+    if measured > 0.0 && ios_standalone { measured + IOS_INPUT_ACCESSORY } else { measured }
+}
+
 /// A rightward drag from the left edge goes back: far enough and mostly horizontal.
 pub fn swipe_back(dx: f32, dy: f32) -> bool { dx > 56.0 && dx > dy.abs() * 1.6 }
 
@@ -507,6 +517,10 @@ pub struct Phone {
     /// The Connect/pairing screen and Web Push's state.
     pub connect: crate::phone_connect::Connect,
     pub push: crate::phone_push::Push,
+    /// Web only: the software keyboard's height above the layout viewport, and whether this page is an installed
+    /// iOS home-screen app (`web_shell` keeps both current from `visualViewport`).
+    pub web_keyboard: f32,
+    pub ios_standalone: bool,
 }
 
 /// Open a session full screen above the Sessions tab.
@@ -849,6 +863,15 @@ mod tests {
         assert!(!tab_bar_visible(Page::Conversation));
         assert_eq!(shell_bottom_inset(Page::Conversation, 0.0, 34.0), 34.0);
         assert_eq!(shell_bottom_inset(Page::Conversation, 291.0, 34.0), 291.0);
+    }
+
+    #[test]
+    fn a_standalone_ios_keyboard_adds_the_form_accessory_bar() {
+        assert_eq!(keyboard_inset(291.0, true), 335.0);
+        assert_eq!(keyboard_inset(291.0, false), 291.0);
+        // No keyboard: nothing to lift the composer over, so no accessory bar either.
+        assert_eq!(keyboard_inset(0.0, true), 0.0);
+        assert_eq!(keyboard_inset(0.0, false), 0.0);
     }
 
     #[test]

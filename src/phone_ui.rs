@@ -48,11 +48,20 @@ fn s_tab() -> TextStyle { scaled(TAB) }
 fn wt(mut s: TextStyle, weight: f32) -> TextStyle { s.weight = weight; scaled(s) }
 fn sz(mut s: TextStyle, size: f32) -> TextStyle { s.size = size; scaled(s) }
 
+/// The keyboard inset the phone shell pads with. Rune's web host leaves `Cx::keyboard_inset` at zero (it shifts the
+/// canvas instead), so the web client measures the visual viewport in `web_shell`; native keeps the host's value.
+fn phone_keyboard(s: &State, cx: &Cx<State>) -> f32 {
+    #[cfg(target_arch = "wasm32")]
+    { let _ = cx; phone::keyboard_inset(s.phone.web_keyboard, s.phone.ios_standalone) }
+    #[cfg(not(target_arch = "wasm32"))]
+    { let _ = s; cx.keyboard_inset() }
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     let k = kit(dark);
     let t = tokens(dark);
     let [top, right, bottom, left] = cx.safe_area();
-    let keyboard = cx.keyboard_inset();
+    let keyboard = phone_keyboard(s, cx);
     let (w, _) = cx.window_size();
     if s.phone.connect.open {
         let connect = crate::phone_connect::view(s, t, top, bottom + keyboard);
@@ -488,8 +497,10 @@ fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         (None, None) => s.project.as_ref().and_then(|p| m.projects.get(p)).map(|p| p.name.clone()).unwrap_or_default(),
     };
     let mut sub = row().w_full().h(18.0).gap(6.0).center_y();
-    if !proj.is_empty() { sub = sub.child(text(proj).font(s_note()).color(t.muted).truncate().shrink().min_w(0.0).key("project")).child(text("·").font(s_note()).color(t.muted)); }
+    let has_proj = !proj.is_empty();
+    if has_proj { sub = sub.child(text(proj).font(s_note()).color(t.muted).truncate().shrink().min_w(0.0).key("project")); }
     if ses.is_some() {
+        if has_proj { sub = sub.child(text("·").font(s_note()).color(t.muted)); }
         match tone {
             Tone::Warning => sub = sub.child(text("◆").font(s_note()).color(t.warning)),
             Tone::Info => sub = sub.child(Spinner::new().size(10.0).color(t.info).build(k)),
@@ -1088,5 +1099,30 @@ mod phone_popup_overlay_tests {
             }
         }
         assert!(seen_mid, "no frame showed the phone popup mid-slide inside the composer edge; start {start_y}, end {:?}", list(&rt).rect);
+    }
+}
+
+#[cfg(test)]
+mod phone_header_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_new_session_subtitle_has_no_dangling_separator() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+            "sessions": [], "running": [], "approvals": [], "questions": []
+        }));
+        state.project = Some("p".into());
+        state.phone.page = Page::Conversation;
+        let mut rt = rune::Runtime::new(state, |s, cx| view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let els = rt.elements();
+        let project = els.iter().find(|e| e.key.as_deref() == Some("project")).expect("project label");
+        assert_eq!(project.text.as_deref(), Some("nexus"));
+        assert!(!els.iter().any(|e| e.text.as_deref() == Some("·")), "a new session's subtitle has a dangling separator");
     }
 }
