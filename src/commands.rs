@@ -531,7 +531,11 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "app.open_inspector" | "session.open_inspector" | "tool.open_inspector" => crate::inspector::open(s, sel, tx),
         "app.onboarding" | "onboarding.back" => { crate::onboarding::command(s, id, tx); }
         "app.usage" => app::load_usage(s),
-        "voice.dictate" => app::dictate(s),
+        "voice.dictate" => {
+            let starting = s.voice.recording.is_none() && s.voice.dictation == crate::voice::DictationPhase::Idle && !s.voice.busy;
+            app::dictate(s);
+            if starting { tx.focus("composer", true); }
+        }
         "voice.download_stt" => crate::voice::ask_download(s, "stt"),
         "voice.remove_stt" => crate::voice::ask_remove(s, "stt"),
         "voice.download_tts" => crate::voice::ask_download(s, "tts"),

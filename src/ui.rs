@@ -3339,6 +3339,21 @@ mod tests {
     }
 
     #[test]
+    fn live_dictation_focuses_the_composer() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (900.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let state = State::new(app.handle());
+        let render = |s: &State, _: &mut rune::Cx<State>| col().w(900.0).h(600.0).child(composer(s, None, &crate::theme::tokens(false), false));
+        let mut rt = rune::Runtime::new(state, render, (900.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.update(|s, tx| {
+            crate::compose::start_test_listening(s);
+            crate::compose::poll_dictation_fx(s, 0.0, tx);
+        });
+        rt.frame(0.1);
+        assert!(rt.state.draft.focused, "the composer receives focus when capture starts");
+    }
+
+    #[test]
     fn a_finished_dictation_draws_the_transcript_once_and_it_can_be_deleted() {
         let app = rune::App::new(rune::AppSpec::new("Test", (900.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let mut state = State::new(app.handle());

@@ -16,6 +16,14 @@ use crate::net::{self, SyncMsg};
 
 pub use crate::ui::view;
 
+fn root_turn_finished(event: &Value, owner: Option<&str>, root: Option<&str>) -> bool {
+    event.get("type").and_then(Value::as_str) == Some("session.status")
+        && owner.is_some() && owner == root
+        && event.pointer("/data/turn_id").and_then(Value::as_str).is_some()
+        && (event.pointer("/data/status").and_then(Value::as_str) == Some("idle")
+            || event.pointer("/data/turn_finished").and_then(Value::as_bool) == Some(true))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LeftTab { Sessions, Files, Git }
 
@@ -735,7 +743,12 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
         }
         SyncMsg::Snapshot(v) => {
             let first = s.model.generation.is_none();
+            let previously_archived: std::collections::HashSet<String> = s.model.sessions.values()
+                .filter(|session| session.archived).map(|session| session.id.clone()).collect();
             s.model.apply_snapshot(&v);
+            let newly_archived = s.model.sessions.values().filter(|session| session.archived && !previously_archived.contains(&session.id))
+                .map(|session| session.id.clone()).collect();
+            crate::layout::close_archived_sessions(s, &newly_archived);
             // The snapshot is the truth: a local row it does not confirm may be lost.
             crate::compose::clear_pending_rows(s);
             // A headless screenshot wants the row back after the snapshot it just cleared.
@@ -766,7 +779,8 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
             let owner = v.get("session_id").and_then(Value::as_str);
             let root = owner.filter(|_| matches!(ty, "session.status" | "turn.recovered" | "session.created" | "session.updated" | "session.deleted" | "project.deleted"))
                 .map(|id| s.model.root_of(id).to_owned());
-            let was_busy = root.as_deref().is_some_and(|id| s.model.busy(id));
+            let root_finished = owner.is_some_and(|id| s.model.sessions.contains_key(id))
+                && root_turn_finished(&v, owner, root.as_deref());
             let applied = s.model.apply(&v);
             crate::inspector::invalidate_on_event(s, &v);
             if let Applied::Resync(why) = &applied {
@@ -774,11 +788,15 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
                 s.alerts.resynced(why);
             }
             if matches!(applied, Applied::Applied) {
+                if ty == "session.archived" {
+                    let ids = v.pointer("/data/sessions").and_then(Value::as_array).into_iter().flatten()
+                        .filter_map(Value::as_str).map(str::to_owned).collect();
+                    crate::layout::close_archived_sessions(s, &ids);
+                }
                 // Core's own event replaces the local row it confirms (FIFO per session and kind).
                 crate::compose::settle_pending_row(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
                 crate::alerts::settle_pending(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
-                let now_busy = root.as_deref().is_some_and(|id| s.model.busy(id));
-                let cue = crate::voice::event_cue(ty, owner.is_some(), was_busy, now_busy, s.is_phone());
+                let cue = crate::voice::event_cue(ty, owner.is_some(), root_finished, s.is_phone());
                 if let Some(cue) = cue {
                     if s.voice.notification_sounds.unwrap_or(true) { crate::voice::play_cue(cue); }
                     match (ty, cue) {
@@ -1629,6 +1647,15 @@ mod tests {
         assert_eq!(s.images[0].data_url, "data:image/png;base64,AA==");
         assert_eq!(s.pastes.len(), 1);
         assert_eq!(s.pastes[0].marker, "[Pasted ~2 tokens]");
+    }
+
+    #[test]
+    fn root_completion_ignores_children_and_synthetic_idle() {
+        let event = json!({"type":"session.status", "data":{"status":"idle", "turn_id":"t"}});
+        assert!(!root_turn_finished(&event, Some("child"), Some("root")));
+        assert!(root_turn_finished(&event, Some("root"), Some("root")));
+        assert!(!root_turn_finished(&json!({"type":"session.status", "data":{"status":"idle"}}), Some("root"), Some("root")));
+        assert!(root_turn_finished(&json!({"type":"session.status", "data":{"status":"busy", "turn_id":"t", "turn_finished":true}}), Some("root"), Some("root")));
     }
 
     #[test]
