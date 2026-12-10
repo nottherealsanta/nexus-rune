@@ -469,7 +469,7 @@ async function optimize(url, decide) {
   } catch (_) { return url; }
 }")]
 extern "C" {
-    async fn optimize_attachment(url: String, decide: &js_sys::Function) -> wasm_bindgen::JsValue;
+    fn optimize_attachment(url: String, decide: &js_sys::Function) -> js_sys::Promise;
     fn await_attachments(urls: &js_sys::Array) -> js_sys::Promise;
 }
 
@@ -591,19 +591,21 @@ fn add_image(s: &mut State, _name: String, mime: &str, bytes: &[u8]) {
     {
         let image = s.images.last().unwrap();
         let (id, original, handle) = (image.id.clone(), image.data_url.clone(), s.handle.clone());
-        wasm_bindgen_futures::spawn_local(async move {
-            use wasm_bindgen::JsCast;
-            let decide = wasm_bindgen::closure::Closure::<dyn Fn(u32, u32, u32, bool, u32) -> wasm_bindgen::JsValue>::new(|w, h, bytes, alpha, encoded| {
-                match image_target(w, h, bytes as usize, alpha, (encoded != 0).then_some(encoded as usize)) {
-                    Some((w, h, mime)) => {
-                        let target = js_sys::Array::new();
-                        target.push(&w.into()); target.push(&h.into()); target.push(&mime.into());
-                        target.into()
-                    }
-                    None => wasm_bindgen::JsValue::NULL,
+        use wasm_bindgen::JsCast;
+        let decide = wasm_bindgen::closure::Closure::<dyn Fn(u32, u32, u32, bool, u32) -> wasm_bindgen::JsValue>::new(|w, h, bytes, alpha, encoded| {
+            match image_target(w, h, bytes as usize, alpha, (encoded != 0).then_some(encoded as usize)) {
+                Some((w, h, mime)) => {
+                    let target = js_sys::Array::new();
+                    target.push(&w.into()); target.push(&h.into()); target.push(&mime.into());
+                    target.into()
                 }
-            });
-            let optimized = optimize_attachment(original.clone(), decide.as_ref().unchecked_ref()).await.as_string();
+                None => wasm_bindgen::JsValue::NULL,
+            }
+        });
+        let job = optimize_attachment(original.clone(), decide.as_ref().unchecked_ref());
+        wasm_bindgen_futures::spawn_local(async move {
+            let optimized = wasm_bindgen_futures::JsFuture::from(job).await.ok().and_then(|v| v.as_string());
+            drop(decide);
             if let Some(optimized) = optimized {
                 handle.update(move |s: &mut State, _| {
                     if let Some(image) = s.images.iter_mut().find(|i| i.id == id && i.data_url == original) { image.data_url = optimized; }
