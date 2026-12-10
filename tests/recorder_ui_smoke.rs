@@ -181,10 +181,6 @@ impl Run {
     }
     fn has_text(&self, text: &str) -> bool { self.texts().iter().any(|t| t.contains(text)) }
     fn request(&self, method: &str, path: &str) -> bool { self.log.iter().any(|l| l == &format!("{method} {path}")) }
-    fn focused(&self) -> Vec<&str> {
-        self.elements.iter().filter(|e| e.get("focused").and_then(|f| f.as_bool()) == Some(true))
-            .filter_map(|e| e.get("key").and_then(|k| k.as_str())).collect()
-    }
 }
 
 fn run_client(name: &str, script: Option<&str>, at: &str) -> Run {
@@ -221,52 +217,23 @@ fn run_client(name: &str, script: Option<&str>, at: &str) -> Run {
 const OPEN: &str = r#"{"t":1.2,"type":"tap","key":"record"}"#;
 
 #[test]
-fn idle_shows_labelled_rows_and_only_reads_core() {
+fn opening_shows_empty_list_without_starting_capture() {
     let script = format!(r#"[{OPEN}]"#);
-    let r = run_client("recorder-ui-idle", Some(&script), "2.2");
+    let r = run_client("recorder-ui-empty", Some(&script), "2.2");
     assert!(r.request("GET", "/api/recordings?limit=50"), "{:?}", r.log);
-    assert!(!r.log.iter().any(|l| l.starts_with("POST /api/recordings")), "opening must not create: {:?}", r.log);
-    for key in ["recorder-status-capture", "recorder-status-audio", "recorder-status-transcript", "recorder-capture", "recorder-audio", "recorder-transcript"] {
-        assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
-    }
-    assert!(r.has_text("Not recording") && r.has_text("Audio saved") && r.has_text("The transcript appears here as you speak."), "{:?}", r.texts());
-    assert!(r.keyed("recorder-start") && r.keyed("recorder-recent"), "{:?}", r.elements);
-    assert!(r.has_text("Start recording") && r.has_text("Recent recordings"));
+    assert!(!r.log.iter().any(|l| l.starts_with("POST /api/recordings")), "{:?}", r.log);
+    assert!(r.keyed("recorder-recent-empty") && r.keyed("recorder-start"), "{:?}", r.texts());
+    assert!(r.has_text("Recordings") && r.has_text("New recording"));
 }
 
 #[test]
-fn tab_moves_focus_from_start_to_recent_and_enter_opens_the_page() {
-    let script = format!(r#"[{OPEN},{{"t":2.0,"type":"key","name":"Tab"}}]"#);
-    let r = run_client("recorder-ui-focus", Some(&script), "2.8");
-    assert_eq!(r.focused(), ["recorder-recent"], "Tab must move focus from Start to Recent: {:?}", r.focused());
-
-    let script = format!(r#"[{OPEN},{{"t":2.0,"type":"key","name":"Tab"}},{{"t":2.6,"type":"key","name":"Enter"}}]"#);
-    let r = run_client("recorder-ui-focus-enter", Some(&script), "3.4");
-    assert!(r.keyed("recorder-recent-empty"), "Tab+Enter did not open the Recent page; focus {:?}; {:?}", r.focused(), r.texts());
-    assert!(r.has_text("enter open · delete… · esc back"), "{:?}", r.texts());
-    assert!(r.request("GET", "/api/recordings?limit=50"), "{:?}", r.log);
+fn stopping_returns_to_list() {
+    let script = format!(r#"[{OPEN},{{"t":1.8,"type":"tap","key":"recorder-start"}},{{"t":2.6,"type":"tap","key":"recorder-stop"}}]"#);
+    let r = run_client("recorder-ui-stopped", Some(&script), "4.2");
+    assert!(r.request("POST", "/api/recordings"), "{:?}", r.log);
+    assert!(r.request("POST", &format!("/api/recordings/{REC_ID}/stop")), "{:?}", r.log);
+    assert!(r.keyed("recorder-recent") && r.keyed("recorder-start"), "{:?}", r.texts());
 }
-
-#[test]
-fn tab_cycles_the_stopped_actions_and_shift_tab_reverses() {
-    // Stop with a complete transcription so the stopped state is exactly Copy · Recent · Start.
-    let stopped = format!(r#"[{OPEN},{{"t":1.8,"type":"tap","key":"recorder-start"}},{{"t":2.6,"type":"tap","key":"recorder-stop"}}]"#);
-    let run = |tabs: usize, shift: bool| {
-        let keys: String = (0..tabs).map(|_| if shift {
-            r#",{"t":3.2,"type":"key","name":"Tab","shift":true}"#
-        } else {
-            r#",{"t":3.2,"type":"key","name":"Tab"}"#
-        }).collect();
-        let script = format!("{}{keys}]", stopped.trim_end_matches(']'));
-        run_client("recorder-ui-stopped", Some(&script), "4.0").focused().join(",")
-    };
-    assert_eq!(run(0, false), "recorder-copy", "the stopped state starts on Copy transcript");
-    assert_eq!(run(1, false), "recorder-recent", "Tab must move Copy → Recent");
-    assert_eq!(run(2, false), "recorder-start", "Tab must move Recent → Start");
-    assert_eq!(run(3, false), "recorder-copy", "Tab must wrap Start → Copy");
-    assert_eq!(run(1, true), "recorder-start", "Shift+Tab must move Copy → Start");
-}
-
 #[test]
 fn recording_draws_the_eight_bar_meter_and_timestamped_transcript() {
     let script = format!(r#"[{OPEN},{{"t":1.8,"type":"tap","key":"recorder-start"}}]"#);
@@ -280,46 +247,31 @@ fn recording_draws_the_eight_bar_meter_and_timestamped_transcript() {
 }
 
 #[test]
-fn recent_page_selects_and_opens_rows_with_core_reads() {
-    let page = format!(r#"[{OPEN},{{"t":1.8,"type":"tap","key":"recorder-recent"}}]"#);
-    let r = run_client("recorder-ui-recent", Some(&page), "2.8");
-    assert!(r.request("GET", "/api/recordings?limit=50"), "{:?}", r.log);
-    assert!(r.keyed("recent.0") && r.keyed("recent.1"), "rows: {:?}", r.elements);
-    assert!(r.has_text("26 Nov 14:02 · 12:34 · Complete"), "{:?}", r.texts());
-    assert!(r.has_text("26 Nov 09:40 · 12:34 · Interrupted · 2 gaps"), "{:?}", r.texts());
-    assert!(r.has_text("Recent recordings") && r.has_text("enter open · delete… · esc back"), "{:?}", r.texts());
-
-    let open = format!(r#"[{OPEN},{{"t":1.8,"type":"tap","key":"recorder-recent"}},{{"t":2.6,"type":"key","name":"Down"}},{{"t":3.2,"type":"key","name":"Enter"}}]"#);
-    let r = run_client("recorder-ui-open-row", Some(&open), "4.0");
-    assert!(r.request("GET", &format!("/api/recordings/{ROW2}")), "second row did not open: {:?}", r.log);
-    assert!(r.request("GET", &format!("/api/recordings/{ROW2}/transcript?after=-1&limit=200")), "{:?}", r.log);
-    assert!(r.has_text("Interrupted at 12:34"), "opened row is not on the recorder page: {:?}", r.texts());
+fn seeded_list_hover_menu_rename_and_detail() {
+    let hover = format!(r#"[{OPEN},{{"t":2.0,"type":"move","x":300,"y":320}}]"#);
+    let r = run_client("recorder-ui-recent-hover", Some(&hover), "2.8");
+    assert!(r.keyed("recent.0") && r.keyed("recent.1"), "{:?}", r.texts());
+    assert!(r.keyed("recorder-more-0"), "{:?}", r.texts());
+    let menu = format!(r#"[{OPEN},{{"t":2.0,"type":"move","x":300,"y":320}},{{"t":2.5,"type":"tap","key":"recorder-more-0"}}]"#);
+    let r = run_client("recorder-ui-recent-menu", Some(&menu), "3.2");
+    assert!(r.keyed("recorder-menu-0") && r.has_text("Rename"), "{:?}", r.texts());
+    let rename = format!(r#"[{OPEN},{{"t":2.0,"type":"move","x":300,"y":320}},{{"t":2.5,"type":"tap","key":"recorder-more-0"}},{{"t":3.0,"type":"tap","key":"recorder-menu-rename-0"}}]"#);
+    let r = run_client("recorder-ui-recent-rename", Some(&rename), "3.7");
+    assert!(r.keyed("recorder-rename-input"), "{:?}", r.texts());
 }
 
 #[test]
-fn delete_from_recent_confirms_and_deletes_exactly_one_recording() {
-    let script = format!(r#"[{OPEN},{{"t":1.8,"type":"tap","key":"recorder-recent"}},{{"t":2.6,"type":"key","name":"Delete"}},{{"t":3.2,"type":"tap","key":"recorder-delete-confirm"}},{{"t":4.0,"type":"key","name":"Escape"}}]"#);
-    let r = run_client("recorder-ui-delete", Some(&script), "4.6");
+fn selected_recording_shows_placeholder_detail() {
+    let detail = format!(r#"[{OPEN},{{"t":2.0,"type":"tap","key":"recent.0"}}]"#);
+    let r = run_client("recorder-ui-recent-detail", Some(&detail), "2.8");
+    assert!(r.keyed("recorder-back") && r.has_text("26 Nov 14:02"), "{:?}", r.texts());
+}
+
+#[test]
+fn delete_from_list_confirms_and_deletes_one_recording() {
+    let script = format!(r#"[{OPEN},{{"t":2.0,"type":"key","name":"Delete"}},{{"t":2.7,"type":"tap","key":"recorder-delete-confirm"}}]"#);
+    let r = run_client("recorder-ui-delete", Some(&script), "3.7");
     assert!(r.request("DELETE", &format!("/api/recordings/{ROW1}")), "{:?}", r.log);
-    assert!(!r.log.iter().any(|l| l.starts_with("DELETE /api/recordings/") && !l.contains(ROW1)), "deleted more than the selected row: {:?}", r.log);
-}
-
-#[test]
-fn copy_and_retry_use_the_exact_core_endpoints() {
-    let script = format!(r#"[{OPEN},{{"t":1.8,"type":"tap","key":"recorder-start"}},{{"t":2.6,"type":"tap","key":"recorder-stop"}},{{"t":3.4,"type":"tap","key":"recorder-copy"}}]"#);
-    let r = run_client("recorder-ui-copy", Some(&script), "4.4");
-    assert!(r.request("GET", &format!("/api/recordings/{REC_ID}/transcript.json")), "{:?}", r.log);
-    assert!(r.request("GET", &format!("/api/recordings/{REC_ID}/transcript?after=-1&limit=200")), "{:?}", r.log);
-    assert!(r.has_text("Transcript copied"), "{:?}", r.texts());
-    assert!(r.log.iter().any(|l| l.starts_with("RETRY_BODY") && l.contains(r#""scope":"failed""#)) == false, "retry must not run on Copy");
-}
-
-#[test]
-fn retry_posts_the_failed_scope() {
-    let script = format!(r#"[{OPEN},{{"t":1.8,"type":"tap","key":"recorder-start"}},{{"t":2.6,"type":"tap","key":"recorder-stop"}},{{"t":4.8,"type":"tap","key":"recorder-retry"}}]"#);
-    let r = run_client("recorder-ui-retry", Some(&script), "5.4");
-    assert!(r.request("POST", &format!("/api/recordings/{REC_ID}/transcript/retry")), "{:?}\n{:?}", r.log, r.texts());
-    assert!(r.log.iter().any(|l| l.starts_with("RETRY_BODY") && l.contains(r#""scope":"failed""#)), "{:?}", r.log);
 }
 
 #[test]

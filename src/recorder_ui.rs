@@ -69,6 +69,7 @@ pub struct UiState {
     pub selected_detail: Option<String>,
     pub hovered: Option<String>,
     pub menu: Option<String>,
+    pub menu_anchor: (f32, f32, f32),
     pub rename: Option<(String, rune::TextEdit)>,
 }
 
@@ -87,6 +88,7 @@ impl Default for UiState {
             selected_detail: None,
             hovered: None,
             menu: None,
+            menu_anchor: (0.0, 0.0, 0.0),
             rename: None,
         }
     }
@@ -1266,28 +1268,20 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
         let samples = item.recording.final_sample_count.or(item.recording.durable_offset).unwrap_or(0);
         let rate = item.recording.sample_rate.unwrap_or(SAMPLE_RATE).max(1);
         let duration = format_elapsed(samples.saturating_mul(SAMPLE_RATE) / rate);
+        let subtitle = if item.recording.title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
+            format!("{date} · {duration}")
+        } else { duration };
         let id = item.id.clone();
         let hover_id = id.clone();
         let detail_id = id.clone();
-        let mut row_el = row().key(key.clone()).h(60.0).px(12.0).center_y().radius(4.0)
+        let mut row_el = row().key(format!("recorder-list-row-{i}")).h(60.0).px(12.0).center_y().radius(4.0)
             .on_hover_change(move |s: &mut State, inside, _| {
                 if inside { s.recorder.ui.hovered = Some(hover_id.clone()); }
                 else if s.recorder.ui.hovered.as_deref() == Some(&hover_id) { s.recorder.ui.hovered = None; }
                 s.model.bump();
             })
             .fill(if selected { t.row_selected } else { t.raised })
-            .hover_fill(t.hover)
-            .role("button").label(label.clone()).focusable(true).press_on_return().keyboard_focus_only().tab_always(true)
-            .focus_fill(t.hover).focus_selected(selected)
-            .on_focus_change(move |s: &mut State, focused, _: &mut Tx| {
-                if focused {
-                    s.recorder.ui.recent_index = i;
-                    s.recorder.ui.focus = format!("recent.{i}");
-                }
-            })
-            .on_press(move |s: &mut State| {
-                s.recorder.ui.selected_detail = Some(detail_id.clone()); s.model.bump();
-            });
+            .hover_fill(t.hover);
         if let Some((rename_id, edit)) = &s.recorder.ui.rename {
             if rename_id == &id {
                 row_el = row_el.child(TextInput::new(edit).label("Recording title").text_style(BASE)
@@ -1296,12 +1290,15 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
                         if let Some((id, edit)) = s.recorder.ui.rename.take() { recorder::rename_recording(s, id, edit.text.trim().to_owned()); }
                     }).build(k).key("recorder-rename-input").grow(1.0));
             } else {
-                row_el = row_el.child(col().grow(1.0).min_w(0.0).child(text(label.clone()).font(BASE).color(t.text).truncate())
-                    .child(text(format!("{date} · {duration}")).font(META).color(t.muted)));
+                row_el = row_el.child(col().key(key.clone()).grow(1.0).min_w(0.0).role("button").label(label.clone()).focusable(true).press_on_return().tab_always(true)
+                    .on_press(move |s: &mut State| { if s.recorder.ui.menu.is_none() { s.recorder.ui.selected_detail = Some(detail_id.clone()); s.model.bump(); } })
+                    .child(text(label.clone()).font(BASE).color(t.text).truncate()).child(text(subtitle.clone()).font(META).color(t.muted)));
             }
         } else {
-            row_el = row_el.child(col().grow(1.0).min_w(0.0).child(text(label.clone()).font(BASE).color(t.text).truncate())
-                .child(text(format!("{date} · {duration}")).font(META).color(t.muted)));
+            row_el = row_el.child(col().key(key).grow(1.0).min_w(0.0).role("button").label(label.clone()).focusable(true).press_on_return().tab_always(true)
+                .on_focus_change(move |s: &mut State, focused, _: &mut Tx| { if focused { s.recorder.ui.recent_index = i; s.recorder.ui.focus = format!("recent.{i}"); } })
+                .on_press(move |s: &mut State| { if s.recorder.ui.menu.is_none() { s.recorder.ui.selected_detail = Some(detail_id.clone()); s.model.bump(); } })
+                .child(text(label.clone()).font(BASE).color(t.text).truncate()).child(text(subtitle).font(META).color(t.muted)));
         }
         if s.recorder.ui.hovered.as_deref() == Some(&id) || s.recorder.ui.menu.as_deref() == Some(&id) {
             let delete_id = id.clone();
@@ -1310,16 +1307,32 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
                 .hover_fill(t.hover).on_press(move |s: &mut State| { s.recorder.confirm_delete = Some(delete_id.clone()); })
                 .child(text("🗑").font(BASE).color(t.error)))
                 .child(el().key(format!("recorder-more-{i}")).w(32.0).h(32.0).center().role("button").label("More actions")
+                    .on_layout_tx(|s: &mut State, [x, y, w, h], tx| {
+                        let anchor = (x, y + h, w);
+                        if s.recorder.ui.menu_anchor != anchor { s.recorder.ui.menu_anchor = anchor; tx.live_only(); }
+                    })
                     .hover_fill(t.hover).on_press(move |s: &mut State| { s.recorder.ui.menu = Some(menu_id.clone()); s.model.bump(); })
                     .child(text("⋯").font(BASE).color(t.text)));
         }
         list = list.child(row_el);
-        if s.recorder.ui.menu.as_deref() == Some(&id) {
-            let mut menu = col().w_full().padding(4.0).fill(t.raised).border(1.0, t.border).key(format!("recorder-menu-{i}"));
+    }
+    page = page.child(col().w_full().max_h(300.0).scroll(ScrollSpec::default()).key("recorder-recent-list")
+        .focusable(false).child(list));
+    if let Some(notice) = &recent.notice {
+        page = page.child(text(notice.clone()).font(META).color(t.muted).key("recorder-recent-notice"));
+    }
+    page
+}
+
+fn menu_popup(s: &State, v: &View, t: &Tokens, width: f32, layer: &mut Vec<El>) {
+    let Some(id) = s.recorder.ui.menu.as_deref() else { return };
+    let Some((i, item)) = v.recent.as_ref().and_then(|r| r.rows.iter().enumerate().find(|(_, row)| row.id == id)) else { return };
+            let label = recording_title(&item.recording);
+            let mut menu = col().w(220.0).padding(4.0).fill(t.raised).border(1.0, t.border).key(format!("recorder-menu-{i}"));
             for (action, caption) in [("copy", txt("recorder.action.copy_transcript")), ("rename", library_text("recorder.library.rename", "Rename")), ("audio", library_text("recorder.library.export_audio", "Export audio")), ("transcript", library_text("recorder.library.export_transcript", "Export transcript"))] {
-                let id = id.clone();
+                let id = id.to_owned();
                 let title = label.clone();
-                menu = menu.child(el().key(format!("recorder-menu-{action}-{i}")).h(30.0).px(10.0).center_y().role("button").label(caption.clone())
+                menu = menu.child(el().key(format!("recorder-menu-{action}-{i}")).w_full().h(30.0).px(10.0).center_y().role("button").label(caption.clone())
                     .hover_fill(t.hover).on_press_tx(move |s: &mut State, tx: &mut Tx| {
                         s.recorder.ui.menu = None;
                         match action {
@@ -1331,15 +1344,11 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
                         s.model.bump();
                     }).child(text(caption).font(BASE).color(t.text)));
             }
-            list = list.child(menu);
-        }
-    }
-    page = page.child(col().w_full().max_h(300.0).scroll(ScrollSpec::default()).key("recorder-recent-list")
-        .focusable(false).child(list));
-    if let Some(notice) = &recent.notice {
-        page = page.child(text(notice.clone()).font(META).color(t.muted).key("recorder-recent-notice"));
-    }
-    page
+    let (x, y, w) = s.recorder.ui.menu_anchor;
+    let x = (x + w - 220.0).clamp(8.0, (width - 228.0).max(8.0));
+    layer.push(el().key("recorder-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .on_press(|s: &mut State| { s.recorder.ui.menu = None; s.model.bump(); })
+        .child(menu.absolute(x, y)));
 }
 
 pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
@@ -1410,15 +1419,16 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
     let footer = if v.state.page == Page::Recent {
         if s.recorder.ui.selected_detail.is_some() { col().w_full() } else {
             col().w_full().center().gap(6.0).pb(16.0)
-                .child(el().key("recorder-start").w(48.0).h(48.0).radius(24.0).fill(t.error).center()
+                .child(el().key("recorder-start").w(64.0).h(64.0).radius(32.0).fill(crate::theme::tokens(false).error).border(2.0, crate::theme::tokens(false).error).center()
+                    .hover_fill(crate::theme::tokens(false).error)
                     .role("button").label(library_text("recorder.library.new", "New recording")).focusable(true).press_on_return().tab_always(true)
                     .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "recorder.start", tx); })
-                    .child(text("●").font(BASE).color(rune::Color::WHITE)))
+                    .child(el().w(26.0).h(26.0).radius(13.0).fill(rune::Color::WHITE)))
                 .child(text(library_text("recorder.library.new", "New recording")).font(META).color(t.text))
         }
     } else { crate::dialog_footer::bar(t, Some(&v.hint), actions) };
     Dialog::new("recorder-modal", if v.state.page == Page::Recent { library_text("recorder.library.title", "Recordings") } else { txt("recorder.title") }).open(s.recorder.open).width(740.0).fit()
-        .close_button(false).click_outside(false)
+        .modal(s.recorder.ui.menu.is_none()).close_button(false).click_outside(false)
         .on_close(|s: &mut State| {
             if matches!(s.recorder.phase, Phase::Interrupted | Phase::Failed) { s.recorder.ui.seen_interrupted = true; }
             recorder::close(s);
@@ -1426,6 +1436,8 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
         .child(body.px(16.0).pb(16.0))
         .footer(footer)
         .build(k, layer);
+
+    if s.recorder.confirm_delete.is_none() && !s.recorder.ui.quit_prompt { menu_popup(s, &v, t, width, layer); }
 
     if s.recorder.confirm_delete.is_some() {
         let footer = crate::dialog_footer::actions(t, vec![
