@@ -801,13 +801,13 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     }
     if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
     if s.phone.send_choice { c = c.child(send_choice(t)); }
+    if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p); }
     // As on desktop, popups hang off a zero-height anchor on the composer's top edge and are clipped
     // there, so opening, filtering or closing one never moves the conversation (see `completion_overlay`).
     let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
     let mut anchor = col().key("composer-anchor").w_full().h(0.0);
     if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "picker", 8.0, reduced)); }
     if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "slash", 8.0, reduced)); }
-    if let Some(p) = crate::compose::pending_view(s, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "pending", 8.0, reduced)); }
     let card = composer(s, id.as_deref(), t, dark, w).key("composer-card").paint_order(1);
     // The anchor sits directly on the composer's top edge (no gap between the two).
     c.child(col().w_full().child(anchor).child(card))

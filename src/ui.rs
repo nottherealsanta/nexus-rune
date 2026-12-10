@@ -2702,6 +2702,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { waiting = waiting.child(question_card(s, q, id, k, t)); any = true; }
         if any { c = c.child(waiting); }
     }
+    if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p); }
     // Composer popups are out of flow: they hang off a zero-height anchor on the composer's top edge,
     // so opening, filtering or closing one never moves the conversation. See `completion_overlay`.
     let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
@@ -2709,7 +2710,6 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(completion_overlay(p, "picker", 10.0, reduced)); }
     if let Some(p) = crate::compose::mention_view(s, t) { anchor = anchor.child(completion_overlay(p, "mention-card", 10.0, reduced)); }
     if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(completion_overlay(p, "slash", 10.0, reduced)); }
-    if let Some(p) = crate::compose::pending_view(s, t) { anchor = anchor.child(completion_overlay(p, "pending", 10.0, reduced)); }
     let card = composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1);
     let panel = col().key("context-meter-scroll").w_full().shrink().min_h(0.0)
         .scroll(rune::ScrollSpec::default()).child(crate::composer_usage::panel(s, id.as_deref(), t).shrink_by(0.0));
@@ -3887,15 +3887,45 @@ mod popup_overlay_tests {
     }
 
     #[test]
-    fn pending_inputs_do_not_move_the_timeline() {
-        let mut rt = runtime(false);
-        let before = timeline(&rt);
-        rt.update(|s, _| { s.inputs.by_session.insert("s".into(), (vec![crate::compose::Input { id: "i1".into(), mode: "queue".into(), label: "queued one".into() }, crate::compose::Input { id: "i2".into(), mode: "queue".into(), label: "queued two".into() }], false)); });
-        rt.frame(0.0);
-        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("pending")), "the pending list did not show");
-        assert_eq!(timeline(&rt), before);
-        rt.frame(0.5);
-        assert_eq!(timeline(&rt), before);
+    fn pending_inputs_reserve_space_without_moving_the_composer() {
+        let bottom = |r: [f32; 4]| r[1] + r[3];
+        for follow in [true, false] {
+            let mut rt = runtime(false);
+            rt.update(|_, tx| {
+                if follow {
+                    tx.scroll_to_bottom_instant("timeline");
+                } else {
+                    tx.scroll_to_y("timeline", 200.0);
+                    tx.release_stick_bottom("timeline");
+                }
+            });
+            rt.frame(0.1);
+            let before = timeline(&rt);
+            let card = info(&rt, "composer-card").rect;
+            rt.update(|s, _| {
+                let items = (0..6).map(|i| crate::compose::Input {
+                    id: format!("input-{i}"), mode: if i == 0 { "steer" } else { "queue" }.into(), label: format!("pending message {i}"),
+                }).collect();
+                s.inputs.by_session.insert("s".into(), (items, false));
+            });
+            for elapsed in [0.0, 0.5] {
+                rt.frame(elapsed);
+                let pending = info(&rt, "pending").rect;
+                let (viewport, offset) = timeline(&rt);
+                assert!(bottom(viewport) <= pending[1] + 0.5, "pending overlaps timeline");
+                assert!(bottom(pending) <= card[1] + 0.5, "pending overlaps composer");
+                assert_eq!(info(&rt, "composer-card").rect, card);
+                assert_eq!(info(&rt, "pending-scroll").rect[3], 4.0 * 30.0);
+                if follow {
+                    let position = rt.state.timeline_scrolls.borrow().sessions["s"];
+                    assert!(position.follow, "not following the latest at {elapsed}: {position:?}, {before:?} -> {viewport:?}, {offset:?}");
+                }
+                else { assert_eq!(offset, before.1); }
+            }
+            rt.update(|s, _| { s.inputs.by_session.clear(); });
+            rt.frame(0.0);
+            assert_eq!(timeline(&rt), before);
+        }
     }
 
     #[test]

@@ -1108,7 +1108,7 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.pending_sel = None;
     } else if s.pending_sel.is_none() {
         if ev.key == Key::Up && !ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd {
-            s.pending_sel = pending.last().map(|i| i.id.clone());
+            select_pending(s, tx, pending.last().map(|i| i.id.clone()));
             return true;
         }
     } else {
@@ -1118,8 +1118,8 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         match &ev.key {
             Key::Up if ev.mods.shift => { if let Some(id) = current { input_action(s, &id, "up"); } return true; }
             Key::Down if ev.mods.shift => { if let Some(id) = current { input_action(s, &id, "down"); } return true; }
-            Key::Up => { s.pending_sel = pending_step(&pending, sel.as_deref(), -1); return true; }
-            Key::Down => { s.pending_sel = pending_step(&pending, sel.as_deref(), 1); return true; }
+            Key::Up => { select_pending(s, tx, pending_step(&pending, sel.as_deref(), -1)); return true; }
+            Key::Down => { select_pending(s, tx, pending_step(&pending, sel.as_deref(), 1)); return true; }
             Key::Escape => { s.pending_sel = None; return true; }
             Key::Enter => { s.pending_sel = None; if let Some(id) = current { input_action(s, &id, "edit"); } return true; }
             Key::Backspace => { s.pending_sel = None; if let Some(id) = current { input_action(s, &id, "remove"); } return true; }
@@ -1690,6 +1690,11 @@ fn input_action(s: &mut State, id: &str, action: &str) {
     }
 }
 
+fn select_pending(s: &mut State, tx: &mut Tx, next: Option<String>) {
+    if let Some(id) = &next { tx.scroll_into_view_in("pending-scroll", id.clone()); }
+    s.pending_sel = next;
+}
+
 pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
     let sid = s.model.selected()?;
     let (items, held) = s.inputs.by_session.get(sid).filter(|(v, _)| !v.is_empty())?;
@@ -1702,7 +1707,7 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
         let k = crate::phone_device::text_scale();
         rune::TextStyle::new((16.0 * k * 2.0).round() / 2.0, 400.0).lh((22.0 * k * 2.0).round() / 2.0)
     } else { BASE };
-    let mut c = col().w_full().radius(4.0).border(1.0, t.border).fill(t.panel).px(8.0).py(4.0);
+    let mut c = col().key("pending").w_full().radius(4.0).border(1.0, t.border).fill(t.panel).px(8.0).py(4.0);
     if *held {
         c = c.child(row().key("held").w_full().justify_end().child(el().key("send-next").h(target).px(if phone { 12.0 } else { 8.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label("Send next")
             .child(text("Send next").font(label_style).color(t.text)).on_press(|s: &mut State| input_action(s, "", "next"))));
@@ -1713,6 +1718,8 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
             .child(icon(i, if phone { 18.0 } else { 14.0 }).color(t.secondary))
             .on_press(move |s: &mut State| input_action(s, &id, action))
     };
+    // The dock reserves space, but a long queue must not consume the conversation viewport.
+    let mut rows = col().w_full();
     for i in items {
         let queue = i.mode == "queue";
         let selected = s.pending_sel.as_deref() == Some(i.id.as_str());
@@ -1735,9 +1742,10 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
                     .child(text("steer").font(label_style).color(t.secondary)).on_press({ let id = i.id.clone(); move |s: &mut State| input_action(s, &id, "steer") }));
         }
         r = r.child(act(&ic::X, "Remove", &i.id, "remove"));
-        c = c.child(if selected { r.fill(t.row_selected) } else { r });
+        rows = rows.child(if selected { r.fill(t.row_selected) } else { r });
     }
-    Some(c)
+    Some(c.child(col().key("pending-scroll").w_full().max_h(4.0 * row_h)
+        .scroll(ScrollSpec { stick_bottom: true }).child(rows)))
 }
 
 /// The draft's image attachments over the text, each removable. Pastes show only as their inline marker.

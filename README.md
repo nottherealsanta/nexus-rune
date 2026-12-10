@@ -36,6 +36,9 @@ sessions' events leave it alone. If the prompt POST fails, the row goes and the 
 empty composer with the error notice. A snapshot or reconnect drops every local row, because the snapshot is the
 truth. Local rows are never stored or sent anywhere but the prompt request.
 
+Pending steers and queued messages reserve their own space between the timeline and composer, rather than
+covering the latest timeline rows. The list scrolls when it has more than four rows.
+
 On desktop, the composer uses compact agent, model and effort controls. The agent label starts at the
 same left edge as the draft and the folder line below the card.
 
