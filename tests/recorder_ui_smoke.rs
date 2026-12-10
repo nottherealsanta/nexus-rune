@@ -96,6 +96,17 @@ fn body_recent(path: &str, _d: &Deleted) -> Option<String> {
     base(path)
 }
 
+fn body_detail(path: &str, d: &Deleted) -> Option<String> {
+    if path.contains("/transcript?") {
+        let segments: Vec<_> = (0..8).map(|i| serde_json::json!({"segment_id": i + 1, "start": i * 160000, "end": (i + 1) * 160000, "status": "final", "text": format!("Transcript segment {}", i + 1)})).collect();
+        return Some(serde_json::json!({"segments": segments, "next_after": null}).to_string());
+    }
+    if path.contains("/peaks?") { return Some(r#"{"recording_id":"a","sample_rate":16000,"samples":1280000,"buckets":[0.2,0.4,0.8]}"#.into()); }
+    body_recent(path, d)
+}
+
+fn body_detail_loading(path: &str, d: &Deleted) -> Option<String> { body_detail(path, d) }
+
 fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     let mut buf = [0u8; 8192];
     let mut data = Vec::new();
@@ -128,6 +139,18 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     if let Some(at) = request.find("\r\n\r\n") {
         let body = &request[at + 4..];
         if method == "POST" && path.ends_with("/transcript/retry") { log.lock().unwrap().push(format!("RETRY_BODY {body}")); }
+    }
+    if path.ends_with("/audio.wav") && (std::ptr::fn_addr_eq(serve, body_detail as Body) || std::ptr::fn_addr_eq(serve, body_detail_loading as Body)) {
+        if std::ptr::fn_addr_eq(serve, body_detail_loading as Body) { thread::sleep(std::time::Duration::from_secs(4)); }
+        let len = 16000u32 * 80 * 2;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF"); wav.extend_from_slice(&(36 + len).to_le_bytes()); wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes()); wav.extend_from_slice(&1u16.to_le_bytes()); wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&16000u32.to_le_bytes()); wav.extend_from_slice(&32000u32.to_le_bytes()); wav.extend_from_slice(&2u16.to_le_bytes()); wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data"); wav.extend_from_slice(&len.to_le_bytes()); wav.resize(44 + len as usize, 0);
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: audio/wav\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", wav.len());
+        let _ = stream.write_all(&wav);
+        return;
     }
     if path.starts_with("/api/event") {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"stream-smoke\"}\n\n");
@@ -184,7 +207,7 @@ impl Run {
 }
 
 fn run_client(name: &str, script: Option<&str>, at: &str) -> Run {
-    let serve: Body = if name.contains("stopped") { body_stopped } else if name.contains("recent") || name.contains("delete") || name.contains("open-row") { body_recent } else { body_empty };
+    let serve: Body = if name.contains("detail-loading") { body_detail_loading } else if name.contains("detail-seeded") { body_detail } else if name.contains("stopped") { body_stopped } else if name.contains("recent") || name.contains("delete") || name.contains("open-row") { body_recent } else { body_empty };
     let (url, log) = fake_core(serve);
     let dir = std::env::temp_dir().join(format!("nexus-rune-rec-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -261,10 +284,27 @@ fn seeded_list_hover_menu_rename_and_detail() {
 }
 
 #[test]
-fn selected_recording_shows_placeholder_detail() {
+fn selected_recording_shows_detail() {
     let detail = format!(r#"[{OPEN},{{"t":2.0,"type":"tap","key":"recent.0"}}]"#);
     let r = run_client("recorder-ui-recent-detail", Some(&detail), "2.8");
     assert!(r.keyed("recorder-back") && r.has_text("26 Nov 14:02"), "{:?}", r.texts());
+}
+
+#[test]
+fn detail_shows_transcript_audio_states_and_peaks_request() {
+    let open = format!(r#"[{OPEN},{{"t":2.0,"type":"tap","key":"recent.0"}}]"#);
+    let loading = run_client("recorder-ui-detail-loading", Some(&open), "2.8");
+    assert!(loading.has_text("Loading audio…"), "{:?}", loading.texts());
+    assert!(loading.request("GET", &format!("/api/recordings/{ROW1}/peaks?buckets=600")));
+    let error = run_client("recorder-ui-recent-detail-error", Some(&open), "3.0");
+    assert!(error.has_text("Loading the recording:"), "{:?}", error.texts());
+    let seek = format!(r#"[{OPEN},{{"t":2.0,"type":"tap","key":"recent.0"}},{{"t":3.0,"type":"tap","key":"recorder-detail-segment-3"}}]"#);
+    let seeded = run_client("recorder-ui-detail-seeded", Some(&seek), "3.8");
+    assert!(seeded.keyed("recorder-detail-copy") && seeded.has_text("Transcript segment 4"), "{:?}", seeded.texts());
+    assert!(seeded.has_text("0:30 / 1:20"), "{:?}", seeded.texts());
+    let playing = format!(r#"[{OPEN},{{"t":2.0,"type":"tap","key":"recent.0"}},{{"t":3.0,"type":"tap","key":"recorder-detail-segment-3"}},{{"t":3.3,"type":"tap","key":"recorder-detail-play"}}]"#);
+    let playing = run_client("recorder-ui-detail-seeded-playing", Some(&playing), "4.0");
+    assert!(playing.has_text("Transcript segment 4"), "{:?}", playing.texts());
 }
 
 #[test]
@@ -276,7 +316,8 @@ fn menu_actions_reach_the_popup_not_the_row_beneath() {
         if action == "copy" {
             assert!(r.request("GET", &format!("/api/recordings/{ROW1}/transcript.json")), "{:?}", r.log);
         } else {
-            assert!(r.has_text("Export not available yet"), "{action}: {:?}", r.texts());
+            let suffix = if action == "audio" { "audio.wav" } else { "transcript.txt" };
+            assert!(r.request("GET", &format!("/api/recordings/{ROW1}/{suffix}")), "{action}: {:?}", r.log);
         }
     }
 }

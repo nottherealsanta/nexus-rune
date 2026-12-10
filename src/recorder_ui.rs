@@ -1066,8 +1066,8 @@ pub fn key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
                 let player = &s.recorder.player;
                 let step = u64::from(player.sample_rate()) * 5;
                 let pos = player.position_samples();
-                player.seek(if ev.key == Key::Left { pos.saturating_sub(step) } else { pos.saturating_add(step) });
-                s.model.bump();
+                let sample = if ev.key == Key::Left { pos.saturating_sub(step) } else { pos.saturating_add(step) };
+                detail_seek(s, sample, tx);
                 return true;
             }
             _ => {}
@@ -1343,7 +1343,7 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
         for (i, segment) in s.recorder.detail_transcript.iter().enumerate() {
             let sample = segment.start;
             let selected = active == Some(i);
-            let content = if segment.text.is_empty() { txt("recorder.segment.pending") } else { segment.text.clone() };
+            let content = if segment.text.is_empty() { txt("recorder.transcript.pending_row") } else { segment.text.clone() };
             transcript = transcript.child(col().key(format!("recorder-detail-segment-{i}")).w_full().padding(8.0).radius(4.0)
                 .fill(if selected { t.selection } else { t.raised }).role("button").label(content.clone())
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| detail_seek(s, sample, tx))
@@ -1595,6 +1595,24 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn detail_time_formats_minutes_and_hours() {
+        assert_eq!(playback_time(0), "0:00");
+        assert_eq!(playback_time(754), "12:34");
+        assert_eq!(playback_time(3723), "1:02:03");
+    }
+
+    #[test]
+    fn detail_finds_only_a_containing_segment() {
+        let segment = |start, end| recorder::Segment { id: 0, revision: 0, start, end, status: "final".into(), text: String::new(), provisional: false };
+        let segments = vec![segment(10, Some(20)), segment(30, Some(40)), segment(50, None)];
+        assert_eq!(active_segment(&segments, 9), None);
+        assert_eq!(active_segment(&segments, 10), Some(0));
+        assert_eq!(active_segment(&segments, 20), None);
+        assert_eq!(active_segment(&segments, 35), Some(1));
+        assert_eq!(active_segment(&segments, 50), Some(2));
+    }
 
     fn tone_name(tone: Tone) -> &'static str {
         match tone { Tone::Secondary => "secondary", Tone::Error => "error", Tone::Warning => "warning" }

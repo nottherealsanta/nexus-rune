@@ -87,6 +87,7 @@ pub struct Recorder {
     pub player: crate::recorder_player::RecorderPlayer,
     pub detail_transcript: Vec<Segment>,
     pub detail_peaks: Vec<f32>,
+    pub detail_generation: u64,
     pub transcription: String,
     pub transcription_lag: u64,
     pub transcription_failed: u64,
@@ -159,7 +160,7 @@ impl Default for Recorder {
         Self {
             open: false, minimized: false, phase: Phase::Idle, started: 0.0, stopped_at: 0.0, level: 0.0,
             error: None, recording: None, lease: None, recovery: None, client_id: String::new(),
-            transcript: Vec::new(), player: Default::default(), detail_transcript: Vec::new(), detail_peaks: Vec::new(), transcription: String::new(), transcription_lag: 0,
+            transcript: Vec::new(), player: Default::default(), detail_transcript: Vec::new(), detail_peaks: Vec::new(), detail_generation: 0, transcription: String::new(), transcription_lag: 0,
             transcription_failed: 0, transcription_reason: None, durable: 0, received: 0, next_seq: 0,
             accepted: 0, final_samples: None, holes: 0, missing: None, recent: Vec::new(),
             selected_recent: None, core_capture: None, core_active: false, core_complete: false,
@@ -1207,23 +1208,17 @@ pub fn open_detail(s: &mut State, id: String) {
     s.recorder.player.stop();
     s.recorder.detail_transcript.clear();
     s.recorder.detail_peaks.clear();
+    s.recorder.detail_generation = s.recorder.detail_generation.wrapping_add(1);
+    let generation = s.recorder.detail_generation;
     s.recorder.ui.selected_detail = Some(id.clone());
+    s.recorder.ui.detail_active = None;
+    s.recorder.ui.detail_scroll_until = 0.0;
     s.recorder.player.load(&s.handle, &id);
-    let transcript_id = id.clone();
-    net::send::<State>(&s.handle, "GET", format!("/api/recordings/{id}/transcript?after=-1&limit=200"), None,
-        move |s, result: Result<Value, String>, _| {
-            if s.recorder.ui.selected_detail.as_deref() != Some(&transcript_id) { return; }
-            if let Ok(v) = result {
-                s.recorder.detail_transcript = v.get("segments").and_then(Value::as_array).into_iter().flatten()
-                    .map(|v| segment_from_value(v, 0)).collect();
-                s.recorder.detail_transcript.sort_by_key(|v| (v.start, v.id));
-                s.model.bump();
-            }
-        });
+    load_detail_transcript(s, id.clone(), -1, generation);
     let peaks_id = id.clone();
     net::send::<State>(&s.handle, "GET", format!("/api/recordings/{id}/peaks?buckets=600"), None,
         move |s, result: Result<Value, String>, _| {
-            if s.recorder.ui.selected_detail.as_deref() != Some(&peaks_id) { return; }
+            if s.recorder.detail_generation != generation || s.recorder.ui.selected_detail.as_deref() != Some(&peaks_id) { return; }
             if let Ok(v) = result {
                 s.recorder.detail_peaks = v.get("buckets").and_then(Value::as_array).into_iter().flatten()
                     .filter_map(Value::as_f64).map(|v| v as f32).collect();
@@ -1231,6 +1226,23 @@ pub fn open_detail(s: &mut State, id: String) {
             }
         });
     s.model.bump();
+}
+
+fn load_detail_transcript(s: &mut State, id: String, after: i64, generation: u64) {
+    let transcript_id = id.clone();
+    net::send::<State>(&s.handle, "GET", format!("/api/recordings/{id}/transcript?after={after}&limit=200"), None,
+        move |s, result: Result<Value, String>, _| {
+            if s.recorder.detail_generation != generation || s.recorder.ui.selected_detail.as_deref() != Some(&transcript_id) { return; }
+            if let Ok(v) = result {
+                s.recorder.detail_transcript.extend(v.get("segments").and_then(Value::as_array).into_iter().flatten()
+                    .map(|v| segment_from_value(v, 0)));
+                s.recorder.detail_transcript.sort_by_key(|v| (v.start, v.id));
+                s.model.bump();
+                if let Some(next) = v.get("next_after").and_then(Value::as_i64).filter(|next| *next > after) {
+                    load_detail_transcript(s, transcript_id.clone(), next, generation);
+                }
+            }
+        });
 }
 
 fn refresh_state(s: &mut State) {
