@@ -1262,6 +1262,11 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
         let _ = empty;
         page = page.child(text(library_text("recorder.library.empty", "No recordings yet.")).font(BASE).color(t.secondary).wrap().key("recorder-recent-empty"));
     }
+    if s.recorder.recoverable {
+        page = page.child(crate::dialog_footer::button(txt("recorder.action.recover"), ButtonVariant::Neutral)
+            .on_press_tx(|s: &mut State, tx: &mut Tx| { recorder::command(s, "recorder.recover", tx); })
+            .build(k).key("recorder-recover"));
+    }
     let mut list = col().w_full().gap(2.0);
     for (i, item) in recent.rows.iter().enumerate() {
         let key = format!("recent.{i}");

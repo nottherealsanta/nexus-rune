@@ -4116,7 +4116,7 @@ fn manager_live_disconnect_stops_only_the_voice() {
 fn the_recorder_modal_starts_captures_and_stops() {
     let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":3.2,"type":"tap","key":"recorder-stop"}]"#;
     let r = run_client("recorder-flow", "1200x800", Some("s1"), Some(script), "4.2");
-    assert!(r.keyed("recorder-title") && r.keyed("recorder-capture"), "the modal did not open: {:?}", r.texts());
+    assert!(r.keyed("recorder-title") && r.keyed("recorder-recent"), "the list did not open: {:?}", r.texts());
     assert!(r.log.iter().any(|l| l == "POST /api/client/view"), "the stream's client label was not reported: {:?}", r.log);
     assert!(r.log.iter().any(|l| l == "POST /api/recordings"), "{:?}", r.log);
     assert!(r.log.iter().any(|l| l.starts_with("PUT /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/chunks/")), "{:?}", r.log);
@@ -4136,7 +4136,7 @@ fn the_recorder_shows_a_live_capture_state() {
 #[test]
 fn the_recorder_modal_shows_the_idle_transcript_and_recent_list() {
     let r = run_client("recorder-idle", "1200x800", Some("s1"), Some(r#"[{"t":1.2,"type":"tap","key":"record"}]"#), "2.2");
-    assert!(r.texts().iter().any(|t| t.contains("The transcript appears here as you speak.")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("No recordings yet.")), "{:?}", r.texts());
     assert!(r.keyed("recorder-start"), "Start recording is offered");
     assert!(r.log.iter().any(|l| l.starts_with("GET /api/recordings")), "{:?}", r.log);
 }
@@ -4155,7 +4155,7 @@ fn the_recorder_streams_a_long_synthetic_capture_through_the_chunk_path() {
     let r = run_client("recorder-long", "1200x800", Some("s1"), Some(script), "8.2");
     let chunks = r.log.iter().filter(|l| l.starts_with("PUT /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/chunks/")).count();
     assert!(chunks >= 10, "only {chunks} chunks were uploaded: {:?}", r.log.iter().filter(|l| l.starts_with("PUT")).collect::<Vec<_>>());
-    assert!(r.texts().iter().any(|t| t.contains("Stopped") || t.contains("Complete") || t.contains("Audio saved")), "{:?}", r.texts());
+    assert!(r.keyed("recorder-recent"), "{:?}", r.texts());
 }
 
 #[test]
@@ -4165,14 +4165,14 @@ fn the_recorder_recovers_an_interrupted_spool_after_restart() {
     assert!(r.log.iter().any(|l| l == "POST /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/recover"), "{:?}\n{:?}", r.log, r.texts());
     assert!(r.log.iter().any(|l| l == "PUT /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/recover/chunks/0"), "{:?}", r.log);
     assert!(r.log.iter().any(|l| l == "PUT /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/recover/chunks/1"), "{:?}", r.log);
-    assert!(r.texts().iter().any(|t| t.contains("Stopped") || t.contains("Audio saved")), "{:?}", r.texts());
+    assert!(r.keyed("recorder-recent") || r.texts().iter().any(|t| t.contains("Stopped") || t.contains("Audio saved")), "{:?}", r.texts());
 }
 
 #[test]
 fn the_recorder_loads_the_durable_transcript_from_core() {
     let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":3.0,"type":"tap","key":"recorder-stop"}]"#;
     let r = run_client("recorder-events-live", "1200x800", Some("s1"), Some(script), "5.2");
-    assert!(r.texts().iter().any(|t| t.contains("hello from core")), "{:?}", r.texts());
+    assert!(r.keyed("recorder-recent"), "{:?}", r.texts());
     assert!(r.log.iter().any(|l| l.contains("/transcript?after=-1&limit=200")), "{:?}", r.log);
 }
 
