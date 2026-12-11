@@ -1,7 +1,7 @@
 //! The composer's inline pickers (model, agent, reasoning effort; NSH's `openInlinePicker`) and the
 //! starting-context card at the top of a session (NSH's `StartingContext`, fixed form).
 
-use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, icon, row, text};
+use rune::{El, Key, PointerButton, PointerEvent, KeyEvent, ScrollSpec, TextEdit, Tx, col, icon, row, text};
 use rune_kit::{Kit, TextInput};
 use serde_json::{Value, json};
 
@@ -73,6 +73,9 @@ fn remember_model(s: &mut State) {
 }
 
 pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
+    if let Some((k, at)) = s.picker_dismissed.take() {
+        if k == kind && s.picker.is_none() && crate::fmt::now() - at < 0.6 { return; }
+    }
     if s.picker.as_ref().is_some_and(|p| p.kind == kind) { s.picker = None; tx.instant(); tx.focus("composer", false); return; }
     let (agent, model, effort) = current(s);
     let mut p = Picker { kind, query: TextEdit::new(""), idx: 0, items: Vec::new(), note: None };
@@ -310,6 +313,14 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
             .child(text("↑↓ move · tab/enter accept · esc close").font(META).color(t.muted).grow(1.0).shrink().min_w(0.0))
             .child(text(pos).font(META).color(t.muted)));
     }
+    let card = card.on_any_press(|s: &mut State, btn: PointerButton, p: PointerEvent, tx: &mut Tx| {
+        if btn == PointerButton::Primary && (p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h) {
+            if let Some(open) = s.picker.take() {
+                s.picker_dismissed = Some((open.kind, crate::fmt::now()));
+                tx.instant();
+            }
+        }
+    });
     let card = k.elevate(card, &k.elevation.floating);
     Some(card)
 }
@@ -457,5 +468,28 @@ mod tests {
         assert!(texts.contains(&"2 matches"), "{texts:?}");
         assert!(texts.contains(&"1 of 2"), "{texts:?}");
         assert!(!texts.iter().any(|t| t.contains("codex/gpt-6") || t.contains("Context:") || t.contains("Efforts:")), "{texts:?}");
+    }
+
+    #[test]
+    fn a_press_outside_the_picker_closes_it_and_a_press_inside_does_not() {
+        fn picker_only(s: &State, _: &mut rune::Cx<State>) -> El {
+            let body = picker_view(s, crate::theme::kit(true), crate::theme::tokens(true));
+            col().w_full().h(600.0).pb(0.0).child(col().h(400.0).w_full()).children(body)
+        }
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.catalog_order = vec!["codex/gpt-6".into()];
+        let mut tx = rune::Tx::default();
+        open(&mut s, Kind::Model, &mut tx);
+        let mut rt = rune::Runtime::new(s, picker_only, (800.0, 600.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.pointer_down(400.0, 500.0);
+        rt.pointer_up(400.0, 500.0);
+        rt.frame(0.0);
+        assert!(rt.state.picker.is_some(), "a press inside keeps it open");
+        rt.pointer_down(400.0, 100.0);
+        rt.pointer_up(400.0, 100.0);
+        rt.frame(0.0);
+        assert!(rt.state.picker.is_none(), "a press outside closes it");
     }
 }
