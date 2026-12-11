@@ -741,22 +741,79 @@ fn agent_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         return;
     }
     let Some(query) = s.settings_text.get("agent.query") else { return };
-    let have = agent_refs(s, kind, name);
-    for model in &s.catalog_order {
+    let matches = agent_pick_matches(s, kind, name);
+    let idx = ui["idx"].as_u64().unwrap_or(0) as usize;
+    let idx = idx.min(matches.len().saturating_sub(1));
+    let favs = crate::pickers::favorites(s);
+    if matches.is_empty() { list = list.child(text("No matches").font(BASE).color(t.muted).px(metrics::SPACE_3).py(metrics::SPACE_2).key("none")); }
+    for (i, model) in matches.iter().enumerate() {
         let Some(info) = s.catalog.get(model) else { continue };
-        if have.contains(model) || !(crate::panes::fuzzy(&query.text, model) || crate::panes::fuzzy(&query.text, &info.name)) { continue; }
-        let n = name.to_owned(); let kind = kind.to_owned(); let model = model.clone();
-        list = list.child(provider_button(format!("{} · {}", model, info.name), format!("agent-pick-{model}"), t, move |s| {
-            let mut refs = agent_refs(s, &kind, &n); if !refs.contains(&model) { refs.push(model.clone()); }
-            s.settings_data.remove("agent_picker"); save_agent_refs(s, &kind, &n, refs);
-        }));
+        let (n, kind_s, model) = (name.to_owned(), kind.to_owned(), model.clone());
+        let on = i == idx;
+        let row_el = row().w_full().h(metrics::HEIGHT_ROW).px(metrics::SPACE_2).gap(metrics::SPACE_2).center_y().radius(metrics::RADIUS_CONTROL)
+            .key(format!("agent-pick-{model}")).role("button").label(format!("{} · {}", model, info.name))
+            .child(text(if favs.contains(&model) { "★" } else { "" }).font(BASE).color(t.accent).w(14.0))
+            .child(row().gap(6.0).grow(1.0).shrink().min_w(0.0).center_y()
+                .child(icon(crate::icons::provider_mark(&info.provider), 16.0).color(t.text))
+                .child(text(info.name.clone()).font(if on { BASE_MED } else { BASE }).color(t.text).truncate().shrink().min_w(0.0))
+                .child(text(info.provider.clone()).font(META).color(t.muted).truncate().shrink().min_w(0.0)));
+        let row_el = row_el.on_press(move |s: &mut State| agent_pick_choose(s, &kind_s, &n, &model));
+        list = list.child(if on { row_el.fill(t.row_selected) } else { row_el.hover_fill(t.hover) });
     }
     let input = TextInput::new(query).label("Filter models").placeholder("type to filter").text_style(BASE)
-        .on_edit(|s: &mut State| s.settings_text.get_mut("agent.query").expect("agent query initialized")).build(k).key("agent-picker-input").w_full();
-    rune_kit::Dialog::new("agent-picker", format!("{} for {name}", if kind == "models" { "Models" } else { "Fallbacks" })).open(true).width(560.0).fit()
+        .on_edit(|s: &mut State| s.settings_text.get_mut("agent.query").expect("agent query initialized"))
+        .on_change(|s: &mut State, _| { if let Some(u) = s.settings_data.get_mut("agent_picker") { u["idx"] = json!(0); } })
+        .on_key(agent_picker_key).build(k).key("agent-picker-input").w_full();
+    let hint = text("↑↓ move · enter select · tab favorite · esc close").font(META).color(t.muted);
+    rune_kit::Dialog::new("agent-picker", format!("{} for {name}", if kind == "models" { "Models" } else { "Fallbacks" })).open(true).width(560.0)
         .on_close(|s: &mut State| { s.settings_data.remove("agent_picker"); })
-        .child(col().w_full().px(16.0).gap(8.0).child(input).child(col().w_full().max_h(360.0).scroll(ScrollSpec::default())
-            .child(list).scroll_bar_styled(crate::theme::scroll_style(t)))).build(k, layer);
+        .child(col().w_full().px(16.0).pb(12.0).gap(8.0).child(input)
+            .child(col().w_full().h(360.0).scroll(ScrollSpec::default()).child(list).scroll_bar_styled(crate::theme::scroll_style(t)))
+            .child(hint)).build(k, layer);
+}
+
+/// Models the agent picker lists: not already chosen, matching the filter, starred ones first.
+fn agent_pick_matches(s: &State, kind: &str, name: &str) -> Vec<String> {
+    let Some(query) = s.settings_text.get("agent.query") else { return Vec::new() };
+    let have = agent_refs(s, kind, name);
+    let favs = crate::pickers::favorites(s);
+    let mut v: Vec<String> = s.catalog_order.iter().filter(|m| {
+        let Some(info) = s.catalog.get(*m) else { return false };
+        !have.contains(m) && (crate::panes::fuzzy(&query.text, m) || crate::panes::fuzzy(&query.text, &info.name))
+    }).cloned().collect();
+    v.sort_by_key(|m| !favs.contains(m));
+    v
+}
+
+fn agent_pick_choose(s: &mut State, kind: &str, name: &str, model: &str) {
+    let mut refs = agent_refs(s, kind, name);
+    if !refs.iter().any(|r| r == model) { refs.push(model.to_owned()); }
+    s.settings_data.remove("agent_picker");
+    save_agent_refs(s, kind, name, refs);
+}
+
+fn agent_picker_key(s: &mut State, ev: &rune::KeyEvent, _: &mut Tx) -> bool {
+    let Some(ui) = s.settings_data.get("agent_picker") else { return false };
+    let (Some(name), Some(kind)) = (ui["name"].as_str().map(str::to_owned), ui["kind"].as_str().map(str::to_owned)) else { return false };
+    let matches = agent_pick_matches(s, &kind, &name);
+    let idx = (ui["idx"].as_u64().unwrap_or(0) as usize).min(matches.len().saturating_sub(1));
+    let set_idx = |s: &mut State, i: usize| { if let Some(u) = s.settings_data.get_mut("agent_picker") { u["idx"] = json!(i); } };
+    match ev.key {
+        rune::Key::Down => set_idx(s, (idx + 1).min(matches.len().saturating_sub(1))),
+        rune::Key::Up => set_idx(s, idx.saturating_sub(1)),
+        rune::Key::Tab => if let Some(m) = matches.get(idx) {
+            let m = m.clone();
+            crate::pickers::toggle_favorite_ref(s, &m);
+            let favs = crate::pickers::favorites(s);
+            let mut after = agent_pick_matches(s, &kind, &name);
+            // The config answers later; order by the toggled state now so the highlight follows the model.
+            after.sort_by_key(|x| !(favs.contains(x) != (*x == m)));
+            set_idx(s, after.iter().position(|x| *x == m).unwrap_or(0));
+        },
+        rune::Key::Enter => if let Some(m) = matches.get(idx) { agent_pick_choose(s, &kind, &name, m); },
+        _ => return false,
+    }
+    true
 }
 
 pub fn refresh_status(s: &mut State, event: &str) {

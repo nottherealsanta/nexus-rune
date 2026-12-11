@@ -23,13 +23,14 @@ pub struct DraftChoice {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind { Model, Agent, Effort }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct PickItem {
     pub id: String,
     pub label: String,
     pub hint: String,
     pub current: bool,
     pub detail: Vec<String>,
+    pub favorite: bool,
 }
 
 pub struct Picker {
@@ -81,6 +82,7 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
     let mut p = Picker { kind, query: TextEdit::new(""), idx: 0, items: Vec::new(), note: None };
     match kind {
         Kind::Model => {
+            let favs = favorites(s);
             let child = s.model.selected().and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.parent_id.is_some());
             for r in &s.catalog_order {
                 let Some(c) = s.catalog.get(r).filter(|c| !c.zmx || child) else { continue };
@@ -90,6 +92,7 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
                     hint: c.provider.clone(),
                     current: *r == model,
                     detail: Vec::new(),
+                    favorite: favs.contains(r),
                 });
             }
             if p.items.is_empty() { p.note = Some("Nothing to choose from.".into()); }
@@ -98,8 +101,8 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
         Kind::Effort => {
             let efforts = s.catalog.get(&model).map(|c| c.efforts.clone()).filter(|e| !e.is_empty())
                 .unwrap_or_else(|| vec!["low".into(), "medium".into(), "high".into()]);
-            p.items = efforts.into_iter().map(|e| PickItem { current: e == effort, id: e.clone(), label: e, hint: "reasoning effort".into(), detail: vec![] }).collect();
-            p.items.push(PickItem { id: String::new(), label: "(default)".into(), hint: "follow the agent/provider".into(), current: effort.is_empty(), detail: vec![] });
+            p.items = efforts.into_iter().map(|e| PickItem { current: e == effort, id: e.clone(), label: e, hint: "reasoning effort".into(), detail: vec![], favorite: false }).collect();
+            p.items.push(PickItem { id: String::new(), label: "(default)".into(), hint: "follow the agent/provider".into(), current: effort.is_empty(), detail: vec![], favorite: false });
             p.idx = p.items.iter().position(|i| i.current).unwrap_or(0);
         }
         Kind::Agent => {
@@ -114,7 +117,7 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
                             let st = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
                             let name = st("name");
                             PickItem { hint: [st("source"), st("mode")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "),
-                                current: name == agent, detail: vec![st("description")], label: name.clone(), id: name }
+                                current: name == agent, detail: vec![st("description")], label: name.clone(), id: name, favorite: false }
                         }).collect();
                         p.idx = p.items.iter().position(|i| i.id == agent).unwrap_or(0);
                         p.note = p.items.is_empty().then(|| "Nothing to choose from.".into());
@@ -152,7 +155,31 @@ pub fn cycle_agent(s: &mut State) {
 
 fn shown(p: &Picker) -> Vec<&PickItem> {
     let q = p.query.text.trim();
-    p.items.iter().filter(|i| fuzzy(q, &i.label) || fuzzy(q, &i.id) || fuzzy(q, &i.hint)).collect()
+    let mut v: Vec<&PickItem> = p.items.iter().filter(|i| fuzzy(q, &i.label) || fuzzy(q, &i.id) || fuzzy(q, &i.hint)).collect();
+    v.sort_by_key(|i| !i.favorite);
+    v
+}
+
+/// The starred model refs (`ui.favorite_models`), listed first by every model picker.
+pub fn favorites(s: &State) -> Vec<String> {
+    s.config.as_ref().and_then(|c| c.pointer("/values/ui/favorite_models")).and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+}
+
+/// Star or unstar a model ref for both clients.
+pub fn toggle_favorite_ref(s: &mut State, r: &str) {
+    let mut favs = favorites(s);
+    match favs.iter().position(|f| f == r) { Some(at) => { favs.remove(at); } None => favs.push(r.to_owned()) }
+    crate::app::set_config(s, "ui.favorite_models", json!(favs));
+}
+
+fn toggle_favorite(s: &mut State) {
+    let Some(p) = s.picker.as_mut().filter(|p| p.kind == Kind::Model) else { return };
+    let v = shown(p);
+    let Some(id) = v.get(p.idx.min(v.len().saturating_sub(1))).map(|i| i.id.clone()) else { return };
+    if let Some(it) = p.items.iter_mut().find(|i| i.id == id) { it.favorite = !it.favorite; }
+    p.idx = shown(p).iter().position(|i| i.id == id).unwrap_or(0);
+    toggle_favorite_ref(s, &id);
 }
 
 fn choose(s: &mut State, tx: &mut Tx, id: Option<String>) {
@@ -249,6 +276,7 @@ fn picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match ev.key {
         Key::Down => { p.idx = (p.idx + 1).min(n.saturating_sub(1)); true }
         Key::Up => { p.idx = p.idx.saturating_sub(1); true }
+        Key::Tab if p.kind == Kind::Model => { toggle_favorite(s); true }
         Key::Tab | Key::Enter => { choose(s, tx, None); true }
         Key::Escape => { s.picker = None; tx.instant(); tx.focus("composer", false); true }
         _ => false,
@@ -288,8 +316,11 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
                 .key(format!("item-provider-{}", it.id)));
         }
         let mut line = row().key(format!("item-{}", it.id)).w_full().h(rh).px(m::SPACE_2).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).role("button").label(it.label.clone())
-            .child(text(if it.current { "✓" } else { "" }).font(BASE_MED).color(t.accent).w(14.0))
-            .child(body);
+            .child(text(if it.current { "✓" } else { "" }).font(BASE_MED).color(t.accent).w(14.0));
+        if p.kind == Kind::Model {
+            line = line.child(text(if it.favorite { "★" } else { "" }).font(BASE).color(t.accent).w(14.0));
+        }
+        line = line.child(body);
         if !provider_row {
             line = line.child(text(it.hint.clone()).font(META).color(t.muted).truncate().shrink().min_w(0.0));
         }
@@ -310,7 +341,7 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     } else if !s.is_phone() {
         let pos = format!("{} of {total}", if total == 0 { 0 } else { idx + 1 });
         card = card.child(row().key("foot").w_full().px(m::CARD_PADDING).pt(m::SPACE_2).gap(m::SPACE_2).center_y()
-            .child(text("↑↓ move · tab/enter accept · esc close").font(META).color(t.muted).grow(1.0).shrink().min_w(0.0))
+            .child(text(if p.kind == Kind::Model { "↑↓ move · enter select · tab favorite · esc close" } else { "↑↓ move · tab/enter accept · esc close" }).font(META).color(t.muted).grow(1.0).shrink().min_w(0.0))
             .child(text(pos).font(META).color(t.muted)));
     }
     let card = card.on_any_press(|s: &mut State, btn: PointerButton, p: PointerEvent, tx: &mut Tx| {
@@ -357,6 +388,7 @@ mod tests {
             hint: hint.into(),
             current,
             detail: Vec::new(),
+            favorite: false,
         };
         let mut p = Picker {
             kind: Kind::Model,
