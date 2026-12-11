@@ -2840,8 +2840,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let busy = id.is_some_and(|id| m.busy(id));
     let empty = s.draft.text.trim().is_empty();
     let focused = s.draft.focused || s.answer_focused;
-    // Unfocused, the whole card sits on the selected-row gray instead of its normal surface.
-    let card_fill = if focused { t.card } else { t.row_selected };
+    let card_fill = if focused { t.card } else { t.composer_unfocused };
     let hint = crate::compose::placeholder(s, ses.is_some(), busy);
     // A dictation line replaces the placeholder rather than stacking on it: both are the input's
     // first line, so showing the placeholder under the overlay would print two texts in one slot.

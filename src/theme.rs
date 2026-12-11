@@ -13,6 +13,7 @@ use rune_kit::{Kit, MarkdownStyle, ScrollBarStyle, TextAreaMetrics};
 pub struct Tokens {
     pub canvas: Color,
     pub panel: Color,
+    pub composer_unfocused: Color,
     pub raised: Color,
     pub sidebar: Color,
     pub text: Color,
@@ -53,7 +54,7 @@ pub fn tokens(dark: bool) -> &'static Tokens {
     static LIGHT: OnceLock<Tokens> = OnceLock::new();
     if dark {
         DARK.get_or_init(|| Tokens {
-            canvas: c("#0B0B0B"), panel: c("#1e1e1e"), raised: c("#242424"), sidebar: c("#141414"),
+            canvas: c("#0B0B0B"), panel: c("#1e1e1e"), composer_unfocused: c("#181818"), raised: c("#242424"), sidebar: c("#141414"),
             text: c("#ffffff"), secondary: c("#a4a9ae"), muted: c("#868c93"), faint: c("#6f757c"),
             border: c("#2a2a2a"), border_strong: c("#4a4a50"),
             accent: c("#e8a46e"), on_accent: c("#121314"), row_selected: c("#363636"), hover: c("#1e1e1e"),
@@ -66,7 +67,7 @@ pub fn tokens(dark: bool) -> &'static Tokens {
         })
     } else {
         LIGHT.get_or_init(|| Tokens {
-            canvas: c("#FCFCFC"), panel: c("#efefef"), raised: c("#ffffff"), sidebar: c("#f6f6f6"),
+            canvas: c("#FCFCFC"), panel: c("#efefef"), composer_unfocused: c("#f6f6f6"), raised: c("#ffffff"), sidebar: c("#f6f6f6"),
             text: c("#0D0D0D"), secondary: c("#4f555b"), muted: c("#5c636a"), faint: c("#7f868d"),
             border: c("#d4d5d2"), border_strong: c("#c2c3c0"),
             accent: c("#a84e16"), on_accent: c("#ffffff"), row_selected: c("#e8e8e5"), hover: c("#e9e9e6"),
