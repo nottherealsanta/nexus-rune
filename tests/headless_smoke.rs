@@ -2782,7 +2782,7 @@ fn sidebar_focus_visuals() {
     // The viewed row keeps its gray fill when the cursor is on it, with focus-coloured text.
     assert_eq!(element(&r, "s1")["fill"], "#363636ff");
     assert!(r.elements.iter().any(|e| e["text"] == "Phone session" && e["color"] == "#e8a46eff"));
-    assert_eq!(element(&r, "composer-surface")["borderColor"], "#868c93ff");
+    assert_eq!(element(&r, "composer-surface")["borderColor"], "#00000000");
     let script = r#"[{"t":1.2,"type":"type","text":"A draft"},{"t":1.8,"type":"key","name":"0","cmd":true},{"t":2.2,"type":"key","name":"Up"}]"#;
     let r = run_client("focus-sidebar-draft", "1440x900", Some("s1"), Some(script), "4");
     assert_eq!(focused_key(&r), Some("list"));
@@ -2796,13 +2796,13 @@ fn sidebar_focus_visuals() {
     assert_eq!(element(&r, "s1")["fill"], "#363636ff");
     assert!(r.elements.iter().any(|e| e["text"] == "Still running" && e["color"] == "#e8a46eff"));
 
-    // Unfocused: the card sits on the selected-row gray; foregrounds keep their normal colours; focused: the normal surface.
+    // Unfocused: the card uses its quiet surface; foregrounds keep their normal colours; focused: the normal surface.
     let card_colours = |r: &Run| -> Vec<(String, String)> {
         r.elements.iter().filter(|e| e["path"].as_str().is_some_and(|p| p.contains("composer-surface/")))
             .filter_map(|e| Some((e["text"].as_str().or(e["label"].as_str()).unwrap_or("").to_owned(), e["color"].as_str()?.to_owned())))
             .collect()
     };
-    assert_eq!(element(&r, "composer-surface")["fill"], "#363636ff", "unfocused card is the row_selected gray");
+    assert_eq!(element(&r, "composer-surface")["fill"], "#181818ff", "dark unfocused card");
     let unfocused = card_colours(&r);
     assert!(unfocused.iter().any(|(t, c)| t == "Build" && c != "#868c93ff"), "agent keeps its colour unfocused: {unfocused:?}");
     assert!(unfocused.iter().any(|(t, c)| t.contains("GPT-6 Luna") && c == "#ffffffff"), "model keeps text.primary unfocused: {unfocused:?}");
@@ -2811,7 +2811,7 @@ fn sidebar_focus_visuals() {
     assert_ne!(element(&dark, "send")["fill"], element(&dark, "composer-surface")["fill"], "send stays visible on the gray card");
     assert!(card_colours(&dark).iter().any(|(t, c)| t == "A draft" && c == "#ffffffff"), "draft text is normal: {:?}", card_colours(&dark));
     let light = run_client("focus-send-draft-light", "1200x800", Some("s1"), Some(draft_unfocused), "2.8");
-    assert_eq!(element(&light, "composer-surface")["fill"], "#e8e8e5ff", "light unfocused card");
+    assert_eq!(element(&light, "composer-surface")["fill"], "#f6f6f6ff", "light unfocused card");
     assert_ne!(element(&light, "send")["fill"], element(&light, "composer-surface")["fill"], "light: send stays visible");
     let r = run_client("focus-composer-controls", "1200x800", Some("s1"), None, "2.5");
     assert_eq!(element(&r, "composer-surface")["fill"], "#1c1c1cff", "focused card keeps its normal surface");
