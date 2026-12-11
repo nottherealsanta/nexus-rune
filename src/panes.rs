@@ -186,7 +186,7 @@ pub fn switcher(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
 // --------------------------------------------------------------------------------------------- files
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FileEntry {
     pub name: String,
     pub dir: bool,
@@ -345,14 +345,18 @@ pub fn load_dir(s: &mut State, dir: String) {
             git_status: e.get("git_status").and_then(Value::as_str).map(str::to_owned),
             ignored: e.get("ignored").and_then(Value::as_bool).unwrap_or(false),
         }).filter(|e| e.name != ".git").collect());
-        s.files.dirs.insert(dir, listing);
+        // A reread swaps in place: an unchanged listing is left alone and a failed one keeps the last good tree.
+        match (s.files.dirs.get(&dir), &listing) {
+            (Some(old), new) if old == new => {}
+            (Some(Ok(_)), Err(_)) => {}
+            _ => { s.files.dirs.insert(dir, listing); }
+        }
     });
 }
 
-/// Read every directory the tree has already shown again, keeping which folders are open.
+/// Read every directory the tree has already shown again without blanking it, keeping which folders are open.
 pub fn reload(s: &mut State) {
     let dirs: Vec<String> = s.files.dirs.keys().cloned().collect();
-    s.files.dirs.clear();
     if dirs.is_empty() { load_dir(s, String::new()); } else { for dir in dirs { load_dir(s, dir); } }
 }
 
@@ -639,7 +643,7 @@ const FILE_MENU_ITEM_H: f32 = 30.0;
 /// The commands a Files context menu lists, in manifest order (Open to the side last for a file).
 pub fn menu_ids(target: &FileMenuTarget) -> Vec<&'static str> {
     match target {
-        FileMenuTarget::Blank => vec!["files.open_location", "files.new_file", "files.new_folder"],
+        FileMenuTarget::Blank => vec!["files.open_location", "files.new_file", "files.new_folder", "files.refresh"],
         FileMenuTarget::Entry { dir, .. } => {
             let mut ids: Vec<&str> = crate::commands::all().iter()
                 .filter(|c| c.placement.iter().any(|p| p == "row_menu") && c.id.starts_with("files."))
@@ -1169,9 +1173,9 @@ mod tests {
     #[test]
     fn the_file_menus_are_the_manifest_row_menu_plus_open_to_side() {
         let blank = menu_ids(&FileMenuTarget::Blank);
-        assert_eq!(blank, ["files.open_location", "files.new_file", "files.new_folder"]);
+        assert_eq!(blank, ["files.open_location", "files.new_file", "files.new_folder", "files.refresh"]);
         let file = menu_ids(&FileMenuTarget::Entry { path: "src/main.rs".into(), dir: false });
-        for id in ["files.open_system", "files.open_location", "files.new_file", "files.new_folder", "files.rename", "files.delete", "copy.file_path", "file.insert_mention", "layout.open_to_side"] {
+        for id in ["files.open_system", "files.open_location", "files.new_file", "files.new_folder", "files.rename", "files.delete", "files.refresh", "copy.file_path", "file.insert_mention", "layout.open_to_side"] {
             assert!(file.contains(&id), "{id} is in a file's menu: {file:?}");
         }
         assert!(file.contains(&"files.rename"));
