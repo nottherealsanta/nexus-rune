@@ -38,6 +38,10 @@ truth. Local rows are never stored or sent anywhere but the prompt request.
 
 A provider error is current status, not permanent history: it goes when the session starts another step or message, or while a newer turn runs, even if that turn has no summary yet. Once the session is idle only the latest turn's error shows (as in the TUI); the inspector keeps every failure. Interruptions stay in the timeline.
 
+## Images in replies
+
+Assistant Markdown images (`![alt](src)`) are drawn scaled to the column width, keeping their aspect ratio. `data:image/...;base64,` sources decode locally; relative, absolute, `~` and `file://` sources are read from Core through the authenticated `GET /api/session/{session_id}/image?src=…` route (up to 64 MiB), cached per session and source. `http(s)://` sources stay as the fallback text, and a source Core cannot provide keeps the broken-image fallback without being fetched again.
+
 Pending steers and queued messages reserve their own space between the timeline and composer, rather than
 covering the latest timeline rows. The list scrolls when it has more than four rows.
 

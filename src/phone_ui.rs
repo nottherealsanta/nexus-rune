@@ -546,14 +546,14 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             let waiting = m.waiting(&v.session_id);
             let mut any = false;
-            let base = (m.version, s.ui_version, dark, w as u32, waiting);
+            let base = (m.version, s.ui_version, dark, w as u32, waiting, s.markdown_images.version);
             for r in rows.iter().filter(|r| phone::keeps(r)) {
                 any = true;
                 let live = if r.live() { m.stream_version } else { 0 };
                 let element = if let Row::Text { text, live, .. } = r {
-                    memo(format!("prow:{}", r.key()), (text.to_string(), *live, s.ui_version, dark), || row_view(s, r, waiting, k, t, dark))
+                    memo(format!("prow:{}", r.key()), (text.to_string(), *live, s.ui_version, dark, s.markdown_images.version), || row_view(s, r, &v.session_id, waiting, k, t, dark))
                 } else {
-                    memo(format!("prow:{}", r.key()), (base, live), || row_view(s, r, waiting, k, t, dark))
+                    memo(format!("prow:{}", r.key()), (base, live), || row_view(s, r, &v.session_id, waiting, k, t, dark))
                 };
                 c = c.child(element.key(r.key().to_owned()));
             }
@@ -561,7 +561,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
             for pending in s.pending_rows.get(&v.session_id).into_iter().flatten() {
                 any = true;
                 let row = rows::pending_row(pending);
-                let element = memo(format!("prow:{}", pending.key), (base, 0u64), || row_view(s, &row, waiting, k, t, dark));
+                let element = memo(format!("prow:{}", pending.key), (base, 0u64), || row_view(s, &row, &v.session_id, waiting, k, t, dark));
                 c = c.child(element.key(pending.key.clone()));
             }
             if !any && v.error.is_none() {
@@ -625,14 +625,16 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
         )
 }
 
-fn phone_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens) -> El {
+fn phone_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
     let tt = *t;
+    let pictures = pictures.clone();
     Markdown::new(body.to_owned())
         .style(prose(dark).clone())
         .selectable(true)
         .scroll_wide(true)
         .wrap_code(false)
         .streaming(live)
+        .images(move |src| pictures.get(src).cloned())
         .on_link_tx(|s: &mut State, url, tx: &mut Tx| crate::markdown_links::open_link(s, tx, url))
         .code_frame(move |card, c| {
             let source = c.source.to_owned();
@@ -664,7 +666,7 @@ fn empty_state(s: &State, t: &Tokens) -> El {
     col().w_full().pt(80.0).gap(6.0).child(text(title).font(s_title()).color(t.text).wrap()).child(text(hint).font(s_secondary()).color(t.muted).wrap())
 }
 
-fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool) -> El {
+fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Tokens, dark: bool) -> El {
     match r {
         Row::User { text: body, inline, images, .. } => {
             // The desktop user band: full width, a left rule, no bubble.
@@ -693,7 +695,7 @@ fn row_view(s: &State, r: &Row, waiting: bool, k: &Kit, t: &Tokens, dark: bool) 
                 .child(row().grow(1.0).min_w(0.0).pl(14.0).pr(16.0).py(10.0).child(content)))
         }
         Row::Text { text: body, live, .. } => {
-            col().w_full().py(4.0).child(phone_markdown(body, *live, dark, k, t))
+            col().w_full().py(4.0).child(phone_markdown(body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
         }
         Row::Activity { items, running, .. } => {
             let g = phone::group_summary(items, *running, waiting);

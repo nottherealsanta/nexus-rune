@@ -262,6 +262,8 @@ pub struct State {
     /// Decodes image attachments for the composer's previews (installed in `AppSpec::setup`).
     pub image_cache: Option<rune::ImageCache>,
     pub timeline_images: crate::timeline_images::Images,
+    /// Markdown images in timeline text (`![alt](src)`), loaded per session and source.
+    pub markdown_images: crate::timeline_images::MarkdownImages,
     /// Folded turns of the open session (`turn:<n>`).
     pub folded: HashSet<String>,
     /// The user row `turn.prev`/`turn.next` step from, by session id.
@@ -472,6 +474,7 @@ impl State {
             history_search: None,
             image_cache: None,
             timeline_images: Default::default(),
+            markdown_images: Default::default(),
             folded: HashSet::new(),
             turn_cursor: HashMap::new(),
             fold_cursor: HashMap::new(),
@@ -633,6 +636,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::compose::refresh_mention(s);
     crate::panes::poll_watch(s);
     crate::timeline_images::poll(s);
+    crate::timeline_images::poll_markdown(s);
     let videos = crate::editor::poll_videos(s, clock, tx);
     crate::resources::poll(s);
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]

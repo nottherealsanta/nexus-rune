@@ -1212,7 +1212,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 }
                 let live = if r.live() { m.stream_version } else { 0 };
                 let first = i == 0;
-                let mut element = memo(format!("{scope}row:{}", r.key()), (base, live, first, group), || row_view(s, r, first, k, t, dark, window_w, group)).key(r.key().to_owned());
+                let mut element = memo(format!("{scope}row:{}", r.key()), (base, live, first, group), || row_view(s, r, &v.session_id, first, k, t, dark, window_w, group)).key(r.key().to_owned());
                 if let Row::User { key, .. } = r {
                     let (rail_scope, user_key) = (scroll_key.clone(), (*key).to_owned());
                     let first = first_prompt && Some(*key) == first_key;
@@ -1278,7 +1278,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             for (n, pending) in s.pending_rows.get(&v.session_id).into_iter().flatten().enumerate() {
                 let row = rows::pending_row(pending);
                 let first = rows.is_empty() && n == 0;
-                c = c.child(memo(format!("{scope}row:{}", pending.key), (base, 0u64, first, group), || row_view(s, &row, first, k, t, dark, window_w, group)).key(pending.key.clone()));
+                c = c.child(memo(format!("{scope}row:{}", pending.key), (base, 0u64, first, group), || row_view(s, &row, &v.session_id, first, k, t, dark, window_w, group)).key(pending.key.clone()));
             }
             if first_prompt { c = c.child(el().key("first-message-spacer").w_full().h(first_spacer)); }
             c
@@ -1435,7 +1435,7 @@ pub(crate) fn paste_text_colored(inline: &[crate::rows::InlineSegment], font: ru
     })
 }
 
-fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, window_w: f32, group: u32) -> El {
+fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens, dark: bool, window_w: f32, group: u32) -> El {
     match r {
         Row::User { key, text: body, inline, images, meta, turn, folded, .. } => {
             let fold_key = turn.clone();
@@ -1627,7 +1627,7 @@ fn row_view(s: &State, r: &Row, first: bool, k: &Kit, t: &Tokens, dark: bool, wi
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                     crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
                 })
-                .child(assistant_markdown(body, *live, dark, k, t))
+                .child(assistant_markdown(body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
         }
         Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
         Row::Activity { key, items, running, waiting, summary, diff, denied, .. } => activity(s, key, items, *running, *waiting, summary, *diff, *denied, window_w, k, t),
@@ -1769,14 +1769,14 @@ fn footer_shown(text: &str) -> String {
 
 /// An assistant reply as NSH draws it: selectable Markdown whose fenced code blocks carry a
 /// language label and a Copy button (NSH's `CodeFence`).
-pub(crate) fn assistant_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens) -> El {
+pub(crate) fn assistant_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
     let tables = crate::markdown_tables::tables(body);
-    if tables.is_empty() { return assistant_markdown_segment(body, live, dark, k, t); }
+    if tables.is_empty() { return assistant_markdown_segment(body, live, dark, k, t, pictures); }
     let mut result = col().w_full().selection_group(true);
     let mut at = 0;
     for table in tables {
         if at < table.range.start {
-            result = result.child(assistant_markdown_segment(&body[at..table.range.start], false, dark, k, t).selection_group(false));
+            result = result.child(assistant_markdown_segment(&body[at..table.range.start], false, dark, k, t, pictures).selection_group(false));
         }
         let source = table.tsv;
         let action = row().w_full().h(24.0).justify_end().child(
@@ -1786,22 +1786,24 @@ pub(crate) fn assistant_markdown(body: &str, live: bool, dark: bool, k: &Kit, t:
                 .child(text("Copy").font(META).color(t.secondary))
                 .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(source.clone())));
         result = result.child(col().w_full().mb(if body[table.range.end..].trim().is_empty() { 0.0 } else { 12.0 }).hover_group().child(action)
-            .child(assistant_markdown_segment(&body[table.range.clone()], live && table.range.end == body.len(), dark, k, t).selection_group(false)));
+            .child(assistant_markdown_segment(&body[table.range.clone()], live && table.range.end == body.len(), dark, k, t, pictures).selection_group(false)));
         at = table.range.end;
     }
     if at < body.len() {
-        result = result.child(assistant_markdown_segment(&body[at..], live, dark, k, t).selection_group(false));
+        result = result.child(assistant_markdown_segment(&body[at..], live, dark, k, t, pictures).selection_group(false));
     }
     result
 }
 
-fn assistant_markdown_segment(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens) -> El {
+fn assistant_markdown_segment(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
     let tt = *t;
+    let pictures = pictures.clone();
     Markdown::new(body.to_owned())
         .style(prose(dark).clone())
         .selectable(true)
         .wrap_code(true)
         .streaming(live)
+        .images(move |src| pictures.get(src).cloned())
         .on_link_tx(|s: &mut State, url, tx: &mut Tx| crate::markdown_links::open_link(s, tx, url))
         .code_frame(move |card, c| {
             let source = c.source.to_owned();
@@ -3176,7 +3178,8 @@ mod tests {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let state = State::new(app.handle());
         fn view(body: &str, live: bool) -> El {
-            col().w(600.0).child(assistant_markdown(body, live, false, crate::theme::kit(false), &crate::theme::tokens(false)).key("reply"))
+            let pictures = std::rc::Rc::new(std::collections::HashMap::new());
+            col().w(600.0).child(assistant_markdown(body, live, false, crate::theme::kit(false), &crate::theme::tokens(false), &pictures).key("reply"))
         }
         let render: fn(&State, &mut rune::Cx<State>) -> El = if live {
             |_, _| view("Before\n\n| Name | Value |\n| --- | --- |\n| partial |", true)

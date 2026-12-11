@@ -1,8 +1,10 @@
 //! Image attachments in the timeline, loaded through Core's authenticated artifact endpoint.
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::{Arc, atomic::AtomicBool};
 
 use base64::Engine;
+use pulldown_cmark::{Event, Options, Parser, Tag};
 use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 
@@ -13,6 +15,61 @@ use crate::theme::Tokens;
 use crate::ui::META;
 
 const LIMIT: usize = 16 * 1024 * 1024;
+/// Markdown images can be larger than timeline attachments (generated previews); Core serves up to this.
+const MARKDOWN_LIMIT: usize = 64 * 1024 * 1024;
+
+/// The pictures a timeline's Markdown builder can draw, by source as written. Lookups during a view
+/// use a per-session snapshot ([`MarkdownImages::session_pictures`]); loads fill `loaded` in `poll`.
+#[derive(Default)]
+pub struct MarkdownImages {
+    loaded: HashMap<(String, String), rune::Image>,
+    requested: HashSet<(String, String)>,
+    failed: HashSet<(String, String)>,
+    pending: HashMap<(String, String), Vec<u8>>,
+    scanned: Option<(u64, u64)>,
+    /// Bumped when an image arrives, so memoised client views rebuild with the new snapshot.
+    pub version: u64,
+}
+
+/// A session's loaded Markdown pictures by source, shared with a Markdown builder's `images` callback.
+pub type Pictures = Rc<HashMap<String, rune::Image>>;
+
+impl MarkdownImages {
+    pub fn session_pictures(&self, session: &str) -> Pictures {
+        Rc::new(self.loaded.iter()
+            .filter(|((sid, _), _)| sid == session)
+            .map(|((_, src), image)| (src.clone(), image.clone()))
+            .collect())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source { Data, Remote, Local }
+
+fn has_scheme(src: &str, scheme: &str) -> bool {
+    src.len() >= scheme.len() && src.as_bytes()[..scheme.len()].eq_ignore_ascii_case(scheme.as_bytes())
+}
+
+fn source(src: &str) -> Source {
+    if has_scheme(src, "data:") { Source::Data }
+    else if has_scheme(src, "http://") || has_scheme(src, "https://") { Source::Remote }
+    else { Source::Local }
+}
+
+/// Core's markdown-image route for a source as written (percent-encoded; `../` and spaces included).
+fn fetch_path(session: &str, src: &str) -> String {
+    format!("/api/session/{}/image?src={}", crate::panes::encode(session), crate::panes::encode(src))
+}
+
+/// Every image source in Markdown, using the same parser (and destination string) as Rune's renderer.
+fn image_sources(markdown: &str) -> Vec<String> {
+    Parser::new_ext(markdown, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS)
+        .filter_map(|event| match event {
+            Event::Start(Tag::Image { dest_url, .. }) => Some(dest_url.into_string()),
+            _ => None,
+        })
+        .collect()
+}
 
 #[derive(Default)]
 pub struct Images {
@@ -77,6 +134,93 @@ pub fn poll(s: &mut State) {
     for image in images { load(s, image); }
 }
 
+/// Find Markdown image sources in rendered assistant text and load those that are not remote.
+pub fn poll_markdown(s: &mut State) {
+    let stamp = (s.model.version, s.model.stream_version);
+    if s.markdown_images.scanned == Some(stamp) { return; }
+    s.markdown_images.scanned = Some(stamp);
+    let mut found = Vec::new();
+    for view in s.model.view.iter().chain(s.peers.values()) {
+        for message in &view.messages {
+            // Only assistant text is drawn through the Markdown builder.
+            if message.role != "assistant" { continue; }
+            for part in &message.parts {
+                if let Part::Text { text, .. } = part {
+                    for src in image_sources(text) { found.push((view.session_id.clone(), src)); }
+                }
+            }
+        }
+    }
+    for (session, streaming) in &s.model.streaming {
+        for src in image_sources(&streaming.text) { found.push((session.clone(), src)); }
+    }
+    for (session, src) in found { load_markdown(s, session, src); }
+}
+
+fn load_markdown(s: &mut State, session: String, src: String) {
+    let key = (session, src);
+    if s.markdown_images.requested.contains(&key) || s.markdown_images.failed.contains(&key) { return; }
+    match source(&key.1) {
+        // Remote images are out of scope here; remember the skip so polling does not repeat it.
+        Source::Remote => { s.markdown_images.failed.insert(key); }
+        Source::Data => {
+            s.markdown_images.requested.insert(key.clone());
+            load_data(s, &key.0, &key.1);
+        }
+        Source::Local => {
+            s.markdown_images.requested.insert(key.clone());
+            load_core(s, key, MARKDOWN_LIMIT);
+        }
+    }
+}
+
+fn load_data(s: &mut State, session: &str, src: &str) {
+    let failed = |s: &mut State| { s.markdown_images.failed.insert((session.to_owned(), src.to_owned())); };
+    let Some((prefix, data)) = src.split_once(',') else { return failed(s); };
+    if !prefix.starts_with("data:image/") || !prefix.ends_with(";base64") || data.len() > MARKDOWN_LIMIT * 4 / 3 + 4 {
+        return failed(s);
+    }
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else { return failed(s); };
+    let Some(cache) = &s.image_cache else { return failed(s); };
+    let image = cache.load(bytes);
+    s.markdown_images.loaded.insert((session.to_owned(), src.to_owned()), image);
+    s.markdown_images.version = s.markdown_images.version.wrapping_add(1);
+    s.model.bump();
+}
+
+fn load_core(s: &mut State, key: (String, String), limit: usize) {
+    let (session, src) = key.clone();
+    let path = fetch_path(&session, &src);
+    s.markdown_images.pending.insert(key.clone(), Vec::new());
+    net::open_stream(&s.handle, path, Arc::new(AtomicBool::new(false)), Arc::new(move |s: &mut State, event, _| {
+        match event {
+            StreamMsg::Data(chunk) => {
+                if let Some(buf) = s.markdown_images.pending.get_mut(&key) {
+                    if buf.len().saturating_add(chunk.len()) <= limit { buf.extend(chunk); }
+                    else {
+                        s.markdown_images.pending.remove(&key);
+                        s.markdown_images.failed.insert(key.clone());
+                    }
+                }
+            }
+            StreamMsg::End(error) => {
+                let Some(bytes) = s.markdown_images.pending.remove(&key) else { return; };
+                if error.is_none() && !bytes.is_empty() {
+                    if let Some(cache) = &s.image_cache {
+                        let image = cache.load(bytes);
+                        s.markdown_images.loaded.insert(key.clone(), image);
+                        s.markdown_images.version = s.markdown_images.version.wrapping_add(1);
+                        s.model.bump();
+                        return;
+                    }
+                }
+                s.markdown_images.failed.insert(key.clone());
+            }
+            StreamMsg::Open => {}
+        }
+    }));
+}
+
 pub fn thumbnails(s: &State, images: &[ImagePart], t: &Tokens) -> El {
     let mut list = row().gap(8.0).flex_wrap();
     for (n, image) in images.iter().enumerate() {
@@ -107,4 +251,36 @@ pub fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
         .child(col().w_full().items_center().padding(8.0).radius(4.0).fill(t.card).child(image))
         .footer(footer)
         .build(k, layer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_markdown_image_sources() {
+        assert_eq!(source("data:image/png;base64,AA=="), Source::Data);
+        assert_eq!(source("http://example.com/a.png"), Source::Remote);
+        assert_eq!(source("HTTPS://example.com/a.png"), Source::Remote);
+        assert_eq!(source("../Spiral-v4-images/assets/generated/s00-01/preview.png"), Source::Local);
+        assert_eq!(source("/tmp/a.png"), Source::Local);
+        assert_eq!(source("~/Pictures/a.png"), Source::Local);
+        assert_eq!(source("file:///tmp/a.png"), Source::Local);
+    }
+
+    #[test]
+    fn core_image_path_percent_encodes_the_source() {
+        assert_eq!(
+            fetch_path("s1", "../Spiral-v4-images/assets/generated/s00-01/preview.png"),
+            "/api/session/s1/image?src=..%2FSpiral-v4-images%2Fassets%2Fgenerated%2Fs00-01%2Fpreview.png",
+        );
+        assert_eq!(fetch_path("s 1", "a b/c.png"), "/api/session/s%201/image?src=a%20b%2Fc.png");
+        assert_eq!(fetch_path("s1", "~/Pictures/a.png?x=1&y=2"), "/api/session/s1/image?src=~%2FPictures%2Fa.png%3Fx%3D1%26y%3D2");
+    }
+
+    #[test]
+    fn finds_image_sources_as_written_and_ignores_code() {
+        let body = "Before ![preview](../a/preview.png \"title\") and ![b](data:image/png;base64,AA==).\n\n```\n![no](inline.png)\n```";
+        assert_eq!(image_sources(body), vec!["../a/preview.png".to_owned(), "data:image/png;base64,AA==".to_owned()]);
+    }
 }
