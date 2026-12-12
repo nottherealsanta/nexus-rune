@@ -3780,6 +3780,15 @@ fn agent_pool_adds_models_and_fallbacks_from_the_picker() {
 }
 
 #[test]
+fn agent_model_picker_keeps_its_list_and_hint_inside_the_dialog() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"},{"t":2.9,"type":"tap","key":"agent-models-add-scout"}]"#;
+    let r = run_client("agents-picker-fit", "1440x900", Some("s1"), Some(script), "3.8");
+    let panel = rect(&r, "agent-picker-dialog");
+    let hint = rect(&r, "agent-picker-hint");
+    assert!(hint[1] + hint[3] <= panel[1] + panel[3], "hint {hint:?} spills out of the dialog {panel:?}");
+}
+
+#[test]
 fn agent_detail_populated_visual() {
     let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"}]"#;
     for name in ["agents-visual-dark", "agents-visual-light"] {

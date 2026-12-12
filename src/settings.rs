@@ -764,11 +764,11 @@ fn agent_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .on_edit(|s: &mut State| s.settings_text.get_mut("agent.query").expect("agent query initialized"))
         .on_change(|s: &mut State, _| { if let Some(u) = s.settings_data.get_mut("agent_picker") { u["idx"] = json!(0); } })
         .on_key(agent_picker_key).build(k).key("agent-picker-input").w_full();
-    let hint = text("↑↓ move · enter select · tab favorite · esc close").font(META).color(t.muted);
-    rune_kit::Dialog::new("agent-picker", format!("{} for {name}", if kind == "models" { "Models" } else { "Fallbacks" })).open(true).width(560.0)
+    let hint = text("↑↓ move · enter select · tab favorite · esc close").font(META).color(t.muted).key("agent-picker-hint");
+    rune_kit::Dialog::new("agent-picker", format!("{} for {name}", if kind == "models" { "Models" } else { "Fallbacks" })).open(true).width(560.0).fit()
         .on_close(|s: &mut State| { s.settings_data.remove("agent_picker"); })
         .child(col().w_full().px(16.0).pb(12.0).gap(8.0).child(input)
-            .child(col().w_full().h(360.0).scroll(ScrollSpec::default()).child(list).scroll_bar_styled(crate::theme::scroll_style(t)))
+            .child(col().w_full().max_h(360.0).shrink().min_h(0.0).scroll(ScrollSpec::default()).child(list).scroll_bar_styled(crate::theme::scroll_style(t)))
             .child(hint)).build(k, layer);
 }
 
