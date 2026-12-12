@@ -583,6 +583,13 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
             flat.push(Row::Thought(Thought { key: format!("stream-r:{sid}"), text: &st.reasoning, running: true }));
         }
         if !st.text.is_empty() { flat.push(Row::Text { key: format!("stream-t:{sid}"), text: &st.text, live: true }); }
+        if st.clipped {
+            flat.push(Row::Diag {
+                key: format!("stream-clip:{sid}"),
+                text: format!("Live preview clipped at {} MB · the full reply stays in the session", crate::model::LIVE_PREVIEW_BYTES >> 20),
+                tone: Tone::Info,
+            });
+        }
         for (id, name, args) in &st.tools {
             let state = if waiting_calls.contains(id.as_str()) { ToolState::Waiting } else { ToolState::Running };
             flat.push(Row::Activity { key: format!("tool:{id}"), items: vec![Item::Tool(ToolItem {

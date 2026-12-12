@@ -139,6 +139,27 @@ pub struct Streaming {
     pub reasoning: String,
     /// Tool calls started in the running request, by call id, with their argument text so far.
     pub tools: Vec<(String, String, String)>,
+    /// The live preview hit [`LIVE_PREVIEW_BYTES`]; later deltas are not drawn (Core still has them).
+    pub clipped: bool,
+}
+
+/// The live preview is a convenience, not the canonical reply: stop growing it once it is this
+/// large so a never-finishing stream cannot retain unbounded text (and Rune's shaped layouts for
+/// it). The full reply stays in Core's session context. The timeline shows a clipping note.
+pub const LIVE_PREVIEW_BYTES: usize = 1 << 20;
+
+/// Append a live delta up to [`LIVE_PREVIEW_BYTES`], on a UTF-8 boundary; `clipped` stays set.
+fn push_live(buf: &mut String, text: &str, clipped: &mut bool) {
+    if *clipped || text.is_empty() { return; }
+    let room = LIVE_PREVIEW_BYTES.saturating_sub(buf.len());
+    if text.len() <= room {
+        buf.push_str(text);
+        return;
+    }
+    let mut end = room.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) { end -= 1; }
+    buf.push_str(&text[..end]);
+    *clipped = true;
 }
 
 #[derive(Clone, Debug, Default)]
@@ -709,7 +730,8 @@ impl Model {
             "text_delta" | "reasoning_delta" => {
                 if let (Some(sid), Some(t)) = (&sid, d.get("text").and_then(Value::as_str)) {
                     let st = self.streaming.entry(sid.clone()).or_default();
-                    if ty == "text_delta" { st.text.push_str(t) } else { st.reasoning.push_str(t) }
+                    if ty == "text_delta" { push_live(&mut st.text, t, &mut st.clipped) }
+                    else { push_live(&mut st.reasoning, t, &mut st.clipped) }
                 }
             }
             "tool_call_started" => if let Some(sid) = &sid {
@@ -719,7 +741,10 @@ impl Model {
             "tool_args_delta" => if let Some(sid) = &sid {
                 let st = self.streaming.entry(sid.clone()).or_default();
                 let call = s(&d, "id");
-                if let Some(t) = st.tools.iter_mut().find(|t| t.0 == call) { t.2.push_str(&s(&d, "delta")); }
+                let Streaming { tools, clipped, .. } = st;
+                if let Some(t) = tools.iter_mut().find(|t| t.0 == call) {
+                    push_live(&mut t.2, &s(&d, "delta"), clipped);
+                }
             },
             "tool_start" => if let Some(cid) = d.pointer("/call/id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 let time = e.get("time").and_then(Value::as_f64);
@@ -927,6 +952,22 @@ pub(crate) fn rail_marks(names: &[String]) -> Vec<(String, Option<usize>)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn live_preview_stops_at_the_bound_on_a_char_boundary() {
+        let mut buf = String::new();
+        let mut clipped = false;
+        push_live(&mut buf, &"a".repeat(LIVE_PREVIEW_BYTES - 2), &mut clipped);
+        assert!(!clipped);
+        push_live(&mut buf, "é", &mut clipped);
+        assert!(!clipped, "two bytes still fit");
+        push_live(&mut buf, "more", &mut clipped);
+        assert!(clipped);
+        assert_eq!(buf.len(), LIVE_PREVIEW_BYTES);
+        assert!(buf.is_char_boundary(buf.len()));
+        push_live(&mut buf, "ignored", &mut clipped);
+        assert_eq!(buf.len(), LIVE_PREVIEW_BYTES);
+    }
 
     #[test]
     fn resumed_activity_clears_only_its_session_live_error() {
