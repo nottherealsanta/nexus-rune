@@ -129,6 +129,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::usage_ui::dialog(s, k, t, &mut layer);
     crate::btw::dialog(s, k, t, &mut layer);
     crate::automations::dialog(s, k, t, &mut layer);
+    crate::schedule::dialog(s, k, t, &mut layer);
     dialogs_enter_with_scale(&mut layer, reduced);
     rune_kit::root(base, layer)
 }

@@ -165,7 +165,7 @@ fn term(s: &State, t: &str) -> bool {
             || crate::alerts::banners(s).iter().any(|b| b.dismissible),
         "dialog.open" => s.confirm.is_some() || s.alerts.detail.is_some() || s.retry_detail.is_some(),
         "view.settings" => s.centre == Centre::Settings,
-        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.learn.is_some() || s.btw.is_some() || s.automations.open,
+        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.learn.is_some() || s.btw.is_some() || s.automations.open || s.schedule.open,
         "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
         "layout.tab_active" => s.layout.focused().active.is_some(),
@@ -252,7 +252,7 @@ const IMPLEMENTED: &[&str] = &[
     "file.open_editor", "file.open_external", "file.insert_mention", "files.open_system", "files.open_location",
     "files.new_file", "files.new_folder", "files.rename", "files.delete", "files.refresh", "files.toggle_ignored", "files.root_toggle",
     "layout.open_to_side",
-    "session.resources", "session.subagents", "session.btw", "automations.open",
+    "session.resources", "session.subagents", "session.btw", "automations.open", "schedule.open",
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
     "layout.join_right", "layout.join_down",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
@@ -457,6 +457,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         },
         "session.btw" => s.notice = Some("Usage: /btw your question".into()),
         "automations.open" => crate::automations::open(s),
+        "schedule.open" => crate::schedule::open(s),
         "session.interrupt" => app::interrupt(s),
         "session.speak" => if let Some(id) = sel.clone() { crate::voice::speak_answer(s, &id) },
         "session.speak_stop" => crate::voice::stop_speaking(s),
@@ -571,6 +572,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "overlay.close" => {
             if s.btw.is_some() { crate::btw::close(s); }
             else if s.automations.open { crate::automations::close(s); }
+            else if s.schedule.open { crate::schedule::close(s); }
             else { s.palette = None; s.switcher = None; s.picker = None; }
         }
         "turn.unfold_all" => { s.folded.clear(); s.ui_version += 1; }

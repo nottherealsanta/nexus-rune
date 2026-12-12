@@ -133,7 +133,7 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
 }
 
 /// Agents that can own this conversation: `all`, or `primary` for a root and `subagent` for a child.
-fn eligible(v: &Value, sub: bool) -> Vec<Value> {
+pub(crate) fn eligible(v: &Value, sub: bool) -> Vec<Value> {
     let mode = if sub { "subagent" } else { "primary" };
     v["agents"].as_array().into_iter().flatten()
         .filter(|a| matches!(a.get("mode").and_then(Value::as_str), Some(m) if m == "all" || m == mode)).cloned().collect()
