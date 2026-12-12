@@ -35,6 +35,8 @@ pub struct Schedule {
     pub preset: usize,
     pub error: Option<String>,
     pub busy: bool,
+    /// A chooser has focus (the footer then lists ←/→).
+    pub chooser_focus: bool,
     /// Pending sends, `None` until the first answer.
     pub pending: Option<Vec<Value>>,
     pub list_error: Option<String>,
@@ -48,7 +50,7 @@ impl Default for Schedule {
     fn default() -> Self {
         Schedule {
             open: false, form: true, project: None, agent: None, model: None, effort: None, agents: None,
-            text: TextEdit::new(""), custom: TextEdit::new(""), preset: 0, error: None, busy: false,
+            text: TextEdit::new(""), custom: TextEdit::new(""), preset: 0, error: None, busy: false, chooser_focus: false,
             pending: None, list_error: None, selected: 0, confirm: None, seq: 0,
         }
     }
@@ -141,12 +143,16 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
     Some(days_from_civil(y, m, day) * 86_400 + h * 3600 + mi * 60 + sec - off)
 }
 
-/// Local time of a send for display: `16:40` today, `2026-12-14 09:00` otherwise.
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// Local time of a send for display: `16:40` today, `Dec 14 09:00` this year, `2030-01-15 14:30` otherwise.
 pub fn label(epoch: i64, now: i64, off: &dyn Fn(i64) -> i64, format: &str) -> String {
     let (y, m, d, h, mi) = parts(epoch, off(epoch));
     let clock = crate::fmt::format_hm(h as u32, mi as u32, format, format == "system" && crate::fmt::system_uses_24h());
     let (ny, nm, nd, ..) = parts(now, off(now));
-    if (y, m, d) == (ny, nm, nd) { clock } else { format!("{y:04}-{m:02}-{d:02} {clock}") }
+    if (y, m, d) == (ny, nm, nd) { clock }
+    else if y == ny { format!("{} {d} {clock}", MONTHS[(m - 1) as usize]) }
+    else { format!("{y:04}-{m:02}-{d:02} {clock}") }
 }
 
 /// Parse the Custom field: `YYYY-MM-DD HH:MM`, or `HH:MM` for its next occurrence.
@@ -353,6 +359,7 @@ fn submit(s: &mut State) {
             Ok(v) => {
                 if let Some(record) = v.get("scheduled_send").filter(|r| r.is_object()) { apply_record(s, record); }
                 s.schedule.form = false;
+                s.schedule.chooser_focus = false;
                 s.schedule.text = TextEdit::new("");
                 s.schedule.error = None;
                 s.notice = Some(format!("Scheduled for {}", label(at, now_secs(), &utc_offset, s.time_format())));
@@ -451,6 +458,7 @@ fn chooser(s: &State, t: &Tokens, name: &'static str, f: Field) -> El {
     let button = row().key(format!("{key}-value")).h(26.0).px(10.0).gap(8.0).center_y().radius(4.0).fill(t.hover)
         .role("button").label(format!("{name}: {value}")).focusable(true)
         .on_press(move |s: &mut State| step(s, f, 1))
+        .on_focus_change(|s: &mut State, on: bool, _: &mut Tx| { s.schedule.chooser_focus = on; s.model.bump(); })
         .on_key(move |s: &mut State, ev: &KeyEvent, _: &mut Tx| match ev.key {
             Key::Left if !modified(ev) => { step(s, f, -1); true }
             Key::Right if !modified(ev) => { step(s, f, 1); true }
@@ -476,7 +484,7 @@ fn form(s: &State, k: &Kit, t: &Tokens) -> El {
         .child(chooser(s, t, "Agent", Field::Agent))
         .child(chooser(s, t, "Model", Field::Model))
         .child(chooser(s, t, "Effort", Field::Effort));
-    f = f.child(TextArea::new(&sc.text).label("Message").placeholder("What should the new agent do?").rows(4)
+    f = f.child(TextArea::new(&sc.text).label("Message").placeholder("Message").rows(4)
         .on_edit(|s: &mut State| &mut s.schedule.text)
         .on_key_preview(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
             if ev.key == Key::Enter && (ev.mods.ctrl || ev.mods.cmd) { submit(s); true } else { false }
@@ -579,6 +587,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     body = body.child(list);
     let mut hints = Vec::new();
     if sc.form { hints.push("ctrl+enter schedule"); }
+    if sc.form && sc.chooser_focus { hints.push("←/→ change"); }
     if !sc.entries().is_empty() { hints.extend(["enter send now", "d cancel"]); }
     if !sc.form { hints.push("n new"); }
     hints.push("esc close");
@@ -625,7 +634,8 @@ mod tests {
         let late = at(2026, 12, 13, 23, 30, 7200);
         assert_eq!(resolve(2, "", late, PLUS2), Ok(at(2026, 12, 14, 9, 0, 7200)));
         assert_eq!(label(now + 7200, now, UTC, "24h"), "16:40");
-        assert_eq!(label(at(2026, 12, 14, 9, 0, 0), now, UTC, "24h"), "2026-12-14 09:00");
+        assert_eq!(label(at(2026, 12, 14, 9, 0, 0), now, UTC, "24h"), "Dec 14 09:00");
+        assert_eq!(label(at(2030, 1, 15, 14, 30, 0), now, UTC, "24h"), "2030-01-15 14:30");
     }
 
     #[test]

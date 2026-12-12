@@ -280,10 +280,23 @@ fn a_filled_form_keeps_its_input_beside_the_pending_list() {
     let script = format!(r#"[{OPEN},
         {{"t":2.8,"type":"tap","key":"schedule-agent-value"}},{{"t":3.1,"type":"tap","key":"schedule-model-value"}},
         {{"t":3.5,"type":"tap","key":"schedule-text"}},{{"t":3.8,"type":"type","text":"Summarise the failing tests"}},
-        {{"t":5.0,"type":"tap","key":"schedule-preset-2"}}]"#);
-    let r = run_client("schedule-filled", CORE, &script, "6.4");
+        {{"t":5.0,"type":"tap","key":"schedule-preset-2"}},
+        {{"t":5.6,"type":"tap","key":"schedule-effort-value"}}]"#);
+    let r = run_client("schedule-filled", CORE, &script, "7.0");
     let texts = r.texts();
     assert!(r.keyed("schedule-text") && r.keyed("schedule-list"), "{texts:?}");
-    assert!(texts.iter().any(|t| t.starts_with("Tomorrow 09:00 · ")), "{texts:?}");
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    assert!(texts.iter().any(|t| t.strip_prefix("Tomorrow 09:00 · ").is_some_and(|d| months.iter().any(|m| d.starts_with(m)) && d.ends_with(" 09:00"))
+        || t.starts_with("Tomorrow 09:00 · 20")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("←/→ change")), "no chooser hint: {texts:?}");
     assert!(texts.contains(&"GPT-6 Luna"), "{texts:?}");
+}
+
+#[test]
+fn a_hidden_form_with_nothing_scheduled_hints_n_new() {
+    let script = format!(r#"[{OPEN},{{"t":2.8,"type":"tap","key":"schedule-text"}},{{"t":3.0,"type":"type","text":"x"}},
+        {{"t":4.4,"type":"key","name":"Enter","ctrl":true}}]"#);
+    let r = run_client("schedule-hidden", Core { empty: true, ..CORE }, &script, "5.8");
+    assert!(!r.keyed("schedule-form"));
+    assert!(r.texts().iter().any(|t| t.contains("n new")), "{:?}", r.texts());
 }
