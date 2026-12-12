@@ -1260,7 +1260,7 @@ fn mention_ask(s: &mut State, query: &str, limit: u32, prefix: Option<String>) {
     let mut path = format!("/api/project/{}/files/search?q={}&limit={limit}&directories=1",
         crate::panes::encode(&project), crate::panes::encode(query));
     if let Some(sid) = sid { path.push_str(&format!("&session={}", crate::panes::encode(&sid))); }
-    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, tx| {
+    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
         let Some(m) = s.mention.as_mut().filter(|m| m.scope == scope) else { return };
         m.asking.remove(&key);
         if let Ok(v) = r {
@@ -1276,9 +1276,6 @@ fn mention_ask(s: &mut State, query: &str, limit: u32, prefix: Option<String>) {
             }
         }
         recompute_mention(s);
-        // The rows arrive from Core, not from a key or click, so the commit would otherwise land
-        // the menu whole. Let the list mount with its slide-up entrance.
-        if s.mention.as_ref().is_some_and(|m| !m.rows.is_empty()) { tx.animated(); }
     });
 }
 
@@ -1503,7 +1500,10 @@ pub fn slash_items(s: &State) -> Vec<(String, &'static str, &'static str)> {
 fn slash_items_in(text: &str, names: &[(String, &'static str, &'static str)]) -> Vec<(String, &'static str, &'static str)> {
     let Some(q) = text.strip_prefix('/') else { return Vec::new() };
     if q.contains(char::is_whitespace) { return Vec::new(); }
-    names.iter().filter(|(n, _, _)| n.starts_with(q)).cloned().collect()
+    let q = q.to_lowercase();
+    let mut out: Vec<_> = names.iter().filter(|(n, _, _)| n.starts_with(&q)).cloned().collect();
+    out.extend(names.iter().filter(|(n, _, _)| !n.starts_with(&q) && n.contains(&q)).cloned());
+    out
 }
 
 /// `/name [argument]`: run the command it names. Unknown names are sent as text.

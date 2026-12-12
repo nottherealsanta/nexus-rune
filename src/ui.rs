@@ -2720,8 +2720,8 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
     let mut anchor = col().key("composer-anchor").w_full().h(0.0);
     if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(completion_overlay(p, "picker", 10.0, reduced)); }
-    if let Some(p) = crate::compose::mention_view(s, t) { anchor = anchor.child(completion_overlay(p, "mention-card", 10.0, reduced)); }
-    if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(completion_overlay(p, "slash", 10.0, reduced)); }
+    if let Some(p) = crate::compose::mention_view(s, t) { anchor = anchor.child(completion_overlay(p, "mention-card", 10.0, true)); }
+    if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(completion_overlay(p, "slash", 10.0, true)); }
     let card = composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1);
     let panel = crate::composer_usage::quick(s, id.as_deref(), t);
     let card = Popover::new("context-meter")

@@ -292,7 +292,7 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     let title = match p.kind { Kind::Model => "Change model", Kind::Agent => "Change agent", Kind::Effort => "Reasoning effort" };
     let input = TextInput::new(&p.query).placeholder("Filter…").label(title).text_style(BASE)
         .plain().leading_icon(&crate::icons::SEARCH).leading_icon_size(14.0).height(m::HEIGHT_COMPACT).width(None)
-        .on_edit(|s: &mut State| &mut s.picker.as_mut().expect("picker open").query)
+        .on_edit(|s: &mut State| match s.picker.as_mut() { Some(p) => &mut p.query, None => &mut s.picker_idle_query })
         .on_change(|s: &mut State, _| { if let Some(p) = s.picker.as_mut() { p.idx = 0; } })
         .on_key(picker_key)
         .build(k).key("picker-input");

@@ -211,6 +211,8 @@ pub struct State {
     pub picker: Option<crate::pickers::Picker>,
     /// The picker a click outside just closed, and when: the same click on its chip must not reopen it.
     pub picker_dismissed: Option<(crate::pickers::Kind, f64)>,
+    /// Stands in for the picker's filter while the picker is closed but its input is still being torn down.
+    pub picker_idle_query: TextEdit,
     /// Context use per session: (used, window).
     pub context: HashMap<String, (u64, u64)>,
     /// Whether each context reading is Core's measured request (`exact`) or an estimate.
@@ -438,6 +440,7 @@ impl State {
             draft_choice: Default::default(),
             picker: None,
             picker_dismissed: None,
+            picker_idle_query: TextEdit::new(""),
             context: HashMap::new(),
             context_exact: HashMap::new(),
             context_usage: HashMap::new(),
