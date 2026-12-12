@@ -557,9 +557,27 @@ impl Drop for Recorder {
 #[cfg(target_os = "ios")]
 pub struct Recorder { pub started: f64 }
 
+/// The device callback holds only a `Weak`, so a dropped `Recorder` frees its samples and later callbacks do nothing.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+fn capture_sink(samples: &std::sync::Arc<std::sync::Mutex<CaptureSamples>>) -> impl Fn(&[f32]) + Send + Sync + 'static {
+    let sink = std::sync::Arc::downgrade(samples);
+    move |chunk: &[f32]| {
+        if let Some(samples) = sink.upgrade() && let Ok(mut v) = samples.lock() { v.push(chunk); }
+    }
+}
+
+/// rune-media's macOS callback context keeps a strong `Arc<SharedInput>` that the stream itself owns, so
+/// dropping the stream never stops the device; `stop()` must be explicit.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        if let Some(stream) = &self._stream { stream.stop(); }
+    }
+}
+
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub fn start() -> Result<Recorder, String> {
-    start_with_limit(None)
+    start_with_limit(Some(MAX_SECONDS as usize * SAMPLE_RATE))
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
@@ -574,10 +592,9 @@ fn start_with_limit(limit: Option<usize>) -> Result<Recorder, String> {
         return Ok(Recorder { _stream: None, samples: Arc::new(Mutex::new(capture)), started: crate::fmt::now() });
     }
     let samples = Arc::new(Mutex::new(CaptureSamples::new(48_000, limit)));
-    let sink = samples.clone();
     let config = rune_media::AudioInputConfig::new(48_000, 1)
         .buffer_duration(std::time::Duration::from_millis(500))
-        .on_samples(move |chunk: &[f32]| { if let Ok(mut v) = sink.lock() { v.push(chunk); } });
+        .on_samples(capture_sink(&samples));
     let stream = rune_media::AudioInputStream::open(config).map_err(|e| e.to_string())?;
     Ok(Recorder { _stream: Some(stream), samples, started: crate::fmt::now() })
 }
@@ -801,6 +818,46 @@ fn pcm_wav(pcm: &[std::sync::Arc<[i16]>], len: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn dropping_a_recorder_stops_the_device_and_frees_its_samples() {
+        use std::sync::{Arc, Mutex};
+        let samples = Arc::new(Mutex::new(CaptureSamples::new(48_000, None)));
+        let weak = Arc::downgrade(&samples);
+        let config = rune_media::AudioInputConfig::new(48_000, 1).on_samples(capture_sink(&samples));
+        let (stream, feeder) = rune_media::AudioInputStream::open_synthetic(config).unwrap();
+        let keep = stream.clone();
+        let rec = Recorder { _stream: Some(stream), samples, started: 0.0 };
+        feeder.push_sine(440.0, 0.5, 4_800);
+        assert!(rec.samples.lock().unwrap().len > 0);
+        drop(rec);
+        assert!(weak.upgrade().is_none(), "samples must be freed with the recorder");
+        assert!(!keep.is_running(), "the device must be stopped even though the stream lives on");
+        assert_eq!(feeder.push_sine(440.0, 0.5, 4_800), 0);
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn a_callback_after_the_recorder_is_gone_retains_nothing() {
+        let samples = std::sync::Arc::new(std::sync::Mutex::new(CaptureSamples::new(48_000, None)));
+        let sink = capture_sink(&samples);
+        let weak = std::sync::Arc::downgrade(&samples);
+        drop(samples);
+        sink(&[0.5; 4_800]);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn capture_is_bounded_for_every_owner() {
+        let mut capture = CaptureSamples::new(16_000, Some(MAX_SECONDS as usize * SAMPLE_RATE));
+        assert_eq!(capture.limit, Some(57_600_000));
+        let mut small = CaptureSamples::new(16_000, Some(1_000));
+        for _ in 0..10 { small.push(&[0.1; 500]); }
+        assert_eq!(small.len, 1_000);
+        capture.push(&[0.1; 16]);
+    }
 
     fn converted_wav(samples: &[f32], rate: u32) -> Vec<u8> {
         let mut capture = CaptureSamples::new(rate, None);
