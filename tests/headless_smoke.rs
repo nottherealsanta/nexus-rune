@@ -3573,11 +3573,11 @@ fn an_empty_resources_modal_has_an_empty_state_per_section() {
 }
 
 #[test]
-fn the_location_line_counts_terminal_shells_and_opens_them() {
+fn the_location_line_does_not_show_project_terminals() {
     let r = run_client("resource-terminal", "1200x800", Some("s1"), None, "3.5");
-    assert!(r.keyed("location-shell"), "the terminal-shell chip is missing: {:?}", r.texts());
-    assert!(r.texts().iter().any(|x| *x == "1 terminal shell"), "{:?}", r.texts());
-    assert!(r.log.iter().any(|l| l == "GET /api/terminal?project_id=p1"), "{:?}", r.log);
+    assert!(!r.keyed("location-shell"), "the terminal-shell chip should be gone: {:?}", r.texts());
+    assert!(!r.texts().iter().any(|x| x.contains("terminal shell")), "{:?}", r.texts());
+    assert!(!r.log.iter().any(|l| l.starts_with("GET /api/terminal?project_id=")), "the chip's project-terminal fetch is gone: {:?}", r.log);
 }
 
 #[test]
@@ -4445,7 +4445,7 @@ fn backspacing_a_pasted_image_removes_its_thumbnail_and_attachment() {
 fn location_chips_are_vertically_centred_on_the_line() {
     let r = run_client("resource-centre", "1200x800", Some("s1"), None, "3.5");
     let place = rect(&r, "place");
-    for key in ["location-resources", "location-background-shell", "location-browser-tabs", "location-subagents", "location-shell"] {
+    for key in ["location-resources", "location-background-shell", "location-browser-tabs", "location-subagents"] {
         let c = rect(&r, key);
         let label = rect(&r, &format!("{key}-text"));
         let (chip_mid, line_mid, text_mid) = (c[1] + c[3] / 2.0, place[1] + place[3] / 2.0, label[1] + label[3] / 2.0);
@@ -4477,7 +4477,7 @@ fn the_busy_light_composer_has_more_room_above_the_input_and_centred_chips() {
     assert!((send[1] + send[3] / 2.0 - agent_mid).abs() <= 0.5, "send centre is off the picker line");
     let place = rect(&r, "place");
     let place_mid = place[1] + place[3] / 2.0;
-    for key in ["location-resources", "location-background-shell", "location-browser-tabs", "location-subagents", "location-shell"] {
+    for key in ["location-resources", "location-background-shell", "location-browser-tabs", "location-subagents"] {
         let c = rect(&r, key);
         let label = rect(&r, &format!("{key}-text"));
         let mid = c[1] + c[3] / 2.0;
@@ -4498,7 +4498,7 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
         let place_mid = place[1] + place[3] / 2.0;
         let working = rect(&r, "working");
         let indicators = rect(&r, "location-indicators");
-        let chip_keys = ["location-resources", "location-background-shell", "location-browser-tabs", "location-subagents", "location-shell"];
+        let chip_keys = ["location-resources", "location-background-shell", "location-browser-tabs", "location-subagents"];
         let mut chips: Vec<(&str, [f64; 4])> = chip_keys.iter().filter(|k| r.keyed(k)).map(|k| (*k, rect(&r, k))).collect();
         chips.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
         for (key, c) in chips.iter().copied().chain(std::iter::once(("working", working))) {

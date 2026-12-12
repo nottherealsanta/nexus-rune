@@ -46,17 +46,6 @@ pub fn indicators(s: &State, t: &Tokens) -> El {
     if children > 0 {
         line = line.child(chip(format!("{active}/{children} {}", if children == 1 { "subagent" } else { "subagents" }), "location-subagents", &ic::BRANCH, active > 0, t, Kind::Subagents));
     }
-    let terminals = s.resources.terminal_shells;
-    if terminals > 0 {
-        let label = format!("{terminals} terminal shell");
-        line = line.child(el().key("location-shell").h(20.0).px(7.0).radius(3.0).center().shrink().min_w(0.0).fill(t.raised).hover_fill(t.hover)
-            .role("button").label(label.clone())
-            .child(row().gap(5.0).center_y().shrink().min_w(0.0)
-                .child(icon(&ic::SHELL, 12.0).color(t.secondary))
-                .child(text(label).font(MONO).color(t.text).truncate().shrink().min_w(0.0).key("location-shell-text"))
-                .child(el().size(5.0, 5.0).radius(2.5).fill(t.accent)))
-            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::terminal::open(s, tx)));
-    }
     line
 }
 
