@@ -38,6 +38,7 @@ pub mod inspector_ui;
 mod ios_scene;
 pub mod layout;
 pub mod layout_store;
+pub mod new_draft;
 pub mod learn;
 pub mod manager;
 pub mod manager_live;

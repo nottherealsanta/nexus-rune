@@ -15,6 +15,11 @@ pub struct LayoutStore {
     dirty: HashMap<String, HashMap<String, crate::editor::FileBuf>>,
 }
 
+/// What a new-session draft belongs to: the layout (project and worktree) shown, else the project.
+pub fn scope(s: &State) -> String {
+    s.layout_store.key.clone().unwrap_or_else(|| format!("p:{}", s.project.as_deref().unwrap_or_default()))
+}
+
 pub fn generation(s: &State) -> u64 { s.layout_store.generation }
 
 fn key(project: &str, worktree: &str) -> String {
@@ -62,7 +67,7 @@ fn entries() -> HashMap<String, String> {
 pub fn save(s: &mut State) {
     if s.is_phone() { return; }
     let Some(key) = s.layout_store.key.clone() else { return };
-    let Ok(value) = serde_json::to_string(&s.layout) else { return };
+    let Ok(value) = serde_json::to_string(&s.layout.without_draft()) else { return };
     if value == s.layout_store.saved { return; }
     let mut all = entries();
     all.insert(key, value.clone());
@@ -86,6 +91,7 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     if s.is_phone() { return false; }
     let Some(tree) = worktree(s, project, directory) else {
         if s.layout_store.project.as_deref().is_some_and(|p| p != project) {
+            crate::new_draft::leaving(s);
             save(s);
             s.editor.bufs.clear();
             s.docs.files.clear();
@@ -94,11 +100,13 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
             s.layout_store.project = Some(project.to_owned());
             s.layout_store.generation += 1;
             s.layout = Layout::default();
+            crate::new_draft::restore(s, &format!("p:{project}"));
         }
         return false;
     };
     let next_key = key(project, &tree);
     if s.layout_store.key.as_ref() == Some(&next_key) { return false; }
+    crate::new_draft::leaving(s);
     save(s);
     let saved = entries().get(&next_key).and_then(|v| Layout::from_saved(v));
     let first = !s.layout_store.ever_loaded;
@@ -147,8 +155,9 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
             s.editor.bufs.insert(id, buffer);
         }
     }
-    s.layout_store.key = Some(next_key);
+    s.layout_store.key = Some(next_key.clone());
     s.layout_store.project = Some(project.to_owned());
+    crate::new_draft::restore(s, &next_key);
     s.layout_store.ever_loaded = true;
     s.layout_store.saved.clear();
     s.layout_store.generation += 1;

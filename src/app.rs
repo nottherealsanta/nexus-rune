@@ -156,6 +156,12 @@ pub struct State {
     pub draft: TextEdit,
     /// Drafts saved when focus leaves a session, so a peer composer shows that session's own text.
     pub drafts: HashMap<String, TextEdit>,
+    /// New-session composer text per layout scope, the scopes whose draft tab exists, and the one whose
+    /// text the live composer holds (see `new_draft.rs`).
+    pub new_drafts: HashMap<String, TextEdit>,
+    pub draft_tabs: std::collections::HashSet<String>,
+    pub draft_active: std::collections::HashSet<String>,
+    pub new_draft_scope: Option<String>,
     /// The measured width of each group's peer composer (the provider joins the row at 560 px).
     pub peer_widths: HashMap<u32, f32>,
     pub sending: bool,
@@ -400,6 +406,10 @@ impl State {
             show_automation_runs: false,
             draft: TextEdit::new(""),
             drafts: HashMap::new(),
+            new_drafts: HashMap::new(),
+            draft_tabs: Default::default(),
+            draft_active: Default::default(),
+            new_draft_scope: None,
             peer_widths: HashMap::new(),
             sending: false,
             send_after_dictation: None,
@@ -660,6 +670,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::btw::poll(s, fmt::now());
     crate::voice::poll_dictation(s);
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
+    crate::new_draft::sync(s);
     let n = fmt::now();
     let gesture = s.voice.option_gesture.poll(n, s.voice.recording.is_some());
     option_action(s, gesture);
@@ -1156,6 +1167,7 @@ pub fn select_session(s: &mut State, id: String) {
     if s.model.selected() == Some(id.as_str()) { return; }
     s.composer_focus_pending = true;
     leave_timeline(s);
+    crate::new_draft::leave(s);
     if let Some(old) = s.model.selected().map(str::to_owned) {
         s.drafts.insert(old, s.draft.clone());
     }
@@ -1189,6 +1201,7 @@ pub fn press_project(s: &mut State, id: String) {
         if s.left_open { s.left_tab = LeftTab::Sessions; }
         return;
     }
+    crate::new_draft::sync(s);
     crate::layout_store::save(s);
     s.project = Some(id.clone());
     s.left_open = true;
@@ -1369,6 +1382,7 @@ fn restore_first(s: &mut State, d: FirstDraft) {
 pub fn new_session(s: &mut State, project: String, first: Option<String>) {
     // The first message is not lost when either Core call fails: its text, images and pastes are held
     // aside and put back, or sent with the new session.
+    let scope = s.new_draft_scope.clone().unwrap_or_else(|| crate::layout_store::scope(s));
     let first_draft = first.map(|text| take_first(s, text));
     let mut body = json!({"project": project});
     if s.draft_ctx.worktree { body["worktree"] = json!(true); }
@@ -1383,6 +1397,7 @@ pub fn new_session(s: &mut State, project: String, first: Option<String>) {
             let id = ses.id.clone();
             s.model.sessions.insert(id.clone(), ses);
             crate::draft_context::reset(s);
+            crate::new_draft::sent(s, &scope, &id);
             open_session(s, id.clone());
             tx.focus("composer", false);
             s.sending = false;
@@ -1409,8 +1424,13 @@ pub fn start_new(s: &mut State, tx: &mut Tx) {
 fn show_new(s: &mut State) {
     leave_timeline(s);
     s.centre = Centre::Session;
-    s.layout.clear_active();
-    s.model.select(None);
+    if s.draft_tabs.contains(&crate::layout_store::scope(s)) && s.layout.has_draft() {
+        crate::layout::show_tab(s, &crate::layout::Tab::NewSession);
+    } else {
+        s.layout.clear_active();
+        crate::new_draft::enter(s, true, true);
+        s.model.select(None);
+    }
     s.notice = None;
     s.picker = None;
     s.recall = None;

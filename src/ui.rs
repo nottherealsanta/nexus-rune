@@ -841,11 +841,12 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
         Some(Tab::Diff(path, worktree)) => diff_tab(s, path, worktree.as_deref(), t, window_w),
         Some(Tab::Terminal(id)) => crate::terminal_ui::view(s, id, k, t, dark),
         Some(Tab::Browser(id)) => crate::browser_pane::view(s, id, k, t, dark),
-        None if focused => {
+        None | Some(Tab::NewSession) if focused => {
             let mut c = col().grow(1.0).min_h(0.0).w_full();
             if let Some(banner) = crate::alerts::banner_view(s, t) { c = c.child(banner); }
             c.child(timeline(s, k, t, dark, window_w, None, gid).key("timeline-box")).child(dock(s, k, t, dark, layer).key("dock"))
         }
+        Some(Tab::NewSession) => col().grow(1.0).w_full().items_center().justify_center().child(text("New session").font(META).color(t.muted)),
         None => col().grow(1.0).w_full().items_center().justify_center().child(text("No open tabs").font(META).color(t.muted)),
     }
 }
@@ -1055,8 +1056,9 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
             Tab::Diff(p, _) => (format!("{} (diff)", p.rsplit('/').next().unwrap_or(p)), glyph(&ic::BRANCH, 12.0, t.muted)),
             Tab::Terminal(id) => (m_term_title(s, id), terminal_status(s, id, focused && active, t)),
             Tab::Browser(id) => (crate::browser_pane::title(s, id), glyph(&ic::WEB, 12.0, t.muted)),
+            Tab::NewSession => ("New session".to_owned(), glyph(&ic::PLUS, 12.0, t.muted)),
         };
-        let key = match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}") };
+        let key = match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}"), Tab::NewSession => "new-session-draft".to_owned() };
         let tab_key = format!("{gid}:{key}");
         let hover_key = tab_key.clone();
         let font = if active { BASE_MED } else { BASE };
@@ -2851,7 +2853,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 9).stick_bottom(true).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)
         .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| crate::compose::key(s, ev, tx))
-        .on_change(|s: &mut State, _| { s.slash_idx = 0; crate::compose::reconcile_images(s); })
+        .on_change(|s: &mut State, _| { s.slash_idx = 0; crate::compose::reconcile_images(s); crate::new_draft::sync(s); })
         .on_input_paste(crate::compose::on_paste)
         .build(composer_kit(dark)).key("composer").w_full().pr(12.0);
 

@@ -53,6 +53,8 @@ pub enum Tab {
     Terminal(String),
     /// An agent browser tab (`GET /api/browser/tabs`), by id: its preview and controls.
     Browser(String),
+    /// The new-session draft of a project: in memory only, never a Core session id (see `new_draft.rs`).
+    NewSession,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -147,6 +149,30 @@ impl Layout {
         }
         let empty: Vec<_> = self.groups.iter().filter(|g| g.tabs.is_empty()).map(|g| g.id).collect();
         for id in empty { if self.groups.len() > 1 { self.remove_group(id); } }
+    }
+
+    pub fn has_draft(&self) -> bool { self.groups.iter().any(|g| g.tabs.contains(&Tab::NewSession)) }
+
+    /// This layout as it is saved: the in-memory new-session draft tab is left out.
+    pub fn without_draft(&self) -> Layout {
+        let mut saved = self.clone();
+        if saved.has_draft() { saved.retain_tabs(|t| *t != Tab::NewSession); }
+        saved
+    }
+
+    /// Insert the draft tab after the active tab of the focused group.
+    pub fn add_draft(&mut self, active: bool) {
+        let g = self.focused_mut();
+        let at = g.active.map_or(g.tabs.len(), |i| i + 1);
+        g.tabs.insert(at, Tab::NewSession);
+        if active { g.active = Some(at); }
+    }
+
+    /// The draft tab becomes the session's tab, in place.
+    pub fn replace_draft(&mut self, with: Tab) {
+        for g in &mut self.groups {
+            if let Some(t) = g.tabs.iter_mut().find(|t| **t == Tab::NewSession) { *t = with; return; }
+        }
     }
 
     pub fn root(&self) -> &Node { &self.root }
@@ -675,7 +701,14 @@ pub(crate) fn follow(s: &mut State) {
         Some(Tab::Diff(path, worktree)) => load_diff(s, path, worktree),
         Some(Tab::Terminal(_)) => {}
         Some(Tab::Browser(_)) => {}
-        None => s.model.select(None),
+        Some(Tab::NewSession) => {
+            crate::new_draft::enter(s, true, false);
+            s.model.select(None);
+        }
+        None => {
+            crate::new_draft::enter(s, false, false);
+            s.model.select(None);
+        }
     }
     let visible: HashMap<String, String> = s
         .layout
@@ -731,6 +764,7 @@ pub fn close_file(s: &mut State, id: &str) {
 }
 
 fn close_tab(s: &mut State, group: u32, tab: usize) {
+    if s.layout.group(group).and_then(|g| g.tabs.get(tab)) == Some(&Tab::NewSession) { crate::new_draft::closing(s); }
     let Some(g) = s.layout.group_mut(group) else { return };
     if tab >= g.tabs.len() { return; }
     let removed = g.tabs.remove(tab);
