@@ -422,7 +422,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
             if counts.iter().all(|n| *n == 0) { tile = tile.child(el().w(12.0).h(1.0).fill(t.border.alpha(0.5))); }
             tile = if current { tile.fill(t.row_selected) } else if keyed { tile.fill(t.active) } else { tile.hover_fill(t.hover) };
             let mut tile_layer = Vec::new();
-            tile = crate::rail_hover::wrap_tile(s, &p.id, &p.name, counts, tile, k, t, &mut tile_layer);
+            tile = crate::rail_hover::wrap_tile(s, &p.id, &p.name, &p.path, counts, tile, k, t, &mut tile_layer);
             tiles = tiles.child(tile);
         }
         let foot = |i: &'static Icon, label: &str, cmd: &'static str, on: bool, with_help: bool| {
@@ -497,7 +497,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         if let Some(p) = m.projects.get(&pid) {
             let counts = m.project_counts(&p.id);
             let mut dummy = el().size(0.0, 0.0);
-            dummy = crate::rail_hover::wrap_tile(s, &p.id, &p.name, counts, dummy, k, t, layer);
+            dummy = crate::rail_hover::wrap_tile(s, &p.id, &p.name, &p.path, counts, dummy, k, t, layer);
             let _ = dummy;
         }
     }

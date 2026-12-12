@@ -1,6 +1,7 @@
 //! Project rail hover card (NSH's `SessionRail` tooltip in `ui/sidebar.tsx`): anchored right
-//! beside the hovered or keyboard-focused project tile, showing its full name and the four
-//! root-session counts (`attention`, `unread`, `running`, `idle`).
+//! beside the hovered or keyboard-focused project tile, showing its full name, its directory
+//! (home-abbreviated, muted, tail kept when long) and the root-session counts (`attention`,
+//! `unread`, `running`, `idle`) that are above zero; a project with none shows no count lines.
 
 use rune::{Align, El, MotionIntent, Side, Transition, Tx, col, row, text};
 use rune_kit::{HoverCard, Kit, Placement};
@@ -132,10 +133,29 @@ impl RailHover {
     }
 }
 
+const PATH_MAX_CHARS: usize = 32;
+const COUNT_LABELS: [&str; 4] = ["attention", "unread", "running", "idle"];
+
+/// The count lines to show as `(index into the four counts, label text)`, skipping zeros.
+pub fn count_lines(counts: [usize; 4]) -> Vec<(usize, String)> {
+    (0..4).filter(|&i| counts[i] > 0).map(|i| (i, format!("{} {}", counts[i], COUNT_LABELS[i]))).collect()
+}
+
+/// The directory for the card: home written `~`, and a long path cut at the start so its last
+/// components stay visible.
+pub fn card_path(path: &str, home: &str, max: usize) -> String {
+    let p = crate::fmt::home_path(path, home);
+    let n = p.chars().count();
+    if n <= max { return p; }
+    let tail: String = p.chars().skip(n - (max - 1)).collect();
+    format!("…{tail}")
+}
+
 pub fn wrap_tile(
     s: &State,
     pid: &str,
     name: &str,
+    path: &str,
     counts: [usize; 4],
     tile: El,
     k: &Kit,
@@ -158,10 +178,11 @@ pub fn wrap_tile(
         .role("group")
         .label(format!("{name} project details"))
         .child(text(name.to_owned()).font(BASE_MED).color(t.text))
-        .child(text(format!("{} attention", counts[0])).key(format!("rail-popup-{pid}-attention")).font(BASE).color(t.violet))
-        .child(text(format!("{} unread", counts[1])).key(format!("rail-popup-{pid}-unread")).font(BASE).color(t.info))
-        .child(text(format!("{} running", counts[2])).key(format!("rail-popup-{pid}-running")).font(BASE).color(t.success))
-        .child(text(format!("{} idle", counts[3])).key(format!("rail-popup-{pid}-idle")).font(BASE).color(t.text));
+        .child(text(card_path(path, &s.home, PATH_MAX_CHARS)).key(format!("rail-popup-{pid}-path")).font(BASE).color(t.muted));
+    for (i, line) in count_lines(counts) {
+        let color = [t.violet, t.info, t.success, t.text][i];
+        card = card.child(text(line).key(format!("rail-popup-{pid}-{}", COUNT_LABELS[i])).font(BASE).color(color));
+    }
     // The card keeps the popup surface's fill and shadow but not its hairline border; it also
     // appears, moves and disappears at once instead of fading or scaling.
     let backdrop = k.metrics.popup_backdrop;
@@ -292,4 +313,28 @@ pub fn wrap_usage(
         .label("Provider usage preview")
         .child(body)
         .build(k, layer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_counts_show_no_lines() {
+        assert!(count_lines([0; 4]).is_empty());
+    }
+
+    #[test]
+    fn only_non_zero_counts_show_in_order_with_original_indices() {
+        let l = count_lines([2, 0, 1, 5]);
+        assert_eq!(l, vec![(0, "2 attention".into()), (2, "1 running".into()), (3, "5 idle".into())]);
+    }
+
+    #[test]
+    fn path_is_home_abbreviated_and_long_paths_keep_the_tail() {
+        assert_eq!(card_path("/Users/a/repos/x", "/Users/a", 32), "~/repos/x");
+        let long = card_path("/Users/a/repos/very/deep/nested/project/dir", "/Users/a", 20);
+        assert_eq!(long.chars().count(), 20);
+        assert!(long.starts_with('…') && long.ends_with("project/dir"));
+    }
 }

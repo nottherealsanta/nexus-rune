@@ -4889,7 +4889,8 @@ fn rail_hover_body(path: &str, d: &Deleted) -> Option<String> {
             "projects":[
                 {"id":"p1","name":"Alpha Project","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0},
                 {"id":"p2","name":"Bravo Project","path":"/tmp/nexus-rune-bravo","position":1,"status":"idle","created":1.0},
-                {"id":"p3","name":"Charlie Project","path":"/tmp/nexus-rune-charlie","position":2,"status":"idle","created":1.0}
+                {"id":"p3","name":"Charlie Project","path":"/tmp/nexus-rune-charlie","position":2,"status":"idle","created":1.0},
+                {"id":"p4","name":"Delta Project","path":"/tmp/nexus-rune-delta","position":3,"status":"idle","created":1.0}
             ],
             "sessions":[
                 session("s1", "p1", "Idle one", "idle"),
@@ -4983,10 +4984,14 @@ fn project_rail_hover_card_opens_after_delay_with_counts_and_auto_hides() {
     let open_script = format!(r#"[{{"t":1.5,"type":"move","x":{x},"y":{y}}}]"#);
     let open = run_client("rail-hover-open", "1200x800", Some("s1"), Some(&open_script), "1.9");
     assert!(open.keyed("rail-popup-p1"), "hover card missing after 120 ms: {:?}", open.texts());
-    for expected in ["Alpha Project", "1 attention", "0 unread", "1 running", "0 idle"] {
+    for expected in ["Alpha Project", "/tmp/nexus-rune-smoke", "1 attention", "1 running"] {
         assert!(open.texts().contains(&expected), "missing {expected:?} in {:?}", open.texts());
     }
-    let ys: Vec<_> = ["attention", "unread", "running", "idle"]
+    for hidden in ["0 unread", "0 idle"] {
+        assert!(!open.texts().contains(&hidden), "zero count {hidden:?} shown");
+    }
+    assert!(open.keyed("rail-popup-p1-path") && !open.keyed("rail-popup-p1-unread") && !open.keyed("rail-popup-p1-idle"));
+    let ys: Vec<_> = ["path", "attention", "running"]
         .iter().map(|name| rect(&open, &format!("rail-popup-p1-{name}"))[1]).collect();
     assert!(ys.windows(2).all(|pair| pair[0] < pair[1]), "counts must be vertical: {ys:?}");
     let card_rect = rect(&open, "rail-popup-p1");
@@ -5000,6 +5005,21 @@ fn project_rail_hover_card_opens_after_delay_with_counts_and_auto_hides() {
 
     let hidden = run_client("rail-hover-autohide", "1200x800", Some("s1"), Some(&open_script), "5.0");
     assert!(!hidden.keyed("rail-popup-p1"), "hover card should auto-hide after 3 s");
+}
+
+#[test]
+fn project_rail_hover_card_for_a_project_without_activity_shows_only_name_and_path() {
+    let probe = run_client("rail-hover-zero-probe", "1200x800", Some("s1"), None, "1.6");
+    let tile = el_with_key(&probe, "p4").expect("project p4 tile");
+    let x = tile["rect"][0].as_f64().unwrap() + tile["rect"][2].as_f64().unwrap() / 2.0;
+    let y = tile["rect"][1].as_f64().unwrap() + tile["rect"][3].as_f64().unwrap() / 2.0;
+    let script = format!(r#"[{{"t":1.5,"type":"move","x":{x},"y":{y}}}]"#);
+    let open = run_client("rail-hover-zero-open", "1200x800", Some("s1"), Some(&script), "1.9");
+    assert!(open.keyed("rail-popup-p4") && open.keyed("rail-popup-p4-path"), "{:?}", open.texts());
+    for name in ["attention", "unread", "running", "idle"] {
+        assert!(!open.keyed(&format!("rail-popup-p4-{name}")), "{name} line shown for an all-zero project");
+    }
+    assert!(open.texts().contains(&"/tmp/nexus-rune-delta"));
 }
 
 #[test]
