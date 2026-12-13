@@ -328,7 +328,7 @@ struct TurnMeta {
     finished: Option<f64>,
     running: bool,
     /// The closed turns' errors and recoveries, from their summaries.
-    diags: Vec<(String, String, Tone)>,
+    diags: Vec<(String, String, Tone, Option<i64>)>,
     /// The status glyph a folded band shows.
     glyph: &'static str,
 }
@@ -377,13 +377,14 @@ fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy:
         running: busy && last,
         diags: group.iter().filter(|t| t.status != "running").flat_map(|t| {
             let mut d = Vec::new();
+            // The diagnostic sits before the next turn's first message, not at the end of the window.
+            let anchor = turns.iter().find(|n| n.start_seq > t.start_seq).map(|n| n.start_seq);
             // Provider failures are status, not permanent timeline rows. Interruptions remain history.
             if let Some((k, m, status)) = t.error.as_ref().filter(|(k, _, _)| k == "interrupted" || (!busy && turns.last().is_some_and(|last| last.id == t.id))) {
                 let mut text = error_text(k, m);
                 if let Some(s) = status.filter(|s| !text.contains(&format!("HTTP {s}"))) { text += &format!(" (HTTP {s})"); }
-                d.push((format!("error-{}", t.id), text, if k == "interrupted" { Tone::Warning } else { Tone::Error }));
+                d.push((format!("error-{}", t.id), text, if k == "interrupted" { Tone::Warning } else { Tone::Error }, anchor));
             }
-            if t.recovered { d.push((format!("recovered-{}", t.id), format!("turn {}: recovered after a daemon restart", t.status), Tone::Warning)); }
             d
         }).collect(),
         glyph: if busy && last { "◐" } else {
@@ -464,6 +465,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
     let mut flat: Vec<Row<'a>> = Vec::new();
     if v.more { flat.push(Row::Older { key: format!("older:{sid}"), loading: v.loading_older }); }
     let mut turn_at = 0usize;
+    let mut emitted: HashSet<String> = HashSet::new();
     let mut turn_start = 0usize;
     let mut hide = false;
     let mut diags = v.diags.iter().peekable();
@@ -563,10 +565,21 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
             _ => {}
         }
         // A finished turn's diagnostics, then its footer, follow its last message.
+        if turn_at > 0 && !hide {
+            if let Some(next) = msgs.get(mi + 1) {
+                for (key, text, tone, anchor) in &metas[turn_at - 1].diags {
+                    if anchor.is_some_and(|a| next.seq >= a) && emitted.insert(key.clone()) {
+                        flat.push(Row::Diag { key: key.clone(), text: text.clone(), tone: *tone });
+                    }
+                }
+            }
+        }
         let next_starts = msgs.get(mi + 1).is_none() || start_set.contains(&(mi + 1));
         if turn_at > 0 && next_starts && !hide {
             let meta = &metas[turn_at - 1];
-            for (key, text, tone) in &meta.diags { flat.push(Row::Diag { key: key.clone(), text: text.clone(), tone: *tone }); }
+            for (key, text, tone, _) in &meta.diags {
+                if emitted.insert(key.clone()) { flat.push(Row::Diag { key: key.clone(), text: text.clone(), tone: *tone }); }
+            }
             if !meta.running {
                 let (copy, copy_all) = copy_turn(&msgs[turn_start..=mi]);
                 flat.push(Row::Footer { key: format!("footer:{sid}:{turn_at}"), text: footer_text(meta, &fallback, time_format), copy, copy_all });
@@ -898,6 +911,30 @@ mod tests {
             .filter_map(|r| match r { Row::Diag { text, .. } => Some(text.clone()), _ => None }).collect::<Vec<_>>();
         busy.sessions.get_mut("s").unwrap().status = "idle".into();
         assert_eq!(text(&busy), ["provider: codex: HTTP 429"], "one error row, no doubled HTTP status");
+    }
+
+    #[test]
+    fn interrupted_turn_warning_stays_in_place_once_after_later_turns() {
+        let mut m = model_with(json!([
+            {"id":"u0", "seq":100, "role":"user", "created":1.0, "parts":[{"type":"text", "text":"go"}]},
+            {"id":"a118", "seq":118, "role":"assistant", "created":2.0, "parts":[{"type":"text", "text":"working"}]},
+            {"id":"n119", "seq":119, "role":"user", "created":3.0, "parts":[{"type":"text", "text":"[Notification: sub agent finished] x"}]},
+            {"id":"n120", "seq":120, "role":"user", "created":4.0, "parts":[{"type":"text", "text":"[Notification: sub agent finished] y"}]},
+            {"id":"r121", "seq":121, "role":"user", "created":5.0, "parts":[{"type":"text", "text":"[Nexus recovery: interrupted turn] z"}]},
+            {"id":"a122", "seq":122, "role":"assistant", "created":6.0, "parts":[{"type":"text", "text":"later answer"}]},
+            {"id":"a131", "seq":131, "role":"assistant", "created":7.0, "parts":[{"type":"text", "text":"even later"}]}
+        ]), false);
+        let v = m.view.as_mut().unwrap();
+        v.turns.push(Turn { id:"t1".into(), start_seq:100, status:"completed".into(), ..Turn::default() });
+        v.turns.push(Turn { id:"t2".into(), start_seq:118, status:"interrupted".into(), recovered:true,
+            error:Some(("interrupted".into(), "the daemon restarted while the turn was running".into(), None)), ..Turn::default() });
+        v.turns.push(Turn { id:"t3".into(), start_seq:121, status:"completed".into(), ..Turn::default() });
+        v.turns.push(Turn { id:"t4".into(), start_seq:130, status:"completed".into(), ..Turn::default() });
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h");
+        let diags: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Diag { .. })).map(|(i, _)| i).collect();
+        assert_eq!(diags.len(), 1, "one warning");
+        let text = |id: &str| rows.iter().position(|r| matches!(r, Row::Text { key, .. } if key.contains(id))).unwrap();
+        assert!(text("a118") < diags[0] && diags[0] < text("a122"), "in place: {diags:?}");
     }
 
     #[test]
