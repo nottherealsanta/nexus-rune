@@ -627,15 +627,34 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
     let selected = s.model.selected();
     let groups_moving = crate::group_motion::step(s, clock, tx);
-    if let Some(m) = s.rail.get_mut("timeline") {
-        if (m.first_spacer > 0.0 || m.content_h > m.view_h) && m.first_animation.as_ref().is_some_and(|(id, done)| !done && selected == Some(id.as_str()) && s.first_prompt_sessions.contains(id)) {
+    let animating = s.rail.get("timeline").is_some_and(|m| (m.first_spacer > 0.0 || m.content_h > m.view_h)
+        && m.first_animation.as_ref().is_some_and(|(id, done)| !done && selected == Some(id.as_str()) && s.first_prompt_sessions.contains(id)));
+    if animating {
+        let manual_scroll = s.timeline_scrolls.borrow_mut().take_manual("timeline");
+        let m = s.rail.get_mut("timeline").expect("checked above");
+        if manual_scroll {
+            // A hand scroll during the eased opening wins: it releases the anchor at once.
+            if let Some((id, _)) = &m.first_animation { s.first_prompt_sessions.remove(id); }
+            m.first_animation = None;
+            m.first_motion = None;
+            m.first_hold = None;
+        } else {
             let offset = m.offset();
             let (start, from) = *m.first_motion.get_or_insert((clock, offset));
             let t = if reduced { 1.0 } else { ((clock - start) / 0.3).clamp(0.0, 1.0) };
             if t >= 1.0 {
                 if let Some((_, done)) = &mut m.first_animation { *done = true; }
                 m.first_motion = None;
-                tx.scroll_to_bottom_instant("timeline");
+                // Short reply: hold this offset from now on instead of following the bottom.
+                // Longer already: the first message cannot stay at the top, so follow normally.
+                if m.first_spacer > 0.5 {
+                    let anchor = (m.content_h - m.view_h).max(0.0);
+                    if let Some((id, _)) = &m.first_animation { m.first_hold = Some((id.clone(), anchor)); }
+                    tx.scroll_to_y("timeline", anchor);
+                } else if let Some((id, _)) = &m.first_animation {
+                    s.first_prompt_sessions.remove(id);
+                    tx.scroll_to_bottom_instant("timeline");
+                }
             } else {
                 let progress = 1.0 - (1.0 - t).powi(3);
                 let target = (m.content_h - m.view_h).max(0.0);
@@ -1189,6 +1208,7 @@ pub(crate) fn leave_timeline(s: &mut State) {
     if let Some(m) = s.rail.get_mut("timeline") {
         m.first_animation = None;
         m.first_motion = None;
+        m.first_follow = false;
     }
     s.timeline_scrolls.borrow_mut().leave("timeline");
 }

@@ -1078,7 +1078,7 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if !slash_accept && commands::dispatch_context_key(s, "composer", ev, tx) { return true; }
-    if commands::chord_matches("ctrl+u", ev) && commands::dispatch_key(s, ev, tx) { return true; }
+    if (commands::chord_matches("ctrl+u", ev) || commands::chord_matches("ctrl+t", ev)) && commands::dispatch_key(s, ev, tx) { return true; }
     if image_delete_key(s, ev) { return true; }
     if ev.key == Key::Left && !ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd
         && draft_empty(s) && !any_overlay(s) && s.centre == crate::app::Centre::Session

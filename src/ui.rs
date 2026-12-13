@@ -1184,10 +1184,16 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             let rows = rows::build(m, v, &name, &s.folded, s.time_format());
             let first_key = rows.iter().find_map(|r| match r { Row::User { key, .. } => Some(*key), _ => None });
             let first_prompt = s.first_prompt_sessions.contains(&v.session_id);
+            // After the eased opening, trailing room keeps the anchor's offset valid while tool
+            // rows grow and shrink; it sits below the viewport, so it never moves the reply.
+            let holding = first_prompt && s.rail.get(&scroll_key).is_some_and(|m| {
+                m.first_hold.as_ref().is_some_and(|(id, _)| id == &v.session_id)
+            });
             if first_prompt {
                 first_spacer = s.rail.get(&scroll_key).and_then(|m| first_key.and_then(|key| m.users.get(key).map(|&(y, _)| {
                     (m.view_h - FIRST_MESSAGE_GAP - (m.content_y + m.content_h - m.first_spacer - y)).max(0.0)
                 }))).unwrap_or(0.0);
+                if holding { first_spacer += s.rail.get(&scroll_key).map_or(0.0, |m| m.view_h); }
             }
             let mut c = col().w_full();
             // Subagent navigation now uses the left-side back rail and session heading above the timeline.
@@ -1293,17 +1299,14 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
     if let Some(m) = s.rail.get(&scroll_key) { m.rail_shown.set(rail.is_some()); }
     let bar = if rail.is_none() { crate::timeline_rail::bar(s, &scroll_key, t) } else { None };
     let claims_blank_clicks = peer.is_none();
-    let waiting_first = peer.is_none()
-        && view.is_some_and(|v| {
-            s.first_prompt_sessions.contains(&v.session_id)
-                && (!s.first_prompt_animated.contains(&v.session_id)
-                    || s.rail
-                        .get(&scroll_key)
-                        .and_then(|m| m.first_animation.as_ref())
-                        .is_some_and(|(id, done)| id == &v.session_id && !done))
-        });
+    // While a first prompt is anchored, the viewport holds its offset instead of following the
+    // bottom: a hand scroll or the reply outgrowing the viewport releases the anchor for good.
+    let waiting_first = peer.is_none() && view.is_some_and(|v| s.first_prompt_sessions.contains(&v.session_id));
+    let hold_session = view.filter(|_| peer.is_none()).map(|v| v.session_id.clone());
     let observed = s.timeline_scrolls.clone();
     let observed_scope = scroll_key.clone();
+    let manual_scope = scroll_key.clone();
+    let manual = s.timeline_scrolls.clone();
     let observed_session = view.filter(|v| v.loaded).map(|v| v.session_id.clone());
     let layout_session = observed_session.clone();
     let content_identity = observed_session
@@ -1313,6 +1316,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
     let scroller = col().key(scroll_key).w_full().grow(1.0).shrink().min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: !waiting_first }).scroll_anchor().scroll_edge_fade(12.0).focusable(true)
         .on_scroll_offset(move |pos| {
+            if pos.source == rune::ScrollSource::Direct { manual.borrow_mut().note_manual(&manual_scope); }
             if let Some(id) = &observed_session {
                 observed.borrow_mut().observe(&observed_scope, id, pos);
             }
@@ -1350,6 +1354,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                     }
                 }
                 let m = s.rail.entry(scope.clone()).or_default();
+                if std::mem::take(&mut m.first_follow) { tx.scroll_to_bottom_instant(scope.clone()); }
                 let moved = (m.content_y - y).abs() >= 0.5;
                 let resized = (m.content_h - h).abs() >= 0.5 || (m.first_spacer - first_spacer).abs() >= 0.5;
                 if !moved && !resized { tx.live_only(); return; }
@@ -1360,6 +1365,29 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 m.content_y = y;
                 m.content_h = h;
                 m.first_spacer = first_spacer;
+                let mut released = false;
+                if let Some(sid) = &hold_session {
+                    let manual = s.timeline_scrolls.borrow_mut().take_manual(&scope);
+                    if let Some((_, anchor)) = m.first_hold.clone().filter(|(id, _)| id == sid) {
+                        // The reply reaching the viewport's bottom ends the hold; the spacer goes
+                        // with it and normal bottom following takes over.
+                        let natural = h - first_spacer;
+                        if manual || natural > anchor + m.view_h + 0.5 {
+                            s.first_prompt_sessions.remove(sid);
+                            m.first_hold = None;
+                            m.first_animation = None;
+                            m.first_motion = None;
+                            m.first_follow = !manual;
+                            released = true;
+                        }
+                    } else if manual && s.first_prompt_sessions.contains(sid) {
+                        // A hand scroll during the eased opening wins: release the anchor now.
+                        s.first_prompt_sessions.remove(sid);
+                        m.first_animation = None;
+                        m.first_motion = None;
+                        released = true;
+                    }
+                }
                 if (first_spacer > 0.0 || h > m.view_h) && m.first_animation.as_ref().is_some_and(|(_, done)| !done) {
                     tx.wake_after(std::time::Duration::from_millis(16));
                 }
@@ -1368,6 +1396,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 s.scroll_fade.insert(scope.clone(), [now + crate::timeline_rail::VISIBLE, now + crate::timeline_rail::VISIBLE + crate::timeline_rail::FADE]);
                 s.scroll_settle.insert(scope, now + SCROLL_SETTLE_S);
                 tx.wake_after(std::time::Duration::from_millis(120));
+                if released { return; }
                 if new_gesture { return; }
                 tx.live_only();
             })
@@ -2083,6 +2112,10 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
         ToolState::Done => glyph(verb_icon(tool.name), 12.0, t.muted),
     };
     let arg = rows::tool_arg(tool.name, tool.args);
+    // A tool argument is a header preview: one line even when the source (an ask question,
+    // a patch path) carries line breaks, so it can never grow the fixed-height header.
+    let arg = arg.lines().next().unwrap_or_default().trim().to_owned();
+    let arg_font = if tool.name == "ask" { BASE } else { ARG };
     let summary = tool_summary(tool.name, tool.args, tool.output, tool.diff, tool.state, tool.media.len());
     let key = tool.key.clone();
     let focus = crate::timeline_menu::Focus::tool(tool.args.to_owned(), tool.output.unwrap_or_default().to_owned());
@@ -2101,7 +2134,7 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
         .label(format!("{} {state_word}", tool.name))
         .child(row_icon(mark))
         .child(text(rows::verb(tool.name)).font(BASE).color(t.secondary));
-    if !arg.is_empty() { head = head.child(el().w(8.0)).child(text(arg).font(ARG).color(t.secondary).truncate_middle().shrink().min_w(0.0)); }
+    if !arg.is_empty() { head = head.child(el().w(8.0)).child(text(arg).font(arg_font).color(t.secondary).truncate_middle().shrink().min_w(0.0)); }
     if !summary.is_empty() { head = head.child(el().w(8.0)).child(summary_view(&summary, t)); }
     head = head.child(el().grow(1.0));
     let (raw_key, all_key) = (format!("{}:raw", tool.key), format!("{}:all", tool.key));
@@ -4094,5 +4127,144 @@ mod popup_overlay_tests {
         });
         rt.frame(0.1);
         assert_eq!(timeline(&rt), before);
+    }
+}
+
+#[cfg(test)]
+mod first_prompt_scroll_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn state_with_reply() -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 800.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({"sessions": [{"id": "s"}]}));
+        state.model.select(Some("s".into()));
+        state.model.apply_history("s", &json!({
+            "starting": {"system_prompt": "You are Nexus.", "tools": []},
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "parts": [{"type": "text", "text": "first message"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "parts": [
+                    {"type": "tool_call", "id": "c1", "name": "bash", "arguments": "{\"command\":\"ls\"}"}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "parts": [
+                    {"type": "tool_result", "call_id": "c1", "output": "ok"}
+                ]},
+                {"id": "a2", "seq": 4, "role": "assistant", "parts": [{"type": "text", "text": "Done."}]}
+            ],
+            "turns": []
+        }));
+        state.first_prompt_sessions.insert("s".into());
+        state.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+        state.layout.focused_mut().active = Some(0);
+        state
+    }
+
+    fn start() -> rune::Runtime<State> {
+        let mut rt = rune::Runtime::new(state_with_reply(), view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.1);
+        rt
+    }
+
+    fn step(rt: &mut rune::Runtime<State>, clock: f64) {
+        rt.update(|s, tx| { app::poll(s, clock, tx); });
+        rt.frame(0.02);
+    }
+
+    /// Runs the initial eased scroll and its settling frames.
+    fn open_first_prompt(rt: &mut rune::Runtime<State>) {
+        for clock in [1.0, 1.4, 1.8, 2.0] {
+            rt.update(|s, tx| { app::poll(s, clock, tx); });
+            rt.frame(0.1);
+        }
+        for _ in 0..3 { rt.frame(0.02); }
+    }
+
+    fn timeline_e(rt: &rune::Runtime<State>) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("timeline")).unwrap()
+    }
+
+    fn spacer(rt: &rune::Runtime<State>) -> Option<rune::ElementInfo> {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("first-message-spacer"))
+    }
+
+    fn assert_first_message_at_top(rt: &rune::Runtime<State>) {
+        let view = timeline_e(rt).rect;
+        let m = &rt.state.rail["timeline"];
+        let (y, h) = m.users["u1"];
+        assert!((y - (view[1] + FIRST_MESSAGE_GAP)).abs() < 1.5, "first message at {y}, viewport top {}: {:?}", view[1], m);
+        assert!(h > 0.0);
+    }
+
+    #[test]
+    fn first_prompt_holds_still_while_a_tool_group_grows_and_collapses() {
+        let mut rt = start();
+        open_first_prompt(&mut rt);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("short reply holds its offset");
+        assert!((rt.state.rail["timeline"].offset() - held).abs() < 1.0);
+        assert_first_message_at_top(&rt);
+
+        let mut clocks = 2.1;
+        let mut offsets: Vec<f32> = Vec::new();
+        for _ in 0..2 {
+            rt.update(|s, _| { s.toggle("group:tool:c1"); });
+            for _ in 0..24 {
+                step(&mut rt, clocks);
+                clocks += 0.02;
+                assert_first_message_at_top(&rt);
+                offsets.push(rt.state.rail["timeline"].offset());
+            }
+        }
+        for offset in &offsets {
+            assert!((offset - held).abs() < 1.0, "offset moved to {offset}, held {held}: {offsets:?}");
+        }
+        assert!(rt.state.first_prompt_sessions.contains("s"), "still short: the anchor remains");
+        assert_first_message_at_top(&rt);
+    }
+
+    #[test]
+    fn first_prompt_resumes_following_once_the_reply_outgrows_the_viewport() {
+        let mut rt = start();
+        open_first_prompt(&mut rt);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
+        rt.update(|s, _| {
+            let mut v = s.model.view.take().unwrap();
+            v.messages.push(crate::model::message_of(&json!({"id": "long", "seq": 5, "role": "assistant",
+                "parts": [{"type": "text", "text": "more output\n".repeat(400)}]})));
+            s.model.view = Some(v);
+            s.model.bump();
+        });
+        for _ in 0..6 { rt.frame(0.05); }
+        let m = &rt.state.rail["timeline"];
+        assert!(!rt.state.first_prompt_sessions.contains("s"), "content outgrew the viewport: anchor released");
+        assert!(spacer(&rt).is_none(), "the trailing spacer is gone for good");
+        assert!(m.offset() > held + 1.0, "the view followed the bottom: {m:?}");
+        assert!((m.offset() - (m.content_h - m.view_h).max(0.0)).abs() < 1.0, "at the bottom: {m:?}");
+
+        // Shrinking the reply again must not bring the spacer or anchor back.
+        rt.update(|s, _| {
+            s.model.view.as_mut().unwrap().messages.pop();
+            s.model.bump();
+        });
+        for _ in 0..4 { rt.frame(0.05); }
+        assert!(!rt.state.first_prompt_sessions.contains("s"), "no re-anchoring after a shrink");
+        assert!(spacer(&rt).is_none(), "the spacer never reappears");
+        assert!(rt.state.rail["timeline"].first_hold.is_none());
+    }
+
+    #[test]
+    fn a_hand_scroll_releases_the_first_prompt_anchor() {
+        let mut rt = start();
+        open_first_prompt(&mut rt);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
+        let view = timeline_e(&rt).rect;
+        rt.wheel(view[0] + view[2] / 2.0, view[1] + view[3] / 2.0, -300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        assert!(!rt.state.first_prompt_sessions.contains("s"), "a hand scroll releases the anchor");
+        assert!(spacer(&rt).is_none(), "the spacer is removed with the anchor");
+        let m = &rt.state.rail["timeline"];
+        assert!(m.offset() < held - 1.0, "the reader's scroll stands: {m:?}");
+        assert!(m.first_hold.is_none());
     }
 }

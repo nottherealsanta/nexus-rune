@@ -2147,6 +2147,21 @@ fn model_picker_puts_the_provider_mark_before_the_name_and_the_provider_right_af
 }
 
 #[test]
+fn the_current_picker_row_is_a_fill_not_a_tick() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"model"},{"t":2.0,"type":"key","name":"Down"}]"#;
+    for (name, current_fill, cursor_fill) in [
+        ("model-picker-current-light", "#efefefff", "#e8e8e5ff"),
+        ("model-picker-current-dark", "#1e1e1eff", "#363636ff"),
+    ] {
+        let r = run_client(name, "1440x900", Some("s1"), Some(script), "3.5");
+        assert!(r.keyed("picker-input"), "{name}: the model picker did not open: {:?}", r.texts());
+        assert!(!r.texts().contains(&"✓"), "{name}: the current item still has a tick: {:?}", r.texts());
+        assert_eq!(element(&r, "item-copilot/gpt-6-luna")["fill"], current_fill, "{name}: the current row keeps a subtle fill");
+        assert_eq!(element(&r, "item-codex/gpt-6.2-sol")["fill"], cursor_fill, "{name}: the cursor row wins");
+    }
+}
+
+#[test]
 fn the_composer_model_control_carries_the_provider_mark() {
     for name in ["model-chip", "model-chip-light"] {
         let r = run_client(name, "1440x900", Some("s1"), None, "2");
@@ -2226,10 +2241,9 @@ fn first_prompt_scroll_tracks_short_and_long_replies() {
     let later = run_client("first-prompt-later", "1440x900", None, Some(later_script), "5.5");
     assert!(!later.keyed("first-message-spacer"), "later sends use normal scrolling");
     let long = run_client("first-prompt-long", "1440x900", None, Some(script), "6.5");
-    let (view, user, spacer) = (rect(&long, "timeline"), rect(&long, "u1"), rect(&long, "first-message-spacer"));
+    let (view, user) = (rect(&long, "timeline"), rect(&long, "u1"));
     assert!(user[1] < view[1], "view {view:?}, user {user:?}");
-    assert!(spacer[3] < 2.0, "spacer {spacer:?}");
-    assert!((spacer[1] + 24.0 - (view[1] + view[3])).abs() < 3.0, "view {view:?}, spacer {spacer:?}");
+    assert!(!long.keyed("first-message-spacer"), "the anchor and its spacer are gone once the reply outgrows the viewport");
     let old = run_client("smoke-existing-first-prompt", "1440x900", Some("s1"), None, "3");
     assert!(!old.keyed("first-message-spacer"));
 }
