@@ -315,8 +315,7 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
             body = body.child(text(it.hint.clone()).font(META).color(t.muted).truncate().shrink().min_w(0.0)
                 .key(format!("item-provider-{}", it.id)));
         }
-        let mut line = row().key(format!("item-{}", it.id)).w_full().h(rh).px(m::SPACE_2).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).role("button").label(it.label.clone())
-            .child(text(if it.current { "✓" } else { "" }).font(BASE_MED).color(t.accent).w(14.0));
+        let mut line = row().key(format!("item-{}", it.id)).w_full().h(rh).px(m::SPACE_2).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).role("button").label(it.label.clone());
         if p.kind == Kind::Model {
             line = line.child(text(if it.favorite { "★" } else { "" }).font(BASE).color(t.accent).w(14.0));
         }
@@ -325,7 +324,7 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
             line = line.child(text(it.hint.clone()).font(META).color(t.muted).truncate().shrink().min_w(0.0));
         }
         let line = line.on_press_tx(move |s: &mut State, tx: &mut Tx| choose(s, tx, Some(id.clone())));
-        list = list.child(if on { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
+        list = list.child(if on { line.fill(t.row_selected) } else if it.current { line.fill(t.panel).hover_fill(t.hover) } else { line.hover_fill(t.hover) });
     }
     let matches = format!("{total} {}", if total == 1 { "match" } else { "matches" });
     let mut card = col().w_full().radius(m::RADIUS_CARD).fill(t.raised).border(1.0, t.border).py(m::POPOVER_PADDING)
@@ -496,7 +495,7 @@ mod tests {
         assert!(texts.contains(&"Change model"), "{texts:?}");
         assert!(texts.contains(&"GPT 6"), "{texts:?}");
         assert!(texts.contains(&"codex"), "{texts:?}");
-        assert!(texts.contains(&"✓"), "{texts:?}");
+        assert!(!texts.contains(&"✓"), "the current item is marked by its row fill, not a tick: {texts:?}");
         assert!(texts.contains(&"2 matches"), "{texts:?}");
         assert!(texts.contains(&"1 of 2"), "{texts:?}");
         assert!(!texts.iter().any(|t| t.contains("codex/gpt-6") || t.contains("Context:") || t.contains("Efforts:")), "{texts:?}");

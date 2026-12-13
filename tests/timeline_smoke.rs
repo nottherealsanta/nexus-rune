@@ -88,6 +88,12 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
         ("table-long", "/api/snapshot") => Some(format!(
             r#"{{"watermark":{{"generation":"log_tl","head":1,"head_cursor":"log_tl:1","floor":0}},"projects":[{{"id":"p1","name":"tl","path":"/tmp/nexus-rune-tl","position":0,"status":"current","created":1.0}}],"sessions":[{LONG_SESSION}],"running":[],"approvals":[],"questions":[]}}"#
         )),
+        ("ask-long" | "ask-long-light", "/api/snapshot") => Some(format!(
+            r#"{{"watermark":{{"generation":"log_tl","head":1,"head_cursor":"log_tl:1","floor":0}},
+                "projects":[{{"id":"p1","name":"tl","path":"/tmp/nexus-rune-tl","position":0,"status":"current","created":1.0}}],
+                "sessions":[{{"id":"s1","project_id":"p1","title":"Ask row","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":1.0,"updated":1.0,"archived":false}}],
+                "running":[{{"session_id":"s1"}}],"approvals":[],"questions":[]}}"#
+        )),
         (_, "/api/snapshot") => Some(format!(
             r#"{{"watermark":{{"generation":"log_tl","head":1,"head_cursor":"log_tl:1","floor":0}},
                 "projects":[{{"id":"p1","name":"tl","path":"/tmp/nexus-rune-tl","position":0,"status":"current","created":1.0}}],
@@ -206,6 +212,24 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
                 "messages_more": false, "turns": [], "starting": null
             }).to_string())
         }
+        ("ask-long" | "ask-long-light", "/api/session/s1/open") => Some(serde_json::json!({
+            "session": {"id":"s1","project_id":"p1","title":"Ask row","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":1.0,"updated":1.0,"archived":false},
+            "messages": [
+                {"id":"u1","seq":1,"role":"user","created":1.0,"parts":[{"type":"text","text":"Plan the Scheduled view"}]},
+                {"id":"a1","seq":2,"role":"assistant","created":2.0,"parts":[
+                    {"type":"reasoning","summary":"Planning the Scheduled view"},
+                    {"type":"tool_call","id":"call_ask","name":"ask","arguments": serde_json::json!({
+                        "questions": [{"question":"Here's the plan for the Scheduled view. Automations is a dialog in both clients,\nand a scheduled message stays until you dismiss it.\nScheduling itself happens only in the composer. OK?",
+                                       "options": [{"label":"Proceed"},{"label":"Change it"}]}]
+                    }).to_string()}
+                ]}
+            ],
+            "messages_more": false,
+            "turns": [{"id":"turn1","status":"running","started":1.0,"start_seq":1,"requests":[],"tools":[
+                {"call_id":"call_ask","name":"ask","state":"running","started":2.0}
+            ]}],
+            "starting": null
+        }).to_string()),
         ("read-wrap-light", "/api/session/s1/open") => Some(serde_json::json!({
             "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
             "messages": [
@@ -485,4 +509,18 @@ fn read_preview_wrapped_line_hangs_under_its_indent() {
     assert!(line["rect"][3].as_f64().unwrap_or(0.0) > 30.0, "wraps: {line}");
     let pad = line["rect"][2].as_f64().unwrap() - line["textSize"][0].as_f64().unwrap();
     assert!(pad >= 8.0 * 7.0, "the 8-space indent is padding, so wrapped rows hang under it: {line}");
+}
+
+#[test]
+fn ask_preview_is_one_prose_line_in_the_header() {
+    for (name, scenario) in [("ask-row-light", "ask-long-light"), ("ask-row-dark", "ask-long")] {
+        let snap = snap_dir().join(format!("{name}.png"));
+        let r = run_client(name, scenario, "1440x900", None, "4.0", Some(&snap));
+        let texts = r.texts();
+        let preview = texts.iter().find(|t| t.starts_with("Here's the plan")).unwrap_or_else(|| panic!("{name}: ask preview missing: {texts:?}"));
+        assert!(!preview.contains('\n'), "{name}: the ask preview is one line: {preview:?}");
+        let arg = r.elements.iter().find(|e| e["text"].as_str() == Some(*preview)).expect("preview element");
+        assert!(arg["rect"][3].as_f64().unwrap() <= 24.0, "{name}: the preview fits the header line: {arg}");
+        assert_eq!(arg["textStyle"]["family"], "Allo", "{name}: the preview is prose, not mono: {arg}");
+    }
 }

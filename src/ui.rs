@@ -2084,6 +2084,10 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
         ToolState::Done => glyph(verb_icon(tool.name), 12.0, t.muted),
     };
     let arg = rows::tool_arg(tool.name, tool.args);
+    // A tool argument is a header preview: one line even when the source (an ask question,
+    // a patch path) carries line breaks, so it can never grow the fixed-height header.
+    let arg = arg.lines().next().unwrap_or_default().trim().to_owned();
+    let arg_font = if tool.name == "ask" { BASE } else { ARG };
     let summary = tool_summary(tool.name, tool.args, tool.output, tool.diff, tool.state, tool.media.len());
     let key = tool.key.clone();
     let focus = crate::timeline_menu::Focus::tool(tool.args.to_owned(), tool.output.unwrap_or_default().to_owned());
@@ -2102,7 +2106,7 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
         .label(format!("{} {state_word}", tool.name))
         .child(row_icon(mark))
         .child(text(rows::verb(tool.name)).font(BASE).color(t.secondary));
-    if !arg.is_empty() { head = head.child(el().w(8.0)).child(text(arg).font(ARG).color(t.secondary).truncate_middle().shrink().min_w(0.0)); }
+    if !arg.is_empty() { head = head.child(el().w(8.0)).child(text(arg).font(arg_font).color(t.secondary).truncate_middle().shrink().min_w(0.0)); }
     if !summary.is_empty() { head = head.child(el().w(8.0)).child(summary_view(&summary, t)); }
     head = head.child(el().grow(1.0));
     let (raw_key, all_key) = (format!("{}:raw", tool.key), format!("{}:all", tool.key));
