@@ -150,6 +150,12 @@ pub struct State {
     pub automations: crate::automations::Automations,
     /// The Schedule modal (`schedule.open`): its form, pending list and cancel confirmation.
     pub schedule: crate::schedule::Schedule,
+    /// The Scheduled messages dialog (`scheduled.open`): pending and failed sends of all projects.
+    pub scheduled: crate::scheduled::Scheduled,
+    /// Failed scheduled sends already announced, by id.
+    pub scheduled_failed_notified: HashSet<String>,
+    /// Sessions whose current failed turn was already announced (so its idle does not also say finished).
+    pub failed_notified: HashSet<String>,
     pub voice: crate::voice::Voice,
     pub dictation_fx: crate::compose::DictationFx,
     pub system_reduced_motion: std::cell::Cell<bool>,
@@ -404,6 +410,9 @@ impl State {
             btw: None,
             automations: Default::default(),
             schedule: Default::default(),
+            scheduled: Default::default(),
+            scheduled_failed_notified: HashSet::new(),
+            failed_notified: HashSet::new(),
             voice: Default::default(),
             dictation_fx: Default::default(),
             system_reduced_motion: std::cell::Cell::new(false),
@@ -838,12 +847,26 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
                 // Core's own event replaces the local row it confirms (FIFO per session and kind).
                 crate::compose::settle_pending_row(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
                 crate::alerts::settle_pending(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
+                // A failed turn says so with the error, once; its idle then does not also say finished.
+                let data = v.get("data").unwrap_or(&Value::Null);
+                if ty == "session.error" && data["kind"].as_str() != Some("interrupted") {
+                    if let Some(id) = owner.filter(|id| s.model.root_of(id) == *id) {
+                        let error = data["message"].as_str().unwrap_or("");
+                        crate::os_notify::notify_failed(s, id, error);
+                        s.failed_notified.insert(id.to_owned());
+                    }
+                }
+                if ty == "session.status" && data["status"].as_str() == Some("busy") {
+                    if let Some(id) = owner { s.failed_notified.remove(id); }
+                }
                 let cue = crate::voice::event_cue(ty, owner.is_some(), root_finished, s.is_phone());
                 if let Some(cue) = cue {
                     if s.voice.notification_sounds.unwrap_or(true) { crate::voice::play_cue(cue); }
                     match (ty, cue) {
                         ("permission.asked" | "question.asked", _) => if let Some(id) = owner { crate::os_notify::notify_session(s, crate::os_notify::Kind::Input, id); },
-                        (_, crate::voice::Cue::Finished) => if let Some(id) = root.as_deref() { crate::os_notify::notify_session(s, crate::os_notify::Kind::Finished, id); },
+                        (_, crate::voice::Cue::Finished) => if let Some(id) = root.as_deref().filter(|id| !s.failed_notified.contains(*id)) {
+                            crate::os_notify::notify_session(s, crate::os_notify::Kind::Finished, id);
+                        },
                         ("automation.notified", _) => crate::os_notify::notify_automation(s, v.get("data").unwrap_or(&Value::Null)),
                         _ => {}
                     }
@@ -891,6 +914,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
             crate::btw::event(s, &v);
             crate::automations::event(s, &v);
             crate::schedule::event(s, &v);
+            crate::scheduled::event(s, &v);
             if ty.starts_with("input.") {
                 if let Some(o) = owner {
                     *s.inputs.revisions.entry(o.to_owned()).or_default() += 1;
@@ -1564,7 +1588,7 @@ fn leader_allowed(s: &State) -> bool {
         && s.palette.is_none() && s.switcher.is_none() && s.turn_picker.is_none() && s.picker.is_none()
         && s.inspector.is_none() && s.projects_overview.is_none() && !s.resources.open
         && s.row_menu.is_none() && !s.usage_open && !s.onboarding.open && s.image_edit.is_none()
-        && s.btw.is_none() && !s.automations.open && !s.schedule.open
+        && s.btw.is_none() && !s.automations.open && !s.schedule.open && !s.scheduled.open
         && !s.recorder.open && s.manager_ui.consent.is_none() && s.manager_ui.context.is_none() && !s.manager_ui.open
         && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
         && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
@@ -1611,6 +1635,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::btw::key(s, ev) { return true; }
     if crate::automations::key(s, ev) { return true; }
     if crate::schedule::key(s, ev) { return true; }
+    if crate::scheduled::key(s, ev, tx) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
         if s.context_popover { s.context_popover = false; s.model.bump(); return true; }
@@ -1664,7 +1689,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let modal = s.centre != Centre::Session || s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some()
         || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
-        || s.btw.is_some() || s.automations.open || s.schedule.open
+        || s.btw.is_some() || s.automations.open || s.schedule.open || s.scheduled.open
         || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.manager_ui.context.is_some();
     // A video file tab owns bare Space when no control has focus. The manifest's Space bindings are scoped to
     // a focused turn or Manager card, so a file tab does not collide with them.

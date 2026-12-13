@@ -6,6 +6,7 @@ pub mod alerts;
 pub mod app;
 pub mod automations;
 pub mod schedule;
+pub mod scheduled;
 #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
 pub mod browser_live;
 #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]

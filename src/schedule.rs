@@ -1,7 +1,8 @@
 //! The Schedule modal (`schedule.open`, `/schedule`): schedule a message to a NEW agent session at a time,
 //! and list, send now or cancel the pending ones. Core owns the sends (`/api/scheduled-sends`,
 //! `scheduled_send.updated`); the TUI has the same modal. The modal keeps its own project, agent, model and
-//! effort choices: they never touch the open session's or the new-session draft's.
+//! effort choices: they never touch the open session's or the new-session draft's. The list itself is
+//! shared with the Scheduled messages dialog (`scheduled.rs`).
 
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Dialog, Kit, ScrollBar, TextArea, TextInput};
@@ -9,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::app::State;
 use crate::net;
+use crate::scheduled::{apply_record, row_view};
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META};
 
@@ -43,7 +45,13 @@ pub struct Schedule {
     pub selected: usize,
     /// The send awaiting a cancel confirmation: id and one-line summary.
     pub confirm: Option<(String, String)>,
+    /// The model a new session in this project would get, for "Default" (Core's remembered model);
+    /// `None` until Core answers.
+    pub default_model: Option<String>,
+    /// Core answered the model lookup (so "Choose a model first" is not shown while it is in flight).
+    pub model_checked: bool,
     seq: u64,
+    model_seq: u64,
 }
 
 impl Default for Schedule {
@@ -51,14 +59,16 @@ impl Default for Schedule {
         Schedule {
             open: false, form: true, project: None, agent: None, model: None, effort: None, agents: None,
             text: TextEdit::new(""), custom: TextEdit::new(""), preset: 0, error: None, busy: false, chooser_focus: false,
-            pending: None, list_error: None, selected: 0, confirm: None, seq: 0,
+            pending: None, list_error: None, selected: 0, confirm: None, default_model: None, model_checked: false,
+            seq: 0, model_seq: 0,
         }
     }
 }
 
 impl Schedule {
-    fn entries(&self) -> &[Value] { self.pending.as_deref().unwrap_or(&[]) }
-    fn clamp(&mut self) { self.selected = self.selected.min(self.entries().len().saturating_sub(1)); }
+    pub fn entries(&self) -> &[Value] { self.pending.as_deref().unwrap_or(&[]) }
+    fn clamp(&mut self) { self.clamp_selected(); }
+    pub fn clamp_selected(&mut self) { self.selected = self.selected.min(self.entries().len().saturating_sub(1)); }
 }
 
 // ---- time ---------------------------------------------------------------------------------------------
@@ -209,9 +219,11 @@ pub fn request_body(sc: &Schedule, now: i64, off: &dyn Fn(i64) -> i64) -> Result
     let project = sc.project.clone().ok_or("Choose a project first.")?;
     let message = sc.text.text.trim();
     if message.is_empty() { return Err("Write a message first.".into()); }
+    // Core refuses a null model: "Default" is the model a new session here would get.
+    let model = sc.model.clone().or_else(|| sc.default_model.clone()).ok_or("Choose a model first.")?;
     let at = resolve(sc.preset, &sc.custom.text, now, off)?;
-    let mut body = json!({"project": project, "text": message, "deliver_at": rfc3339(at)});
-    for (key, v) in [("agent", &sc.agent), ("model", &sc.model), ("effort", &sc.effort)] {
+    let mut body = json!({"project": project, "text": message, "deliver_at": rfc3339(at), "model": model});
+    for (key, v) in [("agent", &sc.agent), ("effort", &sc.effort)] {
         if let Some(v) = v { body[key] = json!(v); }
     }
     Ok((body, at))
@@ -268,6 +280,7 @@ pub fn step(s: &mut State, f: Field, dir: isize) {
     sc.error = None;
     s.model.bump();
     if f == Field::Project { load_agents(s); }
+    if f == Field::Agent || f == Field::Model { load_default_model(s); }
 }
 
 fn load_agents(s: &mut State) {
@@ -282,6 +295,31 @@ fn load_agents(s: &mut State) {
     });
 }
 
+/// Resolve "Default" the way the new-session composer does: Core's remembered model for the chosen
+/// agent (else the last one selected anywhere). A concrete model is sent with every schedule.
+fn load_default_model(s: &mut State) {
+    if !s.schedule.open || s.schedule.model.is_some() {
+        s.schedule.model_checked = true;
+        s.schedule.default_model = None;
+        s.model.bump();
+        return;
+    }
+    s.schedule.model_seq = s.schedule.model_seq.wrapping_add(1);
+    let seq = s.schedule.model_seq;
+    let agent = s.schedule.agent.clone().unwrap_or_else(|| "build".into());
+    let want = agent.clone();
+    s.schedule.default_model = None;
+    s.schedule.model_checked = false;
+    s.model.bump();
+    net::send(&s.handle, "GET", format!("/api/model/last?agent={}", crate::panes::encode(&agent)), None, move |s: &mut State, r, _| {
+        if !s.schedule.open || s.schedule.model_seq != seq { return; }
+        if s.schedule.model.is_some() || s.schedule.agent.clone().unwrap_or_else(|| "build".into()) != want { return; }
+        s.schedule.default_model = r.ok().and_then(|v| v["model"].as_str().map(str::to_owned).filter(|m| !m.is_empty()));
+        s.schedule.model_checked = true;
+        s.model.bump();
+    });
+}
+
 // ---- actions ------------------------------------------------------------------------------------------
 
 /// `schedule.open`: a fresh form on this project, and the pending list from Core.
@@ -289,6 +327,7 @@ pub fn open(s: &mut State) {
     s.schedule = Schedule { open: true, project: s.project.clone(), ..Default::default() };
     s.model.bump();
     load_agents(s);
+    load_default_model(s);
     load(s);
 }
 
@@ -307,7 +346,8 @@ pub fn load(s: &mut State) {
         match r {
             Ok(v) => {
                 let mut list = v["scheduled_sends"].as_array().cloned().unwrap_or_default();
-                sort(&mut list);
+                list.retain(crate::scheduled::kept);
+                crate::scheduled::sort(&mut list);
                 s.schedule.pending = Some(list);
                 s.schedule.list_error = None;
             }
@@ -318,29 +358,11 @@ pub fn load(s: &mut State) {
     });
 }
 
-fn deliver_at(v: &Value) -> i64 { v["deliver_at"].as_str().and_then(parse_rfc3339).unwrap_or(i64::MAX) }
-
-fn sort(list: &mut [Value]) { list.sort_by_key(deliver_at); }
-
-/// Apply one record to the pending list: pending ones are added or replaced, any other state removes it.
-pub fn upsert(list: &mut Vec<Value>, record: &Value) {
-    let Some(id) = record["id"].as_str() else { return };
-    list.retain(|r| r["id"].as_str() != Some(id));
-    if record["state"].as_str().is_none_or(|st| st == "pending") { list.push(record.clone()); }
-    sort(list);
-}
-
-fn apply_record(s: &mut State, record: &Value) {
-    if let Some(list) = s.schedule.pending.as_mut() { upsert(list, record); }
-    s.schedule.clamp();
-    s.model.bump();
-}
-
 /// `scheduled_send.updated` (a global event): keep an open modal's list current.
 pub fn event(s: &mut State, e: &Value) {
     if e.get("type").and_then(Value::as_str) != Some("scheduled_send.updated") || !s.schedule.open { return; }
     let record = &e["data"]["scheduled_send"];
-    if record.is_object() { apply_record(s, record); }
+    if record.is_object() { crate::scheduled::apply_record(s, record); }
 }
 
 fn submit(s: &mut State) {
@@ -370,51 +392,6 @@ fn submit(s: &mut State) {
     });
 }
 
-fn selected_id(s: &State) -> Option<String> {
-    s.schedule.entries().get(s.schedule.selected).and_then(|r| r["id"].as_str()).map(str::to_owned)
-}
-
-fn send_now(s: &mut State, id: Option<String>) {
-    let Some(id) = id.or_else(|| selected_id(s)) else { return };
-    net::send(&s.handle, "POST", format!("/api/scheduled-sends/{}/send-now", crate::panes::encode(&id)), Some(json!({})), move |s: &mut State, r, _| {
-        match r {
-            Ok(v) => {
-                if let Some(record) = v.get("scheduled_send").filter(|r| r.is_object()) { apply_record(s, record); }
-                s.notice = Some("Sent now".into());
-            }
-            Err(e) => s.notice = Some(format!("Could not send now: {e}")),
-        }
-        s.model.bump();
-    });
-}
-
-fn summary(r: &Value) -> String {
-    let first = crate::fmt::first_line(r["text"].as_str().unwrap_or(""));
-    crate::fmt::preview(first, 60)
-}
-
-fn ask_cancel(s: &mut State, id: Option<String>) {
-    let Some(id) = id.or_else(|| selected_id(s)) else { return };
-    let line = s.schedule.entries().iter().find(|r| r["id"].as_str() == Some(id.as_str())).map(summary).unwrap_or_default();
-    s.schedule.confirm = Some((id, line));
-    s.model.bump();
-}
-
-fn cancel_confirmed(s: &mut State) {
-    let Some((id, _)) = s.schedule.confirm.take() else { return };
-    s.model.bump();
-    net::send(&s.handle, "DELETE", format!("/api/scheduled-sends/{}", crate::panes::encode(&id)), None, move |s: &mut State, r, _| {
-        match r {
-            Ok(v) => {
-                if let Some(record) = v.get("scheduled_send").filter(|r| r.is_object()) { apply_record(s, record); }
-                s.notice = Some("Scheduled send cancelled".into());
-            }
-            Err(e) => s.notice = Some(format!("Could not cancel: {e}")),
-        }
-        s.model.bump();
-    });
-}
-
 fn select(s: &mut State, index: usize) {
     let n = s.schedule.entries().len();
     if n == 0 { return; }
@@ -429,7 +406,7 @@ pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
     if !s.schedule.open { return false; }
     if s.schedule.confirm.is_some() {
         if ev.key == Key::Escape { s.schedule.confirm = None; s.model.bump(); return true; }
-        if ev.key == Key::Enter { cancel_confirmed(s); return true; }
+        if ev.key == Key::Enter { crate::scheduled::cancel_confirmed(s, "schedule"); return true; }
         return !modified(ev);
     }
     if ev.key == Key::Escape { close(s); return true; }
@@ -437,17 +414,38 @@ pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
     !modified(ev)
 }
 
-fn list_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+fn list_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if modified(ev) { return false; }
     match &ev.key {
         Key::Up => select(s, s.schedule.selected.saturating_sub(1)),
         Key::Down => select(s, s.schedule.selected + 1),
-        Key::Enter => send_now(s, None),
-        Key::Text(k) if k.eq_ignore_ascii_case("d") => ask_cancel(s, None),
+        Key::Enter => {
+            let failed = s.schedule.entries().get(s.schedule.selected).is_some_and(crate::scheduled::is_failed);
+            if !failed { if let Some(id) = selected_id(s) { crate::scheduled::send_now(s, id); } }
+        }
+        Key::Text(k) if k.eq_ignore_ascii_case("d") => {
+            let Some(record) = s.schedule.entries().get(s.schedule.selected) else { return false };
+            if crate::scheduled::is_failed(record) {
+                if let Some(id) = record["id"].as_str().map(str::to_owned) {
+                    crate::scheduled::delete(s, id, "Scheduled message dismissed", "Could not dismiss");
+                }
+            } else {
+                crate::scheduled::ask_cancel(s, selected_id(s), "schedule");
+            }
+        }
+        Key::Text(k) if k.eq_ignore_ascii_case("c") => {
+            if let Some(r) = s.schedule.entries().get(s.schedule.selected).filter(|r| crate::scheduled::is_failed(r)) {
+                tx.copy(crate::scheduled::full_text(r));
+            }
+        }
         Key::Text(k) if k.eq_ignore_ascii_case("n") => { s.schedule.form = true; s.model.bump(); }
         _ => return false,
     }
     true
+}
+
+fn selected_id(s: &State) -> Option<String> {
+    s.schedule.entries().get(s.schedule.selected).and_then(|r| r["id"].as_str()).map(str::to_owned)
 }
 
 // ---- view ---------------------------------------------------------------------------------------------
@@ -512,22 +510,18 @@ fn form(s: &State, k: &Kit, t: &Tokens) -> El {
         f = f.child(text(format!("{} · {}", PRESETS[sc.preset], label(at, now, &utc_offset, s.time_format()))).font(META).color(t.secondary)
             .key("schedule-resolved"));
     }
+    if sc.model.is_none() && sc.model_checked && sc.default_model.is_none() {
+        f = f.child(text("Choose a model first").font(BASE).color(t.warning).key("schedule-model-error"));
+    }
     if let Some(e) = &sc.error {
         f = f.child(text(e.clone()).font(BASE).color(t.error).wrap().key("schedule-error"));
     }
     f
 }
 
-fn project_name(s: &State, id: Option<&str>) -> String {
-    id.and_then(|p| s.model.projects.get(p)).map_or_else(|| id.unwrap_or("").to_owned(), |p| p.name.clone())
-}
-
-type RowAction = (&'static str, String, Box<dyn Fn(&mut State)>);
-
 fn list_view(s: &State, t: &Tokens) -> El {
     let sc = &s.schedule;
     let entries = sc.entries();
-    let now = now_secs();
     let mut list = col().key("schedule-list").w_full().gap(2.0).focusable(true)
         .on_key(list_key)
         .child(text(format!("Scheduled · {}", entries.len())).font(BASE_MED).color(t.secondary).pt(4.0).pb(2.0));
@@ -539,26 +533,7 @@ fn list_view(s: &State, t: &Tokens) -> El {
         list = list.child(text(note).font(BASE).color(t.muted).py(6.0).key("schedule-empty"));
     }
     for (i, r) in entries.iter().enumerate() {
-        let id = r["id"].as_str().unwrap_or_default().to_owned();
-        let when = label(deliver_at(r), now, &utc_offset, s.time_format());
-        let choice = [r["agent"].as_str(), r["model"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        let mut line = row().key(format!("schedule-{id}")).w_full().min_h(30.0).px(10.0).py(3.0).gap(10.0).center_y().radius(3.0)
-            .role("button").label(format!("Scheduled {when}"))
-            .child(text(when).font(BASE_MED).color(t.text).w(120.0))
-            .child(text(project_name(s, r["project"].as_str())).font(META).color(t.secondary).truncate().max_w(110.0))
-            .child(text(if choice.is_empty() { "default".to_owned() } else { choice }).font(META).color(t.muted).truncate().max_w(160.0))
-            .child(text(summary(r)).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
-        let (send_id, cancel_id) = (id.clone(), id.clone());
-        let actions: [RowAction; 2] = [
-            ("Send now", format!("schedule-send-{id}"), Box::new(move |s: &mut State| send_now(s, Some(send_id.clone())))),
-            ("Cancel", format!("schedule-cancel-{id}"), Box::new(move |s: &mut State| ask_cancel(s, Some(cancel_id.clone())))),
-        ];
-        for (name, key, run) in actions {
-            line = line.child(el().key(key).h(22.0).px(8.0).radius(3.0).center().role("button").label(name).hover_fill(t.hover)
-                .on_press(move |s: &mut State| run(s)).child(text(name).font(META).color(t.secondary)));
-        }
-        line = line.on_press(move |s: &mut State| select(s, i));
-        list = list.child(if i == sc.selected { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
+        list = list.child(row_view(s, t, r, i, sc.selected, "schedule"));
     }
     list
 }
@@ -572,7 +547,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .child(text(line.clone()).font(BASE).color(t.secondary).wrap());
         let footer = crate::dialog_footer::bar(t, Some("enter cancel send · esc keep"), vec![
             crate::dialog_footer::button("Cancel send", rune_kit::ButtonVariant::Danger)
-                .on_press(|s: &mut State| cancel_confirmed(s)).build(k)
+                .on_press(|s: &mut State| crate::scheduled::cancel_confirmed(s, "schedule")).build(k)
                 .key("schedule-cancel-confirm").tab_always(true),
         ]);
         Dialog::new("schedule-cancel", "Cancel scheduled send").open(true).width(480.0).fit()
@@ -588,12 +563,19 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let mut hints = Vec::new();
     if sc.form { hints.push("ctrl+enter schedule"); }
     if sc.form && sc.chooser_focus { hints.push("←/→ change"); }
-    if !sc.entries().is_empty() { hints.extend(["enter send now", "d cancel"]); }
+    let failed = sc.entries().iter().any(crate::scheduled::is_failed);
+    if !sc.entries().is_empty() {
+        if sc.entries().iter().any(|r| !crate::scheduled::is_failed(r)) { hints.push("enter send now"); }
+        hints.push(if failed { "d cancel or dismiss" } else { "d cancel" });
+        if failed { hints.push("c copy"); }
+    }
     if !sc.form { hints.push("n new"); }
     hints.push("esc close");
     let mut actions = Vec::new();
     if sc.form {
+        let model_ready = sc.model.is_some() || sc.default_model.is_some();
         actions.push(crate::dialog_footer::button(if sc.busy { "Scheduling…" } else { "Schedule" }, rune_kit::ButtonVariant::Neutral)
+            .disabled(!model_ready)
             .on_press(|s: &mut State| submit(s)).build(k).key("schedule-submit"));
     }
     let footer = crate::dialog_footer::bar(t, Some(&hints.join(" · ")), actions);
@@ -657,8 +639,11 @@ mod tests {
         assert_eq!(request_body(&sc, now, UTC).unwrap_err(), "Write a message first.");
         sc.text = TextEdit::new("  run the tests\nthen report  ");
         sc.preset = 1;
+        assert_eq!(request_body(&sc, now, UTC).unwrap_err(), "Choose a model first.");
+        sc.default_model = Some("default/model".into());
         let (body, when) = request_body(&sc, now, UTC).unwrap();
-        assert_eq!(body, json!({"project": "p1", "text": "run the tests\nthen report", "deliver_at": "2026-12-13T16:40:00Z"}));
+        assert_eq!(body, json!({"project": "p1", "text": "run the tests\nthen report",
+            "deliver_at": "2026-12-13T16:40:00Z", "model": "default/model"}));
         assert_eq!(when, now + 7200);
         sc.agent = Some("plan".into());
         sc.model = Some("a/b".into());
@@ -678,16 +663,18 @@ mod tests {
     fn events_upsert_pending_and_drop_finished() {
         let rec = |id: &str, state: &str, at: &str| json!({"id": id, "state": state, "deliver_at": at, "text": "x"});
         let mut list = vec![rec("ss_1", "pending", "2026-12-14T09:00:00Z")];
-        upsert(&mut list, &rec("ss_2", "pending", "2026-12-13T20:00:00Z"));
+        crate::scheduled::upsert(&mut list, &rec("ss_2", "pending", "2026-12-13T20:00:00Z"));
         assert_eq!(list.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), ["ss_2", "ss_1"]);
-        upsert(&mut list, &rec("ss_2", "sent", "2026-12-13T20:00:00Z"));
+        crate::scheduled::upsert(&mut list, &rec("ss_1", "failed", "2026-12-14T09:00:00Z"));
+        assert_eq!(list.len(), 2, "a failed send stays listed");
+        crate::scheduled::upsert(&mut list, &rec("ss_2", "sent", "2026-12-13T20:00:00Z"));
         assert_eq!(list.len(), 1);
-        upsert(&mut list, &rec("ss_1", "cancelled", "2026-12-14T09:00:00Z"));
+        crate::scheduled::upsert(&mut list, &rec("ss_1", "cancelled", "2026-12-14T09:00:00Z"));
         assert!(list.is_empty());
     }
 
     #[test]
     fn summary_is_the_first_line() {
-        assert_eq!(summary(&json!({"text": "\nfirst line\nsecond"})), "first line");
+        assert_eq!(crate::scheduled::summary(&json!({"text": "\nfirst line\nsecond"})), "first line");
     }
 }

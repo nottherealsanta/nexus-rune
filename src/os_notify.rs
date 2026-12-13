@@ -58,9 +58,47 @@ pub fn notify_session(s: &State, kind: Kind, session: &str) {
     if s.is_phone() || pwa() || session.is_empty() { return; }
     let viewed = s.model.selected() == Some(session);
     if viewed && focused() { return; }
-    let title = s.model.sessions.get(session).map(|x| if x.title.is_empty() { "Nexus".to_owned() } else { x.title.clone() })
-        .unwrap_or_else(|| "Nexus".into());
+    let title = session_title(s, session);
     show(&title, kind.word(), &format!("{}:{session}", kind.id()), session);
+}
+
+fn session_title(s: &State, session: &str) -> String {
+    s.model.sessions.get(session).map(|x| if x.title.is_empty() { "Nexus".to_owned() } else { x.title.clone() })
+        .unwrap_or_else(|| "Nexus".into())
+}
+
+/// The body of a failed turn's notification: it says failed and why, like the TUI's "failed" notice.
+pub fn failure_body(error: &str) -> String {
+    let error = error.trim();
+    if error.is_empty() { "Failed".into() } else { format!("Failed: {error}") }
+}
+
+/// A session's turn failed: notify unless it is the session on screen while in front.
+pub fn notify_failed(s: &State, session: &str, error: &str) {
+    if s.is_phone() || pwa() || session.is_empty() { return; }
+    let viewed = s.model.selected() == Some(session);
+    if viewed && focused() { return; }
+    let title = session_title(s, session);
+    show(&title, &failure_body(error), "failed", session);
+}
+
+/// The body of a scheduled send's failure: its project, then Core's reason.
+pub fn scheduled_failure_body(project: &str, error: &str) -> String {
+    let project = project.trim();
+    let error = error.trim();
+    match (project.is_empty(), error.is_empty()) {
+        (false, false) => format!("{project}: {error}"),
+        (false, true) => project.to_owned(),
+        (true, false) => error.to_owned(),
+        (true, true) => "No reason was reported".into(),
+    }
+}
+
+/// A scheduled send could not start its session; there is no session to open, so it never takes focus.
+pub fn notify_scheduled_failed(s: &State, project: &str, error: &str) {
+    if s.is_phone() || pwa() { return; }
+    let id = format!("scheduled-failed-{}", crate::fmt::now() as i64);
+    show("Scheduled message not sent", &scheduled_failure_body(project, error), &id, "");
 }
 
 /// An automation's notification (docs/automations.md): skipped while its run is in front.
@@ -72,6 +110,19 @@ pub fn notify_automation(s: &State, data: &Value) {
     if !session.is_empty() && s.model.selected() == Some(session) && focused() { return; }
     let id = format!("automation-{}", crate::fmt::now() as i64);
     show(title, message, &id, session);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failure_bodies_say_failed_with_the_reason() {
+        assert_eq!(failure_body("ReadError"), "Failed: ReadError");
+        assert_eq!(failure_body("  "), "Failed");
+        assert_eq!(scheduled_failure_body("smoke", "provider signed out"), "smoke: provider signed out");
+        assert_eq!(scheduled_failure_body("smoke", ""), "smoke");
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -20,6 +20,7 @@ icons! {
     CHEVRON_DOWN = "chevron-down",
     CHEVRON_LEFT = "chevron-left",
     CHEVRON_RIGHT = "chevron-right",
+    CLOCK = "clock",
     CODE = "code",
     COPY = "copy",
     CPU = "cpu",

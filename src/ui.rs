@@ -130,6 +130,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::btw::dialog(s, k, t, &mut layer);
     crate::automations::dialog(s, k, t, &mut layer);
     crate::schedule::dialog(s, k, t, &mut layer);
+    crate::scheduled::dialog(s, k, t, &mut layer);
     dialogs_enter_with_scale(&mut layer, reduced);
     rune_kit::root(base, layer)
 }
@@ -488,6 +489,8 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                     crate::commands::dispatch_context_key(s, "sidebar.projects", ev, tx)
                 }).child(tiles))
             .child(col().key("foot").w_full().pb(8.0)
+                .child(foot(&ic::REFRESH, "Automations", "automations.open", false, true))
+                .child(foot(&ic::CLOCK, "Scheduled messages", "scheduled.open", false, true))
                 .child(usage_btn)
                 .child(foot(&ic::PLUS, "Add project", "project.add", false, true))
                 .child(foot(&ic::SETTINGS, "Settings", "app.settings", s.centre == app::Centre::Settings, true)));

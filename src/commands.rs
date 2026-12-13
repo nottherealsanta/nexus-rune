@@ -165,7 +165,7 @@ fn term(s: &State, t: &str) -> bool {
             || crate::alerts::banners(s).iter().any(|b| b.dismissible),
         "dialog.open" => s.confirm.is_some() || s.alerts.detail.is_some() || s.retry_detail.is_some(),
         "view.settings" => s.centre == Centre::Settings,
-        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.learn.is_some() || s.btw.is_some() || s.automations.open || s.schedule.open,
+        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.learn.is_some() || s.btw.is_some() || s.automations.open || s.schedule.open || s.scheduled.open,
         "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
         "layout.tab_active" => s.layout.focused().active.is_some(),
@@ -252,7 +252,7 @@ const IMPLEMENTED: &[&str] = &[
     "file.open_editor", "file.open_external", "file.insert_mention", "files.open_system", "files.open_location",
     "files.new_file", "files.new_folder", "files.rename", "files.delete", "files.refresh", "files.toggle_ignored", "files.root_toggle",
     "layout.open_to_side",
-    "session.resources", "session.subagents", "session.btw", "automations.open", "schedule.open",
+    "session.resources", "session.subagents", "session.btw", "automations.open", "schedule.open", "scheduled.open",
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
     "layout.join_right", "layout.join_down",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
@@ -458,6 +458,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "session.btw" => s.notice = Some("Usage: /btw your question".into()),
         "automations.open" => crate::automations::open(s),
         "schedule.open" => crate::schedule::open(s),
+        "scheduled.open" => crate::scheduled::open(s),
         "session.interrupt" => app::interrupt(s),
         "session.speak" => if let Some(id) = sel.clone() { crate::voice::speak_answer(s, &id) },
         "session.speak_stop" => crate::voice::stop_speaking(s),
@@ -573,6 +574,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             if s.btw.is_some() { crate::btw::close(s); }
             else if s.automations.open { crate::automations::close(s); }
             else if s.schedule.open { crate::schedule::close(s); }
+            else if s.scheduled.open { crate::scheduled::close(s); }
             else { s.palette = None; s.switcher = None; s.picker = None; }
         }
         "turn.unfold_all" => { s.folded.clear(); s.ui_version += 1; }
@@ -1334,6 +1336,8 @@ mod tests {
         assert_eq!(binding_for("timeline", &plain(Key::Left)).map(|c| c.id.as_str()), Some("nav.root"));
         assert_eq!(binding_for("timeline", &chord(']', Mods { cmd: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("turn.next"));
         assert_eq!(binding_for("timeline", &chord('[', Mods { cmd: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("turn.prev"));
+        assert!(binding_for("timeline", &KeyEvent { key: Key::Up, mods: Mods { alt: true, ..Mods::default() } }).is_none(),
+            "alt+up is no longer previous turn");
         assert_eq!(binding_for("timeline", &KeyEvent { key: Key::Down, mods: Mods { cmd: true, ..Mods::default() } }).map(|c| c.id.as_str()), Some("session.jump_latest"));
         assert_eq!(binding_for("sidebar.sessions", &chord('f', Mods { cmd: true, shift: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("session.search"));
         assert_eq!(binding_for("sidebar.projects", &KeyEvent { key: Key::Up, mods: Mods { alt: true, ..Mods::default() } }).map(|c| c.id.as_str()), Some("project.move_up"));

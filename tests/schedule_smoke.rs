@@ -15,6 +15,8 @@ const SS2: &str = r#"{"id":"ss_2","project":"p1","directory":null,"agent":null,"
 #[derive(Clone, Copy)]
 struct Core {
     empty: bool,
+    /// Core remembers no model (`/api/model/last` answers null).
+    no_model: bool,
     /// Push `scheduled_send.updated` (ss_1 cancelled, ss_3 pending) on the event stream after this long.
     event_after_ms: Option<u64>,
 }
@@ -29,6 +31,8 @@ fn serve(core: Core, method: &str, path: &str) -> Option<String> {
                 "sessions":[{SESSION}],"running":[],"approvals":[],"questions":[]}}"#
         ),
         "/api/model" => r#"{"models":[{"ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":1050000,"efforts":["low","medium","high"]}]}"#.into(),
+        "/api/model/last" if core.no_model => r#"{"model":null,"source":"none"}"#.into(),
+        "/api/model/last" => r#"{"model":"copilot/gpt-6-luna","source":"agent"}"#.into(),
         "/api/config" => r#"{"values":{},"revision":"rev1"}"#.into(),
         "/api/manager" => r#"{"enabled":false}"#.into(),
         "/api/agent" => r#"{"agents":[{"name":"build","mode":"primary"},{"name":"plan","mode":"primary"},{"name":"helper","mode":"subagent"}]}"#.into(),
@@ -164,7 +168,7 @@ fn run_client(name: &str, core: Core, script: &str, at: &str) -> Run {
     Run { elements, log }
 }
 
-const CORE: Core = Core { empty: false, event_after_ms: None };
+const CORE: Core = Core { empty: false, no_model: false, event_after_ms: None };
 const OPEN: &str = r#"{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/schedule"},{"t":2.2,"type":"tap","key":"send"}"#;
 
 #[test]
@@ -214,8 +218,30 @@ fn submitting_posts_the_exact_body_and_choices_stay_in_the_modal() {
     // Choosing in the modal never changes the open session or the new-session draft.
     for l in &r.log {
         assert!(!l.contains("/api/session/s1/agent") && !l.contains("/api/session/s1/model") && !l.starts_with("PATCH")
-            && !l.contains("/api/model/last") && !l.contains("switch-cost"), "the session or draft was touched: {l}");
+            && !l.starts_with("POST /api/model/last") && !l.contains("switch-cost"), "the session or draft was touched: {l}");
     }
+}
+
+#[test]
+fn default_resolves_to_the_remembered_model_and_is_sent() {
+    let script = format!(r#"[{OPEN},
+        {{"t":2.8,"type":"tap","key":"schedule-text"}},{{"t":3.0,"type":"type","text":"default model"}},
+        {{"t":4.4,"type":"key","name":"Enter","ctrl":true}}]"#);
+    let r = run_client("schedule-default-model", CORE, &script, "5.6");
+    assert!(r.asked("GET", "/api/model/last?agent=build"), "{:?}", r.log);
+    let body = r.body();
+    assert_eq!(body["model"], "copilot/gpt-6-luna", "{body}");
+    assert_eq!(body.as_object().unwrap().len(), 4, "{body}");
+}
+
+#[test]
+fn with_no_default_model_schedule_is_disabled_and_says_so() {
+    let script = format!(r#"[{OPEN},
+        {{"t":2.8,"type":"tap","key":"schedule-text"}},{{"t":3.0,"type":"type","text":"no model"}},
+        {{"t":4.4,"type":"key","name":"Enter","ctrl":true}}]"#);
+    let r = run_client("schedule-no-model", Core { no_model: true, ..CORE }, &script, "5.6");
+    assert!(r.texts().contains(&"Choose a model first"), "{:?}", r.texts());
+    assert!(!r.log.iter().any(|l| l.starts_with("BODY")), "a schedule without a model was posted: {:?}", r.log);
 }
 
 #[test]
