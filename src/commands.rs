@@ -1248,6 +1248,16 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_t_opens_the_effort_picker() {
+        use rune::{Key, KeyEvent, Mods};
+        let ctrl_t = KeyEvent { key: Key::Command('t'), mods: Mods { ctrl: true, ..Mods::default() } };
+        let web_ctrl_t = KeyEvent { key: Key::Text("t".into()), mods: Mods { ctrl: true, cmd: true, ..Mods::default() } };
+        for ev in [&ctrl_t, &web_ctrl_t] {
+            assert_eq!(binding_for("global", ev).map(|c| c.id.as_str()), Some("model.effort"));
+        }
+    }
+
+    #[test]
     fn the_ctrl_x_leader_runs_manifest_leader_keys_for_three_seconds() {
         use rune::{Key, KeyEvent, Mods};
         let plain = |k: Key| KeyEvent { key: k, mods: Mods::default() };
