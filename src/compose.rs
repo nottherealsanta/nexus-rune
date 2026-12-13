@@ -1077,7 +1077,9 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         tx.focus("schedule-project", true);
         return true;
     }
-    if !slash_accept && commands::dispatch_context_key(s, "composer", ev, tx) { return true; }
+    let mention_accept_key = matches!(ev.key, Key::Tab | Key::Enter) && !ev.mods.shift
+        && s.mention.as_ref().is_some_and(|m| !m.rows.is_empty());
+    if !slash_accept && !mention_accept_key && commands::dispatch_context_key(s, "composer", ev, tx) { return true; }
     if (commands::chord_matches("ctrl+u", ev) || commands::chord_matches("ctrl+t", ev)) && commands::dispatch_key(s, ev, tx) { return true; }
     if image_delete_key(s, ev) { return true; }
     if ev.key == Key::Left && !ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd
@@ -1099,8 +1101,10 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             Key::Up => { s.slash_idx = s.slash_idx.saturating_sub(1); return true; }
             Key::Tab | Key::Enter if slash_accept => {
                 let name = slash[s.slash_idx.min(slash.len() - 1)].0.clone();
-                s.draft = TextEdit::new(format!("/{name} "));
-                if ev.key == Key::Enter { send(s, "send", tx); }
+                let text = format!("/{name} ");
+                let end = text.len();
+                s.draft.replace_text(text);
+                s.draft.set_caret(end);
                 return true;
             }
             _ => {}

@@ -5248,7 +5248,7 @@ fn the_header_keeps_the_recording_state_beside_the_mic() {
 
 #[test]
 fn a_refused_continue_shows_reason_in_the_session_status_strip() {
-    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/continue"},{"t":1.8,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/continue"},{"t":1.8,"type":"key","name":"Enter"},{"t":1.9,"type":"key","name":"Enter"}]"#;
     let r = run_client("alerts-continue-refused", "1200x800", Some("s1"), Some(script), "2.6");
     assert!(r.keyed("session-status"), "the status strip is missing: {:?}", r.texts());
     assert!(r.texts().iter().any(|t| t.contains("Continue refused · Continue needs an idle session")), "{:?}", r.texts());
@@ -5257,7 +5257,7 @@ fn a_refused_continue_shows_reason_in_the_session_status_strip() {
 
 #[test]
 fn an_unanswered_continue_shows_no_answer_with_retry() {
-    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/continue"},{"t":1.8,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/continue"},{"t":1.8,"type":"key","name":"Enter"},{"t":1.9,"type":"key","name":"Enter"}]"#;
     let r = run_client("alerts-continue-hang", "1200x800", Some("s1"), Some(script), "4.2");
     assert!(r.keyed("session-status") && r.keyed("pending-retry"), "the slow strip or Retry is missing: {:?}", r.texts());
     assert!(r.texts().contains(&"! No answer from Core yet"), "{:?}", r.texts());

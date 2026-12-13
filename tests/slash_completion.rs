@@ -23,11 +23,11 @@ fn press(rt: &mut Runtime<State>, key: Key, mods: Mods) {
 }
 
 #[test]
-fn enter_runs_the_highlighted_slash_command() {
+fn enter_completes_the_highlighted_slash_command_without_running_it() {
     let mut rt = runtime("/sett");
     press(&mut rt, Key::Enter, Mods::default());
-    assert!(rt.state.draft.text.is_empty());
-    assert!(matches!(rt.state.centre, nexus_rune::app::Centre::Settings), "/settings should open settings");
+    assert_eq!(rt.state.draft.text, "/settings ");
+    assert!(!matches!(rt.state.centre, nexus_rune::app::Centre::Settings));
 }
 
 #[test]
@@ -44,4 +44,13 @@ fn modified_enter_does_not_activate_the_suggestion() {
     press(&mut rt, Key::Enter, Mods { shift: true, ..Mods::default() });
     assert!(rt.state.picker.is_none());
     assert!(rt.state.draft.text.contains("/mod"));
+}
+
+#[test]
+fn a_second_enter_runs_the_completed_slash_command() {
+    let mut rt = runtime("/sett");
+    press(&mut rt, Key::Enter, Mods::default());
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(rt.state.draft.text.is_empty());
+    assert!(matches!(rt.state.centre, nexus_rune::app::Centre::Settings));
 }
