@@ -153,6 +153,16 @@ pub fn cycle_agent(s: &mut State) {
     });
 }
 
+/// Ctrl+T: the next effort level of the current model (then the model default), wrapping, applied like the picker.
+pub fn cycle_effort(s: &mut State) {
+    let (_, model, effort) = current(s);
+    let mut levels = s.catalog.get(&model).map(|c| c.efforts.clone()).filter(|e| !e.is_empty())
+        .unwrap_or_else(|| vec!["low".into(), "medium".into(), "high".into()]);
+    levels.push(String::new());
+    let at = levels.iter().position(|e| *e == effort).unwrap_or(levels.len() - 1);
+    apply(s, Kind::Effort, levels[(at + 1) % levels.len()].clone());
+}
+
 fn shown(p: &Picker) -> Vec<&PickItem> {
     let q = p.query.text.trim();
     let mut v: Vec<&PickItem> = p.items.iter().filter(|i| fuzzy(q, &i.label) || fuzzy(q, &i.id) || fuzzy(q, &i.hint)).collect();
@@ -441,6 +451,18 @@ mod tests {
         assert_eq!(current(&s).2, "low", "an effort picked after the switch still wins");
         apply_now(&mut s, Kind::Model, "openai/gpt-6".into());
         assert_eq!(current(&s).2, "low", "re-choosing the same model keeps the explicit effort");
+    }
+
+    #[test]
+    fn cycling_effort_advances_through_the_models_levels_then_default_and_wraps() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.draft_choice.model = "m/x".into();
+        s.catalog.insert("m/x".into(), crate::app::CatalogModel { name: "X".into(), provider: "m".into(), context: 0, efforts: vec!["low".into(), "high".into()], zmx: false, input_cost: None, output_cost: None, cache_read_cost: None, tiers: Vec::new() });
+        s.draft_choice.effort = "low".into();
+        let mut seen = vec![];
+        for _ in 0..4 { cycle_effort(&mut s); seen.push(current(&s).2); }
+        assert_eq!(seen, ["high", "", "low", "high"]);
     }
 
     #[test]
