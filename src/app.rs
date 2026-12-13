@@ -152,6 +152,8 @@ pub struct State {
     pub schedule: crate::schedule::Schedule,
     /// The Scheduled messages dialog (`scheduled.open`): pending and failed sends of all projects.
     pub scheduled: crate::scheduled::Scheduled,
+    /// The sidebar's Scheduled group: the current project's pending sends.
+    pub scheduled_sidebar: crate::scheduled::Sidebar,
     /// Failed scheduled sends already announced, by id.
     pub scheduled_failed_notified: HashSet<String>,
     /// Sessions whose current failed turn was already announced (so its idle does not also say finished).
@@ -411,6 +413,7 @@ impl State {
             automations: Default::default(),
             schedule: Default::default(),
             scheduled: Default::default(),
+            scheduled_sidebar: Default::default(),
             scheduled_failed_notified: HashSet::new(),
             failed_notified: HashSet::new(),
             voice: Default::default(),
@@ -840,6 +843,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
                 s.project = s.model.ordered_projects().first().map(|p| p.id.clone());
             }
             if let Some(p) = s.project.clone() { load_worktrees(s, &p); }
+            crate::scheduled::load_sidebar(s);
             crate::resources::load(s);
             load_selected(s);
         }
@@ -1227,6 +1231,7 @@ pub fn select_session(s: &mut State, id: String) {
     if let Some(p) = project.filter(|p| s.project.as_ref() != Some(p)) {
         s.project = Some(p.clone());
         load_worktrees(s, &p);
+        crate::scheduled::load_sidebar(s);
     }
     s.model.select(Some(id));
     s.picker = None;
@@ -1258,6 +1263,7 @@ pub fn press_project(s: &mut State, id: String) {
     s.left_open = true;
     s.left_tab = LeftTab::Sessions;
     load_worktrees(s, &id);
+    crate::scheduled::load_sidebar(s);
     let first = s.model.roots_of(&id, false).first().map(|x| x.id.clone());
     let directory = first.as_ref().and_then(|sid| s.model.sessions.get(sid)).map(|session| session.directory.clone())
         .filter(|d| !d.is_empty()).or_else(|| s.model.projects.get(&id).map(|p| p.path.clone())).unwrap_or_default();
@@ -1609,6 +1615,7 @@ fn leader_allowed(s: &State) -> bool {
         && s.inspector.is_none() && s.projects_overview.is_none() && !s.resources.open
         && s.row_menu.is_none() && !s.usage_open && !s.onboarding.open && s.image_edit.is_none()
         && s.btw.is_none() && !s.automations.open && !s.scheduled.open
+        && s.scheduled_sidebar.menu.is_none() && s.scheduled_sidebar.confirm.is_none()
         && !s.recorder.open && s.manager_ui.consent.is_none() && s.manager_ui.context.is_none() && !s.manager_ui.open
         && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
         && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
@@ -1709,6 +1716,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
         || s.btw.is_some() || s.automations.open || s.scheduled.open
+        || s.scheduled_sidebar.menu.is_some() || s.scheduled_sidebar.confirm.is_some()
         || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.manager_ui.context.is_some();
     // A video file tab owns bare Space when no control has focus. The manifest's Space bindings are scoped to
     // a focused turn or Manager card, so a file tab does not collide with them.
