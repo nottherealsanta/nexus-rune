@@ -29,16 +29,30 @@ struct Viewport {
 pub struct Memory {
     pub sessions: HashMap<String, SavedScroll>,
     viewports: HashMap<String, Viewport>,
+    /// Viewports a hand scroll moved since the last frame that read it.
+    manual: std::collections::HashSet<String>,
 }
 
 impl Memory {
     pub fn leave(&mut self, scope: &str) {
         self.viewports.remove(scope);
+        self.manual.remove(scope);
+    }
+
+    /// Remember that the reader moved this viewport by hand in this frame.
+    pub fn note_manual(&mut self, scope: &str) {
+        self.manual.insert(scope.to_owned());
+    }
+
+    /// Whether a hand scroll moved this viewport since the last read.
+    pub fn take_manual(&mut self, scope: &str) -> bool {
+        self.manual.remove(scope)
     }
 
     pub fn retain_viewports(&mut self, visible: &HashMap<String, String>) {
         self.viewports
             .retain(|scope, viewport| visible.get(scope) == Some(&viewport.session));
+        self.manual.retain(|scope| visible.contains_key(scope));
     }
 
     /// Called once a session's actual history has been laid out, not for its loading spinner.
@@ -224,6 +238,17 @@ mod tests {
         assert!(may_follow_queued("one", "one", true));
         assert!(!may_follow_queued("one", "two", true));
         assert!(!may_follow_queued("one", "one", false));
+    }
+
+    #[test]
+    fn a_hand_scroll_is_reported_once_for_the_frame_that_reads_it() {
+        let mut memory = Memory::default();
+        memory.note_manual("timeline");
+        assert!(memory.take_manual("timeline"));
+        assert!(!memory.take_manual("timeline"));
+        memory.note_manual("timeline");
+        memory.leave("timeline");
+        assert!(!memory.take_manual("timeline"));
     }
 
     #[test]

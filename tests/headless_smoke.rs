@@ -2226,10 +2226,9 @@ fn first_prompt_scroll_tracks_short_and_long_replies() {
     let later = run_client("first-prompt-later", "1440x900", None, Some(later_script), "5.5");
     assert!(!later.keyed("first-message-spacer"), "later sends use normal scrolling");
     let long = run_client("first-prompt-long", "1440x900", None, Some(script), "6.5");
-    let (view, user, spacer) = (rect(&long, "timeline"), rect(&long, "u1"), rect(&long, "first-message-spacer"));
+    let (view, user) = (rect(&long, "timeline"), rect(&long, "u1"));
     assert!(user[1] < view[1], "view {view:?}, user {user:?}");
-    assert!(spacer[3] < 2.0, "spacer {spacer:?}");
-    assert!((spacer[1] + 24.0 - (view[1] + view[3])).abs() < 3.0, "view {view:?}, spacer {spacer:?}");
+    assert!(!long.keyed("first-message-spacer"), "the anchor and its spacer are gone once the reply outgrows the viewport");
     let old = run_client("smoke-existing-first-prompt", "1440x900", Some("s1"), None, "3");
     assert!(!old.keyed("first-message-spacer"));
 }
