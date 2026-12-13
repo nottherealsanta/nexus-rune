@@ -943,6 +943,7 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
     if raw.starts_with('/') && s.images.is_empty() && run_slash(s, &raw, tx) { return; }
     // On a phone with an approval waiting, the composer's text is "what to do instead": sending denies with it.
     if s.is_phone() && !raw.is_empty() && s.images.is_empty() && crate::phone::deny_with_note(s, &raw) { s.draft.clear(); return; }
+    if crate::schedule::mode(s) { crate::schedule::submit(s); return; }
     if s.model.selected().is_none() {
         if let Some(p) = s.project.clone() {
             if s.draft_choice.model.is_empty() { s.notice = Some("Pick a model first".into()); crate::pickers::open(s, crate::pickers::Kind::Model, tx); return; }
@@ -1072,6 +1073,10 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let slash = slash_items(s);
     let slash_accept = !slash.is_empty() && matches!(ev.key, Key::Tab | Key::Enter)
         && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd;
+    if ev.key == Key::Up && ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && crate::schedule::mode(s) {
+        tx.focus("schedule-project", true);
+        return true;
+    }
     if !slash_accept && commands::dispatch_context_key(s, "composer", ev, tx) { return true; }
     if commands::chord_matches("ctrl+u", ev) && commands::dispatch_key(s, ev, tx) { return true; }
     if image_delete_key(s, ev) { return true; }
@@ -1079,7 +1084,7 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && draft_empty(s) && !any_overlay(s) && s.centre == crate::app::Centre::Session
         && s.turn_picker.is_none() && s.inspector.is_none() && s.projects_overview.is_none()
         && !s.resources.open && s.row_menu.is_none() && !s.onboarding.open && s.image_edit.is_none()
-        && s.btw.is_none() && !s.automations.open && !s.schedule.open && !s.scheduled.open && !s.recorder.open
+        && s.btw.is_none() && !s.automations.open && !s.scheduled.open && !s.recorder.open
         && s.context_detail.is_none() && s.text_detail.is_none() && s.subagent_done.is_none()
         && s.manager_ui.context.is_none() && s.model.selected().is_some() {
         commands::run(s, "sidebar.step_back", tx);
@@ -1149,6 +1154,7 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if (ev.mods.cmd || ev.mods.ctrl || ev.mods.alt) && commands::dispatch_waiting_key(s, ev, tx) { return true; }
     match ev.key {
+        Key::Escape if crate::schedule::mode(s) => { crate::schedule::leave(s); true }
         Key::Escape => app::on_key(s, ev, tx),
         Key::Enter if ev.mods.alt => { send(s, "interrupt", tx); true }
         Key::Enter if !ev.mods.shift => { send(s, "send", tx); true }

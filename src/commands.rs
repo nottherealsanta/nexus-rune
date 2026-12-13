@@ -165,7 +165,7 @@ fn term(s: &State, t: &str) -> bool {
             || crate::alerts::banners(s).iter().any(|b| b.dismissible),
         "dialog.open" => s.confirm.is_some() || s.alerts.detail.is_some() || s.retry_detail.is_some(),
         "view.settings" => s.centre == Centre::Settings,
-        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.learn.is_some() || s.btw.is_some() || s.automations.open || s.schedule.open || s.scheduled.open,
+        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.learn.is_some() || s.btw.is_some() || s.automations.open || s.scheduled.open,
         "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
         "layout.tab_active" => s.layout.focused().active.is_some(),
@@ -457,7 +457,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         },
         "session.btw" => s.notice = Some("Usage: /btw your question".into()),
         "automations.open" => crate::automations::open(s),
-        "schedule.open" => crate::schedule::open(s),
+        "schedule.open" => crate::schedule::open(s, tx),
         "scheduled.open" => crate::scheduled::open(s),
         "session.interrupt" => app::interrupt(s),
         "session.speak" => if let Some(id) = sel.clone() { crate::voice::speak_answer(s, &id) },
@@ -573,7 +573,6 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "overlay.close" => {
             if s.btw.is_some() { crate::btw::close(s); }
             else if s.automations.open { crate::automations::close(s); }
-            else if s.schedule.open { crate::schedule::close(s); }
             else if s.scheduled.open { crate::scheduled::close(s); }
             else { s.palette = None; s.switcher = None; s.picker = None; }
         }

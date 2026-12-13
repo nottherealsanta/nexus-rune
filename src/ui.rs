@@ -129,7 +129,6 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::usage_ui::dialog(s, k, t, &mut layer);
     crate::btw::dialog(s, k, t, &mut layer);
     crate::automations::dialog(s, k, t, &mut layer);
-    crate::schedule::dialog(s, k, t, &mut layer);
     crate::scheduled::dialog(s, k, t, &mut layer);
     dialogs_enter_with_scale(&mut layer, reduced);
     rune_kit::root(base, layer)
@@ -2928,13 +2927,28 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
             .on_press(|s: &mut State| app::interrupt(s))
     } else {
-        let can = crate::compose::can_send(s);
-        el().key("send").size(30.0, 30.0).radius(8.0).center().role("button").label("Send message").disabled(!can)
-            .fill(if can { strong } else { quiet })
+        let scheduling = crate::schedule::mode(s);
+        let can = crate::compose::can_send(s) && (!scheduling || crate::schedule::ready(s));
+        let button = if scheduling {
+            el().key("send").h(30.0).px(12.0).radius(8.0).center().role("button").label("Schedule")
+                .child(text("Schedule").font(BASE_MED).color(if can { t.text } else { t.muted }))
+        } else {
+            el().key("send").size(30.0, 30.0).radius(8.0).center().role("button").label("Send message")
+                .child(glyph(&ic::ARROW_UP, 15.0, if can { t.text } else { t.muted }))
+        };
+        button.disabled(!can).fill(if can { strong } else { quiet })
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-            .child(glyph(&ic::ARROW_UP, 15.0, if can { t.text } else { t.muted }))
             .on_press_tx(app::send_prompt)
     };
+    // The new-session composer's clock puts it in schedule mode (desktop and web).
+    if id.is_none() && !s.is_phone() && s.project.is_some() {
+        let on = crate::schedule::mode(s);
+        controls = controls.child(el().key("schedule-toggle").size(32.0, 32.0).radius(8.0).center().role("button").label("Schedule").help("Schedule")
+            .fill(if on { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+            .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
+            .child(glyph(&ic::CLOCK, 17.0, if on { t.accent } else { t.secondary }))
+            .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "schedule.open", tx); }));
+    }
     controls = controls.child(send);
 
     let mut card = col().key("composer-surface").w_full().pt(22.0).pb(10.0).radius(14.0).fill(card_fill).border(1.0, if focused { t.border } else { rune::Color::TRANSPARENT });
@@ -2982,7 +2996,9 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .child(place_row)
         .child(crate::resources_ui::indicators(s, t))
         .child(status);
-    col().w_full().child(card).child(el().h(5.0)).child(line).child(crate::activity::bar(s, id, &agent, t))
+    let mut out = col().w_full();
+    if id.is_none() { if let Some(strip) = crate::schedule::strip(s, &composer_kit(dark), t) { out = out.child(strip); } }
+    out.child(card).child(el().h(5.0)).child(line).child(crate::activity::bar(s, id, &agent, t))
 }
 
 // ------------------------------------------------------------------------------- right sidebar

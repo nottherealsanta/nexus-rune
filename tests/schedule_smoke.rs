@@ -1,5 +1,6 @@
-//! Headless `/schedule` modal runs against a fake Core (the same harness as `btw_smoke.rs`): the built
-//! binary opens the modal from the composer's slash command and writes its rendered tree back.
+//! Headless schedule-mode runs against a fake Core (the same harness as `btw_smoke.rs`): the built binary
+//! puts the new-session composer in schedule mode from the `/schedule` slash command and writes its rendered
+//! tree back.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -19,6 +20,10 @@ struct Core {
     no_model: bool,
     /// Push `scheduled_send.updated` (ss_1 cancelled, ss_3 pending) on the event stream after this long.
     event_after_ms: Option<u64>,
+    /// Core's provider usage reports a window of `copilot` that resets in 2100.
+    usage: bool,
+    /// `POST /api/scheduled-sends` answers 400.
+    post_400: bool,
 }
 
 fn serve(core: Core, method: &str, path: &str) -> Option<String> {
@@ -33,6 +38,9 @@ fn serve(core: Core, method: &str, path: &str) -> Option<String> {
         "/api/model" => r#"{"models":[{"ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":1050000,"efforts":["low","medium","high"]}]}"#.into(),
         "/api/model/last" if core.no_model => r#"{"model":null,"source":"none"}"#.into(),
         "/api/model/last" => r#"{"model":"copilot/gpt-6-luna","source":"agent"}"#.into(),
+        "/api/usage" if core.usage => r#"{"providers":[{"id":"copilot","label":"GitHub Copilot","windows":[{"label":"Monthly","used_percent":100.0,"resets_at":4102444800.0}]}]}"#.into(),
+        "/api/usage" => r#"{"providers":[]}"#.into(),
+        "/api/draft/context" => r#"{"used":1200,"window":1050000,"session":{"effort":"medium"}}"#.into(),
         "/api/config" => r#"{"values":{},"revision":"rev1"}"#.into(),
         "/api/manager" => r#"{"enabled":false}"#.into(),
         "/api/agent" => r#"{"agents":[{"name":"build","mode":"primary"},{"name":"plan","mode":"primary"},{"name":"helper","mode":"subagent"}]}"#.into(),
@@ -95,6 +103,11 @@ fn answer(core: Core, mut stream: TcpStream, log: Log) {
             }
             for _ in 0..40 { thread::sleep(std::time::Duration::from_millis(100)); if stream.write_all(b": keepalive\n\n").is_err() { break; } }
         }
+        return;
+    }
+    if core.post_400 && method == "POST" && path == "/api/scheduled-sends" {
+        let body = r#"{"error":"deliver_at must be in the future"}"#;
+        let _ = write!(stream, "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
         return;
     }
     match serve(core, &method, &path) {
@@ -168,161 +181,122 @@ fn run_client(name: &str, core: Core, script: &str, at: &str) -> Run {
     Run { elements, log }
 }
 
-const CORE: Core = Core { empty: false, no_model: false, event_after_ms: None };
+const CORE: Core = Core { empty: false, no_model: false, event_after_ms: None, usage: false, post_400: false };
 const OPEN: &str = r#"{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/schedule"},{"t":2.2,"type":"tap","key":"send"}"#;
+const ENTER: &str = r#"{"t":4.4,"type":"key","name":"Enter"}"#;
+
+fn write_text(text: &str) -> String {
+    format!(r#"{{"t":2.8,"type":"tap","key":"composer"}},{{"t":3.1,"type":"type","text":"{text}"}}"#)
+}
 
 #[test]
-fn slash_schedule_opens_the_modal_and_lists_pending_sends() {
-    let r = run_client("schedule-open", CORE, &format!("[{OPEN}]"), "3.6");
-    assert!(r.keyed("schedule-form"), "the schedule modal did not open: {:?}", r.texts());
-    assert!(r.asked("GET", "/api/scheduled-sends"), "{:?}", r.log);
+fn slash_schedule_from_a_session_puts_the_new_composer_in_schedule_mode() {
+    let r = run_client("schedule-mode", CORE, &format!("[{OPEN}]"), "3.6");
+    assert!(r.keyed("schedule-strip"), "no strip: {:?}", r.texts());
+    assert!(!r.keyed("schedule-form"), "the modal is gone");
     let texts = r.texts();
-    for text in ["Schedule a message", "Project", "Agent", "Model", "Effort", "Send at", "In 1 hour", "In 2 hours",
-        "Tomorrow 09:00", "Custom…", "Scheduled · 2", "Run the nightly report", "Check the deploy", "plan", "smoke"] {
+    for text in ["Schedule", "Project", "smoke", "Send at", "In 1 hour"] {
         assert!(texts.iter().any(|x| x == &text), "missing {text:?}: {texts:?}");
     }
-    assert!(texts.iter().any(|t| t.starts_with("In 1 hour · ")), "no resolved time: {texts:?}");
-    // The earlier send is listed first.
-    let first = texts.iter().position(|t| *t == "Run the nightly report").unwrap();
-    let second = texts.iter().position(|t| *t == "Check the deploy").unwrap();
-    assert!(first < second, "{texts:?}");
+    assert!(!texts.contains(&"Smoke session") || !texts.contains(&"smoke reply"), "the session is still shown: {texts:?}");
+    assert!(r.keyed("schedule-resolved") && r.keyed("schedule-close") && r.keyed("schedule-toggle"), "{texts:?}");
+    assert!(!texts.contains(&"Choose a model first"), "{texts:?}");
 }
 
 #[test]
-fn an_empty_list_says_so() {
-    let r = run_client("schedule-empty", Core { empty: true, ..CORE }, &format!("[{OPEN}]"), "3.6");
-    assert!(r.texts().contains(&"Nothing scheduled."), "{:?}", r.texts());
-}
-
-#[test]
-fn submitting_posts_the_exact_body_and_choices_stay_in_the_modal() {
-    let script = format!(r#"[{OPEN},
-        {{"t":2.8,"type":"tap","key":"schedule-agent-value"}},
-        {{"t":3.2,"type":"tap","key":"schedule-model-value"}},
-        {{"t":3.6,"type":"tap","key":"schedule-text"}},{{"t":3.9,"type":"type","text":"write the report"}},
-        {{"t":5.2,"type":"tap","key":"schedule-preset-1"}},
-        {{"t":5.8,"type":"tap","key":"schedule-submit"}}]"#);
-    let r = run_client("schedule-submit", CORE, &script, "7.2");
+fn enter_posts_the_composers_choices_and_clears_the_composer() {
+    let script = format!("[{OPEN},{},{ENTER}]", write_text("write the report"));
+    let r = run_client("schedule-submit", CORE, &script, "5.6");
     let body = r.body();
     assert_eq!(body["project"], "p1");
     assert_eq!(body["text"], "write the report");
-    assert_eq!(body["agent"], "build", "the first agent after Default: {body}");
+    assert_eq!(body["agent"], "build");
     assert_eq!(body["model"], "copilot/gpt-6-luna");
-    assert!(body.get("effort").is_none(), "{body}");
     let at = body["deliver_at"].as_str().unwrap();
     assert!(at.len() == 20 && at.ends_with('Z') && &at[10..11] == "T", "{at}");
-    assert_eq!(body.as_object().unwrap().len(), 5, "{body}");
+    assert_eq!(body["effort"], "medium", "the chip's planned effort: {body}");
+    assert_eq!(body.as_object().unwrap().len(), 6, "{body}");
     let texts = r.texts();
     assert!(texts.iter().any(|t| t.starts_with("Scheduled for ")), "no toast: {texts:?}");
-    assert!(!r.keyed("schedule-text"), "the form should be closed");
-    // Choosing in the modal never changes the open session or the new-session draft.
+    assert!(!r.keyed("schedule-strip"), "still in schedule mode");
+    assert!(!texts.contains(&"write the report"), "the composer kept the text: {texts:?}");
     for l in &r.log {
-        assert!(!l.contains("/api/session/s1/agent") && !l.contains("/api/session/s1/model") && !l.starts_with("PATCH")
-            && !l.starts_with("POST /api/model/last") && !l.contains("switch-cost"), "the session or draft was touched: {l}");
+        assert!(l != "POST /api/session", "a session was created now: {l}");
     }
 }
 
 #[test]
-fn default_resolves_to_the_remembered_model_and_is_sent() {
-    let script = format!(r#"[{OPEN},
-        {{"t":2.8,"type":"tap","key":"schedule-text"}},{{"t":3.0,"type":"type","text":"default model"}},
-        {{"t":4.4,"type":"key","name":"Enter","ctrl":true}}]"#);
-    let r = run_client("schedule-default-model", CORE, &script, "5.6");
-    assert!(r.asked("GET", "/api/model/last?agent=build"), "{:?}", r.log);
-    let body = r.body();
-    assert_eq!(body["model"], "copilot/gpt-6-luna", "{body}");
-    assert_eq!(body.as_object().unwrap().len(), 4, "{body}");
-}
-
-#[test]
-fn with_no_default_model_schedule_is_disabled_and_says_so() {
-    let script = format!(r#"[{OPEN},
-        {{"t":2.8,"type":"tap","key":"schedule-text"}},{{"t":3.0,"type":"type","text":"no model"}},
-        {{"t":4.4,"type":"key","name":"Enter","ctrl":true}}]"#);
+fn with_no_model_schedule_is_disabled_and_the_strip_says_so() {
+    let script = format!("[{OPEN},{},{ENTER}]", write_text("no model"));
     let r = run_client("schedule-no-model", Core { no_model: true, ..CORE }, &script, "5.6");
     assert!(r.texts().contains(&"Choose a model first"), "{:?}", r.texts());
     assert!(!r.log.iter().any(|l| l.starts_with("BODY")), "a schedule without a model was posted: {:?}", r.log);
+    assert!(r.keyed("schedule-strip"));
 }
 
 #[test]
-fn ctrl_enter_submits_and_d_then_enter_cancels_from_the_keyboard() {
-    let script = format!(r#"[{OPEN},
-        {{"t":2.8,"type":"tap","key":"schedule-text"}},{{"t":3.0,"type":"type","text":"by keys"}},
-        {{"t":4.4,"type":"key","name":"Enter","ctrl":true}}]"#);
-    let r = run_client("schedule-ctrl-enter", CORE, &script, "5.6");
-    assert_eq!(r.body()["text"], "by keys");
+fn the_usage_reset_option_is_offered_computed_and_sent() {
+    let core = Core { usage: true, ..CORE };
+    let taps = [3.6, 3.9, 4.2].map(|t| format!(r#"{{"t":{t},"type":"tap","key":"schedule-sendat"}}"#)).join(",");
+    let script = format!("[{OPEN},{},{taps},{{\"t\":4.6,\"type\":\"key\",\"name\":\"Enter\"}},{{\"t\":5.0,\"type\":\"key\",\"name\":\"Enter\"}}]", write_text("after the reset"));
+    let shown = run_client("schedule-usage-reset", core, &format!("[{OPEN},{},{taps}]", write_text("after the reset")), "5.2");
+    assert!(shown.texts().contains(&"When GitHub Copilot usage resets"), "{:?}", shown.texts());
+    let r = run_client("schedule-usage-reset-sent", core, &script, "7.0");
+    // 60 s after the window's reset, fixed when scheduled.
+    assert_eq!(r.body()["deliver_at"], "2100-01-01T00:01:00Z");
+    assert!(r.asked("GET", "/api/usage"), "{:?}", r.log);
 
-    let script = format!(r#"[{OPEN},{{"t":2.8,"type":"tap","key":"schedule-text"}},{{"t":3.0,"type":"type","text":"x"}},
-        {{"t":4.4,"type":"key","name":"Enter","ctrl":true}},{{"t":5.4,"type":"key","name":"d"}},{{"t":6.0,"type":"key","name":"Enter"}}]"#);
-    let r = run_client("schedule-keys", CORE, &script, "7.0");
-    assert!(r.asked("DELETE", "/api/scheduled-sends/ss_1"), "{:?}", r.log);
+    let script = format!("[{OPEN},{{\"t\":3.6,\"type\":\"tap\",\"key\":\"schedule-sendat\"}},{{\"t\":3.9,\"type\":\"tap\",\"key\":\"schedule-sendat\"}},{{\"t\":4.2,\"type\":\"tap\",\"key\":\"schedule-sendat\"}}]");
+    let r = run_client("schedule-no-reset", CORE, &script, "5.0");
+    assert!(r.keyed("schedule-custom"), "without a known reset the third step is Custom…: {:?}", r.texts());
+    assert!(!r.texts().iter().any(|t| t.contains("usage resets")), "{:?}", r.texts());
 }
 
 #[test]
-fn a_bad_custom_time_shows_an_inline_error_and_sends_nothing() {
-    let script = format!(r#"[{OPEN},
-        {{"t":2.8,"type":"tap","key":"schedule-text"}},{{"t":3.0,"type":"type","text":"hello"}},
-        {{"t":3.3,"type":"tap","key":"schedule-preset-3"}},
-        {{"t":3.6,"type":"tap","key":"schedule-custom"}},{{"t":3.8,"type":"type","text":"tomorrow-ish"}},
-        {{"t":4.2,"type":"tap","key":"schedule-submit"}}]"#);
-    let r = run_client("schedule-custom-error", CORE, &script, "5.0");
+fn alt_up_focuses_the_strip_and_its_keys_change_fields_then_return() {
+    let script = format!(r#"[{OPEN},{},{{"t":3.5,"type":"key","name":"Up","alt":true}},{{"t":3.8,"type":"key","name":"Tab"}},{{"t":4.1,"type":"key","name":"Right"}}]"#, write_text("keys"));
+    let r = run_client("schedule-strip-focus", CORE, &script, "4.6");
+    assert!(r.texts().contains(&"←/→ change · esc back"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"In 2 hours"), "→ did not change Send at: {:?}", r.texts());
+
+    let script = format!(r#"[{OPEN},{},{{"t":3.5,"type":"key","name":"Up","alt":true}},{{"t":3.9,"type":"key","name":"Escape"}}]"#, write_text("keys"));
+    let r = run_client("schedule-strip-back", CORE, &script, "4.6");
+    assert!(r.keyed("schedule-strip") && !r.texts().contains(&"←/→ change · esc back"), "Esc should return to the composer, still scheduling: {:?}", r.texts());
+}
+
+#[test]
+fn esc_in_the_composer_and_the_close_button_leave_schedule_mode_and_keep_the_text() {
+    let script = format!(r#"[{OPEN},{},{{"t":3.6,"type":"key","name":"Escape"}}]"#, write_text("keep me"));
+    let r = run_client("schedule-esc", CORE, &script, "4.4");
+    assert!(!r.keyed("schedule-strip"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"keep me"), "the text was lost: {:?}", r.texts());
+
+    let script = format!(r#"[{OPEN},{},{{"t":3.6,"type":"tap","key":"schedule-close"}}]"#, write_text("keep me too"));
+    let r = run_client("schedule-close", CORE, &script, "4.4");
+    assert!(!r.keyed("schedule-strip"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"keep me too"), "the text was lost: {:?}", r.texts());
+    assert!(!r.log.iter().any(|l| l.starts_with("BODY")));
+}
+
+#[test]
+fn a_refused_schedule_shows_core_s_error_in_the_strip_and_keeps_the_text() {
+    let script = format!("[{OPEN},{},{ENTER}]", write_text("too soon"));
+    let r = run_client("schedule-400", Core { post_400: true, ..CORE }, &script, "5.6");
+    assert!(r.asked("POST", "/api/scheduled-sends"), "{:?}", r.log);
+    assert!(r.texts().contains(&"deliver_at must be in the future"), "{:?}", r.texts());
+    assert!(r.keyed("schedule-strip") && r.texts().contains(&"too soon"), "{:?}", r.texts());
+}
+
+#[test]
+fn a_bad_custom_time_shows_its_help_and_sends_nothing() {
+    let taps = [3.6, 3.9, 4.2].map(|t| format!(r#"{{"t":{t},"type":"tap","key":"schedule-sendat"}}"#)).join(",");
+    let script = format!(r#"[{OPEN},{},{taps},{{"t":4.6,"type":"tap","key":"schedule-custom"}},{{"t":4.9,"type":"type","text":"tomorrow-ish"}},{{"t":5.3,"type":"tap","key":"composer"}},{{"t":5.6,"type":"key","name":"Enter"}}]"#, write_text("hello"));
+    let r = run_client("schedule-custom-error", CORE, &script, "6.4");
     assert!(r.texts().contains(&"Use YYYY-MM-DD HH:MM or HH:MM."), "{:?}", r.texts());
     assert!(!r.log.iter().any(|l| l.starts_with("BODY")), "{:?}", r.log);
 }
 
 #[test]
-fn send_now_and_cancel_use_the_core_endpoints() {
-    let send = run_client("schedule-send-now", CORE, &format!(r#"[{OPEN},{{"t":2.9,"type":"tap","key":"schedule-send-ss_1"}}]"#), "4.2");
-    assert!(send.asked("POST", "/api/scheduled-sends/ss_1/send-now"), "{:?}", send.log);
-    assert!(!send.texts().contains(&"Run the nightly report"), "a sent one stays listed: {:?}", send.texts());
-
-    let ask = run_client("schedule-cancel-ask", CORE, &format!(r#"[{OPEN},{{"t":2.9,"type":"tap","key":"schedule-cancel-ss_1"}}]"#), "3.8");
-    assert!(ask.texts().contains(&"Cancel this scheduled send?"), "{:?}", ask.texts());
-    assert!(!ask.log.iter().any(|l| l.starts_with("DELETE")), "cancelled before asking: {:?}", ask.log);
-
-    let script = format!(r#"[{OPEN},{{"t":2.9,"type":"tap","key":"schedule-cancel-ss_1"}},{{"t":3.6,"type":"key","name":"Enter"}}]"#);
-    let done = run_client("schedule-cancel", CORE, &script, "4.6");
-    assert!(done.asked("DELETE", "/api/scheduled-sends/ss_1"), "{:?}", done.log);
-    assert!(!done.texts().contains(&"Run the nightly report"), "{:?}", done.texts());
-    assert!(done.texts().contains(&"Check the deploy"));
-}
-
-#[test]
-fn the_event_stream_updates_the_open_list() {
-    let r = run_client("schedule-event", Core { event_after_ms: Some(3000), ..CORE }, &format!("[{OPEN}]"), "6.0");
-    let texts = r.texts();
-    assert!(texts.contains(&"Brand new send"), "ss_3 was not added: {texts:?}");
-    assert!(!texts.contains(&"Run the nightly report"), "ss_1 stayed after it was cancelled: {texts:?}");
-    assert!(texts.contains(&"Check the deploy"), "{texts:?}");
-}
-
-#[test]
 fn the_phone_does_not_list_the_command() {
     assert!(nexus_rune::phone::desktop_only("schedule.open"));
-}
-
-#[test]
-fn a_filled_form_keeps_its_input_beside_the_pending_list() {
-    let script = format!(r#"[{OPEN},
-        {{"t":2.8,"type":"tap","key":"schedule-agent-value"}},{{"t":3.1,"type":"tap","key":"schedule-model-value"}},
-        {{"t":3.5,"type":"tap","key":"schedule-text"}},{{"t":3.8,"type":"type","text":"Summarise the failing tests"}},
-        {{"t":5.0,"type":"tap","key":"schedule-preset-2"}},
-        {{"t":5.6,"type":"tap","key":"schedule-effort-value"}}]"#);
-    let r = run_client("schedule-filled", CORE, &script, "7.0");
-    let texts = r.texts();
-    assert!(r.keyed("schedule-text") && r.keyed("schedule-list"), "{texts:?}");
-    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    assert!(texts.iter().any(|t| t.strip_prefix("Tomorrow 09:00 · ").is_some_and(|d| months.iter().any(|m| d.starts_with(m)) && d.ends_with(" 09:00"))
-        || t.starts_with("Tomorrow 09:00 · 20")), "{texts:?}");
-    assert!(texts.iter().any(|t| t.contains("←/→ change")), "no chooser hint: {texts:?}");
-    assert!(texts.contains(&"GPT-6 Luna"), "{texts:?}");
-}
-
-#[test]
-fn a_hidden_form_with_nothing_scheduled_hints_n_new() {
-    let script = format!(r#"[{OPEN},{{"t":2.8,"type":"tap","key":"schedule-text"}},{{"t":3.0,"type":"type","text":"x"}},
-        {{"t":4.4,"type":"key","name":"Enter","ctrl":true}}]"#);
-    let r = run_client("schedule-hidden", Core { empty: true, ..CORE }, &script, "5.8");
-    assert!(!r.keyed("schedule-form"));
-    assert!(r.texts().iter().any(|t| t.contains("n new")), "{:?}", r.texts());
 }

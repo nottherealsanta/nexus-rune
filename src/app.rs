@@ -148,7 +148,7 @@ pub struct State {
     pub btw: Option<crate::btw::Btw>,
     /// The Automations list (`automations.open`): its data, selection and delete confirmation.
     pub automations: crate::automations::Automations,
-    /// The Schedule modal (`schedule.open`): its form, pending list and cancel confirmation.
+    /// The new-session composer's schedule mode (`schedule.open`).
     pub schedule: crate::schedule::Schedule,
     /// The Scheduled messages dialog (`scheduled.open`): pending and failed sends of all projects.
     pub scheduled: crate::scheduled::Scheduled,
@@ -913,7 +913,6 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
             crate::recorder::event(s, &v);
             crate::btw::event(s, &v);
             crate::automations::event(s, &v);
-            crate::schedule::event(s, &v);
             crate::scheduled::event(s, &v);
             if ty.starts_with("input.") {
                 if let Some(o) = owner {
@@ -1158,6 +1157,7 @@ pub fn load_diags(s: &mut State, id: &str, peer: bool) {
 /// Open a session in a tab of the focused group (or show its tab there).
 /// Subagents stay inside their root session's tab rather than opening a separate tab.
 pub fn open_session(s: &mut State, id: String) {
+    s.schedule.on = false;
     let root = s.model.root_of(&id).to_owned();
     crate::layout::switch_to_session_project(s, &root);
     let views = &mut s.layout.focused_mut().tab_views;
@@ -1588,7 +1588,7 @@ fn leader_allowed(s: &State) -> bool {
         && s.palette.is_none() && s.switcher.is_none() && s.turn_picker.is_none() && s.picker.is_none()
         && s.inspector.is_none() && s.projects_overview.is_none() && !s.resources.open
         && s.row_menu.is_none() && !s.usage_open && !s.onboarding.open && s.image_edit.is_none()
-        && s.btw.is_none() && !s.automations.open && !s.schedule.open && !s.scheduled.open
+        && s.btw.is_none() && !s.automations.open && !s.scheduled.open
         && !s.recorder.open && s.manager_ui.consent.is_none() && s.manager_ui.context.is_none() && !s.manager_ui.open
         && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
         && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
@@ -1634,7 +1634,6 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // The `/btw` listener and the Automations list own their modal's keys.
     if crate::btw::key(s, ev) { return true; }
     if crate::automations::key(s, ev) { return true; }
-    if crate::schedule::key(s, ev) { return true; }
     if crate::scheduled::key(s, ev, tx) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
@@ -1689,7 +1688,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let modal = s.centre != Centre::Session || s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some()
         || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
-        || s.btw.is_some() || s.automations.open || s.schedule.open || s.scheduled.open
+        || s.btw.is_some() || s.automations.open || s.scheduled.open
         || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.manager_ui.context.is_some();
     // A video file tab owns bare Space when no control has focus. The manifest's Space bindings are scoped to
     // a focused turn or Manager card, so a file tab does not collide with them.
