@@ -107,6 +107,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::manager_ui::stage(s, k, t, (w, h), &mut layer);
     crate::manager_ui::context_dialog(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, h), &mut layer);
+    crate::scheduled::sidebar_menu_view(s, t, (w, h), &mut layer);
     crate::browser_comment::browser_comment_bar::popup(s, t, (w, h), &mut layer);
     crate::browser_pane::more_popup(s, t, (w, h), &mut layer);
     crate::timeline_menu::view(s, t, (w, h), &mut layer);
@@ -131,6 +132,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::automations::dialog(s, k, t, &mut layer);
     crate::schedule::dialog(s, k, t, &mut layer);
     crate::scheduled::dialog(s, k, t, &mut layer);
+    crate::scheduled::sidebar_dialog(s, k, t, &mut layer);
     dialogs_enter_with_scale(&mut layer, reduced);
     rune_kit::root(base, layer)
 }
@@ -554,6 +556,9 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             .child(new_row).child(search);
 
         let mut list = col().w_full().pb(8.0);
+        // The current project's pending scheduled sends sit at the top of the list; they are not
+        // sessions (see `scheduled::sidebar_group`).
+        if let Some(group) = crate::scheduled::sidebar_group(s, t) { list = list.child(group); }
         // "Sessions shown · all projects" groups by project as NSH's sidebar does; one project is a flat list.
         let scoped: Vec<(&str, String, Vec<&crate::model::Session>)> = if s.phone.all_projects {
             m.ordered_projects().into_iter().map(|p| {

@@ -1,12 +1,17 @@
 //! The Scheduled messages dialog (`scheduled.open`, `/scheduled`): every pending scheduled send of
 //! every project, plus the failed ones until they are dismissed. It shares the list code (fetch,
 //! sort, rows, actions and live upserts) with the Schedule modal in `schedule.rs`.
+//!
+//! The session sidebar's Scheduled group is the same data for the current project only (pending
+//! sends, never failed ones); its rows open this dialog, or send now / cancel from their own menu.
 
-use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
+use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Dialog, Kit, ScrollBar};
 use serde_json::{Value, json};
 
 use crate::app::State;
+use crate::icons as ic;
+use crate::metrics as m;
 use crate::net;
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META};
@@ -28,6 +33,29 @@ pub struct Scheduled {
 impl Scheduled {
     pub fn entries(&self) -> &[Value] { self.list.as_deref().unwrap_or(&[]) }
     fn clamp(&mut self) { self.selected = self.selected.min(self.entries().len().saturating_sub(1)); }
+}
+
+/// The session sidebar's Scheduled group: the current project's pending sends, with the row menu
+/// and its cancel confirmation.
+#[derive(Default)]
+pub struct Sidebar {
+    /// The project the list was loaded for; `None` until the sidebar first knows one.
+    pub project: Option<String>,
+    /// Pending sends of `project`, sorted by delivery time.
+    pub list: Vec<Value>,
+    /// The row menu while it is open: the send and the pointer in window points.
+    pub menu: Option<Menu>,
+    /// The send awaiting a cancel confirmation: id and one-line summary.
+    pub confirm: Option<(String, String)>,
+    /// Incremented per list read so a stale answer does not overwrite a newer one.
+    seq: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Menu {
+    pub id: String,
+    /// The pointer in window points.
+    pub at: (f32, f32),
 }
 
 // ---- shared list state --------------------------------------------------------------------------------
@@ -73,6 +101,7 @@ pub fn summary(r: &Value) -> String {
 pub fn apply_record(s: &mut State, record: &Value) {
     if let Some(list) = s.schedule.pending.as_mut() { upsert(list, record); }
     if let Some(list) = s.scheduled.list.as_mut() { upsert(list, record); }
+    apply_sidebar(s, record);
     s.schedule.clamp_selected();
     s.scheduled.clamp();
     s.model.bump();
@@ -103,6 +132,7 @@ pub fn delete(s: &mut State, id: String, done: &'static str, failed: &'static st
                     for list in [s.schedule.pending.as_mut(), s.scheduled.list.as_mut()].into_iter().flatten() {
                         list.retain(|r| r["id"].as_str() != Some(id.as_str()));
                     }
+                    s.scheduled_sidebar.list.retain(|r| r["id"].as_str() != Some(id.as_str()));
                     s.schedule.clamp_selected();
                     s.scheduled.clamp();
                 }
@@ -116,6 +146,161 @@ pub fn delete(s: &mut State, id: String, done: &'static str, failed: &'static st
 
 /// The send's full text, for Copy on a failed row.
 pub fn full_text(r: &Value) -> String { r["text"].as_str().unwrap_or_default().to_owned() }
+
+// ---- sidebar group ------------------------------------------------------------------------------------
+
+/// Whether a record belongs in the sidebar group: pending, and the current project's.
+fn sidebar_keeps(s: &State, r: &Value) -> bool {
+    is_pending(r) && s.scheduled_sidebar.project == s.project
+        && s.project.as_deref().is_some_and(|p| r["project"].as_str() == Some(p))
+}
+
+/// `GET /api/scheduled-sends` for the sidebar group, on project open. The group is kept live from
+/// `scheduled_send.updated` afterwards; asking again for the project already shown does nothing.
+pub fn load_sidebar(s: &mut State) {
+    if s.scheduled_sidebar.project == s.project && s.project.is_some() { return; }
+    s.scheduled_sidebar.project = s.project.clone();
+    s.scheduled_sidebar.list.clear();
+    s.scheduled_sidebar.menu = None;
+    s.scheduled_sidebar.confirm = None;
+    s.scheduled_sidebar.seq = s.scheduled_sidebar.seq.wrapping_add(1);
+    let seq = s.scheduled_sidebar.seq;
+    let Some(project) = s.project.clone() else { s.model.bump(); return; };
+    net::send(&s.handle, "GET", "/api/scheduled-sends", None, move |s: &mut State, r, _| {
+        if s.scheduled_sidebar.seq != seq || s.scheduled_sidebar.project.as_deref() != Some(project.as_str()) { return; }
+        let Ok(v) = r else { return };
+        let mut list = v["scheduled_sends"].as_array().cloned().unwrap_or_default();
+        list.retain(|r| is_pending(r) && r["project"].as_str() == Some(project.as_str()));
+        sort(&mut list);
+        s.scheduled_sidebar.list = list;
+        s.model.bump();
+    });
+    s.model.bump();
+}
+
+/// Apply one record to the sidebar group; returns whether the group changed.
+pub fn apply_sidebar(s: &mut State, record: &Value) -> bool {
+    let Some(id) = record["id"].as_str() else { return false };
+    let keep = sidebar_keeps(s, record);
+    let list = &mut s.scheduled_sidebar.list;
+    let at = list.iter().position(|r| r["id"].as_str() == Some(id));
+    match (at, keep) {
+        (Some(i), false) => { list.remove(i); true }
+        (None, true) => { list.push(record.clone()); sort(list); true }
+        (Some(i), true) if list[i] != *record => { list[i] = record.clone(); sort(list); true }
+        _ => false,
+    }
+}
+
+/// The group: a `Scheduled (N)` heading with the real count, then the pending sends, dimmed, at the
+/// top of the session list. At most [`SHOWN`] rows show; `None` when the current project has none.
+pub fn sidebar_group(s: &State, t: &Tokens) -> Option<El> {
+    let entries = &s.scheduled_sidebar.list;
+    if entries.is_empty() { return None; }
+    let head = row().key("scheduled-group-head").w_full().min_h(m::HEIGHT_COMPACT).px(m::SPACE_3).py(m::SPACE_1)
+        .radius(m::RADIUS_CONTROL).hover_fill(t.hover).role("button").label("Scheduled messages")
+        .child(text(format!("Scheduled ({})", entries.len())).font(META).color(t.muted).truncate().key("scheduled-group-count"))
+        .on_press(|s: &mut State| open(s));
+    let now = crate::fmt::now() as i64;
+    let mut group = col().key("scheduled-group").w_full().child(head);
+    for r in entries.iter().take(SHOWN) { group = group.child(sidebar_row(s, t, r, now)); }
+    Some(group)
+}
+
+const SHOWN: usize = 5;
+
+fn sidebar_row(s: &State, t: &Tokens, r: &Value, now: i64) -> El {
+    let id = r["id"].as_str().unwrap_or_default();
+    let when = crate::schedule::label(deliver_at(r), now, &crate::schedule::utc_offset, s.time_format());
+    let line = crate::fmt::first_line(r["text"].as_str().unwrap_or(""));
+    let menu_id = id.to_owned();
+    row().key(format!("scheduled-{id}")).w_full().min_h(m::HEIGHT_COMPACT).px(m::SPACE_3).py(m::SPACE_1)
+        .gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).role("button").label(format!("Scheduled {when}"))
+        .hover_fill(t.hover).press_fill(t.active)
+        .child(icon(&ic::CLOCK, 13.0).color(t.muted))
+        .child(text(when).font(META).color(t.muted).truncate().shrink().min_w(0.0))
+        .child(text(line).font(BASE).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0))
+        .on_press(|s: &mut State| open(s))
+        .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| open_menu(s, menu_id.clone(), (p.x, p.y)))
+}
+
+fn open_menu(s: &mut State, id: String, at: (f32, f32)) {
+    s.scheduled_sidebar.menu = Some(Menu { id, at });
+    s.model.bump();
+}
+
+/// A pending send awaiting the sidebar menu's Cancel confirmation.
+fn ask_sidebar_cancel(s: &mut State, id: String) {
+    let line = s.scheduled_sidebar.list.iter().find(|r| r["id"].as_str() == Some(id.as_str())).map(summary).unwrap_or_default();
+    s.scheduled_sidebar.confirm = Some((id, line));
+    s.scheduled_sidebar.menu = None;
+    s.model.bump();
+}
+
+fn cancel_sidebar_confirmed(s: &mut State) {
+    let Some((id, _)) = s.scheduled_sidebar.confirm.take() else { return };
+    delete(s, id, "Scheduled send cancelled", "Could not cancel");
+}
+
+const MENU_W: f32 = 180.0;
+
+/// The row menu inside its own action list: Send now, and Cancel (after asking).
+pub fn sidebar_menu_view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
+    let Some(menu) = &s.scheduled_sidebar.menu else { return };
+    if s.scheduled.open { return; }
+    let send_id = menu.id.clone();
+    let cancel_id = menu.id.clone();
+    let item = |label: &'static str, key: &'static str, danger: bool, run: Box<dyn Fn(&mut State)>| {
+        el().key(key).w_full().h(m::HEIGHT_ROW).px(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL)
+            .role("button").label(label).hover_fill(t.hover)
+            .child(text(label).font(BASE).color(if danger { t.error } else { t.text }))
+            .on_press(move |s: &mut State| { s.scheduled_sidebar.menu = None; s.model.bump(); run(s); })
+    };
+    let list = col().key("scheduled-row-menu").w_full().gap(1.0).padding(m::POPOVER_PADDING)
+        .radius(m::RADIUS_CARD).fill(t.raised).border(1.0, t.border)
+        .child(item("Send now", "scheduled-menu-send", false,
+            Box::new(move |s: &mut State| send_now(s, send_id.clone()))))
+        .child(item("Cancel", "scheduled-menu-cancel", true,
+            Box::new(move |s: &mut State| ask_sidebar_cancel(s, cancel_id.clone()))));
+    let height = 2.0 * (m::HEIGHT_ROW + 1.0) + m::POPOVER_PADDING * 2.0;
+    let x = menu.at.0.min(window.0 - MENU_W - 8.0).max(8.0);
+    let y = menu.at.1.min(window.1 - height - 8.0).max(8.0);
+    layer.push(el().key("scheduled-row-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .on_press(|s: &mut State| { s.scheduled_sidebar.menu = None; s.model.bump(); })
+        .on_secondary_press(|s: &mut State, _, _| { s.scheduled_sidebar.menu = None; s.model.bump(); })
+        .child(list.w(MENU_W).absolute(x, y)));
+}
+
+/// The sidebar menu's Cancel confirmation.
+pub fn sidebar_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some((_, line)) = &s.scheduled_sidebar.confirm else { return };
+    if s.scheduled.open { return; }
+    let body = col().w_full().gap(6.0)
+        .child(text("Cancel this scheduled send?").font(BASE).color(t.text))
+        .child(text(line.clone()).font(BASE).color(t.secondary).wrap());
+    let footer = crate::dialog_footer::bar(t, Some("enter cancel send · esc keep"), vec![
+        crate::dialog_footer::button("Cancel send", rune_kit::ButtonVariant::Danger)
+            .on_press(|s: &mut State| cancel_sidebar_confirmed(s)).build(k)
+            .key("scheduled-sidebar-cancel-confirm").tab_always(true),
+    ]);
+    Dialog::new("scheduled-sidebar-cancel", "Cancel scheduled send").open(true).width(480.0).fit()
+        .on_close(|s: &mut State| { s.scheduled_sidebar.confirm = None; s.model.bump(); })
+        .child(col().w_full().px(16.0).child(body)).footer(footer).build(k, layer);
+}
+
+/// The sidebar menu and confirmation own Escape and Enter; while they are open no other key acts.
+fn sidebar_key(s: &mut State, ev: &KeyEvent) -> bool {
+    if s.scheduled_sidebar.confirm.is_some() {
+        if ev.key == Key::Escape { s.scheduled_sidebar.confirm = None; s.model.bump(); return true; }
+        if ev.key == Key::Enter { cancel_sidebar_confirmed(s); return true; }
+        return !modified(ev);
+    }
+    if s.scheduled_sidebar.menu.is_some() {
+        if ev.key == Key::Escape { s.scheduled_sidebar.menu = None; s.model.bump(); return true; }
+        return !modified(ev);
+    }
+    false
+}
 
 // ---- list rows ----------------------------------------------------------------------------------------
 
@@ -229,6 +414,8 @@ fn dismiss_selected(s: &mut State) {
 /// `scheduled.open`: a fresh list from Core.
 pub fn open(s: &mut State) {
     s.scheduled = Scheduled { open: true, ..Default::default() };
+    s.scheduled_sidebar.menu = None;
+    s.scheduled_sidebar.confirm = None;
     s.model.bump();
     load(s);
 }
@@ -266,6 +453,7 @@ pub fn event(s: &mut State, e: &Value) {
     let record = &e["data"]["scheduled_send"];
     if !record.is_object() { return; }
     if s.scheduled.open { apply_record(s, record); }
+    else if apply_sidebar(s, record) { s.model.bump(); }
     if is_failed(record) && record["dismissed"] != true {
         if let Some(id) = record["id"].as_str() {
             if s.scheduled_failed_notified.insert(id.to_owned()) {
@@ -280,7 +468,7 @@ pub fn event(s: &mut State, e: &Value) {
 fn modified(ev: &KeyEvent) -> bool { ev.mods.cmd || ev.mods.ctrl || ev.mods.alt }
 
 pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !s.scheduled.open { return false; }
+    if !s.scheduled.open { return sidebar_key(s, ev); }
     if s.scheduled.confirm.is_some() {
         if ev.key == Key::Escape { s.scheduled.confirm = None; s.model.bump(); return true; }
         if ev.key == Key::Enter { cancel_confirmed(s, "scheduled"); return true; }
