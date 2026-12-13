@@ -102,6 +102,7 @@ pub fn apply_record(s: &mut State, record: &Value) {
     if let Some(list) = s.schedule.pending.as_mut() { upsert(list, record); }
     if let Some(list) = s.scheduled.list.as_mut() { upsert(list, record); }
     apply_sidebar(s, record);
+    apply_rail(s, record);
     s.schedule.clamp_selected();
     s.scheduled.clamp();
     s.model.bump();
@@ -176,6 +177,21 @@ pub fn load_sidebar(s: &mut State) {
         s.model.bump();
     });
     s.model.bump();
+}
+
+/// `GET /api/scheduled-sends` for the rail: whether any send is pending or failed, in any project.
+pub fn load_rail(s: &mut State) {
+    net::send(&s.handle, "GET", "/api/scheduled-sends", None, |s: &mut State, r, _| {
+        let Ok(v) = r else { return };
+        s.rail_scheduled = v["scheduled_sends"].as_array().into_iter().flatten()
+            .filter(|r| kept(r)).filter_map(|r| r["id"].as_str().map(str::to_owned)).collect();
+        s.model.bump();
+    });
+}
+
+fn apply_rail(s: &mut State, record: &Value) {
+    let Some(id) = record["id"].as_str() else { return };
+    if kept(record) { s.rail_scheduled.insert(id.to_owned()); } else { s.rail_scheduled.remove(id); }
 }
 
 /// Apply one record to the sidebar group; returns whether the group changed.
@@ -453,7 +469,11 @@ pub fn event(s: &mut State, e: &Value) {
     let record = &e["data"]["scheduled_send"];
     if !record.is_object() { return; }
     if s.scheduled.open { apply_record(s, record); }
-    else if apply_sidebar(s, record) { s.model.bump(); }
+    else {
+        apply_rail(s, record);
+        apply_sidebar(s, record);
+        s.model.bump();
+    }
     if is_failed(record) && record["dismissed"] != true {
         if let Some(id) = record["id"].as_str() {
             if s.scheduled_failed_notified.insert(id.to_owned()) {

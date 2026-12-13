@@ -77,6 +77,15 @@ pub fn close(s: &mut State) {
     s.model.bump();
 }
 
+/// `GET /api/automation` for the rail: how many automations exist in any project.
+pub fn load_rail(s: &mut State) {
+    net::send(&s.handle, "GET", "/api/automation", None, |s: &mut State, r, _| {
+        let Ok(v) = r else { return };
+        s.rail_automations = v["automations"].as_array().map_or(0, Vec::len);
+        s.model.bump();
+    });
+}
+
 /// Read the list again (and the open automation's details).
 pub fn load(s: &mut State) {
     if !s.automations.open { return; }
@@ -501,6 +510,7 @@ pub fn event(s: &mut State, e: &Value) {
     match ty {
         "automation.updated" | "automation.fired" | "automation.run_stopped" => {
             if s.automations.open { load(s); }
+            load_rail(s);
         }
         "automation.notified" => {
             let title = data["title"].as_str().unwrap_or("Automation");

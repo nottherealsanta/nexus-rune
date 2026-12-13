@@ -154,6 +154,10 @@ pub struct State {
     pub scheduled: crate::scheduled::Scheduled,
     /// The sidebar's Scheduled group: the current project's pending sends.
     pub scheduled_sidebar: crate::scheduled::Sidebar,
+    /// Ids of every pending or failed scheduled send, and how many automations exist; the rail shows its Scheduled
+    /// and Automations buttons only when these are non-empty.
+    pub rail_scheduled: HashSet<String>,
+    pub rail_automations: usize,
     /// Failed scheduled sends already announced, by id.
     pub scheduled_failed_notified: HashSet<String>,
     /// Sessions whose current failed turn was already announced (so its idle does not also say finished).
@@ -414,6 +418,8 @@ impl State {
             schedule: Default::default(),
             scheduled: Default::default(),
             scheduled_sidebar: Default::default(),
+            rail_scheduled: HashSet::new(),
+            rail_automations: 0,
             scheduled_failed_notified: HashSet::new(),
             failed_notified: HashSet::new(),
             voice: Default::default(),
@@ -844,6 +850,8 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
             }
             if let Some(p) = s.project.clone() { load_worktrees(s, &p); }
             crate::scheduled::load_sidebar(s);
+            crate::scheduled::load_rail(s);
+            crate::automations::load_rail(s);
             crate::resources::load(s);
             load_selected(s);
         }

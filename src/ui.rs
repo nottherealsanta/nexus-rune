@@ -490,8 +490,8 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                     crate::commands::dispatch_context_key(s, "sidebar.projects", ev, tx)
                 }).child(tiles))
             .child(col().key("foot").w_full().pb(8.0)
-                .child(foot(&ic::REFRESH, "Automations", "automations.open", false, true))
-                .child(foot(&ic::CLOCK, "Scheduled messages", "scheduled.open", false, true))
+                .children((s.rail_automations > 0).then(|| foot(&ic::REFRESH, "Automations", "automations.open", false, true)))
+                .children((!s.rail_scheduled.is_empty()).then(|| foot(&ic::CLOCK, "Scheduled messages", "scheduled.open", false, true)))
                 .child(usage_btn)
                 .child(foot(&ic::PLUS, "Add project", "project.add", false, true))
                 .child(foot(&ic::SETTINGS, "Settings", "app.settings", s.centre == app::Centre::Settings, true)));
@@ -2978,15 +2978,6 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
             .on_press_tx(app::send_prompt)
     };
-    // The new-session composer's clock puts it in schedule mode (desktop and web).
-    if id.is_none() && !s.is_phone() && s.project.is_some() {
-        let on = crate::schedule::mode(s);
-        controls = controls.child(el().key("schedule-toggle").size(32.0, 32.0).radius(8.0).center().role("button").label("Schedule").help("Schedule")
-            .fill(if on { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
-            .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-            .child(glyph(&ic::CLOCK, 17.0, if on { t.accent } else { t.secondary }))
-            .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "schedule.open", tx); }));
-    }
     controls = controls.child(send);
 
     let mut card = col().key("composer-surface").w_full().pt(22.0).pb(10.0).radius(14.0).fill(card_fill).border(1.0, if focused { t.border } else { rune::Color::TRANSPARENT });
