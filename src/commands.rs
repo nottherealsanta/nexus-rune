@@ -243,7 +243,7 @@ const IMPLEMENTED: &[&str] = &[
     "session.interrupt", "session.continue", "session.handoff", "session.open_origin", "session.export",
     "session.worktree_info", "session.send", "composer.steer", "composer.queue", "composer.interrupt_send",
     "composer.newline", "composer.paste", "waiting.go_to",
-    "session.speak", "session.speak_stop", "model.change", "model.effort", "agent.change", "agent.cycle",
+    "session.speak", "session.speak_stop", "model.change", "model.effort", "model.effort_cycle", "agent.change", "agent.cycle",
     "sessions.archived_filter", "sessions.scope_toggle", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
     "tools.configure", "skills.configure", "mcp.configure", "skills.learn",
     "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
@@ -499,6 +499,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         }),
         "model.change" => pickers::open(s, Kind::Model, tx),
         "model.effort" => pickers::open(s, Kind::Effort, tx),
+        "model.effort_cycle" => pickers::cycle_effort(s),
         "agent.change" => pickers::open(s, Kind::Agent, tx),
         "agent.cycle" => pickers::cycle_agent(s),
         "tools.configure" => crate::context_detail::open(s, crate::inventory::Kind::Tool, None),
@@ -1249,12 +1250,12 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_t_opens_the_effort_picker() {
+    fn ctrl_t_cycles_effort() {
         use rune::{Key, KeyEvent, Mods};
         let ctrl_t = KeyEvent { key: Key::Command('t'), mods: Mods { ctrl: true, ..Mods::default() } };
         let web_ctrl_t = KeyEvent { key: Key::Text("t".into()), mods: Mods { ctrl: true, cmd: true, ..Mods::default() } };
         for ev in [&ctrl_t, &web_ctrl_t] {
-            assert_eq!(binding_for("global", ev).map(|c| c.id.as_str()), Some("model.effort"));
+            assert_eq!(binding_for("global", ev).map(|c| c.id.as_str()), Some("model.effort_cycle"));
         }
     }
 
