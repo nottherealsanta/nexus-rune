@@ -928,6 +928,10 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
                 if s.left_open && s.left_tab == LeftTab::Files { crate::panes::files_changed(s, &v); }
             }
             if ty == "files.watch" { crate::panes::watch_event(s, &v); }
+            // A new worktree is not in the cached listing: read it again so the `⌥ branch` labels follow the move.
+            if ty == "session.directory_changed" {
+                if let Some(p) = owner.and_then(|id| s.model.sessions.get(id)).map(|x| x.project_id.clone()) { load_worktrees(s, &p); }
+            }
             if ty == "provider.login" { crate::settings::provider_event(s, &v); }
             if ty.starts_with("mcp.") { crate::settings::mcp_event(s, &v); }
             if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); if s.right_open && !s.right_subagents { load_context_breakdown(s); } }
