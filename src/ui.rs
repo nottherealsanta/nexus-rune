@@ -2797,12 +2797,93 @@ pub(crate) fn completion_overlay(p: El, key: &str, gap: f32, reduced: bool) -> E
     completion_popup(p, key, gap, reduced).mb(0.0).pin(Some(0.0), None, Some(0.0), Some(0.0))
 }
 
+fn automation_value(raw: &str) -> String {
+    let value = raw.trim();
+    if value.len() >= 2 {
+        let first = value.as_bytes()[0];
+        let last = value.as_bytes()[value.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            return value[1..value.len() - 1].to_owned();
+        }
+    }
+    value.to_owned()
+}
+
+struct AutomationApproval {
+    summary: String,
+    rows: Vec<(String, String)>,
+    prompt: Option<String>,
+}
+
+fn automation_approval(args: &Value) -> AutomationApproval {
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("").trim();
+    let name = args.get("name").and_then(Value::as_str).unwrap_or("").trim();
+    let mut chars = action.chars();
+    let verb = match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    };
+    let summary = match (verb.is_empty(), name.is_empty()) {
+        (false, false) => format!("{verb} automation `{name}`"),
+        (false, true) => format!("{verb} automation"),
+        (true, false) => format!("Automation `{name}`"),
+        (true, true) => "Automation".to_owned(),
+    };
+    let mut rows = Vec::new();
+    let mut prompt = None;
+    if let Some(content) = args.get("content").and_then(Value::as_str) {
+        let normalized = content.replace("\r\n", "\n");
+        let mut lines = normalized.lines();
+        let has_frontmatter = lines.next().is_some_and(|l| l.trim() == "---");
+        let mut fields = std::collections::BTreeMap::new();
+        let mut body = Vec::new();
+        if has_frontmatter {
+            let mut closed = false;
+            for line in lines {
+                if !closed {
+                    if line.trim() == "---" { closed = true; continue; }
+                    if line.starts_with(' ') || line.starts_with('\t') { continue; }
+                    let line = line.trim();
+                    if line.is_empty() || line.starts_with('#') { continue; }
+                    if let Some((key, value)) = line.split_once(':') {
+                        let key = key.trim();
+                        if matches!(key, "cron" | "every" | "agent" | "notify") {
+                            fields.insert(key.to_owned(), automation_value(value));
+                        }
+                    }
+                } else {
+                    body.push(line);
+                }
+            }
+            if !closed {
+                fields.clear();
+                body = normalized.lines().collect();
+            }
+        } else {
+            body = normalized.lines().collect();
+        }
+        let field = |key: &str| fields.get(key).map(String::as_str).filter(|v| !v.is_empty());
+        let mut schedule = Vec::new();
+        if let Some(cron) = field("cron") { schedule.push(format!("cron {cron}")); }
+        if let Some(every) = field("every") { schedule.push(format!("every {every}")); }
+        if !schedule.is_empty() { rows.push(("Schedule".to_owned(), schedule.join(" · "))); }
+        if let Some(agent) = field("agent") { rows.push(("Agent".to_owned(), agent.to_owned())); }
+        if let Some(notify) = field("notify") { rows.push(("Notify".to_owned(), notify.to_owned())); }
+        let prompt_text = body.join("\n").trim().to_owned();
+        if !prompt_text.is_empty() { prompt = Some(prompt_text); }
+    }
+    AutomationApproval { summary, rows, prompt }
+}
+
 fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
     let title = a.title.clone().unwrap_or_else(|| format!("Allow {}?", a.tool));
-    let detail = match a.args.get("command").and_then(Value::as_str) {
-        Some(cmd) => cmd.to_owned(),
-        None => clip(&serde_json::to_string_pretty(&a.args).unwrap_or_default(), 1500),
-    };
+    let automation = (a.tool == "automation").then(|| {
+        let args = match &a.args {
+            Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+            other => other.clone(),
+        };
+        automation_approval(&args)
+    });
     let (a1, a2, a3) = (a.clone(), a.clone(), a.clone());
     let mut buttons = row().gap(8.0)
         .child(Button::new("Allow").variant(ButtonVariant::Contrast).control_size(ControlSize::Small)
@@ -2820,8 +2901,28 @@ fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
         .border(1.0, t.border).border_sides([0.0, 0.0, 0.0, 3.0], t.accent)
         .child(row().gap(8.0).center_y().child(text("◆").font(BASE).color(t.accent)).child(text(title).font(BASE_MED).color(t.text)));
     if let Some(r) = &a.reason { card = card.child(text(r.clone()).font(BASE).color(t.secondary).wrap()); }
-    card.child(col().w_full().padding(10.0).radius(4.0).fill(t.panel).child(text(detail).font(MONO).color(t.text).wrap().selectable(true)))
-        .child(buttons)
+    if let Some(auto) = automation {
+        let mut info = col().w_full().gap(4.0)
+            .child(text(auto.summary).font(BASE_MED).color(t.text).wrap().key("approval-automation-summary"));
+        for (label, value) in auto.rows {
+            info = info.child(row().w_full().gap(10.0).items_start()
+                .child(el().w(64.0).shrink().child(text(label).font(BASE).color(t.secondary)))
+                .child(text(value).font(BASE).color(t.text).wrap().selectable(true).grow(1.0).min_w(0.0)));
+        }
+        card = card.child(info);
+        if let Some(prompt) = auto.prompt {
+            card = card.child(col().w_full().padding(10.0).radius(4.0).fill(t.panel)
+                .child(text(prompt).font(BASE).color(t.text).wrap().selectable(true).key("approval-automation-prompt")));
+        }
+    } else {
+        let detail = match a.args.get("command").and_then(Value::as_str) {
+            Some(cmd) => cmd.to_owned(),
+            None => clip(&serde_json::to_string_pretty(&a.args).unwrap_or_default(), 1500),
+        };
+        card = card.child(col().w_full().padding(10.0).radius(4.0).fill(t.panel)
+            .child(text(detail).font(MONO).color(t.text).wrap().selectable(true)));
+    }
+    card.child(buttons)
 }
 
 fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> El {
@@ -4262,5 +4363,33 @@ mod first_prompt_scroll_tests {
         let m = &rt.state.rail["timeline"];
         assert!(m.offset() < held - 1.0, "the reader's scroll stands: {m:?}");
         assert!(m.first_hold.is_none());
+    }
+
+    #[test]
+    fn automation_approval_reads_frontmatter_and_prompt() {
+        let content = "---\ndescription: Run the tests\ncron: \"0 9 * * 1-5\"\nagent: build\nnotify: failures\n---\nRun the unit tests.\nReport failures.\n";
+        let args = json!({"action": "create", "name": "morning-tests", "content": content});
+        let a = automation_approval(&args);
+        assert_eq!(a.summary, "Create automation `morning-tests`");
+        assert_eq!(a.rows, [
+            ("Schedule".to_owned(), "cron 0 9 * * 1-5".to_owned()),
+            ("Agent".to_owned(), "build".to_owned()),
+            ("Notify".to_owned(), "failures".to_owned()),
+        ]);
+        assert_eq!(a.prompt.as_deref(), Some("Run the unit tests.\nReport failures."));
+    }
+
+    #[test]
+    fn automation_approval_without_content_is_action_and_name_only() {
+        let a = automation_approval(&json!({"action": "delete", "name": "morning-tests"}));
+        assert_eq!(a.summary, "Delete automation `morning-tests`");
+        assert!(a.rows.is_empty());
+        assert!(a.prompt.is_none());
+        let every = automation_approval(&json!({"action": "update", "name": "x", "content": "---\nevery: 30m\nnotify: off\n---\nCheck it.\n"}));
+        assert_eq!(every.rows, [
+            ("Schedule".to_owned(), "every 30m".to_owned()),
+            ("Notify".to_owned(), "off".to_owned()),
+        ]);
+        assert_eq!(every.prompt.as_deref(), Some("Check it."));
     }
 }
