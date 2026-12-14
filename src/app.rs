@@ -681,7 +681,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::alerts::flush_notice(s);
     s.alerts.expire(s.now, None);
     crate::alerts::poll_info(s, false);
-    let splash = crate::splash::poll(s);
+    let splash = crate::splash::poll(s, clock, reduced, tx);
     let alerts = before != (s.alerts.toasts.len(), s.alerts.detail.is_some(), s.alerts.dismissed.len(), s.retry_detail.is_some());
     let activity = crate::activity::poll(s, clock, tx);
     let rail_hover = s.rail_hover.poll(clock, tx);

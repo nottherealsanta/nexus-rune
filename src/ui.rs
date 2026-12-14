@@ -72,13 +72,13 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     // A phone-width window (or any iPhone, or a coarse-pointer landscape phone) is the cut-down phone client,
     // not a squeezed desktop (plans/05 "Mobile scope").
     let (w, h) = cx.window_size();
+    let k = kit(dark);
+    let t = tokens(dark);
     let web_touch = cfg!(target_arch = "wasm32") && cx.touch_controls();
     let phone = crate::phone::phone_layout(w, h, crate::phone::iphone(), web_touch);
     s.phone_layout.set(phone);
-    if phone { return crate::phone_ui::view(s, cx, dark); }
-    if s.onboarding.open { return crate::onboarding_ui::view(s, cx, dark); }
-    let k = kit(dark);
-    let t = tokens(dark);
+    if phone { return with_splash(s, t, w, h, crate::phone_ui::view(s, cx, dark)); }
+    if s.onboarding.open { return with_splash(s, t, w, h, crate::onboarding_ui::view(s, cx, dark)); }
     // One focus ring for keyboard focus everywhere: the runtime's own ring is blue, while the kit's fields
     // already ring in the accent.
     cx.focus_ring(2.0, 2.0, t.accent);
@@ -129,14 +129,22 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::retry_notices::dialog(s, k, t, &mut layer);
     crate::alerts::blocking(s, k, t, &mut layer);
     if let Some(stage) = crate::connect_ui::stage(s, t, w, h) { layer.push(stage); }
-    if let Some(splash) = crate::splash::view(s, t, w, h) { layer.push(splash); }
     crate::usage_ui::dialog(s, k, t, &mut layer);
     crate::btw::dialog(s, k, t, &mut layer);
     crate::automations::dialog(s, k, t, &mut layer);
     crate::scheduled::dialog(s, k, t, &mut layer);
     crate::scheduled::sidebar_dialog(s, k, t, &mut layer);
     dialogs_enter_with_scale(&mut layer, reduced);
+    if let Some(splash) = s.splash.view(t, w, h) { layer.push(splash); }
     rune_kit::root(base, layer)
+}
+
+fn with_splash(s: &State, t: &Tokens, w: f32, h: f32, base: El) -> El {
+    // Keep the outer root in place whether or not the splash is up, so removing it never
+    // remounts the client beneath (a press that spans the final frame must still land).
+    let mut root = el().key("splash-host").w_full().h_full().child(base.w_full().h_full());
+    if let Some(splash) = s.splash.view(t, w, h) { root = root.child(splash); }
+    root
 }
 
 /// `rune-kit`'s Dialog has no transition hook, so its panel and scrim mount on the runtime's
