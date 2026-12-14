@@ -3007,7 +3007,8 @@ fn automation_approval_shows_readable_summary_schedule_agent_notify_and_prompt()
     let r = run_client("automation-approval-create-light", "1200x800", Some("s1"), None, "2.2");
     let all = r.texts().join("\n");
     assert!(all.contains("Allow automation?"), "{all}");
-    assert!(all.contains("Create automation `morning-tests`"), "{all}");
+    assert!(all.contains("Create automation morning-tests"), "{all}");
+    assert!(!all.contains("`morning-tests`"), "{all}");
     assert!(all.contains("Schedule") && all.contains("cron 0 9 * * 1-5"), "{all}");
     assert!(all.contains("Agent") && all.contains("build"), "{all}");
     assert!(all.contains("Notify") && all.contains("failures"), "{all}");
