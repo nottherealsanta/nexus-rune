@@ -16,12 +16,13 @@ use crate::net::{self, SyncMsg};
 
 pub use crate::ui::view;
 
-fn root_turn_finished(event: &Value, owner: Option<&str>, root: Option<&str>) -> bool {
+/// The whole root tree went idle: its own turn ended and no descendant still runs. A root turn that ends while a
+/// child runs (`turn_finished`, status `busy`) is not yet done; the later idle without a turn id is, if it was busy.
+fn root_turn_finished(event: &Value, owner: Option<&str>, root: Option<&str>, was_busy: bool) -> bool {
     event.get("type").and_then(Value::as_str) == Some("session.status")
         && owner.is_some() && owner == root
-        && event.pointer("/data/turn_id").and_then(Value::as_str).is_some()
-        && (event.pointer("/data/status").and_then(Value::as_str) == Some("idle")
-            || event.pointer("/data/turn_finished").and_then(Value::as_bool) == Some(true))
+        && event.pointer("/data/status").and_then(Value::as_str) == Some("idle")
+        && (was_busy || event.pointer("/data/turn_id").and_then(Value::as_str).is_some())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -861,8 +862,9 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
             let owner = v.get("session_id").and_then(Value::as_str);
             let root = owner.filter(|_| matches!(ty, "session.status" | "turn.recovered" | "session.created" | "session.updated" | "session.deleted" | "project.deleted"))
                 .map(|id| s.model.root_of(id).to_owned());
+            let was_busy = owner.and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.status == "busy");
             let root_finished = owner.is_some_and(|id| s.model.sessions.contains_key(id))
-                && root_turn_finished(&v, owner, root.as_deref());
+                && root_turn_finished(&v, owner, root.as_deref(), was_busy);
             let applied = s.model.apply(&v);
             crate::inspector::invalidate_on_event(s, &v);
             if let Applied::Resync(why) = &applied {
@@ -1834,10 +1836,14 @@ mod tests {
     #[test]
     fn root_completion_ignores_children_and_synthetic_idle() {
         let event = json!({"type":"session.status", "data":{"status":"idle", "turn_id":"t"}});
-        assert!(!root_turn_finished(&event, Some("child"), Some("root")));
-        assert!(root_turn_finished(&event, Some("root"), Some("root")));
-        assert!(!root_turn_finished(&json!({"type":"session.status", "data":{"status":"idle"}}), Some("root"), Some("root")));
-        assert!(root_turn_finished(&json!({"type":"session.status", "data":{"status":"busy", "turn_id":"t", "turn_finished":true}}), Some("root"), Some("root")));
+        assert!(!root_turn_finished(&event, Some("child"), Some("root"), true));
+        assert!(root_turn_finished(&event, Some("root"), Some("root"), false));
+        let synthetic = json!({"type":"session.status", "data":{"status":"idle"}});
+        assert!(!root_turn_finished(&synthetic, Some("root"), Some("root"), false));
+        // The root's own turn ended while a subagent still runs: silent until the tree settles.
+        let own_turn_ended = json!({"type":"session.status", "data":{"status":"busy", "turn_id":"t", "turn_finished":true}});
+        assert!(!root_turn_finished(&own_turn_ended, Some("root"), Some("root"), true));
+        assert!(root_turn_finished(&synthetic, Some("root"), Some("root"), true));
     }
 
     #[test]
