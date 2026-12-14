@@ -149,6 +149,22 @@ pub fn composer_kit(dark: bool) -> &'static Kit {
     })
 }
 
+/// The kit's rounded, bordered input fields (Settings search and inline text/select fields) match the
+/// main window's "Search sessions" field: panel fill, hairline border and accent focus ring.
+pub fn settings_kit(dark: bool) -> &'static Kit {
+    static KITS: [OnceLock<Kit>; 2] = [const { OnceLock::new() }; 2];
+    KITS[dark as usize].get_or_init(|| {
+        let t = tokens(dark);
+        let mut k = kit(dark).clone();
+        k.c.bg_base = t.panel;
+        k.c.hover = t.raised;
+        k.radius.md = 8.0;
+        let edge = rune::Shadow { spread: 1.0, color: t.border_strong.alpha(0.55), ..Default::default() };
+        k.elevation = k.elevation.with_input(vec![edge]);
+        k
+    })
+}
+
 /// Assistant prose as NSH sets it: 16 on 24, headings 20/18/17/16 medium, code 14 on 22 in mono.
 pub fn prose(dark: bool) -> &'static MarkdownStyle {
     static STYLES: [OnceLock<MarkdownStyle>; 2] = [const { OnceLock::new() }; 2];

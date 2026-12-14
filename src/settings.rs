@@ -4,17 +4,24 @@
 use std::collections::HashMap;
 
 use rune::{El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{Kit, ScrollBar, Select, TextInput};
+use rune_kit::{Kit, ScrollBar, Select, SelectAppearance, Switch, TextInput};
 use serde_json::{Value, json};
 
 use crate::app::{self, State};
 use crate::commands::{self, all, key_label, manifest};
 use crate::metrics as metrics;
 use crate::net;
-use crate::theme::Tokens;
+use crate::theme::{Tokens, settings_kit};
 use crate::ui::{BASE, BASE_MED, META};
 
-const TITLE: rune::TextStyle = rune::TextStyle::new(17.0, 500.0).lh(22.0);
+/// A Settings page's heading: the section title, not a dialog title bar.
+const PAGE_TITLE: rune::TextStyle = rune::TextStyle::new(20.0, 500.0).lh(26.0);
+/// The content column: centred, with room for a label and its control beside it.
+const PAGE_W: f32 = 720.0;
+const RAIL_W: f32 = 272.0;
+const ROW_MIN_H: f32 = 52.0;
+const GROUP_RADIUS: f32 = 10.0;
+const CONTROL_H: f32 = 32.0;
 /// The API version this client understands, shown in About (NSH reports its own the same way).
 const CLIENT_API: (u32, u32) = (1, 8);
 
@@ -259,36 +266,57 @@ fn mcp_add(s: &mut State, scope: &str) {
 }
 
 fn mcp_page(s: &State, _k: &Kit, t: &Tokens) -> El {
-    let mut c = col().w_full().gap(8.0).px(12.0);
+    let mut c = col().w_full().gap(16.0);
+    let mut add = row().w_full().gap(8.0).flex_wrap();
     for (label, scope) in [("Add a remote server", "global".to_owned()), ("Add to this project", s.project.clone().unwrap_or_default())] {
         if scope.is_empty() { continue; }
-        c = c.child(provider_button(label.into(), format!("mcp-add-{scope}"), t, move |s| {
+        add = add.child(secondary_button(label.into(), format!("mcp-add-{scope}"), t, move |s| {
             s.settings_text.insert("mcp.address".into(), rune::TextEdit::new(""));
             s.settings_data.insert("mcp_ui", json!({"action":"add", "scope":scope}));
         }));
     }
+    c = c.child(add);
+    let mut servers = group(t);
+    let mut any_server = false;
+    let mut first = true;
     for (key, scope) in [("mcp", "global".to_owned()), ("mcp_project", s.project.clone().unwrap_or_default())] {
         if scope.is_empty() { continue; }
         let Some(data) = s.settings_data.get(key) else { continue };
-        if let Some(error) = data["error"].as_str() { c = c.child(text(error.to_owned()).font(META).color(t.muted).wrap()); }
+        if let Some(error) = data["error"].as_str() {
+            if !first { servers = servers.child(divider(t)); }
+            first = false;
+            servers = servers.child(row().w_full().px(16.0).py(12.0)
+                .child(text(error.to_owned()).font(META).color(t.muted).wrap()));
+        }
         for server in data["servers"].as_array().into_iter().flatten().filter(|v| v["server"] != "(file)") {
+            any_server = true;
             let name = server["server"].as_str().unwrap_or_default();
             let state = server["state"].as_str().unwrap_or("unknown");
             let name_owned = name.to_owned();
             let row_scope = scope.clone();
-            c = c.child(provider_button(format!("{name} · {state} · open"), format!("mcp-open-{scope}-{name}"), t, move |s| {
-                s.settings_data.insert("mcp_ui", json!({"action":"detail", "scope":row_scope, "name":name_owned}));
-            }));
+            if !first { servers = servers.child(divider(t)); }
+            first = false;
+            let tone = if matches!(state, "connected" | "running" | "ready") { t.success } else { t.muted };
+            servers = servers.child(row().key(format!("mcp-open-{scope}-{name}")).w_full().min_h(52.0).px(16.0).gap(10.0).center_y()
+                .role("button").label(format!("{name} · {state}")).hover_fill(t.hover)
+                .child(status_dot(Some(tone), 7.0))
+                .child(text(name.to_owned()).font(BASE_MED).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
+                .child(text(state.to_owned()).font(META).color(t.muted))
+                .child(icon(&crate::icons::CHEVRON_RIGHT, 14.0).color(t.faint))
+                .on_press(move |s: &mut State| {
+                    s.settings_data.insert("mcp_ui", json!({"action":"detail", "scope":row_scope, "name":name_owned}));
+                }));
         }
     }
     // The empty state says what a server needs, not just that there are none (NSH's McpPage).
     let loaded = s.settings_data.contains_key("mcp") && (s.project.is_none() || s.settings_data.contains_key("mcp_project"));
-    let any = ["mcp", "mcp_project"].iter().filter_map(|k| s.settings_data.get(*k))
-        .any(|d| d["servers"].as_array().is_some_and(|list| list.iter().any(|v| v["server"] != "(file)")));
-    if loaded && !any {
-        c = c.child(text("No MCP servers yet. A remote one needs only its address; local ones are added with `nexus config import-mcp`.")
-            .font(META).color(t.muted).wrap().key("mcp-empty"));
+    if loaded && !any_server {
+        if !first { servers = servers.child(divider(t)); }
+        servers = servers.child(row().w_full().px(16.0).py(14.0)
+            .child(text("No MCP servers yet. A remote one needs only its address; local ones are added with `nexus config import-mcp`.")
+                .font(META).color(t.muted).wrap().key("mcp-empty")));
     }
+    if loaded { c = c.child(servers); }
     c
 }
 
@@ -450,11 +478,37 @@ pub fn open_provider(s: &mut State, id: String) {
 }
 
 fn provider_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut State) + 'static) -> El {
-    el().key(key).h(metrics::HEIGHT_COMPACT).px(metrics::SPACE_3).center().radius(metrics::RADIUS_CONTROL).border(1.0, t.border).hover_fill(t.hover).role("button").label(label.clone())
+    secondary_button(label, key, t, on)
+}
+
+/// Settings buttons share one secondary look: panel fill, hairline border, text ink, hover tint.
+/// The accent is kept for the one primary action a confirmation offers.
+fn secondary_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut State) + 'static) -> El {
+    el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0).gap(6.0)
+        .fill(t.panel).border(1.0, t.border).hover_fill(t.raised).role("button").label(label.clone())
         .child(text(label).font(BASE).color(t.text)).on_press(on)
 }
 
-/// A quiet text link, as the settings design uses for row actions.
+fn primary_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut State) + 'static) -> El {
+    el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0).gap(6.0)
+        .fill(t.accent).border(1.0, t.accent).hover_fill(t.accent.mix(t.text, 0.08)).role("button").label(label.clone())
+        .child(text(label).font(BASE_MED).color(t.on_accent)).on_press(on)
+}
+
+fn secondary_button_tx(label: String, key: String, t: &Tokens, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0).gap(6.0)
+        .fill(t.panel).border(1.0, t.border).hover_fill(t.raised).role("button").label(label.clone())
+        .child(text(label).font(BASE).color(t.text)).on_press_tx(on)
+}
+
+fn secondary_action(label: String, key: String, t: &Tokens, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let b = el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0).gap(6.0)
+        .fill(t.panel).border(1.0, t.border).hover_fill(t.raised).role("button").label(label.clone())
+        .child(text(label).font(BASE).color(t.text));
+    if enabled { b.on_press_tx(on) } else { b.disabled(true).opacity(0.45) }
+}
+
+/// A quiet text link, as the settings design uses for back and close controls.
 fn link_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut State) + 'static) -> El {
     el().key(key).w_fit().h(24.0).px(metrics::SPACE_1).center().radius(metrics::RADIUS_CONTROL).hover_fill(t.hover).role("button").label(label.clone())
         .child(text(label).font(BASE).color(t.accent)).on_press(on)
@@ -492,7 +546,7 @@ fn provider_status(s: &State, p: &Value) -> String {
     parts.join(" · ")
 }
 
-fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
+fn provider_detail(s: &State, p: &Value, _k: &Kit, t: &Tokens) -> El {
     let id = p["id"].as_str().unwrap_or_default();
     let login = s.provider_logins.get(id);
     let pending = login.and_then(|v| v["status"].as_str()) == Some("pending");
@@ -500,10 +554,12 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
     let status = if pending { "Sign-in pending · waiting for you".to_owned() }
         else if failed { "Sign-in failed · open".to_owned() }
         else { provider_status(s, p) };
-    let mut c = col().w_full().gap(8.0).px(12.0).py(8.0)
-        .child(text(status).font(BASE).color(t.secondary));
+    let tone = if failed { t.error } else if pending { t.warning } else if p["connected"] == true { t.success } else { t.muted };
+    let mut c = col().w_full().gap(10.0).px(16.0).py(14.0)
+        .child(status_line(status, Some(tone), t));
     if let Some(note) = p["note"].as_str() { c = c.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
     if let Some(msg) = login.and_then(|v| v["message"].as_str()) { c = c.child(text(msg.to_owned()).font(META).color(t.secondary).wrap()); }
+    let mut actions = Vec::new();
     if pending {
         let has_link = login.and_then(|v| v["verification_uri"].as_str()).is_some();
         let has_code = login.and_then(|v| v["user_code"].as_str()).is_some();
@@ -521,8 +577,8 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
     if let Some(code) = login.filter(|_| pending).and_then(|v| v["user_code"].as_str()) {
         let code = code.to_owned();
         let copy = code.clone();
-        c = c.child(row().gap(8.0).child(text(format!("Code: {code}")).font(BASE_MED).color(t.text))
-            .child(el().role("button").label("Copy code").child(text("Copy").font(BASE).color(t.text)).on_press_tx(move |_: &mut State, tx: &mut Tx| tx.copy(copy.clone()))));
+        c = c.child(row().gap(8.0).center_y().child(text(format!("Code: {code}")).font(BASE_MED).color(t.text))
+            .child(secondary_button_tx("Copy".into(), "provider-copy-code".into(), t, move |_: &mut State, tx: &mut Tx| tx.copy(copy.clone()))));
         c = c.child(text("Waiting for authorization…").font(META).color(t.muted));
     }
     if pending || p["connected"] == true {
@@ -538,9 +594,9 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         let confirm = format!("provider-disconnect:{id}");
         if !pending && !users.is_empty() && s.settings_confirm.as_deref() == Some(confirm.as_str()) {
             c = c.child(text(format!("Models for {} stay in their lists and are skipped while this provider is disconnected.", users.join(", "))).font(META).color(t.muted).wrap())
-                .child(link_button("Confirm disconnect".into(), "provider-confirm-disconnect".into(), t, move |s| { s.settings_confirm = None; provider_disconnect(s, &id); }));
+                .child(secondary_button("Confirm disconnect".into(), "provider-confirm-disconnect".into(), t, move |s| { s.settings_confirm = None; provider_disconnect(s, &id); }));
         } else {
-            c = c.child(link_button(label.into(), "provider-disconnect".into(), t, move |s| {
+            actions.push(secondary_button(label.into(), "provider-disconnect".into(), t, move |s| {
                 if !pending && !users.is_empty() { s.settings_confirm = Some(confirm.clone()); } else { provider_disconnect(s, &id); }
             }));
         }
@@ -549,9 +605,9 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         let submit_id = save_id.clone();
         c = c.child(TextInput::new(&s.provider_key).secure().label("API key").text_style(BASE)
             .on_edit(|s: &mut State| &mut s.provider_key)
-            .on_submit(move |s: &mut State, _| { let key = s.provider_key.text.clone(); provider_login(s, &submit_id, "api_key", Some(key)); }).build(k).key("provider-key").w_full())
-            .child(link_button("Save key".into(), "provider-key-save".into(), t, move |s| { let key = s.provider_key.text.clone(); provider_login(s, &save_id, "api_key", Some(key)); }));
-        c = c.child(link_button("Cancel".into(), "provider-key-cancel".into(), t, |s| { s.provider_key = rune::TextEdit::new(""); s.provider_keying = false; }));
+            .on_submit(move |s: &mut State, _| { let key = s.provider_key.text.clone(); provider_login(s, &submit_id, "api_key", Some(key)); }).build(settings_kit(s.resolved_dark.get())).key("provider-key").w_full());
+        actions.push(secondary_button("Save key".into(), "provider-key-save".into(), t, move |s| { let key = s.provider_key.text.clone(); provider_login(s, &save_id, "api_key", Some(key)); }));
+        actions.push(secondary_button("Cancel".into(), "provider-key-cancel".into(), t, |s| { s.provider_key = rune::TextEdit::new(""); s.provider_keying = false; }));
     } else {
         for method in p["methods"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let method = method.to_owned();
@@ -563,7 +619,7 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
                 "cli-profile" => "Use signed-in Claude Code profile (read-only)".to_owned(),
                 "local" => "Use the local server".to_owned(), _ => format!("Sign in ({method})"),
             };
-            c = c.child(link_button(label, format!("provider-method-{method}"), t, move |s| {
+            actions.push(secondary_button(label, format!("provider-method-{method}"), t, move |s| {
                 if method == "api_key" { s.provider_keying = true; s.provider_key = rune::TextEdit::new(""); }
                 else { provider_login(s, &id, &method, None); }
             }));
@@ -571,7 +627,8 @@ fn provider_detail(s: &State, p: &Value, k: &Kit, t: &Tokens) -> El {
         if let Some(env) = p["key_env"].as_str() { c = c.child(text(format!("Or set ${env}")).font(META).color(t.muted)); }
         if let Some(hint) = p["key_hint"].as_str() { c = c.child(text(hint.to_owned()).font(META).color(t.muted).wrap()); }
     }
-    c.child(link_button("Close".into(), "provider-close".into(), t, |s| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); }))
+    if !actions.is_empty() { c = c.child(col().w_full().gap(6.0).items_start().children(actions)); }
+    c.child(row().w_full().pt(4.0).child(secondary_button("Close".into(), "provider-close".into(), t, |s| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); })))
 }
 
 pub fn provider_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
@@ -645,12 +702,12 @@ fn change_builtin_agent(s: &mut State, name: &str, action: &str) {
 fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
     let refs = agent_refs(s, kind, name);
     let (label, note) = if kind == "models" { ("Models", "One connected model is picked at random.") } else { ("Fallbacks", "Tried in order on failure.") };
-    let mut group = col().w_full().pt(20.0)
-        .child(text(label).font(BASE_MED).color(t.text).px(4.0))
-        .child(text(note).font(META).color(t.muted).wrap().px(4.0).pt(3.0).pb(8.0));
-    let mut list = card(t).key(format!("agent-{kind}-card"));
+    let mut group = col().w_full().pt(16.0).gap(8.0)
+        .child(text(label).font(META).color(t.muted).px(4.0))
+        .child(text(note).font(META).color(t.faint).wrap().px(4.0));
+    let mut list = self::group(t).key(format!("agent-{kind}-card"));
     if !refs.is_empty() {
-        list = list.child(row().w_full().px(20.0).pt(12.0).gap(6.0)
+        list = list.child(row().w_full().px(16.0).pt(12.0).pb(8.0).gap(6.0)
             .child(text("Model").font(META).color(t.muted).grow(1.0).shrink().min_w(0.0))
             .child(col().w(118.0).child(text("Status").font(META).color(t.muted)))
             .child(col().w(54.0).child(text(if kind == "models" { "Odds" } else { "Order" }).font(META).color(t.muted)))
@@ -663,15 +720,15 @@ fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
         let default = agent.filter(|a| a["subagent"]["effective"]["source"] == "agent")
             .and_then(|a| a["subagent"]["effective"]["model"].as_str())
             .map(|m| format!("{m} (agent file)")).unwrap_or_else(|| "the parent session's model".into());
-        list = list.child(text(format!("None: uses {default}.")).font(META).color(t.muted).px(20.0).pt(12.0));
+        list = list.child(text(format!("None: uses {default}.")).font(META).color(t.muted).px(16.0).py(12.0));
     }
     for (i, model) in refs.iter().enumerate() {
         if i > 0 { list = list.child(divider(t)); }
         let connected = agent_connected(s, model);
-        let mut line = row().w_full().min_w(0.0).px(20.0).py(10.0).gap(6.0).center_y()
+        let mut line = row().w_full().min_w(0.0).min_h(48.0).px(16.0).py(8.0).gap(6.0).center_y()
             .child(text(model.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
             .child(row().w(118.0).gap(5.0).center_y()
-                .child(text("●").font(META).color(if connected { t.success } else { t.faint }))
+                .child(status_dot(Some(if connected { t.success } else { t.muted }), 6.0))
                 .child(text(if connected { "Connected" } else { "Not connected" }).font(META).color(t.muted)));
         if kind == "models" {
             let eligible = refs.iter().filter(|r| agent_connected(s, r)).count();
@@ -713,7 +770,7 @@ fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
         list = list.child(line);
     }
     let n = name.to_owned(); let k = kind.to_owned();
-    list = list.child(row().w_full().px(20.0).py(12.0).justify_start().child(provider_button(if kind == "models" { "+ Add model" } else { "+ Add fallback" }.into(), format!("agent-{kind}-add-{name}"), t, move |s| {
+    list = list.child(row().w_full().px(16.0).py(12.0).justify_start().child(provider_button(if kind == "models" { "+ Add model" } else { "+ Add fallback" }.into(), format!("agent-{kind}-add-{name}"), t, move |s| {
         s.settings_text.insert("agent.query".into(), rune::TextEdit::new(""));
         s.settings_data.insert("agent_picker", json!({"name":n, "kind":k}));
     })));
@@ -948,15 +1005,29 @@ fn wired(id: &str) -> bool {
         | "browser.user_browser" | "browser.user_browser_path" | "browser.user_browser_profile" | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
 }
 
+/// On/off as a real switch: compact, flat track, accent when on (the kit's switch).
+fn switch_control(s: &State, id: &str, label: &str, default: Option<bool>, k: &Kit) -> El {
+    let on = current(s, id, &["off".into(), "on".into()])
+        .or_else(|| default.map(on_off))
+        .as_deref() == Some("on");
+    let rid = id.to_owned();
+    Switch::new(on).flat().label(label).hide_label()
+        .on_toggle(move |s: &mut State| set(s, &rid, if on { "off" } else { "on" }))
+        .build(k).key(id.to_owned())
+}
+
+/// Two or three options as one segmented field: a bordered panel with a raised selected segment.
 fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
     let cur = current(s, id, options);
-    let mut r = row().gap(2.0).padding(2.0).radius(metrics::RADIUS_CONTROL).fill(t.panel);
-    if s.is_phone() { r = r.flex_wrap(); }
+    let phone = s.is_phone();
+    let (h, inner) = if phone { (42.0, 36.0) } else { (CONTROL_H, CONTROL_H - 4.0) };
+    let mut r = row().key(id.to_owned()).h(h).padding(2.0).gap(2.0).radius(8.0)
+        .fill(t.panel).border(1.0, t.border).role("radiogroup").label(id.to_owned());
     for o in options {
         let on = cur.as_deref() == Some(o.as_str());
         let (rid, val) = (id.to_owned(), o.clone());
-        let label = if id == "appearance.theme" { crate::rows::capitalise(o) } else { o.clone() };
-        r = r.child(el().key(o.clone()).h(if s.is_phone() { metrics::HEIGHT_TOUCH } else { 26.0 }).px(metrics::SPACE_2).center().radius(metrics::RADIUS_CONTROL).role("radio").checked(on).label(label.clone())
+        let label = display_option(o);
+        r = r.child(el().key(o.clone()).h(inner).px(metrics::SPACE_2).center().radius(6.0).role("radio").checked(on).label(label.clone())
             .fill(if on { t.raised } else { rune::Color::TRANSPARENT }).hover_fill(if on { t.raised } else { t.hover })
             .child(text(label).font(if on { BASE_MED } else { BASE }).color(if on { t.text } else { t.muted }))
             .on_press(move |s: &mut State| set(s, &rid, &val)));
@@ -964,19 +1035,55 @@ fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
     r
 }
 
+/// A read-only value: a coloured dot carries the state, the text stays muted so it does not read
+/// as an editable field.
+fn status_dot(tone: Option<rune::Color>, size: f32) -> El {
+    el().size(size, size).radius(size / 2.0).fill(tone.unwrap_or(rune::Color::TRANSPARENT))
+}
+
+fn status_line(value: String, tone: Option<rune::Color>, t: &Tokens) -> El {
+    row().w_full().gap(8.0).center_y().items_start()
+        .child(el().pt(6.0).child(status_dot(tone, 7.0)))
+        .child(text(value).font(BASE).color(t.muted).wrap().grow(1.0).shrink().min_w(0.0))
+}
+
+/// The dot for a manifest `info` value: green only for a healthy state, muted for absent/off/unknown.
+fn info_tone(id: &str, value: &str, s: &State) -> Option<rune::Color> {
+    let t = crate::theme::tokens(s.resolved_dark.get());
+    let v = value.to_lowercase();
+    match id {
+        "browser.chromium" => Some(if v.starts_with("installed") { t.success } else if v.starts_with("broken") { t.error } else { t.muted }),
+        "browser.status" => Some(if v.starts_with("ready") { t.success } else if v.contains("not ready") { t.warning } else { t.muted }),
+        "dictation.stt_model" | "dictation.tts_model" => Some(if v.contains("absent") || v.contains("missing") || v.contains("reading") { t.muted } else { t.success }),
+        "tools.search_status" => Some(if v.starts_with("running") || v.starts_with("ready") { t.success } else if v.starts_with("failed") { t.error } else { t.muted }),
+        "tools.pwa_status" => None,
+        _ => None,
+    }
+}
+
+/// A chip that carries its own on/off state: a success dot and white label when on, muted when off.
+fn toggle_chip(name: &str, on: bool, t: &Tokens) -> El {
+    let n = name.to_owned();
+    el().key(n.clone()).h(30.0).px(10.0).gap(6.0).center().radius(7.0).role("switch").checked(on).label(n.clone())
+        .fill(t.panel).border(1.0, t.border).hover_fill(t.raised)
+        .child(status_dot(Some(if on { t.success } else { t.muted }), 6.0))
+        .child(text(n).font(BASE).color(if on { t.text } else { t.muted }))
+}
+
 fn stepper(s: &State, id: &str, t: &Tokens) -> El {
     let n = config_path(id).and_then(|p| config_value(s, p)).and_then(Value::as_i64).unwrap_or(0);
     let (lo, hi, step) = number_bounds(id);
     let phone = s.is_phone();
+    let side = if phone { 40.0 } else { CONTROL_H };
     let btn = |label: &'static str, to: i64| {
         let rid = id.to_owned();
-        el().key(label).size(if phone { metrics::HEIGHT_TOUCH } else { 26.0 }, if phone { metrics::HEIGHT_TOUCH } else { 26.0 }).center().radius(metrics::RADIUS_CONTROL).hover_fill(t.hover).role("button").label(label)
-            .child(text(label).font(BASE).color(t.muted))
+        el().key(label).size(side, side).center().radius(8.0).fill(t.panel).border(1.0, t.border).hover_fill(t.raised).role("button").label(label)
+            .child(text(label).font(BASE).color(t.secondary))
             .on_press(move |s: &mut State| { if let Some(p) = config_path(&rid) { app::set_config(s, p, json!(to)); } })
     };
     row().gap(4.0).center_y()
         .child(btn("−", (n - step).max(lo)))
-        .child(text(n.to_string()).font(BASE.features("'tnum' 1")).color(t.text).px(6.0).key("n"))
+        .child(text(n.to_string()).font(BASE.features("'tnum' 1")).color(t.text).px(10.0).key("n"))
         .child(btn("+", (n + step).min(hi)))
 }
 
@@ -1067,27 +1174,6 @@ pub fn pwa_event(s: &mut State, event: &Value) {
     merge_pwa_row(services, row);
 }
 
-fn pwa_status_control(s: &State, t: &Tokens) -> El {
-    let Some(services) = s.settings_data.get("services") else { return text("reading…").font(BASE).color(t.muted); };
-    let row = services["services"].as_array().and_then(|rows| rows.iter().find(|x| x["id"] == "pwa"));
-    let status = pwa_status(row);
-    let note_line = |note: String| text(note).font(META).color(t.muted).wrap();
-    if let Some(url) = status.url {
-        let open = url.clone();
-        let mut c = col().w_full().gap(3.0)
-            .child(el().key("tools.pwa_status-url").role("button").label(url.clone())
-                .child(text(url).font(BASE).color(t.text).wrap())
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| { if let Err(e) = tx.open_url(&open) { s.notice = Some(e.to_string()); } }));
-        if let Some(note) = status.note { c = c.child(note_line(note)); }
-        c
-    } else {
-        let mut c = col().w_full().gap(3.0)
-            .child(text(status.text).font(BASE).color(if status.failed { t.error } else { t.secondary }).wrap());
-        if let Some(note) = status.note { c = c.child(note_line(note)); }
-        c
-    }
-}
-
 /// The Nexus Chromium row's value, as the TUI's `browser_chromium_line` says it. The install's
 /// `version` is a Chromium build id, so it is only meaningful once the browser is installed.
 fn browser_chromium_line(install: &Value) -> String {
@@ -1125,7 +1211,7 @@ fn display_option(raw: &str) -> String {
     }.to_owned()
 }
 
-/// A plain value with a chevron that opens the kit's listbox, as the design asks (no boxed segments).
+/// A bordered field with a chevron that opens the kit's listbox, for lists too long to segment.
 fn picker(s: &State, id: &str, label: &str, options: &[String], default: Option<&str>, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let current_raw = current(s, id, options);
     let pairs: Vec<(String, String)> = options.iter().map(|o| (display_option(o), o.clone())).collect();
@@ -1137,7 +1223,8 @@ fn picker(s: &State, id: &str, label: &str, options: &[String], default: Option<
     let choose_id = id.to_owned();
     let choose_pairs = pairs.clone();
     let _ = t;
-    Select::new(id, &displays).label(label.to_owned()).current(current_display.as_deref()).open(open).width(200.0)
+    Select::new(id, &displays).label(label.to_owned()).current(current_display.as_deref()).open(open)
+        .appearance(SelectAppearance::Field).width(220.0).menu_width(220.0)
         .on_toggle(move |s: &mut State| s.settings_select = Some(toggle_id.clone()))
         .on_close(|s: &mut State| s.settings_select = None)
         .on_choose(move |s: &mut State, value: &str, _: &mut Tx| {
@@ -1151,56 +1238,49 @@ fn picker(s: &State, id: &str, label: &str, options: &[String], default: Option<
 fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El>>) -> El {
     let id = r["id"].as_str().unwrap_or_default();
     let kind = r["kind"].as_str().unwrap_or_default();
+    let field_kit = settings_kit(s.resolved_dark.get());
     let mut options: Vec<String> = r["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     match (id, kind) {
         ("mcp.max_listed_tools", _) => {
             let Some(edit) = s.settings_text.get(id) else { return text("Reading…").font(BASE).color(t.muted) };
-            row().gap(6.0).center_y()
-                .child(TextInput::new(edit).label("Tools listed by name (limit)").placeholder("1–1000").text_style(BASE)
+            row().gap(8.0).center_y()
+                .child(TextInput::new(edit).label("Tools listed by name (limit)").placeholder("1–1000").text_style(BASE).height(CONTROL_H)
                     .on_edit(|s: &mut State| s.settings_text.get_mut("mcp.max_listed_tools").expect("MCP limit initialized"))
-                    .on_submit(|s: &mut State, _| save_mcp_limit(s)).build(k).key("mcp-max-listed-tools").w(300.0))
-                .child(crate::dialog_footer::button("Save", rune_kit::ButtonVariant::Ghost)
-                    .on_press(|s: &mut State| save_mcp_limit(s)).build(k).key("mcp-max-listed-tools-save"))
+                    .on_submit(|s: &mut State, _| save_mcp_limit(s)).build(field_kit).key("mcp-max-listed-tools").w(160.0))
+                .child(secondary_button("Save".into(), "mcp-max-listed-tools-save".into(), t, |s: &mut State| save_mcp_limit(s)))
         }
         ("tools.defaults", _) => {
             let off: Vec<String> = config_value(s, "tools.disabled").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-            let mut wrap = row().w_full().gap(2.0).flex_wrap().justify_start();
+            let mut wrap = row().w_full().gap(6.0).flex_wrap().justify_start();
             for name in ["read", "grep", "glob", "bash", "edit", "patch", "write", "web_search", "web_fetch", "firecrawl", "ask", "code"] {
                 let is_off = off.iter().any(|x| x == name);
                 let list = off.clone();
-                wrap = wrap.child(el().key(name).h(26.0).px(8.0).center().radius(3.0).hover_fill(t.hover).role("switch").checked(!is_off).label(name)
-                    .child(text(name).font(BASE).color(if is_off { t.faint } else { t.secondary }))
-                    .on_press(move |s: &mut State| {
-                        let next: Vec<String> = if is_off { list.iter().filter(|x| *x != name).cloned().collect() } else { list.iter().cloned().chain([name.to_owned()]).collect() };
-                        app::set_config(s, "tools.disabled", json!(next));
-                    }));
+                wrap = wrap.child(toggle_chip(name, !is_off, t).on_press(move |s: &mut State| {
+                    let next: Vec<String> = if is_off { list.iter().filter(|x| *x != name).cloned().collect() } else { list.iter().cloned().chain([name.to_owned()]).collect() };
+                    app::set_config(s, "tools.disabled", json!(next));
+                }));
             }
             wrap
         }
-        ("keybindings.list", _) => keymap_table(t),
+        ("keybindings.list", _) => keymap_table(t, &s.settings_search.text.trim().to_lowercase()),
         (_, "action") => {
             if action_request(id).is_some() {
                 let rid = id.to_owned();
                 if s.settings_confirm.as_deref() == Some(id) {
                     let confirm_id = rid.clone();
                     let label = if id == "browser.clear" { "Delete the Nexus browser's sign-ins, cookies and history?" } else if id == "browser.download" { "Download about 200 MB to Core's machine?" } else if id.ends_with("remove") { "Remove this model from Core's Hugging Face cache?" } else { "Download this model to Core's Hugging Face cache?" };
-                    return col().gap(6.0).child(text(label).font(META).color(t.secondary).wrap())
-                        .child(row().gap(6.0)
-                            .child(crate::dialog_footer::button("Cancel", rune_kit::ButtonVariant::Ghost)
-                                .on_press(|s: &mut State| s.settings_confirm = None).build(k).key("settings-cancel"))
-                            .child(crate::dialog_footer::button("Confirm", rune_kit::ButtonVariant::Neutral)
-                                .on_press(move |s: &mut State| perform_action(s, &confirm_id, None)).build(k).key("settings-confirm")));
+                    return col().gap(10.0).child(text(label).font(META).color(t.secondary).wrap())
+                        .child(row().gap(8.0)
+                            .child(secondary_button("Cancel".into(), "settings-cancel".into(), t, |s: &mut State| s.settings_confirm = None))
+                            .child(primary_button("Confirm".into(), "settings-confirm".into(), t, move |s: &mut State| perform_action(s, &confirm_id, None))));
                 }
-                return crate::dialog_footer::button(r["label"].as_str().unwrap_or_default().to_owned(), rune_kit::ButtonVariant::Neutral)
-                    .on_press(move |s: &mut State| s.settings_confirm = Some(rid.clone()))
-                    .build(k).key(format!("{id}-action"));
+                return secondary_button(r["label"].as_str().unwrap_or_default().to_owned(), format!("{id}-action"), t,
+                    move |s: &mut State| s.settings_confirm = Some(rid.clone()));
             }
             let cmd = r["command"].as_str().unwrap_or_default().to_owned();
             let ok = commands::implemented(&cmd);
-            crate::dialog_footer::button(r["label"].as_str().unwrap_or_default().to_owned(), rune_kit::ButtonVariant::Neutral)
-                .disabled(!ok)
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| commands::run(s, &cmd, tx))
-                .build(k).key(format!("{id}-action"))
+            secondary_action(r["label"].as_str().unwrap_or_default().to_owned(), format!("{id}-action"), t, ok,
+                move |s: &mut State, tx: &mut Tx| commands::run(s, &cmd, tx))
         }
         (_, "number") => stepper(s, id, t),
         (_, "text") if matches!(id, "context.title_models" | "manager.model" | "browser.user_browser_path" | "browser.user_browser_profile") => {
@@ -1208,19 +1288,37 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
             let edit_id = id.to_owned();
             let submit_id = edit_id.clone();
             let button_id = edit_id.clone();
-            row().gap(6.0).center_y()
-                .child(TextInput::new(edit).label(r["label"].as_str().unwrap_or_default().to_owned()).text_style(BASE)
+            row().w_full().gap(8.0).center_y()
+                .child(TextInput::new(edit).label(r["label"].as_str().unwrap_or_default().to_owned()).text_style(BASE).height(CONTROL_H)
                     .on_edit(move |s: &mut State| s.settings_text.get_mut(&edit_id).expect("settings text initialized"))
-                    .on_submit(move |s: &mut State, _| save_text(s, &submit_id)).build(k).w(300.0))
-                .child(crate::dialog_footer::button("Save", rune_kit::ButtonVariant::Ghost)
-                    .on_press(move |s: &mut State| save_text(s, &button_id)).build(k).key(format!("{id}-save")))
+                    .on_submit(move |s: &mut State, _| save_text(s, &submit_id)).build(field_kit).w(280.0))
+                .child(secondary_button("Save".into(), format!("{id}-save"), t, move |s: &mut State| save_text(s, &button_id)))
         }
-        ("tools.pwa_status", _) => pwa_status_control(s, t),
-        (_, "info" | "text") => text(info(s, id)).font(BASE).color(t.secondary).wrap().max_w(340.0),
-        (_, "toggle") => match popups {
-            Some(layer) => picker(s, id, r["label"].as_str().unwrap_or_default(), &["off".into(), "on".into()], r["default"].as_str(), k, t, layer),
-            None => segmented(s, id, &["off".into(), "on".into()], t),
-        },
+        ("tools.pwa_status", _) => {
+            let Some(services) = s.settings_data.get("services") else { return status_line("Reading…".into(), Some(t.muted), t) };
+            let pwa_row = services["services"].as_array().and_then(|rows| rows.iter().find(|x| x["id"] == "pwa"));
+            let status = pwa_status(pwa_row);
+            let tone = if status.failed { t.error } else if status.text == "Off" { t.muted } else { t.success };
+            let mut c = col().w_full().gap(4.0);
+            if let Some(url) = status.url {
+                let open = url.clone();
+                c = c.child(row().gap(8.0).center_y().items_start()
+                    .child(el().pt(6.0).child(status_dot(Some(tone), 7.0)))
+                    .child(el().key("tools.pwa_status-url").role("button").label(url.clone())
+                        .child(text(url).font(BASE).color(t.secondary).wrap()).grow(1.0).shrink().min_w(0.0)
+                        .on_press_tx(move |s: &mut State, tx: &mut Tx| { if let Err(e) = tx.open_url(&open) { s.notice = Some(e.to_string()); } })));
+            } else {
+                c = c.child(status_line(status.text, Some(tone), t));
+            }
+            if let Some(note) = status.note { c = c.child(text(note).font(META).color(t.muted).wrap()); }
+            c
+        }
+        (_, "info" | "text") => {
+            let value = info(s, id);
+            if let Some(tone) = info_tone(id, &value, s) { status_line(value, Some(tone), t) }
+            else { text(value).font(BASE).color(t.muted).wrap() }
+        }
+        (_, "toggle") => switch_control(s, id, r["label"].as_str().unwrap_or_default(), r["default"].as_bool(), k),
         (_, "choice") => {
             if id == "browser.user_browser" {
                 options = s.settings_data.get("browser").and_then(|v| v["user_browsers"].as_array()).into_iter().flatten().filter_map(|v| v["name"].as_str().map(str::to_owned)).chain(["Custom".to_owned()]).collect();
@@ -1230,9 +1328,13 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
             } else if id == "agents.default_effort" {
                 options = ["automatic", "low", "medium", "high", "xhigh"].map(str::to_owned).to_vec();
             }
-            match popups {
-                Some(layer) => picker(s, id, r["label"].as_str().unwrap_or_default(), &options, r["default"].as_str(), k, t, layer),
-                None => segmented(s, id, &options, t),
+            if options.len() > 3 {
+                match popups {
+                    Some(layer) => picker(s, id, r["label"].as_str().unwrap_or_default(), &options, r["default"].as_str(), field_kit, t, layer),
+                    None => segmented(s, id, &options, t),
+                }
+            } else {
+                segmented(s, id, &options, t)
             }
         }
         _ => el(),
@@ -1243,13 +1345,22 @@ fn keymap_commands() -> impl Iterator<Item = &'static commands::Cmd> {
     all().iter().filter(|c| c.key.is_some())
 }
 
-fn keymap_table(t: &Tokens) -> El {
+fn keymap_table(t: &Tokens, query: &str) -> El {
+    let mut matched: Vec<_> = keymap_commands().filter(|cmd| query.is_empty()
+        || contains(query, &cmd.id) || contains(query, &cmd.title) || contains(query, &cmd.context)
+        || contains(query, &context_label(&cmd.context))).collect();
+    let total = matched.len();
+    if !query.is_empty() { matched.truncate(12); }
     let mut c = col().w_full().gap(2.0);
-    for cmd in keymap_commands() {
-        c = c.child(row().key(cmd.id.clone()).w_full().h(22.0).gap(12.0).center_y()
+    for cmd in matched {
+        c = c.child(row().key(cmd.id.clone()).w_full().min_h(28.0).gap(12.0).center_y()
             .child(text(cmd.title.clone()).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
             .child(text(context_label(&cmd.context)).font(META).color(t.faint))
             .child(el().w(110.0).child(text(key_label(cmd.key.as_deref().unwrap_or_default())).font(META).color(t.text))));
+    }
+    if total > 12 && !query.is_empty() {
+        c = c.child(text(format!("{} more matching command{}", total - 12, if total - 12 == 1 { "" } else { "s" }))
+            .font(META).color(t.muted).pt(4.0).key("keymap-more"));
     }
     c
 }
@@ -1279,13 +1390,14 @@ fn context_label(context: &str) -> String {
 }
 
 fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
-    let mut c = col().w_full().gap(4.0);
+    let mut c = col().w_full().gap(16.0);
     match id {
         "providers" => {
             let source = if s.catalog_source.is_empty() { "models.dev".to_owned() } else { s.catalog_source.clone() };
-            c = c.child(row().key("model-catalog").w_full().px(12.0).py(8.0).gap(10.0).center_y()
-                .child(text(format!("Model catalog: {source}")).font(META).color(t.muted).grow(1.0).key("model-catalog-source"))
-                .child(link_button("Refresh models".into(), "setting-model-refresh".into(), t, crate::app::refresh_catalog)));
+            let mut group = self::group(t);
+            group = group.child(row().key("model-catalog").w_full().min_h(52.0).px(16.0).py(8.0).gap(12.0).center_y()
+                .child(text(format!("Model catalog: {source}")).font(BASE).color(t.muted).grow(1.0).key("model-catalog-source"))
+                .child(secondary_button("Refresh models".into(), "setting-model-refresh".into(), t, crate::app::refresh_catalog)));
             for p in s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().filter(|p| p["id"] != "mock") {
                 let on = p["connected"].as_bool().unwrap_or(false);
                 let id = p["id"].as_str().unwrap_or_default().to_owned();
@@ -1295,14 +1407,17 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     Some("failed") => "sign-in failed · open".to_owned(),
                     _ => provider_status(s, p),
                 };
-                c = c.child(row().key(id.clone()).w_full().px(20.0).py(14.0).gap(12.0).center_y().role("button").label(format!("{} connection", p["label"].as_str().unwrap_or_default()))
-                    .child(text(if on { "●" } else { "○" }).font(BASE).color(if on { t.success } else { t.faint }))
-                    .child(col().grow(1.0).gap(3.0)
+                group = group.child(divider(t));
+                group = group.child(row().key(id.clone()).w_full().min_h(60.0).px(16.0).py(10.0).gap(12.0).center_y().role("button").label(format!("{} connection", p["label"].as_str().unwrap_or_default()))
+                    .hover_fill(t.hover)
+                    .child(status_dot(Some(if on { t.success } else { t.muted }), 8.0))
+                    .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
                         .child(text(p["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text))
-                        .child(text(status).font(META).color(t.muted)))
+                        .child(text(status).font(META).color(t.muted).truncate()))
                     .child(icon(&crate::icons::CHEVRON_RIGHT, 14.0).color(t.faint))
                     .on_press(move |s: &mut State| open_provider(s, id.clone())));
             }
+            c = c.child(group);
         }
         "agents" | "agents-subagents" | "agents-builtins" => {
             let selected = s.settings_data.get("agent_detail").and_then(Value::as_str);
@@ -1311,8 +1426,8 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                 let name = a["name"].as_str().unwrap_or_default();
                 if !matches!(a["mode"].as_str(), Some("all" | "subagent")) { continue; }
                 if selected == Some(name) {
-                    c = c.child(row().px(4.0).child(quiet_button("‹ Back to Agents".into(), "agent-back".into(), t, false, |s| { s.settings_data.remove("agent_detail"); })))
-                        .child(text(name.to_owned()).font(TITLE).color(t.text).px(4.0).pt(8.0));
+                    c = c.child(row().px(4.0).child(link_button("‹ Back to Agents".into(), "agent-back".into(), t, |s| { s.settings_data.remove("agent_detail"); })))
+                        .child(text(name.to_owned()).font(PAGE_TITLE).color(t.text).px(4.0).pt(8.0));
                     if let Some(description) = a["description"].as_str().filter(|x| !x.is_empty()) {
                         c = c.child(text(description.to_owned()).font(META).color(t.muted).wrap().px(4.0).pt(4.0));
                     }
@@ -1326,11 +1441,11 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     if !fallbacks.is_empty() { summary.push_str(&format!(" · {} fallback{}", fallbacks.len(), if fallbacks.len() == 1 { "" } else { "s" })); }
                     if skipped > 0 { summary.push_str(&format!(" · {skipped} skipped")); }
                     let n = name.to_owned();
-                    c = c.child(row().key(format!("agent-row-{name}")).w_full().min_h(56.0).px(20.0).py(12.0).gap(12.0).center_y().role("button")
+                    c = c.child(row().key(format!("agent-row-{name}")).w_full().min_h(56.0).px(16.0).py(12.0).gap(12.0).center_y().role("button")
                         .hover_fill(t.hover)
                         .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
                             .child(text(name.to_owned()).font(BASE_MED).color(t.text))
-                            .child(text(summary).font(META).color(t.muted)))
+                            .child(text(summary).font(META).color(t.muted).truncate()))
                         .child(icon(&crate::icons::CHEVRON_RIGHT, 14.0).color(t.faint))
                         .on_press(move |s: &mut State| { s.settings_data.insert("agent_detail", json!(n)); }));
                 }
@@ -1348,9 +1463,9 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     let action = if customized { "reset" } else { "customize" };
                     let label = commands::ui_text(if customized { "agents.reset" } else { "agents.customize" }, &[]);
                     let n = name.to_owned();
-                    c = c.child(row().w_full().px(20.0).py(12.0).gap(12.0).center_y()
-                        .child(col().grow(1.0).child(text(name.to_owned()).font(BASE).color(t.text)).child(text(status).font(META).color(t.muted)))
-                        .child(provider_button(label, format!("agent-{action}-{name}"), t, move |s| change_builtin_agent(s, &n, action))));
+                    c = c.child(row().w_full().min_h(56.0).px(16.0).py(10.0).gap(12.0).center_y()
+                        .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(text(name.to_owned()).font(BASE).color(t.text)).child(text(status).font(META).color(t.muted).truncate()))
+                        .child(secondary_button(label, format!("agent-{action}-{name}"), t, move |s| change_builtin_agent(s, &n, action))));
                 }
             }
         }
@@ -1369,25 +1484,34 @@ pub fn section_label(id: &str) -> String {
 /// One section as a phone's pushed page: a stacked list of the rows the manifest's mobile scope keeps (a page
 /// section such as Providers shows whole).
 pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
-    let k = Kit::neutral(s.dark.unwrap_or(false));
+    let k = crate::theme::settings_kit(s.resolved_dark.get());
     let sec = manifest()["settings"]["section"].as_array().into_iter().flatten().find(|x| x["id"] == id);
-    let mut pane = col().w_full().px(16.0).pb(24.0);
+    let mut pane = col().w_full().px(16.0).pb(24.0).gap(12.0);
     let Some(sec) = sec else { return pane };
-    if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().pb(12.0).key("note")); }
-    if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, id, &k, t).key("page")); }
+    if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().key("note")); }
+    if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, id, k, t).key("page")); }
+    let mut rows: Vec<El> = Vec::new();
     for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && crate::phone::mobile_row(r["id"].as_str().unwrap_or_default())) {
         let rid = r["id"].as_str().unwrap_or_default();
         // The phone's session list is the one place the scope applies.
         let ok = wired(rid) || rid == "appearance.session_scope";
-        let mut b = col().key(rid.to_owned()).w_full().py(14.0).gap(8.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        let mut b = col().key(rid.to_owned()).w_full().min_h(52.0).px(14.0).py(12.0).gap(10.0)
             .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(if ok { t.text } else { t.muted }));
         if let Some(note) = r["note"].as_str() { b = b.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
         if !ok { b = b.child(text("Not editable in the Rune client yet.").font(META).color(t.faint)); }
-        pane = pane.child(b.child(row().w_full().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, &k, t, None))));
+        rows.push(b.child(row().w_full().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, k, t, None))));
+    }
+    if !rows.is_empty() {
+        let mut panel = group(t);
+        for (i, row) in rows.into_iter().enumerate() {
+            if i > 0 { panel = panel.child(divider(t)); }
+            panel = panel.child(row);
+        }
+        pane = pane.child(panel);
     }
     if id == "providers" {
         let mut layer = Vec::new();
-        provider_dialog(s, &k, t, &mut layer);
+        provider_dialog(s, k, t, &mut layer);
         rune_kit::root(pane, layer).min_w(0.0)
     } else { pane }
 }
@@ -1412,35 +1536,36 @@ fn section_icon(id: &str) -> &'static Icon {
     }
 }
 
-/// Rows whose control needs the card's whole width: a wrapping chip set reads as a sentence,
-/// not as one word per line beside its note, and the keymap table is a full-width list.
-fn wide_control(id: &str) -> bool { matches!(id, "tools.defaults" | "keybindings.list") }
+/// Rows whose control needs the panel's whole width: a wrapping chip set reads as a sentence,
+/// not as one word per line beside its note, and status values and the keymap table are full-width.
+fn wide_control(id: &str) -> bool {
+    matches!(id,
+        "tools.defaults" | "keybindings.list" | "tools.search_status" | "tools.pwa_status"
+        | "browser.chromium" | "browser.status" | "dictation.stt_model" | "dictation.tts_model"
+        | "about.versions" | "about.daemon" | "manager.privacy")
+}
 
 fn settings_row(key: &str, title: String, note: Option<String>, right: El, wide: bool, t: &Tokens) -> El {
-    let label = |flex: bool| {
-        let mut left = col().gap(3.0);
-        if flex { left = left.grow(1.0).shrink().min_w(280.0); }
-        left = left.child(text(title.clone()).font(BASE_MED).color(t.text));
-        if let Some(note) = note.clone() { left = left.child(text(note).font(META).color(t.muted).wrap()); }
-        left
-    };
+    let mut label = col().gap(3.0).child(text(title).font(BASE_MED).color(t.text));
+    if let Some(note) = note { label = label.child(text(note).font(META).color(t.muted).wrap()); }
     if wide {
-        col().key(key.to_owned()).w_full().px(metrics::CARD_PADDING).py(metrics::SPACE_3).gap(metrics::SPACE_3)
-            .child(label(false))
+        col().key(key.to_owned()).w_full().min_h(ROW_MIN_H).px(16.0).py(12.0).gap(10.0)
+            .child(label.grow(1.0).shrink().min_w(0.0))
             .child(right)
     } else {
-        row().key(key.to_owned()).w_full().min_h(70.0).px(metrics::CARD_PADDING).py(metrics::SPACE_3).gap(metrics::SPACE_6).center_y()
-            .child(label(true))
-            .child(col().shrink().min_w(0.0).max_w(340.0).items_end().child(right))
+        row().key(key.to_owned()).w_full().min_h(ROW_MIN_H).px(16.0).py(6.0).gap(24.0).center_y()
+            .child(label.grow(1.0).shrink().min_w(0.0))
+            .child(col().shrink().min_w(0.0).items_end().child(right))
     }
 }
 
-fn card(t: &Tokens) -> El {
-    col().key("settings-card").w_full().radius(metrics::RADIUS_CARD).border(1.0, t.border).fill(t.raised)
+/// One subtle group: a hairline border on the canvas, never a grey card on a grey rail.
+fn group(t: &Tokens) -> El {
+    col().key("settings-card").w_full().radius(GROUP_RADIUS).border(1.0, t.border).clip_rounded(GROUP_RADIUS)
 }
 
 fn divider(t: &Tokens) -> El {
-    row().w_full().px(metrics::CARD_PADDING).child(el().h(1.0).grow(1.0).fill(t.border))
+    row().w_full().px(16.0).child(el().h(1.0).grow(1.0).fill(t.border))
 }
 
 fn add_row(card: El, first: &mut bool, key: &str, title: String, note: Option<String>, right: El, t: &Tokens) -> El {
@@ -1458,12 +1583,12 @@ fn section_matches(q: &str, sec: &Value) -> bool {
 fn row_matches(q: &str, row: &Value) -> bool {
     contains(q, row["label"].as_str().unwrap_or_default()) || contains(q, row["note"].as_str().unwrap_or_default())
         || contains(q, row["id"].as_str().unwrap_or_default())
-        || (row["id"] == "keybindings.list" && all().iter().any(|c| {
+        || (row["id"] == "keybindings.list" && keymap_commands().any(|c| {
             contains(q, &c.id) || contains(q, &c.title) || contains(q, &c.context) || contains(q, &context_label(&c.context))
         }))
 }
 
-/// The two-pane Settings body: the manifest's section rail and the selected section.
+/// The Settings page: the manifest's section rail beside a centred content column.
 fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
     let m = manifest();
     let sections: HashMap<&str, &Value> = m["settings"]["section"].as_array().into_iter().flatten()
@@ -1482,16 +1607,18 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
     }
     let filtering = !query.is_empty() && !results.is_empty();
 
-    let mut rail = col().w(240.0).h_full().py(12.0).px(12.0).gap(2.0).border_sides([0.0, 1.0, 0.0, 0.0], t.border);
-    rail = rail.child(el().key("settings-back").w_full().h(34.0).px(10.0).gap(8.0).center_y().radius(8.0)
+    let field = settings_kit(s.resolved_dark.get());
+    let mut rail = col().w(RAIL_W).h_full().py(14.0).px(12.0).gap(4.0).border_sides([0.0, 1.0, 0.0, 0.0], t.border);
+    rail = rail.child(el().key("settings-back").w_full().h(32.0).px(8.0).gap(8.0).center_y().radius(8.0)
         .role("button").label("Back to app").hover_fill(t.hover)
         .child(icon(&crate::icons::CHEVRON_LEFT, 16.0).color(t.muted))
         .child(text("Back to app").font(BASE).color(t.secondary))
         .on_press(|s: &mut State| close(s)));
-    rail = rail.child(TextInput::new(&s.settings_search).label("Search settings").placeholder("Search settings…")
+    rail = rail.child(TextInput::new(&s.settings_search).label("Search settings").placeholder("Search settings")
+        .leading_icon(&crate::icons::SEARCH).leading_icon_size(14.0).height(34.0)
         .text_style(BASE).on_edit(|s: &mut State| &mut s.settings_search)
-        .build(k).key("settings-search").w_full().mt(6.0));
-    let mut list = col().w_full().gap(2.0).pt(6.0);
+        .build(field).key("settings-search").w_full().mt(4.0));
+    let mut list = col().w_full().gap(2.0).pt(4.0);
     for (gi, g) in m["settings"]["rail"].as_array().into_iter().flatten().enumerate() {
         let label = g["label"].as_str().unwrap_or_default();
         let mut group = col().w_full().gap(2.0);
@@ -1502,125 +1629,125 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
             any = true;
             let on = sid == current_id && query.is_empty();
             let id = sid.to_owned();
-            let r = row().key(sid.to_owned()).w_full().h(38.0).px(10.0).gap(10.0).center_y().radius(8.0)
+            let r = row().key(sid.to_owned()).w_full().h(36.0).px(8.0).gap(10.0).center_y().radius(7.0)
                 .role("tab").focusable(true).label(sec["label"].as_str().unwrap_or_default().to_owned())
                 .child(icon(section_icon(sid), 16.0).color(if on { t.text } else { t.muted }))
                 .child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(if on { BASE_MED } else { BASE })
                     .color(if on { t.text } else { t.secondary }).grow(1.0))
                 .on_press(move |s: &mut State| { s.settings_section = id.clone(); s.settings_search = rune::TextEdit::new(""); });
-            group = group.child(if on { r.fill(t.row_selected) } else { r.hover_fill(t.hover) });
+            group = group.child(if on { r.fill(t.raised) } else { r.hover_fill(t.hover) });
         }
         if !any { continue; }
-        if !label.is_empty() { list = list.child(col().w_full().pt(if gi == 0 { 4.0 } else { 12.0 }).pb(4.0)
-            .child(col().px(10.0).child(text(label.to_owned()).font(META).color(t.muted)))); }
+        if !label.is_empty() { list = list.child(col().w_full().pt(if gi == 0 { 6.0 } else { 14.0 }).pb(4.0)
+            .child(col().px(8.0).child(text(label.to_owned()).font(META).color(t.muted)))); }
         list = list.child(group);
     }
     rail = rail.child(col().key("rail").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
         .child(list).scroll_bar_styled(crate::theme::scroll_style(t)));
 
-    // A provider's detail is a page in the modal, not a dialog over it: Back returns to the list.
+    // A provider's detail is a page in Settings, not a dialog over it: Back returns to the list.
     if let Some(id) = s.provider_detail.clone() {
         if let Some(p) = s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().find(|p| p["id"] == id.as_str()) {
-            let mut detail = col().w_full().max_w(820.0).px(24.0).py(20.0);
-            detail = detail
-                .child(col().w_full().max_w(760.0)
-                    .child(row().px(4.0).child(link_button("‹ Back to Providers".into(), "provider-back".into(), t, |s| {
-                        s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None;
-                    })))
-                    .child(text(p["label"].as_str().unwrap_or(&id).to_owned()).font(TITLE).color(t.text).px(4.0).pt(8.0))
-                    .child(text("Provider connection").font(META).color(t.muted).px(4.0).pb(14.0))
-                    .child(card(t).child(provider_detail(s, p, k, t))));
-            return row().key("settings-body").w_full().grow(1.0).min_w(0.0).min_h(0.0)
-                .child(rail.key("rail"))
-                .child(col().key("pane").grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default())
-                    .child(detail).scroll_bar_styled(crate::theme::scroll_style(t)));
+            let detail = col().w_full().gap(12.0)
+                .child(row().child(link_button("‹ Back to Providers".into(), "provider-back".into(), t, |s| {
+                    s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None;
+                })))
+                .child(text(p["label"].as_str().unwrap_or(&id).to_owned()).font(PAGE_TITLE).color(t.text).key("title"))
+                .child(group(t).child(provider_detail(s, p, k, t)));
+            let pane = col().key("settings-content").w_full().max_w(PAGE_W).px(32.0).py(32.0).gap(12.0).child(detail);
+            return page_body(rail, pane, t);
         }
     }
 
-    let mut pane = col().w_full().max_w(820.0).px(24.0).py(20.0);
-    let mut card = card(t);
-    let mut first = true;
+    let mut pane = col().key("settings-content").w_full().max_w(PAGE_W).px(32.0).py(32.0).gap(8.0);
 
     if !query.is_empty() {
-        let subtitle = if results.is_empty() { "No settings match.".to_owned() } else { format!("{} matching settings", results.len()) };
-        pane = pane.child(text("Search results").font(TITLE).color(t.text).px(4.0).key("title"));
-        pane = pane.child(text(subtitle).font(META).color(t.muted).wrap().px(4.0).pb(16.0).key("note"));
-        for (sec, r) in &results {
+        let subtitle = if results.is_empty() { "No settings match.".to_owned() }
+            else if results.len() > 24 { format!("24 of {} matching settings", results.len()) }
+            else { format!("{} matching settings", results.len()) };
+        pane = pane.child(text("Search results").font(PAGE_TITLE).color(t.text).key("title"));
+        pane = pane.child(text(subtitle).font(META).color(t.muted).wrap().key("note"));
+        let mut card = group(t);
+        let mut first = true;
+        for (sec, r) in results.iter().take(24) {
             let id = r["id"].as_str().unwrap_or_default();
             let ok = wired(id);
             let note = r["note"].as_str().map(|n| format!("{} · {n}", sec["label"].as_str().unwrap_or_default()));
             let mut right = control(s, r, k, t, Some(&mut *popups));
-            if !ok { right = col().gap(3.0).items_end().opacity(0.6).child(right)
+            if !ok { right = col().gap(3.0).opacity(0.6).child(right)
                 .child(text("Not editable in the Rune client yet.").font(META).color(t.faint)); }
             card = add_row(card, &mut first, id, r["label"].as_str().unwrap_or_default().to_owned(), note, right, t);
         }
-        if results.is_empty() { card = card.child(text("No settings match.").font(BASE).color(t.muted).px(20.0).py(20.0)); }
+        if results.is_empty() { card = card.child(text("No settings match.").font(BASE).color(t.muted).px(16.0).py(18.0)); }
         pane = pane.child(card);
     } else if let Some(sec) = sections.get(current_id.as_str()).copied() {
-        if !(current_id == "agents" && s.settings_data.contains_key("agent_detail")) {
-            pane = pane.child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(TITLE).color(t.text).px(4.0).key("title"));
+        let detail = current_id == "agents" && s.settings_data.contains_key("agent_detail");
+        if !detail {
+            pane = pane.child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(PAGE_TITLE).color(t.text).key("title"));
             if let Some(note) = sec["note"].as_str() {
-                pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().px(4.0).pt(4.0).pb(16.0).key("note"));
+                pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().key("note"));
             }
         }
-        if sec["page"].as_bool() == Some(true) && current_id != "agents" { first = false; card = card.child(page(s, &current_id, k, t).key("page")); }
-        if current_id == "agents" && !s.settings_data.contains_key("agent_detail") {
-            pane = pane.child(text("Defaults").font(BASE_MED).color(t.text).px(4.0))
-                .child(text("Defaults for new sessions.").font(META).color(t.muted).px(4.0).pt(3.0).pb(8.0));
-        }
-        let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && !(current_id == "agents" && s.settings_data.contains_key("agent_detail"))).collect();
-        for r in rows {
-            let id = r["id"].as_str().unwrap_or_default();
-            let ok = wired(id);
-            let note = r["note"].as_str().map(|n| if ok { n.to_owned() } else { format!("{n}\nNot editable in the Rune client yet.") });
-            let keymap = r["kind"] == "keymap" && id == "keybindings.list";
-            if keymap {
-                let card2 = if first { card } else { card.child(divider(t)) };
-                first = false;
-                let mut left = col().w_full().gap(3.0).child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text));
-                if let Some(note) = note { left = left.child(text(note).font(META).color(t.muted).wrap()); }
-                card = card2.child(col().key(id.to_owned()).w_full().px(20.0).py(14.0).gap(10.0).child(left).child(control(s, r, k, t, Some(&mut *popups))));
-            } else {
-                let right = col().items_end().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, k, t, Some(&mut *popups)));
+        if detail {
+            pane = pane.child(page(s, "agents", k, t).key("page"));
+        } else {
+            if sec["page"].as_bool() == Some(true) && current_id != "agents" {
+                pane = pane.child(page(s, &current_id, k, t).key("page"));
+            }
+            if current_id == "agents" {
+                pane = pane.child(col().w_full().gap(8.0)
+                    .child(text("Defaults").font(META).color(t.muted).px(4.0).pt(8.0))
+                    .child(text("Defaults for new sessions.").font(META).color(t.faint).px(4.0)));
+            }
+            let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui").collect();
+            let mut card = group(t);
+            let mut first = true;
+            for r in &rows {
+                let id = r["id"].as_str().unwrap_or_default();
+                let ok = wired(id);
+                let note = r["note"].as_str().map(|n| if ok { n.to_owned() } else { format!("{n}\nNot editable in the Rune client yet.") });
+                let right = control(s, r, k, t, Some(&mut *popups));
+                let right = if ok { right } else { col().gap(3.0).opacity(0.6).child(right)
+                    .child(text("Not editable in the Rune client yet.").font(META).color(t.faint)) };
                 card = add_row(card, &mut first, id, r["label"].as_str().unwrap_or_default().to_owned(), note, right, t);
             }
-        }
-        if current_id == "agents" {
-            if s.settings_data.contains_key("agent_detail") {
-                pane = pane.child(page(s, "agents", k, t).key("page"));
-            } else {
-                pane = pane.child(card)
-                    .child(text("Subagents").font(BASE_MED).color(t.text).px(4.0).pt(20.0))
-                    .child(text("Choose models and fallbacks for each subagent.").font(META).color(t.muted).wrap().px(4.0).pt(3.0).pb(8.0))
-                    .child(crate::settings::card(t).key("agents-subagents-card").child(page(s, "agents-subagents", k, t).key("page")))
-                    .child(text("Built-in agents").font(BASE_MED).color(t.text).px(4.0).pt(20.0))
-                    .child(text("Agent definitions shipped with Nexus. Customize copies one to ~/.nexus/agents so you can edit it; Reset restores the built-in.").font(META).color(t.muted).wrap().px(4.0).pt(3.0).pb(8.0));
-                card = crate::settings::card(t).key("agents-builtins-card").child(page(s, "agents-builtins", k, t).key("builtins"));
+            // The header's "Core" button moved here: About is the settings page for the app and the Core
+            // it talks to, and the native Connect screen is where the address can be changed.
+            #[cfg(not(target_arch = "wasm32"))]
+            if current_id == "about" {
+                let core = crate::net::current_core_url().unwrap_or_else(|| "No address configured".into());
+                let right = secondary_button("Change…".into(), "core-connect".into(), t, |s| { close(s); crate::connect_ui::open(s); });
+                card = add_row(card, &mut first, "core-connect-row", "Core connection".into(), Some(core), right, t);
+            }
+            if !rows.is_empty() || current_id == "about" { pane = pane.child(card); }
+            if current_id == "agents" {
+                pane = pane
+                    .child(col().w_full().gap(8.0).pt(12.0)
+                        .child(text("Subagents").font(META).color(t.muted).px(4.0))
+                        .child(text("Choose models and fallbacks for each subagent.").font(META).color(t.faint).wrap().px(4.0)))
+                    .child(group(t).key("agents-subagents-card").child(page(s, "agents-subagents", k, t).key("page")))
+                    .child(col().w_full().gap(8.0).pt(12.0)
+                        .child(text("Built-in agents").font(META).color(t.muted).px(4.0))
+                        .child(text("Agent definitions shipped with Nexus. Customize copies one to ~/.nexus/agents so you can edit it; Reset restores the built-in.").font(META).color(t.faint).wrap().px(4.0)))
+                    .child(group(t).key("agents-builtins-card").child(page(s, "agents-builtins", k, t).key("builtins")));
             }
         }
-        // The header's "Core" button moved here: About is the settings page for the app and the Core
-        // it talks to, and the native Connect screen is where the address can be changed.
-        #[cfg(not(target_arch = "wasm32"))]
-        if current_id == "about" {
-            let core = crate::net::current_core_url().unwrap_or_else(|| "No address configured".into());
-            let right = link_button("Change…".into(), "core-connect".into(), t, |s| { close(s); crate::connect_ui::open(s); });
-            card = add_row(card, &mut first, "core-connect-row", "Core connection".into(), Some(core), right, t);
-        }
-        if !(current_id == "agents" && s.settings_data.contains_key("agent_detail")) { pane = pane.child(card); }
     }
-    let content = col().key("settings-pane").focusable(true).grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default())
-        .child(pane).scroll_bar_styled(crate::theme::scroll_style(t));
-    let content = if s.resolved_dark.get() { content } else { content.fill(t.sidebar) };
-    row().key("settings-body").w_full().grow(1.0).min_w(0.0).min_h(0.0)
-        .child(rail.key("rail"))
-        .child(content)
+    page_body(rail, pane, t)
 }
 
-/// Settings as a centred modal over the app (the TUI's modal): the two-pane body, its detail
-/// dialogs on top, and Escape closing the innermost layer before the modal itself.
-pub fn dialog(s: &State, k: &Kit, t: &Tokens, window_height: f32, layer: &mut Vec<El>) {
-    if s.centre != crate::app::Centre::Settings { return; }
-    let height = (window_height - 16.0).clamp(360.0, 900.0);
+/// The page's two regions: the rail and the independently scrolling content column.
+fn page_body(rail: El, pane: El, t: &Tokens) -> El {
+    row().key("settings-body").w_full().grow(1.0).min_w(0.0).min_h(0.0)
+        .child(rail.key("rail"))
+        .child(col().key("settings-pane").focusable(true).grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default())
+            .child(pane).scroll_bar_styled(crate::theme::scroll_style(t)))
+}
+
+/// Settings as the window's page (not a dialog): the rail sits where the sessions sidebar does,
+/// the timeline is not built at all, and Escape closes the innermost layer before the page itself.
+pub fn page_view(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), inset: f32, layer: &mut Vec<El>) -> El {
+    if s.centre != crate::app::Centre::Settings { return el(); }
     let mut popups = Vec::new();
     let content = body(s, k, t, &mut popups).on_escape(|s: &mut State, _: &mut Tx| escape(s))
         .on_key_preview(|_s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -1632,13 +1759,12 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, window_height: f32, layer: &mut Ve
             }
             false
         });
-    rune_kit::Dialog::new("settings", "Settings").open(true).width(960.0).height(height).close_button(false)
-        .on_close(close)
-        .child(content)
-        .build(k, layer);
     layer.append(&mut popups);
     mcp_dialogs(s, k, t, layer);
     agent_picker_dialog(s, k, t, layer);
+    el().key("settings-page").w(window.0).h(window.1)
+        .pl(if inset > 0.0 { inset } else { 0.0 })
+        .fill(t.canvas).child(content)
 }
 
 /// The sections the manifest's rail lists, in order.
@@ -1859,7 +1985,7 @@ mod tests {
     #[test]
     fn keybinding_search_matches_command_ids_contexts_and_labels() {
         let row = json!({"id":"keybindings.list","label":"Command keys","note":"Every command."});
-        let cmd = all().first().expect("the manifest has commands");
+        let cmd = keymap_commands().next().expect("the manifest has a keyed command");
         assert!(row_matches(&cmd.id.to_lowercase(), &row));
         assert!(row_matches("escape_chain", &row));
         assert!(row_matches("anywhere", &row));
@@ -1878,7 +2004,9 @@ mod tests {
     fn only_wrapping_controls_take_the_whole_row() {
         assert!(wide_control("tools.defaults"));
         assert!(wide_control("keybindings.list"));
+        assert!(wide_control("about.versions"));
+        assert!(wide_control("tools.pwa_status"));
         assert!(!wide_control("manager.model"));
-        assert!(!wide_control("about.versions"));
+        assert!(!wide_control("tools.pwa"));
     }
 }

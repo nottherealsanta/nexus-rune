@@ -84,14 +84,18 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     cx.focus_ring(2.0, 2.0, t.accent);
     let inset = cx.titlebar_inset();
     let mut layer = Vec::new();
-    let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark, &mut layer).key("rail"));
-    if s.left_open { body = body.child(left_sidebar(s, k, t, dark).key("left")); }
-    let centre_w = w - RAIL_W - if s.left_open { LEFT_W } else { 0.0 } - if s.right_open { 300.0 } else { 0.0 };
-    body = body.child(centre(s, k, t, dark, centre_w, h - TOP_H, w, &mut layer).key("centre"));
-    if s.right_open { body = body.child(right_sidebar(s, t).key("right")); }
-    let base = col().w_full().h_full().fill(t.canvas)
-        .child(top_bar(s, t, inset, w).key("top"))
-        .child(body);
+    let base = if s.centre == app::Centre::Settings {
+        crate::settings::page_view(s, k, t, (w, h), inset, &mut layer)
+    } else {
+        let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark, &mut layer).key("rail"));
+        if s.left_open { body = body.child(left_sidebar(s, k, t, dark).key("left")); }
+        let centre_w = w - RAIL_W - if s.left_open { LEFT_W } else { 0.0 } - if s.right_open { 300.0 } else { 0.0 };
+        body = body.child(centre(s, k, t, dark, centre_w, h - TOP_H, w, &mut layer).key("centre"));
+        if s.right_open { body = body.child(right_sidebar(s, t).key("right")); }
+        col().w_full().h_full().fill(t.canvas)
+            .child(top_bar(s, t, inset, w).key("top"))
+            .child(body)
+    };
     crate::panes::switcher(s, k, t, &mut layer);
     // The recorder is a base modal: the command palette (and the quit confirmation it opens)
     // draws above it, as NSH's dialog stack does.
@@ -103,7 +107,6 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::context_detail::dialog(s, k, t, (w, h), &mut layer);
     crate::learn::dialog(s, k, t, &mut layer);
     crate::inspector_ui::dialog(s, k, t, &mut layer);
-    crate::settings::dialog(s, k, t, h, &mut layer);
     crate::manager_ui::stage(s, k, t, (w, h), &mut layer);
     crate::manager_ui::context_dialog(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, h), &mut layer);

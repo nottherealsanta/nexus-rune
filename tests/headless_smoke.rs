@@ -3771,30 +3771,31 @@ fn settings_tools_show_the_phone_app_toggle_and_live_status() {
     assert!(r.keyed("tools.pwa_status-url"), "the running address is not openable: {:?}", r.texts());
     assert!(r.texts().contains(&"https://nexus.tail1234.ts.net/"), "the running address is missing: {:?}", r.texts());
     assert!(r.texts().contains(&"Open this address in Safari on your phone."), "the Core note is missing: {:?}", r.texts());
-    assert!(r.texts().iter().any(|t| *t == "On"), "the toggle does not show On: {:?}", r.texts());
 }
 
 #[test]
-fn settings_opens_as_a_modal_with_search_and_sections() {
-    let closed = run_client("settings-modal-closed", "1440x900", Some("s1"), None, "2.0");
-    assert!(!closed.keyed("settings-dialog"), "Settings is open before it was asked for");
+fn settings_open_as_a_full_window_page_with_search_and_sections() {
+    let closed = run_client("settings-page-closed", "1440x900", Some("s1"), None, "2.0");
+    assert!(!closed.keyed("settings-page"), "Settings is open before it was asked for");
     let open_script = r#"[{"t":1.2,"type":"tap","key":"Settings"}]"#;
-    let open = run_client("settings-modal-open", "1440x900", Some("s1"), Some(open_script), "2.2");
-    assert!(open.keyed("settings-dialog") && open.keyed("settings-card"), "the Settings modal did not open: {:?}", open.texts());
+    let open = run_client("settings-page-open", "1440x900", Some("s1"), Some(open_script), "2.2");
+    assert!(open.keyed("settings-page") && open.keyed("settings-card"), "the Settings page did not open: {:?}", open.texts());
+    assert!(!open.keyed("settings-dialog") && !open.keyed("settings-scrim"), "Settings is still a dialog");
     let narrow_script = r#"[{"t":1.2,"type":"tap","key":"Settings"}]"#;
-    let narrow = run_client("settings-modal-1000", "1000x900", Some("s1"), Some(narrow_script), "2.2");
-    assert!(narrow.keyed("settings-card"), "the Settings modal did not fit at 1000 px: {:?}", narrow.texts());
-    let right = |run: &Run, key: &str| run.elements.iter()
+    let narrow = run_client("settings-page-1000", "1000x900", Some("s1"), Some(narrow_script), "2.2");
+    assert!(narrow.keyed("settings-card"), "the Settings page did not fit at 1000 px: {:?}", narrow.texts());
+    let rect = |run: &Run, key: &str| run.elements.iter()
         .find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key))
         .and_then(|e| e["rect"].as_array())
-        .map(|r| r[0].as_f64().unwrap_or_default() + r[2].as_f64().unwrap_or_default());
+        .map(|r| (r[0].as_f64().unwrap_or_default(), r[2].as_f64().unwrap_or_default()));
     for run in [&open, &narrow] {
-        let (Some(dialog), Some(card)) = (right(run, "settings-dialog"), right(run, "settings-card")) else { panic!("Settings bounds are missing") };
-        assert!(dialog - card >= 16.0 && dialog - card <= 48.0, "the card does not fit the content column: dialog right {dialog}, card right {card}");
+        let (Some((x, w)), Some((_, card_w))) = (rect(run, "settings-page"), rect(run, "settings-card")) else { panic!("Settings bounds are missing") };
+        assert!(x == 0.0 && w >= 900.0, "the page does not fill the window: x {x}, width {w}");
+        assert!(card_w <= 720.0, "the content column exceeds 720 px: {card_w}");
     }
     let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"settings-search"},{"t":2.1,"type":"type","text":"archived"}]"#;
-    let r = run_client("settings-modal-search", "1440x900", Some("s1"), Some(script), "2.8");
-    for key in ["settings-dialog", "settings-scrim", "settings-body", "settings-search", "settings-back", "settings-card", "appearance.show_archived"] {
+    let r = run_client("settings-page-search", "1440x900", Some("s1"), Some(script), "2.8");
+    for key in ["settings-page", "settings-body", "settings-search", "settings-back", "settings-card", "appearance.show_archived"] {
         assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
     }
     assert!(r.texts().contains(&"Search results"), "{:?}", r.texts());
@@ -3802,21 +3803,25 @@ fn settings_opens_as_a_modal_with_search_and_sections() {
 }
 
 #[test]
-fn settings_escape_closes_the_detail_then_the_modal() {
+fn settings_escape_closes_the_detail_then_the_page() {
     let detail = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"agents"},{"t":2.3,"type":"tap","key":"agent-row-scout"},{"t":2.8,"type":"key","name":"Escape"}]"#;
-    let r = run_client("agents-modal-detail", "1440x900", Some("s1"), Some(detail), "3.4");
-    assert!(r.keyed("settings-dialog"), "the first Escape closed the whole modal");
+    let r = run_client("agents-page-detail", "1440x900", Some("s1"), Some(detail), "3.4");
+    assert!(r.keyed("settings-page"), "the first Escape closed the whole page");
     assert!(r.keyed("agent-row-scout"), "the detail page did not go back: {:?}", r.texts());
     let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"agents"},{"t":2.3,"type":"tap","key":"agent-row-scout"},{"t":2.8,"type":"key","name":"Escape"},{"t":3.3,"type":"key","name":"Escape"}]"#;
-    let r = run_client("agents-modal-escape", "1440x900", Some("s1"), Some(script), "3.9");
-    assert!(!r.keyed("settings-dialog"), "the second Escape did not close the modal");
+    let r = run_client("agents-page-escape", "1440x900", Some("s1"), Some(script), "3.9");
+    assert!(!r.keyed("settings-page"), "the second Escape did not close the page");
 }
 
 #[test]
-fn settings_backdrop_click_closes_the_modal() {
+fn the_settings_page_covers_the_window_and_is_not_a_dialog() {
     let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","x":20,"y":400}]"#;
-    let r = run_client("settings-modal-backdrop", "1440x900", Some("s1"), Some(script), "2.5");
-    assert!(!r.keyed("settings-dialog"), "the backdrop press did not close Settings");
+    let r = run_client("settings-page-backdrop", "1440x900", Some("s1"), Some(script), "2.5");
+    assert!(r.keyed("settings-page"), "a press outside the content column closed Settings");
+    let bounds = el_with_key(&r, "settings-page").and_then(|e| e["rect"].as_array()).expect("page bounds");
+    let [x, y, w, h] = [0, 1, 2, 3].map(|i| bounds[i].as_f64().unwrap_or_default());
+    assert!(x == 0.0 && y == 0.0 && w >= 1440.0 && h >= 900.0, "the page does not cover the window: {x},{y} {w}x{h}");
+    assert!(!r.keyed("settings-dialog") && !r.keyed("settings-scrim"), "Settings is still a dialog");
 }
 
 #[test]
@@ -3999,7 +4004,7 @@ fn session_scope_all_projects_drives_the_desktop_session_list() {
     assert!(off.keyed("s1"), "the first project's session is missing");
     assert!(!off.keyed("s2"), "the other project's session shows by default: {:?}", off.texts());
 
-    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"appearance.session_scope-trigger"},{"t":2.4,"type":"tap","key":"option1"}]"#;
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"all projects"},{"t":2.6,"type":"key","name":"Escape"}]"#;
     let on = run_client("scope-on", "1200x1200", Some("s1"), Some(script), "3.5");
     assert!(on.keyed("s2"), "all projects did not add the other session: {:?}", on.texts());
     assert!(on.keyed("h-p2"), "the project group header is missing");
@@ -4826,7 +4831,7 @@ fn usage_empty_state_opens_settings_providers() {
     let click_settings = r#"[{"t":1.2,"type":"key","name":"u","cmd":true,"shift":true},{"t":1.7,"type":"tap","key":"usage-open-settings"}]"#;
     let r2 = run_client("usage-empty-settings", "1440x900", Some("s1"), Some(click_settings), "2.5");
     assert!(!r2.keyed("usage-dialog"), "usage dialog should close: {:?}", r2.texts());
-    assert!(r2.keyed("settings-dialog"), "settings dialog should open: {:?}", r2.texts());
+    assert!(r2.keyed("settings-page"), "settings page should open: {:?}", r2.texts());
     assert!(r2.texts().contains(&"Providers"), "expected Providers section: {:?}", r2.texts());
 }
 
@@ -4963,9 +4968,9 @@ fn a_failed_nexus_browser_open_falls_back_to_the_system_browser() {
 
 #[test]
 fn the_browser_settings_row_shows_and_writes_the_link_destination() {
-    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"browser"},{"t":2.5,"type":"tap","key":"browser.open_links-trigger"},{"t":3.0,"type":"tap","key":"option1"}]"#;
+    let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"browser"},{"t":2.5,"type":"tap","key":"System browser"}]"#;
     let r = run_client("settings-open-links", "1440x900", Some("s1"), Some(script), "4.0");
-    assert!(r.keyed("browser.open_links-trigger"), "the Browser settings row is missing: {:?}", r.texts());
+    assert!(r.keyed("browser.open_links"), "the Browser settings row is missing: {:?}", r.texts());
     assert!(r.texts().contains(&"Open links in") && r.texts().contains(&"Nexus browser"), "{:?}", r.texts());
     assert!(r.log.iter().any(|l| l.starts_with("CONFIG_BODY ") && l.contains(r#""links.open_in":"system""#)), "{:?}", r.log);
 }
