@@ -2827,9 +2827,9 @@ fn automation_approval(args: &Value) -> AutomationApproval {
         None => String::new(),
     };
     let summary = match (verb.is_empty(), name.is_empty()) {
-        (false, false) => format!("{verb} automation `{name}`"),
+        (false, false) => format!("{verb} automation {name}"),
         (false, true) => format!("{verb} automation"),
-        (true, false) => format!("Automation `{name}`"),
+        (true, false) => format!("Automation {name}"),
         (true, true) => "Automation".to_owned(),
     };
     let mut rows = Vec::new();
@@ -4373,7 +4373,7 @@ mod first_prompt_scroll_tests {
         let content = "---\ndescription: Run the tests\ncron: \"0 9 * * 1-5\"\nagent: build\nnotify: failures\n---\nRun the unit tests.\nReport failures.\n";
         let args = json!({"action": "create", "name": "morning-tests", "content": content});
         let a = automation_approval(&args);
-        assert_eq!(a.summary, "Create automation `morning-tests`");
+        assert_eq!(a.summary, "Create automation morning-tests");
         assert_eq!(a.rows, [
             ("Schedule".to_owned(), "cron 0 9 * * 1-5".to_owned()),
             ("Agent".to_owned(), "build".to_owned()),
@@ -4385,7 +4385,7 @@ mod first_prompt_scroll_tests {
     #[test]
     fn automation_approval_without_content_is_action_and_name_only() {
         let a = automation_approval(&json!({"action": "delete", "name": "morning-tests"}));
-        assert_eq!(a.summary, "Delete automation `morning-tests`");
+        assert_eq!(a.summary, "Delete automation morning-tests");
         assert!(a.rows.is_empty());
         assert!(a.prompt.is_none());
         let every = automation_approval(&json!({"action": "update", "name": "x", "content": "---\nevery: 30m\nnotify: off\n---\nCheck it.\n"}));
