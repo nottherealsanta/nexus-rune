@@ -1,8 +1,9 @@
 //! The launch splash: the `_/` mark, animated from the first frame, until the live UI replaces it.
 //!
-//! The splash is drawn literally on a virtual character grid, like the TUI: the grid comes from the
-//! window size and Rune's mono cell metrics (`ui::MONO`) and is centred. The logo sits at that
-//! normal text size; the ambient field, intro particles, a light running through the logo's `_/`
+//! The splash is drawn literally on a virtual character grid, like the TUI: a terminal-sized grid
+//! about 140 columns wide (scaled from Rune's mono cell metrics, never smaller than the UI mono
+//! cell) is centred in the window. Glyphs, dots, particles, glow and the curtain band all scale
+//! with the cell; the ambient field, intro particles, a light running through the logo's `_/`
 //! glyph groups (each group brightens and carries a tight text glow), the flash and the full-height
 //! `▓▒░` curtain all use the TUI's hashes, math and 8 ms frame constants.
 //!
@@ -51,6 +52,10 @@ const AMBIENT_SUBCELL: i64 = 48;
 /// Width of the text block the ambient field keeps clear of, in cells.
 const BLOCK_WIDTH: i32 = 48;
 const MAX_AMBIENT: usize = 96;
+/// Typical terminal width in columns the splash grid is sized to (clamped by the UI mono cell).
+const TARGET_COLS: f32 = 140.0;
+/// OpenMono's advance in ems; used to turn a cell width into a mono font size.
+const MONO_ADVANCE: f32 = 0.6;
 /// Half-width, in logo cells, of one glyph group's sweep glow pulse.
 const GLOW_SPAN: f32 = 1.25;
 
@@ -94,6 +99,7 @@ struct Grid {
     rows: usize,
     cell_w: f32,
     cell_h: f32,
+    font_size: f32,
     x: f32,
     y: f32,
 }
@@ -195,13 +201,23 @@ fn grid_for(w: f32, h: f32, cw: f32, ch: f32) -> Grid {
         rows,
         cell_w: cw,
         cell_h: ch,
+        font_size: cw / MONO_ADVANCE,
         x: (w - cols as f32 * cw) * 0.5,
         y: (h - rows as f32 * ch) * 0.5,
     }
 }
 
+/// A terminal-sized cell for a `w`-point window: about 140 columns wide, keeping the UI mono
+/// cell's aspect ratio, and never smaller than the UI mono cell itself (phones keep it).
+fn scaled_cell(w: f32, ui_w: f32, ui_h: f32) -> (f32, f32) {
+    let cw = (w / TARGET_COLS).max(ui_w);
+    let aspect = if ui_w > 0.0 { ui_h / ui_w } else { 1.25 };
+    (cw, cw * aspect)
+}
+
 fn grid_metrics(w: f32, h: f32) -> Grid {
-    grid_for(w, h, cell_w(), cell_h())
+    let (cw, ch) = scaled_cell(w, cell_w(), cell_h());
+    grid_for(w, h, cw, ch)
 }
 
 fn ambient_count(cols: usize, rows: usize) -> usize {
@@ -487,7 +503,8 @@ impl Splash {
         self.size.set((w, h));
         self.apply_live(t, w, h);
         let (left, top) = logo_cell(&g);
-        let logo_font = TextStyle::new(MONO.size, 500.0).lh(g.cell_h).mono();
+        let glyph_font = TextStyle::new(g.font_size, 400.0).lh(g.cell_h).mono();
+        let logo_font = TextStyle::new(g.font_size, 500.0).lh(g.cell_h).mono();
         let peak = t.highlight;
         let logo_x = g.x + left as f32 * g.cell_w;
         let logo_y = g.y + top as f32 * g.cell_h;
@@ -508,7 +525,7 @@ impl Splash {
         for i in 0..MAX_AMBIENT {
             content = content.child(
                 text("·")
-                    .font(MONO)
+                    .font(glyph_font)
                     .color(t.faint)
                     .key(format!("splash-ambient-{i}"))
                     .absolute(0.0, 0.0)
@@ -524,7 +541,7 @@ impl Splash {
         for i in 0..self.targets.len() {
             content = content.child(
                 text("·")
-                    .font(MONO)
+                    .font(glyph_font)
                     .color(t.faint)
                     .key(format!("splash-intro-{i}"))
                     .absolute(0.0, 0.0)
@@ -538,13 +555,14 @@ impl Splash {
 
         // Per-group glow behind the crisp logo: blurred copies of the group's own glyphs, so the
         // glow hugs the strokes instead of painting a blob.
+        let glow_scale = g.font_size / MONO.size;
         for (gi, group) in self.groups.iter().enumerate() {
             let gx = g.x + (left + group.start as i32) as f32 * g.cell_w;
             let gy = g.y + (top + group.glyphs[0].row as i32) as f32 * g.cell_h;
             let gw = group.glyphs.len() as f32 * g.cell_w;
             for (sigma, opacity, key) in [
-                (1.8_f32, &self.glow_tight[gi], format!("splash-glow-tight-{gi}")),
-                (4.2_f32, &self.glow_soft[gi], format!("splash-glow-soft-{gi}")),
+                (1.8 * glow_scale, &self.glow_tight[gi], format!("splash-glow-tight-{gi}")),
+                (4.2 * glow_scale, &self.glow_soft[gi], format!("splash-glow-soft-{gi}")),
             ] {
                 let mut glow = el()
                     .key(key)
@@ -565,7 +583,7 @@ impl Splash {
             }
         }
 
-        // The `_/` mark, crisp mono glyphs in text.primary at the normal mono text size.
+        // The `_/` mark, crisp mono glyphs in text.primary on the grid.
         let mut logo = col()
             .key("splash-logo")
             .absolute(logo_x, logo_y)
@@ -596,7 +614,7 @@ impl Splash {
             let (x, y) = g.cell_xy(nx, top + LOGO_ROWS as i32 + 1);
             content = content.child(
                 text(note)
-                    .font(MONO)
+                    .font(glyph_font)
                     .color(t.muted)
                     .key("splash-slow")
                     .absolute(x, y),
@@ -770,29 +788,41 @@ mod tests {
     }
 
     #[test]
-    fn grid_is_derived_from_the_mono_cell_metrics_and_centred() {
-        let g = grid_for(1440.0, 900.0, 7.2, 18.0);
-        assert_eq!(g.cols, 200);
-        assert_eq!(g.rows, 50);
-        assert_eq!((g.x, g.y), (0.0, 0.0));
-        let odd = grid_for(1441.0, 901.0, 7.2, 18.0);
-        assert_eq!((odd.cols, odd.rows), (200, 50));
-        assert!((odd.x - 0.5).abs() < 1e-4);
-        assert!((odd.y - 0.5).abs() < 1e-4);
-        let tiny = grid_for(1.0, 1.0, 7.2, 18.0);
+    fn grid_is_a_140_column_terminal_grid_and_stays_centred() {
+        let (cw, ch) = scaled_cell(1920.0, 7.2, 18.0);
+        assert!((cw - 1920.0 / 140.0).abs() < 1e-4);
+        assert!((ch - cw * 2.5).abs() < 1e-4);
+        let g = grid_for(1920.0, 1080.0, cw, ch);
+        assert_eq!(g.cols, 140);
+        assert_eq!(g.rows, 31);
+        assert!((g.x).abs() < 1e-4);
+        assert!((g.y - (1080.0 - 31.0 * ch) * 0.5).abs() < 1e-3);
+        let odd = grid_for(1921.0, 1081.0, cw, ch);
+        assert_eq!((odd.cols, odd.rows), (140, 31));
+        assert!(odd.x > 0.0 && odd.x < cw * 0.5);
+        let tiny = grid_for(1.0, 1.0, cw, ch);
         assert_eq!((tiny.cols, tiny.rows), (1, 1));
+        // Phones and narrow windows keep the UI mono cell, scaling only above it.
+        assert_eq!(scaled_cell(390.0, 7.2, 18.0), (7.2, 18.0));
+        assert_eq!(scaled_cell(360.0, 7.2, 18.0), (7.2, 18.0));
+        let (wide, tall) = scaled_cell(1440.0, 7.2, 18.0);
+        assert!((wide - 1440.0 / 140.0).abs() < 1e-4);
+        assert!((tall - wide * 2.5).abs() < 1e-4);
     }
 
     #[test]
-    fn logo_sits_at_normal_text_size_not_a_window_fraction() {
-        let g = grid_for(1920.0, 1080.0, 7.2, 18.0);
+    fn logo_scales_with_the_cell_but_keeps_its_charcount() {
+        let (cw, ch) = scaled_cell(1920.0, 7.2, 18.0);
+        let g = grid_for(1920.0, 1080.0, cw, ch);
         let (left, top) = logo_cell(&g);
         assert_eq!(left, (g.cols as i32 - 14) / 2);
         assert_eq!(top, (g.rows as i32 - 7) / 2);
-        // One cell per character: the logo is 14 cells by 5 cells, no scaling.
         assert_eq!(LOGO_WIDTH, 14);
         assert_eq!(LOGO_ROWS, 5);
-        assert!((14.0 * g.cell_w - 100.8).abs() < 1e-4);
+        // About a tenth of the 1920-pt window, matching the TUI's normal-size mark.
+        let share = 14.0 * g.cell_w / 1920.0;
+        assert!((0.09..=0.11).contains(&share), "logo share {share}");
+        assert!((g.font_size - cw / 0.6).abs() < 1e-4);
     }
 
     #[test]
