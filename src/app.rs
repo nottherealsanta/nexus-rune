@@ -1581,6 +1581,7 @@ pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     if !matches!(ev.key, Key::Modifier { .. }) { option_other(s); }
     if ev.key == Key::Escape && crate::browser_comment::escape(s) { return true; }
+    if crate::commands::resume_key(s, ev, tx) { return true; }
     if let Some(until) = s.leader_until.take() {
         match crate::commands::leader_action(ev, until - now) {
             Some(crate::commands::LeaderAction::Run(id)) => {
@@ -1713,7 +1714,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.centre == Centre::Settings && crate::settings::nav_key(s, ev, tx) { return true; }
     // `dialog` context: Enter confirms a dialog when nothing inside it claimed the key.
     if s.confirm.is_some() && ev.key == Key::Enter && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift {
-        crate::commands::confirm_current(s);
+        crate::commands::confirm_current(s, tx);
         return true;
     }
     // The waiting card's modified keys and its bare keys while no text field has the caret.

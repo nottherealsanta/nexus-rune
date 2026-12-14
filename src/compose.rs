@@ -914,6 +914,15 @@ pub fn placeholder(s: &State, has_session: bool, busy: bool) -> &'static str {
 
 /// Send the draft. `mode`: `send` (a steer while busy), `queue`, or `interrupt`.
 pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
+    send_with_resume(s, mode, None, tx);
+}
+
+pub fn resume_send(s: &mut State, id: &str, mode: &str, tx: &mut Tx) {
+    // The confirmation belongs to the session whose draft opened it.
+    if s.model.selected() == Some(id) { send_with_resume(s, mode, Some(id), tx); }
+}
+
+fn send_with_resume(s: &mut State, mode: &str, confirmed: Option<&str>, tx: &mut Tx) {
     #[cfg(not(target_arch = "wasm32"))]
     crate::presence::active(s);
     if !s.is_live() {
@@ -952,6 +961,13 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
         return;
     }
     let id = s.model.selected().unwrap_or_default().to_owned();
+    let root = s.model.root_of(&id);
+    let archived = [&*id, root].iter().any(|id| s.model.sessions.get(*id).is_some_and(|session| session.archived));
+    if archived && confirmed != Some(id.as_str()) {
+        commands::ask_resume(s, commands::ConfirmRun::ResumePrompt(id, mode.to_owned()), tx);
+        return;
+    }
+    let unarchive = archived.then(|| root.to_owned());
     s.first_prompt_sessions.remove(&id);
     let busy = s.model.busy(&id);
     let mode = match mode { "send" if busy => "steer", "queue" | "interrupt" if !busy => "send", m => m }.to_owned();
@@ -992,11 +1008,11 @@ pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
                     if let Some(url) = url.as_string() { image["data_url"] = Value::String(url); }
                 }
             }
-            handle.update(move |s: &mut State, _| post_prompt(s, id, body, draft, kept_pastes, kept_images, pending_key));
+            handle.update(move |s: &mut State, _| post_prompt(s, id, unarchive, body, draft, kept_pastes, kept_images, pending_key));
         });
         return;
     }
-    post_prompt(s, id, body, draft, kept_pastes, kept_images, pending_key);
+    post_prompt(s, id, unarchive, body, draft, kept_pastes, kept_images, pending_key);
 }
 
 /// The POST was refused: drop the local row, say why, and give the draft and attachments back when
@@ -1010,7 +1026,17 @@ fn restore_failed_send(s: &mut State, id: &str, pending_key: &str, draft: String
     s.model.bump();
 }
 
-fn post_prompt(s: &mut State, id: String, body: Value, draft: String, kept_pastes: Vec<Paste>, kept_images: Vec<Image>, pending_key: String) {
+fn post_prompt(s: &mut State, id: String, unarchive: Option<String>, body: Value, draft: String, kept_pastes: Vec<Paste>, kept_images: Vec<Image>, pending_key: String) {
+    if let Some(root) = unarchive {
+        net::send(&s.handle, "POST", format!("/api/session/{root}/unarchive"), Some(json!({})), move |s: &mut State, r, _| match r {
+            Ok(_) => post_prompt(s, id, None, body, draft, kept_pastes, kept_images, pending_key),
+            Err(e) => {
+                s.sending = false;
+                restore_failed_send(s, &id, &pending_key, draft, kept_pastes, kept_images, &format!("Could not resume archived session: {e}"));
+            }
+        });
+        return;
+    }
     net::send(&s.handle, "POST", format!("/api/session/{id}/prompt"), Some(body), move |s: &mut State, r, _| {
         s.sending = false;
         match r {

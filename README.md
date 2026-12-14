@@ -36,6 +36,10 @@ sessions' events leave it alone. If the prompt POST fails, the row goes and the 
 empty composer with the error notice. A snapshot or reconnect drops every local row, because the snapshot is the
 truth. Local rows are never stored or sent anywhere but the prompt request.
 
+Sending in an archived session opens **Resume archived session**. Cancel (the default) keeps the draft and
+attachments. Resume unarchives the whole tree before sending to the selected session. If unarchiving fails,
+the prompt is not sent. The explicit **Unarchive** command shows the same warning without sending a message.
+
 A provider error is current status, not permanent history: it goes when the session starts another step or message, or while a newer turn runs, even if that turn has no summary yet. Once the session is idle only the latest turn's error shows (as in the TUI); the inspector keeps every failure. Interruptions stay in the timeline.
 
 ## Images in replies

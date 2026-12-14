@@ -2059,9 +2059,13 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
     /* let (url, log) = fake_core(if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body }); */
+    let (url, log) = fake_core(if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    run_client_at(name, size, session, script, at, (url, log))
+}
+
+fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str, (url, log): (String, Log)) -> Run {
     static RUN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!("nexus-rune-{name}-{}-{}", std::process::id(), RUN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let (url, log) = fake_core(if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let tree = dir.join("tree.json");
@@ -2101,6 +2105,9 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
         std::fs::write(dir.join("rune-prefs.json"), r#"{"turn_rail":false,"scrollbar":true}"#).unwrap();
         cmd.env("NEXUS10_HOME", &dir);
     }
+    if name.starts_with("resume-archived-") {
+        std::fs::write(dir.join("rune-prefs.json"), r#"{"show_archived":true}"#).unwrap();
+    }
     // The scope run changes a client preference: keep it in the temporary home.
     if name.starts_with("scope-") { cmd.env("NEXUS10_HOME", &dir); }
     match session { Some(s) => { cmd.env("NEXUS_RUNE_SESSION", s); } None => { cmd.env_remove("NEXUS_RUNE_SESSION"); } }
@@ -2116,6 +2123,98 @@ fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let _ = std::fs::remove_dir_all(&dir);
     Run { elements, log, stderr }
+}
+
+fn resume_body(path: &str, d: &Deleted) -> Option<String> {
+    use serde_json::{Value, json};
+    let root = || serde_json::from_str::<Value>(SESSION.replace("\"archived\":false", "\"archived\":true").as_str()).unwrap();
+    let child = || {
+        let mut child = root();
+        child["id"] = json!("s2");
+        child["parent_id"] = json!("s1");
+        child["title"] = json!("Archived child");
+        child
+    };
+    match path.split('?').next()? {
+        "/api/snapshot" => {
+            let mut v: Value = serde_json::from_str(&body(path, d)?).unwrap();
+            v["sessions"] = json!([root(), child()]);
+            Some(v.to_string())
+        }
+        "/api/session/s1/open" | "/api/session/s2/open" => {
+            let mut v: Value = serde_json::from_str(&body("/api/session/s1/open", d)?).unwrap();
+            v["session"] = if path.starts_with("/api/session/s2/") { child() } else { root() };
+            Some(v.to_string())
+        }
+        "/api/session/s1/unarchive" | "/api/session/s2/prompt" => Some("{}".into()),
+        _ => body(path, d),
+    }
+}
+
+fn run_resume(name: &str, session: &str, script: &str, at: &str, serve: Body) -> Run {
+    // Open archived history from the sidebar after the initial layout has loaded.
+    let child = if session == "s2" {
+        r#",{"t":1.9,"type":"tap","key":"location-subagents"},{"t":2.3,"type":"tap","key":"details-subagent-s2"}"#
+    } else { "" };
+    let mut steps: Vec<serde_json::Value> = serde_json::from_str(&format!(r#"[{{"t":1.4,"type":"tap","key":"s1"}}{child}]"#)).unwrap();
+    let mut actions: Vec<serde_json::Value> = serde_json::from_str(script).unwrap();
+    for action in &mut actions { action["t"] = serde_json::json!(action["t"].as_f64().unwrap() + 1.6); }
+    steps.extend(actions);
+    let at = (at.parse::<f64>().unwrap() + 1.6).to_string();
+    run_client_at(name, "1200x800", None, Some(&serde_json::to_string(&steps).unwrap()), &at, fake_core(serve))
+}
+
+fn resume_requests(r: &Run) -> Vec<&str> {
+    r.log.iter().map(String::as_str).filter(|l| l.starts_with("POST /api/session/") && (l.ends_with("/unarchive") || l.ends_with("/prompt"))).collect()
+}
+
+fn resume_script(after_send: &str) -> (serde_json::Value, String) {
+    let scenario: serde_json::Value = serde_json::from_str(nexus_interface::scenarios::get("resume-archived").unwrap()).unwrap();
+    let script = format!(r#"[{{"t":1.1,"type":"tap","key":"composer"}},{{"t":1.2,"type":"type","text":{}}},{{"t":2.2,"type":"key","name":"Enter"}}{after_send}]"#, scenario["prompt"]);
+    (scenario, script)
+}
+
+#[test]
+fn resume_archived_warns_and_defaults_to_cancel() {
+    let (scenario, script) = resume_script("");
+    let r = run_resume("resume-archived-warning-dark", "s1", &script, "3", resume_body);
+    assert!(r.texts().contains(&scenario["title"].as_str().unwrap()), "{:?}", r.texts());
+    assert!(r.texts().contains(&scenario["body"].as_str().unwrap()), "{:?}", r.texts());
+    assert_eq!(focused_key(&r), Some("resume-cancel"));
+    assert!(resume_requests(&r).is_empty());
+
+    let (_, script) = resume_script(r#",{"t":2.6,"type":"key","name":"Enter"}"#);
+    let r = run_resume("resume-archived-cancel", "s1", &script, "3.2", resume_body);
+    assert!(!r.keyed("resume-ok"));
+    assert_eq!(focused_key(&r), Some("input"));
+    assert!(r.texts().contains(&scenario["prompt"].as_str().unwrap()), "{:?}", r.texts());
+    assert!(resume_requests(&r).is_empty());
+}
+
+#[test]
+fn resume_archived_child_unarchives_the_root_before_sending() {
+    let (_, script) = resume_script(r#",{"t":2.4,"type":"key","name":"Escape"},{"t":2.8,"type":"key","name":"Enter"},{"t":3.2,"type":"key","name":"Right"},{"t":3.5,"type":"key","name":"Enter"}"#);
+    let r = run_resume("resume-archived-child", "s2", &script, "4.2", resume_body);
+    assert_eq!(resume_requests(&r), ["POST /api/session/s1/unarchive", "POST /api/session/s2/prompt"], "{:?}", r.texts());
+}
+
+#[test]
+fn resume_archived_failure_keeps_the_draft_without_sending() {
+    fn refused(path: &str, d: &Deleted) -> Option<String> {
+        if path == "/api/session/s1/unarchive" { None } else { resume_body(path, d) }
+    }
+    let (scenario, script) = resume_script(r#",{"t":2.7,"type":"tap","key":"resume-ok"}"#);
+    let r = run_resume("resume-archived-failure", "s2", &script, "3.6", refused);
+    assert_eq!(resume_requests(&r), ["POST /api/session/s1/unarchive"]);
+    assert!(r.texts().iter().any(|t| t.contains("Could not resume archived session")), "{:?}", r.texts());
+    assert!(r.texts().contains(&scenario["prompt"].as_str().unwrap()), "{:?}", r.texts());
+}
+
+#[test]
+fn resume_archived_explicit_unarchive_confirms_without_sending() {
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Unarchive session"},{"t":2.5,"type":"key","name":"Enter"},{"t":3.1,"type":"tap","key":"resume-ok"}]"#;
+    let r = run_resume("resume-archived-explicit", "s1", script, "4", resume_body);
+    assert_eq!(resume_requests(&r), ["POST /api/session/s1/unarchive"], "{:?}", r.texts());
 }
 
 #[test]

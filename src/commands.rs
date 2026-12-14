@@ -322,7 +322,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "app.restart_core" => crate::alerts::restart_core(s),
         "alert.dismiss" => crate::alerts::dismiss_top(s),
         "alert.confirm" => {
-            if s.confirm.is_some() { confirm_current(s); }
+            if s.confirm.is_some() { confirm_current(s, tx); }
             else if let Some(a) = s.alerts.detail.clone() {
                 if let Some(id) = a.session.filter(|id| s.model.sessions.contains_key(id)) {
                     s.alerts.detail = None;
@@ -438,10 +438,12 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             s.rename = Some((id, TextEdit::new(title)));
             tx.focus("rename-input", false);
         },
-        "session.archive" | "session.unarchive" => if let Some(ses) = sel {
+        "session.archive" => if let Some(ses) = sel {
             let root = s.model.root_of(&ses).to_owned();
-            let verb = id.trim_start_matches("session.");
-            net::send(&s.handle, "POST", format!("/api/session/{root}/{verb}"), Some(json!({})), report);
+            net::send(&s.handle, "POST", format!("/api/session/{root}/archive"), Some(json!({})), report);
+        },
+        "session.unarchive" => if let Some(ses) = sel {
+            ask_resume(s, ConfirmRun::Unarchive(s.model.root_of(&ses).to_owned()), tx);
         },
         "session.delete" => if let Some(id) = sel {
             let title = s.model.sessions.get(&id).map(|x| x.title.clone()).unwrap_or_default();
@@ -990,7 +992,38 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 // -------------------------------------------------------------------------------- rename / confirm
 
 #[derive(Clone)]
-pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String } }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String }, ResumePrompt(String, String), Unarchive(String) }
+
+impl ConfirmRun {
+    fn is_resume(&self) -> bool { matches!(self, Self::ResumePrompt(..) | Self::Unarchive(_)) }
+}
+
+const RESUME_CANCEL: &str = "resume-cancel";
+const RESUME_OK: &str = "resume-ok";
+
+pub fn ask_resume(s: &mut State, run: ConfirmRun, tx: &mut Tx) {
+    s.confirm = Some(Confirm::new("Resume archived session",
+        "This moves the session and its children out of the archive. The next request may start with an uncached large context, which can be slower and cost more. Archived code kernels restart with fresh state.",
+        "Resume", run));
+    tx.focus(RESUME_CANCEL, true);
+}
+
+pub fn resume_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(c) = s.confirm.as_ref().filter(|c| c.run.is_resume()) else { return false };
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift { return false; }
+    match ev.key {
+        Key::Escape | Key::Enter | Key::Left | Key::Right if c.busy => {},
+        Key::Escape => s.confirm = None,
+        Key::Enter if tx.focused() == Some(RESUME_OK) => commit_confirm(s, tx),
+        Key::Enter => s.confirm = None,
+        Key::Left | Key::Right => {
+            let next = if tx.focused() == Some(RESUME_OK) { RESUME_CANCEL } else { RESUME_OK };
+            tx.focus(next, true);
+        }
+        _ => return false,
+    }
+    true
+}
 
 pub struct Confirm {
     pub title: String,
@@ -1072,21 +1105,25 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     }
     if let Some(c) = &s.confirm {
         let busy = c.busy;
+        let resume = c.run.is_resume();
+        let cancel_key = if resume { RESUME_CANCEL } else { "cancel" };
+        let ok_key = if resume { RESUME_OK } else { "ok" };
         let mut cancel = crate::dialog_footer::button("Cancel", rune_kit::ButtonVariant::Ghost);
         if !busy { cancel = cancel.on_press(|s: &mut State| s.confirm = None); }
         let mut ok = crate::dialog_footer::button(if busy { "Working…".to_owned() } else { c.action.clone() },
-            if matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..) | ConfirmRun::PasteTerminal(..) | ConfirmRun::BrowserDownload | ConfirmRun::VoiceDownload(..)) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger });
+            if resume || matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..) | ConfirmRun::PasteTerminal(..) | ConfirmRun::BrowserDownload | ConfirmRun::VoiceDownload(..)) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger });
         if busy {
             ok = ok.leading(rune_kit::Spinner::new().size(14.0).color(t.text).build(k));
         } else {
-            ok = ok.on_press(|s: &mut State| commit_confirm(s));
+            ok = ok.on_press_tx(|s: &mut State, tx| commit_confirm(s, tx));
         }
         let cancel = if busy {
-            el().h(28.0).px(10.0).center().child(text("Cancel").font(BASE).color(t.muted)).key("cancel")
-        } else { cancel.build(k).key("cancel") };
-        let buttons = crate::dialog_footer::actions(t, vec![
+            el().h(28.0).px(10.0).center().child(text("Cancel").font(BASE).color(t.muted)).key(cancel_key)
+        } else { cancel.build(k).key(cancel_key) };
+        let hint = (resume && !s.is_phone()).then_some("←→ choose · Enter confirm · Esc cancel");
+        let buttons = crate::dialog_footer::bar(t, hint, vec![
             cancel,
-            ok.build(k).opacity(if busy { 0.65 } else { 1.0 }).key("ok"),
+            ok.build(k).opacity(if busy { 0.65 } else { 1.0 }).key(ok_key),
         ]);
         let mut body = col().w_full().px(16.0).pb(8.0).gap(8.0)
             .child(text(c.body.clone()).font(BASE).color(t.secondary).wrap());
@@ -1150,15 +1187,24 @@ fn commit_wait_note(s: &mut State) {
 }
 
 /// `alert.confirm`: Enter in a confirm dialog when no control claimed it.
-pub fn confirm_current(s: &mut State) { commit_confirm(s); }
+pub fn confirm_current(s: &mut State, tx: &mut Tx) {
+    if !s.confirm.as_ref().is_some_and(|c| c.run.is_resume()) { commit_confirm(s, tx); }
+}
 
-fn commit_confirm(s: &mut State) {
+fn commit_confirm(s: &mut State, tx: &mut Tx) {
     let Some(c) = s.confirm.as_ref() else { return };
     if c.busy { return; }
     let run = c.run.clone();
     let token = next_confirm_token();
     if let Some(c) = s.confirm.as_mut() { c.busy = true; c.error = None; c.token = token; }
     match run {
+        ConfirmRun::ResumePrompt(id, mode) => {
+            s.confirm = None;
+            crate::compose::resume_send(s, &id, &mode, tx);
+        }
+        ConfirmRun::Unarchive(root) => net::send(&s.handle, "POST", format!("/api/session/{root}/unarchive"), Some(json!({})), move |s: &mut State, r, _| {
+            confirm_done(s, token, r.map(|_| ()));
+        }),
         ConfirmRun::DeleteSession(id) => {
             net::send(&s.handle, "DELETE", format!("/api/session/{id}"), None, move |s: &mut State, r, _| {
                 if r.is_ok() { app::close_tab(s, &id); }
