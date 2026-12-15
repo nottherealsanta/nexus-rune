@@ -821,7 +821,7 @@ pub fn verb(name: &str) -> String {
         "browser_exec" => "Browser".into(),
         "browser_screenshot" => "Screenshot".into(),
         "mcp_call" => "MCP call".into(),
-        "mcp_tool_search" => "MCP search".into(),
+        "mcp_tool_search" => "MCP Tool Search".into(),
         other => capitalise(other),
     }
 }
