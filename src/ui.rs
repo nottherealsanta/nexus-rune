@@ -1089,6 +1089,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         let rename_on_press = matches!(tab, Tab::Session(id) if active && focused && s.model.selected() == Some(id.as_str()));
         let (drag_group, drag_tab, drop_gid) = (gid, tab.clone(), gid);
         let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y().focusable(true)
+            .instant_changes()
             .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
                 if inside {
                     s.tab_hover = Some(hover_key.clone());
