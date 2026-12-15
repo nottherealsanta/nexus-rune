@@ -820,6 +820,7 @@ pub fn verb(name: &str) -> String {
         "fork" => "Fork".into(),
         "browser_exec" => "Browser".into(),
         "browser_screenshot" => "Screenshot".into(),
+        "mcp_call" => "MCP call".into(),
         other => capitalise(other),
     }
 }
