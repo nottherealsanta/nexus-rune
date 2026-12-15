@@ -3,7 +3,7 @@
 //! moved on); the dirty marker, the close-with-unsaved prompt, find/replace and the Markdown source/preview toggle live
 //! here, over rune-kit's `CodeEditor` and `FindBar`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use rune::{El, Player, PlayerState, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
@@ -61,6 +61,10 @@ pub struct Find {
 pub struct Editor {
     pub bufs: HashMap<String, FileBuf>,
     pub find: Option<Find>,
+    /// A line/column to reveal as soon as Core's file read fills the buffer.
+    pub pending_lines: HashMap<String, (usize, Option<usize>)>,
+    /// Files whose line jump waits for the editor's measured height before scrolling.
+    pub pending_reveal: HashSet<String>,
     /// The tab body's measured height per open file: the editor fills it instead of shrinking to its text.
     pub heights: HashMap<String, f32>,
 }
@@ -241,6 +245,52 @@ pub fn step(s: &mut State, forward: bool, tx: &mut Tx) {
     tx.scroll_into_view_in(format!("editor-scroll:{}", file.path), "active-line");
 }
 
+/// The byte range `(anchor, focus)` for a 1-based line and optional 1-based column.
+fn line_selection(text: &str, line: usize, col: Option<usize>) -> (usize, usize) {
+    let line = line.max(1);
+    let (mut start, mut current, mut end) = (0usize, 1usize, text.len());
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            if current == line { end = i; break; }
+            current += 1;
+            start = i + 1;
+        }
+    }
+    let Some(col) = col else { return (start, end) };
+    let col = col.max(1);
+    let focus = start + text[start..end].char_indices().nth(col - 1).map_or(end - start, |(i, _)| i);
+    (start, focus)
+}
+
+fn apply_line(buf: &mut FileBuf, line: usize, col: Option<usize>) {
+    let (anchor, focus) = line_selection(&buf.edit.text, line, col);
+    buf.edit.anchor = anchor;
+    buf.edit.focus = focus;
+}
+
+/// Scroll to and select a 1-based line in a file tab, or remember the target until the buffer loads.
+pub fn jump_to_line(s: &mut State, tx: &mut Tx, file: &FileRef, line: usize, col: Option<usize>) {
+    if is_image(&file.path) || is_video(&file.path) { return; }
+    let id = file.id();
+    if is_markdown(&file.path) {
+        let key = format!("source:{id}");
+        if !s.toggled.contains(&key) { s.toggle(&key); }
+    }
+    if let Some(buf) = s.editor.bufs.get_mut(&id) {
+        apply_line(buf, line, col);
+        reveal_line(tx, &file.path);
+        s.model.bump();
+    } else {
+        s.editor.pending_lines.insert(id, (line, col));
+    }
+}
+
+/// Reveal the editor's active-line marker (laid out at the caret's visual row, wrapped lines included).
+pub fn reveal_line(tx: &mut Tx, path: &str) {
+    tx.focus(format!("editor:{path}"), false);
+    tx.scroll_into_view_in(format!("editor-scroll:{path}"), "active-line");
+}
+
 fn replace_current(s: &mut State) {
     let Some(file) = active_file(s) else { return };
     let id = file.id();
@@ -271,9 +321,20 @@ pub fn loaded(s: &mut State, file: FileRef, r: &Result<Value, String>) {
             let content = v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
             let revision = v.get("revision").and_then(Value::as_str).unwrap_or_default().to_owned();
             let session = session_for_root(s, &file.project, &file.root);
-            s.editor.bufs.insert(id, FileBuf { edit: TextEdit::new(content.clone()), base: content, revision, file, session, saving: false, stale: false, error: None });
+            let mut buf = FileBuf { edit: TextEdit::new(content.clone()), base: content, revision, file, session, saving: false, stale: false, error: None };
+            let pending = s.editor.pending_lines.remove(&id);
+            if let Some((line, col)) = pending {
+                apply_line(&mut buf, line, col);
+                s.editor.pending_reveal.insert(id.clone());
+            }
+            s.editor.bufs.insert(id, buf);
         }
-        Err(e) => { s.editor.bufs.remove(&id); let _ = e; }
+        Err(e) => {
+            s.editor.bufs.remove(&id);
+            s.editor.pending_lines.remove(&id);
+            s.editor.pending_reveal.remove(&id);
+            let _ = e;
+        }
     }
 }
 
@@ -770,13 +831,21 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
             ed = ed.height(h);
         }
         let measure = id.clone();
+        let reveal_id = id.clone();
+        let reveal_path = path.clone();
         let mut body = col().key(format!("editor-scroll:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
             .on_layout(move |s: &mut State, rect: [f32; 4]| {
                 let h = rect[3];
                 let changed = h > 0.0 && s.editor.heights.get(&measure).is_none_or(|old| (old - h).abs() > 0.5);
                 if changed { s.editor.heights.insert(measure.clone(), h); s.model.bump(); }
             })
-            .child(ed.build(k).key(format!("editor:{path}")).w_full());
+            .child(ed.build(k).key(format!("editor:{path}")).w_full()
+                .on_layout_tx(move |s: &mut State, rect: [f32; 4], tx: &mut Tx| {
+                    let sized = s.editor.heights.get(&reveal_id).is_some_and(|h| (*h - rect[3]).abs() < 0.5);
+                    if sized && s.editor.pending_reveal.remove(&reveal_id) {
+                        reveal_line(tx, &reveal_path);
+                    }
+                }));
         body = body.scroll_bar_styled(crate::theme::scroll_style(t));
         body
     };
@@ -796,6 +865,14 @@ mod tests {
         assert_eq!(replace_all(t, "foo", "x", false), ("x x x".to_owned(), 3));
         assert_eq!(replace_all(t, "foo", "bar", true), ("Foo bar FOO".to_owned(), 1));
         assert_eq!(replace_all("héllo héllo", "héllo", "x", true), ("x x".to_owned(), 2));
+    }
+
+    #[test]
+    fn a_line_jump_selects_that_line_and_column() {
+        let text = "first\nsecond\nthird";
+        assert_eq!(line_selection(text, 2, None), (6, 12));
+        assert_eq!(line_selection(text, 2, Some(3)), (6, 8));
+        assert_eq!(line_selection(text, 9, None), (13, 18));
     }
 
     #[test]

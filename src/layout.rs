@@ -918,12 +918,15 @@ pub fn load_file(s: &mut State, mut file: FileRef) {
         if let Err(e) = &r {
             if crate::editor::not_text(e) {
                 s.editor.bufs.remove(&key);
+                s.editor.pending_lines.remove(&key);
                 s.docs.files.insert(key, FileDoc::Info(crate::editor::file_info(e)));
                 s.model.bump();
                 return;
             }
             s.editor.bufs.remove(&key);
-            s.docs.files.insert(key, FileDoc::Error(e.message.clone()));
+            s.editor.pending_lines.remove(&key);
+            let message = if e.status == Some(404) { format!("File not found: {}", file.path) } else { e.message.clone() };
+            s.docs.files.insert(key, FileDoc::Error(message));
             s.model.bump();
             return;
         }

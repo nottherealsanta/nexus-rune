@@ -12,6 +12,14 @@ use crate::net;
 /// The notice when Core cannot open a tab in the Nexus browser and the link goes to the system one.
 pub const NEXUS_UNAVAILABLE: &str = "Nexus browser unavailable — opened in system browser";
 
+/// A workspace file link, including the optional 1-based line and column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileTarget {
+    pub path: String,
+    pub line: Option<usize>,
+    pub col: Option<usize>,
+}
+
 fn scheme(url: &str) -> Option<&str> {
     let mut chars = url.char_indices();
     let (_, first) = chars.next()?;
@@ -40,18 +48,59 @@ fn percent_decode(path: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Resolve a Markdown file target within the workspace (NSH's `markdownFilePath`). `None` for web
-/// URLs, empty or fragment-only links, and paths escaping the root.
-pub fn markdown_file_path(url: &str, root: Option<&str>, source: Option<&str>) -> Option<String> {
-    if url.is_empty() || url.starts_with('#') { return None; }
-    if let Some(scheme) = scheme(url)
-        && scheme != "file"
+/// Inline code that names a file path or web URL, as `Markdown::code_link` draws it.
+pub fn code_span_link(text: &str) -> Option<String> {
+    const REJECT: &[char] = &['(', ')', '[', ']', '{', '}', '<', '>', '"', '\'', '=', '*', '|', ';', ',', '`', '$'];
+    let text = text.trim();
+    if text.is_empty()
+        || text.chars().any(char::is_whitespace)
+        || text.starts_with('-')
+        || text.chars().any(|c| REJECT.contains(&c))
     {
         return None;
     }
-    let mut path = url.strip_prefix("file://").unwrap_or(url);
-    path = path.split('#').next().unwrap_or(path);
-    let path = strip_line_suffix(path);
+    if text.starts_with("http://") || text.starts_with("https://") {
+        return Some(text.to_owned());
+    }
+    let (path, _, _) = parse_line_suffix(text);
+    path_like(path).then(|| text.to_owned())
+}
+
+fn path_like(path: &str) -> bool {
+    path.contains('/') || dotfile(path) || known_extension(path)
+}
+
+const KNOWN_EXTENSIONS: &[&str] = &[
+    "rs", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "json", "jsonl", "toml", "yaml", "yml", "md", "mdx",
+    "txt", "html", "htm", "css", "scss", "svg", "png", "jpg", "jpeg", "gif", "webp", "mp4", "mov", "webm",
+    "mp3", "wav", "pdf", "sh", "bash", "zsh", "lock", "swift", "kt", "java", "go", "c", "h", "cc", "cpp",
+    "hpp", "m", "mm", "rb", "sql", "csv", "xml", "ini", "cfg", "env", "log", "ipynb", "vue", "svelte",
+];
+
+fn dotfile(path: &str) -> bool {
+    path.strip_prefix('.').is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic()))
+}
+
+fn known_extension(path: &str) -> bool {
+    let Some((_, ext)) = path.rsplit_once('.') else { return false };
+    KNOWN_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known))
+}
+
+/// Resolve a Markdown file target within the workspace (NSH's `markdownFilePath`). `None` for web
+/// URLs, empty or fragment-only links, and paths escaping the root.
+pub fn markdown_file_target(url: &str, root: Option<&str>, source: Option<&str>) -> Option<FileTarget> {
+    if url.is_empty() || url.starts_with('#') { return None; }
+    let page = url.split('#').next().unwrap_or(url);
+    if let Some(sc) = scheme(page)
+        && sc != "file"
+    {
+        let (base, line, _) = parse_line_suffix(page);
+        if line.is_none() || scheme(base).is_some() || !path_like(base) {
+            return None;
+        }
+    }
+    let raw = page.strip_prefix("file://").unwrap_or(page);
+    let (path, line, col) = parse_line_suffix(raw);
     let path = percent_decode(path)?;
     let mut path = path.as_str();
     let root = root.map(|r| r.trim_end_matches('/'));
@@ -78,20 +127,36 @@ pub fn markdown_file_path(url: &str, root: Option<&str>, source: Option<&str>) -
             parts.push(part);
         }
     }
-    (!parts.is_empty()).then(|| parts.join("/"))
+    (!parts.is_empty()).then(|| FileTarget { path: parts.join("/"), line, col })
 }
 
-/// Drop a `:line` or `:line:col` suffix without mistaking a Windows drive for one.
-fn strip_line_suffix(path: &str) -> &str {
+/// Resolve just the workspace path of a Markdown file target.
+pub fn markdown_file_path(url: &str, root: Option<&str>, source: Option<&str>) -> Option<String> {
+    markdown_file_target(url, root, source).map(|target| target.path)
+}
+
+/// Split an optional `:line` or `:line:col` suffix without mistaking a Windows drive for one.
+fn parse_line_suffix(path: &str) -> (&str, Option<usize>, Option<usize>) {
     let mut keep = path;
-    for _ in 0..2 {
-        let Some((head, tail)) = keep.rsplit_once(':') else { return keep };
-        if tail.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()) { return keep; }
+    let mut nums: Vec<usize> = Vec::new();
+    while nums.len() < 2 {
+        let Some((head, tail)) = keep.rsplit_once(':') else { break };
+        if tail.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()) { break; }
         // `C:` at the start is a drive, not a line.
-        if head.len() == 1 && head.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) { return keep; }
+        if head.len() == 1 && head.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) { break; }
+        let Ok(n) = tail.parse::<usize>() else { break };
+        nums.push(n);
         keep = head;
     }
-    keep
+    match nums.as_slice() {
+        [] => (keep, None, None),
+        [line] => (keep, Some(*line), None),
+        [col, line, ..] => (keep, Some(*line), Some(*col)),
+    }
+}
+
+fn alternate_click(tx: &Tx) -> bool {
+    if cfg!(target_os = "macos") { tx.mods().cmd } else { tx.mods().ctrl }
 }
 
 /// `links.open_in`: the Nexus browser (the default) or the system browser.
@@ -115,7 +180,7 @@ fn destination(configured: &str, alternate: bool) -> &'static str {
 /// Rune's browser pane) or the system browser. A failed Core call falls back to the system browser.
 fn open_web(s: &mut State, tx: &mut Tx, url: &str) {
     let configured = configured(s);
-    let alternate = if cfg!(target_os = "macos") { tx.mods().cmd } else { tx.mods().ctrl };
+    let alternate = alternate_click(tx);
     if destination(configured, alternate) == "system" {
         if let Err(e) = tx.open_url(url) { s.notice = Some(format!("Could not open the link: {e}")); }
         return;
@@ -136,26 +201,75 @@ fn open_web(s: &mut State, tx: &mut Tx, url: &str) {
     });
 }
 
-/// Open a Markdown link: a web URL in the configured browser (Nexus by default), a workspace path
-/// as a file tab. The phone has no file tabs, so it returns for file links (as NSH does).
-pub fn open_link(s: &mut State, tx: &mut Tx, url: &str) {
-    if let Some(scheme) = scheme(url)
-        && scheme != "file"
-    {
-        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
-            open_web(s, tx, url);
-        } else {
-            let _ = tx.open_url(url);
-        }
+fn open_file_tab(s: &mut State, tx: &mut Tx, file: &crate::layout::FileRef, line: Option<usize>, col: Option<usize>) {
+    crate::layout::open(s, Tab::File(file.clone()));
+    if let Some(line) = line {
+        crate::editor::jump_to_line(s, tx, file, line, col);
+    }
+}
+
+fn non_loopback_error(e: &net::ApiError) -> bool {
+    let message = e.message.to_ascii_lowercase();
+    message.contains("only works from the machine core runs on") || message.contains("loopback")
+}
+
+/// Cmd-click a file on a local Core: hand it to the system default app. A remote Core, the web
+/// build, or a Core that refuses non-loopback requests falls back to the file tab.
+fn open_file_system(s: &mut State, tx: &mut Tx, file: &crate::layout::FileRef, line: Option<usize>, col: Option<usize>) {
+    if cfg!(target_arch = "wasm32") {
+        open_file_tab(s, tx, file, line, col);
         return;
+    }
+    let mut q = format!("/api/project/{}/file/open?path={}", crate::panes::encode(&file.project), crate::panes::encode(&file.path));
+    if let Some(sid) = crate::editor::session_for_root(s, &file.project, &file.root) {
+        q.push_str(&format!("&session={}", crate::panes::encode(&sid)));
+    }
+    let fallback = file.clone();
+    let path = file.path.clone();
+    net::send_detailed(&s.handle, "POST", q, None, move |s: &mut State, r, tx: &mut Tx| {
+        match r {
+            Ok(_) => s.notice = Some(format!("Opened {path} with the system app")),
+            Err(e) if non_loopback_error(&e) => open_file_tab(s, tx, &fallback, line, col),
+            Err(e) if e.status == Some(404) => s.notice = Some(format!("File not found: {path}")),
+            Err(e) => s.notice = Some(format!("Could not open {path} with the system app: {e}")),
+        }
+    });
+}
+
+/// Open a Markdown link: a web URL in the configured browser (Nexus by default), a workspace path
+/// as a file tab (Cmd/Ctrl-click on a local Core opens it with the system app). The phone has no
+/// file tabs, so it returns for file links (as NSH does).
+pub fn open_link(s: &mut State, tx: &mut Tx, url: &str) {
+    if let Some(sc) = scheme(url)
+        && sc != "file"
+    {
+        if sc.eq_ignore_ascii_case("http") || sc.eq_ignore_ascii_case("https") {
+            open_web(s, tx, url);
+            return;
+        }
+        let page = url.split('#').next().unwrap_or(url);
+        let (base, line, _) = parse_line_suffix(page);
+        if line.is_none() || scheme(base).is_some() || !path_like(base) {
+            let _ = tx.open_url(url);
+            return;
+        }
     }
     if s.is_phone() { return; }
     let root = s.model.selected().and_then(|id| s.model.sessions.get(id))
         .map(|ses| ses.directory.clone()).filter(|d| !d.is_empty())
         .or_else(|| s.project.as_ref().and_then(|p| s.model.projects.get(p)).map(|p| p.path.clone()))
         .unwrap_or_default();
-    if let Some(path) = markdown_file_path(url, Some(&root), None) {
-        crate::layout::open(s, Tab::File(crate::editor::file_ref(s, &path)));
+    let Some(target) = markdown_file_target(url, Some(&root), None) else {
+        if !url.is_empty() && !url.starts_with('#') {
+            s.notice = Some(format!("File not found: {url}"));
+        }
+        return;
+    };
+    let file = crate::editor::file_ref(s, &target.path);
+    if alternate_click(tx) {
+        open_file_system(s, tx, &file, target.line, target.col);
+    } else {
+        open_file_tab(s, tx, &file, target.line, target.col);
     }
 }
 
@@ -169,6 +283,75 @@ mod tests {
         assert_eq!(markdown_file_path("/work/demo/docs/guide.md", Some("/work/demo"), None).as_deref(), Some("docs/guide.md"));
         assert_eq!(markdown_file_path("../../outside", Some("/work/demo"), Some("docs/readme.md")), None);
         assert_eq!(markdown_file_path("https://example.test", Some("/work/demo"), None), None);
+    }
+
+    #[test]
+    fn code_spans_link_only_urls_and_paths() {
+        for text in [
+            "homepage/video/logo_crt/",
+            "reports/nexus-retro-crt.svg",
+            "nexus-rune/src/rows.rs",
+            "src/ui.rs:1820",
+            "Cargo.toml",
+            "Cargo.toml:42",
+            "README.md",
+            ".gitignore",
+            "main.py:12",
+            "https://example.com/x",
+            "origin/main",
+        ] {
+            assert_eq!(code_span_link(text).as_deref(), Some(text), "{text}");
+        }
+        for text in [
+            "cargo check",
+            "7c0e0c4",
+            "verb()",
+            "\"mcp_call\" => \"MCP call\"",
+            "900×1200",
+            "v0.7.2",
+            "0.10",
+            "Tx::mods()",
+            "--flag",
+            "Loader.load",
+            "self.cache",
+            "os.path",
+            "example.com",
+        ] {
+            assert_eq!(code_span_link(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn file_targets_keep_line_and_column_suffixes() {
+        assert_eq!(
+            markdown_file_target("src/ui.rs:1820", Some("/work/demo"), None),
+            Some(FileTarget { path: "src/ui.rs".into(), line: Some(1820), col: None })
+        );
+        assert_eq!(
+            markdown_file_target("src/ui.rs:1820:7", Some("/work/demo"), None),
+            Some(FileTarget { path: "src/ui.rs".into(), line: Some(1820), col: Some(7) })
+        );
+        assert_eq!(
+            markdown_file_target("Cargo.toml:42", Some("/work/demo"), None),
+            Some(FileTarget { path: "Cargo.toml".into(), line: Some(42), col: None })
+        );
+        assert_eq!(
+            markdown_file_target("file:///work/demo/src/lib.rs:12:3", Some("/work/demo"), None),
+            Some(FileTarget { path: "src/lib.rs".into(), line: Some(12), col: Some(3) })
+        );
+    }
+
+    #[test]
+    fn non_loopback_errors_are_recognised() {
+        for message in [
+            "Open with system only works from the machine Core runs on",
+            "loopback only",
+        ] {
+            let e = net::ApiError { status: Some(400), code: None, message: message.into(), body: None };
+            assert!(non_loopback_error(&e), "{message}");
+        }
+        let e = net::ApiError { status: Some(404), code: None, message: "no such file".into(), body: None };
+        assert!(!non_loopback_error(&e));
     }
 
     #[test]

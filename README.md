@@ -46,6 +46,10 @@ A provider error is current status, not permanent history: it goes when the sess
 
 Assistant Markdown images (`![alt](src)`) are drawn scaled to the column width, keeping their aspect ratio. `data:image/...;base64,` sources decode locally; relative, absolute, `~` and `file://` sources are read from Core through the authenticated `GET /api/session/{session_id}/image?src=…` route (up to 64 MiB), cached per session and source. `http(s)://` sources stay as the fallback text, and a source Core cannot provide keeps the broken-image fallback without being fetched again.
 
+## Links in replies
+
+Web links and `http(s)://` URLs written as inline code follow the `links.open_in` setting (Nexus browser by default); Cmd-click (Ctrl on other platforms) opens the other destination. Inline code that names a workspace file path (for example `src/ui.rs:1820`) and Markdown file links are clickable too: plain click opens a file tab, scrolled to the line when a `:line` or `:line:col` suffix is given, and Cmd-click opens it with the system default app on a local Core (the web build, a remote Core, or an unshown file falls back to the file tab). A missing file shows `File not found`.
+
 Pending steers and queued messages reserve their own space between the timeline and composer, rather than
 covering the latest timeline rows. The list scrolls when it has more than four rows.
 
