@@ -687,20 +687,19 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
         else if m.busy(&ses.id) { "running" } else if ses.archived { "archived" }
         else if m.unread.contains(&ses.id) { "finished" } else { "idle" };
     let menu_id = ses.id.clone();
-    // NSH reveals these on row hover; Rune has no per-row group hover over a virtual list, so they stay
-    // quiet in the row head and become readable when the row or they are hovered.
+    // The buttons float over the end of the title on row hover, so the title uses the full width at rest.
     let archive_id = ses.id.clone();
     let actions_id = ses.id.clone();
     let focus_id = ses.id.clone();
     let archive = el().key(format!("row-archive-{}", ses.id)).size(20.0, 20.0).radius(3.0).center().hover_fill(t.hover)
-        .role("button").label(format!("Archive {title}")).group_opacity(0.0, 1.0)
+        .role("button").label(format!("Archive {title}"))
         .child(glyph(&ic::ARCHIVE, 13.0, t.secondary))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             app::open_session(s, archive_id.clone());
             crate::commands::run(s, "session.archive", tx);
         });
     let actions = el().key(format!("row-menu-{}", ses.id)).size(20.0, 20.0).radius(3.0).center().hover_fill(t.hover)
-        .role("button").label(format!("Actions for {title}")).group_opacity(0.0, 1.0)
+        .role("button").label(format!("Actions for {title}"))
         .child(text("⋯").font(BASE).color(t.secondary))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             let at = tx.press_point().map_or((0.0, 0.0), |p| (p.window_x, p.window_y));
@@ -711,7 +710,9 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             .child(el().w(16.0).center().child(status_slot(s, &ses.id, k, t)))
             .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if focused { t.accent } else if selected { t.highlight } else { t.text })
                 .truncate().grow(1.0).shrink().min_w(0.0))
-            .child(archive).child(actions))
+            .child(row().pin(None, Some(0.0), Some(0.0), Some(0.0)).h(20.0).gap(2.0).pl(6.0).center_y()
+                .fill(if selected { t.row_selected } else { t.hover }).group_opacity(0.0, 1.0)
+                .child(archive).child(actions)))
         .child(line2)
         .press_fill(if selected { t.row_selected } else { t.active })
         .on_focus_change(move |s: &mut State, on, _| {
@@ -1107,9 +1108,12 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
                     tx.instant();
                 })
                 .drag_payload(crate::layout::TabDrag { group: drag_group, tab: drag_tab }))
-            .child(el().w(24.0).h_full().center().role("button").label(format!("Close {title} tab"))
-                .child(if close_shown { glyph(&ic::X, 14.0, t.muted).key(format!("tab-close:{gid}:{ti}")) } else { el() })
-                .on_press(move |s: &mut State| crate::layout::close(s, gid, ti)))
+            .child(if close_shown {
+                el().pin(None, Some(0.0), Some(0.0), Some(0.0)).w(28.0).center().role("button").label(format!("Close {title} tab"))
+                    .fill(if active { t.canvas } else { t.hover })
+                    .child(glyph(&ic::X, 14.0, t.muted).key(format!("tab-close:{gid}:{ti}")))
+                    .on_press(move |s: &mut State| crate::layout::close(s, gid, ti))
+            } else { el().w(0.0).h(0.0) })
             // A middle click anywhere on the tab closes it, as in NSH and browsers.
             .on_middle_press(move |s: &mut State, _: &mut Tx| crate::layout::close(s, gid, ti))
             // The insertion marker follows the half of a tab the drag is over, as NSH's strip does.
