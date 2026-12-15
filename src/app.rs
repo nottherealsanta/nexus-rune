@@ -1225,9 +1225,13 @@ pub(crate) fn leave_timeline(s: &mut State) {
         .filter(|id| s.first_prompt_sessions.contains(*id))
     {
         s.first_prompt_animated.insert(old.to_owned());
+        // The anchor ends with the visit: a session left in the set would come back with its trailing
+        // spacer (sized from the other session's layout) and bottom following off, and open blank.
+        s.first_prompt_sessions.remove(old);
     }
     if let Some(m) = s.rail.get_mut("timeline") {
         m.first_animation = None;
+        m.first_hold = None;
         m.first_motion = None;
         m.first_follow = false;
     }

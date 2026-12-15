@@ -4228,6 +4228,10 @@ mod popup_overlay_tests {
             "a revisit must not schedule the first-prompt animation"
         );
         assert!(
+            !rt.state.first_prompt_sessions.contains("s"),
+            "leaving ends the anchor, so a revisit has no blank spacer and follows normally"
+        );
+        assert!(
             (rt.state.timeline_scrolls.borrow().sessions["s"].offset - saved.offset).abs() < 1.0
         );
         assert!(
