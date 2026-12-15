@@ -174,6 +174,8 @@ pub struct State {
     /// New-session composer text per layout scope, the scopes whose draft tab exists, and the one whose
     /// text the live composer holds (see `new_draft.rs`).
     pub new_drafts: HashMap<String, TextEdit>,
+    /// The collapsed pastes and images that belong with each saved draft: a session id, or `new:<scope>`.
+    pub draft_attach: HashMap<String, (Vec<crate::compose::Paste>, Vec<crate::compose::Image>)>,
     pub draft_tabs: std::collections::HashSet<String>,
     pub draft_active: std::collections::HashSet<String>,
     pub new_draft_scope: Option<String>,
@@ -431,6 +433,7 @@ impl State {
             draft: TextEdit::new(""),
             drafts: HashMap::new(),
             new_drafts: HashMap::new(),
+            draft_attach: HashMap::new(),
             draft_tabs: Default::default(),
             draft_active: Default::default(),
             new_draft_scope: None,
@@ -1238,9 +1241,11 @@ pub fn select_session(s: &mut State, id: String) {
     leave_timeline(s);
     crate::new_draft::leave(s);
     if let Some(old) = s.model.selected().map(str::to_owned) {
+        crate::new_draft::stash_attach(s, old.clone());
         s.drafts.insert(old, s.draft.clone());
     }
     s.draft = s.drafts.remove(&id).unwrap_or_default();
+    crate::new_draft::take_attach(s, &id);
     let project = s.model.sessions.get(&id).map(|x| x.project_id.clone());
     if let Some(p) = project.filter(|p| s.project.as_ref() != Some(p)) {
         s.project = Some(p.clone());

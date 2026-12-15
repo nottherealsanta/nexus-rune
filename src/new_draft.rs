@@ -9,6 +9,26 @@ fn in_new_view(s: &State) -> bool {
     s.model.selected().is_none() && matches!(s.layout.focused().active_tab(), None | Some(Tab::NewSession))
 }
 
+/// Save the live pastes and images under `key`, leaving the composer without them.
+pub fn stash_attach(s: &mut State, key: String) {
+    let held = (std::mem::take(&mut s.pastes), std::mem::take(&mut s.images));
+    if held.0.is_empty() && held.1.is_empty() { s.draft_attach.remove(&key); } else { s.draft_attach.insert(key, held); }
+}
+
+/// Put the pastes and images saved under `key` (if any) in the composer.
+pub fn take_attach(s: &mut State, key: &str) {
+    let (pastes, images) = s.draft_attach.remove(key).unwrap_or_default();
+    s.pastes = pastes;
+    s.images = images;
+}
+
+fn new_key(scope: &str) -> String { format!("new:{scope}") }
+
+fn save_new_attach(s: &mut State, scope: &str) {
+    let held = (s.pastes.clone(), s.images.clone());
+    if held.0.is_empty() && held.1.is_empty() { s.draft_attach.remove(&new_key(scope)); } else { s.draft_attach.insert(new_key(scope), held); }
+}
+
 /// Keep the composer text of the new-session view per scope, and make the tab once it holds something.
 pub fn sync(s: &mut State) {
     if s.is_phone() { return; }
@@ -19,9 +39,11 @@ pub fn sync(s: &mut State) {
     let held = !s.draft.text.is_empty() || !s.images.is_empty();
     if held {
         s.new_drafts.insert(scope.clone(), s.draft.clone());
+        save_new_attach(s, &scope);
         s.draft_tabs.insert(scope.clone());
     } else if s.draft_tabs.contains(&scope) {
         s.new_drafts.insert(scope.clone(), s.draft.clone());
+        save_new_attach(s, &scope);
     }
     if held && scope == here && !s.layout.has_draft() {
         s.layout.add_draft(true);
@@ -34,10 +56,11 @@ pub fn enter(s: &mut State, load: bool, force: bool) {
     let scope = crate::layout_store::scope(s);
     if !force && s.model.selected().is_none() && s.new_draft_scope.as_ref() == Some(&scope) { return; }
     match s.model.selected().map(str::to_owned) {
-        Some(old) => { s.drafts.insert(old, s.draft.clone()); }
-        None => sync(s),
+        Some(old) => { stash_attach(s, old.clone()); s.drafts.insert(old, s.draft.clone()); }
+        None => { sync(s); s.pastes.clear(); s.images.clear(); }
     }
     s.draft = if load { s.new_drafts.get(&scope).cloned().unwrap_or_default() } else { TextEdit::default() };
+    if load { s.pastes = s.draft_attach.get(&new_key(&scope)).map(|a| a.0.clone()).unwrap_or_default(); s.images = s.draft_attach.get(&new_key(&scope)).map(|a| a.1.clone()).unwrap_or_default(); }
     s.new_draft_scope = Some(scope);
 }
 
@@ -66,7 +89,7 @@ pub fn closing(s: &mut State) {
     let here = crate::layout_store::scope(s);
     s.draft_tabs.remove(&here);
     s.draft_active.remove(&here);
-    if s.new_draft_scope.as_ref() == Some(&here) && s.model.selected().is_none() { s.draft = TextEdit::default(); }
+    if s.new_draft_scope.as_ref() == Some(&here) && s.model.selected().is_none() { s.draft = TextEdit::default(); s.pastes.clear(); s.images.clear(); }
 }
 
 /// The first prompt created a session: its tab replaces the draft tab and the draft is spent.
@@ -74,6 +97,7 @@ pub fn sent(s: &mut State, scope: &str, id: &str) {
     s.draft_tabs.remove(scope);
     s.draft_active.remove(scope);
     s.new_drafts.remove(scope);
+    s.draft_attach.remove(&new_key(scope));
     if crate::layout_store::scope(s) == scope {
         let root = s.model.root_of(id).to_owned();
         s.layout.replace_draft(Tab::Session(root));
@@ -167,6 +191,22 @@ mod tests {
         crate::layout::activate(&mut s, 1, at);
         assert_eq!(s.draft.text, "keep me");
         assert_eq!(drafts(&s), 1);
+    }
+
+    #[test]
+    fn an_image_stays_with_the_new_session_draft_and_does_not_follow_the_composer() {
+        let mut s = state();
+        new_session_view(&mut s);
+        s.draft = TextEdit::new("[Image A]");
+        s.images.push(crate::compose::Image { id: "img1".into(), name: "Image A".into(), data_url: String::new(), preview: None });
+        sync(&mut s);
+        crate::layout::activate(&mut s, 1, 0);
+        assert_eq!(s.model.selected(), Some("s1"));
+        assert!(s.images.is_empty(), "the session composer has no image");
+        let at = s.layout.focused().tabs.iter().position(|t| *t == Tab::NewSession).unwrap();
+        crate::layout::activate(&mut s, 1, at);
+        assert_eq!(s.images.len(), 1);
+        assert_eq!(s.draft.text, "[Image A]");
     }
 
     #[test]
