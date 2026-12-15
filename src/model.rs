@@ -115,6 +115,7 @@ pub struct Approval {
 pub struct QuestionOption {
     pub id: String,
     pub label: String,
+    pub preview: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -461,7 +462,7 @@ fn question_of(v: &Value) -> Question {
             question: s(q, "question"),
             multiple: q.get("multiple").and_then(Value::as_bool).unwrap_or(false),
             options: q.get("options").and_then(Value::as_array).map(|os| {
-                os.iter().map(|o| QuestionOption { id: s(o, "id"), label: s(o, "label") }).collect()
+                os.iter().map(|o| QuestionOption { id: s(o, "id"), label: s(o, "label"), preview: opt(o, "preview") }).collect()
             }).unwrap_or_default(),
         }).collect()
     }).unwrap_or_default();

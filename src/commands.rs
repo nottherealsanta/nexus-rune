@@ -158,6 +158,7 @@ fn term(s: &State, t: &str) -> bool {
         "session.linked_worktree" => app::linked_worktree(s),
         "waiting.approval" => ses.is_some_and(|x| m.approvals.values().any(|a| a.session_id == x.id)),
         "waiting.question" => ses.is_some_and(|x| m.questions.values().any(|q| m.in_tree(&q.session_id, &x.id))),
+        "waiting.question_field" => crate::ask::field_focused(s),
         "connection.lost" => s.conn != crate::model::Conn::Live,
         "connection.no_daemon" => matches!(s.conn, crate::model::Conn::Offline(_)) && s.alerts.no_daemon,
         "core.stale" => s.alerts.stale,
@@ -277,7 +278,7 @@ const IMPLEMENTED: &[&str] = &[
     "inspector.pan_right", "inspector.fit", "sidebar.focus", "timeline.focus", "project.switch",
     "waiting.allow_once", "waiting.allow_session", "waiting.deny", "waiting.deny_note",
     "waiting.submit_answers", "waiting.next", "waiting.prev", "waiting.scroll_up", "waiting.scroll_down",
-    "waiting.focus", "tool.expand_toggle", "tool.raw_toggle", "tool.show_all_output", "turn.fold_toggle",
+    "waiting.focus", "waiting.options", "tool.expand_toggle", "tool.raw_toggle", "tool.show_all_output", "turn.fold_toggle",
     "turn.go_to", "terminal.focus_list", "terminal.find",
 ];
 
@@ -391,7 +392,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "browser.clear" => crate::settings::ask_browser_clear(s),
         "waiting.allow_once" | "waiting.allow_session" | "waiting.deny" | "waiting.deny_note"
         | "waiting.submit_answers" | "waiting.next" | "waiting.prev" | "waiting.scroll_up"
-        | "waiting.scroll_down" | "waiting.focus" => waiting_command(s, id, tx),
+        | "waiting.scroll_down" | "waiting.focus" | "waiting.options" => waiting_command(s, id, tx),
         "tool.expand_toggle" | "tool.raw_toggle" | "tool.show_all_output" => tool_command(s, id, tx),
         "turn.go_to" => open_turn_picker(s, tx),
         "turn.fold_toggle" => if let (Some(sid), Some(key)) = (sel.as_ref(), sel.as_ref().and_then(|x| s.fold_cursor.get(x)).cloned()) {
@@ -695,6 +696,14 @@ pub fn question_locked(s: &State) -> bool {
     matches!(current_wait(s), Some(Wait::Question(_)))
 }
 
+/// The question the selected waiting card shows, when it is one.
+pub fn current_question(s: &State) -> Option<crate::model::Question> {
+    match current_wait(s)? {
+        Wait::Question(id) => s.model.questions.get(&id).cloned(),
+        Wait::Approval(_) => None,
+    }
+}
+
 /// Sessions with a waiting approval or question outside the viewed session's tree, for `waiting.go_to`.
 pub fn other_waits(s: &State) -> Vec<String> {
     let Some(viewed) = s.model.selected() else { return Vec::new() };
@@ -707,10 +716,10 @@ pub fn other_waits(s: &State) -> Vec<String> {
     ids
 }
 
-fn focus_wait(tx: &mut Tx, w: &Wait) {
+fn focus_wait(s: &State, tx: &mut Tx, w: &Wait) {
     match w {
         Wait::Approval(id) => tx.focus(format!("allow-{id}"), false),
-        Wait::Question(id) => tx.focus(format!("question-scroll-{id}"), false),
+        Wait::Question(id) => tx.focus(s.model.questions.get(id).map_or_else(|| crate::ask::options_key(id), |q| crate::ask::focus_key(s, q)), false),
     }
 }
 
@@ -720,12 +729,12 @@ fn waiting_command(s: &mut State, id: &str, tx: &mut Tx) {
     if id == "waiting.next" || id == "waiting.prev" {
         let n = list.len();
         s.wait_idx = if id == "waiting.next" { (s.wait_idx + 1) % n } else { (s.wait_idx + n - 1) % n };
-        focus_wait(tx, &list[s.wait_idx]);
+        focus_wait(s, tx, &list[s.wait_idx]);
         return;
     }
     let current = current_wait(s);
     if id == "waiting.focus" {
-        if let Some(w) = current { focus_wait(tx, &w); }
+        if let Some(w) = current { focus_wait(s, tx, &w); }
         return;
     }
     if id == "waiting.scroll_up" || id == "waiting.scroll_down" {
@@ -751,9 +760,10 @@ fn waiting_command(s: &mut State, id: &str, tx: &mut Tx) {
         "waiting.submit_answers" => {
             let qid = current.as_ref().and_then(|w| match w { Wait::Question(q) => Some(q.clone()), _ => None })
                 .or_else(|| list.iter().find_map(|w| match w { Wait::Question(q) => Some(q.clone()), _ => None }));
-            if let Some(q) = qid.and_then(|q| s.model.questions.get(&q).cloned()).filter(|q| app::question_ready(s, q)) {
-                app::answer_question(s, &q);
-            }
+            if let Some(q) = qid { crate::ask::submit(s, &q, tx); }
+        }
+        "waiting.options" => {
+            if let Some(q) = current_question(s) { tx.focus(crate::ask::options_key(&q.id), false); }
         }
         _ => {}
     }

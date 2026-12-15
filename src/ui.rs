@@ -2766,29 +2766,32 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         // The waiting keys preview over the cards, so a modified waiting chord works while the
         // free-text answer has the caret. Bare keys still stay with that field.
         let mut waiting = col().w_full().gap(10.0)
-            .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| crate::commands::dispatch_waiting_key(s, ev, tx));
+            .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| crate::ask::key(s, ev, tx) || crate::commands::dispatch_waiting_key(s, ev, tx));
         let mut any = false;
         for a in m.approvals.values().filter(|a| &a.session_id == id) { waiting = waiting.child(approval_card(a, k, t)); any = true; }
         for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { waiting = waiting.child(question_card(s, q, id, k, t)); any = true; }
         if any { c = c.child(waiting); }
     }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p); }
-    // Composer popups are out of flow: they hang off a zero-height anchor on the composer's top edge,
-    // so opening, filtering or closing one never moves the conversation. See `completion_overlay`.
-    let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
-    let mut anchor = col().key("composer-anchor").w_full().h(0.0);
-    if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(completion_overlay(p, "picker", 10.0, reduced)); }
-    if let Some(p) = crate::compose::mention_view(s, t) { anchor = anchor.child(completion_overlay(p, "mention-card", 10.0, true)); }
-    if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(completion_overlay(p, "slash", 10.0, true)); }
-    let card = composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1);
-    let panel = crate::composer_usage::quick(s, id.as_deref(), t);
-    let card = Popover::new("context-meter")
-        .trigger(card).open(s.context_popover && s.context_popover_session == id).placement(Placement::TopEnd)
-        .gutter(7.0).padding(12.0).min_width(296.0).max_width(352.0)
-        .label("Context")
-        .on_close(|s: &mut State| { s.context_popover = false; s.model.bump(); })
-        .child(panel).build(k, layer);
-    c = c.child(col().w_full().child(anchor).child(card));
+    // A question in view replaces the composer: its "Add context…" line is the input, and the draft is kept.
+    if !crate::commands::question_locked(s) {
+        // Composer popups are out of flow: they hang off a zero-height anchor on the composer's top edge,
+        // so opening, filtering or closing one never moves the conversation. See `completion_overlay`.
+        let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
+        let mut anchor = col().key("composer-anchor").w_full().h(0.0);
+        if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(completion_overlay(p, "picker", 10.0, reduced)); }
+        if let Some(p) = crate::compose::mention_view(s, t) { anchor = anchor.child(completion_overlay(p, "mention-card", 10.0, true)); }
+        if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(completion_overlay(p, "slash", 10.0, true)); }
+        let card = composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1);
+        let panel = crate::composer_usage::quick(s, id.as_deref(), t);
+        let card = Popover::new("context-meter")
+            .trigger(card).open(s.context_popover && s.context_popover_session == id).placement(Placement::TopEnd)
+            .gutter(7.0).padding(12.0).min_width(296.0).max_width(352.0)
+            .label("Context")
+            .on_close(|s: &mut State| { s.context_popover = false; s.model.bump(); })
+            .child(panel).build(k, layer);
+        c = c.child(col().w_full().child(anchor).child(card));
+    }
     // The dock itself participates in its parent's layout, so snapping only the card is too late.
     col().w_full().items_center().px(32.0).pb(0.0).pt(8.0).instant_changes().child(c)
 }
@@ -2943,54 +2946,8 @@ fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
 }
 
 fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> El {
-    let mut card = col().key(format!("question-{}", q.id)).w_full().gap(12.0).padding(14.0).radius(4.0).fill(t.raised)
-        .border_sides([0.0, 0.0, 0.0, 3.0], t.accent);
-    card = card.child(text("Nexus asks").font(BASE_MED).color(t.text));
-    if q.session_id != viewed {
-        let title = s.model.sessions.get(&q.session_id).map(|x| x.title.as_str()).filter(|x| !x.is_empty()).unwrap_or("child");
-        let child_id = q.session_id.clone();
-        card = card.child(
-            el().key(format!("question-child-{child_id}")).radius(3.0).px(4.0).py(2.0).hover_fill(t.hover)
-                .role("button").label(format!("Open child {title}"))
-                .child(text(format!("in child: {title}")).font(BASE).color(t.secondary))
-                .on_press(move |s: &mut State| app::open_session(s, child_id.clone()))
-        );
-    }
-    let mut questions = col().w_full().gap(12.0);
-    for item in &q.items {
-        let key = (q.id.clone(), item.id.clone());
-        let picked = s.picks.get(&key).cloned().unwrap_or_default();
-        let mut opts = col().w_full().gap(2.0);
-        for o in &item.options {
-            let on = picked.contains(&o.id);
-            let (key, oid, multiple) = (key.clone(), o.id.clone(), item.multiple);
-            opts = opts.child(row().key(format!("opt-{}-{}-{}", q.id, item.id, o.id)).w_full().gap(10.0).center_y().px(10.0).py(6.0).radius(3.0)
-                .fill(if on { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover).role(if multiple { "checkbox" } else { "radio" }).checked(on).disabled(s.answering.contains(&q.id))
-                .child(text(if multiple { if on { "☑" } else { "□" } } else if on { "◉" } else { "○" }).font(BASE).color(if on { t.accent } else { t.faint }))
-                .child(text(o.label.clone()).font(BASE).color(t.text).wrap().shrink())
-                .on_press(move |s: &mut State| {
-                    let e = s.picks.entry(key.clone()).or_default();
-                    if multiple { if let Some(i) = e.iter().position(|x| *x == oid) { e.remove(i); } else { e.push(oid.clone()); } }
-                    else { *e = vec![oid.clone()]; }
-                }));
-        }
-        let empty = rune::TextEdit::new("");
-        let draft = s.answers.get(&key).unwrap_or(&empty);
-        let edit_key = key.clone();
-        questions = questions.child(text(item.question.clone()).font(BASE_MED).color(t.text).wrap());
-        if item.multiple { questions = questions.child(text("Select all that apply").font(BASE).color(t.secondary)); }
-        questions = questions.child(opts)
-            .child(TextArea::new(draft).label(format!("{} Free-text answer", item.question)).placeholder("Add context, or type your own answer").auto_grow(1, 4).read_only(s.answering.contains(&q.id)).reveal_caret_on_focus(true)
-                .on_edit(move |s: &mut State| s.answers.entry(edit_key.clone()).or_insert_with(|| rune::TextEdit::new("")))
-                .build(k).key(format!("answer-{}-{}", q.id, item.id))
-                .on_focus_within_change(|s: &mut State, on, _| s.answer_focused = on));
-    }
-    let q2 = q.clone();
-    let ready = app::question_ready(s, q);
-    card.child(col().key(format!("question-scroll-{}", q.id)).w_full().max_h(320.0).scroll(ScrollSpec::default()).focusable(true).child(questions))
-        .child(row().child(Button::new("Answer").variant(ButtonVariant::Contrast).control_size(ControlSize::Small).disabled(!ready)
-        .on_press(move |s: &mut State| app::answer_question(s, &q2)).build(k).key(format!("submit-{}", q.id))
-        .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)))
+    let look = crate::ask_ui::Look { body: BASE, med: BASE_MED, note: META, mono: MONO, row_h: 24.0, phone: false };
+    crate::ask_ui::card(s, q, viewed, k, t, &look)
 }
 
 fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {

@@ -863,45 +863,8 @@ fn approval_card(a: &Approval, _k: &Kit, t: &Tokens) -> El {
 }
 
 fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> El {
-    let mut card = col().key(format!("question-{}", q.id)).w_full().gap(10.0).padding(12.0).radius(12.0).fill(t.panel).border(1.0, t.border);
-    card = card.child(text("Nexus asks").font(s_label()).color(t.text));
-    if q.session_id != viewed {
-        let title = s.model.sessions.get(&q.session_id).map(|x| x.title.as_str()).filter(|x| !x.is_empty()).unwrap_or("child");
-        card = card.child(text(format!("in child: {title}")).font(s_secondary()).color(t.secondary));
-    }
-    let mut questions = col().w_full().gap(10.0);
-    for item in &q.items {
-        let key = (q.id.clone(), item.id.clone());
-        let picked = s.picks.get(&key).cloned().unwrap_or_default();
-        let mut opts = col().w_full().gap(2.0);
-        for o in &item.options {
-            let on = picked.contains(&o.id);
-            let (key, oid, multiple) = (key.clone(), o.id.clone(), item.multiple);
-            opts = opts.child(row().key(format!("opt-{}-{}-{}", q.id, item.id, o.id)).w_full().min_h(TARGET).gap(12.0).center_y().px(10.0).py(6.0).radius(10.0)
-                .fill(if on { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover).role(if multiple { "checkbox" } else { "radio" }).checked(on).disabled(s.answering.contains(&q.id))
-                .child(text(if multiple { if on { "☑" } else { "□" } } else if on { "◉" } else { "○" }).font(s_body()).color(if on { t.accent } else { t.faint }))
-                .child(text(o.label.clone()).font(s_body()).color(t.text).wrap().shrink().min_w(0.0))
-                .on_press(move |s: &mut State| {
-                    let e = s.picks.entry(key.clone()).or_default();
-                    if multiple { if let Some(i) = e.iter().position(|x| *x == oid) { e.remove(i); } else { e.push(oid.clone()); } }
-                    else { *e = vec![oid.clone()]; }
-                }));
-        }
-        let empty = rune::TextEdit::new("");
-        let draft = s.answers.get(&key).unwrap_or(&empty);
-        let edit_key = key.clone();
-        questions = questions.child(text(item.question.clone()).font(s_label()).color(t.text).wrap());
-        if item.multiple { questions = questions.child(text("Select all that apply").font(s_secondary()).color(t.secondary)); }
-        questions = questions.child(opts)
-            .child(TextArea::new(draft).label(format!("{} Free-text answer", item.question)).placeholder("Add context, or type your own answer").auto_grow(1, 4).read_only(s.answering.contains(&q.id)).reveal_caret_on_focus(true)
-                .on_edit(move |s: &mut State| s.answers.entry(edit_key.clone()).or_insert_with(|| rune::TextEdit::new("")))
-                .build(k).key(format!("answer-{}-{}", q.id, item.id)).w_full());
-    }
-    let q2 = q.clone();
-    let ready = app::question_ready(s, q);
-    card.child(col().key(format!("question-scroll-{}", q.id)).w_full().max_h(320.0).scroll(ScrollSpec::default()).child(questions))
-        .child(row().w_full().child(pill(&format!("submit-{}", q.id), "Answer", if ready { t.text } else { t.raised }, if ready { t.canvas } else { t.muted }, 500.0)
-        .disabled(!ready).on_press(move |s: &mut State| app::answer_question(s, &q2))))
+    let look = crate::ask_ui::Look { body: s_body(), med: s_label(), note: s_note(), mono: sz(MONO, 14.0), row_h: TARGET, phone: true };
+    crate::ask_ui::card(s, q, viewed, k, t, &look)
 }
 
 fn send_choice(t: &Tokens) -> El {

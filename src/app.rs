@@ -11,7 +11,7 @@ use rune::{AppHandle, Key, KeyEvent, TextEdit, Tx};
 use serde_json::{Value, json};
 
 use crate::fmt;
-use crate::model::{Applied, Approval, Conn, Model, Question};
+use crate::model::{Applied, Approval, Conn, Model};
 use crate::net::{self, SyncMsg};
 
 pub use crate::ui::view;
@@ -207,9 +207,9 @@ pub struct State {
     pub ui_version: u64,
     /// Expand/collapse animation of activity groups: see `crate::group_motion`.
     pub groups: crate::group_motion::Groups,
-    /// Selected options and free-text drafts, keyed by request and question item.
-    pub picks: HashMap<(String, String), Vec<String>>,
-    pub answers: HashMap<(String, String), TextEdit>,
+    /// Question cards: each request's picks, free text and page (`crate::ask`).
+    pub asks: crate::ask::Asks,
+    /// Requests whose reply is in flight.
     pub answering: HashSet<String>,
     pub dark: Option<bool>,
     /// Effective dark-mode flag last observed by `ui::view` (used when `dark` is `None` / system).
@@ -453,8 +453,7 @@ impl State {
             toggled: HashSet::new(),
             ui_version: 0,
             groups: Default::default(),
-            picks: Default::default(),
-            answers: HashMap::new(),
+            asks: Default::default(),
             answering: HashSet::new(),
             dark: None,
             resolved_dark: std::cell::Cell::new(true),
@@ -680,6 +679,8 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if std::mem::take(&mut s.composer_focus_pending) && !s.is_phone() {
         tx.focus_when_shown("composer", true);
     }
+    // After the composer's own request: a question in view takes the keys instead.
+    crate::ask::sync(s, tx);
     let before = (s.alerts.toasts.len(), s.alerts.detail.is_some(), s.alerts.dismissed.len(), s.retry_detail.is_some());
     crate::alerts::flush_notice(s);
     s.alerts.expire(s.now, None);
@@ -1549,43 +1550,6 @@ pub fn reply_approval_note(s: &mut State, a: &Approval, note: &str) {
     });
 }
 
-/// The complete reply, preserving each question's own selections and free text.
-fn question_answers(q: &Question, picks: &HashMap<(String, String), Vec<String>>, drafts: &HashMap<(String, String), TextEdit>) -> Vec<Value> {
-    q.items.iter().map(|item| {
-        let sel = picks.get(&(q.id.clone(), item.id.clone())).cloned().unwrap_or_default();
-        let text = drafts.get(&(q.id.clone(), item.id.clone())).map(|d| d.text.trim()).filter(|s| !s.is_empty());
-        json!({"question_id": item.id, "selected": sel, "text": text})
-    }).collect()
-}
-
-pub fn question_ready(s: &State, q: &Question) -> bool {
-    !q.items.is_empty() && !s.answering.contains(&q.id) && q.items.iter().all(|item| {
-        let key = (q.id.clone(), item.id.clone());
-        s.picks.get(&key).is_some_and(|p| !p.is_empty()) || s.answers.get(&key).is_some_and(|d| !d.text.trim().is_empty())
-    })
-}
-
-pub fn answer_question(s: &mut State, q: &Question) {
-    if !question_ready(s, q) { return; }
-    let answers = question_answers(q, &s.picks, &s.answers);
-    let path = format!("/api/session/{}/question/{}", q.session_id, q.id);
-    let id = q.id.clone();
-    s.answering.insert(id.clone());
-    net::send_keyed(&s.handle, "POST", path, Some(json!({"answers": answers})), move |s: &mut State, r, _| {
-        s.answering.remove(&id);
-        match r {
-            Ok(_) => {
-                s.answers.retain(|(request, _), _| request != &id);
-                s.picks.retain(|(request, _), _| request != &id);
-                s.model.questions.remove(&id);
-                s.model.bump();
-                if s.notice.as_deref().is_some_and(|n| n.starts_with("Answer failed:")) { s.notice = None; }
-            }
-            Err(e) => s.notice = Some(format!("Answer failed: {e}")),
-        }
-    });
-}
-
 /// Ctrl+X arms the manifest's `leader` keys for three seconds (NSH's sequence), before text
 /// editing could take Ctrl+X as Cut. Esc or another key cancels it; the next leader key runs its
 /// command. It stays off overlays, Settings and a focused terminal, as NSH's arm does.
@@ -1716,6 +1680,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.centre == Centre::Settings { crate::settings::escape(s); return true; }
+        if crate::ask::escape(s, tx) { return true; }
         if crate::compose::cancel_dictation(s) { return true; }
         if s.model.selected().and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.parent_id.is_some())
             && !s.model.selected().is_some_and(|id| s.model.busy(id))
@@ -1789,7 +1754,6 @@ pub fn option_event(s: &mut State, right: bool, pressed: bool, alone: bool, infe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{QuestionItem, QuestionOption};
 
     #[test]
     fn pressing_a_project_without_sessions_opens_its_new_session_view() {
@@ -1872,28 +1836,8 @@ mod tests {
     }
 
     #[test]
-    fn approval_and_question_replies_build_the_wire_bodies() {
+    fn approval_replies_build_the_wire_bodies() {
         assert_eq!(approval_body("allow", None), json!({"reply": "allow"}));
         assert_eq!(approval_body("allow", Some("session")), json!({"reply": "allow", "scope": "session"}));
-
-        let q = Question {
-            id: "q1".into(),
-            session_id: "s1".into(),
-            call_id: String::new(),
-            items: vec![
-                QuestionItem { id: "colour".into(), question: "Colour?".into(), multiple: false,
-                    options: vec![QuestionOption { id: "red".into(), label: "Red".into() }] },
-                QuestionItem { id: "why".into(), question: "Why?".into(), multiple: true, options: vec![] },
-            ],
-        };
-        let mut picks = HashMap::new();
-        picks.insert(("q1".to_owned(), "colour".to_owned()), vec!["red".to_owned()]);
-        picks.insert(("q1".to_owned(), "why".to_owned()), vec!["a".to_owned(), "b".to_owned()]);
-        let mut drafts = HashMap::new();
-        drafts.insert(("q1".to_owned(), "why".to_owned()), TextEdit::new("because"));
-        let answers = question_answers(&q, &picks, &drafts);
-        assert_eq!(answers[0], json!({"question_id": "colour", "selected": ["red"], "text": null}));
-        assert_eq!(answers[1], json!({"question_id": "why", "selected": ["a", "b"], "text": "because"}));
-        assert_eq!(question_answers(&q, &HashMap::new(), &HashMap::new())[0]["selected"], json!([]));
     }
 }

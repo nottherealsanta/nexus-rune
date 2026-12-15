@@ -2,6 +2,8 @@
 //! (`nexus rune web`, wasm) and as a native macOS window (`nexus rune macos`).
 
 pub mod activity;
+pub mod ask;
+pub mod ask_ui;
 pub mod alerts;
 pub mod app;
 pub mod automations;

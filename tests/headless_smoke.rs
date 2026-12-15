@@ -505,6 +505,19 @@ fn ask_single_body(path: &str, d: &Deleted) -> Option<String> {
     } else { Some(response) }
 }
 
+fn ask_lone_body(path: &str, d: &Deleted) -> Option<String> {
+    let response = ask_body(path, d)?;
+    if path.split('?').next() == Some("/api/snapshot") {
+        let mut snap: serde_json::Value = serde_json::from_str(&response).unwrap();
+        if !snap["questions"].as_array().unwrap().is_empty() {
+            snap["questions"][0]["questions"] = serde_json::json!([
+                {"id":"features", "question":"Which one?", "multiple":false, "options":[{"id":"a", "label":"Alpha", "preview":"The first"},{"id":"b", "label":"Beta"}]}
+            ]);
+        }
+        Some(snap.to_string())
+    } else { Some(response) }
+}
+
 fn handoff_session(id: &str, title: &str, continued_from: Option<&str>) -> serde_json::Value {
     serde_json::json!({
         "id": id, "project_id": "p1", "title": title, "agent": "build", "model": "copilot/gpt-6-luna",
@@ -1970,27 +1983,32 @@ impl Run {
 
 #[test]
 fn ask_child_is_visible_in_parent_and_child_on_desktop_and_phone() {
-    for (name, size, session) in [("ask-parent", "1200x800", "s1"), ("ask-child", "1200x800", "s2"), ("ask-phone", "390x844", "s1")] {
+    for (name, size, session) in [("ask-parent", "1200x800", "s1"), ("ask-phone", "390x844", "s1"), ("ask-child", "1200x800", "s2")] {
         let r = run_client(name, size, Some(session), None, "3");
         assert!(r.keyed("question-q1"), "{name}: {:?}", r.texts());
         assert!(r.texts().contains(&"Which features?"));
         assert!(r.texts().contains(&"Alpha"));
-        assert!(r.keyed("answer-q1-reason"));
-        assert_eq!(r.texts().contains(&"in child: Child session"), session == "s1");
+        assert!(r.texts().iter().any(|t| t.contains("question 1 of 2")), "{name}: one question per page: {:?}", r.texts());
+        assert!(!r.texts().contains(&"Why?"), "{name}: the second question waits for its page");
+        assert!(r.keyed("answer-q1-features"), "{name}: the context line sits under the options");
+        assert_eq!(r.texts().contains(&"in child: Child session"), session == "s1", "{name}: {:?}", r.texts());
     }
 }
 
+/// Tick both options, Next, type the second answer, Review, Submit: the buttons beside the keys.
 const ASK_SCRIPT: &str = r#"[
  {"t":1.5,"type":"tap","key":"opt-q1-features-a"},
  {"t":1.8,"type":"tap","key":"opt-q1-features-b"},
- {"t":2.1,"type":"tap","key":"answer-q1-reason"},
- {"t":2.4,"type":"type","text":"because it works"},
- {"t":4.0,"type":"tap","key":"submit-q1"}
+ {"t":2.1,"type":"tap","key":"submit-q1"},
+ {"t":2.4,"type":"tap","key":"answer-q1-reason"},
+ {"t":2.7,"type":"type","text":"because it works"},
+ {"t":4.5,"type":"tap","key":"submit-q1"},
+ {"t":5.0,"type":"tap","key":"submit-q1"}
 ]"#;
 
 #[test]
 fn ask_child_answer_posts_every_item_to_child_and_clears_wait() {
-    let r = run_client("ask-post", "1200x800", Some("s1"), Some(ASK_SCRIPT), "5");
+    let r = run_client("ask-post", "1200x800", Some("s1"), Some(ASK_SCRIPT), "7");
     assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "{:?}", r.log);
     let body = r.log.iter().find_map(|l| l.strip_prefix("ASK_BODY ")).expect("answer body");
     let body: serde_json::Value = serde_json::from_str(body).unwrap();
@@ -2004,7 +2022,7 @@ fn ask_child_answer_posts_every_item_to_child_and_clears_wait() {
 
 #[test]
 fn ask_failure_keeps_the_question_and_draft() {
-    let r = run_client("ask-fail", "1200x800", Some("s1"), Some(ASK_SCRIPT), "5");
+    let r = run_client("ask-fail", "1200x800", Some("s1"), Some(ASK_SCRIPT), "7");
     assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "{:?}", r.log);
     assert!(r.keyed("question-q1"));
     assert!(r.texts().iter().any(|s| s.contains("Answer failed")), "{:?}", r.texts());
@@ -2013,26 +2031,30 @@ fn ask_failure_keeps_the_question_and_draft() {
 
 #[test]
 fn ask_incomplete_request_cannot_be_submitted() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"opt-q1-features-a"},{"t":2.0,"type":"tap","key":"submit-q1"}]"#;
-    let r = run_client("ask-incomplete", "1200x800", Some("s1"), Some(script), "3");
+    // The second question has no answer: Review shows what is missing instead of sending.
+    let script = r#"[{"t":1.5,"type":"tap","key":"opt-q1-features-a"},{"t":2.0,"type":"tap","key":"submit-q1"},{"t":2.5,"type":"tap","key":"submit-q1"}]"#;
+    let r = run_client("ask-incomplete", "1200x800", Some("s1"), Some(script), "3.5");
     assert!(!r.log.iter().any(|l| l.starts_with("POST /api/session/s2/question/")), "{:?}", r.log);
     assert!(r.keyed("question-q1"));
+    assert!(r.keyed("answer-q1-reason"), "stays on the unanswered page");
 }
 
 #[test]
 fn ask_child_can_also_answer_and_failure_can_be_retried() {
-    let r = run_client("ask-child-post", "1200x800", Some("s2"), Some(ASK_SCRIPT), "5");
+    let r = run_client("ask-child-post", "1200x800", Some("s2"), Some(ASK_SCRIPT), "7");
     assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "{:?}", r.log);
     assert!(!r.keyed("question-q1"));
 
     let retry = r#"[
      {"t":1.5,"type":"tap","key":"opt-q1-features-a"},
-     {"t":1.8,"type":"tap","key":"answer-q1-reason"},
-     {"t":2.1,"type":"type","text":"retry text"},
-     {"t":3.5,"type":"tap","key":"submit-q1"},
-     {"t":4.5,"type":"tap","key":"submit-q1"}
+     {"t":1.8,"type":"tap","key":"submit-q1"},
+     {"t":2.1,"type":"tap","key":"answer-q1-reason"},
+     {"t":2.4,"type":"type","text":"retry text"},
+     {"t":4.0,"type":"tap","key":"submit-q1"},
+     {"t":4.5,"type":"tap","key":"submit-q1"},
+     {"t":5.5,"type":"tap","key":"submit-q1"}
     ]"#;
-    let r = run_client("ask-fail-retry", "1200x800", Some("s1"), Some(retry), "5.5");
+    let r = run_client("ask-fail-retry", "1200x800", Some("s1"), Some(retry), "7.5");
     let bodies: Vec<_> = r.log.iter().filter(|l| l.starts_with("ASK_BODY ")).collect();
     assert_eq!(bodies.len(), 2, "{:?}", r.log);
     assert_eq!(bodies[0], bodies[1], "retry did not keep the answer");
@@ -2041,18 +2063,63 @@ fn ask_child_can_also_answer_and_failure_can_be_retried() {
 
 #[test]
 fn ask_phone_answers_child_question() {
-    let r = run_client("ask-phone-post", "390x844", Some("s1"), Some(ASK_SCRIPT), "5");
+    let r = run_client("ask-phone-post", "390x844", Some("s1"), Some(ASK_SCRIPT), "7");
     assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "{:?}", r.log);
     assert!(!r.keyed("question-q1"));
 }
 
 #[test]
-fn ask_single_select_replaces_the_previous_choice() {
-    let r = run_client("ask-single", "1200x800", Some("s1"), Some(ASK_SCRIPT), "5");
+fn ask_keys_drive_the_card_like_the_tui() {
+    // Down moves a single choice's highlight and picks it, Enter goes on; the second question has no
+    // options, so its field has the keys: type, Enter opens the review, Enter sends.
+    let script = r#"[
+     {"t":1.4,"type":"key","name":"Down"},
+     {"t":1.7,"type":"key","name":"Enter"},
+     {"t":2.0,"type":"type","text":"because it works"},
+     {"t":3.6,"type":"key","name":"Enter"},
+     {"t":4.0,"type":"key","name":"Enter"}
+    ]"#;
+    let r = run_client("ask-single-keys", "1200x800", Some("s1"), Some(script), "5.5");
     let body = r.log.iter().find_map(|l| l.strip_prefix("ASK_BODY ")).expect("answer body");
     let body: serde_json::Value = serde_json::from_str(body).unwrap();
-    assert_eq!(body["answers"][0]["selected"], serde_json::json!(["b"]));
-    assert_eq!(body["answers"][1]["text"], "because it works");
+    assert_eq!(body["answers"], serde_json::json!([
+        {"question_id":"features", "selected":["b"], "text":null},
+        {"question_id":"reason", "selected":[], "text":"because it works"}
+    ]));
+}
+
+#[test]
+fn ask_review_lists_every_answer_before_it_is_sent() {
+    let script = r#"[
+     {"t":1.4,"type":"key","name":" "},
+     {"t":1.7,"type":"key","name":"Enter"},
+     {"t":2.0,"type":"type","text":"since it is quick"},
+     {"t":3.6,"type":"key","name":"Enter"}
+    ]"#;
+    let r = run_client("ask-review", "1200x800", Some("s1"), Some(script), "4.8");
+    assert!(!r.log.iter().any(|l| l.starts_with("POST /api/session/s2/question/")), "the review sends nothing: {:?}", r.log);
+    let texts = r.texts();
+    assert!(texts.contains(&"1. Which features?") && texts.contains(&"2. Why?"), "{texts:?}");
+    assert!(texts.contains(&"Alpha") && texts.contains(&"since it is quick"), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("review")), "{texts:?}");
+    assert!(r.keyed("submit-q1") && r.keyed("prev-q1"));
+    assert!(!r.keyed("answer-q1-reason"), "the review has no context line");
+}
+
+#[test]
+fn ask_replaces_the_composer_while_it_waits() {
+    let r = run_client("ask-composer", "1200x800", Some("s1"), None, "3");
+    assert!(r.keyed("question-q1"));
+    assert!(!r.keyed("composer-card"), "the card's context line is the input");
+}
+
+#[test]
+fn ask_lone_question_sends_at_once_on_a_digit() {
+    let r = run_client_at("ask-lone", "1200x800", Some("s1"), Some(r#"[{"t":1.4,"type":"key","name":"2"}]"#), "3", fake_core(ask_lone_body));
+    let body = r.log.iter().find_map(|l| l.strip_prefix("ASK_BODY ")).expect("answer body");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["answers"], serde_json::json!([{"question_id":"features", "selected":["b"], "text":null}]));
+    assert_eq!(r.log.iter().filter(|l| l.starts_with("ASK_BODY ")).count(), 1);
 }
 
 #[test]
@@ -2065,7 +2132,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
     std::fs::write(&script, ASK_SCRIPT).unwrap();
     let run = |with_script: bool| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexus-rune"));
-        cmd.args(["--realtime", "--at", if with_script { "5" } else { "2" }, "--size", "1200x800", "--tree"]).arg(&tree)
+        cmd.args(["--realtime", "--at", if with_script { "7" } else { "2" }, "--size", "1200x800", "--tree"]).arg(&tree)
             .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1");
         if with_script { cmd.arg("--script").arg(&script); }
         let out = cmd.output().unwrap();
@@ -2395,10 +2462,12 @@ fn interrupt_restores_the_pending_queue_into_the_draft() {
 
 #[test]
 fn a_question_in_view_blocks_the_prompt_send() {
-    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"should not send"},{"t":2.5,"type":"key","name":"Enter"}]"#;
-    let r = run_client("ask-lock", "1200x800", Some("s1"), Some(script), "3.5");
+    // The card replaces the composer: typed text goes into its answer, and Enter answers, not sends.
+    let script = r#"[{"t":1.5,"type":"type","text":"should not send"},{"t":3.0,"type":"key","name":"Enter"}]"#;
+    let r = run_client("ask-lock", "1200x800", Some("s1"), Some(script), "4");
     assert!(!r.log.iter().any(|l| l.starts_with("PROMPT_BODY ")), "a prompt was sent past the question: {:?}", r.log);
-    assert!(r.texts().iter().any(|t| t.contains("Answer the question above")), "{:?}", r.texts());
+    assert!(!r.keyed("composer-card"), "no composer beside the question");
+    assert!(r.keyed("question-q1"));
 }
 
 #[test]
@@ -3050,8 +3119,8 @@ fn waiting_next_previous_and_submit_answers_follow_the_manifest() {
         Some(r#"[{"t":1.4,"type":"key","name":"PageDown"},{"t":2.0,"type":"key","name":"PageUp"}]"#), "2.8");
     assert!(r.keyed("question-q1") && r.keyed("approval-perm1"), "PageUp/Down stay with the waiting card");
 
-    let script = r#"[{"t":1.3,"type":"tap","key":"opt-q1-features-a"},{"t":1.7,"type":"tap","key":"answer-q1-reason"},{"t":2.0,"type":"type","text":"because"},{"t":2.6,"type":"key","name":"Enter","cmd":true}]"#;
-    let r = run_client("ask-key-submit", "1200x800", Some("s1"), Some(script), "3.6");
+    let script = r#"[{"t":1.3,"type":"tap","key":"opt-q1-features-a"},{"t":1.5,"type":"tap","key":"submit-q1"},{"t":1.7,"type":"tap","key":"answer-q1-reason"},{"t":2.0,"type":"type","text":"because"},{"t":3.2,"type":"key","name":"Enter","cmd":true}]"#;
+    let r = run_client("ask-key-submit", "1200x800", Some("s1"), Some(script), "4.5");
     assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "⌘Enter submits the answers: {:?}", r.log);
     assert!(!r.keyed("question-q1"));
 }
