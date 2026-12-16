@@ -188,9 +188,25 @@ pub fn prose(dark: bool) -> &'static MarkdownStyle {
 }
 
 /// Mermaid diagrams sit directly on the timeline: the kit draws each on a bordered card, so the card's
-/// outline is removed (the fill and the diagram's own chart axes are unchanged).
-pub fn flat_diagrams(md: Markdown) -> Markdown {
-    md.diagram_frame(|card, _| card.border(0.0, rune::Color::TRANSPARENT)).diagram_frame_key("flat-diagram")
+/// outline is removed (the fill and the diagram's own chart axes are unchanged). A header row above each
+/// names it and carries `Full screen`, which opens it in a zoomable dialog (`diagram_view`).
+pub fn flat_diagrams(md: Markdown, dark: bool) -> Markdown {
+    let t = tokens(dark);
+    md.diagram_frame(move |card, d| {
+        let source = d.source.to_owned();
+        let card = card.border(0.0, rune::Color::TRANSPARENT);
+        let mut head = rune::row().w_full().h(24.0).gap(6.0).center_y()
+            .child(rune::text("mermaid").font(crate::ui::META).color(t.muted).grow(1.0));
+        if !d.open {
+            head = head.child(rune::el().key("diagram-full-screen").h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover)
+                .role("button").label("Full screen")
+                .child(rune::icon(&crate::icons::MAXIMIZE, 12.0).color(t.muted))
+                .child(rune::text("Full screen").font(crate::ui::META).color(t.secondary))
+                .on_press(move |s: &mut crate::app::State| crate::diagram_view::open(s, &source, dark)));
+        }
+        rune::col().key(format!("diagram-{}", d.index)).w_full().my(4.0).gap(2.0).child(head).child(card)
+    })
+    .diagram_frame_key(("flat-diagram", dark))
 }
 
 /// Rail collision colours, in assignment order.

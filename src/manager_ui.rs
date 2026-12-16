@@ -137,7 +137,7 @@ fn question(card: &Value, t: &Tokens) -> El {
 }
 
 fn markdown(s: &State, md: String, k: &Kit) -> El {
-    crate::theme::flat_diagrams(Markdown::new(md)).style(crate::theme::prose(s.dark.unwrap_or(true)).clone()).selectable(true).wrap_code(true).build(k).w_full()
+    crate::theme::flat_diagrams(Markdown::new(md), s.dark.unwrap_or(true)).style(crate::theme::prose(s.dark.unwrap_or(true)).clone()).selectable(true).wrap_code(true).build(k).w_full()
 }
 
 fn card_body(s: &State, card: &Value, k: &Kit, t: &Tokens) -> El {

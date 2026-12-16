@@ -34,6 +34,7 @@ icons! {
     LAYERS = "layers",
     LOCK = "lock",
     MANAGER = "manager",
+    MAXIMIZE = "maximize",
     MIC = "mic",
     MOON = "moon",
     MORE = "more",

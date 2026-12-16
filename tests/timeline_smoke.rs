@@ -376,6 +376,19 @@ fn mermaid_diagram_has_no_card_border() {
 }
 
 #[test]
+fn mermaid_full_screen_button_opens_a_zoomable_dialog() {
+    let before = run_client("mermaid-full-before", "mermaid", "1280x800", None, "2.0", None);
+    let [x, y, w, h] = before.rect("diagram-full-screen");
+    assert!(!before.keyed("diagram-canvas"), "the dialog starts closed");
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let script = format!(r#"[{{"t":1.5,"type":"move","x":{cx},"y":{cy}}},{{"t":1.6,"type":"down","x":{cx},"y":{cy}}},{{"t":1.7,"type":"up","x":{cx},"y":{cy}}}]"#);
+    let snap = snap_dir().join("mermaid-full-screen.png");
+    let after = run_client("mermaid-full-after", "mermaid", "1280x800", Some(&script), "2.5", Some(&snap));
+    assert!(after.keyed("diagram-canvas"), "the full-screen dialog is missing: {:?}", after.texts());
+    for key in ["diagram-zoom-in", "diagram-zoom-out", "diagram-fit"] { assert!(after.keyed(key), "{key}"); }
+}
+
+#[test]
 fn compact_subagent_notice_icon_is_centred_on_its_label() {
     let snap = snap_dir().join("subagent-icon-alignment-light.png");
     let r = run_client("icon-centre", "child-icons-light", "1200x800", None, "2", Some(&snap));

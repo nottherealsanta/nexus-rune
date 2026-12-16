@@ -295,6 +295,8 @@ pub struct State {
     /// Decodes image attachments for the composer's previews (installed in `AppSpec::setup`).
     pub image_cache: Option<rune::ImageCache>,
     pub timeline_images: crate::timeline_images::Images,
+    /// The Mermaid diagram open full screen, with its zoom.
+    pub diagram_view: crate::diagram_view::DiagramView,
     /// Markdown images in timeline text (`![alt](src)`), loaded per session and source.
     pub markdown_images: crate::timeline_images::MarkdownImages,
     /// Folded turns of the open session (`turn:<n>`).
@@ -523,6 +525,7 @@ impl State {
             history_search: None,
             image_cache: None,
             timeline_images: Default::default(),
+            diagram_view: Default::default(),
             markdown_images: Default::default(),
             folded: HashSet::new(),
             turn_cursor: HashMap::new(),
