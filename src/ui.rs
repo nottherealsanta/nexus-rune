@@ -300,14 +300,28 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
                 .child(text(word).font(BASE).color(c).help(detail)));
         }
     }
-    // Wake listener status, then Recorder → Notifications → Manager, then the right sidebar toggle
-    // (navigation.header.order).
-    if let Some(header) = crate::wake::header(s) {
-        let label = match header {
-            crate::wake::Header::Listening => crate::commands::ui_text("wake.header.listening", &[]),
-            crate::wake::Header::Elsewhere => crate::commands::ui_text("wake.header.elsewhere", &[]),
+    // Wake listener toggle: always on native macOS desktop, before Recorder → Notifications →
+    // Manager, then the right sidebar toggle (navigation.header.order).
+    if crate::wake::AVAILABLE && !s.is_phone() {
+        let header = crate::wake::header(s);
+        let label = header.label();
+        let (color, dot) = match header {
+            crate::wake::Header::Off => (t.muted, false),
+            crate::wake::Header::Listening => (t.info, false),
+            crate::wake::Header::Elsewhere => (t.muted, true),
+            crate::wake::Header::Error => (t.error, false),
         };
-        right = right.child(text(label).font(BASE).color(t.info).key("wake-status"));
+        let mut icon = el().size(16.0, 16.0).child(glyph(&ic::MANAGER, 16.0, color).key("wake-status-icon"));
+        if dot {
+            icon = icon.child(el().key("wake-status-dot").absolute(11.0, 1.0).size(5.0, 5.0).radius(2.5).fill(t.info).a11y_hidden());
+        }
+        let button = el().key("wake-status").size(32.0, 32.0).radius(3.0).center()
+            .role("button").checked(s.wake.settings.enabled())
+            .label(label.clone()).help(label)
+            .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
+            .hover_fill(t.hover).child(icon)
+            .on_press(|s: &mut State| crate::wake::set_enabled(s, !s.wake.settings.enabled()));
+        right = right.child(button);
     }
     let text_button = |key: &'static str, label: String, color: rune::Color, cmd: &'static str| {
         el().key(key).h(28.0).px(8.0).radius(3.0).center().hover_fill(t.hover).role("button").label(label.clone())

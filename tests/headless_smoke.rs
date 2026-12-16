@@ -1107,6 +1107,22 @@ fn wake_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// Another client holds the wake listener; this client only reads the public state.
+fn wake_elsewhere_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/wake/listener") => Some(r#"{"holder_client_id":"tui","since":1.0}"#.into()),
+        _ => wake_body(path, d),
+    }
+}
+
+/// Wake listener acquire fails with a Core error for the header's error state.
+fn wake_error_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/wake/listener") => Some("wake-500".into()),
+        _ => wake_body(path, d),
+    }
+}
+
 /// Settings' Tools section with the Core-owned phone app on and running.
 fn pwa_settings_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -1623,7 +1639,13 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
         let _ = write!(stream, "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", err.len(), err);
         return;
     }
-    match serve(path, &deleted) {
+    let served = serve(path, &deleted);
+    if served.as_deref() == Some("wake-500") {
+        let body = r#"{"error":"the wake listener failed","code":"wake_failed"}"#;
+        let _ = write!(stream, "HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+        return;
+    }
+    match served {
         Some(json) => {
             let _ = write!(
                 stream,
@@ -2169,7 +2191,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
     /* let (url, log) = fake_core(if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body }); */
-    let (url, log) = fake_core(if name.starts_with("wake-") { wake_body } else if name.starts_with("automation-approval-") { automation_approval_body } else if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core(if name.starts_with("wake-elsewhere-") { wake_elsewhere_body } else if name.starts_with("wake-error-") { wake_error_body } else if name.starts_with("wake-") { wake_body } else if name.starts_with("automation-approval-") { automation_approval_body } else if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-pipeline-end") { manager_pipeline_end_body } else if name.starts_with("manager-pipeline-empty") { manager_pipeline_empty_body } else if name.starts_with("manager-pipeline") { manager_pipeline_say_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     run_client_at(name, size, session, script, at, (url, log))
 }
 
@@ -2212,6 +2234,9 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
     }
     if name.starts_with("wake-") {
         cmd.env("NEXUS_RUNE_WAKE_TEST", "1");
+        if name.starts_with("wake-elsewhere-") {
+            std::fs::write(dir.join("rune-prefs.json"), r#"{"wake":true}"#).unwrap();
+        }
     }
     // `rail-no-*` runs have the message rail turned off in the client preferences.
     if name.starts_with("rail-no-") {
@@ -4132,15 +4157,77 @@ fn wake_toggle_in_settings_acquires_without_a_focus_event() {
     assert!(r.log.iter().any(|l| l == "POST /api/wake/listener"), "turning wake on from Settings did not acquire the listener: {:?}", r.log);
 }
 
+fn wakes_header(r: &Run) -> &serde_json::Value {
+    el_with_key(r, "wake-status").unwrap_or_else(|| panic!("wake header toggle missing: {:?}", r.texts()))
+}
+
+fn has_hex(value: &serde_json::Value, key: &str, hex: &str) -> bool {
+    value[key].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(hex)))
+}
+
 #[test]
-fn wake_header_shows_listening_and_acquires_the_lease() {
+fn wake_header_off_state_uses_the_settings_label_and_muted_icon() {
+    let r = run_client("wake-header-off-light", "1440x900", Some("s1"), None, "2.0");
+    let header = wakes_header(&r);
+    assert_eq!(header["role"], "button");
+    assert_eq!(header["label"], "Listen for wake word");
+    assert_eq!(header["help"], "Listen for wake word");
+    assert!(!r.keyed("wake-status-dot"), "the off icon has no dot");
+    let icon = el_with_key(&r, "wake-status-icon").expect("wake header icon");
+    assert!(has_hex(icon, "color", "#5c636a"), "off icon is muted: {icon:?}");
+    assert!(!r.texts().iter().any(|t| t == &"Listening"), "the old text header is still drawn");
+}
+
+#[test]
+fn wake_header_listening_state_uses_info_icon_and_acquires() {
     let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"dictation"},{"t":3.0,"type":"tap","key":"dictation.wake-switch"},{"t":3.6,"type":"tap","key":"settings-back"}]"#;
     let r = run_client("wake-header-light", "1440x900", Some("s1"), Some(script), "4.4");
-    assert!(r.keyed("wake-status"), "the wake header status is missing: {:?}; log={:?}; stderr={}", r.texts(), r.log, r.stderr);
-    assert!(r.texts().iter().any(|x| *x == "Listening"), "the header does not say Listening: {:?}", r.texts());
+    let header = wakes_header(&r);
+    assert_eq!(header["role"], "button");
+    assert_eq!(header["label"], "Listening");
+    assert_eq!(header["help"], "Listening");
+    assert!(!r.keyed("wake-status-dot"), "listening locally has no elsewhere dot");
+    let icon = el_with_key(&r, "wake-status-icon").expect("wake header icon");
+    assert!(has_hex(icon, "color", "#2a5fc4"), "listening icon uses status.info: {icon:?}");
     assert!(r.log.iter().any(|l| l == "GET /api/wake/listener"), "listener state was not read: {:?}", r.log);
     assert!(r.log.iter().any(|l| l == "GET /api/voice/playback"), "playback state was not read: {:?}", r.log);
     assert!(r.log.iter().any(|l| l == "POST /api/wake/listener"), "the listener lease was not acquired: {:?}", r.log);
+}
+
+#[test]
+fn wake_header_elsewhere_state_is_muted_with_a_dot() {
+    let r = run_client("wake-elsewhere-light", "1440x900", Some("s1"), None, "2.2");
+    let header = wakes_header(&r);
+    assert_eq!(header["label"], "Listening elsewhere");
+    assert_eq!(header["help"], "Listening elsewhere");
+    let icon = el_with_key(&r, "wake-status-icon").expect("wake header icon");
+    assert!(has_hex(icon, "color", "#5c636a"), "elsewhere icon is muted: {icon:?}");
+    let dot = el_with_key(&r, "wake-status-dot").expect("elsewhere dot");
+    assert!(has_hex(dot, "fill", "#2a5fc4"), "elsewhere dot uses status.info: {dot:?}");
+}
+
+#[test]
+fn wake_header_error_state_uses_the_error_colour() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"wake-status"}]"#;
+    let r = run_client("wake-error-light", "1440x900", Some("s1"), Some(script), "2.8");
+    let header = wakes_header(&r);
+    assert_eq!(header["label"], "Listening");
+    assert!(!r.keyed("wake-status-dot"));
+    let icon = el_with_key(&r, "wake-status-icon").expect("wake header icon");
+    assert!(has_hex(icon, "color", "#c0283f"), "failed listener uses status.error: {icon:?}");
+    assert!(r.texts().iter().any(|t| t.contains("Wake word:")), "the failure notice is missing: {:?}", r.texts());
+}
+
+#[test]
+fn wake_header_click_toggles_the_setting_and_acquires_then_releases() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"wake-status"},{"t":2.5,"type":"tap","key":"wake-status"}]"#;
+    let r = run_client("wake-header-click-light", "1440x900", Some("s1"), Some(script), "3.2");
+    let acquire = r.log.iter().position(|l| l == "POST /api/wake/listener");
+    let release = r.log.iter().position(|l| l == "POST /api/wake/listener/release");
+    assert!(acquire.is_some(), "the first click did not acquire: {:?}", r.log);
+    assert!(release.is_some(), "the second click did not release: {:?}", r.log);
+    assert!(acquire < release, "release must follow acquire: {:?}", r.log);
+    assert_eq!(wakes_header(&r)["label"], "Listen for wake word", "the setting toggled back off");
 }
 
 #[test]

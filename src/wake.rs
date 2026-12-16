@@ -102,17 +102,32 @@ pub struct Lease {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Header {
+    Off,
     Listening,
     Elsewhere,
+    Error,
 }
 
 impl Header {
-    pub fn text(self) -> String {
+    pub fn label(self) -> String {
         match self {
-            Self::Listening => crate::commands::ui_text("wake.header.listening", &[]),
+            Self::Off => settings_row_label(),
+            Self::Listening | Self::Error => crate::commands::ui_text("wake.header.listening", &[]),
             Self::Elsewhere => crate::commands::ui_text("wake.header.elsewhere", &[]),
         }
     }
+}
+
+fn settings_row_label() -> String {
+    crate::commands::manifest()["settings"]["section"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|section| section["row"].as_array().into_iter().flatten())
+        .find(|row| row["id"] == "dictation.wake")
+        .and_then(|row| row["label"].as_str())
+        .unwrap_or("Listen for wake word")
+        .to_owned()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,6 +190,7 @@ pub struct Wake {
     pub local_playing: bool,
     playback_reported: Option<(String, String, bool)>,
     pub error: Option<String>,
+    failed: bool,
     actions: Vec<Action>,
     listener_started: bool,
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
@@ -206,6 +222,7 @@ impl Wake {
         if self.lease.is_some() || self.acquiring.is_some() {
             return;
         }
+        self.failed = false;
         self.next_generation += 1;
         let generation = self.next_generation;
         self.acquiring = Some(generation);
@@ -242,6 +259,7 @@ impl Wake {
 
     pub fn fail(&mut self, message: String) {
         self.error = Some(message);
+        self.failed = true;
         self.stop_listening(true);
     }
 
@@ -249,6 +267,7 @@ impl Wake {
         let was = self.settings.enabled();
         self.settings.enabled = Some(on);
         self.error = None;
+        self.failed = false;
         if !on {
             self.stop_listening(true);
         } else {
@@ -276,6 +295,7 @@ impl Wake {
         self.focused = focused;
         if focused && self.settings.enabled() && self.connected {
             self.error = None;
+            self.failed = false;
             self.begin_acquire();
         }
     }
@@ -385,6 +405,7 @@ impl Wake {
                     generation,
                 });
                 self.error = None;
+                self.failed = false;
                 if !self.client_id.is_empty() {
                     self.holder = Some(self.client_id.clone());
                 }
@@ -392,7 +413,10 @@ impl Wake {
                 self.queue(Action::StartListener { generation, token });
             }
             Ok(_) => self.fail("Wake word: Core did not return a wake listener token".into()),
-            Err(e) if e.status == Some(409) => self.stop_listening(false),
+            Err(e) if e.status == Some(409) => {
+                self.failed = false;
+                self.stop_listening(false);
+            }
             Err(e) => self.fail(format!("Wake word: {}", e.message)),
         }
     }
@@ -436,7 +460,10 @@ impl Wake {
                     self.holder_since = since;
                 }
             }
-            Err(e) if e.status == Some(409) => self.stop_listening(false),
+            Err(e) if e.status == Some(409) => {
+                self.failed = false;
+                self.stop_listening(false);
+            }
             Err(e) => self.fail(format!("Wake word: {}", e.message)),
         }
     }
@@ -541,12 +568,15 @@ impl Wake {
         self.report_local_playback();
     }
 
-    pub fn header(&self) -> Option<Header> {
+    pub fn header(&self) -> Header {
         if !self.settings.enabled() {
-            return None;
+            return Header::Off;
+        }
+        if self.failed {
+            return Header::Error;
         }
         if self.connected && (self.lease.is_some() || self.listener_started) {
-            return Some(Header::Listening);
+            return Header::Listening;
         }
         if self.connected
             && self
@@ -554,9 +584,9 @@ impl Wake {
                 .as_deref()
                 .is_some_and(|h| !self.client_id.is_empty() && h != self.client_id)
         {
-            return Some(Header::Elsewhere);
+            return Header::Elsewhere;
         }
-        None
+        Header::Off
     }
 
     pub fn shutdown(&mut self) -> Option<String> {
@@ -939,7 +969,7 @@ pub fn on_local_speaking(s: &mut State, playing: bool) {
     drain(s);
 }
 
-pub fn header(s: &State) -> Option<Header> {
+pub fn header(s: &State) -> Header {
     s.wake.header()
 }
 
@@ -1030,14 +1060,16 @@ mod tests {
                 token: "tok1".into()
             }]
         );
-        assert_eq!(wake.header(), Some(Header::Listening));
+        assert_eq!(wake.header(), Header::Listening);
+        assert_eq!(wake.header().label(), "Listening");
 
         let mut off = connected_wake(false);
         live(&mut off);
         off.take_actions();
         off.focus(true);
         assert!(off.take_actions().is_empty(), "wake off must not acquire");
-        assert_eq!(off.header(), None);
+        assert_eq!(off.header(), Header::Off);
+        assert_eq!(off.header().label(), "Listen for wake word");
     }
 
     #[test]
@@ -1059,7 +1091,7 @@ mod tests {
             ]
         );
         assert!(wake.lease.is_none());
-        assert_eq!(wake.header(), None);
+        assert_eq!(wake.header(), Header::Off);
         assert!(
             wake.settings.enabled == Some(false),
             "the setting stays off"
@@ -1094,7 +1126,7 @@ mod tests {
         assert_eq!(wake.take_actions(), vec![Action::StopListener]);
         assert!(wake.lease.is_none());
         assert_eq!(wake.error, None);
-        assert_eq!(wake.header(), None);
+        assert_eq!(wake.header(), Header::Off);
 
         wake.focus(true);
         wake.take_actions();
@@ -1135,6 +1167,7 @@ mod tests {
             "the setting stays on so the user can retry"
         );
         assert!(wake.lease.is_none());
+        assert_eq!(wake.header(), Header::Error);
     }
 
     #[test]
@@ -1150,8 +1183,8 @@ mod tests {
         );
         assert_eq!(wake.take_actions(), vec![Action::StopListener]);
         assert!(wake.lease.is_none());
-        assert_eq!(wake.header(), Some(Header::Elsewhere));
-        assert_eq!(wake.header().unwrap().text(), "Listening elsewhere");
+        assert_eq!(wake.header(), Header::Elsewhere);
+        assert_eq!(wake.header().label(), "Listening elsewhere");
         assert!(!wake.want_hold);
     }
 
