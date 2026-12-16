@@ -177,9 +177,13 @@ pub fn wrap_tile(
         .radius(k.radius.lg)
         .role("group")
         .label(format!("{name} project details"))
-        .child(text(name.to_owned()).font(BASE_MED).color(t.text))
-        .child(text(card_path(path, &s.home, PATH_MAX_CHARS)).key(format!("rail-popup-{pid}-path")).font(BASE).color(t.muted));
-    for (i, line) in count_lines(counts) {
+        .child(text(name.to_owned()).font(BASE_MED).color(t.text));
+    // The General entry is a tooltip: no directory, no counts.
+    let general = pid == crate::ui::GENERAL_RAIL;
+    if !general {
+        card = card.child(text(card_path(path, &s.home, PATH_MAX_CHARS)).key(format!("rail-popup-{pid}-path")).font(BASE).color(t.muted));
+    }
+    for (i, line) in count_lines(counts).into_iter().filter(|_| !general) {
         let color = [t.violet, t.info, t.success, t.text][i];
         card = card.child(text(line).key(format!("rail-popup-{pid}-{}", COUNT_LABELS[i])).font(BASE).color(color));
     }

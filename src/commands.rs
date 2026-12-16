@@ -167,12 +167,12 @@ fn term(s: &State, t: &str) -> bool {
         "dialog.open" => s.confirm.is_some() || s.alerts.detail.is_some() || s.retry_detail.is_some(),
         "view.settings" => s.centre == Centre::Settings,
         "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.learn.is_some() || s.btw.is_some() || s.automations.open || s.scheduled.open,
-        "project.current" | "project.passive" | "project.inactive" => s.project.as_ref().and_then(|p| m.projects.get(p))
+        "project.current" | "project.passive" | "project.inactive" => !s.general && s.project.as_ref().and_then(|p| m.projects.get(p))
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
         "layout.tab_active" => s.layout.focused().active.is_some(),
         "layout.split_multiple" => s.layout.groups.len() > 1,
-        "project.can_move_up" => s.project.as_ref().is_some_and(|p| m.ordered_projects().first().is_some_and(|f| &f.id != p)),
-        "project.can_move_down" => s.project.as_ref().is_some_and(|p| m.ordered_projects().last().is_some_and(|f| &f.id != p)),
+        "project.can_move_up" => !s.general && s.project.as_ref().is_some_and(|p| m.ordered_projects().first().is_some_and(|f| &f.id != p)),
+        "project.can_move_down" => !s.general && s.project.as_ref().is_some_and(|p| m.ordered_projects().last().is_some_and(|f| &f.id != p)),
         "layout.has_left" => s.layout.has_neighbour(crate::layout::Dir::Left),
         "layout.has_right" => s.layout.has_neighbour(crate::layout::Dir::Right),
         "layout.has_up" => s.layout.has_neighbour(crate::layout::Dir::Up),
@@ -527,11 +527,11 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "git.open_diff" => if let Some(path) = s.git.selected.clone() {
             crate::layout::open(s, crate::layout::Tab::Diff(path, s.git.worktree.clone()));
         },
-        "project.status.current" | "project.status.passive" | "project.status.inactive" => if let Some(p) = s.project.clone() {
+        "project.status.current" | "project.status.passive" | "project.status.inactive" => if let Some(p) = s.project.clone().filter(|_| !s.general) {
             let status = id.rsplit('.').next().unwrap_or("current");
             net::send(&s.handle, "PATCH", format!("/api/project/{p}"), Some(json!({"status": status})), report);
         },
-        "project.move_up" | "project.move_down" => if let Some(p) = s.project.clone() {
+        "project.move_up" | "project.move_down" => if let Some(p) = s.project.clone().filter(|_| !s.general) {
             let ids: Vec<String> = s.model.ordered_projects().iter().map(|x| x.id.clone()).collect();
             if let Some(i) = ids.iter().position(|x| *x == p) {
                 let body = if id == "project.move_up" { i.checked_sub(1).map(|j| json!({"before": ids[j]})) } else { ids.get(i + 1).map(|n| json!({"after": n})) };
@@ -553,7 +553,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "voice.remove_tts" => crate::voice::ask_remove(s, "tts"),
         "project.add" => add_project(s),
         "project.overview" => crate::projects_overview::open(s),
-        "project.remove" => if let Some(p) = s.project.clone() {
+        "project.remove" => if let Some(p) = s.project.clone().filter(|_| !s.general) {
             let name = s.model.projects.get(&p).map(|x| x.name.clone()).unwrap_or_default();
             s.confirm = Some(Confirm::new("Remove project", format!("Remove “{name}” from Nexus? Its sessions stay on disk; the folder is not deleted."),
                 "Remove", ConfirmRun::RemoveProject(p)));

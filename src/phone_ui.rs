@@ -151,10 +151,10 @@ fn title_row(title: &str, top: f32, t: &Tokens, trailing: Option<El>) -> El {
 fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     let m = &s.model;
     let add = icon_target(&ic::PLUS, "New session", 22.0, t).key("new").on_press_tx(|s: &mut State, tx: &mut Tx| phone::new_session(s, tx));
-    let proj_name = if s.phone.all_projects { "All projects".to_owned() } else {
+    let proj_name = if s.general { "General".to_owned() } else if s.phone.all_projects { "All projects".to_owned() } else {
         s.project.as_ref().and_then(|p| m.projects.get(p)).map_or("Projects".to_owned(), |p| p.name.clone())
     };
-    let dot = if s.phone.all_projects { t.faint } else { s.project.as_deref().map_or(t.faint, |p| project_dot(t, p)) };
+    let dot = if s.general || s.phone.all_projects { t.faint } else { s.project.as_deref().map_or(t.faint, |p| project_dot(t, p)) };
     let chip = row().key("project").h(36.0).px(8.0).gap(8.0).center_y().radius(6.0).hover_fill(t.hover).role("button")
         .label(format!("Project: {proj_name}. Switch project"))
         .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
@@ -168,20 +168,22 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     let mut head = col().w_full().px(16.0).gap(8.0).child(row().w_full().child(chip)).child(search);
     if s.phone.project_menu {
         let mut menu = col().key("project-menu").w_full().radius(10.0).fill(t.panel).border(1.0, t.border).py(4.0);
-        let mut opt = |key: String, label: String, on: bool, all: bool, pid: Option<String>| {
+        let mut opt = |key: String, label: String, on: bool, all: bool, general: bool, pid: Option<String>| {
             menu = std::mem::replace(&mut menu, col()).child(row().key(key).w_full().min_h(TARGET).px(14.0).gap(10.0).center_y().role("button").label(label.clone())
                 .child(text(if on { "✓" } else { " " }).font(s_body()).color(t.accent).w(16.0))
                 .child(text(label).font(s_body()).color(t.text).truncate().shrink().min_w(0.0))
                 .hover_fill(t.hover)
                 .on_press(move |s: &mut State| {
-                    s.phone.all_projects = all;
+                    s.general = general;
+                    if !general { s.phone.all_projects = all; }
                     if let Some(p) = &pid { s.project = Some(p.clone()); }
                     s.phone.project_menu = false;
                 }));
         };
-        opt("all".into(), "All projects".into(), s.phone.all_projects, true, None);
+        opt("general".into(), "◆ General".into(), s.general, false, true, None);
+        opt("all".into(), "All projects".into(), !s.general && s.phone.all_projects, true, false, None);
         for p in m.ordered_projects() {
-            opt(p.id.clone(), p.name.clone(), !s.phone.all_projects && s.project.as_deref() == Some(p.id.as_str()), false, Some(p.id.clone()));
+            opt(p.id.clone(), p.name.clone(), !s.general && !s.phone.all_projects && s.project.as_deref() == Some(p.id.as_str()), false, false, Some(p.id.clone()));
         }
         head = head.child(menu);
     }
@@ -189,7 +191,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     let groups = phone::sections(ids, |id| m.attention(id), |id| m.busy(id));
     let mut list = col().w_full().pb(16.0);
     if groups.is_empty() {
-        let (title, body) = if m.projects.is_empty() { ("No projects yet", "Add a project on a computer, then it shows here.") }
+        let (title, body) = if s.general { ("No Manager sessions yet", "") } else if m.projects.is_empty() { ("No projects yet", "Add a project on a computer, then it shows here.") }
             else if !s.phone.query.text.trim().is_empty() { ("No matching sessions", "Try another search.") }
             else { ("No sessions yet", "Start one with the + button.") };
         list = list.child(col().key("empty").w_full().pt(64.0).px(24.0).gap(6.0).items_center()
@@ -804,6 +806,10 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
     if s.phone.send_choice { c = c.child(send_choice(t)); }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p); }
+    if id.as_deref().is_some_and(|id| m.is_manager(id)) {
+        return c.child(row().key("manager-note").w_full().min_h(TARGET).px(4.0).center_y().label(crate::compose::MANAGER_NOTE)
+            .child(text(crate::compose::MANAGER_NOTE).font(s_secondary()).color(t.muted)));
+    }
     // As on desktop, popups hang off a zero-height anchor on the composer's top edge and are clipped
     // there, so opening, filtering or closing one never moves the conversation (see `completion_overlay`).
     let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());

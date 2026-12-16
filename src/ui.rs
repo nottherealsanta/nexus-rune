@@ -394,18 +394,52 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
 
 // ------------------------------------------------------------------------------------- project rail
 
+/// The diamond General tile pinned first in the rail: not a project, never draggable or reorderable.
+fn general_tile(s: &State, k: &Kit, t: &Tokens) -> El {
+    let current = s.general;
+    let keyed = s.project_rail_focused && s.focused_rail_project.as_deref() == Some(GENERAL_RAIL);
+    let colour = if keyed { t.accent } else if current { t.highlight } else { t.muted.alpha(0.6) };
+    let tile = col().key(GENERAL_RAIL).w_full().items_center().py(8.0).role("button").focusable(true)
+        .label("General").focus_selected(current)
+        .press_scale(0.97)
+        .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
+        .child(text(" ").font(RAIL_COUNT))
+        .child(glyph(&ic::DIAMOND, 14.0, colour))
+        .child(text(" ").font(RAIL_COUNT))
+        .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
+            if inside { s.rail_hover.enter(GENERAL_RAIL.to_owned(), tx); } else { s.rail_hover.leave(GENERAL_RAIL); }
+        })
+        .on_focus_change(|s: &mut State, focused, _: &mut Tx| {
+            if focused { s.rail_hover.show_now(GENERAL_RAIL.to_owned()); s.focused_rail_project = Some(GENERAL_RAIL.to_owned()); }
+            else if s.focused_rail_project.as_deref() == Some(GENERAL_RAIL) { s.focused_rail_project = None; }
+        })
+        .on_press_tx(|s: &mut State, tx: &mut Tx| { s.rail_hover.dismiss(); app::press_general(s); tx.instant(); });
+    let tile = if current { tile.fill(t.row_selected) } else if keyed { tile.fill(t.active) } else { tile.hover_fill(t.hover) };
+    let mut layer = Vec::new();
+    crate::rail_hover::wrap_tile(s, GENERAL_RAIL, "General", "", [0; 4], tile, k, t, &mut layer)
+}
+
+/// Rail keyboard order: General first, then the projects in their stored order.
+pub(crate) fn rail_order(m: &crate::model::Model) -> Vec<String> {
+    std::iter::once(GENERAL_RAIL.to_owned()).chain(m.ordered_projects().iter().map(|p| p.id.clone())).collect()
+}
+
+/// The rail key of the General entry (real project ids are never this).
+pub(crate) const GENERAL_RAIL: &str = "general";
+
 fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let m = &s.model;
     let minute = (s.now / 60.0) as i64;
     let hovered_open = s.rail_hover.open.clone();
     let usage_open = s.usage_hover.open;
-    let mut rail_body = memo("rail", (m.version, s.project.clone(), s.left_open, minute, dark, s.centre, hovered_open.clone(), usage_open, s.project_rail_focused, s.session_list_focused, s.focused_rail_project.clone()), || {
+    let mut rail_body = memo("rail", (m.version, s.project.clone(), s.general, s.left_open, minute, dark, s.centre, hovered_open.clone(), usage_open, s.project_rail_focused, s.session_list_focused, s.focused_rail_project.clone()), || {
         let marks = m.project_marks();
         let mut tiles = col().w_full().pb(8.0);
         let order: Vec<String> = m.ordered_projects().iter().map(|p| p.id.clone()).collect();
+        tiles = tiles.child(general_tile(s, k, t));
         for (index, p) in m.ordered_projects().into_iter().enumerate() {
             let counts = m.project_counts(&p.id);
-            let current = s.project.as_deref() == Some(p.id.as_str());
+            let current = !s.general && s.project.as_deref() == Some(p.id.as_str());
             let keyed = s.project_rail_focused && s.focused_rail_project.as_deref().map_or(current, |id| id == p.id);
             let (label, colour) = marks.get(&p.id).cloned().unwrap_or_else(|| ("?".to_owned(), None));
             let label_color = match colour {
@@ -494,9 +528,9 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                                 return true;
                             }
                             rune::Key::Up | rune::Key::Down => {
-                                let ids: Vec<String> = s.model.ordered_projects().iter().map(|p| p.id.clone()).collect();
+                                let ids = rail_order(&s.model);
                                 if !ids.is_empty() {
-                                    let current = s.focused_rail_project.as_deref().or(s.project.as_deref());
+                                    let current = s.focused_rail_project.as_deref().or(if s.general { Some(GENERAL_RAIL) } else { s.project.as_deref() });
                                     let at = current.and_then(|id| ids.iter().position(|v| v == id)).unwrap_or(0);
                                     let next = if ev.key == rune::Key::Up { at.saturating_sub(1) } else { (at + 1).min(ids.len() - 1) };
                                     s.focused_rail_project = Some(ids[next].clone());
@@ -506,9 +540,11 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                                 return true;
                             }
                             rune::Key::Enter => {
-                                if let Some(id) = s.focused_rail_project.clone().or_else(|| s.project.clone()) {
+                                if let Some(id) = s.focused_rail_project.clone().or_else(|| if s.general { Some(GENERAL_RAIL.to_owned()) } else { s.project.clone() }) {
                                     s.rail_hover.dismiss();
-                                    if s.project.as_deref() == Some(id.as_str()) {
+                                    if id == GENERAL_RAIL {
+                                        if s.general { crate::commands::run(s, "sidebar.step_back", tx); } else { app::press_general(s); tx.focus_when_shown("composer", true); }
+                                    } else if !s.general && s.project.as_deref() == Some(id.as_str()) {
                                         crate::commands::run(s, "sidebar.step_back", tx);
                                     } else {
                                         app::press_project(s, id);
@@ -572,7 +608,8 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let m = &s.model;
     let minute = (s.now / 60.0) as i64;
     let sel = m.selected().map(str::to_owned);
-    let body = memo("sessions", (m.version, s.project.clone(), sel.clone(), s.show_archived, s.phone.all_projects, minute, s.worktrees.len(), dark, s.session_list_focused, s.focused_session_row.clone()), || {
+    let body = memo("sessions", (m.version, s.project.clone(), s.general, sel.clone(), s.show_archived, s.phone.all_projects, minute, s.worktrees.len(), dark, s.session_list_focused, s.focused_session_row.clone()), || {
+        let general = s.general;
         let new_row = row().key("new").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).hover_fill(t.hover)
             .role("button").label("New session")
             .child(glyph(&ic::PLUS, 16.0, t.muted))
@@ -585,14 +622,22 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             .child(text("⌘K").font(META).color(t.muted))
             .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::open_switcher(s, tx));
         let head = col().key("head").w_full().px(m::SPACE_3).py(m::SPACE_2).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-            .child(new_row).child(search);
+            .child(if general {
+                row().key("general-head").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().label("General")
+                    .child(glyph(&ic::DIAMOND, 16.0, t.text))
+                    .child(text("General").font(BASE_MED).color(t.text))
+            } else { new_row })
+            .child(search);
 
         let mut list = col().w_full().pb(8.0);
         // The current project's pending scheduled sends sit at the top of the list; they are not
         // sessions (see `scheduled::sidebar_group`).
         if let Some(group) = crate::scheduled::sidebar_group(s, t) { list = list.child(group); }
         // "Sessions shown · all projects" groups by project as NSH's sidebar does; one project is a flat list.
-        let scoped: Vec<(&str, String, Vec<&crate::model::Session>)> = if s.phone.all_projects {
+        let scoped: Vec<(&str, String, Vec<&crate::model::Session>)> = if general {
+            let roots = m.manager_roots(s.show_archived);
+            if roots.is_empty() { Vec::new() } else { vec![(GENERAL_RAIL, String::new(), roots)] }
+        } else if s.phone.all_projects {
             m.ordered_projects().into_iter().map(|p| {
                 let roots = m.roots_of(&p.id, s.show_archived).into_iter()
                     .filter(|session| m.automation_run_listed(session, s.show_automation_runs)).collect();
@@ -604,11 +649,11 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             if roots.is_empty() { Vec::new() } else { vec![(s.project.as_deref().unwrap_or_default(), String::new(), roots)] }
         };
         if scoped.is_empty() {
-            let msg = if s.show_archived { "No archived sessions" } else { "No sessions yet" };
+            let msg = if general { "No Manager sessions yet" } else if s.show_archived { "No archived sessions" } else { "No sessions yet" };
             list = list.child(text(msg).font(BASE).color(t.muted).key("empty").padding(16.0));
         }
         for (pid, name, roots) in scoped {
-            if s.phone.all_projects {
+            if s.phone.all_projects && !general {
                 list = list.child(row().key(format!("h-{pid}")).w_full().px(14.0).pt(10.0).pb(4.0).gap(6.0).center_y()
                     .child(text(name).font(META).color(t.muted).truncate().grow(1.0))
                     .child(text(roots.len().to_string()).font(META).color(t.faint)));
@@ -641,10 +686,10 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                             rune::Key::Right | rune::Key::Escape => { tx.focus("composer", true); return true; }
                             rune::Key::Left => { tx.focus("tiles", true); return true; }
                             rune::Key::Up | rune::Key::Down => {
-                                let projects: Vec<String> = if s.phone.all_projects {
+                                let projects: Vec<String> = if s.general { Vec::new() } else if s.phone.all_projects {
                                     s.model.ordered_projects().iter().map(|p| p.id.clone()).collect()
                                 } else { s.project.iter().cloned().collect() };
-                                let ids: Vec<String> = projects.iter().flat_map(|p| s.model.roots_of(p, s.show_archived))
+                                let ids: Vec<String> = if s.general { s.model.manager_roots(s.show_archived) } else { projects.iter().flat_map(|p| s.model.roots_of(p, s.show_archived)).collect() }.into_iter()
                                     .filter(|session| s.model.automation_run_listed(session, s.show_automation_runs))
                                     .map(|session| session.id.clone()).collect();
                                 if !ids.is_empty() {
@@ -2795,6 +2840,11 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         if any { c = c.child(waiting); }
     }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p); }
+    if id.as_deref().is_some_and(|id| m.is_manager(id)) {
+        // A Manager episode takes no direct prompts: a note replaces the composer.
+        return c.child(row().key("manager-note").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).center_y().label(crate::compose::MANAGER_NOTE)
+            .child(text(crate::compose::MANAGER_NOTE).font(BASE).color(t.muted)));
+    }
     // A question in view replaces the composer: its "Add context…" line is the input, and the draft is kept.
     if !crate::commands::question_locked(s) {
         // Composer popups are out of flow: they hang off a zero-height anchor on the composer's top edge,
@@ -3314,6 +3364,17 @@ fn clip(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_rail_order_puts_general_first_without_touching_projects() {
+        let mut m = crate::model::Model::default();
+        for (id, pos) in [("b", 1), ("a", 0)] {
+            m.apply(&serde_json::json!({"type":"project.created", "data":{"id": id, "name": id, "position": pos}}));
+        }
+        let order = super::rail_order(&m);
+        assert_eq!(order[0], super::GENERAL_RAIL);
+        assert_eq!(&order[1..], m.ordered_projects().iter().map(|p| p.id.clone()).collect::<Vec<_>>().as_slice());
+    }
+
     use super::*;
     use serde_json::json;
 

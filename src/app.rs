@@ -86,6 +86,8 @@ pub struct State {
     pub resync: Arc<AtomicBool>,
     /// The project the rail and the sessions sidebar show.
     pub project: Option<String>,
+    /// The rail's General entry is selected: the sessions list shows Manager episodes (it is not a project).
+    pub general: bool,
     pub left_open: bool,
     pub left_tab: LeftTab,
     pub composer_focus_pending: bool,
@@ -377,6 +379,7 @@ impl State {
             presence: Default::default(),
             resync: Arc::new(AtomicBool::new(false)),
             project: None,
+            general: false,
             left_open: true,
             composer_focus_pending: false,
             session_list_focused: false,
@@ -1260,7 +1263,9 @@ pub fn select_session(s: &mut State, id: String) {
     }
     s.draft = s.drafts.remove(&id).unwrap_or_default();
     crate::new_draft::take_attach(s, &id);
-    let project = s.model.sessions.get(&id).map(|x| x.project_id.clone());
+    let manager = s.model.is_manager(&id);
+    if manager { s.general = true; } else if s.general { s.general = false; }
+    let project = s.model.sessions.get(&id).map(|x| x.project_id.clone()).filter(|p| !manager && !p.is_empty());
     if let Some(p) = project.filter(|p| s.project.as_ref() != Some(p)) {
         s.project = Some(p.clone());
         load_worktrees(s, &p);
@@ -1284,14 +1289,28 @@ pub fn select_session(s: &mut State, id: String) {
 pub fn close_tab(s: &mut State, id: &str) { crate::layout::close_session(s, id); }
 
 /// A rail tile: another project opens it with its sessions; the current one shows or hides the sidebar.
+/// The General rail entry: shows or hides the sidebar when current, else lists the Manager's sessions.
+pub fn press_general(s: &mut State) {
+    if s.general {
+        s.left_open = !s.left_open;
+        if s.left_open { s.left_tab = LeftTab::Sessions; }
+        return;
+    }
+    crate::new_draft::sync(s);
+    s.general = true;
+    s.left_open = true;
+    s.left_tab = LeftTab::Sessions;
+}
+
 pub fn press_project(s: &mut State, id: String) {
-    if s.project.as_deref() == Some(id.as_str()) {
+    if !s.general && s.project.as_deref() == Some(id.as_str()) {
         s.left_open = !s.left_open;
         if s.left_open { s.left_tab = LeftTab::Sessions; }
         return;
     }
     crate::new_draft::sync(s);
     crate::layout_store::save(s);
+    s.general = false;
     s.project = Some(id.clone());
     s.left_open = true;
     s.left_tab = LeftTab::Sessions;
@@ -1779,6 +1798,33 @@ mod tests {
         assert_eq!(s.model.selected(), None);
         assert!(matches!(s.centre, Centre::Session));
         assert_eq!(s.layout.focused().active_tab(), None);
+        assert!(!s.sending);
+    }
+
+    #[test]
+    fn general_is_selected_apart_from_the_project_and_a_real_project_clears_it() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.project = Some("a".into());
+        press_general(&mut s);
+        assert!(s.general);
+        assert_eq!(s.project.as_deref(), Some("a"), "the stored project is untouched");
+        press_project(&mut s, "b".into());
+        assert!(!s.general);
+        assert_eq!(s.project.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_manager_session_never_sends_a_prompt() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply(&serde_json::json!({"type":"session.created", "data":{"id":"m1", "kind":"manager", "revision":1}}));
+        s.model.select(Some("m1".into()));
+        s.draft.text = "hello".into();
+        let mut tx = Tx::default();
+        crate::compose::send(&mut s, "send", &mut tx);
+        assert!(s.alerts.toasts.iter().any(|t| t.text == crate::compose::MANAGER_NOTE));
+        assert_eq!(s.draft.text, "hello");
         assert!(!s.sending);
     }
 

@@ -126,7 +126,9 @@ pub fn listed(s: &State, query: &str) -> Vec<String> {
     let q = query.trim().to_lowercase();
     let mut v: Vec<&crate::model::Session> = s.model.sessions.values().filter(|x| {
         x.parent_id.is_none() && (s.show_archived || !x.archived)
-            && (s.phone.all_projects || s.project.as_ref().is_none_or(|p| *p == x.project_id))
+            && if s.general { x.kind == "manager" } else {
+                x.kind != "manager" && (s.phone.all_projects || s.project.as_ref().is_none_or(|p| *p == x.project_id))
+            }
             && (q.is_empty() || x.title.to_lowercase().contains(&q))
     }).collect();
     let at = |x: &crate::model::Session| if x.last_user > 0.0 { x.last_user.max(x.updated) } else { x.updated };
@@ -545,6 +547,7 @@ pub fn back(s: &mut State) {
 }
 
 pub fn new_session(s: &mut State, tx: &mut rune::Tx) {
+    s.general = false;
     crate::app::start_new(s, tx);
     s.phone.page = Page::Conversation;
 }

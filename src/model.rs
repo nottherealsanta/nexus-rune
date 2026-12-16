@@ -44,6 +44,8 @@ pub struct McpRow {
 pub struct Session {
     pub id: String,
     pub project_id: String,
+    /// `manager` for a Manager episode (no project); empty for ordinary sessions.
+    pub kind: String,
     pub title: String,
     pub agent: String,
     pub model: String,
@@ -361,6 +363,7 @@ pub fn session_of(v: &Value) -> Session {
     Session {
         id: s(v, "id"),
         project_id: s(v, "project_id"),
+        kind: s(v, "kind"),
         title: s(v, "title"),
         agent: s(v, "agent"),
         model: s(v, "model"),
@@ -803,11 +806,26 @@ impl Model {
     /// archived ones only with `archived`, after the active ones.
     pub fn roots_of(&self, project: &str, archived: bool) -> Vec<&Session> {
         let mut ss: Vec<&Session> = self.sessions.values()
-            .filter(|s| s.project_id == project && s.parent_id.is_none() && (archived || !s.archived))
+            .filter(|s| s.kind != "manager" && s.project_id == project && s.parent_id.is_none() && (archived || !s.archived))
             .collect();
         let at = |s: &Session| if s.last_user > 0.0 { s.last_user } else { s.created };
         ss.sort_by(|a, b| a.archived.cmp(&b.archived).then(at(b).total_cmp(&at(a))).then(a.id.cmp(&b.id)));
         ss
+    }
+
+    /// Manager episodes (the rail's General entry), newest first; archived ones only with `archived`.
+    pub fn manager_roots(&self, archived: bool) -> Vec<&Session> {
+        let mut ss: Vec<&Session> = self.sessions.values()
+            .filter(|s| s.kind == "manager" && s.parent_id.is_none() && (archived || !s.archived))
+            .collect();
+        let at = |s: &Session| if s.last_user > 0.0 { s.last_user.max(s.updated) } else { s.updated.max(s.created) };
+        ss.sort_by(|a, b| a.archived.cmp(&b.archived).then(at(b).total_cmp(&at(a))).then(a.id.cmp(&b.id)));
+        ss
+    }
+
+    /// Whether `id` is a Manager episode: Core rejects direct prompts to it.
+    pub fn is_manager(&self, id: &str) -> bool {
+        self.sessions.get(id).is_some_and(|s| s.kind == "manager")
     }
 
     pub fn children_of(&self, id: &str) -> Vec<&Session> {
@@ -961,6 +979,19 @@ mod tests {
             "tools":[], "skills":[], "mcp":[], "disabled_tools":[]}}));
         let s = &m.sessions["s1"];
         assert!(s.tools.is_empty() && s.skills.is_empty() && s.mcp.is_empty() && s.disabled_tools.is_empty());
+    }
+
+    #[test]
+    fn manager_sessions_are_filtered_from_projects_and_listed_newest_first() {
+        let mut m = Model::default();
+        for (id, kind, project, user) in [("m1", "manager", Value::Null, 1.0), ("m2", "manager", Value::Null, 5.0), ("p", "", json!("p1"), 9.0)] {
+            m.apply(&json!({"type":"session.created", "data":{"id": id, "kind": kind, "project_id": project, "last_user_message_at": user, "revision": 1}}));
+        }
+        let ids: Vec<&str> = m.manager_roots(false).iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["m2", "m1"]);
+        assert!(m.is_manager("m1") && !m.is_manager("p"));
+        assert!(m.roots_of("p1", false).iter().all(|s| s.kind != "manager"));
+        assert!(m.ordered_projects().is_empty(), "General is never a project");
     }
 
     #[test]

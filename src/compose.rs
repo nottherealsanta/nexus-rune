@@ -912,6 +912,9 @@ pub fn placeholder(s: &State, has_session: bool, busy: bool) -> &'static str {
     else { "Type a message…" }
 }
 
+/// A Manager episode takes no direct prompts (Core rejects them); the composer shows this instead.
+pub const MANAGER_NOTE: &str = "Talk to the Manager from the header";
+
 /// Send the draft. `mode`: `send` (a steer while busy), `queue`, or `interrupt`.
 pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {
     send_with_resume(s, mode, None, tx);
@@ -925,6 +928,10 @@ pub fn resume_send(s: &mut State, id: &str, mode: &str, tx: &mut Tx) {
 fn send_with_resume(s: &mut State, mode: &str, confirmed: Option<&str>, tx: &mut Tx) {
     #[cfg(not(target_arch = "wasm32"))]
     crate::presence::active(s);
+    if s.model.selected().is_some_and(|id| s.model.is_manager(id)) {
+        s.alerts.toast(crate::alerts::Level::Info, MANAGER_NOTE, crate::fmt::now());
+        return;
+    }
     if !s.is_live() {
         s.notice = Some(s.connection_status().map_or("Core is not connected: the view is read-only.", |(_, msg)| msg).into());
         return;
