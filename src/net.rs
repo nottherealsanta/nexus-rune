@@ -350,7 +350,7 @@ mod imp {
         blocking_detailed(method, path, body, key).map_err(|e| e.message)
     }
 
-    fn blocking_detailed(method: &str, path: &str, body: Option<&Value>, key: Option<&str>) -> Result<Value, ApiError> {
+    pub fn blocking_detailed(method: &str, path: &str, body: Option<&Value>, key: Option<&str>) -> Result<Value, ApiError> {
         let d = daemon()?;
         let mut req = agent().request(method, &format!("{}{}", d.url, path)).set("accept", "application/json");
         if let Some(k) = key { req = req.set("idempotency-key", k); }
@@ -998,6 +998,8 @@ mod imp {
 }
 
 pub use imp::{after, call, call_binary, call_bytes, call_detailed_plain, call_keyed, call_raw, call_raw_detailed, media_url, open_post_stream, open_stream, socket_url, start_sync};
+#[cfg(not(target_arch = "wasm32"))]
+pub use imp::blocking_detailed;
 
 /// What a long-lived GET (a terminal's SSE stream) reports: opened, a chunk of its body, ended (with why).
 pub enum StreamMsg {

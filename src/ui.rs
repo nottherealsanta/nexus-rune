@@ -300,7 +300,15 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
                 .child(text(word).font(BASE).color(c).help(detail)));
         }
     }
-    // Recorder → Notifications → Manager, then the right sidebar toggle (navigation.header.order).
+    // Wake listener status, then Recorder → Notifications → Manager, then the right sidebar toggle
+    // (navigation.header.order).
+    if let Some(header) = crate::wake::header(s) {
+        let label = match header {
+            crate::wake::Header::Listening => crate::commands::ui_text("wake.header.listening", &[]),
+            crate::wake::Header::Elsewhere => crate::commands::ui_text("wake.header.elsewhere", &[]),
+        };
+        right = right.child(text(label).font(BASE).color(t.info).key("wake-status"));
+    }
     let text_button = |key: &'static str, label: String, color: rune::Color, cmd: &'static str| {
         el().key(key).h(28.0).px(8.0).radius(3.0).center().hover_fill(t.hover).role("button").label(label.clone())
             .child(text(label).font(BASE).color(color))

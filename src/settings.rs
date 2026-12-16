@@ -36,6 +36,10 @@ struct ClientPrefs {
     all_projects: Option<bool>,
     option_key: Option<bool>,
     notification_sounds: Option<bool>,
+    wake: Option<bool>,
+    wake_nexus: Option<bool>,
+    wake_hey_nexus: Option<bool>,
+    wake_sensitivity: Option<String>,
     turn_rail: Option<bool>,
     scrollbar: Option<bool>,
 }
@@ -88,6 +92,10 @@ pub fn restore_prefs(s: &mut State) {
         s.phone.all_projects = p.all_projects.unwrap_or(s.phone.all_projects);
         s.voice.option_key = p.option_key;
         s.voice.notification_sounds = p.notification_sounds;
+        s.wake.settings.enabled = p.wake;
+        s.wake.settings.nexus = p.wake_nexus;
+        s.wake.settings.hey_nexus = p.wake_hey_nexus;
+        s.wake.settings.sensitivity = p.wake_sensitivity;
         s.rail_on = p.turn_rail.unwrap_or(s.rail_on);
         s.scrollbar_on = p.scrollbar.unwrap_or(s.scrollbar_on);
     }
@@ -95,7 +103,15 @@ pub fn restore_prefs(s: &mut State) {
 }
 
 fn prefs_json(s: &State) -> String {
-    let p = ClientPrefs { dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open), show_archived: Some(s.show_archived), show_automation_runs: Some(s.show_automation_runs), all_projects: Some(s.phone.all_projects), option_key: s.voice.option_key, notification_sounds: s.voice.notification_sounds, turn_rail: Some(s.rail_on), scrollbar: Some(s.scrollbar_on) };
+    let p = ClientPrefs {
+        dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open),
+        show_archived: Some(s.show_archived), show_automation_runs: Some(s.show_automation_runs),
+        all_projects: Some(s.phone.all_projects), option_key: s.voice.option_key,
+        notification_sounds: s.voice.notification_sounds, wake: s.wake.settings.enabled,
+        wake_nexus: s.wake.settings.nexus, wake_hey_nexus: s.wake.settings.hey_nexus,
+        wake_sensitivity: s.wake.settings.sensitivity.clone(),
+        turn_rail: Some(s.rail_on), scrollbar: Some(s.scrollbar_on),
+    };
     serde_json::to_string(&p).unwrap_or_default()
 }
 
@@ -944,6 +960,10 @@ fn current(s: &State, id: &str, options: &[String]) -> Option<String> {
         "appearance.show_automation_runs" => on_off(s.show_automation_runs),
         "notifications.sound" => on_off(s.voice.notification_sounds.unwrap_or(true)),
         "dictation.option_key" => on_off(s.voice.option_key.unwrap_or(true)),
+        "dictation.wake" => on_off(s.wake.settings.enabled()),
+        "dictation.wake_nexus" => on_off(s.wake.settings.nexus()),
+        "dictation.wake_hey_nexus" => on_off(s.wake.settings.hey_nexus()),
+        "dictation.wake_sensitivity" => s.wake.settings.sensitivity().to_owned(),
         "appearance.turn_rail" => on_off(s.rail_on),
         "appearance.scrollbar" => on_off(s.scrollbar_on),
         "appearance.session_scope" => if s.phone.all_projects { "all projects" } else { "this project" }.to_owned(),
@@ -975,6 +995,10 @@ fn set(s: &mut State, id: &str, value: &str) {
         "appearance.show_automation_runs" => { s.show_automation_runs = value == "on"; s.model.bump(); }
         "notifications.sound" => { s.voice.notification_sounds = Some(value == "on"); }
         "dictation.option_key" => { s.voice.option_key = Some(value == "on"); }
+        "dictation.wake" => crate::wake::set_enabled(s, value == "on"),
+        "dictation.wake_nexus" => crate::wake::set_phrase(s, crate::wake::Phrase::Nexus, value == "on"),
+        "dictation.wake_hey_nexus" => crate::wake::set_phrase(s, crate::wake::Phrase::HeyNexus, value == "on"),
+        "dictation.wake_sensitivity" => crate::wake::set_sensitivity(s, value),
         "appearance.turn_rail" => { s.rail_on = value == "on"; s.model.bump(); }
         "appearance.scrollbar" => { s.scrollbar_on = value == "on"; s.model.bump(); }
         "appearance.session_scope" => { s.phone.all_projects = value == "all projects"; s.model.bump(); }
@@ -1000,6 +1024,7 @@ fn wired(id: &str) -> bool {
         | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "browser.open_links" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.proactive" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
+        | "dictation.wake" | "dictation.wake_nexus" | "dictation.wake_hey_nexus" | "dictation.wake_sensitivity"
         | "tools.search_status" | "tools.pwa" | "tools.pwa_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
         | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
         | "browser.user_browser" | "browser.user_browser_path" | "browser.user_browser_profile" | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
@@ -1491,7 +1516,7 @@ pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
     if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().key("note")); }
     if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, id, k, t).key("page")); }
     let mut rows: Vec<El> = Vec::new();
-    for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && crate::phone::mobile_row(r["id"].as_str().unwrap_or_default())) {
+    for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_available(r) && crate::phone::mobile_row(r["id"].as_str().unwrap_or_default())) {
         let rid = r["id"].as_str().unwrap_or_default();
         // The phone's session list is the one place the scope applies.
         let ok = wired(rid) || rid == "appearance.session_scope";
@@ -1580,6 +1605,11 @@ fn section_matches(q: &str, sec: &Value) -> bool {
     contains(q, sec["label"].as_str().unwrap_or_default()) || contains(q, sec["note"].as_str().unwrap_or_default())
 }
 
+fn row_available(row: &Value) -> bool {
+    let id = row["id"].as_str().unwrap_or_default();
+    !id.starts_with("dictation.wake") || crate::wake::AVAILABLE
+}
+
 fn row_matches(q: &str, row: &Value) -> bool {
     contains(q, row["label"].as_str().unwrap_or_default()) || contains(q, row["note"].as_str().unwrap_or_default())
         || contains(q, row["id"].as_str().unwrap_or_default())
@@ -1600,7 +1630,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
     if !query.is_empty() {
         for sec in m["settings"]["section"].as_array().into_iter().flatten() {
             let all = section_matches(&query, sec);
-            for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui") {
+            for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_available(r)) {
                 if all || row_matches(&query, r) { results.push((sec, r)); }
             }
         }
@@ -1699,7 +1729,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                     .child(text("Defaults").font(META).color(t.muted).px(4.0).pt(8.0))
                     .child(text("Defaults for new sessions.").font(META).color(t.faint).px(4.0)));
             }
-            let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui").collect();
+            let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_available(r)).collect();
             let mut card = group(t);
             let mut first = true;
             for r in &rows {
@@ -1879,11 +1909,47 @@ mod tests {
 
     #[test]
     fn client_prefs_round_trip_and_accept_missing_fields() {
-        let p = ClientPrefs { dark: Some(true), left_open: Some(false), right_open: Some(true), show_archived: Some(true), show_automation_runs: Some(true), all_projects: Some(true), option_key: Some(false), notification_sounds: Some(false), turn_rail: Some(false), scrollbar: Some(true) };
+        let p = ClientPrefs {
+            dark: Some(true), left_open: Some(false), right_open: Some(true),
+            show_archived: Some(true), show_automation_runs: Some(true), all_projects: Some(true),
+            option_key: Some(false), notification_sounds: Some(false),
+            wake: Some(true), wake_nexus: Some(false), wake_hey_nexus: Some(true), wake_sensitivity: Some("high".into()),
+            turn_rail: Some(false), scrollbar: Some(true),
+        };
         assert_eq!(serde_json::from_str::<ClientPrefs>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
         assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());
         let restored: ClientPrefs = serde_json::from_str(r#"{"show_automation_runs":true}"#).unwrap();
         assert_eq!(restored.show_automation_runs, Some(true));
+        assert_eq!(restored.wake, None);
+    }
+
+    #[test]
+    fn wake_settings_defaults_match_the_manifest_rows_and_persist() {
+        let wake = crate::wake::WakeSettings::default();
+        assert_eq!((wake.enabled(), wake.nexus(), wake.hey_nexus(), wake.sensitivity()), (false, true, true, "normal"));
+        let rows: Vec<&Value> = manifest()["settings"]["section"].as_array().into_iter().flatten()
+            .filter(|sec| sec["id"] == "dictation")
+            .flat_map(|sec| sec["row"].as_array().into_iter().flatten()).collect();
+        let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(row("dictation.wake")["kind"], "toggle");
+        assert_eq!(row("dictation.wake")["default"], false);
+        assert_eq!(row("dictation.wake_nexus")["kind"], "toggle");
+        assert_eq!(row("dictation.wake_nexus")["default"], true);
+        assert_eq!(row("dictation.wake_hey_nexus")["kind"], "toggle");
+        assert_eq!(row("dictation.wake_hey_nexus")["default"], true);
+        assert_eq!(row("dictation.wake_sensitivity")["kind"], "choice");
+        assert_eq!(row("dictation.wake_sensitivity")["default"], "normal");
+        assert_eq!(row("dictation.wake_sensitivity")["options"], json!(["low", "normal", "high"]));
+        for id in ["dictation.wake", "dictation.wake_nexus", "dictation.wake_hey_nexus", "dictation.wake_sensitivity"] {
+            assert!(wired(id), "{id} is not wired");
+        }
+        let prefs: ClientPrefs = serde_json::from_str(r#"{"wake":true,"wake_nexus":false,"wake_hey_nexus":true,"wake_sensitivity":"high"}"#).unwrap();
+        assert_eq!((prefs.wake, prefs.wake_nexus, prefs.wake_hey_nexus, prefs.wake_sensitivity.as_deref()), (Some(true), Some(false), Some(true), Some("high")));
+        let json = serde_json::to_string(&prefs).unwrap();
+        let again: ClientPrefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(again, prefs);
+        assert_eq!(row_available(&json!({"id":"dictation.wake"})), crate::wake::AVAILABLE);
+        assert!(row_available(&json!({"id":"dictation.option_key"})));
     }
 
     #[test]

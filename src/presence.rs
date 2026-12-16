@@ -34,6 +34,7 @@ pub(crate) fn active(s: &mut State) {
 
 pub(crate) fn focus(s: &mut State, focused: bool, _: &mut rune::Tx) {
     if focused { active(s); }
+    crate::wake::focus(s, focused);
 }
 
 #[cfg(test)]

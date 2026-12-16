@@ -229,21 +229,23 @@ impl FreeWatch {
 }
 
 #[cfg(test)]
+pub(crate) fn test_guard() -> MutexGuard<'static, ()> {
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    let guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = lock_state();
+    state.held = None;
+    state.released = 0;
+    MIC_FREED.notify_all();
+    guard
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    fn test_lock() -> MutexGuard<'static, ()> {
-        let guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut state = lock_state();
-        state.held = None;
-        state.released = 0;
-        MIC_FREED.notify_all();
-        guard
-    }
+    fn test_lock() -> MutexGuard<'static, ()> { test_guard() }
 
     struct FakeWake {
         stop: Arc<AtomicBool>,

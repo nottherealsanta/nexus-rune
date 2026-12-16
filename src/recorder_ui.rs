@@ -1149,7 +1149,7 @@ fn owns_capture(s: &State) -> bool { s.recorder.phase.active() }
 
 /// `app.quit`: confirm first while this client owns a live capture.
 pub fn quit(s: &mut State, tx: &mut Tx) {
-    if !owns_capture(s) { tx.quit(); return; }
+    if !owns_capture(s) { crate::wake::shutdown(s); tx.quit(); return; }
     if !s.recorder.open { recorder::open(s); }
     s.recorder.ui.page = Page::Recorder;
     s.recorder.ui.quit_prompt = true;
@@ -1164,7 +1164,7 @@ pub fn cancel_quit(s: &mut State, tx: &mut Tx) {
 
 pub fn confirm_quit(s: &mut State, tx: &mut Tx) {
     s.recorder.ui.quit_prompt = false;
-    if !owns_capture(s) { tx.quit(); return; }
+    if !owns_capture(s) { crate::wake::shutdown(s); tx.quit(); return; }
     recorder::stop(s);
     s.recorder.ui.quit_deadline = Some(s.now + 5.0);
     tx.wake_after(std::time::Duration::from_millis(100));
@@ -1183,6 +1183,7 @@ pub fn poll_quit(s: &mut State, tx: &mut Tx) {
     let Some(at) = s.recorder.ui.quit_deadline else { return };
     if !s.recorder.phase.active() || s.now >= at {
         s.recorder.ui.quit_deadline = None;
+        crate::wake::shutdown(s);
         tx.quit();
     } else {
         tx.wake_after(std::time::Duration::from_millis(100));
@@ -1191,7 +1192,10 @@ pub fn poll_quit(s: &mut State, tx: &mut Tx) {
 
 /// macOS's application quit request (Dock Quit, ⌘Q): defer to the confirmation while capturing.
 pub fn quit_request(s: &mut State, tx: &mut Tx) -> rune::QuitResponse {
-    if !owns_capture(s) { return rune::QuitResponse::Quit; }
+    if !owns_capture(s) {
+        crate::wake::shutdown(s);
+        return rune::QuitResponse::Quit;
+    }
     if !s.recorder.open { recorder::open(s); }
     s.recorder.ui.page = Page::Recorder;
     s.recorder.ui.quit_prompt = true;

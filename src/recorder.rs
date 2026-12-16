@@ -310,7 +310,7 @@ fn fill_random(bytes: &mut [u8]) -> bool {
     }
 }
 
-fn client_id(s: &mut State) -> String {
+pub(crate) fn client_id(s: &mut State) -> String {
     if s.recorder.client_id.is_empty() {
         let mut bytes = [0u8; 8];
         let _ = fill_random(&mut bytes);

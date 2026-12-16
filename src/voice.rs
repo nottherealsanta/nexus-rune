@@ -395,12 +395,19 @@ pub fn speak_answer(s: &mut crate::app::State, session: &str) {
     speak_request(s, json!({"session_id": session}));
 }
 
+/// Track Nexus speech playback, reporting start/stop to Core for every wake listener's pause.
+fn set_speaking(s: &mut crate::app::State, speaking: bool) {
+    if s.voice.speaking == speaking { return; }
+    s.voice.speaking = speaking;
+    crate::wake::on_local_speaking(s, speaking);
+}
+
 /// Speak any `/api/voice/speak` body (`{session_id}` or a Manager sentence `{stream_id, text}`).
 pub fn speak_request(s: &mut crate::app::State, body: Value) {
     if s.voice.speaking { s.notice = Some("An answer is already speaking".into()); return; }
     let bytes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let sink = bytes.clone();
-    s.voice.speaking = true;
+    set_speaking(s, true);
     s.notice = Some("Speaking…".into());
     s.voice.playback_gen += 1;
     let token = s.voice.playback_gen;
@@ -414,8 +421,8 @@ pub fn speak_request(s: &mut crate::app::State, body: Value) {
                 if s.voice.playback_gen != token { return; }
                 match (error, decode_wav(&data)) {
                     (None, Ok((rate, channels, samples))) => play_samples(s, rate, channels, samples, &data, token),
-                    (None, Err(e)) => { s.voice.speaking = false; s.notice = Some(format!("Speaking failed: {e}")); }
-                    (Some(e), _) => { s.voice.speaking = false; s.notice = Some(format!("Speaking failed: {e}")); }
+                    (None, Err(e)) => { set_speaking(s, false); s.notice = Some(format!("Speaking failed: {e}")); }
+                    (Some(e), _) => { set_speaking(s, false); s.notice = Some(format!("Speaking failed: {e}")); }
                 }
             }
             crate::net::StreamMsg::Open => {}
@@ -425,7 +432,7 @@ pub fn speak_request(s: &mut crate::app::State, body: Value) {
 pub fn stop_speaking(s: &mut crate::app::State) {
     s.voice.playback_gen += 1;
     s.voice.playback_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-    s.voice.speaking = false;
+    set_speaking(s, false);
     s.notice = None;
     s.alerts.clear_text("Speaking");
     #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
@@ -439,7 +446,7 @@ pub fn stop_speaking(s: &mut crate::app::State) {
 fn play_samples(s: &mut crate::app::State, rate: u32, channels: u16, samples: Vec<f32>, _wav: &[u8], token: u64) {
     let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, rate.max(8_000), channels.max(1))
         .buffer_duration(std::time::Duration::from_millis(500));
-    let Ok(out) = rune_media::AudioOutput::open(spec) else { s.voice.speaking = false; s.notice = Some("No audio output".into()); return };
+    let Ok(out) = rune_media::AudioOutput::open(spec) else { set_speaking(s, false); s.notice = Some("No audio output".into()); return };
     let out = std::sync::Arc::new(out);
     let cancel = s.voice.playback_cancel.clone();
     s.voice.playback = Some(out.clone());
@@ -461,7 +468,7 @@ fn play_samples(s: &mut crate::app::State, rate: u32, channels: u16, samples: Ve
         std::thread::sleep(std::time::Duration::from_secs_f64(total + 0.4));
     });
     crate::net::after(&s.handle, total + 0.5, move |s: &mut crate::app::State, _| {
-        if s.voice.playback_gen == token { s.voice.speaking = false; s.voice.playback = None; s.notice = None; }
+        if s.voice.playback_gen == token { set_speaking(s, false); s.voice.playback = None; s.notice = None; }
     });
 }
 
@@ -484,11 +491,11 @@ fn stop_web() {
 #[cfg(target_arch = "wasm32")]
 fn play_samples(s: &mut crate::app::State, _rate: u32, _channels: u16, _samples: Vec<f32>, wav: &[u8], token: u64) {
     use wasm_bindgen::JsCast;
-    let Ok(ctx) = web_sys::AudioContext::new() else { s.voice.speaking = false; s.notice = Some("Web Audio is not available".into()); return };
+    let Ok(ctx) = web_sys::AudioContext::new() else { set_speaking(s, false); s.notice = Some("Web Audio is not available".into()); return };
     let _ = ctx.resume();
     let array = js_sys::Uint8Array::from(wav);
     let data = array.buffer();
-    let Ok(promise) = ctx.decode_audio_data(&data) else { s.voice.speaking = false; s.notice = Some("Web Audio could not decode the answer".into()); return };
+    let Ok(promise) = ctx.decode_audio_data(&data) else { set_speaking(s, false); s.notice = Some("Web Audio could not decode the answer".into()); return };
     let handle = s.handle.clone();
     wasm_bindgen_futures::spawn_local(async move {
         let decoded = wasm_bindgen_futures::JsFuture::from(promise).await;
@@ -501,23 +508,23 @@ fn play_samples(s: &mut crate::app::State, _rate: u32, _channels: u16, _samples:
                 let _ = source.connect_with_audio_node(&dest);
                 let _ = source.start();
                 WEB_PLAYBACK.with(|slot| *slot.borrow_mut() = Some((ctx, source)));
-                handle.update(move |s: &mut crate::app::State, tx: &mut rune::Tx| { s.voice.speaking = true; s.notice = Some("Speaking…".into()); s.model.bump(); tx.instant(); });
+                handle.update(move |s: &mut crate::app::State, tx: &mut rune::Tx| { set_speaking(s, true); s.notice = Some("Speaking…".into()); s.model.bump(); tx.instant(); });
                 crate::net::after(&handle, duration + 0.5, move |s: &mut crate::app::State, _| {
                     if s.voice.playback_gen == token {
                         stop_web();
-                        s.voice.speaking = false;
+                        set_speaking(s, false);
                         s.notice = None;
                     }
                 });
             }
-            Err(_) => { handle.update(|s: &mut crate::app::State, _| { s.voice.speaking = false; s.notice = Some("Web Audio could not decode the answer".into()); }); }
+            Err(_) => { handle.update(|s: &mut crate::app::State, _| { set_speaking(s, false); s.notice = Some("Web Audio could not decode the answer".into()); }); }
         }
     });
 }
 
 #[cfg(target_os = "ios")]
 fn play_samples(s: &mut crate::app::State, _rate: u32, _channels: u16, _samples: Vec<f32>, _wav: &[u8], _token: u64) {
-    s.voice.speaking = false;
+    set_speaking(s, false);
     s.notice = Some("Audio playback is not available on iOS yet".into());
 }
 

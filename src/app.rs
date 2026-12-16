@@ -164,6 +164,8 @@ pub struct State {
     /// Sessions whose current failed turn was already announced (so its idle does not also say finished).
     pub failed_notified: HashSet<String>,
     pub voice: crate::voice::Voice,
+    /// Offline wake word (plan 83): settings, Core lease and native listener.
+    pub wake: crate::wake::Wake,
     pub dictation_fx: crate::compose::DictationFx,
     pub system_reduced_motion: std::cell::Cell<bool>,
     pub show_archived: bool,
@@ -426,6 +428,7 @@ impl State {
             scheduled_failed_notified: HashSet::new(),
             failed_notified: HashSet::new(),
             voice: Default::default(),
+            wake: Default::default(),
             dictation_fx: Default::default(),
             system_reduced_motion: std::cell::Cell::new(false),
             show_archived: false,
@@ -717,6 +720,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::recorder_ui::poll_quit(s, tx);
     crate::btw::poll(s, fmt::now());
     crate::voice::poll_dictation(s);
+    crate::wake::poll(s);
     if !s.draft.text.is_empty() || !s.images.is_empty() { s.pending_sel = None; }
     crate::new_draft::sync(s);
     let n = fmt::now();
@@ -788,6 +792,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
             crate::recorder::report_view(s);
             let was = s.conn.clone();
             s.conn = Conn::Live;
+            crate::wake::on_live(s, s.stream_id.clone());
             s.alerts.no_daemon = false;
             s.alerts.auth_failed = false;
             crate::alerts::poll_info(s, true);
@@ -805,6 +810,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
             }
         }
         SyncMsg::Reconnecting { attempt, retry_in, reason } => {
+            crate::wake::on_disconnected(s);
             s.stream_id = None;
             s.browser.registered_stream = None;
             let offline = format!("reconnecting: attempt {attempt} in {retry_in:.1}s ({reason})");
@@ -813,6 +819,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
             crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Offline(why) => {
+            crate::wake::on_disconnected(s);
             s.stream_id = None;
             s.browser.registered_stream = None;
             crate::alerts::classify_offline(s, &why);
@@ -820,6 +827,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
             crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Incompatible { core, client_older } => {
+            crate::wake::on_disconnected(s);
             s.stream_id = None;
             s.browser.registered_stream = None;
             s.conn = Conn::Incompatible { core, client_older };
@@ -952,6 +960,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
             crate::phone::manager_event(s, &v);
             crate::manager::event(s, &v);
             crate::recorder::event(s, &v);
+            crate::wake::event(s, &v);
             crate::btw::event(s, &v);
             crate::automations::event(s, &v);
             crate::scheduled::event(s, &v);

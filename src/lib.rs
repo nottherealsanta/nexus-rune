@@ -89,6 +89,9 @@ pub mod timeline_images;
 pub mod timeline_menu;
 pub mod usage_ui;
 pub mod voice;
+pub mod wake;
+#[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+mod wake_native;
 pub mod option_gesture;
 #[cfg(target_arch = "wasm32")]
 mod option_web;

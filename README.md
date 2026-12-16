@@ -78,6 +78,15 @@ While a session is working, the composer shows Interrupt only when it has no mes
 Typing, attaching an image, or starting dictation switches it to Send. Sending during dictation waits for the
 final transcript before delivering the message.
 
+## Wake word
+
+On native macOS, Settings › Voice and speech has an offline wake word (off by default): listen for
+**Nexus** and/or **Hey Nexus** at low, normal or high sensitivity. Audio stays in memory and only the
+detection (phrase, score, time) goes to Core. Core coordinates one listener across clients; the header
+shows **Listening** here or **Listening elsewhere** when the TUI holds it. The listener pauses while
+dictation, recording, a Manager live call or Nexus speech plays, and a detection starts dictation exactly
+like the shortcut. The browser and iOS build have no wake rows.
+
 ## Large pastes
 
 A paste of 500 characters or more shows as one inline `[Pasted ~N tokens]` marker in the composer (no separate row). Paste the same text again to reveal it in place (undoable); with a selection a new marker is inserted. In the timeline the sent message shows the marker inline, in order; click it to read the full text.
