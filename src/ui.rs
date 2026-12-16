@@ -1771,8 +1771,8 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
         Row::Diag { text: d, tone, .. } => {
             let c = match tone { rows::Tone::Error => t.error, rows::Tone::Warning => t.warning, rows::Tone::Info => t.info };
             let message = diag_with_child_title(&s.model, d);
-            row().w_full().px(16.0).py(4.0).gap(8.0).items_start()
-                .child(el().h(20.0).center().role("img").label("Diagnostic").child(glyph(&ic::WARNING, 14.0, c)))
+            row().w_full().px(16.0).py(4.0).items_start()
+                .child(row_icon(glyph(&ic::WARNING, 14.0, c)).h(20.0).role("img").label("Diagnostic"))
                 .child(text(message).font(BASE).color(t.secondary).wrap().shrink().min_w(0.0).selectable(true))
         }
         Row::Older { loading, .. } => row().w_full().px(16.0).pb(10.0).justify_center().no_scroll_anchor()

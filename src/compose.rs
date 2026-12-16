@@ -1126,11 +1126,13 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             Key::Down => { s.slash_idx = (s.slash_idx + 1).min(slash.len() - 1); return true; }
             Key::Up => { s.slash_idx = s.slash_idx.saturating_sub(1); return true; }
             Key::Tab | Key::Enter if slash_accept => {
-                let name = slash[s.slash_idx.min(slash.len() - 1)].0.clone();
+                let (name, id, _) = slash[s.slash_idx.min(slash.len() - 1)].clone();
                 let text = format!("/{name} ");
                 let end = text.len();
                 s.draft.replace_text(text);
                 s.draft.set_caret(end);
+                // Enter runs a command that needs no input; Tab, and commands like /learn, only complete.
+                if ev.key == Key::Enter && !slash_needs_input(id) { send(s, "send", tx); }
                 return true;
             }
             _ => {}
@@ -1527,6 +1529,9 @@ fn slash_names() -> Vec<(String, &'static str, &'static str)> {
     }
     out
 }
+
+/// Commands that cannot do anything without an argument: Enter completes them to `/name ` instead of running.
+fn slash_needs_input(id: &str) -> bool { matches!(id, "skills.learn" | "session.btw") }
 
 /// Slash commands matching the draft while it is only `/word`.
 pub fn slash_items(s: &State) -> Vec<(String, &'static str, &'static str)> {

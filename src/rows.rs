@@ -379,8 +379,8 @@ fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy:
             let mut d = Vec::new();
             // The diagnostic sits before the next turn's first message, not at the end of the window.
             let anchor = turns.iter().find(|n| n.start_seq > t.start_seq).map(|n| n.start_seq);
-            // Provider failures are status, not permanent timeline rows. Interruptions remain history.
-            if let Some((k, m, status)) = t.error.as_ref().filter(|(k, _, _)| k == "interrupted" || (!busy && turns.last().is_some_and(|last| last.id == t.id))) {
+            // Failures and interruptions are status, not permanent timeline rows: they go once the model continues.
+            if let Some((k, m, status)) = t.error.as_ref().filter(|_| !busy && turns.last().is_some_and(|last| last.id == t.id)) {
                 let mut text = error_text(k, m);
                 if let Some(s) = status.filter(|s| !text.contains(&format!("HTTP {s}"))) { text += &format!(" (HTTP {s})"); }
                 d.push((format!("error-{}", t.id), text, if k == "interrupted" { Tone::Warning } else { Tone::Error }, anchor));
@@ -916,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_turn_warning_stays_in_place_once_after_later_turns() {
+    fn interrupted_turn_warning_goes_once_later_turns_exist() {
         let mut m = model_with(json!([
             {"id":"u0", "seq":100, "role":"user", "created":1.0, "parts":[{"type":"text", "text":"go"}]},
             {"id":"a118", "seq":118, "role":"assistant", "created":2.0, "parts":[{"type":"text", "text":"working"}]},
@@ -934,9 +934,7 @@ mod tests {
         v.turns.push(Turn { id:"t4".into(), start_seq:130, status:"completed".into(), ..Turn::default() });
         let rows = build(&m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h");
         let diags: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Diag { .. })).map(|(i, _)| i).collect();
-        assert_eq!(diags.len(), 1, "one warning");
-        let text = |id: &str| rows.iter().position(|r| matches!(r, Row::Text { key, .. } if key.contains(id))).unwrap();
-        assert!(text("a118") < diags[0] && diags[0] < text("a122"), "in place: {diags:?}");
+        assert!(diags.is_empty(), "the model continued, so no warning: {diags:?}");
     }
 
     #[test]
