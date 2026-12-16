@@ -91,6 +91,8 @@ pub struct State {
     pub left_open: bool,
     pub left_tab: LeftTab,
     pub composer_focus_pending: bool,
+    /// Until this time (`fmt::now`) a launch that opened the new-session view keeps asking for the composer's focus.
+    pub launch_focus_until: Option<f64>,
     pub session_list_focused: bool,
     pub project_rail_focused: bool,
     pub focused_session_row: Option<String>,
@@ -382,6 +384,7 @@ impl State {
             general: false,
             left_open: true,
             composer_focus_pending: false,
+            launch_focus_until: None,
             session_list_focused: false,
             project_rail_focused: false,
             focused_session_row: None,
@@ -685,6 +688,12 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if std::mem::take(&mut s.composer_focus_pending) && !s.is_phone() {
         tx.focus_when_shown("composer", true);
     }
+    // Launch settles over a few frames (the catalog, config and draft answers rebuild the view), which can
+    // drop the focus the composer was given: ask again until the user has focused something else.
+    if let Some(until) = s.launch_focus_until {
+        if crate::fmt::now() >= until || s.model.selected().is_some() || s.picker.is_some() { s.launch_focus_until = None; }
+        else if tx.focused().is_none() { tx.focus_when_shown("composer", true); }
+    }
     // After the composer's own request: a question in view takes the keys instead.
     crate::ask::sync(s, tx);
     let before = (s.alerts.toasts.len(), s.alerts.detail.is_some(), s.alerts.dismissed.len(), s.retry_detail.is_some());
@@ -864,6 +873,12 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::layout::prune(s);
             if s.project.as_ref().is_none_or(|p| !s.model.projects.contains_key(p)) {
                 s.project = s.model.ordered_projects().first().map(|p| p.id.clone());
+            }
+            // Nothing to open at launch: show the new-session view with the last agent and its model.
+            if first && s.project.is_some() && s.model.selected().is_none() && !s.is_phone() {
+                show_new(s);
+                tx.focus_when_shown("composer", true);
+                s.launch_focus_until = Some(crate::fmt::now() + 2.0);
             }
             if let Some(p) = s.project.clone() { load_worktrees(s, &p); }
             crate::scheduled::load_sidebar(s);

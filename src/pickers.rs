@@ -18,6 +18,8 @@ pub struct DraftChoice {
     pub agent: String,
     pub model: String,
     pub effort: String,
+    /// Counts fresh drafts and the user's own choices, so a late answer from Core never overwrites a newer one.
+    pub epoch: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,17 +66,25 @@ fn planned_effort(s: &State) -> Option<String> {
     s.draft_ctx.answer.as_ref()?.get("session")?.get("effort")?.as_str().filter(|e| !e.is_empty()).map(str::to_owned)
 }
 
-/// A fresh draft: the default agent and the model Core remembers for it.
+/// A fresh draft: the agent last selected for a root session (`build` until Core answers or when none was),
+/// and the model Core remembers for it.
 pub fn reset_draft(s: &mut State) {
-    s.draft_choice = DraftChoice { agent: "build".into(), ..DraftChoice::default() };
-    remember_model(s);
+    let epoch = s.draft_choice.epoch + 1;
+    s.draft_choice = DraftChoice { agent: "build".into(), epoch, ..DraftChoice::default() };
+    let project = s.project.clone().unwrap_or_default();
+    net::send(&s.handle, "GET", format!("/api/draft/agent?project={project}"), None, move |s: &mut State, r, _| {
+        if s.model.selected().is_some() || s.draft_choice.epoch != epoch { return; }
+        if let Some(a) = r.ok().and_then(|v| v.get("agent").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_owned)) { s.draft_choice.agent = a; }
+        remember_model(s);
+    });
 }
 
 fn remember_model(s: &mut State) {
     let agent = s.draft_choice.agent.clone();
+    let epoch = s.draft_choice.epoch;
     net::send(&s.handle, "GET", format!("/api/model/last?agent={agent}"), None, move |s: &mut State, r, _| {
-        if s.model.selected().is_some() || s.draft_choice.agent != agent { return; }
-        if let Some(m) = r.ok().and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_owned)) { s.draft_choice.model = m; }
+        if s.model.selected().is_some() || s.draft_choice.agent != agent || s.draft_choice.epoch != epoch { return; }
+        if let Some(m) = r.ok().and_then(|v| v.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()).map(str::to_owned)) { s.draft_choice.model = m; }
     });
 }
 
@@ -249,6 +259,7 @@ pub fn apply_now_confirm(s: &mut State, kind: Kind, value: String, token: u64) {
 fn apply_now_with(s: &mut State, kind: Kind, value: String, token: Option<u64>) {
     let Some(ses) = s.model.selected().and_then(|id| s.model.sessions.get(id)).cloned() else {
         let d = &mut s.draft_choice;
+        d.epoch += 1;
         match kind {
             // A draft's effort belongs to the model it was picked for; let Core's remembered effort for
             // the newly selected model show instead of carrying a stale explicit choice over.

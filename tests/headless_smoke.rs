@@ -643,6 +643,7 @@ fn new_session_body(path: &str, d: &Deleted) -> Option<String> {
             "projects":[{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}],
             "sessions":[],"running":[],"approvals":[],"questions":[]}"#.into()),
         "/api/model/last" => Some(r#"{"model":"copilot/gpt-6-luna"}"#.into()),
+        "/api/draft/agent" => Some(r#"{"agent":"plan"}"#.into()),
         _ => body(path, d),
     }
 }
@@ -2492,6 +2493,17 @@ fn a_failed_new_session_keeps_the_first_message_in_the_draft() {
     assert!(r.log.iter().any(|l| l == "POST /api/session"), "no session was attempted: {:?}", r.log);
     assert!(r.texts().iter().any(|t| t.contains("first message")), "the first message was lost: {:?}", r.texts());
     assert!(r.texts().iter().any(|t| t.contains("Could not create a session")), "{:?}", r.texts());
+}
+
+#[test]
+fn launch_without_sessions_opens_the_new_session_view_with_the_last_agent_and_its_model_focused() {
+    let r = run_client("new-fail-launch", "1200x800", None, None, "3");
+    assert!(r.log.iter().any(|l| l == "GET /api/draft/agent?project=p1"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "GET /api/model/last?agent=plan"), "the model is asked for the last agent: {:?}", r.log);
+    let t = r.texts();
+    assert!(t.contains(&"Plan") && t.contains(&"GPT-6 Luna"), "{t:?}");
+    assert!(!t.contains(&"Choose model"), "{t:?}");
+    assert_eq!(focused_key(&r), Some("input"), "the composer has focus at launch");
 }
 
 #[test]
