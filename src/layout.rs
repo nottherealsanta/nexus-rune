@@ -751,6 +751,10 @@ pub fn close(s: &mut State, group: u32, tab: usize) {
         // Another group showing the same file keeps its buffer; the last tab asks first when there is unsaved text.
         let shown_elsewhere = s.layout.groups.iter().any(|g| g.id != group && g.tabs.contains(&Tab::File(file.clone())));
         if !shown_elsewhere && !crate::editor::may_close(s, &file.id()) { return; }
+        close_tab(s, group, tab);
+        // A Markdown file opens as a preview again, whatever it showed when closed.
+        if !shown_elsewhere { s.toggled.remove(&format!("source:{}", file.id())); }
+        return;
     }
     close_tab(s, group, tab);
 }
@@ -760,6 +764,7 @@ pub fn close_file(s: &mut State, id: &str) {
     while let Some((gid, ti)) = s.layout.groups.iter().find_map(|g| g.tabs.iter().position(|t| matches!(t, Tab::File(f) if f.id() == id)).map(|ti| (g.id, ti))) {
         close_tab(s, gid, ti);
     }
+    s.toggled.remove(&format!("source:{id}"));
     s.editor.bufs.remove(id);
 }
 
