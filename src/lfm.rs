@@ -166,7 +166,7 @@ mod native {
         let (turn_check_url, headers) = crate::net::media_url(&format!("/api/manager/lfm/turn-check?stream_id={encoded}"))?;
         let session_dir = crate::net::home().join("lfm-voice").join("sessions")
             .join(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()).to_string());
-        let config = VoiceConfig { url, turn_check_url, headers, session_dir, server_pid: pid, wav_samples: None, sounds: true, volume: 1.0 };
+        let config = VoiceConfig { url, turn_check_url, headers, session_dir, server_pid: pid, wav_samples: None, sounds: true, volume: 1.0, barge_grace_ms: 600 };
         let (voice, events) = VoiceSession::start(config);
         let events = Arc::new(Mutex::new(events));
         let stopping = Arc::new(AtomicBool::new(false));
