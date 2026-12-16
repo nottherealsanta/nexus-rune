@@ -592,7 +592,7 @@ pub fn end_lfm(s: &mut State, then: Option<&'static str>) {
 pub fn lfm_event(s: &mut State, event: crate::lfm::LfmEvent) {
     use crate::lfm::{LfmEvent, LfmStatus};
     if let LfmEvent::Metrics(line) = &event {
-        s.alerts.toast(crate::alerts::Level::Info, line.clone(), crate::fmt::now());
+        let _ = line;
         return;
     }
     if !s.manager_ui.lfm.active { return; }
@@ -630,7 +630,7 @@ pub fn lfm_stopped(s: &mut State, summary: Option<String>) {
         if let Some(stream) = s.stream_id.clone() { core_post(s, path, json!({"stream_id": stream})); }
         else if cfg!(test) { POSTS.with(|p| p.borrow_mut().push(path.to_owned())); }
     }
-    if let Some(line) = summary { s.alerts.toast(crate::alerts::Level::Info, line, crate::fmt::now()); }
+    let _ = summary;
     if std::mem::take(&mut s.manager_ui.lfm.record_after) { start_recorder(s); }
     s.model.bump();
 }
@@ -1112,7 +1112,7 @@ mod tests {
     }
 
     #[test]
-    fn stopping_plays_the_goodbye_then_stops_core_then_toasts_the_metrics() {
+    fn stopping_plays_the_goodbye_then_stops_core_then_shows_no_toast() {
         let mut s = state();
         lfm_call(&mut s);
         stop_call(&mut s);
@@ -1121,7 +1121,7 @@ mod tests {
         assert!(toasts(&s).is_empty());
         lfm_stopped(&mut s, Some("Voice session ended \u{b7} cpu avg 1.0 peak 2.0".into()));
         assert_eq!(posts(), ["/api/manager/stop"]);
-        assert_eq!(toasts(&s), ["Voice session ended \u{b7} cpu avg 1.0 peak 2.0"]);
+        assert!(toasts(&s).is_empty());
         assert!(s.manager_ui.lfm.then.is_none());
     }
 
