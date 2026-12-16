@@ -169,6 +169,10 @@ mod platform {
             Err(e) => return finish(Some(format!("Could not open the call's audio connection: {e}"))),
         };
         nonblocking(&mut ws);
+        let mic = match crate::mic::acquire(crate::mic::MicOwner::ManagerLive) {
+            Ok(guard) => guard,
+            Err(e) => return finish(Some(format!("No microphone: {e}"))),
+        };
         let (mic_tx, mic_rx) = std::sync::mpsc::channel::<Vec<f32>>();
         let input = rune_media::AudioInputStream::open(
             rune_media::AudioInputConfig::new(48_000, 1)
@@ -234,6 +238,7 @@ mod platform {
         }
         let _ = ws.close(None);
         drop(out);
+        drop(mic);
         finish(None);
     }
 

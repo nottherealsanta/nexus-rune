@@ -524,6 +524,8 @@ fn play_samples(s: &mut crate::app::State, _rate: u32, _channels: u16, _samples:
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub struct Recorder {
+    /// Process-wide microphone ownership held for the capture's lifetime.
+    _mic: Option<crate::mic::MicGuard>,
     /// The open device; `None` is the headless capture seam (a fixed synthetic recording).
     _stream: Option<rune_media::AudioInputStream>,
     samples: std::sync::Arc<std::sync::Mutex<CaptureSamples>>,
@@ -584,19 +586,20 @@ pub fn start() -> Result<Recorder, String> {
 fn start_with_limit(limit: Option<usize>) -> Result<Recorder, String> {
     use std::sync::{Arc, Mutex};
     if std::env::var_os("NEXUS_RUNE_DICTATION_TEST").is_some() { return Err("test microphone unavailable".into()); }
+    let mic = crate::mic::acquire(crate::mic::MicOwner::Dictation)?;
     if std::env::var_os("NEXUS_RUNE_MANAGER_TEST").is_some() {
         // Headless fake-Core runs have no device: a second of a quiet tone is enough to transcribe.
         let samples: Vec<f32> = (0..16_000).map(|i| (i as f32 / 16_000.0 * 220.0 * std::f32::consts::TAU).sin() * 0.1).collect();
         let mut capture = CaptureSamples::new(16_000, limit);
         capture.push(&samples);
-        return Ok(Recorder { _stream: None, samples: Arc::new(Mutex::new(capture)), started: crate::fmt::now() });
+        return Ok(Recorder { _mic: Some(mic), _stream: None, samples: Arc::new(Mutex::new(capture)), started: crate::fmt::now() });
     }
     let samples = Arc::new(Mutex::new(CaptureSamples::new(48_000, limit)));
     let config = rune_media::AudioInputConfig::new(48_000, 1)
         .buffer_duration(std::time::Duration::from_millis(500))
         .on_samples(capture_sink(&samples));
     let stream = rune_media::AudioInputStream::open(config).map_err(|e| e.to_string())?;
-    Ok(Recorder { _stream: Some(stream), samples, started: crate::fmt::now() })
+    Ok(Recorder { _mic: Some(mic), _stream: Some(stream), samples, started: crate::fmt::now() })
 }
 
 /// Start dictation's capture. Native opens the microphone immediately; the browser asks for permission
@@ -741,7 +744,7 @@ impl Recorder {
     pub(crate) fn test_capture(samples: &[f32], rate: u32) -> Self {
         let mut captured = CaptureSamples::new(rate, None);
         captured.push(samples);
-        Self { _stream: None, samples: std::sync::Arc::new(std::sync::Mutex::new(captured)), started: 0.0 }
+        Self { _mic: None, _stream: None, samples: std::sync::Arc::new(std::sync::Mutex::new(captured)), started: 0.0 }
     }
 
     /// Recent microphone RMS without stopping capture or copying the recording.
@@ -828,7 +831,7 @@ mod tests {
         let config = rune_media::AudioInputConfig::new(48_000, 1).on_samples(capture_sink(&samples));
         let (stream, feeder) = rune_media::AudioInputStream::open_synthetic(config).unwrap();
         let keep = stream.clone();
-        let rec = Recorder { _stream: Some(stream), samples, started: 0.0 };
+        let rec = Recorder { _mic: None, _stream: Some(stream), samples, started: 0.0 };
         feeder.push_sine(440.0, 0.5, 4_800);
         assert!(rec.samples.lock().unwrap().len > 0);
         drop(rec);

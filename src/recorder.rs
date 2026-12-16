@@ -687,6 +687,17 @@ fn start_capture(s: &mut State) {
                 return;
             }
             let resampler = Arc::new(std::sync::Mutex::new(match Resampler::new(48_000, 1) { Some(r) => r, None => return }));
+            let mic = match crate::mic::acquire(crate::mic::MicOwner::Recorder) {
+                Ok(guard) => guard,
+                Err(e) => {
+                    handle.update(move |s: &mut State, _| {
+                        s.recorder.error = Some(e);
+                        interrupt(s);
+                        s.model.bump();
+                    });
+                    return;
+                }
+            };
             let handle2 = handle.clone();
             let stop2 = stop.clone();
             let config = rune_media::AudioInputConfig::new(48_000, 1)
@@ -709,6 +720,7 @@ fn start_capture(s: &mut State) {
             };
             while !stop.load(Ordering::SeqCst) { std::thread::sleep(std::time::Duration::from_millis(50)); }
             drop(stream);
+            drop(mic);
         });
     }
     #[cfg(target_arch = "wasm32")]
