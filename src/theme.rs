@@ -201,6 +201,8 @@ pub fn agent_color(t: &Tokens, name: &str) -> Color {
     const SLOTS: [&str; 8] = ["amber", "blue", "violet", "green", "teal", "rose", "sky", "gold"];
     const PINS: [(&str, &str); 5] = [("orchestrate", "amber"), ("build", "blue"), ("quick", "green"), ("scout", "teal"), ("fork", "sky")];
     let key = name.to_lowercase();
+    // The Manager is never one of the hashed agents: its composer label is always the violet slot.
+    if key == "manager" { return t.agents[2]; }
     let slot = PINS.iter().find(|(n, _)| *n == key).map(|(_, s)| *s).unwrap_or_else(|| {
         let mut hash: u32 = 0x811c9dc5;
         for b in key.bytes() { hash = (hash ^ b as u32).wrapping_mul(0x01000193); }

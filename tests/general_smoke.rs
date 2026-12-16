@@ -1,5 +1,5 @@
 //! The rail's General entry: pinned first, not a project, lists the Manager's sessions, and a Manager session
-//! shows its ordinary timeline with a note in place of the composer.
+//! shows its ordinary timeline with the Manager composer.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -102,9 +102,9 @@ fn general_is_the_first_rail_tile_and_lists_manager_sessions() {
 }
 
 #[test]
-fn a_manager_session_shows_its_timeline_and_the_composer_note() {
+fn a_manager_session_shows_its_timeline_and_a_real_composer() {
     let els = run("session", r#"[{"t":1.2,"type":"tap","key":"general"},{"t":1.8,"type":"tap","key":"m1"}]"#);
     assert!(has_text(&els, "Plan the release"), "the ordinary timeline shows");
-    assert!(has_key(&els, "manager-note") && has_text(&els, "Talk to the Manager from the header"));
-    assert!(!has_key(&els, "composer"), "no composer for a Manager session");
+    assert!(has_key(&els, "composer") && !has_key(&els, "manager-note"), "a Manager session has a composer");
+    assert!(has_text(&els, "Manager"), "labelled Manager");
 }

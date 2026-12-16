@@ -177,14 +177,15 @@ fn card_body(s: &State, card: &Value, k: &Kit, t: &Tokens) -> El {
     c
 }
 
-fn caption(s: &State) -> (String, bool) {
+pub(crate) fn caption(s: &State) -> (String, bool) {
     if let Some(e) = &s.manager_ui.error { return (e.clone(), false); }
+    if s.manager_ui.lfm.loading { return (crate::lfm::LOADING.into(), false); }
     if s.manager_ui.voice_connecting || s.manager_ui.busy { return ("Connecting…".into(), false); }
     if let Some(n) = &s.manager_ui.notice { return (n.clone(), false); }
     if s.manager_ui.sending { return ("Sending…".into(), false); }
     if s.manager_ui.mic == crate::manager::Mic::Transcribing { return ("Transcribing…".into(), false); }
-    if s.manager_ui.live && s.manager_ui.muted { return ("Muted".into(), false); }
-    if s.manager_ui.live && s.manager_ui.speaking { return ("Speaking".into(), false); }
+    if manager::voice_live(s) && s.manager_ui.muted { return ("Muted".into(), false); }
+    if manager::voice_live(s) && s.manager_ui.speaking { return ("Speaking".into(), false); }
     if s.manager_ui.listening { return ("Listening".into(), false); }
     if !s.manager_ui.caption.is_empty() { return (s.manager_ui.caption.clone(), s.manager_ui.caption_user); }
     match s.manager_ui.phase.as_str() { "thinking" => ("Thinking".into(), false), "replying" => ("Speaking".into(), false), _ => ("Ready".into(), false) }
@@ -224,7 +225,7 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
     // The header indicator stays above the scrim (NSH cuts the backdrop around it), so its wave is
     // full strength and resting on it offers Stop while the dropdown is open.
     let mode = manager::current_wave(s);
-    let stop = s.manager_ui.live && s.manager_ui.indicator_hover;
+    let stop = manager::voice_live(s) && s.manager_ui.indicator_hover;
     let wave = braille_field(s.manager_ui.wave_t, mode, manager::wave_level(s), 10);
     let mut indicator = el().key("manager-indicator-overlay").absolute(hole_x, 10.0).w(100.0).h(28.0).radius(3.0)
         .center().role("button").label(if stop { "Stop Manager voice".to_owned() } else { "Manager".to_owned() })
@@ -232,7 +233,7 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
             if s.manager_ui.indicator_hover != inside { s.manager_ui.indicator_hover = inside; s.model.bump(); }
         })
         .on_press(|s: &mut State| {
-            if s.manager_ui.live { manager::toggle_audio(s); } else { manager::close(s); }
+            if manager::voice_live(s) { manager::toggle_audio(s); } else { manager::close(s); }
         });
     indicator = if stop {
         indicator.child(text("Stop").font(BASE_MED).color(t.text).key("manager-indicator-stop"))
@@ -247,7 +248,7 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
     if let Some(card) = &s.manager_ui.card {
         body = body.child(card_body(s, card, k, t));
     }
-    body = body.child(text(if s.manager_ui.call.is_some() || s.manager_ui.live { "enter send · esc close" } else { "enter starts the call · esc close" })
+    body = body.child(text(if s.manager_ui.call.is_some() || manager::voice_live(s) { "enter send · esc close" } else { "enter starts the call · esc close" })
         .font(META).color(t.muted).key("manager-hints"));
     let field = TextInput::new(&s.manager_ui.field).plain().placeholder("Tell the Manager…").label("Tell the Manager").text_style(BASE)
         .on_edit(|s: &mut State| &mut s.manager_ui.field)
@@ -265,9 +266,9 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
         .child(action(if connected { "Disconnect" } else { "Connect" }, "manager-voice-connect", t)
             .on_press(|s: &mut State| manager::toggle_audio(s)))
         .child(action(if s.manager_ui.muted { "Unmute" } else { "Mute" }, "manager-voice-mute", t)
-            .opacity(if s.manager_ui.live { 1.0 } else { 0.45 })
+            .opacity(if manager::voice_live(s) { 1.0 } else { 0.45 })
             .on_press(|s: &mut State| manager::toggle_mute(s)));
-    if s.manager_ui.live {
+    if manager::voice_live(s) {
         voice = voice.child(text(if s.manager_ui.muted { "Microphone muted" } else { "Voice connected" }).font(META).color(t.muted).key("manager-voice-state"));
     } else if s.manager_ui.mic != crate::manager::Mic::Off {
         let state = if s.manager_ui.mic == crate::manager::Mic::Transcribing { "Transcribing…" }

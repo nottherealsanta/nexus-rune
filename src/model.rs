@@ -40,6 +40,10 @@ pub struct McpRow {
     pub warnings: Vec<String>,
 }
 
+/// What a Manager session runs with when its JSON carries no `model` / `effort` (Core's defaults).
+pub const MANAGER_DEFAULT_MODEL: &str = "copilot/gpt-6-luna";
+pub const MANAGER_DEFAULT_EFFORT: &str = "medium";
+
 #[derive(Clone, Debug, Default)]
 pub struct Session {
     pub id: String,
@@ -821,6 +825,11 @@ impl Model {
         let at = |s: &Session| if s.last_user > 0.0 { s.last_user.max(s.updated) } else { s.updated.max(s.created) };
         ss.sort_by(|a, b| a.archived.cmp(&b.archived).then(at(b).total_cmp(&at(a))).then(a.id.cmp(&b.id)));
         ss
+    }
+
+    /// An archived Manager session is read-only: the composer is a note.
+    pub fn is_archived_manager(&self, id: &str) -> bool {
+        self.sessions.get(id).is_some_and(|s| s.kind == "manager" && s.archived)
     }
 
     /// Whether `id` is a Manager episode: Core rejects direct prompts to it.

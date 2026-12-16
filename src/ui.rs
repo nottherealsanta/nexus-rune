@@ -360,8 +360,8 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
     let manager_on = s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false);
     if manager_on {
         let m = &s.manager_ui;
-        let active = m.open || m.call.is_some() || m.voice_connecting || m.live;
-        let stop = m.live && m.indicator_hover;
+        let active = m.open || m.call.is_some() || m.voice_connecting || crate::manager::voice_live(s);
+        let stop = crate::manager::voice_live(s) && m.indicator_hover;
         let mode = crate::manager::current_wave(s);
         let wave = crate::manager_ui::braille_field(m.wave_t, mode, crate::manager::wave_level(s), 10);
         let mut b = el().key("manager").h(28.0).min_w(if active { 100.0 } else { 0.0 }).px(8.0).radius(3.0).center().hover_fill(t.hover)
@@ -371,7 +371,7 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
                 if s.manager_ui.indicator_hover != inside { s.manager_ui.indicator_hover = inside; s.model.bump(); }
             })
             .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                if s.manager_ui.live { crate::manager::toggle_audio(s); }
+                if crate::manager::voice_live(s) { crate::manager::toggle_audio(s); }
                 else { crate::commands::run(s, "manager.header", tx); }
             });
         b = if stop {
@@ -1039,7 +1039,7 @@ fn peer_dock(s: &State, gid: u32, id: &str, t: &Tokens) -> El {
         .child(el().h(10.0))
         .child(row().w_full().min_h(30.0).gap(4.0).center_y().child(labels).child(send));
 
-    let dir = ses.map(|x| x.directory.clone()).unwrap_or_default();
+    let dir = ses.filter(|x| x.kind != "manager").map(|x| x.directory.clone()).unwrap_or_default();
     let place = fmt::home_path(&dir, &s.home);
     let mut c = col().key(format!("peer-dock-{gid}")).w_full().items_center().px(32.0).pb(10.0).pt(4.0)
         .child(card.on_press_tx(move |s: &mut State, tx: &mut Tx| {
@@ -2840,10 +2840,9 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         if any { c = c.child(waiting); }
     }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p); }
-    if id.as_deref().is_some_and(|id| m.is_manager(id)) {
-        // A Manager episode takes no direct prompts: a note replaces the composer.
-        return c.child(row().key("manager-note").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).center_y().label(crate::compose::MANAGER_NOTE)
-            .child(text(crate::compose::MANAGER_NOTE).font(BASE).color(t.muted)));
+    if id.as_deref().is_some_and(|id| m.is_archived_manager(id)) {
+        return c.child(row().key("manager-note").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).center_y().label(crate::compose::ARCHIVED_MANAGER_NOTE)
+            .child(text(crate::compose::ARCHIVED_MANAGER_NOTE).font(BASE).color(t.muted)));
     }
     // A question in view replaces the composer: its "Add context…" line is the input, and the draft is kept.
     if !crate::commands::question_locked(s) {
@@ -3144,8 +3143,10 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     // The location line: folder and branch on the left, the running timer on the right.
     let project = s.project.as_ref().and_then(|p| m.projects.get(p));
     let dir = ses.map(|x| x.directory.clone()).filter(|d| !d.is_empty()).or_else(|| project.map(|p| p.path.clone())).unwrap_or_default();
-    let mut place = fmt::home_path(&dir, &s.home);
-    if let Some(b) = ses.and_then(|x| s.branch_of(&x.project_id, &x.directory)).or_else(|| project.and_then(|p| s.branch_of(&p.id, &p.path))) {
+    let manager = id.is_some_and(|id| m.is_manager(id));
+    // General has no directory: the Manager's line stays empty.
+    let mut place = if manager { String::new() } else { fmt::home_path(&dir, &s.home) };
+    if let Some(b) = ses.filter(|_| !manager).and_then(|x| s.branch_of(&x.project_id, &x.directory)).or_else(|| project.filter(|_| !manager).and_then(|p| s.branch_of(&p.id, &p.path))) {
         place = format!("{place} ⌥ {b}");
     }
     // The running turn's start, else the last user message (NSH's WorkingRow).

@@ -236,7 +236,10 @@ pub fn compact_approval(a: &Approval) -> String {
 }
 
 /// The composer's agent: its first three letters (`Bui`).
-pub fn agent_label(agent: &str) -> String { rows::capitalise(agent).chars().take(3).collect() }
+pub fn agent_label(agent: &str) -> String {
+    if agent == "manager" { return "Manager".into(); }
+    rows::capitalise(agent).chars().take(3).collect()
+}
 
 /// The composer's effort in two or three characters.
 pub fn effort_short(effort: &str) -> String {
@@ -756,7 +759,12 @@ fn start_manager_voice(s: &mut State) {
             Ok(v) => {
                 s.phone.manager.call = v.get("call_id").and_then(Value::as_str).map(str::to_owned);
                 s.phone.manager.audio_requested = true;
-                if v.get("mode").and_then(Value::as_str) == Some("live") { start_manager_live(s); }
+                if v.get("mode").and_then(Value::as_str) == Some("lfm") {
+                    // The LFM voice runs only in the macOS client.
+                    s.phone.manager.voice_connecting = false;
+                    s.phone.manager.audio_requested = false;
+                    s.phone.manager.error = Some(crate::lfm::NEEDS_MACOS.into());
+                } else if v.get("mode").and_then(Value::as_str) == Some("live") { start_manager_live(s); }
                 else { s.phone.manager.voice_connecting = false; s.phone.manager.listening = true; }
             }
             Err(e) => { s.phone.manager.voice_connecting = false; s.phone.manager.error = Some(e); s.phone.manager.voice_off = true; }

@@ -600,7 +600,7 @@ impl Wake {
     }
 }
 
-/// Report a detection to Core and start dictation through the same path as the shortcut. The
+/// Report a detection to Core and start the Manager (`POST /api/manager/wake`), in every mode. The
 /// caller passes the real actions so the ordering and single invocation are unit-testable.
 pub fn handle_detection<S>(
     state: &mut S,
@@ -609,10 +609,10 @@ pub fn handle_detection<S>(
     score: f32,
     at: f64,
     report: impl FnOnce(&mut S, &str, Phrase, f32, f64),
-    start_dictation: impl FnOnce(&mut S),
+    start_manager: impl FnOnce(&mut S),
 ) {
     report(state, token, phrase, score, at);
-    start_dictation(state);
+    start_manager(state);
 }
 
 pub fn detection_body(token: &str, phrase: Phrase, score: f32, at: f64) -> Value {
@@ -660,7 +660,7 @@ pub fn on_detected(
         score,
         at,
         report_detection,
-        crate::app::dictate,
+        crate::manager::wake_start,
     );
     sync_runtime(s);
     s.model.bump();
@@ -708,6 +708,7 @@ fn local_busy(s: &State) -> bool {
         || s.voice.busy
         || s.recorder.phase.active()
         || s.manager_ui.live
+        || s.manager_ui.lfm.active
         || s.phone.manager.live
 }
 
@@ -1288,7 +1289,7 @@ mod tests {
     }
 
     #[test]
-    fn a_detection_reports_to_core_then_calls_the_dictation_start_path_once() {
+    fn a_detection_reports_to_core_then_starts_the_manager_once() {
         let body = detection_body("tok1", Phrase::HeyNexus, 0.91, 1234.5);
         assert_eq!(body["token"], "tok1");
         assert_eq!(body["phrase"], "hey_nexus");
@@ -1309,16 +1310,16 @@ mod tests {
                 s.calls
                     .push(format!("wake {token} {} {score:.2} {at}", phrase.key()))
             },
-            |s| s.calls.push("dictate".into()),
+            |s| s.calls.push("manager".into()),
         );
         assert_eq!(
             state.calls,
             vec![
                 "wake tok1 nexus 0.91 1234.5".to_owned(),
-                "dictate".to_owned()
+                "manager".to_owned()
             ]
         );
-        assert_eq!(state.calls.iter().filter(|c| *c == "dictate").count(), 1);
+        assert_eq!(state.calls.iter().filter(|c| *c == "manager").count(), 1);
     }
 
     #[test]

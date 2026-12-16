@@ -44,6 +44,11 @@ pub struct Picker {
 /// The composer's agent, model and effort: the open session's, else the draft's.
 pub fn current(s: &State) -> (String, String, String) {
     match s.model.selected().and_then(|id| s.model.sessions.get(id)) {
+        Some(x) if x.kind == "manager" => (
+            "manager".to_owned(),
+            if x.model.is_empty() { crate::model::MANAGER_DEFAULT_MODEL.to_owned() } else { x.model.clone() },
+            if x.effort.is_empty() { crate::model::MANAGER_DEFAULT_EFFORT.to_owned() } else { x.effort.clone() },
+        ),
         Some(x) => (x.agent.clone(), x.model.clone(), x.effort.clone()),
         None => {
             let d = &s.draft_choice;
@@ -73,7 +78,11 @@ fn remember_model(s: &mut State) {
     });
 }
 
+/// A Manager session's agent, model and effort are Core's: the pickers and their keys do nothing.
+fn manager_locked(s: &State) -> bool { s.model.selected().is_some_and(|id| s.model.is_manager(id)) }
+
 pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
+    if matches!(kind, Kind::Agent | Kind::Model | Kind::Effort) && manager_locked(s) { return; }
     if let Some((k, at)) = s.picker_dismissed.take() {
         if k == kind && s.picker.is_none() && crate::fmt::now() - at < 0.6 { return; }
     }
@@ -141,6 +150,7 @@ pub(crate) fn eligible(v: &Value, sub: bool) -> Vec<Value> {
 
 /// Shift+Tab: the next eligible agent, wrapping.
 pub fn cycle_agent(s: &mut State) {
+    if manager_locked(s) { return; }
     let (agent, _, _) = current(s);
     let project = s.model.selected().and_then(|id| s.model.sessions.get(id)).map(|x| x.project_id.clone()).or_else(|| s.project.clone()).unwrap_or_default();
     let sub = s.model.selected().and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.parent_id.is_some());
@@ -155,6 +165,7 @@ pub fn cycle_agent(s: &mut State) {
 
 /// Ctrl+T: the next effort level of the current model (then the model default), wrapping, applied like the picker.
 pub fn cycle_effort(s: &mut State) {
+    if manager_locked(s) { return; }
     let (_, model, effort) = current(s);
     let mut levels = s.catalog.get(&model).map(|c| c.efforts.clone()).filter(|e| !e.is_empty())
         .unwrap_or_else(|| vec!["low".into(), "medium".into(), "high".into()]);

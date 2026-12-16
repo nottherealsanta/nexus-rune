@@ -266,7 +266,7 @@ mod imp {
     }
 
     #[cfg(not(target_os = "ios"))]
-    fn home() -> PathBuf {
+    pub fn home() -> PathBuf {
         if let Some(h) = std::env::var_os("NEXUS10_HOME") { return PathBuf::from(h); }
         let user = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         user.join(".nexus")
@@ -999,7 +999,9 @@ mod imp {
 
 pub use imp::{after, call, call_binary, call_bytes, call_detailed_plain, call_keyed, call_raw, call_raw_detailed, media_url, open_post_stream, open_stream, socket_url, start_sync};
 #[cfg(not(target_arch = "wasm32"))]
-pub use imp::blocking_detailed;
+pub use imp::{blocking, blocking_detailed};
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+pub use imp::home;
 
 /// What a long-lived GET (a terminal's SSE stream) reports: opened, a chunk of its body, ended (with why).
 pub enum StreamMsg {

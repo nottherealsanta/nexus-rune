@@ -774,9 +774,10 @@ fn needs_second_redraw(s: &State) -> bool {
         || s.recorder.phase.active()
         || s.usage_hover.open
         || s.manager_ui.live
+        || s.manager_ui.lfm.active
 }
 
-pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
+pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
     match m {
         SyncMsg::Connecting => {
             s.conn = Conn::Connecting;
@@ -960,6 +961,15 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, _tx: &mut Tx) {
                     if let Some(pv) = s.peers.get_mut(o) { pv.insert(crate::model::message_of(d)); s.model.bump(); }
                 }
             }
+            match ty {
+                "open_url" => {
+                    if let Some(url) = crate::manager::open_url_event(s, v.get("data").unwrap_or(&Value::Null)) {
+                        if let Err(e) = tx.open_url(&url) { s.notice = Some(format!("Could not open the link: {e}")); }
+                    }
+                }
+                "start_recording" => crate::manager::start_recording_event(s),
+                _ => {}
+            }
             crate::phone::manager_event(s, &v);
             crate::manager::event(s, &v);
             crate::recorder::event(s, &v);
@@ -1048,7 +1058,8 @@ fn load_worktrees(s: &mut State, project: &str) {
             main: t.get("main").and_then(Value::as_bool).unwrap_or(false),
         }).collect();
         s.worktrees.insert(pid.clone(), trees);
-        if s.project.as_deref() == Some(&pid) {
+        // General is not a project: its Manager sessions open in whichever project layout is showing.
+        if s.project.as_deref() == Some(&pid) && !s.general {
             let directory = s.model.selected().and_then(|id| s.model.sessions.get(id))
                 .filter(|session| session.project_id == pid).map(|session| session.directory.clone())
                 .filter(|d| !d.is_empty()).or_else(|| s.model.projects.get(&pid).map(|p| p.path.clone())).unwrap_or_default();
@@ -1815,17 +1826,25 @@ mod tests {
     }
 
     #[test]
-    fn a_manager_session_never_sends_a_prompt() {
+    fn a_manager_session_refuses_steer_and_queue_and_archived_sends() {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let mut s = State::new(app.handle());
         s.model.apply(&serde_json::json!({"type":"session.created", "data":{"id":"m1", "kind":"manager", "revision":1}}));
         s.model.select(Some("m1".into()));
         s.draft.text = "hello".into();
         let mut tx = Tx::default();
+        for mode in ["steer", "queue", "interrupt"] {
+            s.alerts.toasts.clear();
+            crate::compose::send(&mut s, mode, &mut tx);
+            assert!(s.alerts.toasts.iter().any(|t| t.text == "Steer and queue are not available for Manager sessions"), "{mode}");
+            assert_eq!(s.draft.text, "hello");
+            assert!(!s.sending);
+        }
+        s.alerts.toasts.clear();
+        s.model.apply(&serde_json::json!({"type":"session.updated", "data":{"id":"m1", "kind":"manager", "archived": true, "revision":2}}));
         crate::compose::send(&mut s, "send", &mut tx);
-        assert!(s.alerts.toasts.iter().any(|t| t.text == crate::compose::MANAGER_NOTE));
+        assert!(s.alerts.toasts.is_empty(), "an archived Manager session is read-only, with no toast");
         assert_eq!(s.draft.text, "hello");
-        assert!(!s.sending);
     }
 
     #[test]

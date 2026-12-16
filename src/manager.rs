@@ -8,6 +8,20 @@ use serde_json::{Value, json};
 use crate::app::{self, State};
 use crate::net;
 
+/// The LFM voice on this client (`lfm.rs`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LfmUi {
+    /// A voice session is starting or running.
+    pub active: bool,
+    /// Waiting for Core's LFM server to be ready ("Loading voice model…").
+    pub loading: bool,
+    pub status: crate::lfm::LfmStatus,
+    /// Core's call stop path waits for the voice session's goodbye.
+    pub then: Option<&'static str>,
+    /// `start_recording` arrived during the call: the recorder starts once the goodbye is done.
+    pub record_after: bool,
+}
+
 pub struct ManagerUi {
     pub open: bool,
     /// `manager.context`'s read-only debug text (Core formats it).
@@ -50,6 +64,7 @@ pub struct ManagerUi {
     pub indicator_hover: bool,
     pub wave_t: f64,
     pub wave_ticking: bool,
+    pub lfm: LfmUi,
 }
 
 impl Default for ManagerUi {
@@ -61,7 +76,7 @@ impl Default for ManagerUi {
             audio_requested: false, live: false, voice_connecting: false, muted: false, listening: false,
             speaking: false, mic: Mic::Off, mic_token: 0, capture: None, sending: false, mode: String::new(),
             speech_q: std::collections::VecDeque::new(), pending_audio: false,
-            indicator_hover: false, wave_t: 0.0, wave_ticking: false,
+            indicator_hover: false, wave_t: 0.0, wave_ticking: false, lfm: LfmUi::default(),
         }
     }
 }
@@ -99,7 +114,9 @@ pub fn wave_mode(voice_connected: bool, connecting: bool, listening: bool, muted
     else { WaveMode::Settling }
 }
 
-pub fn voice_connected(s: &State) -> bool { s.manager_ui.voice_enabled && (s.manager_ui.live || s.manager_ui.audio_requested) }
+pub fn voice_connected(s: &State) -> bool { s.manager_ui.voice_enabled && (s.manager_ui.live || s.manager_ui.lfm.active || s.manager_ui.audio_requested) }
+/// A voice socket is open or opening: GPT-Live or the LFM voice (the header Stop, Mute and the live wave).
+pub fn voice_live(s: &State) -> bool { s.manager_ui.live || s.manager_ui.lfm.active }
 pub fn wave_visible(s: &State) -> bool {
     s.manager_ui.open || s.manager_ui.call.is_some() || s.manager_ui.voice_connecting
         || (s.is_phone() && s.phone.page == crate::phone::Page::Manager)
@@ -112,7 +129,7 @@ pub fn current_wave(s: &State) -> WaveMode {
     let (_, speech) = if s.manager_ui.live { crate::manager_live::levels() } else { (0.0, 0.0) };
     let speaking = s.manager_ui.speaking || (s.manager_ui.live && speech > 0.03);
     let listening = s.manager_ui.listening || (s.manager_ui.live && !speaking);
-    wave_mode(voice_connected(s), s.manager_ui.voice_connecting, listening, s.manager_ui.muted, speaking, &s.manager_ui.phase, s.manager_ui.live)
+    wave_mode(voice_connected(s), s.manager_ui.voice_connecting, listening, s.manager_ui.muted, speaking, &s.manager_ui.phase, voice_live(s))
 }
 pub fn wave_level(s: &State) -> f32 {
     if !s.manager_ui.live { return 0.5; }
@@ -201,18 +218,22 @@ pub fn stop_voice(s: &mut State) {
     s.manager_ui.speech_q.clear();
     crate::voice::stop_speaking(s);
     crate::manager_live::stop();
-    if let Some(stream) = s.stream_id.clone() {
-        net::send(&s.handle, "POST", "/api/manager/live/stop", Some(json!({"stream_id": stream})), |_: &mut State, _, _| {});
+    if s.manager_ui.lfm.active {
+        // The goodbye plays first; Core's audio stop follows in `lfm_stopped`.
+        end_lfm(s, Some("/api/manager/live/stop"));
+    } else if let Some(stream) = s.stream_id.clone() {
+        core_post(s, "/api/manager/live/stop", json!({"stream_id": stream}));
     }
 }
 
 /// `manager.mute_toggle`: the live connection and its speech stay; only the microphone stops.
 pub fn toggle_mute(s: &mut State) {
-    if !s.manager_ui.live { return; }
+    let lfm = s.manager_ui.lfm.active && !s.manager_ui.lfm.loading;
+    if !s.manager_ui.live && !lfm { return; }
     let muted = !s.manager_ui.muted;
     s.manager_ui.muted = muted;
     if muted { s.manager_ui.listening = false; }
-    crate::manager_live::set_muted(muted);
+    if lfm { crate::lfm::set_muted(muted); } else { crate::manager_live::set_muted(muted); }
 }
 
 /// `manager.talk`: open the panel, barge in when the Manager is busy/speaking, and open the voice.
@@ -224,6 +245,13 @@ pub fn talk(s: &mut State) {
         sync_status(s);
     }
     if s.manager_ui.muted { toggle_mute(s); }
+    // LFM listens by itself: the key starts the voice, or only interrupts what it is saying.
+    if s.manager_ui.call.is_some() && s.manager_ui.mode == "lfm" {
+        s.manager_ui.voice_enabled = true;
+        if !s.manager_ui.lfm.active { start_lfm(s); } else if !s.manager_ui.lfm.loading { cancel_turn(s); }
+        ensure_wave_tick(s);
+        return;
+    }
     // In pipeline mode talk toggles: while it listens, the same key sends what was said.
     if s.manager_ui.listening { send_listening(s); ensure_wave_tick(s); return; }
     if s.manager_ui.mic == Mic::Transcribing { ensure_wave_tick(s); return; }
@@ -257,9 +285,23 @@ pub fn stop_speech(s: &mut State) {
 }
 
 /// Start the control call with or without audio; a live call then opens Core's GPT-Live half.
-fn start_call(s: &mut State, audio: bool) {
+fn start_call(s: &mut State, audio: bool) { start_call_via(s, audio, "/api/manager/start"); }
+
+/// The wake word always starts the Manager: Core enables it if needed and starts a call in its mode.
+pub fn wake_start(s: &mut State) {
+    if !s.is_live() { s.notice = Some("Read-only until Core is connected again.".into()); return; }
+    s.manager_ui.open = true;
+    s.manager_ui.voice_enabled = true;
+    s.manager_ui.audio_requested = true;
+    start_call_via(s, true, "/api/manager/wake");
+    ensure_wave_tick(s);
+}
+
+fn start_call_via(s: &mut State, audio: bool, path: &'static str) {
     if s.manager_ui.busy { return; }
-    if let Some(why) = blocker(s) { s.manager_ui.error = Some(why.into()); return; }
+    if path != "/api/manager/wake" {
+        if let Some(why) = blocker(s) { s.manager_ui.error = Some(why.into()); return; }
+    }
     let Some(stream) = s.stream_id.clone() else { if audio { s.manager_ui.error = Some("Core is not connected: the Manager is unavailable.".into()); } return; };
     if audio {
         if let Some(c) = s.manager.as_ref().and_then(|m| m.get("live_consent")).filter(|c| c["required"].as_bool() == Some(true) && c.get("accepted_at").is_none_or(Value::is_null)) {
@@ -275,25 +317,20 @@ fn start_call(s: &mut State, audio: bool) {
     }
     if s.manager_ui.call.is_some() {
         if audio {
-            if s.manager_ui.mode == "live" { start_live(s); }
-            else { open_mic(s); }
+            match s.manager_ui.mode.as_str() { "live" => start_live(s), "lfm" => start_lfm(s), _ => open_mic(s) }
         }
         return;
     }
     s.manager_ui.busy = true;
     if audio { s.manager_ui.voice_connecting = true; }
     let body = json!({"stream_id": stream, "client_id": client_id(s), "audio": audio});
-    net::send(&s.handle, "POST", "/api/manager/start", Some(body), move |s: &mut State, r, _| {
+    if cfg!(test) { POSTS.with(|p| p.borrow_mut().push(path.to_owned())); return; }
+    net::send(&s.handle, "POST", path, Some(body), move |s: &mut State, r, _| {
         s.manager_ui.busy = false;
         match r {
             Ok(v) => {
-                s.manager_ui.call = v.get("call_id").and_then(Value::as_str).map(str::to_owned);
-                s.manager_ui.mode = v.get("mode").and_then(Value::as_str).unwrap_or("pipeline").to_owned();
-                if audio {
-                    s.manager_ui.audio_requested = true;
-                    if s.manager_ui.mode == "live" { start_live(s); }
-                    else { s.manager_ui.voice_connecting = false; open_mic(s); }
-                }
+                call_started(s, &v, audio);
+                if path == "/api/manager/wake" { app::load_manager(s); }
             }
             Err(e) => {
                 s.manager_ui.voice_connecting = false;
@@ -303,6 +340,20 @@ fn start_call(s: &mut State, audio: bool) {
         }
         s.model.bump();
     });
+}
+
+/// Core answered `start` (or `wake`): hold the call and open the voice its mode names.
+pub(crate) fn call_started(s: &mut State, v: &Value, audio: bool) {
+    s.manager_ui.call = v.get("call_id").and_then(Value::as_str).map(str::to_owned);
+    s.manager_ui.mode = v.get("mode").and_then(Value::as_str).unwrap_or("pipeline").to_owned();
+    if audio {
+        s.manager_ui.audio_requested = true;
+        match s.manager_ui.mode.as_str() {
+            "live" => start_live(s),
+            "lfm" => start_lfm(s),
+            _ => { s.manager_ui.voice_connecting = false; open_mic(s); }
+        }
+    }
 }
 
 fn start_live(s: &mut State) {
@@ -326,7 +377,7 @@ fn start_live(s: &mut State) {
 
 /// Open the pipeline microphone: check `GET /api/voice`, then start the Manager's own capture.
 pub fn open_mic(s: &mut State) {
-    if s.manager_ui.call.is_none() || s.manager_ui.live || s.manager_ui.mode == "live" { return; }
+    if s.manager_ui.call.is_none() || s.manager_ui.live || matches!(s.manager_ui.mode.as_str(), "live" | "lfm") { return; }
     if matches!(s.manager_ui.mic, Mic::Opening | Mic::Listening | Mic::Transcribing) { return; }
     // Manager voice preempts dictation and never a recorder.
     crate::voice::cancel_capture(s, crate::voice::CaptureOwner::Dictation);
@@ -439,8 +490,11 @@ pub fn stop_call(s: &mut State) {
     s.manager_ui.error = None;
     crate::manager_live::stop();
     crate::voice::stop_speaking(s);
-    if let Some(stream) = stream {
-        net::send(&s.handle, "POST", "/api/manager/stop", Some(json!({"stream_id": stream})), |_: &mut State, _, _| {});
+    if s.manager_ui.lfm.active {
+        // The goodbye plays first; Core's stop follows in `lfm_stopped`.
+        end_lfm(s, Some("/api/manager/stop"));
+    } else if let Some(stream) = stream {
+        core_post(s, "/api/manager/stop", json!({"stream_id": stream}));
     }
     s.model.bump();
 }
@@ -459,6 +513,158 @@ pub fn ends_call(text: &str) -> bool {
     matches!(words.as_str(),
         "thats all" | "that is all" | "thats all for now" | "that is all for now"
         | "end the call" | "hang up" | "goodbye" | "bye")
+}
+
+thread_local! {
+    /// Tests read the Core calls and the recorder start the Manager makes, in order.
+    pub(crate) static POSTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn core_post(s: &mut State, path: &str, body: Value) {
+    if cfg!(test) { POSTS.with(|p| p.borrow_mut().push(path.to_owned())); return; }
+    net::send(&s.handle, "POST", path.to_owned(), Some(body), |_: &mut State, _, _| {});
+}
+
+fn start_recorder(s: &mut State) {
+    if cfg!(test) { POSTS.with(|p| p.borrow_mut().push("recorder.start".to_owned())); return; }
+    crate::recorder::start(s);
+}
+
+/// LFM mode: Core starts its voice server, then the `nexus-voice` crate carries the audio.
+fn start_lfm(s: &mut State) {
+    if s.manager_ui.lfm.active { return; }
+    if !cfg!(all(target_os = "macos", not(target_arch = "wasm32"))) || s.is_phone() {
+        s.manager_ui.voice_connecting = false;
+        s.manager_ui.audio_requested = false;
+        s.manager_ui.error = Some(crate::lfm::NEEDS_MACOS.into());
+        return;
+    }
+    crate::voice::cancel_capture(s, crate::voice::CaptureOwner::Dictation);
+    cancel_listening(s);
+    let m = &mut s.manager_ui;
+    m.error = None;
+    m.muted = false;
+    m.voice_connecting = true;
+    m.lfm = LfmUi { active: true, loading: true, ..LfmUi::default() };
+    let Some(stream) = s.stream_id.clone() else { return };
+    if !cfg!(test) { crate::lfm::open(s.handle.clone(), stream); }
+}
+
+/// The server is ready and the session started, or why it did not.
+pub fn lfm_opened(s: &mut State, result: Result<(), String>) {
+    if !s.manager_ui.lfm.active {
+        // The call ended while the model was loading: let go of whatever the open produced.
+        if result.is_ok() { crate::lfm::stop(s.handle.clone()); }
+        return;
+    }
+    s.manager_ui.lfm.loading = false;
+    s.manager_ui.voice_connecting = false;
+    match result {
+        Ok(()) => {
+            s.manager_ui.listening = !s.manager_ui.muted;
+            if s.manager_ui.muted { crate::lfm::set_muted(true); }
+        }
+        Err(message) => {
+            s.manager_ui.lfm = LfmUi::default();
+            s.manager_ui.audio_requested = false;
+            s.manager_ui.error = Some(message);
+        }
+    }
+    s.model.bump();
+    ensure_wave_tick(s);
+}
+
+/// The voice session is over on this side. The crate's goodbye plays on its own thread; `then` is Core's call
+/// stop, sent by [`lfm_stopped`] when it has finished.
+pub fn end_lfm(s: &mut State, then: Option<&'static str>) {
+    if !s.manager_ui.lfm.active { return; }
+    if !cfg!(test) { crate::lfm::stop(s.handle.clone()); }
+    let m = &mut s.manager_ui;
+    m.lfm = LfmUi { then, ..LfmUi::default() };
+    m.muted = false;
+    m.speaking = false;
+    m.listening = false;
+    m.voice_connecting = false;
+    m.phase = "idle".into();
+}
+
+/// Apply one event from the voice session to what the Manager shows.
+pub fn lfm_event(s: &mut State, event: crate::lfm::LfmEvent) {
+    use crate::lfm::{LfmEvent, LfmStatus};
+    if let LfmEvent::Metrics(line) = &event {
+        s.alerts.toast(crate::alerts::Level::Info, line.clone(), crate::fmt::now());
+        return;
+    }
+    if !s.manager_ui.lfm.active { return; }
+    if let Some(status) = LfmStatus::after(&event) {
+        let m = &mut s.manager_ui;
+        m.speaking = status == LfmStatus::Speaking;
+        m.listening = matches!(status, LfmStatus::Listening | LfmStatus::Interrupted) && !m.muted;
+        m.phase = match status {
+            LfmStatus::Thinking | LfmStatus::Tool(_) => "thinking",
+            LfmStatus::Speaking => "replying",
+            _ => "idle",
+        }.into();
+        if let LfmStatus::Error(message) = &status { m.error = Some(message.clone()); }
+        m.lfm.status = status;
+    }
+    match event {
+        LfmEvent::Text(text) => {
+            s.manager_ui.caption = text;
+            s.manager_ui.caption_user = false;
+        }
+        LfmEvent::Closed => {
+            end_lfm(s, None);
+            s.manager_ui.error = Some("The voice connection closed.".into());
+        }
+        _ => {}
+    }
+    s.model.bump();
+    ensure_wave_tick(s);
+}
+
+/// The goodbye is done (and the metrics line, if any): Core's stop, then the metrics toast, then a recorder that
+/// waited for the call to end.
+pub fn lfm_stopped(s: &mut State, summary: Option<String>) {
+    if let Some(path) = s.manager_ui.lfm.then.take() {
+        if let Some(stream) = s.stream_id.clone() { core_post(s, path, json!({"stream_id": stream})); }
+        else if cfg!(test) { POSTS.with(|p| p.borrow_mut().push(path.to_owned())); }
+    }
+    if let Some(line) = summary { s.alerts.toast(crate::alerts::Level::Info, line, crate::fmt::now()); }
+    if std::mem::take(&mut s.manager_ui.lfm.record_after) { start_recorder(s); }
+    s.model.bump();
+}
+
+/// Only public web pages open from a Manager event: `http` and `https`, one line, a host.
+pub fn open_url_allowed(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"));
+    rest.is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/') && !url.chars().any(|c| c.is_control() || c.is_whitespace()))
+}
+
+/// The global `open_url` event: the URL to open in the system browser (a new tab on the web), or `None` after a toast.
+pub fn open_url_event(s: &mut State, data: &Value) -> Option<String> {
+    match data["url"].as_str().filter(|url| open_url_allowed(url)) {
+        Some(url) => Some(url.to_owned()),
+        None => {
+            s.alerts.toast(crate::alerts::Level::Warning, "Ignored a link that is not http or https", crate::fmt::now());
+            None
+        }
+    }
+}
+
+/// The global `start_recording` event: end any voice call first (the goodbye included), then start the recorder.
+pub fn start_recording_event(s: &mut State) {
+    let m = &s.manager_ui;
+    let lfm = m.lfm.active;
+    if m.call.is_some() || m.busy || lfm || m.live {
+        stop_call(s);
+        if lfm {
+            s.manager_ui.lfm.record_after = true;
+            return;
+        }
+    }
+    start_recorder(s);
 }
 
 /// The socket and both devices are open.
@@ -634,6 +840,7 @@ pub fn event(s: &mut State, ev: &Value) {
     let call = d.get("call_id").and_then(Value::as_str);
     if ty == "manager.state" && d.get("active").and_then(Value::as_bool) != Some(false) && mine.as_deref() != call && mine.is_some() {
         s.manager_ui.call = None;
+        end_lfm(s, None);
         s.manager_ui.caption = "Moved to another client".into();
         s.manager_ui.caption_user = false;
         s.model.bump();
@@ -831,5 +1038,162 @@ mod tests {
         s.manager_ui.open = true;
         sync_status(&mut s);
         assert!(s.manager_ui.consent.is_some(), "opened manager should show required consent");
+    }
+
+    fn state() -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.stream_id = Some("stream-1".into());
+        s.conn = crate::model::Conn::Live;
+        POSTS.with(|p| p.borrow_mut().clear());
+        s
+    }
+
+    fn posts() -> Vec<String> { POSTS.with(|p| p.borrow().clone()) }
+
+    fn toasts(s: &State) -> Vec<String> { s.alerts.toasts.iter().map(|t| t.text.clone()).collect() }
+
+    fn lfm_call(s: &mut State) {
+        s.manager_ui.voice_enabled = true;
+        call_started(s, &json!({"call_id": "c1", "mode": "lfm"}), true);
+        lfm_opened(s, Ok(()));
+    }
+
+    #[test]
+    fn an_lfm_reply_loads_the_voice_model_then_listens_and_other_modes_do_not() {
+        let mut s = state();
+        call_started(&mut s, &json!({"call_id": "c1", "mode": "lfm"}), true);
+        assert_eq!(s.manager_ui.mode, "lfm");
+        assert!(s.manager_ui.lfm.active && s.manager_ui.lfm.loading && s.manager_ui.voice_connecting);
+        assert_eq!(crate::manager_ui::caption(&s).0, "Loading voice model\u{2026}");
+        lfm_opened(&mut s, Ok(()));
+        assert!(!s.manager_ui.lfm.loading && !s.manager_ui.voice_connecting && s.manager_ui.listening);
+        assert!(voice_live(&s) && voice_connected(&s));
+    }
+
+    #[test]
+    fn a_failed_voice_start_shows_why_and_leaves_the_call_open() {
+        let mut s = state();
+        call_started(&mut s, &json!({"call_id": "c1", "mode": "lfm"}), true);
+        lfm_opened(&mut s, Err("The voice model failed to load.".into()));
+        assert!(!s.manager_ui.lfm.active);
+        assert_eq!(s.manager_ui.error.as_deref(), Some("The voice model failed to load."));
+        assert_eq!(s.manager_ui.call.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn voice_events_drive_the_indicator_caption_and_error_line() {
+        use crate::lfm::LfmEvent as E;
+        let mut s = state();
+        lfm_call(&mut s);
+        lfm_event(&mut s, E::Thinking);
+        assert_eq!(current_wave(&s), WaveMode::Thinking);
+        assert_eq!(s.manager_ui.phase, "thinking");
+        lfm_event(&mut s, E::Tool { name: "delegate".into(), text: String::new() });
+        assert_eq!(s.manager_ui.phase, "thinking");
+        lfm_event(&mut s, E::Speaking);
+        assert_eq!(current_wave(&s), WaveMode::Speaking);
+        assert_eq!(s.manager_ui.phase, "replying");
+        lfm_event(&mut s, E::Text("Opening it now".into()));
+        assert_eq!(s.manager_ui.caption, "Opening it now");
+        lfm_event(&mut s, E::Interrupted);
+        assert_eq!(current_wave(&s), WaveMode::Listening);
+        lfm_event(&mut s, E::Done);
+        assert_eq!(current_wave(&s), WaveMode::Listening);
+        s.manager_ui.muted = true;
+        lfm_event(&mut s, E::Listening);
+        assert_eq!(current_wave(&s), WaveMode::Muted);
+        s.manager_ui.muted = false;
+        lfm_event(&mut s, E::Error("socket reset".into()));
+        assert_eq!(s.manager_ui.error.as_deref(), Some("socket reset"));
+        lfm_event(&mut s, E::Closed);
+        assert!(!s.manager_ui.lfm.active);
+        assert_eq!(s.manager_ui.error.as_deref(), Some("The voice connection closed."));
+    }
+
+    #[test]
+    fn stopping_plays_the_goodbye_then_stops_core_then_toasts_the_metrics() {
+        let mut s = state();
+        lfm_call(&mut s);
+        stop_call(&mut s);
+        assert!(posts().is_empty(), "Core is not stopped while the goodbye plays: {:?}", posts());
+        assert_eq!(s.manager_ui.lfm.then, Some("/api/manager/stop"));
+        assert!(toasts(&s).is_empty());
+        lfm_stopped(&mut s, Some("Voice session ended \u{b7} cpu avg 1.0 peak 2.0".into()));
+        assert_eq!(posts(), ["/api/manager/stop"]);
+        assert_eq!(toasts(&s), ["Voice session ended \u{b7} cpu avg 1.0 peak 2.0"]);
+        assert!(s.manager_ui.lfm.then.is_none());
+    }
+
+    #[test]
+    fn disconnecting_the_voice_keeps_the_call_and_stops_audio_after_the_goodbye() {
+        let mut s = state();
+        lfm_call(&mut s);
+        toggle_audio(&mut s);
+        assert!(posts().is_empty());
+        assert!(!s.manager_ui.lfm.active && s.manager_ui.call.as_deref() == Some("c1"));
+        lfm_stopped(&mut s, None);
+        assert_eq!(posts(), ["/api/manager/live/stop"]);
+    }
+
+    #[test]
+    fn the_wake_word_posts_manager_wake_whatever_the_mode() {
+        let mut s = state();
+        s.manager = Some(json!({"enabled": false}));
+        crate::wake::handle_detection(&mut s, "tok", crate::wake::Phrase::Nexus, 0.9, 1.0, |_, _, _, _, _| {}, wake_start);
+        assert_eq!(posts(), ["/api/manager/wake"]);
+        assert!(s.manager_ui.open && s.manager_ui.voice_enabled && s.manager_ui.voice_connecting);
+        assert!(s.voice.recording.is_none(), "no dictation starts");
+    }
+
+    #[test]
+    fn the_wake_listener_pauses_while_the_lfm_voice_holds_the_microphone() {
+        let mut s = state();
+        assert!(!crate::wake::paused(&s));
+        lfm_call(&mut s);
+        assert!(crate::wake::paused(&s));
+        end_lfm(&mut s, None);
+        assert!(!crate::wake::paused(&s));
+    }
+
+    #[test]
+    fn open_url_takes_only_one_line_http_and_https_links() {
+        for ok in ["http://example.com", "https://example.com/a?b=c#d", "HTTPS://Example.com"] { assert!(open_url_allowed(ok), "{ok}"); }
+        for bad in ["", "file:///etc/passwd", "javascript:alert(1)", "ftp://x.com", "https://", "https:///x", "http://a b", "https://a\nb", "mailto:a@b.c", "example.com"] {
+            assert!(!open_url_allowed(bad), "{bad:?}");
+        }
+        let mut s = state();
+        assert_eq!(open_url_event(&mut s, &json!({"url": "https://nexus.dev"})).as_deref(), Some("https://nexus.dev"));
+        assert!(toasts(&s).is_empty());
+        assert_eq!(open_url_event(&mut s, &json!({"url": "file:///x"})), None);
+        assert_eq!(open_url_event(&mut s, &json!({})), None);
+        assert_eq!(toasts(&s), ["Ignored a link that is not http or https"; 2]);
+    }
+
+    #[test]
+    fn start_recording_waits_for_the_voice_goodbye_then_stops_core_then_records() {
+        let mut s = state();
+        start_recording_event(&mut s);
+        assert_eq!(posts(), ["recorder.start"], "no call: the recorder starts at once");
+        POSTS.with(|p| p.borrow_mut().clear());
+        lfm_call(&mut s);
+        start_recording_event(&mut s);
+        assert!(posts().is_empty(), "the recorder waits for the goodbye");
+        assert!(s.manager_ui.lfm.record_after);
+        lfm_stopped(&mut s, None);
+        assert_eq!(posts(), ["/api/manager/stop", "recorder.start"]);
+        assert!(!s.manager_ui.lfm.record_after);
+    }
+
+    #[test]
+    fn a_manager_voice_session_cannot_start_off_macos_or_on_the_phone() {
+        let mut s = state();
+        s.manager_ui.call = Some("c1".into());
+        s.manager_ui.mode = "lfm".into();
+        s.manager_ui.audio_requested = true;
+        s.phone_layout.set(true);
+        start_lfm(&mut s);
+        assert_eq!(s.manager_ui.error.as_deref(), Some("LFM voice needs macOS"));
+        assert!(!s.manager_ui.lfm.active && !s.manager_ui.audio_requested);
     }
 }
