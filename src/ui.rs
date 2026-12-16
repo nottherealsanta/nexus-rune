@@ -394,37 +394,12 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
 
 // ------------------------------------------------------------------------------------- project rail
 
-/// The diamond General tile pinned first in the rail: not a project, never draggable or reorderable.
-fn general_tile(s: &State, k: &Kit, t: &Tokens) -> El {
-    let current = s.general;
-    let keyed = s.project_rail_focused && s.focused_rail_project.as_deref() == Some(GENERAL_RAIL);
-    let colour = if keyed { t.accent } else if current { t.highlight } else { t.muted.alpha(0.6) };
-    let tile = col().key(GENERAL_RAIL).w_full().items_center().py(8.0).role("button").focusable(true)
-        .label("General").focus_selected(current)
-        .press_scale(0.97)
-        .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-        .child(text(" ").font(RAIL_COUNT))
-        .child(glyph(&ic::DIAMOND, 14.0, colour))
-        .child(text(" ").font(RAIL_COUNT))
-        .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
-            if inside { s.rail_hover.enter(GENERAL_RAIL.to_owned(), tx); } else { s.rail_hover.leave(GENERAL_RAIL); }
-        })
-        .on_focus_change(|s: &mut State, focused, _: &mut Tx| {
-            if focused { s.rail_hover.show_now(GENERAL_RAIL.to_owned()); s.focused_rail_project = Some(GENERAL_RAIL.to_owned()); }
-            else if s.focused_rail_project.as_deref() == Some(GENERAL_RAIL) { s.focused_rail_project = None; }
-        })
-        .on_press_tx(|s: &mut State, tx: &mut Tx| { s.rail_hover.dismiss(); app::press_general(s); tx.instant(); });
-    let tile = if current { tile.fill(t.row_selected) } else if keyed { tile.fill(t.active) } else { tile.hover_fill(t.hover) };
-    let mut layer = Vec::new();
-    crate::rail_hover::wrap_tile(s, GENERAL_RAIL, "General", "", [0; 4], tile, k, t, &mut layer)
-}
-
-/// Rail keyboard order: General first, then the projects in their stored order.
+/// Rail keyboard order: the projects in their stored order.
 pub(crate) fn rail_order(m: &crate::model::Model) -> Vec<String> {
-    std::iter::once(GENERAL_RAIL.to_owned()).chain(m.ordered_projects().iter().map(|p| p.id.clone())).collect()
+    m.ordered_projects().iter().map(|p| p.id.clone()).collect()
 }
 
-/// The rail key of the General entry (real project ids are never this).
+/// The sessions list's group key for the Manager's sessions (real project ids are never this).
 pub(crate) const GENERAL_RAIL: &str = "general";
 
 fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
@@ -436,7 +411,6 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         let marks = m.project_marks();
         let mut tiles = col().w_full().pb(8.0);
         let order: Vec<String> = m.ordered_projects().iter().map(|p| p.id.clone()).collect();
-        tiles = tiles.child(general_tile(s, k, t));
         for (index, p) in m.ordered_projects().into_iter().enumerate() {
             let counts = m.project_counts(&p.id);
             let current = !s.general && s.project.as_deref() == Some(p.id.as_str());
@@ -530,7 +504,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                             rune::Key::Up | rune::Key::Down => {
                                 let ids = rail_order(&s.model);
                                 if !ids.is_empty() {
-                                    let current = s.focused_rail_project.as_deref().or(if s.general { Some(GENERAL_RAIL) } else { s.project.as_deref() });
+                                    let current = s.focused_rail_project.as_deref().or(if s.general { None } else { s.project.as_deref() });
                                     let at = current.and_then(|id| ids.iter().position(|v| v == id)).unwrap_or(0);
                                     let next = if ev.key == rune::Key::Up { at.saturating_sub(1) } else { (at + 1).min(ids.len() - 1) };
                                     s.focused_rail_project = Some(ids[next].clone());
@@ -540,11 +514,9 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                                 return true;
                             }
                             rune::Key::Enter => {
-                                if let Some(id) = s.focused_rail_project.clone().or_else(|| if s.general { Some(GENERAL_RAIL.to_owned()) } else { s.project.clone() }) {
+                                if let Some(id) = s.focused_rail_project.clone().or_else(|| if s.general { None } else { s.project.clone() }) {
                                     s.rail_hover.dismiss();
-                                    if id == GENERAL_RAIL {
-                                        if s.general { crate::commands::run(s, "sidebar.step_back", tx); } else { app::press_general(s); tx.focus_when_shown("composer", true); }
-                                    } else if !s.general && s.project.as_deref() == Some(id.as_str()) {
+                                    if !s.general && s.project.as_deref() == Some(id.as_str()) {
                                         crate::commands::run(s, "sidebar.step_back", tx);
                                     } else {
                                         app::press_project(s, id);
@@ -3366,14 +3338,14 @@ fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_rail_order_puts_general_first_without_touching_projects() {
+    fn the_rail_order_is_the_projects_only() {
         let mut m = crate::model::Model::default();
         for (id, pos) in [("b", 1), ("a", 0)] {
             m.apply(&serde_json::json!({"type":"project.created", "data":{"id": id, "name": id, "position": pos}}));
         }
         let order = super::rail_order(&m);
-        assert_eq!(order[0], super::GENERAL_RAIL);
-        assert_eq!(&order[1..], m.ordered_projects().iter().map(|p| p.id.clone()).collect::<Vec<_>>().as_slice());
+        assert_eq!(order, m.ordered_projects().iter().map(|p| p.id.clone()).collect::<Vec<_>>());
+        assert!(!order.iter().any(|id| id == super::GENERAL_RAIL));
     }
 
     use super::*;

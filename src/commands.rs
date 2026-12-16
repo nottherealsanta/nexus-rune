@@ -258,7 +258,7 @@ const IMPLEMENTED: &[&str] = &[
     "layout.join_right", "layout.join_down",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
-    "notifications.mark_all_read", "app.start_daemon", "app.restart_core", "alert.dismiss", "alert.confirm", "alert.cancel", "manager.header", "manager.open_session", "manager.card_dismiss",
+    "notifications.mark_all_read", "app.start_daemon", "app.restart_core", "alert.dismiss", "alert.confirm", "alert.cancel", "manager.header", "manager.open_session", "manager.all_sessions", "manager.card_dismiss",
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel",
     "manager.send", "manager.listen_cancel", "manager.stop", "manager.context",
     "manager.details_up", "manager.details_down", "manager.field_send", "manager.card_mic",
@@ -423,7 +423,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             s.alerts.mark_all_read();
             s.model.bump();
         }
-        "manager.header" | "manager.open_session" | "manager.card_dismiss" | "manager.details_up" | "manager.details_down" | "manager.field_send" | "manager.card_mic" | "manager.context" => { crate::manager::command(s, id, tx); }
+        "manager.header" | "manager.open_session" | "manager.all_sessions" | "manager.card_dismiss" | "manager.details_up" | "manager.details_down" | "manager.field_send" | "manager.card_mic" | "manager.context" => { crate::manager::command(s, id, tx); }
         "manager.audio_toggle" => crate::manager::toggle_audio(s),
         "manager.mute_toggle" => crate::manager::toggle_mute(s),
         "manager.talk" => crate::manager::talk(s),

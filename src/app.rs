@@ -1315,14 +1315,10 @@ pub fn select_session(s: &mut State, id: String) {
 pub fn close_tab(s: &mut State, id: &str) { crate::layout::close_session(s, id); }
 
 /// A rail tile: another project opens it with its sessions; the current one shows or hides the sidebar.
-/// The General rail entry: shows or hides the sidebar when current, else lists the Manager's sessions.
-pub fn press_general(s: &mut State) {
-    if s.general {
-        s.left_open = !s.left_open;
-        if s.left_open { s.left_tab = LeftTab::Sessions; }
-        return;
-    }
-    crate::new_draft::sync(s);
+/// The Manager dropdown's View all sessions: lists every Manager session in the sidebar. General is not a
+/// project, so the rail has no entry for it; picking a project there leaves the list.
+pub fn show_general(s: &mut State) {
+    if !s.general { crate::new_draft::sync(s); }
     s.general = true;
     s.left_open = true;
     s.left_tab = LeftTab::Sessions;
@@ -1832,7 +1828,7 @@ mod tests {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let mut s = State::new(app.handle());
         s.project = Some("a".into());
-        press_general(&mut s);
+        show_general(&mut s);
         assert!(s.general);
         assert_eq!(s.project.as_deref(), Some("a"), "the stored project is untouched");
         press_project(&mut s, "b".into());

@@ -281,6 +281,8 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
     }
     buttons = buttons.child(el().grow(1.0))
         .child(action("Open Manager session", "manager-open-session", t).on_press_tx(|s: &mut State, tx: &mut Tx| { crate::manager::command(s, "manager.open_session", tx); }));
+    let all_sessions = row().w_full().center_y().child(el().grow(1.0))
+        .child(action("View all sessions", "manager-all-sessions", t).on_press_tx(|s: &mut State, tx: &mut Tx| { crate::manager::command(s, "manager.all_sessions", tx); }));
     let scroll = s.manager_ui.details_scroll.clone();
     let panel = col().key("manager-dropdown").w(width).absolute(win.0 - width - 12.0, top).max_h(max_h)
         .padding(14.0).gap(8.0).radius(6.0).fill(t.raised).border(1.0, t.border_strong)
@@ -298,7 +300,8 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
             .on_scroll_offset(move |p| scroll.set((p.offset[1], p.max[1]))).child(body))
         .child(field)
         .child(voice)
-        .child(buttons);
+        .child(buttons)
+        .child(all_sessions);
     layer.push(panel);
 }
 

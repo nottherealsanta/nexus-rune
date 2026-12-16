@@ -1,5 +1,5 @@
-//! The rail's General entry: pinned first, not a project, lists the Manager's sessions, and a Manager session
-//! shows its ordinary timeline with the Manager composer.
+//! General: not a project and not on the rail; the Manager dropdown's View all sessions lists the Manager's sessions,
+//! and a Manager session shows its ordinary timeline with the Manager composer.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -92,10 +92,11 @@ fn has_key(els: &[Value], key: &str) -> bool { els.iter().any(|e| e["key"].as_st
 fn has_text(els: &[Value], text: &str) -> bool { els.iter().any(|e| e["text"].as_str() == Some(text)) }
 
 #[test]
-fn general_is_the_first_rail_tile_and_lists_manager_sessions() {
-    let els = run("list", r#"[{"t":1.2,"type":"tap","key":"general"}]"#);
-    let at = |key: &str| els.iter().position(|e| e["key"].as_str() == Some(key)).unwrap_or(usize::MAX);
-    assert!(at("general") < at("p1"), "General sits above every project");
+fn view_all_sessions_in_the_manager_dropdown_lists_manager_sessions() {
+    let rail = run("rail", "[]");
+    assert!(!has_key(&rail, "general") && has_key(&rail, "p1"), "the rail has projects only");
+    let els = run("list", r#"[{"t":1.2,"type":"tap","key":"manager"},{"t":1.8,"type":"tap","key":"manager-all-sessions"}]"#);
+    assert!(!has_key(&els, "manager-dropdown"), "the dropdown closes");
     assert!(has_text(&els, "Manager episode one"));
     assert!(has_key(&els, "m1"), "the Manager session is listed");
     assert!(has_key(&els, "general-head") && !has_key(&els, "new"), "the header reads General in place of New session");
@@ -103,7 +104,7 @@ fn general_is_the_first_rail_tile_and_lists_manager_sessions() {
 
 #[test]
 fn a_manager_session_shows_its_timeline_and_a_real_composer() {
-    let els = run("session", r#"[{"t":1.2,"type":"tap","key":"general"},{"t":1.8,"type":"tap","key":"m1"}]"#);
+    let els = run("session", r#"[{"t":1.2,"type":"tap","key":"manager"},{"t":1.8,"type":"tap","key":"manager-all-sessions"},{"t":2.4,"type":"tap","key":"m1"}]"#);
     assert!(has_text(&els, "Plan the release"), "the ordinary timeline shows");
     assert!(has_key(&els, "composer") && !has_key(&els, "manager-note"), "a Manager session has a composer");
     assert!(has_text(&els, "Manager"), "labelled Manager");

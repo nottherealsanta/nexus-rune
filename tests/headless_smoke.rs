@@ -4421,7 +4421,7 @@ fn projects_overview_reaches_and_restores_a_hidden_project() {
 fn the_manager_dropdown_shows_the_caption_card_and_via_manager() {
     let script = r#"[{"t":2.0,"type":"tap","key":"manager"}]"#;
     let r = run_client("manager-dropdown", "1200x800", Some("s1"), Some(script), "3.5");
-    for key in ["manager-dropdown", "manager-caption", "manager-field", "manager-open-session", "manager-card", "manager-card-dismiss"] {
+    for key in ["manager-dropdown", "manager-caption", "manager-field", "manager-open-session", "manager-all-sessions", "manager-card", "manager-card-dismiss"] {
         assert!(r.keyed(key), "missing {key}");
     }
     let t = r.texts();

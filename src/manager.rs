@@ -944,6 +944,7 @@ pub fn command(s: &mut State, id: &str, tx: &mut Tx) -> bool {
             true
         }
         "manager.context" => { open_context(s); true }
+        "manager.all_sessions" => { close(s); app::show_general(s); true }
         "manager.field_send" => { if s.manager_ui.listening { send_listening(s); } else { say(s); } true }
         "manager.card_mic" => { talk(s); true }
         "manager.header" => { toggle(s); true }

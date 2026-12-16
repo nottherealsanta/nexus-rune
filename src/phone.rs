@@ -268,7 +268,7 @@ const DESKTOP_IDS: &[&str] = &[
     "project.overview", "project.move_up", "project.move_down", "project.status.current", "project.status.passive",
     "project.status.inactive", "project.remove", "project.add",
     "timeline.detail_cycle", "turn.fold_toggle", "turn.fold_all_but_last", "turn.unfold_all", "composer.attach", "composer.mention",
-    "tools.configure", "skills.configure", "skills.learn", "mcp.configure", "manager.open_session", "manager.context", "search.start",
+    "tools.configure", "skills.configure", "skills.learn", "mcp.configure", "manager.open_session", "manager.all_sessions", "manager.context", "search.start",
     "browser.download", "browser.clear", "automations.open", "schedule.open", "scheduled.open", "sessions.automation_filter", "notifications.open", "voice.dictate",
 ];
 pub const UNAVAILABLE: &str = "Not available on a phone: use Nexus on a desktop or the web.";
