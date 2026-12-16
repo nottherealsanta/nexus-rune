@@ -1038,7 +1038,7 @@ fn switch_control(s: &State, id: &str, label: &str, default: Option<bool>, k: &K
     let rid = id.to_owned();
     Switch::new(on).flat().label(label).hide_label()
         .on_toggle(move |s: &mut State| set(s, &rid, if on { "off" } else { "on" }))
-        .build(k).key(id.to_owned())
+        .build(k).key(format!("{id}-switch"))
 }
 
 /// Two or three options as one segmented field: a bordered panel with a raised selected segment.

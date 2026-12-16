@@ -2211,7 +2211,6 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
         cmd.env("NEXUS_RUNE_RECORDER_SYNTH_SECONDS", "120");
     }
     if name.starts_with("wake-") {
-        std::fs::write(dir.join("rune-prefs.json"), r#"{"wake":true}"#).unwrap();
         cmd.env("NEXUS_RUNE_WAKE_TEST", "1");
     }
     // `rail-no-*` runs have the message rail turned off in the client preferences.
@@ -4127,8 +4126,16 @@ fn wake_settings_rows_render_on_macos() {
 }
 
 #[test]
+fn wake_toggle_in_settings_acquires_without_a_focus_event() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"dictation"},{"t":3.0,"type":"tap","key":"dictation.wake-switch"}]"#;
+    let r = run_client("wake-toggle-focus", "1440x900", Some("s1"), Some(script), "3.6");
+    assert!(r.log.iter().any(|l| l == "POST /api/wake/listener"), "turning wake on from Settings did not acquire the listener: {:?}", r.log);
+}
+
+#[test]
 fn wake_header_shows_listening_and_acquires_the_lease() {
-    let r = run_client("wake-header-light", "1440x900", Some("s1"), None, "3.2");
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"dictation"},{"t":3.0,"type":"tap","key":"dictation.wake-switch"},{"t":3.6,"type":"tap","key":"settings-back"}]"#;
+    let r = run_client("wake-header-light", "1440x900", Some("s1"), Some(script), "4.4");
     assert!(r.keyed("wake-status"), "the wake header status is missing: {:?}; log={:?}; stderr={}", r.texts(), r.log, r.stderr);
     assert!(r.texts().iter().any(|x| *x == "Listening"), "the header does not say Listening: {:?}", r.texts());
     assert!(r.log.iter().any(|l| l == "GET /api/wake/listener"), "listener state was not read: {:?}", r.log);

@@ -251,8 +251,13 @@ impl Wake {
         self.error = None;
         if !on {
             self.stop_listening(true);
-        } else if !was && self.focused && self.connected {
-            self.begin_acquire();
+        } else {
+            // Turning the setting on is an interaction with this window: it counts as the focus
+            // that asks for the listener even when Rune had no focus-change event to report.
+            self.focused = true;
+            if !was && self.connected {
+                self.begin_acquire();
+            }
         }
     }
 
@@ -899,10 +904,6 @@ pub fn on_live(s: &mut State, stream_id: Option<String>) {
     }
     let client_id = recorder::client_id(s);
     s.wake.connect(stream_id, client_id);
-    // Headless runs do not deliver the window focus callback; the wake smoke seam stands in for it.
-    if std::env::var_os("NEXUS_RUNE_WAKE_TEST").is_some() {
-        s.wake.focus(true);
-    }
     drain(s);
 }
 
