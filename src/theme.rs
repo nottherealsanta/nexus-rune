@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use rune::color::hex;
 use rune::{Color, TextStyle};
-use rune_kit::{Kit, MarkdownStyle, ScrollBarStyle, TextAreaMetrics};
+use rune_kit::{Kit, Markdown, MarkdownStyle, ScrollBarStyle, TextAreaMetrics};
 
 #[derive(Clone, Copy)]
 pub struct Tokens {
@@ -185,6 +185,12 @@ pub fn prose(dark: bool) -> &'static MarkdownStyle {
             .inline_code_bg(t.panel)
             .rule(t.border)
     })
+}
+
+/// Mermaid diagrams sit directly on the timeline: the kit draws each on a bordered card, so the card's
+/// outline is removed (the fill and the diagram's own chart axes are unchanged).
+pub fn flat_diagrams(md: Markdown) -> Markdown {
+    md.diagram_frame(|card, _| card.border(0.0, rune::Color::TRANSPARENT)).diagram_frame_key("flat-diagram")
 }
 
 /// Rail collision colours, in assignment order.

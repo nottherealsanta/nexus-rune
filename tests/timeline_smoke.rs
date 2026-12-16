@@ -100,11 +100,15 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
                 "sessions":[{SESSION},{CHILD},{FORK}],
                 "running":[],"approvals":[],"questions":[]}}"#
         )),
-        ("table" | "table-long", "/api/session/s1/open") => Some(serde_json::json!({
+        ("table" | "table-long" | "mermaid", "/api/session/s1/open") => Some(serde_json::json!({
             "session": serde_json::from_str::<serde_json::Value>(if scenario == "table-long" { LONG_SESSION } else { SESSION }).unwrap(),
             "messages": [
                 {"id":"u1", "seq":1, "role":"user", "created":1.0, "parts":[{"type":"text","text":"Show a table"}]},
-                {"id":"a1", "seq":2, "role":"assistant", "created":2.0, "parts":[{"type":"text","text":"Before.\n\n| **Name** | Value |\n| --- | --- |\n| a\\|b | [link](https://example.com) |\n\nAfter."}]}
+                {"id":"a1", "seq":2, "role":"assistant", "created":2.0, "parts":[{"type":"text","text":if scenario == "mermaid" {
+                    "Before.\n\n```mermaid\nflowchart LR\n  A[Build A] --> C[Merge]\n  B[Build B] --> C\n  C --> D[Try it]\n```\n\nAfter."
+                } else {
+                    "Before.\n\n| **Name** | Value |\n| --- | --- |\n| a\\|b | [link](https://example.com) |\n\nAfter."
+                }}]}
             ], "messages_more":false, "turns":[], "starting":null
         }).to_string()),
         ("child-icons" | "child-icons-light", "/api/session/s1/open") => Some(serde_json::json!({
@@ -362,6 +366,13 @@ fn table_copy_control_is_present() {
     let r = run_client("table-copy", "table", "1280x800", None, "2.0", Some(&snap));
     assert!(r.elements.iter().any(|e| e.get("label").and_then(|v| v.as_str()) == Some("Copy table")), "{:?}", r.texts());
     assert!(r.texts().contains(&"Timeline parity"), "tab title is missing: {:?}", r.texts());
+}
+
+#[test]
+fn mermaid_diagram_has_no_card_border() {
+    let snap = snap_dir().join("mermaid-flat.png");
+    let r = run_client("mermaid-flat", "mermaid", "1280x800", None, "2.0", Some(&snap));
+    assert!(r.keyed("card"), "the diagram card is missing: {:?}", r.texts());
 }
 
 #[test]

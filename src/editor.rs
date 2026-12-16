@@ -793,7 +793,7 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
         col().key(format!("file:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
             .child(
             col().w_full().items_center().px(32.0).py(20.0).child(col().w_full().max_w(crate::ui::COLUMN)
-                .child(Markdown::new(buf.edit.text.clone()).style(crate::theme::prose(dark).clone()).selectable(true).wrap_code(true).build(k).w_full())))
+                .child(crate::theme::flat_diagrams(Markdown::new(buf.edit.text.clone())).style(crate::theme::prose(dark).clone()).selectable(true).wrap_code(true).build(k).w_full())))
             .scroll_bar_styled(crate::theme::scroll_style(t))
     } else if show_diff {
         let mut items = Vec::new();

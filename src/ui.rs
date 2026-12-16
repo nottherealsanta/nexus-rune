@@ -1890,7 +1890,7 @@ pub(crate) fn assistant_markdown(body: &str, live: bool, dark: bool, k: &Kit, t:
 fn assistant_markdown_segment(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
     let tt = *t;
     let pictures = pictures.clone();
-    Markdown::new(body.to_owned())
+    crate::theme::flat_diagrams(Markdown::new(body.to_owned()))
         .style(prose(dark).clone())
         .selectable(true)
         .wrap_code(true)
@@ -3256,7 +3256,7 @@ fn text_detail_dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer:
     // Pasted text reads like the message it came from; other details may be code or JSON, so they stay mono.
     let pasted = cd.title == "Pasted text";
     let body = if cd.markdown {
-        rune_kit::Markdown::new(cd.detail.clone()).style(crate::theme::prose(s.resolved_dark.get()).clone()).selectable(true).wrap_code(true).build(k).w_full().key("context-detail-markdown")
+        crate::theme::flat_diagrams(rune_kit::Markdown::new(cd.detail.clone())).style(crate::theme::prose(s.resolved_dark.get()).clone()).selectable(true).wrap_code(true).build(k).w_full().key("context-detail-markdown")
     } else if pasted {
         text(cd.detail.clone()).font(PROSE).color(t.text).wrap().selectable(true).max_w(1400.0).key("context-detail-text")
     } else {
