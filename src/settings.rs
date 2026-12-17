@@ -155,7 +155,6 @@ fn config_path(id: &str) -> Option<&'static str> {
         "manager.live_warm" => "manager.live_warm",
         "manager.effort" => "manager.effort",
         "manager.model" => "manager.model",
-        "manager.proactive" => "manager.proactive",
         _ => return None,
     })
 }
@@ -1026,7 +1025,7 @@ fn wired(id: &str) -> bool {
         | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
         | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "browser.open_links" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
-        | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.lfm_warm" | "manager.live_warm" | "manager.effort" | "manager.proactive" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
+        | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.lfm_warm" | "manager.live_warm" | "manager.effort" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
         | "dictation.wake" | "dictation.wake_nexus" | "dictation.wake_hey_nexus" | "dictation.wake_sensitivity"
         | "tools.search_status" | "tools.pwa" | "tools.pwa_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
         | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
