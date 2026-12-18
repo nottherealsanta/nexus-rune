@@ -115,6 +115,9 @@ pub fn set_muted(muted: bool) { platform::set_muted(muted); }
 pub fn interrupt() { platform::interrupt(); }
 pub fn levels() -> (f32, f32) { platform::levels() }
 
+/// Core's text control frame: the model interrupted, so queued playback is dropped.
+pub fn text_clears_output(text: &str) -> bool { text.trim() == "clear" }
+
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 mod platform {
     use super::*;
@@ -211,6 +214,11 @@ mod platform {
                     }
                 }
             }
+            if shared.flush.swap(false, Ordering::SeqCst) {
+                speech.clear();
+                let _ = out.flush();
+                shared.levels.set_speech(&[]);
+            }
             loop {
                 match ws.read() {
                     Ok(Message::Binary(bytes)) => {
@@ -218,15 +226,15 @@ mod platform {
                         shared.levels.set_speech(&samples);
                         speech.extend(samples);
                     }
+                    Ok(Message::Text(text)) if text_clears_output(text.as_str()) => {
+                        speech.clear();
+                        let _ = out.flush();
+                        shared.levels.set_speech(&[]);
+                    }
                     Ok(Message::Close(_)) | Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Text(_)) | Ok(Message::Frame(_)) => {}
                     Err(tungstenite::Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => break,
                     Err(_) => return finish(None),
                 }
-            }
-            if shared.flush.swap(false, Ordering::SeqCst) {
-                speech.clear();
-                let _ = out.flush();
-                shared.levels.set_speech(&[]);
             }
             while !speech.is_empty() && out.free_frames() > 0 {
                 let n = speech.len().min(out.free_frames()).min(FRAME);
@@ -403,7 +411,17 @@ mod platform {
             let sources_c = sources.clone();
             let next_c = next.clone();
             let onmessage = Closure::wrap(Box::new(move |event: web_sys::MessageEvent| {
-                let Some(data) = event.data().dyn_into::<js_sys::ArrayBuffer>().ok() else { return };
+                let data = event.data();
+                if let Some(text) = data.as_string() {
+                    if text_clears_output(&text) {
+                        for s in sources_c.borrow().iter() { let _ = s.stop_with_when(0.0); }
+                        sources_c.borrow_mut().clear();
+                        next_c.set(0.0);
+                        levels.set_speech(&[]);
+                    }
+                    return;
+                }
+                let Some(data) = data.dyn_into::<js_sys::ArrayBuffer>().ok() else { return };
                 let pcm = js_sys::Int16Array::new(&data);
                 let mut floats = Vec::with_capacity(pcm.length() as usize);
                 for i in 0..pcm.length() { floats.push(pcm.get_index(i) as f32 / 32768.0); }
@@ -496,5 +514,13 @@ mod tests {
         shared.flush.store(true, Ordering::SeqCst);
         assert!(shared.muted.load(Ordering::SeqCst));
         assert!(shared.flush.swap(false, Ordering::SeqCst));
+    }
+
+    #[test]
+    fn the_clear_text_frame_flushes_update_playback() {
+        assert!(text_clears_output("clear"));
+        assert!(text_clears_output(" clear\n"));
+        assert!(!text_clears_output("mute"));
+        assert!(!text_clears_output(""));
     }
 }

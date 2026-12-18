@@ -789,7 +789,6 @@ fn needs_second_redraw(s: &State) -> bool {
         || s.recorder.phase.active()
         || s.usage_hover.open
         || s.manager_ui.live
-        || s.manager_ui.lfm.active
 }
 
 pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {

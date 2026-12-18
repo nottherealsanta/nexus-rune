@@ -84,8 +84,15 @@ On native macOS, Settings › Voice and speech has an offline wake word (off by 
 **Nexus** and/or **Hey Nexus** at low, normal or high sensitivity. Audio stays in memory and only the
 detection (phrase, score, time) goes to Core. Core coordinates one listener across clients; the header
 shows **Listening** here or **Listening elsewhere** when the TUI holds it. The listener pauses while
-dictation, recording, a Manager live call or Nexus speech plays, and a detection starts dictation exactly
+dictation, recording, a Manager voice call or Nexus speech plays, and a detection starts dictation exactly
 like the shortcut. The browser and iOS build have no wake rows.
+
+## Manager voice
+
+The Manager voice follows Core's `manager.mode`: `duplex` (default, AmphionLive on the `manager.duplex_host`
+SSH host) or `live` (GPT-Live). Both use the same 24 kHz PCM16 `/api/manager/live/{start,stop,audio}` route
+and controls; only `live` asks for the separate GPT-Live consent. Typed messages work without voice, and the
+phone's existing Manager voice buttons use the same modes.
 
 ## Large pastes
 

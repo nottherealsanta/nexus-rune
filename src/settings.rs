@@ -154,7 +154,7 @@ fn config_path(id: &str) -> Option<&'static str> {
         "agents.default_effort" => "defaults.effort",
         "manager.enabled" => "manager.enabled",
         "manager.mode" => "manager.mode",
-        "manager.lfm_warm" => "manager.lfm_warm",
+        "manager.duplex_host" => "manager.duplex_host",
         "manager.live_warm" => "manager.live_warm",
         "manager.effort" => "manager.effort",
         "manager.model" => "manager.model",
@@ -168,7 +168,7 @@ fn config_value<'a>(s: &'a State, path: &str) -> Option<&'a Value> {
 }
 
 pub fn init_text(s: &mut State) {
-    for id in ["context.title_models", "manager.model", "browser.user_browser_path", "browser.user_browser_profile"] {
+    for id in ["context.title_models", "manager.model", "manager.duplex_host", "browser.user_browser_path", "browser.user_browser_profile"] {
         let value = info(s, id);
         s.settings_text.entry(id.to_owned()).or_insert_with(|| rune::TextEdit::new(value));
     }
@@ -193,6 +193,9 @@ fn save_mcp_limit(s: &mut State) {
 fn text_value(id: &str, text: &str) -> Value {
     if id == "context.title_models" {
         json!(text.split(',').map(str::trim).filter(|v| !v.is_empty()).collect::<Vec<_>>())
+    } else if id == "manager.duplex_host" {
+        let host = text.trim();
+        json!(if host.is_empty() { "hamming" } else { host })
     } else {
         json!(text.trim())
     }
@@ -1028,7 +1031,7 @@ fn wired(id: &str) -> bool {
         | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
         | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "browser.open_links" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
-        | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.lfm_warm" | "manager.live_warm" | "manager.effort" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
+        | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.duplex_host" | "manager.live_warm" | "manager.effort" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
         | "dictation.wake" | "dictation.wake_nexus" | "dictation.wake_hey_nexus" | "dictation.wake_sensitivity"
         | "tools.search_status" | "tools.pwa" | "tools.pwa_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
         | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
@@ -1150,6 +1153,7 @@ fn info(s: &State, id: &str) -> String {
             Value::String(x) => x.clone(),
             other => other.to_string(),
         }).unwrap_or_default(),
+        "manager.duplex_host" => config_path(id).and_then(|p| config_value(s, p)).and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or("hamming").to_owned(),
         "manager.privacy" => "See the note.".into(),
         _ => String::new(),
     }
@@ -1313,7 +1317,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
                 move |s: &mut State, tx: &mut Tx| commands::run(s, &cmd, tx))
         }
         (_, "number") => stepper(s, id, t),
-        (_, "text") if matches!(id, "context.title_models" | "manager.model" | "browser.user_browser_path" | "browser.user_browser_profile") => {
+        (_, "text") if matches!(id, "context.title_models" | "manager.model" | "manager.duplex_host" | "browser.user_browser_path" | "browser.user_browser_profile") => {
             let Some(edit) = s.settings_text.get(id) else { return text("Reading…").font(BASE).color(t.muted) };
             let edit_id = id.to_owned();
             let submit_id = edit_id.clone();
@@ -1899,6 +1903,26 @@ mod tests {
         assert_eq!(row["options"], json!(["auto", "cef", "chrome-for-testing", "system"]));
         assert!(wired("browser.engine"));
         assert_eq!(config_path("browser.engine"), Some("browser.engine"));
+    }
+
+    #[test]
+    fn manager_voice_settings_offer_duplex_and_live_only() {
+        let rows: Vec<Value> = manifest()["settings"]["section"].as_array().into_iter().flatten()
+            .filter(|sec| sec["id"] == "manager")
+            .flat_map(|sec| sec["row"].as_array().into_iter().flatten()).cloned().collect();
+        let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(row("manager.mode")["kind"], "choice");
+        assert_eq!(row("manager.mode")["default"], "duplex");
+        assert_eq!(row("manager.mode")["options"], json!(["duplex", "live"]));
+        assert_eq!(row("manager.duplex_host")["kind"], "text");
+        assert_eq!(row("manager.duplex_host")["default"], "hamming");
+        assert!(rows.iter().all(|r| r["id"] != "manager.lfm_warm"));
+        assert!(rows.iter().any(|r| r["id"] == "manager.live_warm"));
+        assert!(wired("manager.mode") && wired("manager.duplex_host") && wired("manager.live_warm"));
+        assert_eq!(config_path("manager.duplex_host"), Some("manager.duplex_host"));
+        assert_eq!(config_path("manager.live_warm"), Some("manager.live_warm"));
+        assert_eq!(text_value("manager.duplex_host", " hamming "), json!("hamming"));
+        assert_eq!(text_value("manager.duplex_host", "  "), json!("hamming"));
     }
 
     #[test]

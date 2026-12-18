@@ -708,7 +708,6 @@ fn local_busy(s: &State) -> bool {
         || s.voice.busy
         || s.recorder.phase.active()
         || s.manager_ui.live
-        || s.manager_ui.lfm.active
         || s.phone.manager.live
 }
 

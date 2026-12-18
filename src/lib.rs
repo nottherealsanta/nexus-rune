@@ -46,7 +46,6 @@ pub mod layout_store;
 pub mod new_draft;
 pub mod learn;
 pub mod manager;
-pub mod lfm;
 pub mod manager_live;
 pub mod manager_ui;
 pub mod markdown_links;

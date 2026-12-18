@@ -763,13 +763,14 @@ fn start_manager_voice(s: &mut State) {
             Ok(v) => {
                 s.phone.manager.call = v.get("call_id").and_then(Value::as_str).map(str::to_owned);
                 s.phone.manager.audio_requested = true;
-                if v.get("mode").and_then(Value::as_str) == Some("lfm") {
-                    // The LFM voice runs only in the macOS client.
-                    s.phone.manager.voice_connecting = false;
-                    s.phone.manager.audio_requested = false;
-                    s.phone.manager.error = Some(crate::lfm::NEEDS_MACOS.into());
-                } else if v.get("mode").and_then(Value::as_str) == Some("live") { start_manager_live(s); }
-                else { s.phone.manager.voice_connecting = false; s.phone.manager.listening = true; }
+                match v.get("mode").and_then(Value::as_str).unwrap_or("duplex") {
+                    "duplex" | "live" => start_manager_live(s),
+                    other => {
+                        s.phone.manager.voice_connecting = false;
+                        s.phone.manager.audio_requested = false;
+                        s.phone.manager.error = Some(format!("Manager voice mode \"{other}\" is not supported by this client."));
+                    }
+                }
             }
             Err(e) => { s.phone.manager.voice_connecting = false; s.phone.manager.error = Some(e); s.phone.manager.voice_off = true; }
         }
@@ -812,15 +813,6 @@ pub fn manager_event(s: &mut State, ev: &Value) {
         "manager.caption" => {
             let text = d.get("text").and_then(Value::as_str).unwrap_or_default().trim();
             if !text.is_empty() { m.lines.push((d.get("role").and_then(Value::as_str) == Some("user"), text.to_owned())); }
-        }
-        "manager.speech" => {
-            let text = d.get("text").and_then(Value::as_str).unwrap_or_default().trim();
-            if !text.is_empty() {
-                m.lines.push((false, text.to_owned()));
-                if s.phone.manager.audio_requested && !s.phone.manager.live {
-                    if let Some(stream) = s.stream_id.clone() { crate::voice::speak_request(s, json!({"stream_id": stream, "text": text})); }
-                }
-            }
         }
         "manager.card" => m.card = d.get("card").filter(|c| !c.is_null()).map(card_lines).unwrap_or_default(),
         _ => {}

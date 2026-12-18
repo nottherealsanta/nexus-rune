@@ -34,14 +34,9 @@ impl CaptureSamples {
     }
 }
 
-/// The feature that asked for the microphone. The browser's permission answer can arrive after the
-/// user moved on, so a pending request carries its owner and is installed only for that owner.
+/// One capture request. A later request makes this ticket stale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CaptureOwner { Dictation, Manager }
-
-/// One capture request: its owner and sequence. A later request makes this ticket stale.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CaptureTicket { owner: CaptureOwner, seq: u64 }
+struct CaptureTicket { seq: u64 }
 
 /// The speech model's download, from `voice.progress` (`model`/`target` `stt`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,9 +82,9 @@ pub struct Voice {
 }
 
 impl Voice {
-    fn begin_capture(&mut self, owner: CaptureOwner) -> CaptureTicket {
+    fn begin_capture(&mut self) -> CaptureTicket {
         self.capture_seq += 1;
-        let ticket = CaptureTicket { owner, seq: self.capture_seq };
+        let ticket = CaptureTicket { seq: self.capture_seq };
         self.capture_pending = Some(ticket);
         ticket
     }
@@ -210,7 +205,7 @@ fn start_microphone(s: &mut crate::app::State) {
 
 /// The second press while checking, consenting, downloading or asking for the microphone cancels.
 pub fn cancel_dictation(s: &mut crate::app::State) {
-    cancel_capture(s, CaptureOwner::Dictation);
+    cancel_capture(s);
     s.voice.dictation = DictationPhase::Idle;
     s.voice.capture_after_download = false;
     s.voice.download = None;
@@ -402,7 +397,7 @@ fn set_speaking(s: &mut crate::app::State, speaking: bool) {
     crate::wake::on_local_speaking(s, speaking);
 }
 
-/// Speak any `/api/voice/speak` body (`{session_id}` or a Manager sentence `{stream_id, text}`).
+/// Speak any `/api/voice/speak` body (a session answer or a text request).
 pub fn speak_request(s: &mut crate::app::State, body: Value) {
     if s.voice.speaking { s.notice = Some("An answer is already speaking".into()); return; }
     let bytes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
@@ -594,13 +589,6 @@ fn start_with_limit(limit: Option<usize>) -> Result<Recorder, String> {
     use std::sync::{Arc, Mutex};
     if std::env::var_os("NEXUS_RUNE_DICTATION_TEST").is_some() { return Err("test microphone unavailable".into()); }
     let mic = crate::mic::acquire(crate::mic::MicOwner::Dictation)?;
-    if std::env::var_os("NEXUS_RUNE_MANAGER_TEST").is_some() {
-        // Headless fake-Core runs have no device: a second of a quiet tone is enough to transcribe.
-        let samples: Vec<f32> = (0..16_000).map(|i| (i as f32 / 16_000.0 * 220.0 * std::f32::consts::TAU).sin() * 0.1).collect();
-        let mut capture = CaptureSamples::new(16_000, limit);
-        capture.push(&samples);
-        return Ok(Recorder { _mic: Some(mic), _stream: None, samples: Arc::new(Mutex::new(capture)), started: crate::fmt::now() });
-    }
     let samples = Arc::new(Mutex::new(CaptureSamples::new(48_000, limit)));
     let config = rune_media::AudioInputConfig::new(48_000, 1)
         .buffer_duration(std::time::Duration::from_millis(500))
@@ -612,7 +600,7 @@ fn start_with_limit(limit: Option<usize>) -> Result<Recorder, String> {
 /// Start dictation's capture. Native opens the microphone immediately; the browser asks for permission
 /// first and installs the recorder when the user answers (`Ok(None)` means "pending").
 pub fn start_capture(s: &mut crate::app::State) -> Result<Option<Recorder>, String> {
-    let ticket = s.voice.begin_capture(CaptureOwner::Dictation);
+    let ticket = s.voice.begin_capture();
     #[cfg(not(target_arch = "wasm32"))]
     {
         #[cfg(not(target_os = "ios"))]
@@ -630,57 +618,23 @@ pub fn start_capture(s: &mut crate::app::State) -> Result<Option<Recorder>, Stri
     { start_browser(s, ticket); Ok(None) }
 }
 
-/// Start the Manager's pipeline capture. The install lands in the Manager's own slot, so a microphone
-/// permission granted after the user left the Manager cannot replace dictation (or vice versa).
-pub fn start_manager_capture(s: &mut crate::app::State) -> Result<(), String> {
-    let ticket = s.voice.begin_capture(CaptureOwner::Manager);
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let rec = start().map_err(|e| { if s.voice.accepts(ticket) { s.voice.capture_pending = None; } e })?;
-        if !install_capture(s, ticket, rec) { return Err("microphone request was superseded".into()); }
-        Ok(())
-    }
-    #[cfg(target_arch = "wasm32")]
-    { start_browser(s, ticket); Ok(()) }
-}
-
 #[cfg(target_os = "ios")]
 pub fn start() -> Result<Recorder, String> { Err("Dictation is not available on iOS yet".into()) }
 
-/// Take a recording only when it belongs to `owner`; the other feature's capture stays untouched.
-pub fn take_capture(s: &mut crate::app::State, owner: CaptureOwner) -> Option<Recorder> {
-    match owner {
-        CaptureOwner::Dictation => s.voice.recording.take(),
-        CaptureOwner::Manager => s.manager_ui.capture.take(),
-    }
+/// Drop the recording (if any) and its pending permission request, so a late answer is ignored.
+pub fn cancel_capture(s: &mut crate::app::State) {
+    if s.voice.capture_pending.take().is_some() { s.voice.capture_seq += 1; }
+    if s.voice.recording.take().is_some() { play_cue(Cue::DictationStop); }
 }
 
-/// Drop `owner`'s recording (if any) and its pending permission request, so a late answer is ignored.
-pub fn cancel_capture(s: &mut crate::app::State, owner: CaptureOwner) {
-    if s.voice.capture_pending.is_some_and(|t| t.owner == owner) {
-        s.voice.capture_pending = None;
-        s.voice.capture_seq += 1;
-    }
-    if take_capture(s, owner).is_some() && owner == CaptureOwner::Dictation { play_cue(Cue::DictationStop); }
-}
-
+#[cfg(target_arch = "wasm32")]
 fn install_capture(s: &mut crate::app::State, ticket: CaptureTicket, rec: Recorder) -> bool {
     if !s.voice.accepts(ticket) { return false; }
     s.voice.capture_pending = None;
-    match ticket.owner {
-        CaptureOwner::Dictation => {
-            let at = s.draft.anchor.min(s.draft.focus);
-            crate::compose::dictation_started(s, at);
-            s.voice.recording = Some(rec);
-            s.voice.dictation = DictationPhase::Idle;
-        }
-        CaptureOwner::Manager => {
-            s.manager_ui.capture = Some(rec);
-            s.manager_ui.mic = crate::manager::Mic::Listening;
-            s.manager_ui.listening = true;
-            s.manager_ui.notice = None;
-        }
-    }
+    let at = s.draft.anchor.min(s.draft.focus);
+    crate::compose::dictation_started(s, at);
+    s.voice.recording = Some(rec);
+    s.voice.dictation = DictationPhase::Idle;
     true
 }
 
@@ -688,14 +642,8 @@ fn install_capture(s: &mut crate::app::State, ticket: CaptureTicket, rec: Record
 fn capture_failed(s: &mut crate::app::State, ticket: CaptureTicket, error: String) {
     if !s.voice.accepts(ticket) { return; }
     s.voice.capture_pending = None;
-    match ticket.owner {
-        CaptureOwner::Dictation => { s.voice.dictation = DictationPhase::Idle; s.notice = Some(format!("Microphone: {error}")); }
-        CaptureOwner::Manager => {
-            s.manager_ui.mic = crate::manager::Mic::Off;
-            s.manager_ui.listening = false;
-            s.manager_ui.notice = Some(format!("Microphone: {error}"));
-        }
-    }
+    s.voice.dictation = DictationPhase::Idle;
+    s.notice = Some(format!("Microphone: {error}"));
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -717,7 +665,7 @@ fn start_browser(s: &mut crate::app::State, ticket: CaptureTicket) {
             let processor = context.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(4096, 1, 1)
                 .map_err(|e| format!("{e:?}"))?;
             let rate = context.sample_rate() as u32;
-            let limit = (ticket.owner == CaptureOwner::Dictation).then_some(MAX_SECONDS as usize * SAMPLE_RATE);
+            let limit = Some(MAX_SECONDS as usize * SAMPLE_RATE);
             let samples = std::sync::Arc::new(std::sync::Mutex::new(CaptureSamples::new(rate, limit)));
             let sink = samples.clone();
             let callback = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::AudioProcessingEvent| {
@@ -943,18 +891,15 @@ mod tests {
     #[test]
     fn a_capture_ticket_belongs_to_the_request_that_asked() {
         let mut voice = Voice::default();
-        let dictation = voice.begin_capture(CaptureOwner::Dictation);
-        assert!(voice.accepts(dictation));
+        let first = voice.begin_capture();
+        assert!(voice.accepts(first));
 
-        // The Manager asks while the dictation permission is still pending: the old answer is stale.
-        let manager = voice.begin_capture(CaptureOwner::Manager);
-        assert!(!voice.accepts(dictation));
-        assert!(voice.accepts(manager));
-        assert_eq!(manager.owner, CaptureOwner::Manager);
+        let second = voice.begin_capture();
+        assert!(!voice.accepts(first));
+        assert!(voice.accepts(second));
 
-        // Cancelling the Manager's request makes its late permission answer stale too.
         voice.capture_pending = None;
-        assert!(!voice.accepts(manager));
+        assert!(!voice.accepts(second));
     }
 
 

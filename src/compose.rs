@@ -406,7 +406,7 @@ fn typing_starts_dictation(s: &State, ev: &KeyEvent) -> bool {
 /// Discard this generation, including any final request already in flight.
 pub fn cancel_dictation(s: &mut State) -> bool {
     if !dictation_pending(s) && !s.dictation_fx.listening { return false; }
-    crate::voice::cancel_capture(s, crate::voice::CaptureOwner::Dictation);
+    crate::voice::cancel_capture(s);
     s.voice.busy = false;
     s.voice.option_gesture.reset();
     s.send_after_dictation = None;
