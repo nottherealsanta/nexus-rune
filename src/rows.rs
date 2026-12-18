@@ -822,7 +822,7 @@ pub fn verb(name: &str) -> String {
         "browser_screenshot" => "Screenshot".into(),
         "mcp_call" => "MCP call".into(),
         "mcp_tool_search" => "MCP Tool Search".into(),
-        other => capitalise(other),
+        other => other.split('_').filter(|w| !w.is_empty()).map(capitalise).collect::<Vec<_>>().join(" "),
     }
 }
 
