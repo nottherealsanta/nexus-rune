@@ -65,8 +65,82 @@ pub fn braille_field(t: f64, mode: manager::WaveMode, level: f32, width: usize) 
     (0..width).map(|i| braille_cell(t, mode, level, i)).collect()
 }
 
+/// The theme's `blue` role (agent.blue).
+pub fn blue(t: &Tokens) -> rune::Color { t.agents[1] }
+
 pub fn wave_color(mode: manager::WaveMode, t: &Tokens) -> rune::Color {
-    match mode { manager::WaveMode::Listening => t.info, manager::WaveMode::Speaking => t.accent, _ => t.muted }
+    match mode {
+        manager::WaveMode::Listening => blue(t),
+        manager::WaveMode::Speaking => t.violet,
+        _ => t.muted,
+    }
+}
+
+pub const DOT_COLS: usize = 27;
+pub const DOT_ROWS: usize = 5;
+pub const IDLE_DOTS: usize = 13;
+
+/// Brightness of one dot in the header pill's LED grid (0 = unlit), symmetric around the centre row.
+pub fn dot_brightness(t: f64, mode: manager::WaveMode, level: f32, col: usize, row: usize) -> f32 {
+    let centre = (DOT_ROWS - 1) as f32 / 2.0;
+    let d = (row as f32 - centre).abs();
+    if matches!(mode, manager::WaveMode::Still | manager::WaveMode::Muted) {
+        return if row == DOT_ROWS / 2 { 0.35 } else { 0.0 };
+    }
+    let time = t as f32 * wave_speed(mode);
+    let lv = level.clamp(0.0, 1.0);
+    let dx = col as f32 - (DOT_COLS - 1) as f32 / 2.0;
+    let height = match mode {
+        manager::WaveMode::Listening | manager::WaveMode::Speaking => {
+            let ripple = 0.55 + 0.45 * (dx * 0.5 - time * 0.8).sin().abs();
+            (0.12 + 0.88 * lv) * ripple
+        }
+        _ => 0.12 + 0.08 * ((time + dx * 0.3).sin() * 0.5 + 0.5),
+    };
+    if d > height * centre + 0.1 { return 0.0; }
+    (0.35 + 0.65 * height) * (1.0 - (d / (centre + 1.0)) * 0.55)
+}
+
+/// The static faint wave the idle Manager control shows while the wake word is listening.
+pub fn idle_dot_lit(col: usize, row: usize) -> bool {
+    let centre = (DOT_ROWS - 1) as f32 / 2.0;
+    let dx = col as f32 - (IDLE_DOTS - 1) as f32 / 2.0;
+    let height = 0.3 + 0.7 * (dx * 0.55 + 0.4).sin().abs();
+    ((row as f32 - centre).abs() <= height * centre + 0.1) && (row != 0 || col.is_multiple_of(2))
+}
+
+fn dot(t: &Tokens, color: rune::Color, brightness: f32, key: String) -> El {
+    let fill = if brightness > 0.0 { color.alpha(brightness) } else { t.muted.alpha(0.18) };
+    el().key(key).size(3.0, 3.0).radius(1.5).fill(fill)
+}
+
+/// The active call's pill waveform: a dense dot-grid, lit dots in the current speaker's colour.
+pub fn dot_field(t: &Tokens, time: f64, mode: manager::WaveMode, level: f32) -> El {
+    let color = wave_color(mode, t);
+    let mut grid = row().key("manager-indicator-wave").gap(1.5).center_y();
+    for c in 0..DOT_COLS {
+        let mut column = col().gap(1.5).items_center();
+        for r in 0..DOT_ROWS {
+            let b = dot_brightness(time, mode, level, c, r);
+            column = column.child(dot(t, color, b, format!("manager-dot-{c}-{r}")));
+        }
+        grid = grid.child(column);
+    }
+    grid
+}
+
+/// The idle wake-listening mark: a faint static dot wave in the Manager control.
+pub fn idle_dot_field(t: &Tokens) -> El {
+    let mut grid = row().key("manager-idle-wave").gap(1.5).center_y();
+    for c in 0..IDLE_DOTS {
+        let mut column = col().gap(1.5).items_center();
+        for r in 0..DOT_ROWS {
+            let b = if idle_dot_lit(c, r) { 0.42 } else { 0.0 };
+            column = column.child(dot(t, t.muted, b, format!("manager-idle-dot-{c}-{r}")));
+        }
+        grid = grid.child(column);
+    }
+    grid
 }
 
 fn action(label: impl Into<String>, key: impl Into<String>, t: &Tokens) -> El {
@@ -207,39 +281,29 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
             .footer(buttons)
             .build(k, layer);
     }
+    menu(s, t, win, layer);
     if !s.manager_ui.open { return; }
     let width = 560.0_f32.min(win.0 - 24.0);
     let top = 52.0_f32;
     let max_h = (win.1 - top - 16.0).max(200.0);
     // NSH's backdrop leaves the measured header indicator undimmed; the indicator's right-hand slot is
     // 100 px before the 32 px sidebar toggle (the header's right group ends at the window edge).
-    let hole_x = (win.0 - 144.0).max(0.0);
+    let hole_x = (win.0 - 190.0).max(0.0);
     let (top, header) = (52.0_f32, 48.0_f32);
     layer.push(el().key("manager-backdrop").pin(Some(0.0), Some(header), Some(0.0), Some(0.0))
         .fill(rune::Color::BLACK.alpha(0.4)).on_press(|s: &mut State| manager::close(s)));
     layer.push(el().key("manager-backdrop-header").pin(Some(0.0), Some(0.0), None, Some(win.1 - header))
         .w(hole_x).fill(rune::Color::BLACK.alpha(0.4)).on_press(|s: &mut State| manager::close(s)));
-    layer.push(el().key("manager-backdrop-header-right").pin(Some(hole_x + 100.0), Some(0.0), Some(0.0), Some(win.1 - header))
+    layer.push(el().key("manager-backdrop-header-right").pin(Some(hole_x + 142.0), Some(0.0), Some(0.0), Some(win.1 - header))
         .fill(rune::Color::BLACK.alpha(0.4)).on_press(|s: &mut State| manager::close(s)));
     let (cap, dim) = caption(s);
     // The header indicator stays above the scrim (NSH cuts the backdrop around it), so its wave is
-    // full strength and resting on it offers Stop while the dropdown is open.
+    // full strength: a left click ends the call, as on the header control itself.
     let mode = manager::current_wave(s);
-    let stop = manager::voice_live(s) && s.manager_ui.indicator_hover;
-    let wave = braille_field(s.manager_ui.wave_t, mode, manager::wave_level(s), 10);
-    let mut indicator = el().key("manager-indicator-overlay").absolute(hole_x, 10.0).w(100.0).h(28.0).radius(3.0)
-        .center().role("button").label(if stop { "Stop Manager voice".to_owned() } else { "Manager".to_owned() })
-        .on_hover_change(|s: &mut State, inside, _: &mut Tx| {
-            if s.manager_ui.indicator_hover != inside { s.manager_ui.indicator_hover = inside; s.model.bump(); }
-        })
-        .on_press(|s: &mut State| {
-            if manager::voice_live(s) { manager::toggle_audio(s); } else { manager::close(s); }
-        });
-    indicator = if stop {
-        indicator.child(text("Stop").font(BASE_MED).color(t.text).key("manager-indicator-stop"))
-    } else {
-        indicator.child(text(wave).font(MONO).color(wave_color(mode, t)).opacity(wave_brightness(mode)).key("manager-indicator-wave"))
-    };
+    let indicator = el().key("manager-indicator-overlay").absolute(hole_x, 10.0).w(142.0).h(28.0).radius(14.0)
+        .center().role("button").label(if manager::call_active(s) { "End Manager call".to_owned() } else { "Manager".to_owned() })
+        .on_press(|s: &mut State| manager::header_press(s))
+        .child(dot_field(t, s.manager_ui.wave_t, mode, manager::wave_level(s)));
     layer.push(indicator);
 
     let mut body = col().w_full().gap(8.0)
@@ -305,6 +369,31 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
     layer.push(panel);
 }
 
+/// The header Manager control's small menu: Wake word on/off, the full dropdown, and all sessions.
+pub fn menu(s: &State, t: &Tokens, win: (f32, f32), layer: &mut Vec<El>) {
+    if !s.manager_ui.menu_open { return; }
+    let width = 220.0_f32;
+    let height = 3.0 * 29.0 + 16.0;
+    let (x, y) = match s.manager_ui.menu_at {
+        Some((px, py)) => (px.min(win.0 - width - 8.0).max(8.0), py.min(win.1 - height - 8.0).max(8.0)),
+        None => ((win.0 - width - 56.0).max(8.0), 44.0_f32),
+    };
+    let wake = if s.wake.settings.enabled() { "Wake word: On" } else { "Wake word: Off" };
+    let item = |key: &'static str, label: String| {
+        el().key(key).w_full().h(28.0).px(8.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
+            .label(label.clone()).child(text(label).font(BASE).color(t.text))
+    };
+    let list = col().key("manager-menu").padding(8.0).gap(1.0).radius(6.0).fill(t.raised).border(1.0, t.border)
+        .child(item("manager-menu-wake", wake.to_owned()).on_press(|s: &mut State| manager::toggle_wake(s)))
+        .child(item("manager-menu-open", "Open Manager panel".to_owned()).on_press(|s: &mut State| manager::toggle(s)))
+        .child(item("manager-menu-all-sessions", "View all sessions".to_owned())
+            .on_press_tx(|s: &mut State, tx: &mut Tx| { manager::close_menu(s); manager::command(s, "manager.all_sessions", tx); }));
+    layer.push(el().key("manager-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .on_press(|s: &mut State| manager::close_menu(s))
+        .on_secondary_press(|s: &mut State, _, _| manager::close_menu(s))
+        .child(list.w(width).absolute(x, y)));
+}
+
 /// `manager.context`: NSH's read-only, scrollable debug modal above the call stage.
 pub fn context_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let Some(context) = &s.manager_ui.context else { return };
@@ -332,6 +421,35 @@ mod tests {
         assert_eq!(wave_speed(manager::WaveMode::Still), 0.0);
         assert_eq!(wave_brightness(manager::WaveMode::Speaking), 1.0);
         assert_eq!(wave_brightness(manager::WaveMode::Still), 0.4);
+    }
+
+    #[test]
+    fn the_wave_is_blue_for_the_user_and_violet_for_the_manager() {
+        let t = crate::theme::tokens(false);
+        assert_eq!(wave_color(manager::WaveMode::Listening, t), blue(t));
+        assert_eq!(wave_color(manager::WaveMode::Speaking, t), t.violet);
+        assert_ne!(wave_color(manager::WaveMode::Listening, t), wave_color(manager::WaveMode::Speaking, t));
+        assert_eq!(wave_color(manager::WaveMode::Thinking, t), t.muted);
+    }
+
+    #[test]
+    fn the_dot_field_is_symmetric_around_the_centre_and_breathes_when_quiet() {
+        for col in 0..DOT_COLS {
+            for row in 0..DOT_ROWS {
+                let mirror = DOT_ROWS - 1 - row;
+                for mode in [manager::WaveMode::Listening, manager::WaveMode::Speaking, manager::WaveMode::Thinking] {
+                    let a = dot_brightness(1.5, mode, 0.8, col, row);
+                    let b = dot_brightness(1.5, mode, 0.8, col, mirror);
+                    assert!((a - b).abs() < 1e-6, "row {row} mirrors {mirror} in {mode:?}");
+                }
+            }
+        }
+        let centre = dot_brightness(1.5, manager::WaveMode::Listening, 0.8, 13, DOT_ROWS / 2);
+        assert!(centre > 0.0 && centre <= 1.0);
+        assert!(dot_brightness(1.5, manager::WaveMode::Listening, 0.8, 13, 0) <= centre, "brightest at the centre");
+        assert!((dot_brightness(0.0, manager::WaveMode::Thinking, 0.0, 13, DOT_ROWS / 2)
+            - dot_brightness(2.0, manager::WaveMode::Thinking, 0.0, 13, DOT_ROWS / 2)).abs() > 1e-4, "quiet wave breathes");
+        assert!(idle_dot_lit(6, DOT_ROWS / 2));
     }
 
     #[test]

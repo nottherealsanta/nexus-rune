@@ -95,7 +95,7 @@ fn has_text(els: &[Value], text: &str) -> bool { els.iter().any(|e| e["text"].as
 fn view_all_sessions_in_the_manager_dropdown_lists_manager_sessions() {
     let rail = run("rail", "[]");
     assert!(!has_key(&rail, "general") && has_key(&rail, "p1"), "the rail has projects only");
-    let els = run("list", r#"[{"t":1.2,"type":"tap","key":"manager"},{"t":1.8,"type":"tap","key":"manager-all-sessions"}]"#);
+    let els = run("list", r#"[{"t":1.2,"type":"secondary-click","key":"manager"},{"t":1.6,"type":"tap","key":"manager-menu-all-sessions"}]"#);
     assert!(!has_key(&els, "manager-dropdown"), "the dropdown closes");
     assert!(has_text(&els, "Manager episode one"));
     assert!(has_key(&els, "m1"), "the Manager session is listed");
@@ -104,7 +104,7 @@ fn view_all_sessions_in_the_manager_dropdown_lists_manager_sessions() {
 
 #[test]
 fn a_manager_session_shows_its_timeline_and_a_real_composer() {
-    let els = run("session", r#"[{"t":1.2,"type":"tap","key":"manager"},{"t":1.8,"type":"tap","key":"manager-all-sessions"},{"t":2.4,"type":"tap","key":"m1"}]"#);
+    let els = run("session", r#"[{"t":1.2,"type":"secondary-click","key":"manager"},{"t":1.6,"type":"tap","key":"manager-menu-all-sessions"},{"t":2.2,"type":"tap","key":"m1"}]"#);
     assert!(has_text(&els, "Plan the release"), "the ordinary timeline shows");
     assert!(has_key(&els, "composer") && !has_key(&els, "manager-note"), "a Manager session has a composer");
     assert!(has_text(&els, "Manager"), "labelled Manager");

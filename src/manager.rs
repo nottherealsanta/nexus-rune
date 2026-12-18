@@ -62,6 +62,9 @@ pub struct ManagerUi {
     pub pending_audio: bool,
     /// Pointer over the header indicator: it reads Stop while a live voice is open.
     pub indicator_hover: bool,
+    /// The header control's right-click menu is open, at the pointer when it has one.
+    pub menu_open: bool,
+    pub menu_at: Option<(f32, f32)>,
     pub wave_t: f64,
     pub wave_ticking: bool,
     pub lfm: LfmUi,
@@ -76,7 +79,7 @@ impl Default for ManagerUi {
             audio_requested: false, live: false, voice_connecting: false, muted: false, listening: false,
             speaking: false, mic: Mic::Off, mic_token: 0, capture: None, sending: false, mode: String::new(),
             speech_q: std::collections::VecDeque::new(), pending_audio: false,
-            indicator_hover: false, wave_t: 0.0, wave_ticking: false, lfm: LfmUi::default(),
+            indicator_hover: false, menu_open: false, menu_at: None, wave_t: 0.0, wave_ticking: false, lfm: LfmUi::default(),
         }
     }
 }
@@ -125,15 +128,24 @@ pub fn wave_moving(s: &State) -> bool {
     let m = &s.manager_ui;
     (voice_connected(s) || m.voice_connecting) && (m.open || m.voice_connecting || (m.listening && !m.muted) || m.speaking || m.phase != "idle")
 }
+/// The headless snapshot seam (`NEXUS_RUNE_LIVE_MOCK=mic|speaking`) stands in for the call's RMS levels.
+fn live_levels() -> (f32, f32) {
+    match std::env::var("NEXUS_RUNE_LIVE_MOCK").ok().as_deref() {
+        Some("mic") => (0.8, 0.0),
+        Some("speaking") => (0.0, 0.8),
+        _ => crate::manager_live::levels(),
+    }
+}
+
 pub fn current_wave(s: &State) -> WaveMode {
-    let (_, speech) = if s.manager_ui.live { crate::manager_live::levels() } else { (0.0, 0.0) };
+    let (_, speech) = if s.manager_ui.live { live_levels() } else { (0.0, 0.0) };
     let speaking = s.manager_ui.speaking || (s.manager_ui.live && speech > 0.03);
     let listening = s.manager_ui.listening || (s.manager_ui.live && !speaking);
     wave_mode(voice_connected(s), s.manager_ui.voice_connecting, listening, s.manager_ui.muted, speaking, &s.manager_ui.phase, voice_live(s))
 }
 pub fn wave_level(s: &State) -> f32 {
     if !s.manager_ui.live { return 0.5; }
-    let (mic, speech) = crate::manager_live::levels();
+    let (mic, speech) = live_levels();
     if current_wave(s) == WaveMode::Speaking { speech } else { mic }
 }
 
@@ -168,7 +180,49 @@ pub fn sync_status(s: &mut State) {
     if let Some(caption) = call["caption"].as_str().filter(|c| !c.is_empty()) { s.manager_ui.caption = caption.to_owned(); }
 }
 
+/// One call is on this client (or opening on it).
+pub fn call_active(s: &State) -> bool {
+    s.manager_ui.call.is_some() || voice_live(s) || s.manager_ui.voice_connecting
+}
+
+/// The header Manager control's left click: start a voice call when none is running, end it otherwise.
+/// It never opens the dropdown.
+pub fn header_press(s: &mut State) {
+    if call_active(s) { stop_call(s); } else { start_voice_call(s); }
+    ensure_wave_tick(s);
+}
+
+/// Start the control call with voice (the header click's start path, POST /api/manager/start).
+pub fn start_voice_call(s: &mut State) {
+    if let Some(why) = blocker(s) { s.notice = Some(why.into()); return; }
+    s.manager_ui.voice_enabled = true;
+    s.manager_ui.open = false;
+    app::load_manager(s);
+    start_call(s, true);
+    ensure_wave_tick(s);
+}
+
+/// Open the header control's small menu (right click, or the `manager.header` command).
+pub fn open_menu(s: &mut State, at: Option<(f32, f32)>) {
+    s.manager_ui.menu_open = true;
+    s.manager_ui.menu_at = at;
+    s.model.bump();
+}
+
+pub fn close_menu(s: &mut State) {
+    if !s.manager_ui.menu_open { return; }
+    s.manager_ui.menu_open = false;
+    s.manager_ui.menu_at = None;
+    s.model.bump();
+}
+
+pub fn toggle_wake(s: &mut State) {
+    close_menu(s);
+    crate::wake::set_enabled(s, !s.wake.settings.enabled());
+}
+
 pub fn toggle(s: &mut State) {
+    close_menu(s);
     if s.manager_ui.open { close(s); return; }
     if let Some(why) = blocker(s) { s.notice = Some(why.into()); return; }
     s.manager_ui.open = true;
@@ -290,7 +344,6 @@ fn start_call(s: &mut State, audio: bool) { start_call_via(s, audio, "/api/manag
 /// The wake word always starts the Manager: Core enables it if needed and starts a call in its mode.
 pub fn wake_start(s: &mut State) {
     if !s.is_live() { s.notice = Some("Read-only until Core is connected again.".into()); return; }
-    s.manager_ui.open = true;
     s.manager_ui.voice_enabled = true;
     s.manager_ui.audio_requested = true;
     start_call_via(s, true, "/api/manager/wake");
@@ -726,7 +779,7 @@ pub fn pump_speech(s: &mut State) {
 
 pub fn poll(s: &mut State) {
     ensure_wave_tick(s);
-    let (_, speech) = crate::manager_live::levels();
+    let (_, speech) = live_levels();
     let speaking = speech > 0.03;
     if s.manager_ui.live && speaking != s.manager_ui.speaking {
         s.manager_ui.speaking = speaking;
@@ -861,8 +914,13 @@ pub fn event(s: &mut State, ev: &Value) {
         "manager.caption" => {
             let text = d.get("text").and_then(Value::as_str).unwrap_or_default().trim();
             if !text.is_empty() {
+                let user = d.get("role").and_then(Value::as_str) == Some("user");
+                if user && s.manager_ui.live && ends_call(text) {
+                    stop_call(s);
+                    return;
+                }
                 s.manager_ui.caption = text.to_owned();
-                s.manager_ui.caption_user = d.get("role").and_then(Value::as_str) == Some("user");
+                s.manager_ui.caption_user = user;
             }
         }
         "manager.speech" => {
@@ -947,7 +1005,7 @@ pub fn command(s: &mut State, id: &str, tx: &mut Tx) -> bool {
         "manager.all_sessions" => { close(s); app::show_general(s); true }
         "manager.field_send" => { if s.manager_ui.listening { send_listening(s); } else { say(s); } true }
         "manager.card_mic" => { talk(s); true }
-        "manager.header" => { toggle(s); true }
+        "manager.header" => { open_menu(s, None); true }
         "manager.card_dismiss" => { dismiss_card(s); true }
         "manager.open_session" => {
             let mid = s.manager.as_ref().and_then(|m| m.get("session_id").or_else(|| m.pointer("/call/session_id")).and_then(Value::as_str).map(str::to_owned));
@@ -1143,8 +1201,62 @@ mod tests {
         s.manager = Some(json!({"enabled": false}));
         crate::wake::handle_detection(&mut s, "tok", crate::wake::Phrase::Nexus, 0.9, 1.0, |_, _, _, _, _| {}, wake_start);
         assert_eq!(posts(), ["/api/manager/wake"]);
-        assert!(s.manager_ui.open && s.manager_ui.voice_enabled && s.manager_ui.voice_connecting);
+        assert!(!s.manager_ui.open, "a wake-word call does not open the dropdown");
+        assert!(s.manager_ui.voice_enabled && s.manager_ui.voice_connecting);
         assert!(s.voice.recording.is_none(), "no dictation starts");
+    }
+
+    #[test]
+    fn the_header_control_starts_and_ends_the_call_without_opening_the_dropdown() {
+        let mut s = state();
+        s.manager = Some(json!({"enabled": true}));
+        header_press(&mut s);
+        assert_eq!(posts(), ["/api/manager/start"]);
+        assert!(!s.manager_ui.open && s.manager_ui.voice_enabled && s.manager_ui.voice_connecting);
+        s.manager_ui.busy = false;
+        s.manager_ui.voice_connecting = false;
+        s.manager_ui.call = Some("c1".into());
+        header_press(&mut s);
+        assert_eq!(posts(), ["/api/manager/start", "/api/manager/stop"]);
+        assert!(s.manager_ui.call.is_none());
+        assert!(!s.manager_ui.open);
+    }
+
+    #[test]
+    fn the_manager_menu_lists_wake_word_open_panel_and_all_sessions() {
+        let mut s = state();
+        open_menu(&mut s, Some((10.0, 10.0)));
+        assert!(s.manager_ui.menu_open && s.manager_ui.menu_at == Some((10.0, 10.0)));
+        toggle_wake(&mut s);
+        assert!(!s.manager_ui.menu_open, "choosing Wake word closes the menu");
+        assert!(s.wake.settings.enabled());
+        open_menu(&mut s, None);
+        toggle(&mut s);
+        assert!(!s.manager_ui.menu_open && s.manager_ui.open, "Open Manager panel opens the dropdown");
+    }
+
+    #[test]
+    fn a_spoken_bye_in_live_mode_ends_the_call_and_ignores_more_input() {
+        let mut s = state();
+        s.manager_ui.call = Some("c1".into());
+        s.manager_ui.live = true;
+        s.manager_ui.audio_requested = true;
+        s.manager_ui.listening = true;
+        event(&mut s, &json!({"type":"manager.caption","data":{"call_id":"c1","role":"user","text":"bye"}}));
+        assert_eq!(posts(), ["/api/manager/stop"]);
+        assert!(s.manager_ui.call.is_none() && !s.manager_ui.live && !s.manager_ui.listening && !s.manager_ui.audio_requested);
+        event(&mut s, &json!({"type":"manager.caption","data":{"call_id":"c1","role":"user","text":"hello"}}));
+        assert!(s.manager_ui.call.is_none() && s.manager_ui.caption.is_empty(), "no input reaches the model after the call ended");
+    }
+
+    #[test]
+    fn live_manager_speech_does_not_end_the_call_on_a_bye_in_its_own_caption() {
+        let mut s = state();
+        s.manager_ui.call = Some("c1".into());
+        s.manager_ui.live = true;
+        event(&mut s, &json!({"type":"manager.caption","data":{"call_id":"c1","role":"manager","text":"bye"}}));
+        assert!(s.manager_ui.call.is_some());
+        assert!(posts().is_empty());
     }
 
     #[test]

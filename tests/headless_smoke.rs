@@ -2213,7 +2213,10 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
         cmd.arg("--script").arg(file);
     }
     cmd.env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir);
-    if name.starts_with("manager-live") { cmd.env("NEXUS_RUNE_LIVE_MOCK", "1"); }
+    if name.starts_with("manager-live") {
+        let mock = if name.contains("speaking") { "speaking" } else if name.contains("mic") { "mic" } else { "1" };
+        cmd.env("NEXUS_RUNE_LIVE_MOCK", mock);
+    }
     if name.starts_with("manager-pipeline") { cmd.env("NEXUS_RUNE_MANAGER_TEST", "1"); }
     if name.starts_with("keys-dictation") { cmd.env("NEXUS_RUNE_DICTATION_TEST", "1"); }
     if name.starts_with("alerts-toasts") || name.starts_with("alerts-detail") { cmd.env("NEXUS_RUNE_TOASTS_TEST", "1"); }
@@ -4169,77 +4172,58 @@ fn wake_toggle_in_settings_acquires_without_a_focus_event() {
     assert!(r.log.iter().any(|l| l == "POST /api/wake/listener"), "turning wake on from Settings did not acquire the listener: {:?}", r.log);
 }
 
-fn wakes_header(r: &Run) -> &serde_json::Value {
-    el_with_key(r, "wake-status").unwrap_or_else(|| panic!("wake header toggle missing: {:?}", r.texts()))
-}
-
-fn has_hex(value: &serde_json::Value, key: &str, hex: &str) -> bool {
-    value[key].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(hex)))
-}
-
 #[test]
-fn wake_header_off_state_uses_the_settings_label_and_muted_icon() {
+fn the_idle_manager_control_is_a_plain_mark_when_wake_is_off() {
     let r = run_client("wake-header-off-light", "1440x900", Some("s1"), None, "2.0");
-    let header = wakes_header(&r);
+    let header = el_with_key(&r, "manager").expect("the Manager control is missing");
     assert_eq!(header["role"], "button");
-    assert_eq!(header["label"], "Listen for wake word");
-    assert_eq!(header["help"], "Listen for wake word");
-    assert!(!r.keyed("wake-status-dot"), "the off icon has no dot");
-    let icon = el_with_key(&r, "wake-status-icon").expect("wake header icon");
-    assert!(has_hex(icon, "color", "#5c636a"), "off icon is muted: {icon:?}");
-    assert!(!r.texts().iter().any(|t| t == &"Listening"), "the old text header is still drawn");
+    assert_eq!(header["label"], "Manager");
+    assert!(!r.keyed("wake-status"), "the separate wake toggle is gone from the header");
+    assert!(!r.keyed("manager-idle-wave"), "wake off shows the plain Manager mark");
+    assert!(!r.keyed("manager-indicator-wave"), "no call wave while idle");
 }
 
 #[test]
-fn wake_header_listening_state_uses_info_icon_and_acquires() {
+fn the_idle_manager_control_shows_a_faint_static_wave_while_wake_listens() {
     let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"dictation"},{"t":3.0,"type":"tap","key":"dictation.wake-switch"},{"t":3.6,"type":"tap","key":"settings-back"}]"#;
     let r = run_client("wake-header-light", "1440x900", Some("s1"), Some(script), "4.4");
-    let header = wakes_header(&r);
-    assert_eq!(header["role"], "button");
-    assert_eq!(header["label"], "Listening");
-    assert_eq!(header["help"], "Listening");
-    assert!(!r.keyed("wake-status-dot"), "listening locally has no elsewhere dot");
-    let icon = el_with_key(&r, "wake-status-icon").expect("wake header icon");
-    assert!(has_hex(icon, "color", "#2a5fc4"), "listening icon uses status.info: {icon:?}");
+    assert!(r.keyed("manager-idle-wave"), "wake listening shows the static dot wave: {:?}", r.texts());
+    assert!(!r.keyed("wake-status"), "no separate wake toggle");
     assert!(r.log.iter().any(|l| l == "GET /api/wake/listener"), "listener state was not read: {:?}", r.log);
-    assert!(r.log.iter().any(|l| l == "GET /api/voice/playback"), "playback state was not read: {:?}", r.log);
     assert!(r.log.iter().any(|l| l == "POST /api/wake/listener"), "the listener lease was not acquired: {:?}", r.log);
 }
 
 #[test]
-fn wake_header_elsewhere_state_is_muted_with_a_dot() {
+fn wake_elsewhere_keeps_the_idle_dot_wave() {
     let r = run_client("wake-elsewhere-light", "1440x900", Some("s1"), None, "2.2");
-    let header = wakes_header(&r);
-    assert_eq!(header["label"], "Listening elsewhere");
-    assert_eq!(header["help"], "Listening elsewhere");
-    let icon = el_with_key(&r, "wake-status-icon").expect("wake header icon");
-    assert!(has_hex(icon, "color", "#5c636a"), "elsewhere icon is muted: {icon:?}");
-    let dot = el_with_key(&r, "wake-status-dot").expect("elsewhere dot");
-    assert!(has_hex(dot, "fill", "#2a5fc4"), "elsewhere dot uses status.info: {dot:?}");
+    assert!(r.keyed("manager-idle-wave"));
 }
 
 #[test]
-fn wake_header_error_state_uses_the_error_colour() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"wake-status"}]"#;
-    let r = run_client("wake-error-light", "1440x900", Some("s1"), Some(script), "2.8");
-    let header = wakes_header(&r);
-    assert_eq!(header["label"], "Listening");
-    assert!(!r.keyed("wake-status-dot"));
-    let icon = el_with_key(&r, "wake-status-icon").expect("wake header icon");
-    assert!(has_hex(icon, "color", "#c0283f"), "failed listener uses status.error: {icon:?}");
-    assert!(r.texts().iter().any(|t| t.contains("Wake word:")), "the failure notice is missing: {:?}", r.texts());
-}
-
-#[test]
-fn wake_header_click_toggles_the_setting_and_acquires_then_releases() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"wake-status"},{"t":2.5,"type":"tap","key":"wake-status"}]"#;
-    let r = run_client("wake-header-click-light", "1440x900", Some("s1"), Some(script), "3.2");
+fn wake_menu_toggles_the_setting_and_acquires_then_releases() {
+    let script = r#"[{"t":1.5,"type":"secondary-click","key":"manager"},{"t":2.0,"type":"tap","key":"manager-menu-wake"},
+        {"t":2.8,"type":"secondary-click","key":"manager"},{"t":3.3,"type":"tap","key":"manager-menu-wake"}]"#;
+    let r = run_client("wake-header-click-light", "1440x900", Some("s1"), Some(script), "4.2");
     let acquire = r.log.iter().position(|l| l == "POST /api/wake/listener");
     let release = r.log.iter().position(|l| l == "POST /api/wake/listener/release");
-    assert!(acquire.is_some(), "the first click did not acquire: {:?}", r.log);
-    assert!(release.is_some(), "the second click did not release: {:?}", r.log);
+    assert!(acquire.is_some(), "the menu item did not acquire: {:?}", r.log);
+    assert!(release.is_some(), "the second toggle did not release: {:?}", r.log);
     assert!(acquire < release, "release must follow acquire: {:?}", r.log);
-    assert_eq!(wakes_header(&r)["label"], "Listen for wake word", "the setting toggled back off");
+}
+
+#[test]
+fn wake_menu_wake_item_reports_on_or_off() {
+    let off = run_client("wake-menu-off", "1440x900", Some("s1"), Some(r#"[{"t":1.5,"type":"secondary-click","key":"manager"}]"#), "2.2");
+    assert!(off.texts().iter().any(|t| *t == "Wake word: Off"), "{:?}", off.texts());
+    let on = run_client("wake-menu-on", "1440x900", Some("s1"), Some(r#"[{"t":1.5,"type":"secondary-click","key":"manager"},{"t":2.0,"type":"tap","key":"manager-menu-wake"},{"t":2.6,"type":"secondary-click","key":"manager"}]"#), "3.4");
+    assert!(on.texts().iter().any(|t| *t == "Wake word: On"), "{:?}", on.texts());
+}
+
+#[test]
+fn wake_menu_failure_still_shows_the_error_notice() {
+    let script = r#"[{"t":1.5,"type":"secondary-click","key":"manager"},{"t":2.0,"type":"tap","key":"manager-menu-wake"}]"#;
+    let r = run_client("wake-error-light", "1440x900", Some("s1"), Some(script), "2.8");
+    assert!(r.texts().iter().any(|t| t.contains("Wake word:")), "the failure notice is missing: {:?}", r.texts());
 }
 
 #[test]
@@ -4418,8 +4402,59 @@ fn projects_overview_reaches_and_restores_a_hidden_project() {
 }
 
 #[test]
-fn the_manager_dropdown_shows_the_caption_card_and_via_manager() {
+fn the_manager_header_control_right_click_menu_has_three_items_and_opens_the_panel() {
+    let script = r#"[{"t":2.0,"type":"secondary-click","key":"manager"}]"#;
+    let r = run_client("manager-menu-light", "1440x900", Some("s1"), Some(script), "2.6");
+    for key in ["manager-menu", "manager-menu-wake", "manager-menu-open", "manager-menu-all-sessions"] {
+        assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
+    }
+    let t = r.texts();
+    assert!(t.iter().any(|x| x.starts_with("Wake word:")), "{t:?}");
+    assert!(t.contains(&"Open Manager panel") && t.contains(&"View all sessions"), "{t:?}");
+    assert!(!r.keyed("manager-dropdown"), "the menu itself does not open the panel");
+    let script = r#"[{"t":2.0,"type":"secondary-click","key":"manager"},{"t":2.4,"type":"tap","key":"manager-menu-open"}]"#;
+    let r = run_client("manager-menu-open", "1440x900", Some("s1"), Some(script), "3.4");
+    assert!(r.keyed("manager-dropdown"), "Open Manager panel opens the former dropdown");
+    assert!(!r.keyed("manager-menu"), "choosing an item closes the menu");
+}
+
+#[test]
+fn the_manager_header_control_menu_hides_while_closed_and_sits_before_the_right_toggle() {
+    let r = run_client("manager-header-layout", "1440x900", Some("s1"), None, "2.2");
+    let manager = el_with_key(&r, "manager").expect("the Manager control is missing");
+    let right = rect(&r, "right");
+    let rect = manager["rect"].as_array().expect("manager rect");
+    assert!(rect[0].as_f64().unwrap() < right[0], "the Manager control is left of the right sidebar toggle");
+    assert!(!r.keyed("manager-menu"));
+    assert_eq!(manager["label"], "Manager");
+    assert!(!r.keyed("manager-indicator-wave"));
+}
+
+#[test]
+fn the_manager_header_control_left_click_starts_the_call_without_a_dropdown() {
     let script = r#"[{"t":2.0,"type":"tap","key":"manager"}]"#;
+    let r = run_client("manager-live-start", "1200x800", Some("s1"), Some(script), "3.6");
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
+    assert!(!r.keyed("manager-dropdown"), "start keeps the dropdown closed");
+    assert!(r.keyed("manager-indicator-wave"), "the header control widens into the wave pill");
+    let dot = el_with_key(&r, "manager-dot-13-2").expect("a lit centre dot");
+    assert!(dot["fill"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case("#5c9cf5"))), "user speaking wave is blue: {dot:?}");
+}
+
+#[test]
+fn the_header_wave_is_blue_while_the_user_speaks_and_violet_while_the_manager_speaks() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
+    let user = run_client("manager-live-mic-light", "1440x900", Some("s1"), Some(script), "3.4");
+    let dot = el_with_key(&user, "manager-dot-13-2").expect("a lit dot while the user speaks");
+    assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with("#2459ac")), "user-speaking wave is theme blue: {dot:?}");
+    let manager = run_client("manager-live-speaking-light", "1440x900", Some("s1"), Some(script), "3.4");
+    let dot = el_with_key(&manager, "manager-dot-13-2").expect("a lit dot while the Manager speaks");
+    assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with("#6743ae")), "Manager-speaking wave is theme violet: {dot:?}");
+}
+
+#[test]
+fn the_manager_dropdown_shows_the_caption_card_and_via_manager() {
+    let script = r#"[{"t":2.0,"type":"secondary-click","key":"manager"},{"t":2.4,"type":"tap","key":"manager-menu-open"}]"#;
     let r = run_client("manager-dropdown", "1200x800", Some("s1"), Some(script), "3.5");
     for key in ["manager-dropdown", "manager-caption", "manager-field", "manager-open-session", "manager-all-sessions", "manager-card", "manager-card-dismiss"] {
         assert!(r.keyed(key), "missing {key}");
@@ -4431,7 +4466,7 @@ fn the_manager_dropdown_shows_the_caption_card_and_via_manager() {
 
 #[test]
 fn typing_to_the_manager_starts_the_typed_call_and_says_the_line() {
-    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"tap","key":"manager-field"},
+    let script = r#"[{"t":2.0,"type":"secondary-click","key":"manager"},{"t":2.4,"type":"tap","key":"manager-menu-open"},{"t":3.0,"type":"tap","key":"manager-field"},
         {"t":3.5,"type":"type","text":"hello manager"},{"t":4.1,"type":"key","name":"Enter"}]"#;
     let r = run_client("manager-say", "1200x800", Some("s1"), Some(script), "5");
     assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
@@ -4450,7 +4485,7 @@ fn manager_pipeline_dictation_escape_finalizes_without_sending() {
 
 #[test]
 fn manager_pipeline_records_transcribes_and_says_the_words() {
-    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.4,"type":"secondary-click","key":"manager"},{"t":2.8,"type":"tap","key":"manager-menu-open"},{"t":3.0,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":"Enter"}]"#;
     let r = run_client("manager-pipeline-say", "1200x800", Some("s1"), Some(script), "4.5");
     assert!(r.log.iter().any(|l| l == "GET /api/voice"), "{:?}", r.log);
     assert!(r.log.iter().any(|l| l == "POST /api/voice/transcribe"), "{:?} texts {:?}", r.log, r.texts());
@@ -4461,7 +4496,7 @@ fn manager_pipeline_records_transcribes_and_says_the_words() {
 
 #[test]
 fn manager_pipeline_space_also_sends_while_listening() {
-    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":" "}]"#;
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.4,"type":"secondary-click","key":"manager"},{"t":2.8,"type":"tap","key":"manager-menu-open"},{"t":3.0,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":" "}]"#;
     let r = run_client("manager-pipeline-space", "1200x800", Some("s1"), Some(script), "4.5");
     assert!(r.log.iter().any(|l| l == "POST /api/voice/transcribe"), "{:?}", r.log);
     assert!(r.log.iter().any(|l| l == "POST /api/manager/say"), "{:?}", r.log);
@@ -4469,7 +4504,7 @@ fn manager_pipeline_space_also_sends_while_listening() {
 
 #[test]
 fn manager_pipeline_spoken_end_ends_the_call_without_saying_it() {
-    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.4,"type":"secondary-click","key":"manager"},{"t":2.8,"type":"tap","key":"manager-menu-open"},{"t":3.0,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":"Enter"}]"#;
     let r = run_client("manager-pipeline-end", "1200x800", Some("s1"), Some(script), "4.5");
     assert!(r.log.iter().any(|l| l == "POST /api/voice/transcribe"), "{:?}", r.log);
     assert!(r.log.iter().any(|l| l == "POST /api/manager/stop"), "{:?}", r.log);
@@ -4478,7 +4513,7 @@ fn manager_pipeline_spoken_end_ends_the_call_without_saying_it() {
 
 #[test]
 fn manager_pipeline_empty_transcript_is_not_sent() {
-    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.4,"type":"secondary-click","key":"manager"},{"t":2.8,"type":"tap","key":"manager-menu-open"},{"t":3.0,"type":"tap","key":"manager-field"},{"t":3.2,"type":"key","name":"Enter"}]"#;
     let r = run_client("manager-pipeline-empty", "1200x800", Some("s1"), Some(script), "4.5");
     assert!(r.log.iter().any(|l| l == "POST /api/voice/transcribe"), "{:?}", r.log);
     assert!(!r.log.iter().any(|l| l == "POST /api/manager/say"), "{:?}", r.log);
@@ -4488,7 +4523,7 @@ fn manager_pipeline_empty_transcript_is_not_sent() {
 
 #[test]
 fn a_card_can_be_dismissed_from_the_dropdown() {
-    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.2,"type":"tap","key":"manager-card-dismiss"}]"#;
+    let script = r#"[{"t":2.0,"type":"secondary-click","key":"manager"},{"t":2.4,"type":"tap","key":"manager-menu-open"},{"t":3.2,"type":"tap","key":"manager-card-dismiss"}]"#;
     let r = run_client("manager-dismiss", "1200x800", Some("s1"), Some(script), "4.5");
     assert!(r.log.iter().any(|l| l == "POST /api/manager/card/dismiss"), "{:?}", r.log);
     assert!(!r.keyed("manager-card"), "the card is still shown");
@@ -4496,7 +4531,7 @@ fn a_card_can_be_dismissed_from_the_dropdown() {
 
 #[test]
 fn manager_live_shows_the_wave_and_voice_controls() {
-    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.4,"type":"secondary-click","key":"manager"},{"t":2.8,"type":"tap","key":"manager-menu-open"},{"t":3.4,"type":"move","x":600,"y":400}]"#;
     let r = run_client("manager-live-dropdown", "1200x800", Some("s1"), Some(script), "4.2");
     for key in ["manager-indicator-wave", "manager-voice-connect", "manager-voice-mute", "manager-voice-state", "manager-dropdown"] {
         assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
@@ -4505,12 +4540,12 @@ fn manager_live_shows_the_wave_and_voice_controls() {
     assert!(r.texts().iter().any(|x| x == &"Disconnect"), "the connect button reads Disconnect: {:?}", r.texts());
     assert!(r.texts().iter().any(|x| x == &"Mute"), "the microphone starts unmuted: {:?}", r.texts());
     assert!(r.texts().iter().any(|x| x == &"Voice connected"), "the live state is shown: {:?}", r.texts());
-    assert!(r.texts().iter().any(|t| t.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c))), "the braille wave is drawn");
+    assert!(r.keyed("manager-dot-13-2"), "the dot wave is drawn");
 }
 
 #[test]
 fn manager_live_mute_keeps_the_connection() {
-    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"tap","key":"manager-voice-mute"}]"#;
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.4,"type":"secondary-click","key":"manager"},{"t":2.8,"type":"tap","key":"manager-menu-open"},{"t":3.4,"type":"tap","key":"manager-voice-mute"}]"#;
     let r = run_client("manager-live-mute", "1200x800", Some("s1"), Some(script), "4.2");
     assert!(r.texts().iter().any(|x| x == &"Unmute"), "mute toggles to Unmute: {:?}", r.texts());
     assert!(r.texts().iter().any(|x| x == &"Microphone muted"), "the muted state is shown: {:?}", r.texts());
@@ -4519,23 +4554,19 @@ fn manager_live_mute_keeps_the_connection() {
 
 #[test]
 fn manager_live_keeps_the_header_wave_when_the_dropdown_closes() {
-    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"key","name":"Escape"},{"t":3.5,"type":"move","x":600,"y":400}]"#;
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
     let r = run_client("manager-live-wave", "1200x800", Some("s1"), Some(script), "4.2");
-    assert!(!r.keyed("manager-dropdown"), "the dropdown is closed");
-    assert!(r.keyed("manager-indicator-wave"), "the header keeps the wave while the call is live: {:?}", r.texts());
+    assert!(!r.keyed("manager-dropdown"), "the dropdown stays closed on start");
+    assert!(r.keyed("manager-indicator-wave"), "the header shows the wave while the call is live: {:?}", r.texts());
 }
 
 #[test]
-fn manager_live_indicator_shows_stop_on_hover() {
-    let open = r#"[{"t":2.0,"type":"tap","key":"manager"}]"#;
-    let probe = run_client("manager-live-probe", "1200x800", Some("s1"), Some(open), "3.6");
-    let b = el_with_key(&probe, "manager").expect("manager indicator");
-    let x = b["rect"][0].as_f64().unwrap_or_default() + b["rect"][2].as_f64().unwrap_or_default() / 2.0;
-    let y = b["rect"][1].as_f64().unwrap_or_default() + b["rect"][3].as_f64().unwrap_or_default() / 2.0;
-    let script = format!(r#"[{{"t":2.0,"type":"tap","key":"manager"}},{{"t":3.2,"type":"move","x":{x},"y":{y}}}]"#);
-    let r = run_client("manager-live-stop", "1200x800", Some("s1"), Some(&script), "4.2");
-    assert!(r.keyed("manager-indicator-stop"), "hovering the live indicator shows Stop: {:?}", r.texts());
-    assert!(r.texts().iter().any(|t| t == &"Stop"), "the Stop label is drawn");
+fn manager_header_left_click_ends_the_call() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.2,"type":"tap","key":"manager"}]"#;
+    let r = run_client("manager-live-stop", "1200x800", Some("s1"), Some(script), "4.2");
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/stop"), "{:?}", r.log);
+    assert!(!r.keyed("manager-dropdown"), "no dropdown opened");
 }
 
 #[test]
@@ -4555,7 +4586,7 @@ fn manager_turn_cancel_barges_in_through_core() {
 
 #[test]
 fn manager_live_disconnect_stops_only_the_voice() {
-    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.2,"type":"tap","key":"manager-voice-connect"}]"#;
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.4,"type":"secondary-click","key":"manager"},{"t":2.8,"type":"tap","key":"manager-menu-open"},{"t":3.4,"type":"tap","key":"manager-voice-connect"}]"#;
     let r = run_client("manager-live-disconnect", "1200x800", Some("s1"), Some(script), "4.5");
     assert!(r.log.iter().any(|l| l == "POST /api/manager/live/stop"), "{:?}", r.log);
     assert!(r.texts().iter().any(|t| t == &"Connect"), "the button flips back to Connect: {:?}", r.texts());
@@ -4564,7 +4595,7 @@ fn manager_live_disconnect_stops_only_the_voice() {
 
 #[test]
 fn the_recorder_modal_starts_captures_and_stops() {
-    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":3.2,"type":"tap","key":"recorder-stop"}]"#;
+    let script = r#"[{"t":1.2,"type":"tap","key":"Recorder"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":3.2,"type":"tap","key":"recorder-stop"}]"#;
     let r = run_client("recorder-flow", "1200x800", Some("s1"), Some(script), "4.2");
     assert!(r.keyed("recorder-title") && r.keyed("recorder-recent"), "the list did not open: {:?}", r.texts());
     assert!(r.log.iter().any(|l| l == "POST /api/client/view"), "the stream's client label was not reported: {:?}", r.log);
@@ -4576,16 +4607,16 @@ fn the_recorder_modal_starts_captures_and_stops() {
 
 #[test]
 fn the_recorder_shows_a_live_capture_state() {
-    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"}]"#;
+    let script = r#"[{"t":1.2,"type":"tap","key":"Recorder"},{"t":1.8,"type":"tap","key":"recorder-start"}]"#;
     let r = run_client("recorder-recording", "1200x800", Some("s1"), Some(script), "2.7");
     assert!(r.keyed("recorder-level"), "the level meter is drawn");
     assert!(r.texts().iter().any(|t| t.contains("Recording · 00:0")), "{:?}", r.texts());
-    assert!(r.texts().iter().any(|t| t.contains("REC")), "the header shows REC: {:?}", r.texts());
+    assert!(!r.keyed("record-state"), "the recorder no longer shows its state in the header: {:?}", r.texts());
 }
 
 #[test]
 fn the_recorder_modal_shows_the_idle_transcript_and_recent_list() {
-    let r = run_client("recorder-idle", "1200x800", Some("s1"), Some(r#"[{"t":1.2,"type":"tap","key":"record"}]"#), "2.2");
+    let r = run_client("recorder-idle", "1200x800", Some("s1"), Some(r#"[{"t":1.2,"type":"tap","key":"Recorder"}]"#), "2.2");
     assert!(r.texts().iter().any(|t| t.contains("No recordings yet.")), "{:?}", r.texts());
     assert!(r.keyed("recorder-start"), "Start recording is offered");
     assert!(r.log.iter().any(|l| l.starts_with("GET /api/recordings")), "{:?}", r.log);
@@ -4593,7 +4624,7 @@ fn the_recorder_modal_shows_the_idle_transcript_and_recent_list() {
 
 #[test]
 fn the_recorder_renews_the_capture_lease_while_recording() {
-    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":8.2,"type":"tap","key":"recorder-stop"}]"#;
+    let script = r#"[{"t":1.2,"type":"tap","key":"Recorder"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":8.2,"type":"tap","key":"recorder-stop"}]"#;
     let r = run_client("recorder-heartbeat", "1200x800", Some("s1"), Some(script), "9.2");
     assert!(r.log.iter().any(|l| l == "POST /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/heartbeat"), "no heartbeat: {:?}", r.log);
     assert!(r.log.iter().any(|l| l.starts_with("HDR X-Recorder-Lease:") || l.starts_with("HDR x-recorder-lease:")), "lease header missing: {:?}", r.log);
@@ -4601,7 +4632,7 @@ fn the_recorder_renews_the_capture_lease_while_recording() {
 
 #[test]
 fn the_recorder_streams_a_long_synthetic_capture_through_the_chunk_path() {
-    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":5.0,"type":"tap","key":"recorder-stop"}]"#;
+    let script = r#"[{"t":1.2,"type":"tap","key":"Recorder"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":5.0,"type":"tap","key":"recorder-stop"}]"#;
     let r = run_client("recorder-long", "1200x800", Some("s1"), Some(script), "8.2");
     let chunks = r.log.iter().filter(|l| l.starts_with("PUT /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/chunks/")).count();
     assert!(chunks >= 10, "only {chunks} chunks were uploaded: {:?}", r.log.iter().filter(|l| l.starts_with("PUT")).collect::<Vec<_>>());
@@ -4610,7 +4641,7 @@ fn the_recorder_streams_a_long_synthetic_capture_through_the_chunk_path() {
 
 #[test]
 fn the_recorder_recovers_an_interrupted_spool_after_restart() {
-    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":2.2,"type":"tap","key":"recorder-recover"}]"#;
+    let script = r#"[{"t":1.2,"type":"tap","key":"Recorder"},{"t":2.2,"type":"tap","key":"recorder-recover"}]"#;
     let r = run_client("recorder-recover", "1200x800", Some("s1"), Some(script), "8.2");
     assert!(r.log.iter().any(|l| l == "POST /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/recover"), "{:?}\n{:?}", r.log, r.texts());
     assert!(r.log.iter().any(|l| l == "PUT /api/recordings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/recover/chunks/0"), "{:?}", r.log);
@@ -4620,7 +4651,7 @@ fn the_recorder_recovers_an_interrupted_spool_after_restart() {
 
 #[test]
 fn the_recorder_loads_the_durable_transcript_from_core() {
-    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":3.0,"type":"tap","key":"recorder-stop"}]"#;
+    let script = r#"[{"t":1.2,"type":"tap","key":"Recorder"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":3.0,"type":"tap","key":"recorder-stop"}]"#;
     let r = run_client("recorder-events-live", "1200x800", Some("s1"), Some(script), "5.2");
     assert!(r.keyed("recorder-recent"), "{:?}", r.texts());
     assert!(r.log.iter().any(|l| l.contains("/transcript?after=-1&limit=200")), "{:?}", r.log);
@@ -5589,25 +5620,29 @@ fn the_desktop_core_connection_screen_checks_and_uses_the_address() {
 }
 
 #[test]
-fn the_header_has_no_core_button_and_a_round_record_button() {
+fn the_header_has_no_core_button_or_recorder_and_the_rail_holds_recorder_above_usage() {
     let r = run_client("header-record-light", "1440x900", Some("s1"), None, "2");
     assert!(!r.keyed("core-connect"), "the header still offers Core: {:?}", r.texts());
-    let record = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("record"))
-        .expect("the record button is missing");
-    let rect = record["rect"].as_array().expect("record rect");
-    assert_eq!(rect[2].as_f64(), Some(28.0), "record is not 28 wide: {record}");
-    assert_eq!(rect[3].as_f64(), Some(28.0), "record is not 28 tall: {record}");
+    assert!(!r.keyed("record"), "the recorder left the header");
+    assert!(!r.keyed("recorder"), "the header recorder group is gone");
+    let recorder = el_with_key(&r, "Recorder").expect("the rail Recorder button is missing");
+    let usage = el_with_key(&r, "Provider usage").expect("the rail Provider usage button is missing");
+    let ry = recorder["rect"][1].as_f64().unwrap();
+    let uy = usage["rect"][1].as_f64().unwrap();
+    assert!(ry < uy, "Recorder sits directly above Provider usage: {ry} vs {uy}");
+    let rail = rect(&r, "rail");
+    assert!(recorder["rect"][0].as_f64().unwrap() >= rail[0] && recorder["rect"][0].as_f64().unwrap() + recorder["rect"][2].as_f64().unwrap() <= rail[0] + rail[2] + 0.5, "Recorder is in the rail");
     let dark = run_client("header-record-dark", "1440x900", Some("s1"), None, "2");
-    assert!(!dark.keyed("core-connect") && dark.keyed("record"), "dark header: {:?}", dark.texts());
+    assert!(!dark.keyed("core-connect") && !dark.keyed("record") && dark.keyed("Recorder"), "dark header/rail: {:?}", dark.texts());
 }
 
 #[test]
-fn the_header_keeps_the_recording_state_beside_the_mic() {
-    let script = r#"[{"t":1.2,"type":"tap","key":"record"},{"t":1.8,"type":"tap","key":"recorder-start"},{"t":3.0,"type":"key","name":"Escape"}]"#;
-    let r = run_client("recorder-header-active-light", "1440x900", Some("s1"), Some(script), "4");
-    assert!(r.keyed("record"), "the mic button is missing");
-    assert!(r.keyed("record-state"), "the recording state text is missing: {:?}", r.texts());
-    assert!(r.texts().iter().any(|t| t.starts_with("REC ")), "{:?}", r.texts());
+fn recorder_rail_button_opens_the_recorder_while_recording() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Recorder"},{"t":1.8,"type":"tap","key":"recorder-start"}]"#;
+    let r = run_client("recorder-header-active-light", "1440x900", Some("s1"), Some(script), "3");
+    assert!(r.keyed("Recorder") && r.keyed("recorder-title"), "the rail button opens the recorder: {:?}", r.texts());
+    assert!(!r.keyed("record-state"), "the header no longer carries the recording state");
+    assert!(r.log.iter().any(|l| l == "POST /api/recordings"), "{:?}", r.log);
 }
 
 #[test]
