@@ -93,8 +93,10 @@ pub const CROSSFADE_S: f32 = 0.20;
 
 pub const START_PERIOD_S: f64 = 0.9;
 pub const THINK_PERIOD_S: f64 = 1.4;
-pub const THINK_TAIL_COLS: f32 = 9.0;
+pub const THINK_SEGMENT_COLS: f32 = 10.0;
+pub const THINK_BRIGHT: f32 = 0.85;
 pub const ENDING_S: f64 = 0.4;
+pub const INTERRUPT_S: f64 = 0.35;
 pub const TRANSITION_S: f64 = 0.2;
 
 /// What the header dot grid shows.
@@ -107,6 +109,7 @@ pub enum HeaderMode {
     UserSpeaking,
     Thinking,
     ManagerSpeaking,
+    Interrupt,
     Ending,
 }
 
@@ -122,14 +125,19 @@ pub struct HeaderState {
     pub prev: Option<HeaderSnapshot>,
     pub prev_at: f64,
     pub ending_from: HeaderSnapshot,
+    pub interrupt_request: bool,
+    pub interrupt_from: HeaderSnapshot,
     pub was_active: bool,
 }
 
 impl Default for HeaderState {
     fn default() -> Self {
-        HeaderState { mode: HeaderMode::WakeOff, mode_at: 0.0, speaker_manager: false, prev: None, prev_at: 0.0, ending_from: HeaderSnapshot::default(), was_active: false }
+        HeaderState { mode: HeaderMode::WakeOff, mode_at: 0.0, speaker_manager: false, prev: None, prev_at: 0.0, ending_from: HeaderSnapshot::default(), interrupt_request: false, interrupt_from: HeaderSnapshot::default(), was_active: false }
     }
 }
+
+/// Ask the header for the barge-in interrupt transition; consumed on the next header step.
+pub fn request_interrupt(s: &mut State) { s.manager_ui.header.interrupt_request = true; }
 
 pub fn select_header_mode(active: bool, wake_on: bool, starting: bool, level: f32, manager_speaking: bool, thinking: bool) -> HeaderMode {
     if !active { return if wake_on { HeaderMode::WakeOn } else { HeaderMode::WakeOff }; }
@@ -183,15 +191,19 @@ pub fn wave_height(time: f64, level: f32, col: usize) -> f32 {
     (lv * envelope).clamp(0.0, 1.0)
 }
 
-/// Brightness of one dot in the speaking waveform (0 = unlit), mirrored around the centre row.
-pub fn dot_brightness(time: f64, level: f32, col: usize, row: usize) -> f32 {
-    let h = wave_height(time, level, col);
+/// Brightness of one dot for a column height (0 = unlit), mirrored around the centre row.
+pub fn height_brightness(h: f32, row: usize) -> f32 {
     if h <= 0.0 { return 0.0; }
     let centre = (DOT_ROWS - 1) as f32 / 2.0;
     let d = (row as f32 - centre).abs();
     if d > h * (centre + 1.5) { return 0.0; }
     let radial = 1.0 - (d / (centre + 0.5)) * 0.6;
     ((0.40 + 0.60 * h) * radial).clamp(0.12, 1.0)
+}
+
+/// Brightness of one dot in the speaking waveform (0 = unlit), mirrored around the centre row.
+pub fn dot_brightness(time: f64, level: f32, col: usize, row: usize) -> f32 {
+    height_brightness(wave_height(time, level, col), row)
 }
 
 /// One smoothed step toward `target`: fast attack, slow release, snapping once close.
@@ -225,11 +237,28 @@ pub fn step_header_wave(s: &mut State, now: f64) {
         active, wake, active && is_starting(s), level_smooth,
         s.manager_ui.header.speaker_manager, s.manager_ui.phase == "thinking",
     );
+    let starting = is_starting(s);
+    let barge = std::mem::take(&mut s.manager_ui.header.interrupt_request);
     let h = &mut s.manager_ui.header;
     if active {
         h.was_active = true;
         if h.mode == HeaderMode::Ending {
             h.mode = mode_now; h.mode_at = now; h.prev = None;
+        } else if barge && !reduced {
+            h.interrupt_from = HeaderSnapshot {
+                mode: HeaderMode::ManagerSpeaking,
+                level: if level_smooth > SPEAK_FLOOR { level_smooth } else { 0.55 },
+                mix: 1.0,
+                at: h.mode_at,
+            };
+            h.mode = HeaderMode::Interrupt; h.mode_at = now; h.prev = None;
+        } else if h.mode == HeaderMode::Interrupt && !reduced && now - h.mode_at < INTERRUPT_S {
+            // Hold the barge transition before handing over to the microphone.
+        } else if h.mode == HeaderMode::Interrupt {
+            let handover = if starting { HeaderMode::Starting }
+                else if level_smooth > SPEAK_FLOOR { HeaderMode::UserSpeaking }
+                else { HeaderMode::Listening };
+            h.mode = handover; h.mode_at = now; h.prev = None;
         } else if h.mode != mode_now {
             if !matches!(h.mode, HeaderMode::WakeOff | HeaderMode::WakeOn) {
                 h.prev = Some(HeaderSnapshot { mode: h.mode, level: level_smooth, mix, at: h.mode_at });
@@ -265,7 +294,7 @@ pub fn wake_on(s: &State) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn mode_color(mode: HeaderMode, time: f64, at: f64, reduced: bool, t: &Tokens, dark: bool, col: usize, row: usize, level: f32, mix: f32) -> rune::Color {
+pub(crate) fn mode_color(mode: HeaderMode, time: f64, at: f64, reduced: bool, t: &Tokens, dark: bool, col: usize, row: usize, level: f32, mix: f32) -> rune::Color {
     let centre_row = (DOT_ROWS - 1) as f32 / 2.0;
     match mode {
         HeaderMode::WakeOff => t.muted.alpha(idle_alpha(false)),
@@ -299,15 +328,34 @@ fn mode_color(mode: HeaderMode, time: f64, at: f64, reduced: bool, t: &Tokens, d
             if row != DOT_ROWS / 2 { return t.muted.alpha(UNLIT_ALPHA); }
             let elapsed = if reduced { THINK_PERIOD_S * 0.5 } else { (time - at).max(0.0) };
             let cycle = (elapsed / THINK_PERIOD_S).rem_euclid(2.0);
-            let (tri, dir) = if cycle < 1.0 { (cycle, 1.0_f32) } else { (2.0 - cycle, -1.0_f32) };
+            let tri = if cycle < 1.0 { cycle } else { 2.0 - cycle };
             let eased = (0.5 - 0.5 * (std::f64::consts::PI * tri).cos()) as f32;
-            let head = eased * (DOT_COLS as f32 - 1.0);
-            let dc = col as f32 - head;
-            let behind = -dc * dir;
-            if behind < 0.0 || behind > THINK_TAIL_COLS { return t.muted.alpha(UNLIT_ALPHA); }
-            let fall = (1.0 - behind / THINK_TAIL_COLS).powf(1.35);
-            if fall <= 0.02 { return t.muted.alpha(UNLIT_ALPHA); }
-            t.violet.alpha((fall * 0.85).clamp(0.0, 1.0))
+            let half = THINK_SEGMENT_COLS / 2.0;
+            let head = half + eased * (DOT_COLS as f32 - 1.0 - 2.0 * half);
+            let d = (col as f32 - head).abs();
+            if d < half {
+                t.violet.alpha(THINK_BRIGHT)
+            } else if d < half + 2.0 {
+                let soft = (1.0 - (d - half) / 2.0) * 0.45;
+                t.violet.alpha((THINK_BRIGHT * soft).clamp(0.0, 1.0))
+            } else {
+                t.muted.alpha(UNLIT_ALPHA)
+            }
+        }
+        HeaderMode::Interrupt => {
+            let p = if reduced { 0.5_f32 } else { (((time - at) / INTERRUPT_S).clamp(0.0, 1.0)) as f32 };
+            let centre_col = (DOT_COLS - 1) as f32 / 2.0;
+            let dx = (col as f32 - centre_col).abs();
+            let collapse = (1.0 - p).powf(1.6);
+            let violet = speaker_color(t, mix);
+            let anim = if reduced { 0.0 } else { time };
+            let h = wave_height(anim, level, col) * collapse;
+            let vb = height_brightness(h, row);
+            let base = if vb > 0.0 { violet.alpha(vb) } else { t.muted.alpha(UNLIT_ALPHA) };
+            let reach = p * (centre_col + 3.0);
+            let band = (1.0 - (dx - reach).abs() / 2.4).clamp(0.0, 1.0);
+            let burst = (band * (1.0 - p * 0.35) * 0.95).clamp(0.0, 1.0);
+            if burst > 0.01 { base.mix_premul(blue(t).alpha(burst), burst) } else { base }
         }
         HeaderMode::Ending => t.muted.alpha(idle_alpha(false)),
     }
@@ -345,8 +393,11 @@ pub fn header_dot_field(s: &State, t: &Tokens, dark: bool, wake_on: bool) -> El 
     let h = &s.manager_ui.header;
     let reduced = reduced_motion(s);
     let time = s.manager_ui.wave_t;
-    let level = s.manager_ui.wave_level_smooth;
-    let mix = s.manager_ui.wave_speaker_mix;
+    let (level, mix) = if h.mode == HeaderMode::Interrupt {
+        (h.interrupt_from.level, h.interrupt_from.mix)
+    } else {
+        (s.manager_ui.wave_level_smooth, s.manager_ui.wave_speaker_mix)
+    };
     let current = |col: usize, row: usize| {
         if h.mode == HeaderMode::Ending {
             let progress = (((time - h.mode_at) / ENDING_S).clamp(0.0, 1.0)) as f32;
@@ -776,6 +827,51 @@ mod tests {
         s.manager_ui.live = false;
         step_header_wave(&mut s, 1.2);
         assert_eq!(s.manager_ui.header.mode, HeaderMode::WakeOff, "reduced motion skips the ending animation");
+    }
+
+    #[test]
+    fn thinking_is_a_contiguous_bright_segment_that_moves_between_two_times() {
+        let t = crate::theme::tokens(false);
+        let unlit = t.muted.alpha(UNLIT_ALPHA);
+        let bright = t.violet.alpha(THINK_BRIGHT);
+        let bright_cols = |time: f64| (0..DOT_COLS)
+            .filter(|c| mode_color(HeaderMode::Thinking, time, 0.0, false, t, false, *c, DOT_ROWS / 2, 0.0, 0.0) == bright)
+            .collect::<Vec<_>>();
+        let a = bright_cols(0.35);
+        let b = bright_cols(0.70);
+        assert!((9..=11).contains(&a.len()), "a solid segment of about ten dots: {a:?}");
+        assert!(a.windows(2).all(|w| w[1] == w[0] + 1), "the segment is contiguous: {a:?}");
+        assert_ne!(a, b, "the segment slides between two moments");
+        for row in 0..DOT_ROWS {
+            if row == DOT_ROWS / 2 { continue; }
+            assert_eq!(mode_color(HeaderMode::Thinking, 0.35, 0.0, false, t, false, 18, row, 0.0, 0.0), unlit);
+        }
+        let soft = (0..DOT_COLS).filter(|c| {
+            let col = mode_color(HeaderMode::Thinking, 0.35, 0.0, false, t, false, *c, DOT_ROWS / 2, 0.0, 0.0);
+            col != unlit && col != bright
+        }).count();
+        assert!(soft >= 2 && soft <= 4, "soft dots at each end: {soft}");
+        assert_eq!(mode_color(HeaderMode::Thinking, 0.35, 0.0, true, t, false, 18, DOT_ROWS / 2, 0.0, 0.0),
+            mode_color(HeaderMode::Thinking, 0.85, 0.0, true, t, false, 18, DOT_ROWS / 2, 0.0, 0.0));
+    }
+
+    #[test]
+    fn interrupt_collapses_violet_and_sends_a_blue_burst_outward() {
+        let t = crate::theme::tokens(false);
+        let at = 5.0;
+        let dot = |time: f64, col: usize| mode_color(HeaderMode::Interrupt, time, at, false, t, false, col, 3, 0.8, 1.0);
+        let unlit = t.muted.alpha(UNLIT_ALPHA);
+        let centre_start = dot(at + 0.01, 18);
+        let centre_end = dot(at + 0.34, 18);
+        assert_ne!(centre_start, centre_end, "the centre burst fades");
+        let edge_early = dot(at + 0.05, 36);
+        let edge_late = dot(at + 0.30, 36);
+        assert_ne!(edge_early, edge_late, "the blue burst reaches the edges");
+        assert_ne!(edge_late, unlit, "the edge lights as the ring arrives");
+        let blue = blue(t);
+        assert!((edge_late.r - blue.r).abs() < (edge_late.r - t.violet.r).abs(), "the burst is blue");
+        let reduced = mode_color(HeaderMode::Interrupt, at + 0.05, at, true, t, false, 18, 3, 0.8, 1.0);
+        assert_eq!(reduced, mode_color(HeaderMode::Interrupt, at + 0.3, at, true, t, false, 18, 3, 0.8, 1.0));
     }
 
     #[test]

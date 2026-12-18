@@ -24,6 +24,8 @@ pub enum LfmEvent {
     Closed,
     /// The resource summary, one line, when the session ended.
     Metrics(String),
+    /// The microphone's raw 20 ms RMS level while the session runs.
+    MicLevel { rms: f32, capturing: bool },
 }
 
 /// What the Manager shows for the voice, mapped from the latest [`LfmEvent`].
@@ -48,7 +50,7 @@ impl LfmStatus {
             LfmEvent::Tool { name, .. } => LfmStatus::Tool(name.clone()),
             LfmEvent::Interrupted => LfmStatus::Interrupted,
             LfmEvent::Error(message) => LfmStatus::Error(message.clone()),
-            LfmEvent::Text(_) | LfmEvent::Closed | LfmEvent::Metrics(_) => return None,
+            LfmEvent::Text(_) | LfmEvent::Closed | LfmEvent::Metrics(_) | LfmEvent::MicLevel { .. } => return None,
         })
     }
 }
@@ -132,6 +134,7 @@ mod native {
             VoiceEvent::Error(message) => LfmEvent::Error(message),
             VoiceEvent::Closed => LfmEvent::Closed,
             VoiceEvent::Metrics(summary) => LfmEvent::Metrics(summarize(summary.metrics.iter().map(|(name, a)| (name.as_str(), a.avg, a.peak)))),
+            VoiceEvent::MicLevel { rms, capturing } => LfmEvent::MicLevel { rms, capturing },
             VoiceEvent::Heard { .. } | VoiceEvent::TurnCheck { .. } | VoiceEvent::Fallback => return None,
         })
     }
@@ -258,6 +261,7 @@ mod tests {
             (E::Interrupted, Some(LfmStatus::Interrupted)),
             (E::Error("x".into()), Some(LfmStatus::Error("x".into()))),
             (E::Text("hi".into()), None),
+            (E::MicLevel { rms: 0.1, capturing: true }, None),
         ];
         for (event, status) in cases { assert_eq!(LfmStatus::after(&event), status, "{event:?}"); }
     }

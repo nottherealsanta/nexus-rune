@@ -16,6 +16,9 @@ pub struct LfmUi {
     /// Waiting for Core's LFM server to be ready ("Loading voice model…").
     pub loading: bool,
     pub status: crate::lfm::LfmStatus,
+    /// The microphone's latest smoothed level and whether the turn detector is capturing speech.
+    pub mic_level: f32,
+    pub mic_capturing: bool,
     /// Core's call stop path waits for the voice session's goodbye.
     pub then: Option<&'static str>,
     /// `start_recording` arrived during the call: the recorder starts once the goodbye is done.
@@ -136,14 +139,17 @@ pub fn wave_moving(s: &State) -> bool {
     (voice_connected(s) || m.voice_connecting) && (m.open || m.voice_connecting || (m.listening && !m.muted) || m.speaking || m.phase != "idle")
 }
 /// The headless snapshot seam (`NEXUS_RUNE_LIVE_MOCK=mic|speaking`) stands in for the call's RMS levels.
-fn live_levels() -> (f32, f32) {
+fn mock_levels() -> Option<(f32, f32)> {
     match std::env::var("NEXUS_RUNE_LIVE_MOCK").ok().as_deref() {
-        Some("mic") => (0.8, 0.0),
-        Some("speaking") => (0.0, 0.8),
-        Some(s) if s.starts_with("mic:") => (s[4..].parse().unwrap_or(0.8), 0.0),
-        Some(s) if s.starts_with("speaking:") => (0.0, s[9..].parse().unwrap_or(0.8)),
-        _ => crate::manager_live::levels(),
+        Some("mic") => Some((0.8, 0.0)),
+        Some("speaking") => Some((0.0, 0.8)),
+        Some(s) if s.starts_with("mic:") => Some((s[4..].parse().unwrap_or(0.8), 0.0)),
+        Some(s) if s.starts_with("speaking:") => Some((0.0, s[9..].parse().unwrap_or(0.8))),
+        _ => None,
     }
+}
+fn live_levels() -> (f32, f32) {
+    mock_levels().unwrap_or_else(crate::manager_live::levels)
 }
 
 pub fn current_wave(s: &State) -> WaveMode {
@@ -168,7 +174,14 @@ pub fn header_speech(s: &State) -> (f32, bool) {
         return (0.0, false);
     }
     if m.lfm.active {
-        return if m.speaking { (0.55, true) } else { (0.0, false) };
+        if m.speaking { return (0.55, true); }
+        let mock = mock_levels();
+        let level = mock.map_or(m.lfm.mic_level, |(mic, _)| mic);
+        let capturing = mock.is_some() || m.lfm.mic_capturing;
+        if level > 0.03 || capturing {
+            return (if level > crate::manager_ui::SPEAK_FLOOR { level } else { crate::manager_ui::SPEAK_FLOOR + 0.01 }, false);
+        }
+        return (0.0, false);
     }
     if !m.muted && m.listening && let Some(rec) = &m.capture {
         let level = rec.level();
@@ -349,6 +362,7 @@ pub fn talk(s: &mut State) {
 /// Barge-in / `manager.turn_cancel`: drop our speech and the remaining sentences, mute the voice's speech
 /// and ask Core to cancel the turn (Core keeps it if a tool already changed a session).
 pub fn cancel_turn(s: &mut State) {
+    if s.manager_ui.speaking { crate::manager_ui::request_interrupt(s); }
     stop_speech(s);
     crate::manager_live::interrupt();
     if let Some(stream) = s.stream_id.clone() {
@@ -627,6 +641,7 @@ fn start_lfm(s: &mut State) {
     m.muted = false;
     m.voice_connecting = true;
     m.lfm = LfmUi { active: true, loading: true, ..LfmUi::default() };
+    if std::env::var_os("NEXUS_RUNE_LIVE_MOCK").is_some() { lfm_opened(s, Ok(())); return; }
     let Some(stream) = s.stream_id.clone() else { return };
     if !cfg!(test) { crate::lfm::open(s.handle.clone(), stream); }
 }
@@ -677,6 +692,15 @@ pub fn lfm_event(s: &mut State, event: crate::lfm::LfmEvent) {
         return;
     }
     if !s.manager_ui.lfm.active { return; }
+    if let LfmEvent::MicLevel { rms, capturing } = event {
+        let m = &mut s.manager_ui;
+        m.lfm.mic_level = (rms * 5.0).clamp(0.0, 1.0);
+        m.lfm.mic_capturing = capturing;
+        s.model.bump();
+        ensure_wave_tick(s);
+        return;
+    }
+    let was_speaking = s.manager_ui.speaking;
     if let Some(status) = LfmStatus::after(&event) {
         let m = &mut s.manager_ui;
         m.speaking = status == LfmStatus::Speaking;
@@ -688,6 +712,9 @@ pub fn lfm_event(s: &mut State, event: crate::lfm::LfmEvent) {
         }.into();
         if let LfmStatus::Error(message) = &status { m.error = Some(message.clone()); }
         m.lfm.status = status;
+    }
+    if matches!(event, LfmEvent::Interrupted) && was_speaking {
+        crate::manager_ui::request_interrupt(s);
     }
     match event {
         LfmEvent::Text(text) => {
@@ -1201,6 +1228,70 @@ mod tests {
         lfm_event(&mut s, E::Closed);
         assert!(!s.manager_ui.lfm.active);
         assert_eq!(s.manager_ui.error.as_deref(), Some("The voice connection closed."));
+    }
+
+    #[test]
+    fn lfm_mic_levels_drive_user_speaking_blue_and_clear_on_end() {
+        use crate::lfm::LfmEvent as E;
+        let mut s = state();
+        lfm_call(&mut s);
+        let t0 = crate::fmt::now() + 10.0;
+        crate::manager_ui::step_header_wave(&mut s, t0);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::Listening);
+        lfm_event(&mut s, E::MicLevel { rms: 0.16, capturing: true });
+        assert!((s.manager_ui.lfm.mic_level - 0.8).abs() < 1e-5);
+        crate::manager_ui::step_header_wave(&mut s, t0 + 0.1);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::UserSpeaking);
+        assert!(!s.manager_ui.header.speaker_manager, "the user is the speaker");
+        let t = crate::theme::tokens(false);
+        let dot = crate::manager_ui::mode_color(crate::manager_ui::HeaderMode::UserSpeaking, t0 + 0.1, t0, false, t, false, 18, 3, 0.8, 0.0);
+        assert_eq!(dot.r, crate::manager_ui::blue(t).r);
+        assert_eq!(dot.b, crate::manager_ui::blue(t).b);
+        lfm_event(&mut s, E::MicLevel { rms: 0.0, capturing: false });
+        for step in 1..20 { crate::manager_ui::step_header_wave(&mut s, t0 + 0.1 + step as f64 * 0.05); }
+        assert_ne!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::UserSpeaking);
+        lfm_event(&mut s, E::MicLevel { rms: 0.2, capturing: true });
+        end_lfm(&mut s, None);
+        assert_eq!(s.manager_ui.lfm.mic_level, 0.0);
+        assert!(!s.manager_ui.lfm.mic_capturing);
+        crate::manager_ui::step_header_wave(&mut s, t0 + 2.0);
+        assert_ne!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::UserSpeaking);
+    }
+
+    #[test]
+    fn lfm_barge_plays_interrupt_then_hands_over_to_user_speaking() {
+        use crate::lfm::LfmEvent as E;
+        let mut s = state();
+        lfm_call(&mut s);
+        let t0 = crate::fmt::now() + 10.0;
+        lfm_event(&mut s, E::Speaking);
+        lfm_event(&mut s, E::MicLevel { rms: 0.16, capturing: true });
+        crate::manager_ui::step_header_wave(&mut s, t0);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::ManagerSpeaking);
+        lfm_event(&mut s, E::Interrupted);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::Interrupt);
+        let at = s.manager_ui.header.mode_at;
+        crate::manager_ui::step_header_wave(&mut s, at + 0.2);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::Interrupt, "about 350 ms");
+        crate::manager_ui::step_header_wave(&mut s, at + 0.4);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::UserSpeaking);
+    }
+
+    #[test]
+    fn live_barge_cancel_plays_interrupt_then_listens_when_quiet() {
+        use crate::lfm::LfmEvent as E;
+        let mut s = state();
+        lfm_call(&mut s);
+        let t0 = crate::fmt::now() + 10.0;
+        lfm_event(&mut s, E::Speaking);
+        lfm_event(&mut s, E::MicLevel { rms: 0.0, capturing: false });
+        crate::manager_ui::step_header_wave(&mut s, t0);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::ManagerSpeaking);
+        cancel_turn(&mut s);
+        crate::manager_ui::step_header_wave(&mut s, t0 + 0.1);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::Interrupt);
+        crate::manager_ui::step_header_wave(&mut s, t0 + 0.5);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::Listening);
     }
 
     #[test]
