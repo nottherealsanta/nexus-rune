@@ -266,8 +266,118 @@ mod jitter {
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+mod echo_gate {
+    use super::{rms, Duration, Instant};
+
+    /// Three consecutive frames this loud open the barge-in gate.
+    pub(crate) const BARGE_RMS: f32 = 0.06;
+    /// While barged in, frames above half of it keep the gate open.
+    pub(crate) const BARGE_HOLD_RMS: f32 = BARGE_RMS / 2.0;
+    /// The gate stays open this long after the last holding frame.
+    pub(crate) const BARGE_HOLD: Duration = Duration::from_millis(300);
+    /// A recent accepted output push keeps the model considered audible.
+    pub(crate) const PUSH_TAIL: Duration = Duration::from_millis(250);
+    const BARGE_FRAMES: u32 = 3;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) struct GateOutcome {
+        /// Pass the real frame; false replaces it with silence of the same length.
+        pub(crate) pass: bool,
+        /// This frame opened the barge-in gate.
+        pub(crate) barge_opened: bool,
+    }
+
+    /// A gated frame keeps the stream's clock with silence of the same length.
+    pub(crate) fn gated(frame: &[u8]) -> Vec<u8> {
+        vec![0u8; frame.len()]
+    }
+
+    /// Holds the mic while the model's playback is audible so the model does not hear its own
+    /// voice, letting a real voice in once it is clearly above the echo.
+    pub(crate) struct EchoGate {
+        last_push: Option<Instant>,
+        loud_run: u32,
+        barge_open: bool,
+        last_loud: Option<Instant>,
+    }
+
+    impl EchoGate {
+        pub(crate) fn new() -> Self {
+            EchoGate { last_push: None, loud_run: 0, barge_open: false, last_loud: None }
+        }
+
+        /// Record an accepted push into the output ring.
+        pub(crate) fn accepted(&mut self, now: Instant) {
+            self.last_push = Some(now);
+        }
+
+        pub(crate) fn audible(
+            &self,
+            now: Instant,
+            speech_len: usize,
+            free_frames: usize,
+            capacity_frames: usize,
+        ) -> bool {
+            speech_len > 0
+                || free_frames < capacity_frames
+                || self
+                    .last_push
+                    .is_some_and(|at| now.saturating_duration_since(at) < PUSH_TAIL)
+        }
+
+        /// Decide whether one 20 ms mic frame passes to the service.
+        pub(crate) fn frame(
+            &mut self,
+            now: Instant,
+            samples: &[f32],
+            speech_len: usize,
+            free_frames: usize,
+            capacity_frames: usize,
+        ) -> GateOutcome {
+            if !self.audible(now, speech_len, free_frames, capacity_frames) {
+                self.loud_run = 0;
+                self.barge_open = false;
+                self.last_loud = None;
+                return GateOutcome { pass: true, barge_opened: false };
+            }
+            let level = rms(samples);
+            let mut barge_opened = false;
+            if !self.barge_open {
+                if level >= BARGE_RMS {
+                    self.loud_run += 1;
+                    if self.loud_run >= BARGE_FRAMES {
+                        self.barge_open = true;
+                        self.last_loud = Some(now);
+                        barge_opened = true;
+                    }
+                } else {
+                    self.loud_run = 0;
+                }
+                if !self.barge_open {
+                    return GateOutcome { pass: false, barge_opened: false };
+                }
+            }
+            let held = match self.last_loud {
+                Some(at) => now.saturating_duration_since(at) < BARGE_HOLD,
+                None => false,
+            };
+            if level >= BARGE_HOLD_RMS {
+                self.last_loud = Some(now);
+            } else if !held {
+                self.barge_open = false;
+                self.loud_run = 0;
+                self.last_loud = None;
+                return GateOutcome { pass: false, barge_opened: false };
+            }
+            GateOutcome { pass: true, barge_opened }
+        }
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 mod platform {
     use super::*;
+    use super::echo_gate::EchoGate;
     use super::output_watch::{OutputAction, OutputWatch, MAX_REOPENS, STALL_AFTER};
     use super::jitter::Jitter;
     use std::fs::{File, OpenOptions};
@@ -417,6 +527,8 @@ mod platform {
         pushes: u64,
         push_errors: u64,
         flush_errors: u64,
+        gated_frames: u64,
+        barge_opens: u64,
         last_error: Option<String>,
         last_log: Instant,
     }
@@ -425,7 +537,8 @@ mod platform {
         fn new(now: Instant) -> Self {
             CallStats {
                 packets: 0, bytes: 0, samples: 0, accepted_frames: 0, pushes: 0,
-                push_errors: 0, flush_errors: 0, last_error: None, last_log: now,
+                push_errors: 0, flush_errors: 0, gated_frames: 0, barge_opens: 0,
+                last_error: None, last_log: now,
             }
         }
 
@@ -463,10 +576,11 @@ mod platform {
         emit(
             log,
             &format!(
-                "[manager-audio] call end t={:.1}s packets={} bytes={} samples={} accepted_frames={} pushes={} push_errors={} flush_errors={} last_error={}",
+                "[manager-audio] call end t={:.1}s packets={} bytes={} samples={} accepted_frames={} pushes={} push_errors={} flush_errors={} gated_frames={} barge_opens={} last_error={}",
                 started.elapsed().as_secs_f32(),
                 stats.packets, stats.bytes, stats.samples, stats.accepted_frames,
                 stats.pushes, stats.push_errors, stats.flush_errors,
+                stats.gated_frames, stats.barge_opens,
                 stats.last_error.as_deref().unwrap_or("-"),
             ),
             true,
@@ -532,6 +646,7 @@ mod platform {
         let mut was_muted = false;
         let mut watch = OutputWatch::new(started, MAX_REOPENS);
         let mut jitter = Jitter::new(started);
+        let mut echo = EchoGate::new();
         let mut last_play_state: Option<rune_media::AudioOutputState> = None;
         while !shared.stop.load(Ordering::SeqCst) {
             let muted = shared.muted.load(Ordering::SeqCst);
@@ -544,6 +659,21 @@ mod platform {
                 shared.levels.set_mic(&mono);
                 if !muted {
                     for frame in framer.push(&mono) {
+                        let samples = from_pcm16(&frame);
+                        let outcome = echo.frame(
+                            Instant::now(),
+                            &samples,
+                            speech.len(),
+                            out.free_frames(),
+                            out.capacity_frames(),
+                        );
+                        if outcome.barge_opened { stats.barge_opens += 1; }
+                        let frame = if outcome.pass {
+                            frame
+                        } else {
+                            stats.gated_frames += 1;
+                            super::echo_gate::gated(&frame)
+                        };
                         if ws.send(Message::binary(frame)).is_err() { break; }
                     }
                 }
@@ -637,6 +767,7 @@ mod platform {
                         Ok(accepted) => {
                             speech.drain(..accepted);
                             jitter.note_push();
+                            if accepted > 0 { echo.accepted(Instant::now()); }
                             stats.accepted_frames += accepted as u64;
                             stats.pushes += 1;
                             watch.accepted(accepted as u64, Instant::now());
@@ -700,12 +831,13 @@ mod platform {
                 emit(
                     &mut log,
                     &format!(
-                        "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} free={}/{} state={:?} accepted_frames={} occupancy={} consumed_frames={} pushes={} push_errors={} flush_errors={} last_error={}",
+                        "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} free={}/{} state={:?} accepted_frames={} occupancy={} consumed_frames={} pushes={} push_errors={} flush_errors={} gated_frames={} barge_opens={} last_error={}",
                         now.saturating_duration_since(started).as_secs_f32(),
                         stats.packets, stats.bytes, stats.samples, speech.len(),
                         free, capacity, out.state(),
                         stats.accepted_frames, occupancy, consumed,
                         stats.pushes, stats.push_errors, stats.flush_errors,
+                        stats.gated_frames, stats.barge_opens,
                         stats.last_error.as_deref().unwrap_or("-"),
                     ),
                     true,
@@ -1053,6 +1185,89 @@ mod tests {
             watch.reopened(t0 + Duration::from_secs(30));
             assert!(!watch.stalled(t0 + Duration::from_millis(31_400), 480, 0));
             assert!(watch.stalled(t0 + Duration::from_millis(31_600), 480, 0));
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    mod echo_gate_tests {
+        use super::super::echo_gate::*;
+        use super::super::{to_pcm16, FRAME};
+        use std::time::{Duration, Instant};
+
+        const FRAME_MS: Duration = Duration::from_millis(20);
+
+        fn frame(level: f32) -> Vec<f32> {
+            vec![level; FRAME]
+        }
+
+        #[test]
+        fn holds_echo_while_audible_and_closes_when_idle() {
+            let t0 = Instant::now();
+            let mut gate = EchoGate::new();
+            for i in 0..10 {
+                let outcome = gate.frame(t0 + FRAME_MS * i, &frame(0.03), 480, 100, 100);
+                assert!(!outcome.pass);
+                assert!(!outcome.barge_opened);
+            }
+        }
+
+        #[test]
+        fn barge_in_opens_after_three_loud_frames_not_two() {
+            let t0 = Instant::now();
+            let mut gate = EchoGate::new();
+            for i in 0..2 {
+                let outcome = gate.frame(t0 + FRAME_MS * i, &frame(BARGE_RMS), 480, 100, 100);
+                assert!(!outcome.pass);
+                assert!(!outcome.barge_opened);
+            }
+            let outcome = gate.frame(t0 + FRAME_MS * 2, &frame(BARGE_RMS), 480, 100, 100);
+            assert!(outcome.pass);
+            assert!(outcome.barge_opened);
+            let outcome = gate.frame(t0 + FRAME_MS * 3, &frame(BARGE_RMS), 480, 100, 100);
+            assert!(outcome.pass);
+            assert!(!outcome.barge_opened);
+        }
+
+        #[test]
+        fn barge_in_holds_through_dips_and_closes_after_300_ms() {
+            let t0 = Instant::now();
+            let mut gate = EchoGate::new();
+            for i in 0..3 {
+                gate.frame(t0 + FRAME_MS * i, &frame(BARGE_RMS), 480, 100, 100);
+            }
+            // A quiet dip still passes while the hold window is open.
+            assert!(gate.frame(t0 + Duration::from_millis(60), &frame(0.01), 480, 100, 100).pass);
+            // Voice resumes above half the barge level and refreshes the hold.
+            let last_loud = t0 + Duration::from_millis(100);
+            assert!(gate.frame(last_loud, &frame(BARGE_HOLD_RMS), 480, 100, 100).pass);
+            assert!(gate.frame(last_loud + Duration::from_millis(299), &frame(0.01), 480, 100, 100).pass);
+            assert!(!gate.frame(last_loud + Duration::from_millis(300), &frame(0.01), 480, 100, 100).pass);
+            // Still audible (speech queued): the gate stays closed.
+            assert!(!gate.frame(last_loud + Duration::from_millis(320), &frame(0.06), 480, 100, 100).pass);
+        }
+
+        #[test]
+        fn passes_everything_when_not_audible_including_push_tail() {
+            let t0 = Instant::now();
+            let mut gate = EchoGate::new();
+            assert!(gate.frame(t0, &frame(0.03), 0, 100, 100).pass);
+
+            gate.accepted(t0);
+            assert!(!gate.frame(t0 + Duration::from_millis(100), &frame(0.01), 0, 100, 100).pass);
+            assert!(!gate.frame(t0 + Duration::from_millis(249), &frame(0.01), 0, 100, 100).pass);
+            assert!(gate.frame(t0 + Duration::from_millis(250), &frame(0.03), 0, 100, 100).pass);
+
+            // Queued ring frames or queued speech make it audible; a gated barge resets next idle.
+            assert!(!gate.frame(t0 + Duration::from_millis(300), &frame(0.03), 0, 99, 100).pass);
+            assert!(gate.frame(t0 + Duration::from_millis(320), &frame(0.03), 0, 100, 100).pass);
+        }
+
+        #[test]
+        fn gated_frame_is_zeros_of_the_same_length() {
+            let frame = to_pcm16(&vec![0.25; FRAME]);
+            let gated = gated(&frame);
+            assert_eq!(gated.len(), frame.len());
+            assert!(gated.iter().all(|&b| b == 0));
         }
     }
 
