@@ -91,13 +91,71 @@ pub const ATTACK_S: f32 = 0.05;
 pub const RELEASE_S: f32 = 0.20;
 pub const CROSSFADE_S: f32 = 0.20;
 
-/// What the header dot grid shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HeaderMode { WakeOff, WakeOn, CallQuiet, Speaking }
+pub const START_PERIOD_S: f64 = 0.9;
+pub const THINK_PERIOD_S: f64 = 1.4;
+pub const THINK_TAIL_COLS: f32 = 9.0;
+pub const ENDING_S: f64 = 0.4;
+pub const TRANSITION_S: f64 = 0.2;
 
-pub fn header_mode(call_active: bool, wake_on: bool, level: f32) -> HeaderMode {
-    if !call_active { return if wake_on { HeaderMode::WakeOn } else { HeaderMode::WakeOff }; }
-    if level > SPEAK_FLOOR { HeaderMode::Speaking } else { HeaderMode::CallQuiet }
+/// What the header dot grid shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HeaderMode {
+    #[default] WakeOff,
+    WakeOn,
+    Starting,
+    Listening,
+    UserSpeaking,
+    Thinking,
+    ManagerSpeaking,
+    Ending,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeaderSnapshot { pub mode: HeaderMode, pub level: f32, pub mix: f32, pub at: f64 }
+
+/// The header control's animation bookkeeping: current mode, cross-fade source and ending source.
+#[derive(Clone, Copy, Debug)]
+pub struct HeaderState {
+    pub mode: HeaderMode,
+    pub mode_at: f64,
+    pub speaker_manager: bool,
+    pub prev: Option<HeaderSnapshot>,
+    pub prev_at: f64,
+    pub ending_from: HeaderSnapshot,
+    pub was_active: bool,
+}
+
+impl Default for HeaderState {
+    fn default() -> Self {
+        HeaderState { mode: HeaderMode::WakeOff, mode_at: 0.0, speaker_manager: false, prev: None, prev_at: 0.0, ending_from: HeaderSnapshot::default(), was_active: false }
+    }
+}
+
+pub fn select_header_mode(active: bool, wake_on: bool, starting: bool, level: f32, manager_speaking: bool, thinking: bool) -> HeaderMode {
+    if !active { return if wake_on { HeaderMode::WakeOn } else { HeaderMode::WakeOff }; }
+    if starting { return HeaderMode::Starting; }
+    if level > SPEAK_FLOOR { return if manager_speaking { HeaderMode::ManagerSpeaking } else { HeaderMode::UserSpeaking }; }
+    if thinking { HeaderMode::Thinking } else { HeaderMode::Listening }
+}
+
+/// A click/tick request in flight, the voice model loading, or the microphone opening.
+pub fn is_starting(s: &State) -> bool {
+    let m = &s.manager_ui;
+    m.voice_connecting || m.busy || (m.lfm.active && m.lfm.loading)
+        || matches!(m.mic, crate::manager::Mic::Checking | crate::manager::Mic::Opening)
+}
+
+pub fn reduced_motion(s: &State) -> bool {
+    s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref())
+}
+
+/// Frames are requested only for animated call states; idle wake-off/wake-on stay still.
+pub fn header_requests_frames(s: &State) -> bool {
+    if reduced_motion(s) { return false; }
+    match s.manager_ui.header.mode {
+        HeaderMode::WakeOff | HeaderMode::WakeOn => s.manager_ui.header.prev.is_some(),
+        _ => true,
+    }
 }
 
 pub fn idle_alpha(wake_on: bool) -> f32 { if wake_on { IDLE_ON_ALPHA } else { IDLE_OFF_ALPHA } }
@@ -108,8 +166,8 @@ pub fn call_grey(t: &Tokens, dark: bool) -> rune::Color { if dark { t.border_str
 /// The speaking colour: user blue cross-fading to Manager violet.
 pub fn speaker_color(t: &Tokens, mix: f32) -> rune::Color { blue(t).mix(t.violet, mix.clamp(0.0, 1.0)) }
 
-/// Slow low breathing of the grey call dots around 0.78 opacity.
-pub fn quiet_alpha(time: f64) -> f32 { 0.78 + 0.14 * ((time as f32) * 1.6).sin() }
+/// Slow low breathing of the grey call dots' centre row.
+pub fn quiet_alpha(time: f64) -> f32 { 0.72 + 0.22 * ((time as f32) * 1.6).sin() }
 
 /// Per-column amplitude: the smoothed level shaped by a travelling multi-sine envelope.
 /// f64 time keeps the column phase from collapsing at Unix-epoch timestamps.
@@ -143,24 +201,131 @@ pub fn approach(current: f32, target: f32, dt: f32, tau: f32) -> f32 {
     if (target - next).abs() < 0.002 { target } else { next }
 }
 
-/// Advance the header waveform's level and speaker cross-fade by the time since the last tick.
+/// Advance the header's level/speaker smoothing and its state machine (starting, thinking, ending).
 pub fn step_header_wave(s: &mut State, now: f64) {
     let dt = if s.manager_ui.wave_step_at <= 0.0 { 0.033 } else { ((now - s.manager_ui.wave_step_at) as f32).clamp(0.0, 0.5) };
     s.manager_ui.wave_step_at = now;
-    let (raw, manager_speaking) = if manager::call_active(s) { manager::header_speech(s) } else { (0.0, false) };
+    s.manager_ui.wave_t = now;
+    let active = manager::call_active(s);
+    let (raw, manager_speaking) = if active { manager::header_speech(s) } else { (0.0, false) };
     let target = if raw > SPEAK_FLOOR { raw.clamp(0.0, 1.0) } else { 0.0 };
     let current = s.manager_ui.wave_level_smooth;
     let tau = if target > current { ATTACK_S } else { RELEASE_S };
     s.manager_ui.wave_level_smooth = approach(current, target, dt, tau);
     if target > 0.0 {
-        let mix = if manager_speaking { 1.0 } else { 0.0 };
-        s.manager_ui.wave_speaker_mix = approach(s.manager_ui.wave_speaker_mix, mix, dt, CROSSFADE_S);
+        let mix_target = if manager_speaking { 1.0 } else { 0.0 };
+        s.manager_ui.wave_speaker_mix = approach(s.manager_ui.wave_speaker_mix, mix_target, dt, CROSSFADE_S);
+        s.manager_ui.header.speaker_manager = manager_speaking;
+    }
+    let wake = wake_on(s);
+    let reduced = reduced_motion(s);
+    let level_smooth = s.manager_ui.wave_level_smooth;
+    let mix = s.manager_ui.wave_speaker_mix;
+    let mode_now = select_header_mode(
+        active, wake, active && is_starting(s), level_smooth,
+        s.manager_ui.header.speaker_manager, s.manager_ui.phase == "thinking",
+    );
+    let h = &mut s.manager_ui.header;
+    if active {
+        h.was_active = true;
+        if h.mode == HeaderMode::Ending {
+            h.mode = mode_now; h.mode_at = now; h.prev = None;
+        } else if h.mode != mode_now {
+            if !matches!(h.mode, HeaderMode::WakeOff | HeaderMode::WakeOn) {
+                h.prev = Some(HeaderSnapshot { mode: h.mode, level: level_smooth, mix, at: h.mode_at });
+                h.prev_at = now;
+            } else {
+                h.prev = None;
+            }
+            h.mode = mode_now; h.mode_at = now;
+        }
+        if reduced || h.prev.is_some_and(|_| now - h.prev_at >= TRANSITION_S) { h.prev = None; }
+    } else if h.was_active {
+        h.was_active = false;
+        if reduced {
+            h.mode = if wake { HeaderMode::WakeOn } else { HeaderMode::WakeOff };
+            h.mode_at = now; h.prev = None;
+        } else {
+            h.ending_from = HeaderSnapshot { mode: h.mode, level: level_smooth, mix, at: h.mode_at };
+            h.mode = HeaderMode::Ending; h.mode_at = now; h.prev = None;
+        }
+    } else if h.mode == HeaderMode::Ending {
+        if reduced || now - h.mode_at >= ENDING_S {
+            h.mode = if wake { HeaderMode::WakeOn } else { HeaderMode::WakeOff };
+            h.mode_at = now; h.prev = None;
+        }
+    } else if h.mode != mode_now {
+        h.mode = mode_now; h.mode_at = now; h.prev = None;
     }
 }
 
 pub fn wake_on(s: &State) -> bool {
     crate::wake::AVAILABLE
         && matches!(crate::wake::header(s), crate::wake::Header::Listening | crate::wake::Header::Elsewhere)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mode_color(mode: HeaderMode, time: f64, at: f64, reduced: bool, t: &Tokens, dark: bool, col: usize, row: usize, level: f32, mix: f32) -> rune::Color {
+    let centre_row = (DOT_ROWS - 1) as f32 / 2.0;
+    match mode {
+        HeaderMode::WakeOff => t.muted.alpha(idle_alpha(false)),
+        HeaderMode::WakeOn => t.muted.alpha(idle_alpha(true)),
+        HeaderMode::Starting => {
+            let grey = call_grey(t, dark);
+            let progress = if reduced { 0.45_f32 } else { (((time - at) / START_PERIOD_S).rem_euclid(1.0)) as f32 };
+            let centre_col = (DOT_COLS - 1) as f32 / 2.0;
+            let dx = (col as f32 - centre_col).abs();
+            let reach = progress * (centre_col + 1.0);
+            let band = (1.0 - (dx - reach).abs() / 2.2).clamp(0.0, 1.0);
+            let fade = (1.0 - progress * 0.65).max(0.0);
+            let row_fall = 1.0 - ((row as f32 - centre_row).abs() / centre_row) * 0.35;
+            grey.alpha((0.18 + band * fade * row_fall * 0.80).clamp(0.0, 1.0))
+        }
+        HeaderMode::Listening => {
+            let grey = call_grey(t, dark);
+            if row == DOT_ROWS / 2 {
+                grey.alpha(if reduced { 0.70 } else { quiet_alpha(time) })
+            } else {
+                grey.alpha(0.34)
+            }
+        }
+        HeaderMode::UserSpeaking | HeaderMode::ManagerSpeaking => {
+            let color = speaker_color(t, mix);
+            let anim = if reduced { 0.0 } else { time };
+            let b = dot_brightness(anim, level, col, row);
+            if b > 0.0 { color.alpha(b) } else { t.muted.alpha(UNLIT_ALPHA) }
+        }
+        HeaderMode::Thinking => {
+            if row != DOT_ROWS / 2 { return t.muted.alpha(UNLIT_ALPHA); }
+            let elapsed = if reduced { THINK_PERIOD_S * 0.5 } else { (time - at).max(0.0) };
+            let cycle = (elapsed / THINK_PERIOD_S).rem_euclid(2.0);
+            let (tri, dir) = if cycle < 1.0 { (cycle, 1.0_f32) } else { (2.0 - cycle, -1.0_f32) };
+            let eased = (0.5 - 0.5 * (std::f64::consts::PI * tri).cos()) as f32;
+            let head = eased * (DOT_COLS as f32 - 1.0);
+            let dc = col as f32 - head;
+            let behind = -dc * dir;
+            if behind < 0.0 || behind > THINK_TAIL_COLS { return t.muted.alpha(UNLIT_ALPHA); }
+            let fall = (1.0 - behind / THINK_TAIL_COLS).powf(1.35);
+            if fall <= 0.02 { return t.muted.alpha(UNLIT_ALPHA); }
+            t.violet.alpha((fall * 0.85).clamp(0.0, 1.0))
+        }
+        HeaderMode::Ending => t.muted.alpha(idle_alpha(false)),
+    }
+}
+
+fn snapshot_color(snap: HeaderSnapshot, time: f64, reduced: bool, t: &Tokens, dark: bool, col: usize, row: usize) -> rune::Color {
+    mode_color(snap.mode, time, snap.at, reduced, t, dark, col, row, snap.level, snap.mix)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ending_color(snap: HeaderSnapshot, progress: f32, time: f64, reduced: bool, t: &Tokens, dark: bool, col: usize, row: usize, wake: bool) -> rune::Color {
+    let idle = t.muted.alpha(idle_alpha(wake));
+    let centre = (DOT_ROWS - 1) as f32 / 2.0;
+    let factor = (1.0 - progress * 0.9).max(0.1);
+    let src_row = (centre + (row as f32 - centre) / factor).round();
+    if src_row < 0.0 || src_row > (DOT_ROWS - 1) as f32 { return idle; }
+    let src = snapshot_color(snap, time, reduced, t, dark, col, src_row as usize);
+    src.mix_premul(idle, progress.clamp(0.0, 1.0))
 }
 
 fn dot_grid(fill: impl Fn(usize, usize) -> rune::Color) -> El {
@@ -177,25 +342,26 @@ fn dot_grid(fill: impl Fn(usize, usize) -> rune::Color) -> El {
 
 /// The header Manager control's dots in every state: same footprint, no pill or glyph.
 pub fn header_dot_field(s: &State, t: &Tokens, dark: bool, wake_on: bool) -> El {
-    let active = manager::call_active(s);
+    let h = &s.manager_ui.header;
+    let reduced = reduced_motion(s);
+    let time = s.manager_ui.wave_t;
     let level = s.manager_ui.wave_level_smooth;
-    match header_mode(active, wake_on, level) {
-        HeaderMode::WakeOff => dot_grid(|_, _| t.muted.alpha(idle_alpha(false))),
-        HeaderMode::WakeOn => dot_grid(|_, _| t.muted.alpha(idle_alpha(true))),
-        HeaderMode::CallQuiet => {
-            let grey = call_grey(t, dark);
-            let alpha = quiet_alpha(s.manager_ui.wave_t);
-            dot_grid(|_, _| grey.alpha(alpha))
+    let mix = s.manager_ui.wave_speaker_mix;
+    let current = |col: usize, row: usize| {
+        if h.mode == HeaderMode::Ending {
+            let progress = (((time - h.mode_at) / ENDING_S).clamp(0.0, 1.0)) as f32;
+            ending_color(h.ending_from, progress, time, reduced, t, dark, col, row, wake_on)
+        } else {
+            mode_color(h.mode, time, h.mode_at, reduced, t, dark, col, row, level, mix)
         }
-        HeaderMode::Speaking => {
-            let color = speaker_color(t, s.manager_ui.wave_speaker_mix);
-            let time = s.manager_ui.wave_t;
-            dot_grid(|c, r| {
-                let b = dot_brightness(time, level, c, r);
-                if b > 0.0 { color.alpha(b) } else { t.muted.alpha(UNLIT_ALPHA) }
-            })
+    };
+    if !reduced && let Some(prev) = h.prev {
+        let progress = (((time - h.prev_at) / TRANSITION_S).clamp(0.0, 1.0)) as f32;
+        if progress < 1.0 {
+            return dot_grid(|c, r| snapshot_color(prev, time, reduced, t, dark, c, r).mix_premul(current(c, r), progress));
         }
     }
+    dot_grid(current)
 }
 
 fn action(label: impl Into<String>, key: impl Into<String>, t: &Tokens) -> El {
@@ -491,11 +657,13 @@ mod tests {
 
     #[test]
     fn header_states_map_to_off_faint_on_more_visible_call_grey_and_speaker_colours() {
-        assert_eq!(header_mode(false, false, 0.0), HeaderMode::WakeOff);
-        assert_eq!(header_mode(false, true, 0.0), HeaderMode::WakeOn);
-        assert_eq!(header_mode(true, false, 0.0), HeaderMode::CallQuiet);
-        assert_eq!(header_mode(true, false, SPEAK_FLOOR), HeaderMode::CallQuiet);
-        assert_eq!(header_mode(true, true, 0.8), HeaderMode::Speaking);
+        assert_eq!(select_header_mode(false, false, false, 0.0, false, false), HeaderMode::WakeOff);
+        assert_eq!(select_header_mode(false, true, false, 0.0, false, false), HeaderMode::WakeOn);
+        assert_eq!(select_header_mode(true, false, true, 0.9, true, true), HeaderMode::Starting);
+        assert_eq!(select_header_mode(true, false, false, 0.0, false, false), HeaderMode::Listening);
+        assert_eq!(select_header_mode(true, false, false, 0.0, false, true), HeaderMode::Thinking);
+        assert_eq!(select_header_mode(true, false, false, 0.8, false, false), HeaderMode::UserSpeaking);
+        assert_eq!(select_header_mode(true, false, false, 0.8, true, false), HeaderMode::ManagerSpeaking);
         assert!(idle_alpha(false) <= 0.12, "wake off is barely visible");
         assert!(idle_alpha(true) > idle_alpha(false) && idle_alpha(true) < 0.4, "wake on is a little more visible");
         let dark = crate::theme::tokens(true);
@@ -505,7 +673,109 @@ mod tests {
         assert_ne!(call_grey(dark, true), call_grey(light, false));
         assert_ne!(call_grey(dark, true), dark.violet);
         assert_ne!(call_grey(light, false), light.violet);
-        assert!((quiet_alpha(0.0) - quiet_alpha(2.0)).abs() > 1e-4, "quiet call dots breathe");
+        assert!((quiet_alpha(0.0) - quiet_alpha(2.0)).abs() > 1e-4, "listening dots breathe");
+    }
+
+    fn state() -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        State::new(app.handle())
+    }
+
+    #[test]
+    fn starting_lasts_from_the_click_until_the_call_is_ready_then_thinking_and_ending_follow() {
+        let mut s = state();
+        s.manager = Some(serde_json::json!({"enabled": true}));
+        s.manager_ui.voice_connecting = true;
+        step_header_wave(&mut s, 10.0);
+        assert_eq!(s.manager_ui.header.mode, HeaderMode::Starting, "a click shows the ripple immediately");
+        assert!(header_requests_frames(&s), "starting animates");
+
+        s.manager_ui.voice_connecting = false;
+        s.manager_ui.call = Some("c1".into());
+        s.manager_ui.live = true;
+        s.manager_ui.audio_requested = true;
+        step_header_wave(&mut s, 10.2);
+        assert_eq!(s.manager_ui.header.mode, HeaderMode::Listening, "ready and silent is listening");
+
+        manager::event(&mut s, &serde_json::json!({"type":"manager.state","data":{"call_id":"c1","active":true,"phase":"thinking"}}));
+        step_header_wave(&mut s, 10.4);
+        assert_eq!(s.manager_ui.header.mode, HeaderMode::Thinking, "manager.state thinking selects the sweep");
+
+        s.manager_ui.call = None;
+        s.manager_ui.live = false;
+        s.manager_ui.audio_requested = false;
+        step_header_wave(&mut s, 11.0);
+        assert_eq!(s.manager_ui.header.mode, HeaderMode::Ending, "stop starts the collapse");
+        assert!(header_requests_frames(&s), "ending animates to idle");
+        step_header_wave(&mut s, 11.2);
+        assert_eq!(s.manager_ui.header.mode, HeaderMode::Ending, "ending lasts about 400 ms");
+        step_header_wave(&mut s, 11.5);
+        assert_eq!(s.manager_ui.header.mode, HeaderMode::WakeOff, "then returns to idle");
+    }
+
+    #[test]
+    fn idle_states_do_not_request_frames() {
+        let mut s = state();
+        step_header_wave(&mut s, 1.0);
+        assert_eq!(s.manager_ui.header.mode, HeaderMode::WakeOff);
+        assert!(!header_requests_frames(&s));
+        assert!(!manager::wave_visible(&s));
+        manager::ensure_wave_tick(&mut s);
+        assert!(!s.manager_ui.wave_ticking, "wake off never starts the frame ticker");
+        s.manager_ui.header.mode = HeaderMode::WakeOn;
+        assert!(!header_requests_frames(&s), "wake on is static too");
+        assert!(!manager::wave_visible(&s));
+    }
+
+    #[test]
+    fn starting_ripple_grows_and_thinking_line_moves_and_ending_collapses() {
+        let t = crate::theme::tokens(false);
+        let start_left = mode_color(HeaderMode::Starting, 10.1, 10.0, false, t, false, 18, 3, 0.0, 0.0);
+        let start_mid = mode_color(HeaderMode::Starting, 10.4, 10.0, false, t, false, 26, 3, 0.0, 0.0);
+        assert_ne!(start_left, start_mid, "the ripple moves outward from the centre");
+        let unlit = t.muted.alpha(UNLIT_ALPHA);
+        let lit = |time: f64| (0..DOT_COLS)
+            .filter(|c| mode_color(HeaderMode::Thinking, time, 11.0, false, t, false, *c, 3, 0.0, 0.0) != unlit)
+            .collect::<Vec<_>>();
+        let a = lit(11.3);
+        let b = lit(11.7);
+        assert!(!a.is_empty() && !b.is_empty(), "the thinking line is visible");
+        assert_ne!(a, b, "the thinking line sweeps across");
+        assert_ne!(lit(12.1), lit(12.8), "and sweeps back");
+        let snap = HeaderSnapshot { mode: HeaderMode::UserSpeaking, level: 0.8, mix: 0.0, at: 10.0 };
+        let early = ending_color(snap, 0.0, 10.0, false, t, false, 18, 3, false);
+        let mid = ending_color(snap, 0.5, 10.0, false, t, false, 18, 3, false);
+        let late = ending_color(snap, 0.95, 10.0, false, t, false, 18, 3, false);
+        let idle = t.muted.alpha(idle_alpha(false));
+        assert_ne!(early, mid);
+        assert_ne!(mid, late);
+        assert!(late.a < early.a * 0.4, "ending fades out");
+        assert!((late.a - idle.a).abs() < 0.08, "ending approaches the idle mark");
+    }
+
+    #[test]
+    fn reduced_motion_uses_a_static_frame_per_state() {
+        let t = crate::theme::tokens(false);
+        assert_eq!(mode_color(HeaderMode::Starting, 10.1, 10.0, true, t, false, 25, 3, 0.0, 0.0),
+            mode_color(HeaderMode::Starting, 10.8, 10.0, true, t, false, 25, 3, 0.0, 0.0));
+        assert_eq!(mode_color(HeaderMode::Thinking, 10.1, 10.0, true, t, false, 15, 3, 0.0, 0.0),
+            mode_color(HeaderMode::Thinking, 11.9, 10.0, true, t, false, 15, 3, 0.0, 0.0));
+        assert_eq!(mode_color(HeaderMode::UserSpeaking, 10.1, 10.0, true, t, false, 18, 3, 0.8, 0.0),
+            mode_color(HeaderMode::UserSpeaking, 11.1, 10.0, true, t, false, 18, 3, 0.8, 0.0));
+        let mut s = state();
+        s.system_reduced_motion.set(true);
+        s.manager_ui.voice_connecting = true;
+        step_header_wave(&mut s, 1.0);
+        assert_eq!(s.manager_ui.header.mode, HeaderMode::Starting);
+        assert!(!header_requests_frames(&s), "reduced motion does not animate frames");
+        s.manager_ui.voice_connecting = false;
+        s.manager_ui.call = Some("c1".into());
+        s.manager_ui.live = true;
+        step_header_wave(&mut s, 1.1);
+        s.manager_ui.call = None;
+        s.manager_ui.live = false;
+        step_header_wave(&mut s, 1.2);
+        assert_eq!(s.manager_ui.header.mode, HeaderMode::WakeOff, "reduced motion skips the ending animation");
     }
 
     #[test]

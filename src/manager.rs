@@ -71,6 +71,8 @@ pub struct ManagerUi {
     pub wave_level_smooth: f32,
     pub wave_speaker_mix: f32,
     pub wave_step_at: f64,
+    /// The header control's animated state (mode, transitions and ending).
+    pub header: crate::manager_ui::HeaderState,
     pub lfm: LfmUi,
 }
 
@@ -84,7 +86,8 @@ impl Default for ManagerUi {
             speaking: false, mic: Mic::Off, mic_token: 0, capture: None, sending: false, mode: String::new(),
             speech_q: std::collections::VecDeque::new(), pending_audio: false,
             indicator_hover: false, menu_open: false, menu_at: None, wave_t: 0.0, wave_ticking: false,
-            wave_level_smooth: 0.0, wave_speaker_mix: 0.0, wave_step_at: 0.0, lfm: LfmUi::default(),
+            wave_level_smooth: 0.0, wave_speaker_mix: 0.0, wave_step_at: 0.0,
+            header: crate::manager_ui::HeaderState::default(), lfm: LfmUi::default(),
         }
     }
 }
@@ -126,8 +129,7 @@ pub fn voice_connected(s: &State) -> bool { s.manager_ui.voice_enabled && (s.man
 /// A voice socket is open or opening: GPT-Live or the LFM voice (the header Stop, Mute and the live wave).
 pub fn voice_live(s: &State) -> bool { s.manager_ui.live || s.manager_ui.lfm.active }
 pub fn wave_visible(s: &State) -> bool {
-    s.manager_ui.open || s.manager_ui.call.is_some() || s.manager_ui.voice_connecting || voice_live(s)
-        || (s.is_phone() && s.phone.page == crate::phone::Page::Manager)
+    (s.is_phone() && s.phone.page == crate::phone::Page::Manager) || crate::manager_ui::header_requests_frames(s)
 }
 pub fn wave_moving(s: &State) -> bool {
     let m = &s.manager_ui;
@@ -820,6 +822,8 @@ pub fn poll(s: &mut State) {
 }
 
 pub fn ensure_wave_tick(s: &mut State) {
+    let now = crate::fmt::now();
+    crate::manager_ui::step_header_wave(s, now);
     if !wave_visible(s) { s.manager_ui.wave_ticking = false; return; }
     if s.manager_ui.wave_ticking { return; }
     s.manager_ui.wave_ticking = true;
@@ -831,6 +835,7 @@ fn wave_tick(s: &mut State) {
     s.manager_ui.wave_t = now;
     crate::manager_ui::step_header_wave(s, now);
     s.model.bump();
+    if !wave_visible(s) { s.manager_ui.wave_ticking = false; return; }
     net::after(&s.handle, 0.033, |s: &mut State, _| {
         if wave_visible(s) { wave_tick(s); } else { s.manager_ui.wave_ticking = false; }
     });
