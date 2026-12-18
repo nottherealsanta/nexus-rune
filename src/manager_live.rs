@@ -205,8 +205,8 @@ mod jitter {
 
     /// Samples to buffer before starting a reply, so real-time packets do not starve the ring.
     pub(crate) const PREBUFFER: usize = 7200;
-    /// A packet gap this long with speech queued ends a short reply.
-    pub(crate) const GAP_FLUSH_AFTER: Duration = Duration::from_millis(120);
+    /// A packet gap this long with speech queued primes a short reply.
+    pub(crate) const GAP_PRIME_AFTER: Duration = Duration::from_millis(250);
 
     /// Gates pushes into the output so each reply starts from a buffered ring.
     pub(crate) struct Jitter {
@@ -228,9 +228,9 @@ mod jitter {
             self.primed
         }
 
-        /// `Some(flush)` only on the transition to primed; `flush` is true when this output
-        /// already pushed audio (a resume, not a fresh output).
-        pub(crate) fn ready(&mut self, now: Instant, speech_len: usize) -> Option<bool> {
+        /// `Some(flush)` only on the transition to primed; a resume flushes only once the ring
+        /// has fully drained, so a flush cannot discard queued ring frames.
+        pub(crate) fn ready(&mut self, now: Instant, speech_len: usize, ring_drained: bool) -> Option<bool> {
             if self.primed {
                 return Some(false);
             }
@@ -238,10 +238,10 @@ mod jitter {
                 return None;
             }
             let buffered = speech_len >= PREBUFFER;
-            let gap = now.saturating_duration_since(self.last_packet) >= GAP_FLUSH_AFTER;
+            let gap = now.saturating_duration_since(self.last_packet) >= GAP_PRIME_AFTER;
             if buffered || gap {
                 self.primed = true;
-                Some(self.pushed)
+                Some(self.pushed && ring_drained)
             } else {
                 None
             }
@@ -270,9 +270,9 @@ mod echo_gate {
     use super::{rms, Duration, Instant};
 
     /// Three consecutive frames this loud open the barge-in gate.
-    pub(crate) const BARGE_RMS: f32 = 0.06;
-    /// While barged in, frames above half of it keep the gate open.
-    pub(crate) const BARGE_HOLD_RMS: f32 = BARGE_RMS / 2.0;
+    pub(crate) const BARGE_RMS: f32 = 0.03;
+    /// While barged in, frames above this keep the gate open.
+    pub(crate) const BARGE_HOLD_RMS: f32 = 0.018;
     /// The gate stays open this long after the last holding frame.
     pub(crate) const BARGE_HOLD: Duration = Duration::from_millis(300);
     /// A recent accepted output push keeps the model considered audible.
@@ -738,7 +738,8 @@ mod platform {
                     let free = out.free_frames();
                     if free == 0 { break; }
                     if !jitter.is_primed() {
-                        match jitter.ready(now, speech.len()) {
+                        let ring_drained = free == out.capacity_frames();
+                        match jitter.ready(now, speech.len(), ring_drained) {
                             None => break,
                             Some(flush) => {
                                 emit(
@@ -1205,7 +1206,7 @@ mod tests {
             let t0 = Instant::now();
             let mut gate = EchoGate::new();
             for i in 0..10 {
-                let outcome = gate.frame(t0 + FRAME_MS * i, &frame(0.03), 480, 100, 100);
+                let outcome = gate.frame(t0 + FRAME_MS * i, &frame(0.012), 480, 100, 100);
                 assert!(!outcome.pass);
                 assert!(!outcome.barge_opened);
             }
@@ -1216,14 +1217,14 @@ mod tests {
             let t0 = Instant::now();
             let mut gate = EchoGate::new();
             for i in 0..2 {
-                let outcome = gate.frame(t0 + FRAME_MS * i, &frame(BARGE_RMS), 480, 100, 100);
+                let outcome = gate.frame(t0 + FRAME_MS * i, &frame(0.035), 480, 100, 100);
                 assert!(!outcome.pass);
                 assert!(!outcome.barge_opened);
             }
-            let outcome = gate.frame(t0 + FRAME_MS * 2, &frame(BARGE_RMS), 480, 100, 100);
+            let outcome = gate.frame(t0 + FRAME_MS * 2, &frame(0.035), 480, 100, 100);
             assert!(outcome.pass);
             assert!(outcome.barge_opened);
-            let outcome = gate.frame(t0 + FRAME_MS * 3, &frame(BARGE_RMS), 480, 100, 100);
+            let outcome = gate.frame(t0 + FRAME_MS * 3, &frame(0.035), 480, 100, 100);
             assert!(outcome.pass);
             assert!(!outcome.barge_opened);
         }
@@ -1233,11 +1234,11 @@ mod tests {
             let t0 = Instant::now();
             let mut gate = EchoGate::new();
             for i in 0..3 {
-                gate.frame(t0 + FRAME_MS * i, &frame(BARGE_RMS), 480, 100, 100);
+                gate.frame(t0 + FRAME_MS * i, &frame(0.035), 480, 100, 100);
             }
             // A quiet dip still passes while the hold window is open.
             assert!(gate.frame(t0 + Duration::from_millis(60), &frame(0.01), 480, 100, 100).pass);
-            // Voice resumes above half the barge level and refreshes the hold.
+            // Voice resumes above the hold level and refreshes the hold.
             let last_loud = t0 + Duration::from_millis(100);
             assert!(gate.frame(last_loud, &frame(BARGE_HOLD_RMS), 480, 100, 100).pass);
             assert!(gate.frame(last_loud + Duration::from_millis(299), &frame(0.01), 480, 100, 100).pass);
@@ -1281,9 +1282,9 @@ mod tests {
             let t0 = Instant::now();
             let mut jitter = Jitter::new(t0);
             jitter.packet_arrived(t0 + Duration::from_millis(10));
-            assert_eq!(jitter.ready(t0 + Duration::from_millis(50), 3840), None);
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(50), 3840, true), None);
             jitter.packet_arrived(t0 + Duration::from_millis(60));
-            assert_eq!(jitter.ready(t0 + Duration::from_millis(110), PREBUFFER - 1), None);
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(110), PREBUFFER - 1, true), None);
             assert!(!jitter.is_primed());
         }
 
@@ -1292,9 +1293,9 @@ mod tests {
             let t0 = Instant::now();
             let mut jitter = Jitter::new(t0);
             jitter.packet_arrived(t0 + Duration::from_millis(10));
-            assert_eq!(jitter.ready(t0 + Duration::from_millis(50), PREBUFFER), Some(false));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(50), PREBUFFER, true), Some(false));
             assert!(jitter.is_primed());
-            assert_eq!(jitter.ready(t0 + Duration::from_millis(60), 480), Some(false));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(60), 480, true), Some(false));
         }
 
         #[test]
@@ -1302,41 +1303,55 @@ mod tests {
             let t0 = Instant::now();
             let mut jitter = Jitter::new(t0);
             jitter.packet_arrived(t0 + Duration::from_millis(10));
-            assert_eq!(jitter.ready(t0 + Duration::from_millis(129), 480), None);
-            assert_eq!(jitter.ready(t0 + Duration::from_millis(130), 480), Some(false));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(259), 480, true), None);
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(260), 480, true), Some(false));
             assert!(jitter.is_primed());
-            assert_eq!(jitter.ready(t0 + Duration::from_millis(500), 0), Some(false));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(500), 0, true), Some(false));
         }
 
         #[test]
         fn re_unprimes_on_drain_or_underrun() {
             let t0 = Instant::now();
             let mut jitter = Jitter::new(t0);
-            assert_eq!(jitter.ready(t0 + Duration::from_millis(200), PREBUFFER), Some(false));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(200), PREBUFFER, true), Some(false));
             jitter.note_push();
             assert!(jitter.is_primed());
             jitter.reset();
             assert!(!jitter.is_primed());
             jitter.packet_arrived(t0 + Duration::from_millis(205));
-            assert_eq!(jitter.ready(t0 + Duration::from_millis(210), 480), None);
-            assert_eq!(jitter.ready(t0 + Duration::from_millis(500), PREBUFFER), Some(true));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(210), 480, true), None);
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(500), PREBUFFER, true), Some(true));
         }
 
         #[test]
-        fn flush_requested_on_resume_not_on_first_prime() {
+        fn resume_flushes_when_ring_drained() {
             let t0 = Instant::now();
             let mut jitter = Jitter::new(t0);
-            assert_eq!(jitter.ready(t0 + Duration::from_millis(200), PREBUFFER), Some(false));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(200), PREBUFFER, true), Some(false));
             jitter.note_push();
             jitter.reset();
             jitter.packet_arrived(t0 + Duration::from_millis(1000));
-            assert_eq!(jitter.ready(t0 + Duration::from_millis(1100), PREBUFFER), Some(true));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(1100), PREBUFFER, true), Some(true));
+        }
 
+        #[test]
+        fn resume_does_not_flush_when_ring_occupied() {
+            let t0 = Instant::now();
+            let mut jitter = Jitter::new(t0);
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(200), PREBUFFER, true), Some(false));
+            jitter.note_push();
+            jitter.reset();
+            jitter.packet_arrived(t0 + Duration::from_millis(1000));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(1100), PREBUFFER, false), Some(false));
+        }
+
+        #[test]
+        fn first_prime_of_fresh_output_does_not_flush() {
+            let t0 = Instant::now();
             let mut fresh = Jitter::new(t0);
             fresh.packet_arrived(t0 + Duration::from_millis(10));
-            fresh.note_push();
             fresh.reopened(t0 + Duration::from_millis(20));
-            assert_eq!(fresh.ready(t0 + Duration::from_millis(200), PREBUFFER), Some(false));
+            assert_eq!(fresh.ready(t0 + Duration::from_millis(200), PREBUFFER, true), Some(false));
         }
     }
 
