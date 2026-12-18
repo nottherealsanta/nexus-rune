@@ -701,9 +701,11 @@ pub fn manager_cancel(s: &mut State) {
 /// End the call; the conversation stays on screen.
 pub fn manager_stop(s: &mut State) {
     let Some(stream) = s.stream_id.clone() else { return };
-    s.phone.manager.call = None;
+    let call = s.phone.manager.call.take();
     s.phone.manager.phase = "idle".into();
-    net::send(&s.handle, "POST", "/api/manager/stop", Some(json!({"stream_id": stream})), |_: &mut State, _, _| {});
+    let mut body = json!({"stream_id": stream});
+    if let Some(id) = call { body["call_id"] = json!(id); }
+    net::send(&s.handle, "POST", "/api/manager/stop", Some(body), |_: &mut State, _, _| {});
 }
 
 pub fn manager_voice_connected(s: &State) -> bool {
@@ -741,7 +743,9 @@ pub fn stop_manager_voice(s: &mut State) {
     m.speaking = false;
     crate::manager_live::stop();
     if let Some(stream) = s.stream_id.clone() {
-        net::send(&s.handle, "POST", "/api/manager/live/stop", Some(json!({"stream_id": stream})), |_: &mut State, _, _| {});
+        let mut body = json!({"stream_id": stream});
+        if let Some(id) = s.phone.manager.call.clone() { body["call_id"] = json!(id); }
+        net::send(&s.handle, "POST", "/api/manager/live/stop", Some(body), |_: &mut State, _, _| {});
     }
 }
 

@@ -16,11 +16,17 @@ pub struct LfmUi {
     /// Waiting for Core's LFM server to be ready ("Loading voice model…").
     pub loading: bool,
     pub status: crate::lfm::LfmStatus,
+    /// The monotonic session generation; events from older sessions are ignored.
+    pub generation: u64,
     /// The microphone's latest smoothed level and whether the turn detector is capturing speech.
     pub mic_level: f32,
     pub mic_capturing: bool,
+    /// The reply audio's latest smoothed level at the playback position.
+    pub speech_level: f32,
     /// Core's call stop path waits for the voice session's goodbye.
     pub then: Option<&'static str>,
+    /// The call id that stop path must name, so a stale stop cannot touch a newer call.
+    pub then_call: Option<String>,
     /// `start_recording` arrived during the call: the recorder starts once the goodbye is done.
     pub record_after: bool,
 }
@@ -174,7 +180,7 @@ pub fn header_speech(s: &State) -> (f32, bool) {
         return (0.0, false);
     }
     if m.lfm.active {
-        if m.speaking { return (0.55, true); }
+        if m.speaking { return (m.lfm.speech_level, true); }
         let mock = mock_levels();
         let level = mock.map_or(m.lfm.mic_level, |(mic, _)| mic);
         let capturing = mock.is_some() || m.lfm.mic_capturing;
@@ -313,11 +319,12 @@ pub fn stop_voice(s: &mut State) {
     s.manager_ui.speech_q.clear();
     crate::voice::stop_speaking(s);
     crate::manager_live::stop();
+    let call = s.manager_ui.call.clone();
     if s.manager_ui.lfm.active {
         // The goodbye plays first; Core's audio stop follows in `lfm_stopped`.
         end_lfm(s, Some("/api/manager/live/stop"));
     } else if let Some(stream) = s.stream_id.clone() {
-        core_post(s, "/api/manager/live/stop", json!({"stream_id": stream}));
+        core_post(s, "/api/manager/live/stop", stop_body(stream, call));
     }
 }
 
@@ -580,7 +587,7 @@ pub fn stop_call(s: &mut State) {
     s.manager_ui.voice_connecting = false;
     s.manager_ui.muted = false;
     s.manager_ui.listening = false;
-    s.manager_ui.call = None;
+    let call = s.manager_ui.call.clone();
     s.manager_ui.phase = "idle".into();
     s.manager_ui.error = None;
     crate::manager_live::stop();
@@ -589,8 +596,9 @@ pub fn stop_call(s: &mut State) {
         // The goodbye plays first; Core's stop follows in `lfm_stopped`.
         end_lfm(s, Some("/api/manager/stop"));
     } else if let Some(stream) = stream {
-        core_post(s, "/api/manager/stop", json!({"stream_id": stream}));
+        core_post(s, "/api/manager/stop", stop_body(stream, call));
     }
+    s.manager_ui.call = None;
     s.model.bump();
 }
 
@@ -640,17 +648,27 @@ fn start_lfm(s: &mut State) {
     m.error = None;
     m.muted = false;
     m.voice_connecting = true;
-    m.lfm = LfmUi { active: true, loading: true, ..LfmUi::default() };
-    if std::env::var_os("NEXUS_RUNE_LIVE_MOCK").is_some() { lfm_opened(s, Ok(())); return; }
+    let generation = crate::lfm::next_generation();
+    m.lfm = LfmUi { active: true, loading: true, generation, ..LfmUi::default() };
+    if std::env::var_os("NEXUS_RUNE_LIVE_MOCK").is_some() { lfm_opened_for(s, generation, Ok(())); return; }
     let Some(stream) = s.stream_id.clone() else { return };
-    if !cfg!(test) { crate::lfm::open(s.handle.clone(), stream); }
+    if !cfg!(test) { crate::lfm::open(s.handle.clone(), stream, generation); }
 }
 
 /// The server is ready and the session started, or why it did not.
 pub fn lfm_opened(s: &mut State, result: Result<(), String>) {
+    let generation = s.manager_ui.lfm.generation;
+    lfm_opened_for(s, generation, result);
+}
+
+pub fn lfm_opened_for(s: &mut State, generation: u64, result: Result<(), String>) {
+    if s.manager_ui.lfm.generation != generation {
+        if result.is_ok() { crate::lfm::stop(s.handle.clone(), generation); }
+        return;
+    }
     if !s.manager_ui.lfm.active {
         // The call ended while the model was loading: let go of whatever the open produced.
-        if result.is_ok() { crate::lfm::stop(s.handle.clone()); }
+        if result.is_ok() { crate::lfm::stop(s.handle.clone(), generation); }
         return;
     }
     s.manager_ui.lfm.loading = false;
@@ -661,11 +679,55 @@ pub fn lfm_opened(s: &mut State, result: Result<(), String>) {
             if s.manager_ui.muted { crate::lfm::set_muted(true); }
         }
         Err(message) => {
-            s.manager_ui.lfm = LfmUi::default();
-            s.manager_ui.audio_requested = false;
-            s.manager_ui.error = Some(message);
+            lfm_failed(s, generation, message);
+            return;
         }
     }
+    s.model.bump();
+    ensure_wave_tick(s);
+}
+
+fn stop_body(stream: String, call_id: Option<String>) -> Value {
+    let mut body = json!({"stream_id": stream});
+    if let Some(id) = call_id { body["call_id"] = json!(id); }
+    body
+}
+
+fn post_call_stop(s: &mut State, call_id: Option<String>) {
+    let Some(stream) = s.stream_id.clone() else { return };
+    let body = stop_body(stream, call_id);
+    if cfg!(test) { POSTS.with(|p| p.borrow_mut().push("/api/manager/stop".to_owned())); }
+    else { net::send(&s.handle, "POST", "/api/manager/stop".to_owned(), Some(body), |_: &mut State, _, _| {}); }
+}
+
+fn clear_error_later(s: &mut State, message: String) {
+    let handle = s.handle.clone();
+    net::after(&handle, 2.0, move |s: &mut State, _| clear_lfm_error(s, &message));
+}
+
+pub(crate) fn clear_lfm_error(s: &mut State, message: &str) {
+    if !s.manager_ui.lfm.active && s.manager_ui.call.is_none() && s.manager_ui.error.as_deref() == Some(message) {
+        s.manager_ui.error = None;
+        s.model.bump();
+    }
+}
+
+/// Reset the LFM voice to idle, clear the held call (telling Core with its call_id) and show the error briefly.
+fn lfm_failed(s: &mut State, generation: u64, message: String) {
+    if s.manager_ui.lfm.generation != generation { return; }
+    if !cfg!(test) { crate::lfm::stop(s.handle.clone(), generation); }
+    let call = s.manager_ui.call.take();
+    let m = &mut s.manager_ui;
+    m.lfm = LfmUi::default();
+    m.muted = false;
+    m.speaking = false;
+    m.listening = false;
+    m.voice_connecting = false;
+    m.audio_requested = false;
+    m.phase = "idle".into();
+    m.error = Some(message.clone());
+    if call.is_some() { post_call_stop(s, call); }
+    if !cfg!(test) { clear_error_later(s, message); }
     s.model.bump();
     ensure_wave_tick(s);
 }
@@ -674,9 +736,11 @@ pub fn lfm_opened(s: &mut State, result: Result<(), String>) {
 /// stop, sent by [`lfm_stopped`] when it has finished.
 pub fn end_lfm(s: &mut State, then: Option<&'static str>) {
     if !s.manager_ui.lfm.active { return; }
-    if !cfg!(test) { crate::lfm::stop(s.handle.clone()); }
+    let generation = s.manager_ui.lfm.generation;
+    let then_call = s.manager_ui.call.clone();
+    if !cfg!(test) { crate::lfm::stop(s.handle.clone(), generation); }
     let m = &mut s.manager_ui;
-    m.lfm = LfmUi { then, ..LfmUi::default() };
+    m.lfm = LfmUi { then, then_call, generation, ..LfmUi::default() };
     m.muted = false;
     m.speaking = false;
     m.listening = false;
@@ -686,18 +750,39 @@ pub fn end_lfm(s: &mut State, then: Option<&'static str>) {
 
 /// Apply one event from the voice session to what the Manager shows.
 pub fn lfm_event(s: &mut State, event: crate::lfm::LfmEvent) {
+    let generation = s.manager_ui.lfm.generation;
+    lfm_event_for(s, generation, event);
+}
+
+pub fn lfm_event_for(s: &mut State, generation: u64, event: crate::lfm::LfmEvent) {
     use crate::lfm::{LfmEvent, LfmStatus};
     if let LfmEvent::Metrics(line) = &event {
         let _ = line;
         return;
     }
-    if !s.manager_ui.lfm.active { return; }
+    if !s.manager_ui.lfm.active || s.manager_ui.lfm.generation != generation { return; }
     if let LfmEvent::MicLevel { rms, capturing } = event {
         let m = &mut s.manager_ui;
         m.lfm.mic_level = (rms * 5.0).clamp(0.0, 1.0);
         m.lfm.mic_capturing = capturing;
         s.model.bump();
         ensure_wave_tick(s);
+        return;
+    }
+    if let LfmEvent::SpeechLevel { rms } = event {
+        let m = &mut s.manager_ui;
+        m.lfm.speech_level = (rms * 5.0).clamp(0.0, 1.0);
+        s.model.bump();
+        ensure_wave_tick(s);
+        return;
+    }
+    if let LfmEvent::Error(message) = &event {
+        let message = message.clone();
+        lfm_failed(s, generation, message);
+        return;
+    }
+    if matches!(event, LfmEvent::Closed) {
+        lfm_failed(s, generation, "The voice connection closed.".into());
         return;
     }
     let was_speaking = s.manager_ui.speaking;
@@ -710,7 +795,6 @@ pub fn lfm_event(s: &mut State, event: crate::lfm::LfmEvent) {
             LfmStatus::Speaking => "replying",
             _ => "idle",
         }.into();
-        if let LfmStatus::Error(message) = &status { m.error = Some(message.clone()); }
         m.lfm.status = status;
     }
     if matches!(event, LfmEvent::Interrupted) && was_speaking {
@@ -721,10 +805,6 @@ pub fn lfm_event(s: &mut State, event: crate::lfm::LfmEvent) {
             s.manager_ui.caption = text;
             s.manager_ui.caption_user = false;
         }
-        LfmEvent::Closed => {
-            end_lfm(s, None);
-            s.manager_ui.error = Some("The voice connection closed.".into());
-        }
         _ => {}
     }
     s.model.bump();
@@ -734,8 +814,15 @@ pub fn lfm_event(s: &mut State, event: crate::lfm::LfmEvent) {
 /// The goodbye is done (and the metrics line, if any): Core's stop, then the metrics toast, then a recorder that
 /// waited for the call to end.
 pub fn lfm_stopped(s: &mut State, summary: Option<String>) {
+    let generation = s.manager_ui.lfm.generation;
+    lfm_stopped_for(s, generation, summary);
+}
+
+pub fn lfm_stopped_for(s: &mut State, generation: u64, summary: Option<String>) {
+    if s.manager_ui.lfm.generation != generation { return; }
     if let Some(path) = s.manager_ui.lfm.then.take() {
-        if let Some(stream) = s.stream_id.clone() { core_post(s, path, json!({"stream_id": stream})); }
+        let call = s.manager_ui.lfm.then_call.take();
+        if let Some(stream) = s.stream_id.clone() { core_post(s, path, stop_body(stream, call)); }
         else if cfg!(test) { POSTS.with(|p| p.borrow_mut().push(path.to_owned())); }
     }
     let _ = summary;
@@ -1191,13 +1278,25 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_voice_start_shows_why_and_leaves_the_call_open() {
+    fn a_failed_voice_start_shows_why_and_returns_to_clickable_idle() {
         let mut s = state();
         call_started(&mut s, &json!({"call_id": "c1", "mode": "lfm"}), true);
+        let t0 = crate::fmt::now() + 10.0;
+        crate::manager_ui::step_header_wave(&mut s, t0);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::Starting, "cold start shows Starting");
+        crate::manager_ui::step_header_wave(&mut s, t0 + 15.0);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::Starting, "Starting stays through a long model load");
         lfm_opened(&mut s, Err("The voice model failed to load.".into()));
-        assert!(!s.manager_ui.lfm.active);
+        assert!(!s.manager_ui.lfm.active && !s.manager_ui.lfm.loading);
+        assert!(!s.manager_ui.voice_connecting && !s.manager_ui.listening && !s.manager_ui.audio_requested);
         assert_eq!(s.manager_ui.error.as_deref(), Some("The voice model failed to load."));
-        assert_eq!(s.manager_ui.call.as_deref(), Some("c1"));
+        assert_eq!(s.manager_ui.call.as_deref(), None, "the failed call is cleared, not wedged");
+        assert_eq!(posts(), ["/api/manager/stop"]);
+        crate::manager_ui::step_header_wave(&mut s, t0 + 20.0);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::WakeOff);
+        assert!(!call_active(&s), "the next click starts a new call");
+        clear_lfm_error(&mut s, "The voice model failed to load.");
+        assert_eq!(s.manager_ui.error, None);
     }
 
     #[test]
@@ -1225,9 +1324,10 @@ mod tests {
         s.manager_ui.muted = false;
         lfm_event(&mut s, E::Error("socket reset".into()));
         assert_eq!(s.manager_ui.error.as_deref(), Some("socket reset"));
+        assert!(!s.manager_ui.lfm.active && s.manager_ui.call.is_none(), "an error ends the wedged session");
         lfm_event(&mut s, E::Closed);
         assert!(!s.manager_ui.lfm.active);
-        assert_eq!(s.manager_ui.error.as_deref(), Some("The voice connection closed."));
+        assert_eq!(s.manager_ui.error.as_deref(), Some("socket reset"));
     }
 
     #[test]
@@ -1265,6 +1365,7 @@ mod tests {
         lfm_call(&mut s);
         let t0 = crate::fmt::now() + 10.0;
         lfm_event(&mut s, E::Speaking);
+        lfm_event(&mut s, E::SpeechLevel { rms: 0.16 });
         lfm_event(&mut s, E::MicLevel { rms: 0.16, capturing: true });
         crate::manager_ui::step_header_wave(&mut s, t0);
         assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::ManagerSpeaking);
@@ -1284,6 +1385,7 @@ mod tests {
         lfm_call(&mut s);
         let t0 = crate::fmt::now() + 10.0;
         lfm_event(&mut s, E::Speaking);
+        lfm_event(&mut s, E::SpeechLevel { rms: 0.16 });
         lfm_event(&mut s, E::MicLevel { rms: 0.0, capturing: false });
         crate::manager_ui::step_header_wave(&mut s, t0);
         assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::ManagerSpeaking);
@@ -1292,6 +1394,99 @@ mod tests {
         assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::Interrupt);
         crate::manager_ui::step_header_wave(&mut s, t0 + 0.5);
         assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::Listening);
+    }
+
+    #[test]
+    fn stale_closed_from_an_old_generation_does_not_end_the_new_session() {
+        use crate::lfm::LfmEvent as E;
+        let mut s = state();
+        lfm_call(&mut s);
+        let old = s.manager_ui.lfm.generation;
+        end_lfm(&mut s, None);
+        lfm_call(&mut s);
+        let new = s.manager_ui.lfm.generation;
+        assert!(new > old, "each open gets a fresh generation");
+        lfm_event_for(&mut s, old, E::Closed);
+        assert!(s.manager_ui.lfm.active && s.manager_ui.lfm.generation == new, "stale Closed is ignored");
+        assert_eq!(s.manager_ui.call.as_deref(), Some("c1"));
+        assert!(!s.manager_ui.voice_connecting && !s.manager_ui.lfm.loading);
+        assert!(posts().is_empty(), "no stale Core stop is posted: {:?}", posts());
+    }
+
+    #[test]
+    fn stale_open_and_stop_callbacks_do_not_touch_the_newer_session() {
+        let mut s = state();
+        lfm_call(&mut s);
+        let old = s.manager_ui.lfm.generation;
+        stop_call(&mut s);
+        lfm_call(&mut s);
+        let new = s.manager_ui.lfm.generation;
+        assert!(new > old);
+        posts();
+        lfm_stopped_for(&mut s, old, Some("old".into()));
+        assert!(s.manager_ui.lfm.active && s.manager_ui.call.as_deref() == Some("c1"), "old stop callback is dropped");
+        assert!(posts().is_empty(), "no delayed stop hits the new call: {:?}", posts());
+        lfm_opened_for(&mut s, old, Err("late failure".into()));
+        assert!(s.manager_ui.lfm.active && s.manager_ui.lfm.generation == new);
+        assert_eq!(s.manager_ui.error, None);
+    }
+
+    #[test]
+    fn abrupt_disconnect_returns_the_header_to_clickable_idle_and_the_next_click_starts() {
+        use crate::lfm::LfmEvent as E;
+        let mut s = state();
+        s.manager = Some(json!({"enabled": true}));
+        lfm_call(&mut s);
+        let generation = s.manager_ui.lfm.generation;
+        let t0 = crate::fmt::now() + 10.0;
+        crate::manager_ui::step_header_wave(&mut s, t0);
+        lfm_event_for(&mut s, generation, E::Closed);
+        assert!(!s.manager_ui.lfm.active && !s.manager_ui.lfm.loading && !s.manager_ui.voice_connecting);
+        assert!(!s.manager_ui.listening && !s.manager_ui.audio_requested && s.manager_ui.call.is_none());
+        assert_eq!(s.manager_ui.error.as_deref(), Some("The voice connection closed."));
+        assert_eq!(posts(), ["/api/manager/stop"], "Core is told with the call id");
+        assert!(!call_active(&s));
+        crate::manager_ui::step_header_wave(&mut s, t0 + 1.0);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::WakeOff, "the header is idle");
+        header_press(&mut s);
+        assert_eq!(posts(), ["/api/manager/stop", "/api/manager/start"], "the next click starts a new call");
+        assert!(s.manager_ui.voice_connecting);
+    }
+
+    #[test]
+    fn lfm_speech_level_drives_the_violet_waveform_and_zero_returns_to_listening_or_thinking() {
+        use crate::lfm::LfmEvent as E;
+        let mut s = state();
+        lfm_call(&mut s);
+        let t0 = crate::fmt::now() + 10.0;
+        crate::manager_ui::step_header_wave(&mut s, t0);
+        lfm_event(&mut s, E::Speaking);
+        lfm_event(&mut s, E::SpeechLevel { rms: 0.04 });
+        assert!((s.manager_ui.lfm.speech_level - 0.2).abs() < 1e-5);
+        for i in 1..6 { crate::manager_ui::step_header_wave(&mut s, t0 + i as f64 * 0.04); }
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::ManagerSpeaking);
+        assert!(s.manager_ui.header.speaker_manager, "the Manager is the speaker");
+        let low = s.manager_ui.wave_level_smooth;
+        assert!(low > 0.15 && low < 0.3, "low level follows the speech RMS: {low}");
+        lfm_event(&mut s, E::SpeechLevel { rms: 0.3 });
+        assert!((s.manager_ui.lfm.speech_level - 1.0).abs() < 1e-5);
+        let t1 = t0 + 0.3;
+        for i in 1..8 { crate::manager_ui::step_header_wave(&mut s, t1 + i as f64 * 0.04); }
+        let high = s.manager_ui.wave_level_smooth;
+        assert!(high > low + 0.3, "the violet waveform rises with SpeechLevel: {low} -> {high}");
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::ManagerSpeaking);
+        let now = s.manager_ui.wave_step_at;
+        let spread = |level: f32| (0..37).flat_map(|c| (0..7).map(move |r| crate::manager_ui::dot_brightness(now, level, c, r))).sum::<f32>();
+        assert!(spread(high) > spread(low), "a louder reply lights more of the grid: {} vs {}", spread(low), spread(high));
+        lfm_event(&mut s, E::SpeechLevel { rms: 0.0 });
+        for i in 1..25 { crate::manager_ui::step_header_wave(&mut s, now + i as f64 * 0.05); }
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::Listening, "a silent reply returns to listening");
+        lfm_event(&mut s, E::Thinking);
+        crate::manager_ui::step_header_wave(&mut s, now + 2.0);
+        assert_eq!(s.manager_ui.header.mode, crate::manager_ui::HeaderMode::Thinking);
+        lfm_event(&mut s, E::SpeechLevel { rms: 0.2 });
+        end_lfm(&mut s, None);
+        assert_eq!(s.manager_ui.lfm.speech_level, 0.0, "cleared on end");
     }
 
     #[test]

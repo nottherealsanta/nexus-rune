@@ -9,6 +9,12 @@
 pub const NEEDS_MACOS: &str = "LFM voice needs macOS";
 pub const LOADING: &str = "Loading voice model\u{2026}";
 
+use std::sync::atomic::{AtomicU64, Ordering};
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// A fresh session generation; events and callbacks from older generations are ignored.
+pub fn next_generation() -> u64 { NEXT_GENERATION.fetch_add(1, Ordering::SeqCst) }
+
 /// What the voice session reports, independent of the platform.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LfmEvent {
@@ -26,6 +32,8 @@ pub enum LfmEvent {
     Metrics(String),
     /// The microphone's raw 20 ms RMS level while the session runs.
     MicLevel { rms: f32, capturing: bool },
+    /// The reply audio's RMS at the actual playback position while it plays.
+    SpeechLevel { rms: f32 },
 }
 
 /// What the Manager shows for the voice, mapped from the latest [`LfmEvent`].
@@ -50,7 +58,7 @@ impl LfmStatus {
             LfmEvent::Tool { name, .. } => LfmStatus::Tool(name.clone()),
             LfmEvent::Interrupted => LfmStatus::Interrupted,
             LfmEvent::Error(message) => LfmStatus::Error(message.clone()),
-            LfmEvent::Text(_) | LfmEvent::Closed | LfmEvent::Metrics(_) | LfmEvent::MicLevel { .. } => return None,
+            LfmEvent::Text(_) | LfmEvent::Closed | LfmEvent::Metrics(_) | LfmEvent::MicLevel { .. } | LfmEvent::SpeechLevel { .. } => return None,
         })
     }
 }
@@ -87,10 +95,12 @@ pub fn is_running() -> bool { false }
 #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
 pub fn set_muted(_: bool) {}
 #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
-pub fn open(_: rune::AppHandle<crate::app::State>, _: String) {}
+pub fn open(_: rune::AppHandle<crate::app::State>, _: String, _: u64) {}
 /// Without a session there is nothing to say goodbye to: the stop reports at once.
 #[cfg(not(all(target_os = "macos", not(target_arch = "wasm32"))))]
-pub fn stop(handle: rune::AppHandle<crate::app::State>) { handle.update(|s, _| crate::manager::lfm_stopped(s, None)); }
+pub fn stop(handle: rune::AppHandle<crate::app::State>, generation: u64) {
+    handle.update(move |s, _| crate::manager::lfm_stopped_for(s, generation, None));
+}
 
 #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
 mod native {
@@ -108,10 +118,11 @@ mod native {
     const READY_TIMEOUT: Duration = Duration::from_secs(300);
     const READY_POLL: Duration = Duration::from_millis(500);
 
-    static CANCEL: AtomicBool = AtomicBool::new(false);
     static RUN: Mutex<Option<Run>> = Mutex::new(None);
+    static OPENS: Mutex<Vec<(u64, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
 
     struct Run {
+        generation: u64,
         handle: VoiceHandle,
         events: Arc<Mutex<Receiver<VoiceEvent>>>,
         stopping: Arc<AtomicBool>,
@@ -135,25 +146,43 @@ mod native {
             VoiceEvent::Closed => LfmEvent::Closed,
             VoiceEvent::Metrics(summary) => LfmEvent::Metrics(summarize(summary.metrics.iter().map(|(name, a)| (name.as_str(), a.avg, a.peak)))),
             VoiceEvent::MicLevel { rms, capturing } => LfmEvent::MicLevel { rms, capturing },
+            VoiceEvent::SpeechLevel { rms } => LfmEvent::SpeechLevel { rms },
             VoiceEvent::Heard { .. } | VoiceEvent::TurnCheck { .. } | VoiceEvent::Fallback => return None,
         })
     }
 
     /// Wait for the LFM server, then start the voice session; the outcome goes to `manager::lfm_opened`.
     /// The microphone is claimed first (the wake listener lets go of it); a model still loading is cancelled by [`stop`].
-    pub fn open(handle: AppHandle<State>, stream_id: String) {
-        CANCEL.store(false, Ordering::SeqCst);
+    pub fn open(handle: AppHandle<State>, stream_id: String, generation: u64) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut opens) = OPENS.lock() {
+            for (_, old) in opens.iter() { old.store(true, Ordering::SeqCst); }
+            opens.push((generation, cancel.clone()));
+        }
         std::thread::spawn(move || {
-            let result = start(&handle, &stream_id);
-            handle.update(move |s, _| crate::manager::lfm_opened(s, result));
+            let result = start(&handle, &stream_id, generation, cancel);
+            if let Ok(mut opens) = OPENS.lock() { opens.retain(|(g, _)| *g != generation); }
+            handle.update(move |s, _| crate::manager::lfm_opened_for(s, generation, result));
         });
     }
 
-    fn start(handle: &AppHandle<State>, stream_id: &str) -> Result<(), String> {
+    /// Stop and join any previous run so its forwarder can no longer emit events and its mic is free.
+    fn stop_previous_run() {
+        let previous = RUN.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(mut run) = previous {
+            run.stopping.store(true, Ordering::SeqCst);
+            run.handle.stop();
+            if let Some(forwarder) = run.forwarder.take() { let _ = forwarder.join(); }
+            drop(run.mic);
+        }
+    }
+
+    fn start(handle: &AppHandle<State>, stream_id: &str, generation: u64, cancel: Arc<AtomicBool>) -> Result<(), String> {
+        stop_previous_run();
         let mic = crate::mic::acquire(crate::mic::MicOwner::ManagerLive)?;
         let started = std::time::Instant::now();
         let pid = loop {
-            if CANCEL.load(Ordering::SeqCst) { return Err("The voice call was ended.".to_owned()); }
+            if cancel.load(Ordering::SeqCst) { return Err("The voice call was ended.".to_owned()); }
             let body = crate::net::blocking("GET", "/api/manager/lfm", None)?;
             match readiness(&body) {
                 Readiness::Ready { pid } => break pid,
@@ -163,14 +192,18 @@ mod native {
             if started.elapsed() >= READY_TIMEOUT { return Err("The voice model took too long to load.".to_owned()); }
             std::thread::sleep(READY_POLL);
         };
-        if CANCEL.load(Ordering::SeqCst) { return Err("The voice call was ended.".to_owned()); }
+        if cancel.load(Ordering::SeqCst) { return Err("The voice call was ended.".to_owned()); }
         let encoded = crate::panes::encode(stream_id);
         let url = crate::net::socket_url(&format!("/api/manager/lfm/voice?stream_id={encoded}"))?;
         let (turn_check_url, headers) = crate::net::media_url(&format!("/api/manager/lfm/turn-check?stream_id={encoded}"))?;
         let session_dir = crate::net::home().join("lfm-voice").join("sessions")
             .join(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()).to_string());
         let config = VoiceConfig { url, turn_check_url, headers, session_dir, server_pid: pid, wav_samples: None, sounds: true, volume: 1.0, barge_grace_ms: 600 };
-        let (voice, events) = VoiceSession::start(config);
+        let (mut voice, events) = VoiceSession::start(config);
+        if cancel.load(Ordering::SeqCst) {
+            voice.stop();
+            return Err("The voice call was ended.".to_owned());
+        }
         let events = Arc::new(Mutex::new(events));
         let stopping = Arc::new(AtomicBool::new(false));
         let summary = Arc::new(Mutex::new(None));
@@ -179,7 +212,12 @@ mod native {
             std::thread::spawn(move || loop {
                 let next = match events.lock() {
                     Ok(rx) => rx.recv_timeout(Duration::from_millis(100)),
-                    Err(_) => return,
+                    Err(_) => {
+                        if !stopping.load(Ordering::SeqCst) {
+                            handle.update(move |s, _| crate::manager::lfm_event_for(s, generation, LfmEvent::Closed));
+                        }
+                        return;
+                    }
                 };
                 match next {
                     Ok(event) => {
@@ -187,18 +225,56 @@ mod native {
                         if stopping.load(Ordering::SeqCst) {
                             if let (LfmEvent::Metrics(line), Ok(mut slot)) = (event, summary.lock()) { *slot = Some(line); }
                         } else {
-                            handle.update(move |s, _| crate::manager::lfm_event(s, event));
+                            handle.update(move |s, _| crate::manager::lfm_event_for(s, generation, event));
                         }
                     }
                     Err(RecvTimeoutError::Timeout) if stopping.load(Ordering::SeqCst) => return,
                     Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        if !stopping.load(Ordering::SeqCst) {
+                            handle.update(move |s, _| crate::manager::lfm_event_for(s, generation, LfmEvent::Closed));
+                        }
+                        return;
+                    }
                 }
             })
         };
-        if let Ok(mut run) = RUN.lock() {
-            *run = Some(Run { handle: voice, events, stopping, summary, forwarder: Some(forwarder), mic });
+        if cancel.load(Ordering::SeqCst) {
+            stopping.store(true, Ordering::SeqCst);
+            voice.stop();
+            let _ = forwarder.join();
+            return Err("The voice call was ended.".to_owned());
         }
+        let mut slot = match RUN.lock() {
+            Ok(slot) => slot,
+            Err(_) => {
+                stopping.store(true, Ordering::SeqCst);
+                voice.stop();
+                let _ = forwarder.join();
+                return Err("The voice session could not be stored.".to_owned());
+            }
+        };
+        if cancel.load(Ordering::SeqCst) {
+            drop(slot);
+            stopping.store(true, Ordering::SeqCst);
+            voice.stop();
+            let _ = forwarder.join();
+            return Err("The voice call was ended.".to_owned());
+        }
+        if slot.as_ref().is_some_and(|r| r.generation > generation) {
+            drop(slot);
+            stopping.store(true, Ordering::SeqCst);
+            voice.stop();
+            let _ = forwarder.join();
+            return Err("The voice call was replaced by a newer session.".to_owned());
+        }
+        if let Some(mut old) = slot.take() {
+            old.stopping.store(true, Ordering::SeqCst);
+            old.handle.stop();
+            if let Some(f) = old.forwarder.take() { let _ = f.join(); }
+            drop(old.mic);
+        }
+        *slot = Some(Run { generation, handle: voice, events, stopping, summary, forwarder: Some(forwarder), mic });
         Ok(())
     }
 
@@ -212,11 +288,15 @@ mod native {
 
     /// End the session. The crate plays its goodbye and saves its metrics (that blocks), so it runs on its own
     /// thread and `manager::lfm_stopped` reports the end with the metrics line. Also cancels a model still loading.
-    pub fn stop(handle: AppHandle<State>) {
-        CANCEL.store(true, Ordering::SeqCst);
-        let run = RUN.lock().ok().and_then(|mut r| r.take());
+    pub fn stop(handle: AppHandle<State>, generation: u64) {
+        if let Ok(opens) = OPENS.lock() {
+            for (g, cancel) in opens.iter() { if *g == generation { cancel.store(true, Ordering::SeqCst); } }
+        }
+        let run = RUN.lock().ok().and_then(|mut r| {
+            if r.as_ref().is_some_and(|x| x.generation == generation) { r.take() } else { None }
+        });
         let Some(mut run) = run else {
-            handle.update(|s, _| crate::manager::lfm_stopped(s, None));
+            handle.update(move |s, _| crate::manager::lfm_stopped_for(s, generation, None));
             return;
         };
         std::thread::spawn(move || {
@@ -230,7 +310,7 @@ mod native {
                 }
             }
             drop(run.mic);
-            handle.update(move |s, _| crate::manager::lfm_stopped(s, line));
+            handle.update(move |s, _| crate::manager::lfm_stopped_for(s, generation, line));
         });
     }
 }
@@ -262,6 +342,7 @@ mod tests {
             (E::Error("x".into()), Some(LfmStatus::Error("x".into()))),
             (E::Text("hi".into()), None),
             (E::MicLevel { rms: 0.1, capturing: true }, None),
+            (E::SpeechLevel { rms: 0.2 }, None),
         ];
         for (event, status) in cases { assert_eq!(LfmStatus::after(&event), status, "{event:?}"); }
     }

@@ -239,6 +239,7 @@ pub fn step_header_wave(s: &mut State, now: f64) {
     );
     let starting = is_starting(s);
     let barge = std::mem::take(&mut s.manager_ui.header.interrupt_request);
+    let user_after_barge = if s.manager_ui.speaking { level_smooth > SPEAK_FLOOR } else { manager::header_speech(s).0 > SPEAK_FLOOR };
     let h = &mut s.manager_ui.header;
     if active {
         h.was_active = true;
@@ -256,7 +257,7 @@ pub fn step_header_wave(s: &mut State, now: f64) {
             // Hold the barge transition before handing over to the microphone.
         } else if h.mode == HeaderMode::Interrupt {
             let handover = if starting { HeaderMode::Starting }
-                else if level_smooth > SPEAK_FLOOR { HeaderMode::UserSpeaking }
+                else if user_after_barge { HeaderMode::UserSpeaking }
                 else { HeaderMode::Listening };
             h.mode = handover; h.mode_at = now; h.prev = None;
         } else if h.mode != mode_now {
