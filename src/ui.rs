@@ -324,10 +324,9 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
             })
             .on_press(|s: &mut State| crate::manager::header_press(s));
         b = if active {
-            b.radius(14.0).fill(t.panel).border(1.0, t.border).hover_fill(t.hover)
-                .child(crate::manager_ui::dot_field(t, s.manager_ui.wave_t, crate::manager::current_wave(s), crate::manager::wave_level(s)))
+            b.child(crate::manager_ui::dot_field(t, s.manager_ui.wave_t, crate::manager::current_wave(s), crate::manager::wave_level(s)))
         } else if wake_on {
-            b.radius(6.0).hover_fill(t.hover).child(crate::manager_ui::idle_dot_field(t))
+            b.child(crate::manager_ui::idle_dot_field(t))
         } else {
             b.size(32.0, 32.0).radius(3.0).hover_fill(t.hover)
                 .child(glyph(&ic::MANAGER, 16.0, t.muted.alpha(0.75)))

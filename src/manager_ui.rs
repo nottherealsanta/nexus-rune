@@ -300,7 +300,7 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
     // The header indicator stays above the scrim (NSH cuts the backdrop around it), so its wave is
     // full strength: a left click ends the call, as on the header control itself.
     let mode = manager::current_wave(s);
-    let indicator = el().key("manager-indicator-overlay").absolute(hole_x, 10.0).w(142.0).h(28.0).radius(14.0)
+    let indicator = el().key("manager-indicator-overlay").absolute(hole_x, 10.0).w(142.0).h(28.0)
         .center().role("button").label(if manager::call_active(s) { "End Manager call".to_owned() } else { "Manager".to_owned() })
         .on_press(|s: &mut State| manager::header_press(s))
         .child(dot_field(t, s.manager_ui.wave_t, mode, manager::wave_level(s)));
