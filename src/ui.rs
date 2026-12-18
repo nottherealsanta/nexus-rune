@@ -302,86 +302,35 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
                 .child(text(word).font(BASE).color(c).help(detail)));
         }
     }
-    // Wake listener toggle: always on native macOS desktop, before Recorder → Notifications →
-    // Manager, then the right sidebar toggle (navigation.header.order).
-    if crate::wake::AVAILABLE && !s.is_phone() {
-        let header = crate::wake::header(s);
-        let label = header.label();
-        let (color, dot) = match header {
-            crate::wake::Header::Off => (t.muted, false),
-            crate::wake::Header::Listening => (t.info, false),
-            crate::wake::Header::Elsewhere => (t.muted, true),
-            crate::wake::Header::Error => (t.error, false),
-        };
-        let mut icon = el().size(16.0, 16.0).child(glyph(&ic::MANAGER, 16.0, color).key("wake-status-icon"));
-        if dot {
-            icon = icon.child(el().key("wake-status-dot").absolute(11.0, 1.0).size(5.0, 5.0).radius(2.5).fill(t.info).a11y_hidden());
-        }
-        let button = el().key("wake-status").size(32.0, 32.0).radius(3.0).center()
-            .role("button").checked(s.wake.settings.enabled())
-            .label(label.clone()).help(label)
-            .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-            .hover_fill(t.hover).child(icon)
-            .on_press(|s: &mut State| crate::wake::set_enabled(s, !s.wake.settings.enabled()));
-        right = right.child(button);
-    }
     let text_button = |key: &'static str, label: String, color: rune::Color, cmd: &'static str| {
         el().key(key).h(28.0).px(8.0).radius(3.0).center().hover_fill(t.hover).role("button").label(label.clone())
             .child(text(label).font(BASE).color(color))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx))
     };
-    let (record, tone) = crate::recorder_ui::header(s, if window_w < 800.0 { crate::recorder_ui::Width::Compact } else { crate::recorder_ui::Width::Wide });
-    let record_color = match tone {
-        crate::recorder_ui::Tone::Error => t.error,
-        crate::recorder_ui::Tone::Warning => t.warning,
-        crate::recorder_ui::Tone::Secondary => t.muted,
-    };
-    // A round mic, not a word button: the red border and glyph carry "recording", and the state
-    // text ("REC 00:12", "Saving audio…") stays beside it so the status remains readable.
-    let active = s.recorder.phase.active();
-    let idle = record == crate::commands::ui_text("recorder.header.idle", &[])
-        || record == crate::commands::ui_text("recorder.title", &[]);
-    let state_text = record.trim_start_matches('●').trim().to_owned();
-    let glyph_color = if active { t.error } else { record_color };
-    let mut record_button = el().key("record").size(28.0, 28.0).radius(14.0).center().role("button")
-        .label(if idle { "Record".to_owned() } else { format!("Recorder, {state_text}") })
-        .help(if idle { "Record".to_owned() } else { state_text.clone() })
-        .border(1.0, if active { t.error } else { t.border })
-        .focusable(true).press_on_return().keyboard_focus_only()
-        .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-        .child(glyph(&ic::MIC, 15.0, glyph_color))
-        .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "recorder.open", tx));
-    record_button = if active { record_button.hover_fill(t.error.alpha(0.12)) } else { record_button.hover_fill(t.hover) };
-    let mut recorder = row().key("recorder").gap(6.0).center_y().child(record_button);
-    if !idle && !state_text.is_empty() {
-        recorder = recorder.child(text(state_text).font(BASE).color(record_color).key("record-state"));
-    }
-    right = right.child(recorder);
     let unread = s.model.unread.len();
     if unread > 0 { right = right.child(text_button("notifications", format!("● {unread}"), t.info, "notifications.open")); }
+    // One Manager control (navigation.header manager_button): left click starts/ends the call with voice,
+    // right click opens its small menu, which also carries the wake-word toggle.
     let manager_on = s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false);
-    if manager_on {
-        let m = &s.manager_ui;
-        let active = m.open || m.call.is_some() || m.voice_connecting || crate::manager::voice_live(s);
-        let stop = crate::manager::voice_live(s) && m.indicator_hover;
-        let mode = crate::manager::current_wave(s);
-        let wave = crate::manager_ui::braille_field(m.wave_t, mode, crate::manager::wave_level(s), 10);
-        let mut b = el().key("manager").h(28.0).min_w(if active { 100.0 } else { 0.0 }).px(8.0).radius(3.0).center().hover_fill(t.hover)
-            .role("button").label(if stop { "Stop Manager voice".to_owned() } else { "Manager".to_owned() })
-            .help("Manager: messages, cards and session")
-            .on_hover_change(|s: &mut State, inside, _: &mut Tx| {
-                if s.manager_ui.indicator_hover != inside { s.manager_ui.indicator_hover = inside; s.model.bump(); }
+    let wake_on = crate::wake::AVAILABLE
+        && matches!(crate::wake::header(s), crate::wake::Header::Listening | crate::wake::Header::Elsewhere);
+    if manager_on || crate::wake::AVAILABLE {
+        let active = crate::manager::call_active(s);
+        let label = if active { "End Manager call".to_owned() } else { "Manager".to_owned() };
+        let mut b = el().key("manager").h(28.0).px(8.0).center()
+            .role("button").label(label.clone()).help(label)
+            .on_secondary_press(|s: &mut State, p: rune::PointerPress, _: &mut Tx| {
+                crate::manager::open_menu(s, Some((p.x, p.y)));
             })
-            .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                if crate::manager::voice_live(s) { crate::manager::toggle_audio(s); }
-                else { crate::commands::run(s, "manager.header", tx); }
-            });
-        b = if stop {
-            b.child(text("Stop").font(BASE_MED).color(t.text).key("manager-indicator-stop"))
-        } else if active {
-            b.child(text(wave).font(MONO).color(crate::manager_ui::wave_color(mode, t)).opacity(crate::manager_ui::wave_brightness(mode)).key("manager-indicator-wave"))
+            .on_press(|s: &mut State| crate::manager::header_press(s));
+        b = if active {
+            b.radius(14.0).fill(t.panel).border(1.0, t.border).hover_fill(t.hover)
+                .child(crate::manager_ui::dot_field(t, s.manager_ui.wave_t, crate::manager::current_wave(s), crate::manager::wave_level(s)))
+        } else if wake_on {
+            b.radius(6.0).hover_fill(t.hover).child(crate::manager_ui::idle_dot_field(t))
         } else {
-            b.child(text("Manager").font(BASE).color(t.muted))
+            b.size(32.0, 32.0).radius(3.0).hover_fill(t.hover)
+                .child(glyph(&ic::MANAGER, 16.0, t.muted.alpha(0.75)))
         };
         right = right.child(b);
     }
@@ -535,6 +484,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
             .child(col().key("foot").w_full().pb(8.0)
                 .children((s.rail_automations > 0).then(|| foot(&ic::REFRESH, "Automations", "automations.open", false, true)))
                 .children((!s.rail_scheduled.is_empty()).then(|| foot(&ic::CLOCK, "Scheduled messages", "scheduled.open", false, true)))
+                .child(foot(&ic::MIC, "Recorder", "recorder.open", false, true))
                 .child(usage_btn)
                 .child(foot(&ic::PLUS, "Add project", "project.add", false, true))
                 .child(foot(&ic::SETTINGS, "Settings", "app.settings", s.centre == app::Centre::Settings, true)));

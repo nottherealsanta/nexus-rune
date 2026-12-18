@@ -243,7 +243,7 @@ fn run_client(name: &str, script: Option<&str>, at: &str) -> Run {
     Run { elements, log }
 }
 
-const OPEN: &str = r#"{"t":1.2,"type":"tap","key":"record"}"#;
+const OPEN: &str = r#"{"t":1.2,"type":"tap","key":"Recorder"}"#;
 
 #[test]
 fn opening_shows_empty_list_without_starting_capture() {
