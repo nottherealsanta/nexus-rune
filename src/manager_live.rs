@@ -203,8 +203,11 @@ mod output_watch {
 mod platform {
     use super::*;
     use super::output_watch::{OutputAction, OutputWatch, MAX_REOPENS, STALL_AFTER};
-    use std::io;
+    use std::fs::{File, OpenOptions};
+    use std::io::{self, BufWriter, Write};
+    use std::path::Path;
     use std::sync::Mutex;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use tungstenite::stream::MaybeTlsStream;
     use tungstenite::{connect, Message, WebSocket};
@@ -248,6 +251,96 @@ mod platform {
         )
     }
 
+    const MAX_LOG_BYTES: usize = 5 * 1024 * 1024;
+
+    /// Appends `[manager-audio]` diagnostics to `$NEXUS10_HOME/logs/rune-audio.log` (0600), rotating
+    /// by truncating over 5 MB. Every IO error is ignored so logging never panics or blocks audio.
+    pub(crate) struct AudioLog {
+        writer: Option<BufWriter<File>>,
+    }
+
+    impl AudioLog {
+        pub(crate) fn open() -> Self {
+            let path = crate::net::home().join("logs").join("rune-audio.log");
+            Self::open_at(&path)
+        }
+
+        pub(crate) fn open_at(path: &Path) -> Self {
+            let file = (|| -> io::Result<File> {
+                if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
+                #[cfg(unix)]
+                let options = {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let mut o = OpenOptions::new();
+                    o.create(true).append(true).mode(0o600);
+                    o
+                };
+                #[cfg(not(unix))]
+                let options = {
+                    let mut o = OpenOptions::new();
+                    o.create(true).append(true);
+                    o
+                };
+                let file = options.open(path)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+                }
+                Ok(file)
+            })();
+            AudioLog { writer: file.ok().map(BufWriter::new) }
+        }
+
+        fn write_line(&mut self, line: &str, flush: bool) {
+            self.write_line_at(SystemTime::now(), line, flush);
+        }
+
+        pub(crate) fn write_line_at(&mut self, now: SystemTime, line: &str, flush: bool) {
+            let Some(writer) = self.writer.as_mut() else { return };
+            let text = format!("{} {}\n", iso_timestamp(now), line);
+            let current = writer.get_ref().metadata().map(|m| m.len() as usize).unwrap_or(0);
+            if current.saturating_add(writer.buffer().len()) > MAX_LOG_BYTES {
+                let _ = writer.flush();
+                let _ = writer.get_mut().set_len(0);
+            }
+            let _ = writer.write_all(text.as_bytes());
+            if flush { let _ = writer.flush(); }
+        }
+    }
+
+    fn iso_timestamp(now: SystemTime) -> String {
+        let since = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let secs = since.as_secs();
+        let millis = since.subsec_millis();
+        let days = (secs / 86_400) as i64;
+        let rem = secs % 86_400;
+        let (y, m, d) = civil_from_days(days);
+        format!(
+            "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+            rem / 3600, (rem % 3600) / 60, rem % 60,
+        )
+    }
+
+    fn civil_from_days(z: i64) -> (i64, i64, i64) {
+        let z = z + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = mp + if mp < 10 { 3 } else { -9 };
+        let y = y + if m <= 2 { 1 } else { 0 };
+        (y, m, d)
+    }
+
+    fn emit(log: &mut AudioLog, line: &str, flush: bool) {
+        eprintln!("{line}");
+        log.write_line(line, flush);
+    }
+
     /// Counters for the `[manager-audio]` line; never holds audio content or URLs.
     struct CallStats {
         packets: u64,
@@ -270,22 +363,44 @@ mod platform {
         }
 
         /// `AudioOutput::flush` returns no error; a flush that leaves the device lost is an error.
-        fn flush(&mut self, out: &rune_media::AudioOutput) {
+        fn flush(&mut self, out: &rune_media::AudioOutput, log: &mut AudioLog) {
             out.flush();
             if let rune_media::AudioOutputState::DeviceLost(why) = out.state() {
                 self.flush_errors += 1;
                 self.last_error = Some(format!("flush: {why}"));
-                eprintln!("[manager-audio] flush failed: state DeviceLost: {why}");
+                emit(log, &format!("[manager-audio] flush failed: state DeviceLost: {why}"), false);
             }
         }
     }
 
     /// Calls `play()` and reports the resulting state.
-    fn play_output(out: &rune_media::AudioOutput) -> rune_media::AudioOutputState {
+    fn play_output(out: &rune_media::AudioOutput, log: &mut AudioLog) -> rune_media::AudioOutputState {
         out.play();
         let state = out.state();
-        eprintln!("[manager-audio] play -> state={state:?}");
+        emit(log, &format!("[manager-audio] play -> state={state:?}"), false);
         state
+    }
+
+    fn log_call_start(log: &mut AudioLog) {
+        emit(log, "[manager-audio] call start url-host-redacted", true);
+    }
+
+    fn log_call_end(log: &mut AudioLog, stats: &CallStats, started: Instant) {
+        emit(
+            log,
+            &format!(
+                "[manager-audio] call end t={:.1}s packets={} bytes={} samples={} accepted_frames={} pushes={} push_errors={} flush_errors={} last_error={}",
+                started.elapsed().as_secs_f32(),
+                stats.packets, stats.bytes, stats.samples, stats.accepted_frames,
+                stats.pushes, stats.push_errors, stats.flush_errors,
+                stats.last_error.as_deref().unwrap_or("-"),
+            ),
+            true,
+        );
+    }
+
+    fn log_output_device(log: &mut AudioLog, _out: &rune_media::AudioOutput) {
+        emit(log, "[manager-audio] output device: unknown", true);
     }
 
     fn run(handle: rune::AppHandle<crate::app::State>, url: String, shared: Shared) {
@@ -295,14 +410,24 @@ mod platform {
                 if stop { crate::manager::live_stopped(s); } else { crate::manager::live_lost(s, why.unwrap_or_else(|| "The voice connection closed.".into())); }
             });
         };
+        let started = Instant::now();
+        let mut log = AudioLog::open();
+        let mut stats = CallStats::new(started);
+        log_call_start(&mut log);
         let (mut ws, _) = match connect(url) {
             Ok(v) => v,
-            Err(e) => return finish(Some(format!("Could not open the call's audio connection: {e}"))),
+            Err(e) => {
+                log_call_end(&mut log, &stats, started);
+                return finish(Some(format!("Could not open the call's audio connection: {e}")));
+            }
         };
         nonblocking(&mut ws);
         let mic = match crate::mic::acquire(crate::mic::MicOwner::ManagerLive) {
             Ok(guard) => guard,
-            Err(e) => return finish(Some(format!("No microphone: {e}"))),
+            Err(e) => {
+                log_call_end(&mut log, &stats, started);
+                return finish(Some(format!("No microphone: {e}")));
+            }
         };
         let (mic_tx, mic_rx) = std::sync::mpsc::channel::<Vec<f32>>();
         let input = rune_media::AudioInputStream::open(
@@ -312,21 +437,26 @@ mod platform {
         );
         let input = match input {
             Ok(v) => v,
-            Err(e) => return finish(Some(format!("No microphone: {e}"))),
+            Err(e) => {
+                log_call_end(&mut log, &stats, started);
+                return finish(Some(format!("No microphone: {e}")));
+            }
         };
         let mut out = match open_call_output() {
             Ok(v) => v,
-            Err(e) => return finish(Some(format!("No audio output: {e}"))),
+            Err(e) => {
+                log_call_end(&mut log, &stats, started);
+                return finish(Some(format!("No audio output: {e}")));
+            }
         };
+        log_output_device(&mut log, &out);
         handle.update(|s: &mut crate::app::State, _: &mut rune::Tx| crate::manager::live_ready(s));
 
         let mut downsample = Downsample::new(input.sample_rate());
         let mut framer = Framer::default();
         let mut speech: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
         let mut was_muted = false;
-        let started = Instant::now();
         let mut watch = OutputWatch::new(started, MAX_REOPENS);
-        let mut stats = CallStats::new(started);
         while !shared.stop.load(Ordering::SeqCst) {
             let muted = shared.muted.load(Ordering::SeqCst);
             if muted != was_muted {
@@ -344,7 +474,7 @@ mod platform {
             }
             if shared.flush.swap(false, Ordering::SeqCst) {
                 speech.clear();
-                stats.flush(&out);
+                stats.flush(&out, &mut log);
                 shared.levels.set_speech(&[]);
             }
             loop {
@@ -359,18 +489,21 @@ mod platform {
                     }
                     Ok(Message::Text(text)) if text_clears_output(text.as_str()) => {
                         speech.clear();
-                        stats.flush(&out);
+                        stats.flush(&out, &mut log);
                         shared.levels.set_speech(&[]);
                     }
                     Ok(Message::Close(_)) | Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Text(_)) | Ok(Message::Frame(_)) => {}
                     Err(tungstenite::Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(_) => return finish(None),
+                    Err(_) => {
+                        log_call_end(&mut log, &stats, started);
+                        return finish(None);
+                    }
                 }
             }
             let now = Instant::now();
             let mut recovery: Option<String> = None;
             for event in out.take_events() {
-                eprintln!("[manager-audio] event {event:?}");
+                emit(&mut log, &format!("[manager-audio] event {event:?}"), true);
                 if let rune_media::AudioEvent::DeviceLost(why) = event {
                     recovery.get_or_insert_with(|| format!("output event DeviceLost: {why}"));
                 }
@@ -384,7 +517,7 @@ mod platform {
                         recovery = Some(format!("output state {:?} with speech queued", out.state()));
                     }
                     rune_media::AudioOutputState::Paused if !speech.is_empty() => {
-                        play_output(&out);
+                        play_output(&out, &mut log);
                     }
                     _ => {}
                 }
@@ -398,7 +531,7 @@ mod platform {
                     // Peek instead of draining: a failed push leaves the chunk queued for retry.
                     let chunk: Vec<f32> = speech.iter().take(n).copied().collect();
                     if replay {
-                        play_output(&out);
+                        play_output(&out, &mut log);
                         replay = false;
                     }
                     match out.push_f32(&chunk) {
@@ -407,7 +540,7 @@ mod platform {
                             stats.accepted_frames += accepted as u64;
                             stats.pushes += 1;
                             watch.accepted(accepted as u64, Instant::now());
-                            if let rune_media::AudioOutputState::DeviceLost(why) = play_output(&out) {
+                            if let rune_media::AudioOutputState::DeviceLost(why) = play_output(&out, &mut log) {
                                 recovery = Some(format!("output state DeviceLost after push: {why}"));
                                 break;
                             }
@@ -435,26 +568,40 @@ mod platform {
                             Ok(fresh) => {
                                 out = fresh;
                                 watch.reopened(Instant::now());
-                                eprintln!("[manager-audio] reopened output: {label}");
+                                emit(&mut log, &format!("[manager-audio] reopened output: {label}"), true);
+                                log_output_device(&mut log, &out);
                             }
                             Err(e) => {
+                                log_call_end(&mut log, &stats, started);
                                 return finish(Some(format!("Could not reopen the call's audio output ({label}): {e}")));
                             }
                         }
                     }
-                    OutputAction::GiveUp(message) => return finish(Some(message)),
+                    OutputAction::GiveUp(message) => {
+                        log_call_end(&mut log, &stats, started);
+                        return finish(Some(message));
+                    }
                 }
             }
             let now = Instant::now();
             if now.saturating_duration_since(stats.last_log) >= Duration::from_secs(1) {
                 stats.last_log = now;
-                eprintln!(
-                    "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} free={}/{} state={:?} accepted_frames={} pushes={} push_errors={} flush_errors={} last_error={}",
-                    now.saturating_duration_since(started).as_secs_f32(),
-                    stats.packets, stats.bytes, stats.samples, speech.len(),
-                    out.free_frames(), out.capacity_frames(), out.state(),
-                    stats.accepted_frames, stats.pushes, stats.push_errors, stats.flush_errors,
-                    stats.last_error.as_deref().unwrap_or("-"),
+                let free = out.free_frames();
+                let capacity = out.capacity_frames();
+                let occupancy = capacity.saturating_sub(free);
+                let consumed = stats.accepted_frames.saturating_sub(occupancy as u64);
+                emit(
+                    &mut log,
+                    &format!(
+                        "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} free={}/{} state={:?} accepted_frames={} occupancy={} consumed_frames={} pushes={} push_errors={} flush_errors={} last_error={}",
+                        now.saturating_duration_since(started).as_secs_f32(),
+                        stats.packets, stats.bytes, stats.samples, speech.len(),
+                        free, capacity, out.state(),
+                        stats.accepted_frames, occupancy, consumed,
+                        stats.pushes, stats.push_errors, stats.flush_errors,
+                        stats.last_error.as_deref().unwrap_or("-"),
+                    ),
+                    true,
                 );
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -462,6 +609,7 @@ mod platform {
         let _ = ws.close(None);
         drop(out);
         drop(mic);
+        log_call_end(&mut log, &stats, started);
         finish(None);
     }
 
@@ -798,6 +946,44 @@ mod tests {
             watch.reopened(t0 + Duration::from_secs(30));
             assert!(!watch.stalled(t0 + Duration::from_millis(31_400), 480, 0));
             assert!(watch.stalled(t0 + Duration::from_millis(31_600), 480, 0));
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    mod audio_log_tests {
+        use super::super::platform::AudioLog;
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        fn temp_path(tag: &str) -> std::path::PathBuf {
+            std::env::temp_dir()
+                .join(format!("rune-audio-log-{}-{tag}", std::process::id()))
+                .join("logs")
+                .join("rune-audio.log")
+        }
+
+        #[test]
+        fn writes_timestamped_lines_and_truncates_over_five_megabytes() {
+            let path = temp_path("writer");
+            let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+            let mut log = AudioLog::open_at(&path);
+            let t = UNIX_EPOCH + Duration::from_millis(1_700_000_000_123);
+            log.write_line_at(t, "[manager-audio] call start url-host-redacted", true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+            let first = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(first, "2023-11-14T22:13:20.123Z [manager-audio] call start url-host-redacted\n");
+
+            let big = format!("[manager-audio] {}", "x".repeat(5 * 1024 * 1024 + 1));
+            log.write_line_at(t, &big, true);
+            assert!(std::fs::metadata(&path).unwrap().len() > 5 * 1024 * 1024);
+            log.write_line_at(t, "[manager-audio] after truncate", true);
+            let after = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(after, "2023-11-14T22:13:20.123Z [manager-audio] after truncate\n");
+            let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
         }
     }
 }
