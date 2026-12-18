@@ -200,9 +200,76 @@ mod output_watch {
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+mod jitter {
+    use super::{Duration, Instant};
+
+    /// Samples to buffer before starting a reply, so real-time packets do not starve the ring.
+    pub(crate) const PREBUFFER: usize = 7200;
+    /// A packet gap this long with speech queued ends a short reply.
+    pub(crate) const GAP_FLUSH_AFTER: Duration = Duration::from_millis(120);
+
+    /// Gates pushes into the output so each reply starts from a buffered ring.
+    pub(crate) struct Jitter {
+        primed: bool,
+        pushed: bool,
+        last_packet: Instant,
+    }
+
+    impl Jitter {
+        pub(crate) fn new(now: Instant) -> Self {
+            Jitter { primed: false, pushed: false, last_packet: now }
+        }
+
+        pub(crate) fn packet_arrived(&mut self, now: Instant) {
+            self.last_packet = now;
+        }
+
+        pub(crate) fn is_primed(&self) -> bool {
+            self.primed
+        }
+
+        /// `Some(flush)` only on the transition to primed; `flush` is true when this output
+        /// already pushed audio (a resume, not a fresh output).
+        pub(crate) fn ready(&mut self, now: Instant, speech_len: usize) -> Option<bool> {
+            if self.primed {
+                return Some(false);
+            }
+            if speech_len == 0 {
+                return None;
+            }
+            let buffered = speech_len >= PREBUFFER;
+            let gap = now.saturating_duration_since(self.last_packet) >= GAP_FLUSH_AFTER;
+            if buffered || gap {
+                self.primed = true;
+                Some(self.pushed)
+            } else {
+                None
+            }
+        }
+
+        pub(crate) fn note_push(&mut self) {
+            self.pushed = true;
+        }
+
+        /// The output drained or underran: wait for the next reply to prebuffer again.
+        pub(crate) fn reset(&mut self) {
+            self.primed = false;
+        }
+
+        /// A reopened output is fresh: unprimed with no push yet.
+        pub(crate) fn reopened(&mut self, now: Instant) {
+            self.primed = false;
+            self.pushed = false;
+            self.last_packet = now;
+        }
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 mod platform {
     use super::*;
     use super::output_watch::{OutputAction, OutputWatch, MAX_REOPENS, STALL_AFTER};
+    use super::jitter::Jitter;
     use std::fs::{File, OpenOptions};
     use std::io::{self, BufWriter, Write};
     use std::path::Path;
@@ -374,10 +441,17 @@ mod platform {
     }
 
     /// Calls `play()` and reports the resulting state.
-    fn play_output(out: &rune_media::AudioOutput, log: &mut AudioLog) -> rune_media::AudioOutputState {
+    fn play_output(
+        out: &rune_media::AudioOutput,
+        log: &mut AudioLog,
+        last_state: &mut Option<rune_media::AudioOutputState>,
+    ) -> rune_media::AudioOutputState {
         out.play();
         let state = out.state();
-        emit(log, &format!("[manager-audio] play -> state={state:?}"), false);
+        if last_state.as_ref() != Some(&state) {
+            emit(log, &format!("[manager-audio] play -> state={state:?}"), false);
+            *last_state = Some(state.clone());
+        }
         state
     }
 
@@ -457,6 +531,8 @@ mod platform {
         let mut speech: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
         let mut was_muted = false;
         let mut watch = OutputWatch::new(started, MAX_REOPENS);
+        let mut jitter = Jitter::new(started);
+        let mut last_play_state: Option<rune_media::AudioOutputState> = None;
         while !shared.stop.load(Ordering::SeqCst) {
             let muted = shared.muted.load(Ordering::SeqCst);
             if muted != was_muted {
@@ -486,6 +562,7 @@ mod platform {
                         stats.samples += samples.len() as u64;
                         shared.levels.set_speech(&samples);
                         speech.extend(samples);
+                        jitter.packet_arrived(Instant::now());
                     }
                     Ok(Message::Text(text)) if text_clears_output(text.as_str()) => {
                         speech.clear();
@@ -504,6 +581,9 @@ mod platform {
             let mut recovery: Option<String> = None;
             for event in out.take_events() {
                 emit(&mut log, &format!("[manager-audio] event {event:?}"), true);
+                if matches!(event, rune_media::AudioEvent::Underrun) {
+                    jitter.reset();
+                }
                 if let rune_media::AudioEvent::DeviceLost(why) = event {
                     recovery.get_or_insert_with(|| format!("output event DeviceLost: {why}"));
                 }
@@ -517,7 +597,7 @@ mod platform {
                         recovery = Some(format!("output state {:?} with speech queued", out.state()));
                     }
                     rune_media::AudioOutputState::Paused if !speech.is_empty() => {
-                        play_output(&out, &mut log);
+                        play_output(&out, &mut log, &mut last_play_state);
                     }
                     _ => {}
                 }
@@ -527,20 +607,42 @@ mod platform {
                 while !speech.is_empty() {
                     let free = out.free_frames();
                     if free == 0 { break; }
+                    if !jitter.is_primed() {
+                        match jitter.ready(now, speech.len()) {
+                            None => break,
+                            Some(flush) => {
+                                emit(
+                                    &mut log,
+                                    &format!(
+                                        "[manager-audio] resume: prebuffered={} flushed={flush}",
+                                        speech.len(),
+                                    ),
+                                    false,
+                                );
+                                if flush {
+                                    stats.flush(&out, &mut log);
+                                    play_output(&out, &mut log, &mut last_play_state);
+                                }
+                            }
+                        }
+                    }
                     let n = speech.len().min(free).min(FRAME);
                     // Peek instead of draining: a failed push leaves the chunk queued for retry.
                     let chunk: Vec<f32> = speech.iter().take(n).copied().collect();
                     if replay {
-                        play_output(&out, &mut log);
+                        play_output(&out, &mut log, &mut last_play_state);
                         replay = false;
                     }
                     match out.push_f32(&chunk) {
                         Ok(accepted) => {
                             speech.drain(..accepted);
+                            jitter.note_push();
                             stats.accepted_frames += accepted as u64;
                             stats.pushes += 1;
                             watch.accepted(accepted as u64, Instant::now());
-                            if let rune_media::AudioOutputState::DeviceLost(why) = play_output(&out, &mut log) {
+                            if let rune_media::AudioOutputState::DeviceLost(why) =
+                                play_output(&out, &mut log, &mut last_play_state)
+                            {
                                 recovery = Some(format!("output state DeviceLost after push: {why}"));
                                 break;
                             }
@@ -553,6 +655,9 @@ mod platform {
                         }
                     }
                 }
+            }
+            if speech.is_empty() && out.free_frames() == out.capacity_frames() {
+                jitter.reset();
             }
             if recovery.is_none() && watch.stalled(Instant::now(), speech.len(), out.free_frames()) {
                 recovery = Some(format!(
@@ -568,6 +673,8 @@ mod platform {
                             Ok(fresh) => {
                                 out = fresh;
                                 watch.reopened(Instant::now());
+                                jitter.reopened(Instant::now());
+                                last_play_state = None;
                                 emit(&mut log, &format!("[manager-audio] reopened output: {label}"), true);
                                 log_output_device(&mut log, &out);
                             }
@@ -946,6 +1053,75 @@ mod tests {
             watch.reopened(t0 + Duration::from_secs(30));
             assert!(!watch.stalled(t0 + Duration::from_millis(31_400), 480, 0));
             assert!(watch.stalled(t0 + Duration::from_millis(31_600), 480, 0));
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    mod jitter_tests {
+        use super::super::jitter::*;
+        use std::time::{Duration, Instant};
+
+        #[test]
+        fn stays_unprimed_below_prebuffer_with_recent_packets() {
+            let t0 = Instant::now();
+            let mut jitter = Jitter::new(t0);
+            jitter.packet_arrived(t0 + Duration::from_millis(10));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(50), 3840), None);
+            jitter.packet_arrived(t0 + Duration::from_millis(60));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(110), PREBUFFER - 1), None);
+            assert!(!jitter.is_primed());
+        }
+
+        #[test]
+        fn primes_at_prebuffer() {
+            let t0 = Instant::now();
+            let mut jitter = Jitter::new(t0);
+            jitter.packet_arrived(t0 + Duration::from_millis(10));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(50), PREBUFFER), Some(false));
+            assert!(jitter.is_primed());
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(60), 480), Some(false));
+        }
+
+        #[test]
+        fn primes_on_packet_gap_with_speech() {
+            let t0 = Instant::now();
+            let mut jitter = Jitter::new(t0);
+            jitter.packet_arrived(t0 + Duration::from_millis(10));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(129), 480), None);
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(130), 480), Some(false));
+            assert!(jitter.is_primed());
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(500), 0), Some(false));
+        }
+
+        #[test]
+        fn re_unprimes_on_drain_or_underrun() {
+            let t0 = Instant::now();
+            let mut jitter = Jitter::new(t0);
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(200), PREBUFFER), Some(false));
+            jitter.note_push();
+            assert!(jitter.is_primed());
+            jitter.reset();
+            assert!(!jitter.is_primed());
+            jitter.packet_arrived(t0 + Duration::from_millis(205));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(210), 480), None);
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(500), PREBUFFER), Some(true));
+        }
+
+        #[test]
+        fn flush_requested_on_resume_not_on_first_prime() {
+            let t0 = Instant::now();
+            let mut jitter = Jitter::new(t0);
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(200), PREBUFFER), Some(false));
+            jitter.note_push();
+            jitter.reset();
+            jitter.packet_arrived(t0 + Duration::from_millis(1000));
+            assert_eq!(jitter.ready(t0 + Duration::from_millis(1100), PREBUFFER), Some(true));
+
+            let mut fresh = Jitter::new(t0);
+            fresh.packet_arrived(t0 + Duration::from_millis(10));
+            fresh.note_push();
+            fresh.reopened(t0 + Duration::from_millis(20));
+            assert_eq!(fresh.ready(t0 + Duration::from_millis(200), PREBUFFER), Some(false));
         }
     }
 
