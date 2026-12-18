@@ -86,7 +86,7 @@ pub const DOT_HEIGHT: f32 = DOT_ROWS as f32 * DOT_SIZE + (DOT_ROWS - 1) as f32 *
 pub const IDLE_OFF_ALPHA: f32 = 0.10;
 pub const IDLE_ON_ALPHA: f32 = 0.22;
 pub const UNLIT_ALPHA: f32 = 0.14;
-pub const SPEAK_FLOOR: f32 = 0.03;
+pub const SPEAK_FLOOR: f32 = 0.05;
 pub const ATTACK_S: f32 = 0.05;
 pub const RELEASE_S: f32 = 0.20;
 pub const CROSSFADE_S: f32 = 0.20;
@@ -112,16 +112,17 @@ pub fn speaker_color(t: &Tokens, mix: f32) -> rune::Color { blue(t).mix(t.violet
 pub fn quiet_alpha(time: f64) -> f32 { 0.78 + 0.14 * ((time as f32) * 1.6).sin() }
 
 /// Per-column amplitude: the smoothed level shaped by a travelling multi-sine envelope.
+/// f64 time keeps the column phase from collapsing at Unix-epoch timestamps.
 pub fn wave_height(time: f64, level: f32, col: usize) -> f32 {
     let lv = level.clamp(0.0, 1.0);
     if lv <= SPEAK_FLOOR { return 0.0; }
-    let t = time as f32;
-    let dx = col as f32 - (DOT_COLS - 1) as f32 / 2.0;
-    let wave = 0.62
-        + 0.22 * (dx * 0.31 - t * 3.1).sin()
-        + 0.18 * (dx * 0.57 + t * 2.3 + 0.8).sin()
-        + 0.12 * (dx * 0.17 - t * 1.4 + 2.1).cos();
-    (lv * wave.clamp(0.08, 1.0)).clamp(0.0, 1.0)
+    let dx = col as f64 - (DOT_COLS - 1) as f64 / 2.0;
+    let wave = 0.55
+        + 0.28 * (dx * 0.42 - time * 3.4).sin()
+        + 0.15 * (dx * 0.85 + time * 2.1 + 0.9).sin()
+        + 0.12 * (dx * 0.23 - time * 5.0 + 2.4).sin();
+    let envelope = wave.clamp(0.10, 1.0) as f32;
+    (lv * envelope).clamp(0.0, 1.0)
 }
 
 /// Brightness of one dot in the speaking waveform (0 = unlit), mirrored around the centre row.
@@ -130,9 +131,9 @@ pub fn dot_brightness(time: f64, level: f32, col: usize, row: usize) -> f32 {
     if h <= 0.0 { return 0.0; }
     let centre = (DOT_ROWS - 1) as f32 / 2.0;
     let d = (row as f32 - centre).abs();
-    if d > h * centre { return 0.0; }
-    let radial = 1.0 - (d / (centre + 0.5)) * 0.55;
-    ((0.45 + 0.55 * h) * radial).clamp(0.15, 1.0)
+    if d > h * (centre + 1.5) { return 0.0; }
+    let radial = 1.0 - (d / (centre + 0.5)) * 0.6;
+    ((0.40 + 0.60 * h) * radial).clamp(0.12, 1.0)
 }
 
 /// One smoothed step toward `target`: fast attack, slow release, snapping once close.
@@ -525,8 +526,27 @@ mod tests {
                 assert!(edge == 0.0 || edge < centre, "row {row} is not brighter than the centre");
             }
         }
-        let heights: Vec<f32> = (0..DOT_COLS).map(|c| wave_height(1.5, 0.8, c)).collect();
-        assert!(heights.windows(2).any(|w| (w[0] - w[1]).abs() > 0.01), "neighbouring columns differ");
+        let spread = |level: f32, time: f64| {
+            let heights: Vec<f32> = (0..DOT_COLS).map(|c| wave_height(time, level, c)).collect();
+            let min = heights.iter().copied().fold(f32::INFINITY, f32::min);
+            let max = heights.iter().copied().fold(0.0_f32, f32::max);
+            (heights, max - min)
+        };
+        for (time, level) in [(1.5, 0.3), (1.5, 0.9), (1_790_000_000.125, 0.9)] {
+            let (heights, span) = spread(level, time);
+            assert!(span > 0.2, "column heights are not all equal at time {time}, level {level}: {heights:?}");
+            assert!(heights.windows(2).any(|w| (w[0] - w[1]).abs() > 0.01), "neighbouring columns differ");
+        }
+        let (heights, _) = spread(0.9, 1.5);
+        let peak = heights.iter().enumerate().max_by(|(_, a), (_, b)| a.total_cmp(b)).map(|(i, _)| i).unwrap();
+        assert!(heights[peak] > 0.75, "a peak reaches the outer rows at level 0.9: {}", heights[peak]);
+        assert!(dot_brightness(1.5, 0.9, peak, 0) > 0.0, "all 7 rows light at a peak");
+        let centre_peak = dot_brightness(1.5, 0.9, peak, DOT_ROWS / 2);
+        let tip_peak = dot_brightness(1.5, 0.9, peak, 0);
+        assert!(tip_peak < centre_peak, "brightness falls off from the centre row: {tip_peak} vs {centre_peak}");
+        for col in 0..DOT_COLS {
+            assert!(dot_brightness(1.5, 0.3, col, DOT_ROWS / 2) > 0.0, "centre row stays lit at a low level");
+        }
         assert!(dot_brightness(1.5, 0.0, DOT_COLS / 2, DOT_ROWS / 2) == 0.0, "silence lights no dot");
     }
 

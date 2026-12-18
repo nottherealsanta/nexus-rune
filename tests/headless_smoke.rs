@@ -2214,7 +2214,13 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
     }
     cmd.env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir);
     if name.starts_with("manager-live") {
-        let mock = if name.contains("speaking") { "speaking" } else if name.contains("mic") { "mic" } else { "1" };
+        let kind = if name.contains("speaking") { Some("speaking") } else if name.contains("mic") { Some("mic") } else { None };
+        let level = if name.contains("-03-") { Some("0.3") } else if name.contains("-09-") { Some("0.9") } else { None };
+        let mock = match (kind, level) {
+            (Some(k), Some(l)) => format!("{k}:{l}"),
+            (Some(k), None) => k.to_owned(),
+            _ => "1".to_owned(),
+        };
         cmd.env("NEXUS_RUNE_LIVE_MOCK", mock);
     }
     if name.starts_with("manager-pipeline") { cmd.env("NEXUS_RUNE_MANAGER_TEST", "1"); }
@@ -4459,6 +4465,47 @@ fn the_header_wave_is_blue_while_the_user_speaks_and_violet_while_the_manager_sp
     let manager = run_client("manager-live-speaking-light", "1440x900", Some("s1"), Some(script), "3.4");
     let dot = el_with_key(&manager, "manager-dot-18-3").expect("a lit dot while the Manager speaks");
     assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with("#6743ae")), "Manager-speaking wave is theme violet: {dot:?}");
+}
+
+#[test]
+fn the_speaking_waveform_columns_vary_in_height_at_low_and_high_levels() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
+    for (theme, dark) in [("dark", true), ("light", false)] {
+        for (kind, hex_dark, hex_light) in [
+            ("mic", "#5c9cf5", "#2459ac"),
+            ("speaking", "#a78bfa", "#6743ae"),
+        ] {
+            let hex = if dark { hex_dark } else { hex_light };
+            for (label, level) in [("03", "0.3"), ("09", "0.9")] {
+                let name = format!("manager-live-{kind}-{label}-state-{theme}");
+                let r = run_client(&name, "1440x900", Some("s1"), Some(script), "3.4");
+                let mut rows_per_col = Vec::new();
+                let mut peak_col = 0;
+                let mut peak_rows = 0;
+                for c in 0..37 {
+                    let mut lit = 0;
+                    for row in 0..7 {
+                        let dot = el_with_key(&r, &format!("manager-dot-{c}-{row}")).expect("dot");
+                        if dot["fill"].as_str().is_some_and(|f| f.starts_with(hex)) { lit += 1; }
+                    }
+                    rows_per_col.push(lit);
+                    if lit > peak_rows { peak_rows = lit; peak_col = c; }
+                }
+                let min = *rows_per_col.iter().min().unwrap();
+                let max = *rows_per_col.iter().max().unwrap();
+                assert!(min >= 1, "{name}: the centre row is lit in every column: {rows_per_col:?}");
+                assert!(max > min, "{name} at level {level}: column heights are not all equal: {rows_per_col:?}");
+                if label == "09" {
+                    assert_eq!(max, 7, "{name}: high level peaks use all 7 rows: {rows_per_col:?}");
+                    let centre = el_with_key(&r, &format!("manager-dot-{peak_col}-3")).unwrap();
+                    let tip = el_with_key(&r, &format!("manager-dot-{peak_col}-0")).unwrap();
+                    assert!(hex_alpha(centre) > hex_alpha(tip), "{name}: brightness falls from centre to tip");
+                } else {
+                    assert!(max < 7, "{name}: low level stays short of the outer rows: {rows_per_col:?}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

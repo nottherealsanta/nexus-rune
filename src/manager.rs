@@ -138,6 +138,8 @@ fn live_levels() -> (f32, f32) {
     match std::env::var("NEXUS_RUNE_LIVE_MOCK").ok().as_deref() {
         Some("mic") => (0.8, 0.0),
         Some("speaking") => (0.0, 0.8),
+        Some(s) if s.starts_with("mic:") => (s[4..].parse().unwrap_or(0.8), 0.0),
+        Some(s) if s.starts_with("speaking:") => (0.0, s[9..].parse().unwrap_or(0.8)),
         _ => crate::manager_live::levels(),
     }
 }
