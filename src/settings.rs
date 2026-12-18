@@ -42,6 +42,7 @@ struct ClientPrefs {
     wake_sensitivity: Option<String>,
     turn_rail: Option<bool>,
     scrollbar: Option<bool>,
+    zoom: Option<f32>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -98,6 +99,7 @@ pub fn restore_prefs(s: &mut State) {
         s.wake.settings.sensitivity = p.wake_sensitivity;
         s.rail_on = p.turn_rail.unwrap_or(s.rail_on);
         s.scrollbar_on = p.scrollbar.unwrap_or(s.scrollbar_on);
+        s.zoom = crate::zoom::normalize(p.zoom.unwrap_or(s.zoom));
     }
     s.saved_prefs = prefs_json(s);
 }
@@ -111,6 +113,7 @@ fn prefs_json(s: &State) -> String {
         wake_nexus: s.wake.settings.nexus, wake_hey_nexus: s.wake.settings.hey_nexus,
         wake_sensitivity: s.wake.settings.sensitivity.clone(),
         turn_rail: Some(s.rail_on), scrollbar: Some(s.scrollbar_on),
+        zoom: Some(s.zoom),
     };
     serde_json::to_string(&p).unwrap_or_default()
 }
@@ -1916,7 +1919,7 @@ mod tests {
             show_archived: Some(true), show_automation_runs: Some(true), all_projects: Some(true),
             option_key: Some(false), notification_sounds: Some(false),
             wake: Some(true), wake_nexus: Some(false), wake_hey_nexus: Some(true), wake_sensitivity: Some("high".into()),
-            turn_rail: Some(false), scrollbar: Some(true),
+            turn_rail: Some(false), scrollbar: Some(true), zoom: Some(1.25),
         };
         assert_eq!(serde_json::from_str::<ClientPrefs>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
         assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());

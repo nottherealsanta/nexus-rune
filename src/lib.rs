@@ -101,6 +101,7 @@ mod option_web;
 mod web_shell;
 pub mod group_motion;
 pub mod ui;
+pub mod zoom;
 
 use rune::{App, AppSpec, Chrome};
 

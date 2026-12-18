@@ -90,6 +90,8 @@ pub struct State {
     pub general: bool,
     pub left_open: bool,
     pub left_tab: LeftTab,
+    /// Whole-UI zoom (`Cx::zoom`), browser-like steps; persisted in client preferences.
+    pub zoom: f32,
     pub composer_focus_pending: bool,
     /// Until this time (`fmt::now`) a launch that opened the new-session view keeps asking for the composer's focus.
     pub launch_focus_until: Option<f64>,
@@ -385,6 +387,7 @@ impl State {
             project: None,
             general: false,
             left_open: true,
+            zoom: 1.0,
             composer_focus_pending: false,
             launch_focus_until: None,
             session_list_focused: false,
@@ -1613,6 +1616,7 @@ pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     if !matches!(ev.key, Key::Modifier { .. }) { option_other(s); }
     if ev.key == Key::Escape && crate::browser_comment::escape(s) { return true; }
+    if crate::commands::zoom_key(s, ev, tx) { return true; }
     if crate::commands::resume_key(s, ev, tx) { return true; }
     if let Some(until) = s.leader_until.take() {
         match crate::commands::leader_action(ev, until - now) {

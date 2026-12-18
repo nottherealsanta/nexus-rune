@@ -107,6 +107,8 @@ pub fn chord_matches(chord: &str, ev: &KeyEvent) -> bool {
         Key::Backspace => "backspace".into(), Key::PageUp => "pageup".into(), Key::PageDown => "pagedown".into(),
         _ => return false,
     };
+    // Shift+= types `+`; the manifest spells the shifted chord as its physical key (`cmd+shift+=`).
+    let name = if name == "+" && *key == "=" { "=".to_owned() } else { name };
     name == *key || (*key == "space" && name == " ")
 }
 
@@ -236,6 +238,7 @@ fn when_ok(when: &[String], mut term: impl FnMut(&str) -> bool) -> bool {
 
 const IMPLEMENTED: &[&str] = &[
     "palette.open", "app.settings", "app.theme", "app.help_keys", "app.reconnect", "app.reload_window",
+    "view.zoom_in", "view.zoom_out", "view.zoom_reset",
     "app.sign_in", "app.sign_out",
     "sidebar.left.toggle", "sidebar.step_back", "sidebar.tab.sessions", "sidebar.tab.files", "sidebar.tab.git", "composer.focus",
     "composer.history_search",
@@ -319,6 +322,9 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         }
         "app.help_keys" => app::toggle_settings(s, Some("keybindings")),
         "app.reconnect" | "app.reload_window" => s.resync.store(true, std::sync::atomic::Ordering::SeqCst),
+        "view.zoom_in" => s.zoom = crate::zoom::step(s.zoom, 1),
+        "view.zoom_out" => s.zoom = crate::zoom::step(s.zoom, -1),
+        "view.zoom_reset" => s.zoom = crate::zoom::reset(),
         "app.start_daemon" => crate::alerts::start_daemon(s),
         "app.restart_core" => crate::alerts::restart_core(s),
         "alert.dismiss" => crate::alerts::dismiss_top(s),
@@ -654,6 +660,17 @@ fn export_url_at(base: &str, id: &str) -> String {
 /// The manifest command bound to a key in one `key_context` (its `nsh` key or aliases).
 pub fn binding_for(context: &str, ev: &KeyEvent) -> Option<&'static Cmd> {
     all().iter().find(|c| c.context == context && c.key.iter().chain(&c.aliases).any(|k| chord_matches(k, ev)))
+}
+
+/// Whole-UI zoom commands act before focus, overlays and fields, so they work everywhere (and the
+/// web bridge consumes the key instead of applying browser zoom).
+pub fn zoom_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(c) = binding_for("global", ev).filter(|c| c.id.starts_with("view.zoom_")) else { return false };
+    if !implemented(&c.id) { return false; }
+    let id = c.id.clone();
+    run(s, &id, tx);
+    tx.instant();
+    true
 }
 
 /// Dispatch a key against one manifest context's `nsh` bindings. Used by overlays whose keys are
@@ -1272,6 +1289,19 @@ mod tests {
         assert_eq!(copy_for(&tool, "copy.tool_output"), "a.txt");
         let code = crate::timeline_menu::Focus::code("fn main() {}".into());
         assert_eq!(copy_for(&code, "copy.code_block"), "fn main() {}");
+    }
+
+    #[test]
+    fn ui_zoom_keys_map_to_the_manifest_commands_and_inspector_zoom_stays_plain() {
+        use rune::{Key, KeyEvent, Mods};
+        let cmd = |c: char, shift: bool| KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, shift, ..Mods::default() } };
+        assert_eq!(binding_for("global", &cmd('=', false)).map(|c| c.id.as_str()), Some("view.zoom_in"));
+        assert_eq!(binding_for("global", &cmd('+', true)).map(|c| c.id.as_str()), Some("view.zoom_in"));
+        assert_eq!(binding_for("global", &cmd('-', false)).map(|c| c.id.as_str()), Some("view.zoom_out"));
+        assert_eq!(binding_for("global", &cmd('0', false)).map(|c| c.id.as_str()), Some("view.zoom_reset"));
+        let plain_eq = KeyEvent { key: Key::Text("=".into()), mods: Mods::default() };
+        assert_eq!(binding_for("inspector", &plain_eq).map(|c| c.id.as_str()), Some("inspector.zoom_in"));
+        assert!(binding_for("global", &plain_eq).is_none(), "plain = stays for the inspector");
     }
 
     #[test]

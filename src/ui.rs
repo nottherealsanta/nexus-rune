@@ -61,6 +61,7 @@ const ARG: TextStyle = TextStyle::new(12.0, 400.0).lh(20.0).mono();
 const RAIL_COUNT: TextStyle = TextStyle::new(10.0, 400.0).lh(12.0).mono().features("'tnum' 1");
 
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
+    cx.zoom(s.zoom);
     let system_reduced = cx.system_reduced_motion();
     s.system_reduced_motion.set(system_reduced);
     // Settings › Appearance › Animations (`ui.reduced_motion`) drives the same spring/reveal switches as
