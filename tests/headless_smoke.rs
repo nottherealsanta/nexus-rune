@@ -4204,7 +4204,7 @@ fn the_idle_manager_control_is_the_faint_dot_grid_when_wake_is_off() {
     assert_eq!(header["label"], "Manager");
     assert!(!r.keyed("wake-status"), "the separate wake toggle is gone from the header");
     assert!(r.keyed("manager-dots"), "the dot grid is drawn in every state");
-    let dot = el_with_key(&r, "manager-dot-18-3").expect("the centre dot");
+    let dot = el_with_key(&r, "manager-dot-25-4").expect("the centre dot");
     assert!(hex_alpha(dot) <= 0.12, "wake off is barely visible: {dot:?}");
     assert_no_manager_text(&r);
 }
@@ -4214,7 +4214,7 @@ fn the_idle_manager_control_shows_a_slightly_more_visible_dot_grid_while_wake_li
     let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"dictation"},{"t":3.0,"type":"tap","key":"dictation.wake-switch"},{"t":3.6,"type":"tap","key":"settings-back"}]"#;
     let r = run_client("wake-header-light", "1440x900", Some("s1"), Some(script), "4.4");
     assert!(r.keyed("manager-dots"), "wake listening shows the same dot grid: {:?}", r.texts());
-    let dot = el_with_key(&r, "manager-dot-18-3").expect("the centre dot");
+    let dot = el_with_key(&r, "manager-dot-25-4").expect("the centre dot");
     assert!(hex_alpha(dot) > 0.12 && hex_alpha(dot) < 0.4, "wake on is a little more visible: {dot:?}");
     assert!(!r.keyed("wake-status"), "no separate wake toggle");
     assert!(r.log.iter().any(|l| l == "GET /api/wake/listener"), "listener state was not read: {:?}", r.log);
@@ -4225,7 +4225,7 @@ fn the_idle_manager_control_shows_a_slightly_more_visible_dot_grid_while_wake_li
 fn wake_elsewhere_keeps_the_idle_dot_grid() {
     let r = run_client("wake-elsewhere-light", "1440x900", Some("s1"), None, "2.2");
     assert!(r.keyed("manager-dots"));
-    let dot = el_with_key(&r, "manager-dot-18-3").expect("the centre dot");
+    let dot = el_with_key(&r, "manager-dot-25-4").expect("the centre dot");
     assert!(hex_alpha(dot) > 0.12, "elsewhere is still wake-on: {dot:?}");
 }
 
@@ -4469,7 +4469,7 @@ fn the_manager_header_control_left_click_starts_the_call_without_a_dropdown() {
     assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
     assert!(!r.keyed("manager-dropdown"), "start keeps the dropdown closed");
     assert!(r.keyed("manager-dots"), "the dot grid is always there");
-    let dot = el_with_key(&r, "manager-dot-18-3").expect("the centre dot");
+    let dot = el_with_key(&r, "manager-dot-25-4").expect("the centre dot");
     assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with("#4a4a50")), "the silent live call is dark-theme grey: {dot:?}");
     assert_no_manager_text(&r);
 }
@@ -4478,10 +4478,10 @@ fn the_manager_header_control_left_click_starts_the_call_without_a_dropdown() {
 fn the_header_wave_is_blue_while_the_user_speaks_and_violet_while_the_manager_speaks() {
     let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
     let user = run_client("manager-live-mic-light", "1440x900", Some("s1"), Some(script), "3.4");
-    let dot = el_with_key(&user, "manager-dot-18-3").expect("a lit dot while the user speaks");
+    let dot = el_with_key(&user, "manager-dot-25-4").expect("a lit dot while the user speaks");
     assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with("#2459ac")), "user-speaking wave is theme blue: {dot:?}");
     let manager = run_client("manager-live-speaking-light", "1440x900", Some("s1"), Some(script), "3.4");
-    let dot = el_with_key(&manager, "manager-dot-18-3").expect("a lit dot while the Manager speaks");
+    let dot = el_with_key(&manager, "manager-dot-25-4").expect("a lit dot while the Manager speaks");
     assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with("#6743ae")), "Manager-speaking wave is theme violet: {dot:?}");
 }
 
@@ -4515,7 +4515,7 @@ fn the_speaking_waveform_columns_vary_in_height_at_low_and_high_levels() {
                 assert!(max > min, "{name} at level {level}: column heights are not all equal: {rows_per_col:?}");
                 if label == "09" {
                     assert_eq!(max, 7, "{name}: high level peaks use all 7 rows: {rows_per_col:?}");
-                    let centre = el_with_key(&r, &format!("manager-dot-{peak_col}-3")).unwrap();
+                    let centre = el_with_key(&r, &format!("manager-dot-{peak_col}-4")).unwrap();
                     let tip = el_with_key(&r, &format!("manager-dot-{peak_col}-0")).unwrap();
                     assert!(hex_alpha(centre) > hex_alpha(tip), "{name}: brightness falls from centre to tip");
                 } else {
@@ -4532,7 +4532,7 @@ fn the_duplex_header_wave_is_blue_from_the_microphone_level() {
     for (theme, hex) in [("light", "#2459ac"), ("dark", "#5c9cf5")] {
         let r = run_client(&format!("manager-duplex-mic-{theme}"), "1440x900", Some("s1"), Some(script), "3.4");
         assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
-        let dot = el_with_key(&r, "manager-dot-18-3").expect("a lit dot while the user speaks");
+        let dot = el_with_key(&r, "manager-dot-25-4").expect("a lit dot while the user speaks");
         assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with(hex)), "{theme}: duplex user-speaking wave is theme blue: {dot:?}");
     }
 }
@@ -4548,34 +4548,34 @@ fn the_header_animates_starting_listening_thinking_and_ending() {
 
         let starting = run_client(&format!("manager-starting-state-{theme}"), "1440x900", Some("s1"), Some(tap), "3.4");
         let band = (0..37usize).filter(|c| {
-            let d = el_with_key(&starting, &format!("manager-dot-{c}-3")).unwrap();
+            let d = el_with_key(&starting, &format!("manager-dot-{c}-4")).unwrap();
             hex_alpha(d) > 0.45 && d["fill"].as_str().is_some_and(|f| f.starts_with(grey))
         }).collect::<Vec<_>>();
         assert!(!band.is_empty(), "{theme}: the starting ripple lights columns: {:?}", starting.texts());
         assert!(band.iter().any(|c| c.abs_diff(18) >= 6), "{theme}: the ripple grew out from the centre: {band:?}");
 
         let listening = run_client(&format!("manager-live-listen-state-{theme}"), "1440x900", Some("s1"), Some(tap), "3.4");
-        let centre = el_with_key(&listening, "manager-dot-18-3").unwrap();
-        let edge = el_with_key(&listening, "manager-dot-18-0").unwrap();
+        let centre = el_with_key(&listening, "manager-dot-25-4").unwrap();
+        let edge = el_with_key(&listening, "manager-dot-25-0").unwrap();
         assert!(centre["fill"].as_str().is_some_and(|f| f.starts_with(grey)), "{theme}: listening is grey: {centre:?}");
         assert!(hex_alpha(centre) > hex_alpha(edge), "{theme}: breathing is on the centre row");
         assert!(edge["fill"].as_str().is_some_and(|f| f.starts_with(grey)) && hex_alpha(edge) > 0.3, "{theme}: the grid stays grey: {edge:?}");
 
         let lit = |r: &Run| (0..37).filter(|c| {
-            el_with_key(r, &format!("manager-dot-{c}-3")).unwrap()["fill"].as_str().is_some_and(|f| f.starts_with(violet))
+            el_with_key(r, &format!("manager-dot-{c}-4")).unwrap()["fill"].as_str().is_some_and(|f| f.starts_with(violet))
         }).collect::<Vec<_>>();
         let think_a = run_client(&format!("manager-thinking-a-state-{theme}"), "1440x900", Some("s1"), Some(tap), "3.0");
         let think_b = run_client(&format!("manager-thinking-b-state-{theme}"), "1440x900", Some("s1"), Some(tap), "3.5");
         let (a, b) = (lit(&think_a), lit(&think_b));
         assert!(!a.is_empty() && !b.is_empty(), "{theme}: the thinking line is drawn in violet");
         assert_ne!(a, b, "{theme}: the thinking line moved between moments");
-        let other = el_with_key(&think_a, "manager-dot-18-0").unwrap();
+        let other = el_with_key(&think_a, "manager-dot-25-0").unwrap();
         assert!(other["fill"].as_str().is_some_and(|f| f.starts_with(muted)), "{theme}: unlit thinking dots stay faint grey");
 
         let ending = run_client(&format!("manager-live-ending-mic-state-{theme}"), "1440x900", Some("s1"), Some(ending_script), "2.2");
-        let top = el_with_key(&ending, "manager-dot-18-0").unwrap();
+        let top = el_with_key(&ending, "manager-dot-25-0").unwrap();
         assert!(top["fill"].as_str().is_some_and(|f| f.starts_with(muted)) && hex_alpha(top) <= 0.12, "{theme}: ending collapses the outer rows: {top:?}");
-        let centre = el_with_key(&ending, "manager-dot-18-3").unwrap();
+        let centre = el_with_key(&ending, "manager-dot-25-4").unwrap();
         assert!(centre["fill"].as_str().is_some_and(|f| !f.starts_with(muted)), "{theme}: the centre row is still fading from the speaking colour: {centre:?}");
         assert!(hex_alpha(centre) < 0.8, "{theme}: ending fades out: {centre:?}");
     }
@@ -4602,7 +4602,7 @@ fn the_manager_dot_grid_maps_every_state_in_dark_and_light_with_one_footprint() 
             assert!(manager.get("fill").and_then(|f| f.as_str()).is_none_or(|f| f.starts_with("#00000000")), "{name}: no pill background: {manager:?}");
             assert!(manager.get("borderColor").is_none() || manager["borderColor"].as_str() == Some("#00000000"), "{name}: no pill border: {manager:?}");
             assert!(manager.get("radius").is_none() || manager["radius"].as_f64() == Some(0.0), "{name}: no pill radius: {manager:?}");
-            let dot = el_with_key(&r, "manager-dot-18-3").expect("the centre dot");
+            let dot = el_with_key(&r, "manager-dot-25-4").expect("the centre dot");
             let hex = if dark { dark_hex } else { light_hex };
             if state == "speaking" || state == "mic" {
                 assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with(hex)), "{name}: speaking colour {hex}: {dot:?}");
@@ -4664,7 +4664,7 @@ fn manager_live_shows_the_wave_and_voice_controls() {
     assert!(r.texts().iter().any(|x| x == &"Disconnect"), "the connect button reads Disconnect: {:?}", r.texts());
     assert!(r.texts().iter().any(|x| x == &"Mute"), "the microphone starts unmuted: {:?}", r.texts());
     assert!(r.texts().iter().any(|x| x == &"Voice connected"), "the live state is shown: {:?}", r.texts());
-    assert!(r.keyed("manager-dot-18-3"), "the dot grid is drawn");
+    assert!(r.keyed("manager-dot-25-4"), "the dot grid is drawn");
 }
 
 #[test]

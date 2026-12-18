@@ -76,10 +76,10 @@ pub fn wave_color(mode: manager::WaveMode, t: &Tokens) -> rune::Color {
     }
 }
 
-pub const DOT_COLS: usize = 37;
-pub const DOT_ROWS: usize = 7;
-pub const DOT_SIZE: f32 = 3.0;
-pub const DOT_GAP: f32 = 1.0;
+pub const DOT_COLS: usize = 52;
+pub const DOT_ROWS: usize = 9;
+pub const DOT_SIZE: f32 = 2.0;
+pub const DOT_GAP: f32 = 0.75;
 pub const DOT_WIDTH: f32 = DOT_COLS as f32 * DOT_SIZE + (DOT_COLS - 1) as f32 * DOT_GAP;
 pub const DOT_HEIGHT: f32 = DOT_ROWS as f32 * DOT_SIZE + (DOT_ROWS - 1) as f32 * DOT_GAP;
 
@@ -202,11 +202,35 @@ pub fn lane_height(time: f64, level: f32, col: usize, lane: Lane) -> f32 {
     (lv * envelope).clamp(0.0, 1.0)
 }
 
+/// One lane's brightness (0..1) at a dot: a bright centre band that swells with the voice, plus three
+/// sine ribbons that swing about it, tapering toward both ends like an LED-matrix scope. The user's lane
+/// travels the other way with its own phase.
+pub fn lane_field(time: f64, level: f32, col: usize, row: usize, lane: Lane) -> f32 {
+    let lv = level.clamp(0.0, 1.0);
+    if lv <= SPEAK_FLOOR { return 0.0; }
+    let (dir, ph) = match lane { Lane::Manager => (1.0, 0.0), Lane::User => (-1.0, 1.3) };
+    let half = (DOT_COLS - 1) as f64 / 2.0;
+    let x = col as f64;
+    let u = (x - half) / half;
+    let taper = (1.0 - 0.35 * u * u) as f32;
+    let centre = (DOT_ROWS - 1) as f64 / 2.0;
+    let dr = (row as f64 - centre).abs();
+    let env = (0.55 + 0.45 * (x * 0.31 * dir - time * 2.6 + ph).sin()) as f32;
+    let mut b = if dr < 0.5 { 0.30 + 0.70 * lv * env } else if dr < 1.5 { 0.7 * lv * env * env * env } else { 0.0 };
+    for (f, sp, p, a) in [(0.29, 3.1, 0.0, 1.0), (0.17, -2.2, 2.1, 0.8), (0.43, 4.0, 4.2, 0.55)] {
+        let y = centre + a * lv as f64 * taper as f64 * 3.6 * (x * f * dir - time * sp + p + ph).sin();
+        let d = row as f64 - y;
+        b = b.max((-(d * d) / 0.6).exp() as f32 * (0.55 + 0.45 * lv));
+    }
+    (b * taper).clamp(0.0, 1.0)
+}
+
 /// One dot with both lanes: blue where only the user is lit, violet where only the Manager is, and a blend
 /// weighted by brightness where they overlap.
 pub fn dual_color(t: &Tokens, time: f64, user: f32, mgr: f32, col: usize, row: usize) -> rune::Color {
-    let bu = height_brightness(lane_height(time, user, col, Lane::User), row);
-    let bm = height_brightness(lane_height(time, mgr, col, Lane::Manager), row);
+    let lit = |b: f32| if b < 0.15 { 0.0 } else { 0.2 + 0.8 * b };
+    let bu = lit(lane_field(time, user, col, row, Lane::User));
+    let bm = lit(lane_field(time, mgr, col, row, Lane::Manager));
     match (bu > 0.0, bm > 0.0) {
         (false, false) => t.muted.alpha(UNLIT_ALPHA),
         (true, false) => blue(t).alpha(bu),
@@ -392,6 +416,11 @@ fn ending_color(snap: HeaderSnapshot, progress: f32, time: f64, reduced: bool, t
     src.mix_premul(idle, progress.clamp(0.0, 1.0))
 }
 
+/// The LED-matrix pill the dots sit in.
+fn pill(grid: El, t: &Tokens) -> El {
+    el().key("manager-pill").px(5.0).py(1.0).center().radius(14.0).fill(t.canvas).border(1.0, t.border).child(grid)
+}
+
 fn dot_grid(fill: impl Fn(usize, usize) -> rune::Color) -> El {
     let mut grid = row().key("manager-dots").gap(DOT_GAP).center_y();
     for c in 0..DOT_COLS {
@@ -421,10 +450,10 @@ pub fn header_dot_field(s: &State, t: &Tokens, dark: bool, wake_on: bool) -> El 
     if !reduced && let Some(prev) = h.prev {
         let progress = (((time - h.prev_at) / TRANSITION_S).clamp(0.0, 1.0)) as f32;
         if progress < 1.0 {
-            return dot_grid(|c, r| snapshot_color(prev, time, reduced, t, dark, c, r).mix_premul(current(c, r), progress));
+            return pill(dot_grid(|c, r| snapshot_color(prev, time, reduced, t, dark, c, r).mix_premul(current(c, r), progress)), t);
         }
     }
-    dot_grid(current)
+    pill(dot_grid(current), t)
 }
 
 fn action(label: impl Into<String>, key: impl Into<String>, t: &Tokens) -> El {
@@ -777,12 +806,12 @@ mod tests {
     #[test]
     fn starting_ripple_grows_and_thinking_line_moves_and_ending_collapses() {
         let t = crate::theme::tokens(false);
-        let start_left = mode_color(HeaderMode::Starting, 10.1, 10.0, false, t, false, 18, 3, 0.0, 0.0);
-        let start_mid = mode_color(HeaderMode::Starting, 10.4, 10.0, false, t, false, 26, 3, 0.0, 0.0);
+        let start_left = mode_color(HeaderMode::Starting, 10.1, 10.0, false, t, false, 28, 4, 0.0, 0.0);
+        let start_mid = mode_color(HeaderMode::Starting, 10.4, 10.0, false, t, false, 35, 4, 0.0, 0.0);
         assert_ne!(start_left, start_mid, "the ripple moves outward from the centre");
         let unlit = t.muted.alpha(UNLIT_ALPHA);
         let lit = |time: f64| (0..DOT_COLS)
-            .filter(|c| mode_color(HeaderMode::Thinking, time, 11.0, false, t, false, *c, 3, 0.0, 0.0) != unlit)
+            .filter(|c| mode_color(HeaderMode::Thinking, time, 11.0, false, t, false, *c, DOT_ROWS / 2, 0.0, 0.0) != unlit)
             .collect::<Vec<_>>();
         let a = lit(11.3);
         let b = lit(11.7);
@@ -790,9 +819,9 @@ mod tests {
         assert_ne!(a, b, "the thinking line sweeps across");
         assert_ne!(lit(12.1), lit(12.8), "and sweeps back");
         let snap = HeaderSnapshot { mode: HeaderMode::UserSpeaking, user: 0.8, mgr: 0.0, at: 10.0 };
-        let early = ending_color(snap, 0.0, 10.0, false, t, false, 18, 3, false);
-        let mid = ending_color(snap, 0.5, 10.0, false, t, false, 18, 3, false);
-        let late = ending_color(snap, 0.95, 10.0, false, t, false, 18, 3, false);
+        let early = ending_color(snap, 0.0, 10.0, false, t, false, 25, 4, false);
+        let mid = ending_color(snap, 0.5, 10.0, false, t, false, 25, 4, false);
+        let late = ending_color(snap, 0.95, 10.0, false, t, false, 25, 4, false);
         let idle = t.muted.alpha(idle_alpha(false));
         assert_ne!(early, mid);
         assert_ne!(mid, late);
@@ -855,13 +884,13 @@ mod tests {
     fn interrupt_sends_a_blue_burst_outward() {
         let t = crate::theme::tokens(false);
         let at = 5.0;
-        let dot = |time: f64, col: usize| mode_color(HeaderMode::Interrupt, time, at, false, t, false, col, 3, 0.0, 0.0);
+        let dot = |time: f64, col: usize| mode_color(HeaderMode::Interrupt, time, at, false, t, false, col, 4, 0.0, 0.0);
         let unlit = t.muted.alpha(UNLIT_ALPHA);
-        let centre_start = dot(at + 0.01, 18);
-        let centre_end = dot(at + 0.34, 18);
+        let centre_start = dot(at + 0.01, 25);
+        let centre_end = dot(at + 0.34, 25);
         assert_ne!(centre_start, centre_end, "the centre burst fades");
-        let edge_early = dot(at + 0.05, 36);
-        let edge_late = dot(at + 0.30, 36);
+        let edge_early = dot(at + 0.05, 51);
+        let edge_late = dot(at + 0.30, 51);
         assert_ne!(edge_early, edge_late, "the blue burst reaches the edges");
         assert_ne!(edge_late, unlit, "the edge lights as the ring arrives");
         let blue = blue(t);
@@ -932,9 +961,9 @@ mod tests {
     fn the_dot_grid_has_a_fixed_footprint_that_fits_the_header() {
         assert!((7..=9).contains(&DOT_ROWS));
         assert!((120.0..=160.0).contains(&DOT_WIDTH), "width {}", DOT_WIDTH);
-        const { assert!(DOT_HEIGHT <= 28.0) };
-        assert_eq!(DOT_SIZE, 3.0);
-        assert!((1.0..=2.0).contains(&DOT_GAP));
+        const { assert!(DOT_HEIGHT <= 26.0) };
+        assert_eq!(DOT_SIZE, 2.0);
+        assert!((0.5..=2.0).contains(&DOT_GAP));
     }
 
     #[test]
