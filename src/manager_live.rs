@@ -7,6 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub const RATE: u32 = 24_000;
 /// One 20 ms frame at 24 kHz.
@@ -118,12 +119,92 @@ pub fn levels() -> (f32, f32) { platform::levels() }
 /// Core's text control frame: the model interrupted, so queued playback is dropped.
 pub fn text_clears_output(text: &str) -> bool { text.trim() == "clear" }
 
+/// Pure recovery logic for the call's audio output, kept free of rune-media so it can be tested.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+mod output_watch {
+    use super::{Duration, Instant};
+
+    /// How long the output may accept nothing while speech is queued before it is reopened.
+    pub(crate) const STALL_AFTER: Duration = Duration::from_millis(1500);
+    /// An empty speech queue this long can leave the device starved; play again on the next push.
+    pub(crate) const IDLE_REPLAY_AFTER: Duration = Duration::from_millis(1000);
+    /// Reopen attempts allowed within one call before the call reports a visible audio error.
+    pub(crate) const MAX_REOPENS: u32 = 5;
+
+    /// What the call loop should do about the output's health.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) enum OutputAction {
+        /// Reopen budget is spent: finish the call with this visible error.
+        GiveUp(String),
+        /// Drop and reopen the output; carries the reason for the log line.
+        Reopen(String),
+    }
+
+    /// Tracks push progress, stalls and the reopen budget for one call's output.
+    pub(crate) struct OutputWatch {
+        max_reopens: u32,
+        reopens: u32,
+        last_progress: Instant,
+        empty_since: Option<Instant>,
+    }
+
+    impl OutputWatch {
+        pub(crate) fn new(now: Instant, max_reopens: u32) -> Self {
+            OutputWatch { max_reopens, reopens: 0, last_progress: now, empty_since: Some(now) }
+        }
+
+        /// Record frames the output accepted; progress resets the stall clock.
+        pub(crate) fn accepted(&mut self, frames: u64, now: Instant) {
+            if frames > 0 { self.last_progress = now; }
+        }
+
+        /// Note the speech queue's length; returns true when a queue that was empty for longer
+        /// than `IDLE_REPLAY_AFTER` received new work, so the caller calls `play()` again.
+        pub(crate) fn note_speech(&mut self, now: Instant, speech_len: usize) -> bool {
+            if speech_len == 0 {
+                if self.empty_since.is_none() { self.empty_since = Some(now); }
+                return false;
+            }
+            match self.empty_since.take() {
+                Some(since) if now.saturating_duration_since(since) > IDLE_REPLAY_AFTER => true,
+                _ => false,
+            }
+        }
+
+        /// A stall is no accepted progress for `STALL_AFTER` while speech is queued and the ring
+        /// has no free frames.
+        pub(crate) fn stalled(&self, now: Instant, speech_len: usize, free_frames: usize) -> bool {
+            speech_len > 0
+                && free_frames == 0
+                && now.saturating_duration_since(self.last_progress) > STALL_AFTER
+        }
+
+        /// Spend one reopen attempt for `reason`, or give up once the budget is spent.
+        pub(crate) fn recover(&mut self, now: Instant, reason: &str) -> OutputAction {
+            if self.reopens >= self.max_reopens {
+                return OutputAction::GiveUp(format!(
+                    "The call's audio output stopped playing ({reason}) after {} reopen attempts.",
+                    self.reopens
+                ));
+            }
+            self.reopens += 1;
+            self.last_progress = now;
+            OutputAction::Reopen(format!("{reason} (reopen {}/{})", self.reopens, self.max_reopens))
+        }
+
+        /// Reset the progress clock after a fresh output was opened.
+        pub(crate) fn reopened(&mut self, now: Instant) {
+            self.last_progress = now;
+        }
+    }
+}
+
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 mod platform {
     use super::*;
+    use super::output_watch::{OutputAction, OutputWatch, MAX_REOPENS, STALL_AFTER};
     use std::io;
     use std::sync::Mutex;
-    use std::time::Duration;
 
     use tungstenite::stream::MaybeTlsStream;
     use tungstenite::{connect, Message, WebSocket};
@@ -160,6 +241,53 @@ mod platform {
         std::thread::spawn(move || run(handle, url, slot));
     }
 
+    fn open_call_output() -> Result<rune_media::AudioOutput, rune_media::AudioOutputError> {
+        rune_media::AudioOutput::open(
+            rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, RATE, 1)
+                .buffer_duration(Duration::from_millis(500)),
+        )
+    }
+
+    /// Counters for the `[manager-audio]` line; never holds audio content or URLs.
+    struct CallStats {
+        packets: u64,
+        bytes: u64,
+        samples: u64,
+        accepted_frames: u64,
+        pushes: u64,
+        push_errors: u64,
+        flush_errors: u64,
+        last_error: Option<String>,
+        last_log: Instant,
+    }
+
+    impl CallStats {
+        fn new(now: Instant) -> Self {
+            CallStats {
+                packets: 0, bytes: 0, samples: 0, accepted_frames: 0, pushes: 0,
+                push_errors: 0, flush_errors: 0, last_error: None, last_log: now,
+            }
+        }
+
+        /// `AudioOutput::flush` returns no error; a flush that leaves the device lost is an error.
+        fn flush(&mut self, out: &rune_media::AudioOutput) {
+            out.flush();
+            if let rune_media::AudioOutputState::DeviceLost(why) = out.state() {
+                self.flush_errors += 1;
+                self.last_error = Some(format!("flush: {why}"));
+                eprintln!("[manager-audio] flush failed: state DeviceLost: {why}");
+            }
+        }
+    }
+
+    /// Calls `play()` and reports the resulting state.
+    fn play_output(out: &rune_media::AudioOutput) -> rune_media::AudioOutputState {
+        out.play();
+        let state = out.state();
+        eprintln!("[manager-audio] play -> state={state:?}");
+        state
+    }
+
     fn run(handle: rune::AppHandle<crate::app::State>, url: String, shared: Shared) {
         let finish = |why: Option<String>| {
             let stop = shared.stop.load(Ordering::SeqCst);
@@ -186,10 +314,7 @@ mod platform {
             Ok(v) => v,
             Err(e) => return finish(Some(format!("No microphone: {e}"))),
         };
-        let out = match rune_media::AudioOutput::open(
-            rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, RATE, 1)
-                .buffer_duration(Duration::from_millis(500)),
-        ) {
+        let mut out = match open_call_output() {
             Ok(v) => v,
             Err(e) => return finish(Some(format!("No audio output: {e}"))),
         };
@@ -199,6 +324,9 @@ mod platform {
         let mut framer = Framer::default();
         let mut speech: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
         let mut was_muted = false;
+        let started = Instant::now();
+        let mut watch = OutputWatch::new(started, MAX_REOPENS);
+        let mut stats = CallStats::new(started);
         while !shared.stop.load(Ordering::SeqCst) {
             let muted = shared.muted.load(Ordering::SeqCst);
             if muted != was_muted {
@@ -216,19 +344,22 @@ mod platform {
             }
             if shared.flush.swap(false, Ordering::SeqCst) {
                 speech.clear();
-                let _ = out.flush();
+                stats.flush(&out);
                 shared.levels.set_speech(&[]);
             }
             loop {
                 match ws.read() {
                     Ok(Message::Binary(bytes)) => {
+                        stats.packets += 1;
+                        stats.bytes += bytes.len() as u64;
                         let samples = from_pcm16(&bytes);
+                        stats.samples += samples.len() as u64;
                         shared.levels.set_speech(&samples);
                         speech.extend(samples);
                     }
                     Ok(Message::Text(text)) if text_clears_output(text.as_str()) => {
                         speech.clear();
-                        let _ = out.flush();
+                        stats.flush(&out);
                         shared.levels.set_speech(&[]);
                     }
                     Ok(Message::Close(_)) | Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Text(_)) | Ok(Message::Frame(_)) => {}
@@ -236,11 +367,95 @@ mod platform {
                     Err(_) => return finish(None),
                 }
             }
-            while !speech.is_empty() && out.free_frames() > 0 {
-                let n = speech.len().min(out.free_frames()).min(FRAME);
-                let chunk: Vec<f32> = speech.drain(..n).collect();
-                if out.push_f32(&chunk).is_err() { break; }
-                out.play();
+            let now = Instant::now();
+            let mut recovery: Option<String> = None;
+            for event in out.take_events() {
+                eprintln!("[manager-audio] event {event:?}");
+                if let rune_media::AudioEvent::DeviceLost(why) = event {
+                    recovery.get_or_insert_with(|| format!("output event DeviceLost: {why}"));
+                }
+            }
+            if recovery.is_none() {
+                match out.state() {
+                    rune_media::AudioOutputState::DeviceLost(why) => {
+                        recovery = Some(format!("output state DeviceLost: {why}"));
+                    }
+                    rune_media::AudioOutputState::Ended | rune_media::AudioOutputState::Draining if !speech.is_empty() => {
+                        recovery = Some(format!("output state {:?} with speech queued", out.state()));
+                    }
+                    rune_media::AudioOutputState::Paused if !speech.is_empty() => {
+                        play_output(&out);
+                    }
+                    _ => {}
+                }
+            }
+            let mut replay = watch.note_speech(now, speech.len());
+            if recovery.is_none() {
+                while !speech.is_empty() {
+                    let free = out.free_frames();
+                    if free == 0 { break; }
+                    let n = speech.len().min(free).min(FRAME);
+                    // Peek instead of draining: a failed push leaves the chunk queued for retry.
+                    let chunk: Vec<f32> = speech.iter().take(n).copied().collect();
+                    if replay {
+                        play_output(&out);
+                        replay = false;
+                    }
+                    match out.push_f32(&chunk) {
+                        Ok(accepted) => {
+                            speech.drain(..accepted);
+                            stats.accepted_frames += accepted as u64;
+                            stats.pushes += 1;
+                            watch.accepted(accepted as u64, Instant::now());
+                            if let rune_media::AudioOutputState::DeviceLost(why) = play_output(&out) {
+                                recovery = Some(format!("output state DeviceLost after push: {why}"));
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            stats.push_errors += 1;
+                            stats.last_error = Some(format!("push: {e}"));
+                            recovery = Some(format!("push failed: {e}"));
+                            break;
+                        }
+                    }
+                }
+            }
+            if recovery.is_none() && watch.stalled(Instant::now(), speech.len(), out.free_frames()) {
+                recovery = Some(format!(
+                    "no accepted progress for {} ms with {} frames queued and ring full",
+                    STALL_AFTER.as_millis(), speech.len(),
+                ));
+            }
+            if let Some(reason) = recovery {
+                match watch.recover(Instant::now(), &reason) {
+                    OutputAction::Reopen(label) => {
+                        drop(out);
+                        match open_call_output() {
+                            Ok(fresh) => {
+                                out = fresh;
+                                watch.reopened(Instant::now());
+                                eprintln!("[manager-audio] reopened output: {label}");
+                            }
+                            Err(e) => {
+                                return finish(Some(format!("Could not reopen the call's audio output ({label}): {e}")));
+                            }
+                        }
+                    }
+                    OutputAction::GiveUp(message) => return finish(Some(message)),
+                }
+            }
+            let now = Instant::now();
+            if now.saturating_duration_since(stats.last_log) >= Duration::from_secs(1) {
+                stats.last_log = now;
+                eprintln!(
+                    "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} free={}/{} state={:?} accepted_frames={} pushes={} push_errors={} flush_errors={} last_error={}",
+                    now.saturating_duration_since(started).as_secs_f32(),
+                    stats.packets, stats.bytes, stats.samples, speech.len(),
+                    out.free_frames(), out.capacity_frames(), out.state(),
+                    stats.accepted_frames, stats.pushes, stats.push_errors, stats.flush_errors,
+                    stats.last_error.as_deref().unwrap_or("-"),
+                );
             }
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -522,5 +737,67 @@ mod tests {
         assert!(text_clears_output(" clear\n"));
         assert!(!text_clears_output("mute"));
         assert!(!text_clears_output(""));
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    mod output_watch_tests {
+        use super::super::output_watch::*;
+        use std::time::{Duration, Instant};
+
+        #[test]
+        fn idle_gap_requests_replay_only_after_a_second_empty() {
+            let t0 = Instant::now();
+            let mut watch = OutputWatch::new(t0, MAX_REOPENS);
+            // First speech after the initial silence replays.
+            assert!(watch.note_speech(t0 + Duration::from_millis(1200), 480));
+            // Speech stayed queued across a long stretch: no replay.
+            assert!(!watch.note_speech(t0 + Duration::from_millis(2500), 480));
+            // Queue empties, then refills after more than a second: replay.
+            assert!(!watch.note_speech(t0 + Duration::from_millis(2600), 0));
+            assert!(watch.note_speech(t0 + Duration::from_millis(3700), 480));
+            assert!(!watch.note_speech(t0 + Duration::from_millis(3710), 480));
+            // A short empty gap does not replay.
+            assert!(!watch.note_speech(t0 + Duration::from_millis(3720), 0));
+            assert!(!watch.note_speech(t0 + Duration::from_millis(4100), 480));
+        }
+
+        #[test]
+        fn stall_needs_full_ring_queued_speech_and_no_progress() {
+            let t0 = Instant::now();
+            let mut watch = OutputWatch::new(t0, MAX_REOPENS);
+            assert!(!watch.stalled(t0 + Duration::from_millis(1500), 480, 0));
+            assert!(watch.stalled(t0 + Duration::from_millis(1501), 480, 0));
+            assert!(!watch.stalled(t0 + Duration::from_millis(5000), 480, 1));
+            assert!(!watch.stalled(t0 + Duration::from_millis(5000), 0, 0));
+            watch.accepted(480, t0 + Duration::from_millis(5000));
+            assert!(!watch.stalled(t0 + Duration::from_millis(6000), 480, 0));
+            assert!(watch.stalled(t0 + Duration::from_millis(6600), 480, 0));
+        }
+
+        #[test]
+        fn reopen_budget_gives_up_after_five_attempts() {
+            let t0 = Instant::now();
+            let mut watch = OutputWatch::new(t0, MAX_REOPENS);
+            for attempt in 1..=MAX_REOPENS {
+                match watch.recover(t0, "push failed") {
+                    OutputAction::Reopen(label) => assert!(label.contains(&format!("reopen {attempt}/5"))),
+                    other => panic!("expected reopen, got {other:?}"),
+                }
+            }
+            assert!(matches!(
+                watch.recover(t0, "push failed"),
+                OutputAction::GiveUp(msg) if msg.contains("5 reopen attempts")
+            ));
+        }
+
+        #[test]
+        fn reopened_output_gets_a_fresh_stall_window() {
+            let t0 = Instant::now();
+            let mut watch = OutputWatch::new(t0, MAX_REOPENS);
+            let _ = watch.recover(t0 + Duration::from_secs(3), "no progress");
+            watch.reopened(t0 + Duration::from_secs(30));
+            assert!(!watch.stalled(t0 + Duration::from_millis(31_400), 480, 0));
+            assert!(watch.stalled(t0 + Duration::from_millis(31_600), 480, 0));
+        }
     }
 }
