@@ -313,25 +313,29 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
     // right click opens its small menu, which also carries the wake-word toggle.
     let manager_on = s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false);
     let wake_on = crate::manager_ui::wake_on(s);
+    let mut centre: Option<El> = None;
     if manager_on || crate::wake::AVAILABLE {
         let active = crate::manager::call_active(s);
         let label = if active { "End Manager call".to_owned() } else { "Manager".to_owned() };
-        let b = el().key("manager").h(28.0).px(4.0).center()
+        let dots_w = crate::manager_ui::DOT_WIDTH + 8.0;
+        let b = el().key("manager").absolute(((window_w - dots_w) / 2.0).max(0.0), 0.0).w(dots_w).h(TOP_H).center()
             .role("button").label(label.clone()).help(label)
             .on_secondary_press(|s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                 crate::manager::open_menu(s, Some((p.x, p.y)));
             })
             .on_press(|s: &mut State| crate::manager::header_press(s))
             .child(crate::manager_ui::header_dot_field(s, t, dark, wake_on));
-        right = right.child(b);
+        centre = Some(b);
     }
     right = right.child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, s.right_open, t).key("right")
         .on_press(|s: &mut State| app::set_details_open(s, !s.right_open)));
-    row().w_full().h(TOP_H).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border).window_drag()
+    let mut bar = row().w_full().h(TOP_H).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border).window_drag()
         .pl(if inset > 0.0 { inset + 8.0 } else { 0.0 })
         .child(left.key("left"))
         .child(el().grow(1.0).key("gap"))
-        .child(right.key("actions"))
+        .child(right.key("actions"));
+    if let Some(b) = centre { bar = bar.child(b); }
+    bar
 }
 
 // ------------------------------------------------------------------------------------- project rail

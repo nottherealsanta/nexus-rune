@@ -416,9 +416,11 @@ fn ending_color(snap: HeaderSnapshot, progress: f32, time: f64, reduced: bool, t
     src.mix_premul(idle, progress.clamp(0.0, 1.0))
 }
 
-/// The LED-matrix pill the dots sit in.
-fn pill(grid: El, t: &Tokens) -> El {
-    el().key("manager-pill").px(5.0).py(1.0).center().radius(14.0).fill(t.canvas).border(1.0, t.border).child(grid)
+/// How much of a column's brightness survives: full across the middle, fading to nothing at both edges.
+pub fn edge_fade(col: usize) -> f32 {
+    let half = (DOT_COLS - 1) as f32 / 2.0;
+    let u = ((col as f32 - half) / half).abs();
+    (1.0 - u.powi(3)).clamp(0.0, 1.0)
 }
 
 fn dot_grid(fill: impl Fn(usize, usize) -> rune::Color) -> El {
@@ -426,7 +428,7 @@ fn dot_grid(fill: impl Fn(usize, usize) -> rune::Color) -> El {
     for c in 0..DOT_COLS {
         let mut column = col().gap(DOT_GAP).items_center();
         for r in 0..DOT_ROWS {
-            column = column.child(el().key(format!("manager-dot-{c}-{r}")).size(DOT_SIZE, DOT_SIZE).radius(DOT_SIZE / 2.0).fill(fill(c, r)));
+            column = column.child(el().key(format!("manager-dot-{c}-{r}")).size(DOT_SIZE, DOT_SIZE).radius(DOT_SIZE / 2.0).fill({ let mut color = fill(c, r); color.a *= edge_fade(c); color }));
         }
         grid = grid.child(column);
     }
@@ -450,10 +452,10 @@ pub fn header_dot_field(s: &State, t: &Tokens, dark: bool, wake_on: bool) -> El 
     if !reduced && let Some(prev) = h.prev {
         let progress = (((time - h.prev_at) / TRANSITION_S).clamp(0.0, 1.0)) as f32;
         if progress < 1.0 {
-            return pill(dot_grid(|c, r| snapshot_color(prev, time, reduced, t, dark, c, r).mix_premul(current(c, r), progress)), t);
+            return dot_grid(|c, r| snapshot_color(prev, time, reduced, t, dark, c, r).mix_premul(current(c, r), progress));
         }
     }
-    pill(dot_grid(current), t)
+    dot_grid(current)
 }
 
 fn action(label: impl Into<String>, key: impl Into<String>, t: &Tokens) -> El {
