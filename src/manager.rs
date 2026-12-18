@@ -45,9 +45,9 @@ pub struct ManagerUi {
     pub menu_at: Option<(f32, f32)>,
     pub wave_t: f64,
     pub wave_ticking: bool,
-    /// The header waveform's smoothed level and speaker mix (0 = user/blue, 1 = Manager/violet).
-    pub wave_level_smooth: f32,
-    pub wave_speaker_mix: f32,
+    /// The header waveform's two smoothed lanes: the user's microphone (blue) and the Manager's voice (violet).
+    pub wave_user_smooth: f32,
+    pub wave_mgr_smooth: f32,
     pub wave_step_at: f64,
     /// The header control's animated state (mode, transitions and ending).
     pub header: crate::manager_ui::HeaderState,
@@ -62,7 +62,7 @@ impl Default for ManagerUi {
             audio_requested: false, live: false, voice_connecting: false, muted: false, listening: false,
             speaking: false, mode: String::new(), pending_audio: false,
             indicator_hover: false, menu_open: false, menu_at: None, wave_t: 0.0, wave_ticking: false,
-            wave_level_smooth: 0.0, wave_speaker_mix: 0.0, wave_step_at: 0.0,
+            wave_user_smooth: 0.0, wave_mgr_smooth: 0.0, wave_step_at: 0.0,
             header: crate::manager_ui::HeaderState::default(),
         }
     }
@@ -121,16 +121,16 @@ pub fn wave_level(s: &State) -> f32 {
     if current_wave(s) == WaveMode::Speaking { speech } else { mic }
 }
 
-/// The header waveform's raw input: (level, whether the Manager is the speaker), or zero when silent.
-pub fn header_speech(s: &State) -> (f32, bool) {
+/// The header waveform's raw inputs: (user, Manager) levels. Both can be non-zero at once (barge-in).
+pub fn header_levels(s: &State) -> (f32, f32) {
     let m = &s.manager_ui;
     if m.live {
         let (mic, speech) = live_levels();
-        if speech > 0.03 { return (speech, true); }
-        if !m.muted && mic > 0.03 { return (mic, false); }
-        return (0.0, false);
+        let user = if !m.muted && mic > 0.03 { mic } else { 0.0 };
+        let mgr = if speech > 0.03 { speech } else { 0.0 };
+        return (user, mgr);
     }
-    if m.speaking { (0.55, true) } else { (0.0, false) }
+    (0.0, if m.speaking { 0.55 } else { 0.0 })
 }
 
 pub fn enabled(s: &State) -> bool { s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false) }

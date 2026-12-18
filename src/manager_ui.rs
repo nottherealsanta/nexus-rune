@@ -114,7 +114,7 @@ pub enum HeaderMode {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct HeaderSnapshot { pub mode: HeaderMode, pub level: f32, pub mix: f32, pub at: f64 }
+pub struct HeaderSnapshot { pub mode: HeaderMode, pub user: f32, pub mgr: f32, pub at: f64 }
 
 /// The header control's animation bookkeeping: current mode, cross-fade source and ending source.
 #[derive(Clone, Copy, Debug)]
@@ -178,16 +178,41 @@ pub fn quiet_alpha(time: f64) -> f32 { 0.72 + 0.22 * ((time as f32) * 1.6).sin()
 
 /// Per-column amplitude: the smoothed level shaped by a travelling multi-sine envelope.
 /// f64 time keeps the column phase from collapsing at Unix-epoch timestamps.
-pub fn wave_height(time: f64, level: f32, col: usize) -> f32 {
+pub fn wave_height(time: f64, level: f32, col: usize) -> f32 { lane_height(time, level, col, Lane::Manager) }
+
+/// The two voices the header draws at once: the user's blue lane and the Manager's violet lane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane { User, Manager }
+
+/// One lane's column amplitude. The user's lane travels the other way with its own phase, so two overlapping
+/// waves stay distinguishable.
+pub fn lane_height(time: f64, level: f32, col: usize, lane: Lane) -> f32 {
     let lv = level.clamp(0.0, 1.0);
     if lv <= SPEAK_FLOOR { return 0.0; }
-    let dx = col as f64 - (DOT_COLS - 1) as f64 / 2.0;
+    let centre = (DOT_COLS - 1) as f64 / 2.0;
+    let (dx, offset) = match lane {
+        Lane::Manager => (col as f64 - centre, 0.0),
+        Lane::User => (centre - col as f64, 1.7),
+    };
     let wave = 0.55
-        + 0.28 * (dx * 0.42 - time * 3.4).sin()
-        + 0.15 * (dx * 0.85 + time * 2.1 + 0.9).sin()
-        + 0.12 * (dx * 0.23 - time * 5.0 + 2.4).sin();
+        + 0.28 * (dx * 0.42 - time * 3.4 + offset).sin()
+        + 0.15 * (dx * 0.85 + time * 2.1 + 0.9 - offset).sin()
+        + 0.12 * (dx * 0.23 - time * 5.0 + 2.4 + offset).sin();
     let envelope = wave.clamp(0.10, 1.0) as f32;
     (lv * envelope).clamp(0.0, 1.0)
+}
+
+/// One dot with both lanes: blue where only the user is lit, violet where only the Manager is, and a blend
+/// weighted by brightness where they overlap.
+pub fn dual_color(t: &Tokens, time: f64, user: f32, mgr: f32, col: usize, row: usize) -> rune::Color {
+    let bu = height_brightness(lane_height(time, user, col, Lane::User), row);
+    let bm = height_brightness(lane_height(time, mgr, col, Lane::Manager), row);
+    match (bu > 0.0, bm > 0.0) {
+        (false, false) => t.muted.alpha(UNLIT_ALPHA),
+        (true, false) => blue(t).alpha(bu),
+        (false, true) => t.violet.alpha(bm),
+        (true, true) => blue(t).mix(t.violet, bm / (bu + bm)).alpha((bu.max(bm) + 0.4 * bu.min(bm)).min(1.0)),
+    }
 }
 
 /// Brightness of one dot for a column height (0 = unlit), mirrored around the centre row.
@@ -218,27 +243,25 @@ pub fn step_header_wave(s: &mut State, now: f64) {
     s.manager_ui.wave_step_at = now;
     s.manager_ui.wave_t = now;
     let active = manager::call_active(s);
-    let (raw, manager_speaking) = if active { manager::header_speech(s) } else { (0.0, false) };
-    let target = if raw > SPEAK_FLOOR { raw.clamp(0.0, 1.0) } else { 0.0 };
-    let current = s.manager_ui.wave_level_smooth;
-    let tau = if target > current { ATTACK_S } else { RELEASE_S };
-    s.manager_ui.wave_level_smooth = approach(current, target, dt, tau);
-    if target > 0.0 {
-        let mix_target = if manager_speaking { 1.0 } else { 0.0 };
-        s.manager_ui.wave_speaker_mix = approach(s.manager_ui.wave_speaker_mix, mix_target, dt, CROSSFADE_S);
-        s.manager_ui.header.speaker_manager = manager_speaking;
-    }
+    let (raw_user, raw_mgr) = if active { manager::header_levels(s) } else { (0.0, 0.0) };
+    let lane = |raw: f32, current: f32| {
+        let target = if raw > SPEAK_FLOOR { raw.clamp(0.0, 1.0) } else { 0.0 };
+        approach(current, target, dt, if target > current { ATTACK_S } else { RELEASE_S })
+    };
+    s.manager_ui.wave_user_smooth = lane(raw_user, s.manager_ui.wave_user_smooth);
+    s.manager_ui.wave_mgr_smooth = lane(raw_mgr, s.manager_ui.wave_mgr_smooth);
+    let (user, mgr) = (s.manager_ui.wave_user_smooth, s.manager_ui.wave_mgr_smooth);
+    s.manager_ui.header.speaker_manager = mgr > SPEAK_FLOOR;
     let wake = wake_on(s);
     let reduced = reduced_motion(s);
-    let level_smooth = s.manager_ui.wave_level_smooth;
-    let mix = s.manager_ui.wave_speaker_mix;
+    let level_smooth = user.max(mgr);
     let mode_now = select_header_mode(
         active, wake, active && is_starting(s), level_smooth,
         s.manager_ui.header.speaker_manager, s.manager_ui.phase == "thinking",
     );
     let starting = is_starting(s);
     let barge = std::mem::take(&mut s.manager_ui.header.interrupt_request);
-    let user_after_barge = if s.manager_ui.speaking { level_smooth > SPEAK_FLOOR } else { manager::header_speech(s).0 > SPEAK_FLOOR };
+    let user_after_barge = user > SPEAK_FLOOR || raw_user > SPEAK_FLOOR;
     let h = &mut s.manager_ui.header;
     if active {
         h.was_active = true;
@@ -247,8 +270,8 @@ pub fn step_header_wave(s: &mut State, now: f64) {
         } else if barge && !reduced {
             h.interrupt_from = HeaderSnapshot {
                 mode: HeaderMode::ManagerSpeaking,
-                level: if level_smooth > SPEAK_FLOOR { level_smooth } else { 0.55 },
-                mix: 1.0,
+                user,
+                mgr: if mgr > SPEAK_FLOOR { mgr } else { 0.55 },
                 at: h.mode_at,
             };
             h.mode = HeaderMode::Interrupt; h.mode_at = now; h.prev = None;
@@ -261,7 +284,7 @@ pub fn step_header_wave(s: &mut State, now: f64) {
             h.mode = handover; h.mode_at = now; h.prev = None;
         } else if h.mode != mode_now {
             if !matches!(h.mode, HeaderMode::WakeOff | HeaderMode::WakeOn) {
-                h.prev = Some(HeaderSnapshot { mode: h.mode, level: level_smooth, mix, at: h.mode_at });
+                h.prev = Some(HeaderSnapshot { mode: h.mode, user, mgr, at: h.mode_at });
                 h.prev_at = now;
             } else {
                 h.prev = None;
@@ -275,7 +298,7 @@ pub fn step_header_wave(s: &mut State, now: f64) {
             h.mode = if wake { HeaderMode::WakeOn } else { HeaderMode::WakeOff };
             h.mode_at = now; h.prev = None;
         } else {
-            h.ending_from = HeaderSnapshot { mode: h.mode, level: level_smooth, mix, at: h.mode_at };
+            h.ending_from = HeaderSnapshot { mode: h.mode, user, mgr, at: h.mode_at };
             h.mode = HeaderMode::Ending; h.mode_at = now; h.prev = None;
         }
     } else if h.mode == HeaderMode::Ending {
@@ -294,7 +317,7 @@ pub fn wake_on(s: &State) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn mode_color(mode: HeaderMode, time: f64, at: f64, reduced: bool, t: &Tokens, dark: bool, col: usize, row: usize, level: f32, mix: f32) -> rune::Color {
+pub(crate) fn mode_color(mode: HeaderMode, time: f64, at: f64, reduced: bool, t: &Tokens, dark: bool, col: usize, row: usize, user: f32, mgr: f32) -> rune::Color {
     let centre_row = (DOT_ROWS - 1) as f32 / 2.0;
     match mode {
         HeaderMode::WakeOff => t.muted.alpha(idle_alpha(false)),
@@ -319,10 +342,7 @@ pub(crate) fn mode_color(mode: HeaderMode, time: f64, at: f64, reduced: bool, t:
             }
         }
         HeaderMode::UserSpeaking | HeaderMode::ManagerSpeaking => {
-            let color = speaker_color(t, mix);
-            let anim = if reduced { 0.0 } else { time };
-            let b = dot_brightness(anim, level, col, row);
-            if b > 0.0 { color.alpha(b) } else { t.muted.alpha(UNLIT_ALPHA) }
+            dual_color(t, if reduced { 0.0 } else { time }, user, mgr, col, row)
         }
         HeaderMode::Thinking => {
             if row != DOT_ROWS / 2 { return t.muted.alpha(UNLIT_ALPHA); }
@@ -346,12 +366,8 @@ pub(crate) fn mode_color(mode: HeaderMode, time: f64, at: f64, reduced: bool, t:
             let p = if reduced { 0.5_f32 } else { (((time - at) / INTERRUPT_S).clamp(0.0, 1.0)) as f32 };
             let centre_col = (DOT_COLS - 1) as f32 / 2.0;
             let dx = (col as f32 - centre_col).abs();
-            let collapse = (1.0 - p).powf(1.6);
-            let violet = speaker_color(t, mix);
-            let anim = if reduced { 0.0 } else { time };
-            let h = wave_height(anim, level, col) * collapse;
-            let vb = height_brightness(h, row);
-            let base = if vb > 0.0 { violet.alpha(vb) } else { t.muted.alpha(UNLIT_ALPHA) };
+            // Both voices stay live through a barge-in: the Manager's wave is only as quiet as the audio is.
+            let base = dual_color(t, if reduced { 0.0 } else { time }, user, mgr, col, row);
             let reach = p * (centre_col + 3.0);
             let band = (1.0 - (dx - reach).abs() / 2.4).clamp(0.0, 1.0);
             let burst = (band * (1.0 - p * 0.35) * 0.95).clamp(0.0, 1.0);
@@ -362,7 +378,7 @@ pub(crate) fn mode_color(mode: HeaderMode, time: f64, at: f64, reduced: bool, t:
 }
 
 fn snapshot_color(snap: HeaderSnapshot, time: f64, reduced: bool, t: &Tokens, dark: bool, col: usize, row: usize) -> rune::Color {
-    mode_color(snap.mode, time, snap.at, reduced, t, dark, col, row, snap.level, snap.mix)
+    mode_color(snap.mode, time, snap.at, reduced, t, dark, col, row, snap.user, snap.mgr)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -393,17 +409,13 @@ pub fn header_dot_field(s: &State, t: &Tokens, dark: bool, wake_on: bool) -> El 
     let h = &s.manager_ui.header;
     let reduced = reduced_motion(s);
     let time = s.manager_ui.wave_t;
-    let (level, mix) = if h.mode == HeaderMode::Interrupt {
-        (h.interrupt_from.level, h.interrupt_from.mix)
-    } else {
-        (s.manager_ui.wave_level_smooth, s.manager_ui.wave_speaker_mix)
-    };
+    let (user, mgr) = (s.manager_ui.wave_user_smooth, s.manager_ui.wave_mgr_smooth);
     let current = |col: usize, row: usize| {
         if h.mode == HeaderMode::Ending {
             let progress = (((time - h.mode_at) / ENDING_S).clamp(0.0, 1.0)) as f32;
             ending_color(h.ending_from, progress, time, reduced, t, dark, col, row, wake_on)
         } else {
-            mode_color(h.mode, time, h.mode_at, reduced, t, dark, col, row, level, mix)
+            mode_color(h.mode, time, h.mode_at, reduced, t, dark, col, row, user, mgr)
         }
     };
     if !reduced && let Some(prev) = h.prev {
@@ -777,7 +789,7 @@ mod tests {
         assert!(!a.is_empty() && !b.is_empty(), "the thinking line is visible");
         assert_ne!(a, b, "the thinking line sweeps across");
         assert_ne!(lit(12.1), lit(12.8), "and sweeps back");
-        let snap = HeaderSnapshot { mode: HeaderMode::UserSpeaking, level: 0.8, mix: 0.0, at: 10.0 };
+        let snap = HeaderSnapshot { mode: HeaderMode::UserSpeaking, user: 0.8, mgr: 0.0, at: 10.0 };
         let early = ending_color(snap, 0.0, 10.0, false, t, false, 18, 3, false);
         let mid = ending_color(snap, 0.5, 10.0, false, t, false, 18, 3, false);
         let late = ending_color(snap, 0.95, 10.0, false, t, false, 18, 3, false);
@@ -840,10 +852,10 @@ mod tests {
     }
 
     #[test]
-    fn interrupt_collapses_violet_and_sends_a_blue_burst_outward() {
+    fn interrupt_sends_a_blue_burst_outward() {
         let t = crate::theme::tokens(false);
         let at = 5.0;
-        let dot = |time: f64, col: usize| mode_color(HeaderMode::Interrupt, time, at, false, t, false, col, 3, 0.8, 1.0);
+        let dot = |time: f64, col: usize| mode_color(HeaderMode::Interrupt, time, at, false, t, false, col, 3, 0.0, 0.0);
         let unlit = t.muted.alpha(UNLIT_ALPHA);
         let centre_start = dot(at + 0.01, 18);
         let centre_end = dot(at + 0.34, 18);
@@ -856,6 +868,22 @@ mod tests {
         assert!((edge_late.r - blue.r).abs() < (edge_late.r - t.violet.r).abs(), "the burst is blue");
         let reduced = mode_color(HeaderMode::Interrupt, at + 0.05, at, true, t, false, 18, 3, 0.8, 1.0);
         assert_eq!(reduced, mode_color(HeaderMode::Interrupt, at + 0.3, at, true, t, false, 18, 3, 0.8, 1.0));
+    }
+
+    #[test]
+    fn both_voices_draw_at_once_blue_for_the_user_and_violet_for_the_manager() {
+        let t = crate::theme::tokens(false);
+        let colors = |user: f32, mgr: f32| (0..DOT_COLS).flat_map(|c| (0..DOT_ROWS).map(move |r| (c, r)))
+            .map(|(c, r)| dual_color(t, 1.5, user, mgr, c, r)).collect::<Vec<_>>();
+        let unlit = t.muted.alpha(UNLIT_ALPHA);
+        let near = |c: rune::Color, to: rune::Color, from: rune::Color| (c.r - to.r).abs() < (c.r - from.r).abs();
+        assert!(colors(0.8, 0.0).iter().filter(|c| **c != unlit).all(|c| near(*c, blue(t), t.violet)), "the user alone is blue");
+        assert!(colors(0.0, 0.8).iter().filter(|c| **c != unlit).all(|c| near(*c, t.violet, blue(t))), "the Manager alone is violet");
+        let both = colors(0.8, 0.8);
+        let lit = |v: &[rune::Color]| v.iter().filter(|c| **c != unlit).count();
+        assert!(lit(&both) >= lit(&colors(0.8, 0.0)).max(lit(&colors(0.0, 0.8))), "overlap keeps every dot of either wave");
+        assert!(both.iter().any(|c| near(*c, blue(t), t.violet)) && both.iter().any(|c| near(*c, t.violet, blue(t))), "both colours show while they overlap");
+        assert_ne!(lane_height(1.5, 0.8, 5, Lane::User), lane_height(1.5, 0.8, 5, Lane::Manager), "the lanes move independently");
     }
 
     #[test]
