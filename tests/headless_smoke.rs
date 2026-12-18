@@ -4173,30 +4173,36 @@ fn wake_toggle_in_settings_acquires_without_a_focus_event() {
 }
 
 #[test]
-fn the_idle_manager_control_is_a_plain_mark_when_wake_is_off() {
+fn the_idle_manager_control_is_the_faint_dot_grid_when_wake_is_off() {
     let r = run_client("wake-header-off-light", "1440x900", Some("s1"), None, "2.0");
     let header = el_with_key(&r, "manager").expect("the Manager control is missing");
     assert_eq!(header["role"], "button");
     assert_eq!(header["label"], "Manager");
     assert!(!r.keyed("wake-status"), "the separate wake toggle is gone from the header");
-    assert!(!r.keyed("manager-idle-wave"), "wake off shows the plain Manager mark");
-    assert!(!r.keyed("manager-indicator-wave"), "no call wave while idle");
+    assert!(r.keyed("manager-dots"), "the dot grid is drawn in every state");
+    let dot = el_with_key(&r, "manager-dot-18-3").expect("the centre dot");
+    assert!(hex_alpha(dot) <= 0.12, "wake off is barely visible: {dot:?}");
+    assert_no_manager_text(&r);
 }
 
 #[test]
-fn the_idle_manager_control_shows_a_faint_static_wave_while_wake_listens() {
+fn the_idle_manager_control_shows_a_slightly_more_visible_dot_grid_while_wake_listens() {
     let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"dictation"},{"t":3.0,"type":"tap","key":"dictation.wake-switch"},{"t":3.6,"type":"tap","key":"settings-back"}]"#;
     let r = run_client("wake-header-light", "1440x900", Some("s1"), Some(script), "4.4");
-    assert!(r.keyed("manager-idle-wave"), "wake listening shows the static dot wave: {:?}", r.texts());
+    assert!(r.keyed("manager-dots"), "wake listening shows the same dot grid: {:?}", r.texts());
+    let dot = el_with_key(&r, "manager-dot-18-3").expect("the centre dot");
+    assert!(hex_alpha(dot) > 0.12 && hex_alpha(dot) < 0.4, "wake on is a little more visible: {dot:?}");
     assert!(!r.keyed("wake-status"), "no separate wake toggle");
     assert!(r.log.iter().any(|l| l == "GET /api/wake/listener"), "listener state was not read: {:?}", r.log);
     assert!(r.log.iter().any(|l| l == "POST /api/wake/listener"), "the listener lease was not acquired: {:?}", r.log);
 }
 
 #[test]
-fn wake_elsewhere_keeps_the_idle_dot_wave() {
+fn wake_elsewhere_keeps_the_idle_dot_grid() {
     let r = run_client("wake-elsewhere-light", "1440x900", Some("s1"), None, "2.2");
-    assert!(r.keyed("manager-idle-wave"));
+    assert!(r.keyed("manager-dots"));
+    let dot = el_with_key(&r, "manager-dot-18-3").expect("the centre dot");
+    assert!(hex_alpha(dot) > 0.12, "elsewhere is still wake-on: {dot:?}");
 }
 
 #[test]
@@ -4427,29 +4433,74 @@ fn the_manager_header_control_menu_hides_while_closed_and_sits_before_the_right_
     assert!(rect[0].as_f64().unwrap() < right[0], "the Manager control is left of the right sidebar toggle");
     assert!(!r.keyed("manager-menu"));
     assert_eq!(manager["label"], "Manager");
-    assert!(!r.keyed("manager-indicator-wave"));
+    assert!(r.keyed("manager-dots"), "the idle control is the dot grid");
+    assert!(manager.get("fill").and_then(|f| f.as_str()).is_none_or(|f| f.starts_with("#00000000")), "no pill background: {manager:?}");
+    assert!(manager.get("borderColor").is_none() || manager["borderColor"].as_str() == Some("#00000000"), "no pill border: {manager:?}");
 }
 
 #[test]
 fn the_manager_header_control_left_click_starts_the_call_without_a_dropdown() {
-    let script = r#"[{"t":2.0,"type":"tap","key":"manager"}]"#;
+    let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
     let r = run_client("manager-live-start", "1200x800", Some("s1"), Some(script), "3.6");
     assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
     assert!(!r.keyed("manager-dropdown"), "start keeps the dropdown closed");
-    assert!(r.keyed("manager-indicator-wave"), "the header control widens into the wave pill");
-    let dot = el_with_key(&r, "manager-dot-13-2").expect("a lit centre dot");
-    assert!(dot["fill"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case("#5c9cf5"))), "user speaking wave is blue: {dot:?}");
+    assert!(r.keyed("manager-dots"), "the dot grid is always there");
+    let dot = el_with_key(&r, "manager-dot-18-3").expect("the centre dot");
+    assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with("#4a4a50")), "the silent live call is dark-theme grey: {dot:?}");
+    assert_no_manager_text(&r);
 }
 
 #[test]
 fn the_header_wave_is_blue_while_the_user_speaks_and_violet_while_the_manager_speaks() {
     let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
     let user = run_client("manager-live-mic-light", "1440x900", Some("s1"), Some(script), "3.4");
-    let dot = el_with_key(&user, "manager-dot-13-2").expect("a lit dot while the user speaks");
+    let dot = el_with_key(&user, "manager-dot-18-3").expect("a lit dot while the user speaks");
     assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with("#2459ac")), "user-speaking wave is theme blue: {dot:?}");
     let manager = run_client("manager-live-speaking-light", "1440x900", Some("s1"), Some(script), "3.4");
-    let dot = el_with_key(&manager, "manager-dot-13-2").expect("a lit dot while the Manager speaks");
+    let dot = el_with_key(&manager, "manager-dot-18-3").expect("a lit dot while the Manager speaks");
     assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with("#6743ae")), "Manager-speaking wave is theme violet: {dot:?}");
+}
+
+#[test]
+fn the_manager_dot_grid_maps_every_state_in_dark_and_light_with_one_footprint() {
+    let tap = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
+    let states = [
+        ("idle", "#868c93", "#5c636a"),
+        ("quiet", "#4a4a50", "#d4d5d2"),
+        ("mic", "#5c9cf5", "#2459ac"),
+        ("speaking", "#a78bfa", "#6743ae"),
+    ];
+    let mut rects: Vec<[f64; 4]> = Vec::new();
+    for (theme, dark) in [("dark", true), ("light", false)] {
+        for (state, dark_hex, light_hex) in states {
+            let (name, script) = match state {
+                "idle" => (format!("manager-header-idle-state-{theme}"), None),
+                _ => (format!("manager-live-{state}-state-{theme}"), Some(tap)),
+            };
+            let r = run_client(&name, "1440x900", Some("s1"), script, "3.4");
+            let manager = el_with_key(&r, "manager").expect("the Manager control is missing");
+            assert!(manager.get("fill").and_then(|f| f.as_str()).is_none_or(|f| f.starts_with("#00000000")), "{name}: no pill background: {manager:?}");
+            assert!(manager.get("borderColor").is_none() || manager["borderColor"].as_str() == Some("#00000000"), "{name}: no pill border: {manager:?}");
+            assert!(manager.get("radius").is_none() || manager["radius"].as_f64() == Some(0.0), "{name}: no pill radius: {manager:?}");
+            let dot = el_with_key(&r, "manager-dot-18-3").expect("the centre dot");
+            let hex = if dark { dark_hex } else { light_hex };
+            if state == "speaking" || state == "mic" {
+                assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with(hex)), "{name}: speaking colour {hex}: {dot:?}");
+            } else if state == "idle" {
+                assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with(hex)), "{name}: idle grey {hex}: {dot:?}");
+                assert!(hex_alpha(dot) <= 0.12, "{name}: idle dots are barely visible: {dot:?}");
+            } else {
+                assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with(hex)), "{name}: grey {hex}: {dot:?}");
+                assert!(hex_alpha(dot) > 0.3 && hex_alpha(dot) < 1.0, "{name}: quiet dots visible: {dot:?}");
+            }
+            assert_no_manager_text(&r);
+            let mrect = rect(&r, "manager");
+            let first = rects.first().copied().unwrap_or(mrect);
+            assert_eq!(mrect, first, "{name}: footprint changed from {first:?} to {mrect:?}");
+            if rects.is_empty() { rects.push(mrect); }
+            let _ = dark;
+        }
+    }
 }
 
 #[test]
@@ -4533,14 +4584,14 @@ fn a_card_can_be_dismissed_from_the_dropdown() {
 fn manager_live_shows_the_wave_and_voice_controls() {
     let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.4,"type":"secondary-click","key":"manager"},{"t":2.8,"type":"tap","key":"manager-menu-open"},{"t":3.4,"type":"move","x":600,"y":400}]"#;
     let r = run_client("manager-live-dropdown", "1200x800", Some("s1"), Some(script), "4.2");
-    for key in ["manager-indicator-wave", "manager-voice-connect", "manager-voice-mute", "manager-voice-state", "manager-dropdown"] {
+    for key in ["manager-indicator-overlay", "manager-voice-connect", "manager-voice-mute", "manager-voice-state", "manager-dropdown"] {
         assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
     }
     assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
     assert!(r.texts().iter().any(|x| x == &"Disconnect"), "the connect button reads Disconnect: {:?}", r.texts());
     assert!(r.texts().iter().any(|x| x == &"Mute"), "the microphone starts unmuted: {:?}", r.texts());
     assert!(r.texts().iter().any(|x| x == &"Voice connected"), "the live state is shown: {:?}", r.texts());
-    assert!(r.keyed("manager-dot-13-2"), "the dot wave is drawn");
+    assert!(r.keyed("manager-dot-18-3"), "the dot grid is drawn");
 }
 
 #[test]
@@ -4557,7 +4608,7 @@ fn manager_live_keeps_the_header_wave_when_the_dropdown_closes() {
     let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
     let r = run_client("manager-live-wave", "1200x800", Some("s1"), Some(script), "4.2");
     assert!(!r.keyed("manager-dropdown"), "the dropdown stays closed on start");
-    assert!(r.keyed("manager-indicator-wave"), "the header shows the wave while the call is live: {:?}", r.texts());
+    assert!(r.keyed("manager-dots"), "the header keeps the dot grid while the call is live: {:?}", r.texts());
 }
 
 #[test]
@@ -4684,6 +4735,21 @@ fn rect(r: &Run, key: &str) -> [f64; 4] {
 
 fn element<'a>(r: &'a Run, key: &str) -> &'a serde_json::Value {
     r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key)).unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn hex_alpha(e: &serde_json::Value) -> f32 {
+    let c = e["fill"].as_str().unwrap_or("");
+    u8::from_str_radix(c.get(7..9).unwrap_or("00"), 16).unwrap_or(0) as f32 / 255.0
+}
+
+fn assert_no_manager_text(r: &Run) {
+    let manager = el_with_key(r, "manager").expect("the Manager control is missing");
+    let path = format!("{}/", manager["path"].as_str().unwrap_or(""));
+    let texts: Vec<&serde_json::Value> = r.elements.iter()
+        .filter(|e| e["path"].as_str().is_some_and(|p| p.starts_with(&path)) && e.get("text").is_some())
+        .collect();
+    assert!(texts.is_empty(), "the Manager control draws no glyph or label text: {texts:?}");
+    assert!(el_with_key(r, "manager-dots").is_some(), "the control is just the dot grid");
 }
 
 fn inside(r: &[f64; 4], e: &serde_json::Value) -> bool {

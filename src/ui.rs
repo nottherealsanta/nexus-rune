@@ -94,7 +94,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         body = body.child(centre(s, k, t, dark, centre_w, h - TOP_H, w, &mut layer).key("centre"));
         if s.right_open { body = body.child(right_sidebar(s, t).key("right")); }
         col().w_full().h_full().fill(t.canvas)
-            .child(top_bar(s, t, inset, w).key("top"))
+            .child(top_bar(s, t, dark, inset, w).key("top"))
             .child(body)
     };
     crate::panes::switcher(s, k, t, &mut layer);
@@ -245,7 +245,7 @@ fn waiting_elsewhere(m: &crate::model::Model) -> Vec<String> {
     ids
 }
 
-fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
+fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
     let toggle = icon_button(&ic::PANEL_LEFT, "Toggle left sidebar", 32.0, false, t)
         .on_press(|s: &mut State| s.left_open = !s.left_open);
     let mut left = row().center_y().gap(2.0).child(el().w(RAIL_W).center().child(toggle));
@@ -312,25 +312,17 @@ fn top_bar(s: &State, t: &Tokens, inset: f32, window_w: f32) -> El {
     // One Manager control (navigation.header manager_button): left click starts/ends the call with voice,
     // right click opens its small menu, which also carries the wake-word toggle.
     let manager_on = s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false);
-    let wake_on = crate::wake::AVAILABLE
-        && matches!(crate::wake::header(s), crate::wake::Header::Listening | crate::wake::Header::Elsewhere);
+    let wake_on = crate::manager_ui::wake_on(s);
     if manager_on || crate::wake::AVAILABLE {
         let active = crate::manager::call_active(s);
         let label = if active { "End Manager call".to_owned() } else { "Manager".to_owned() };
-        let mut b = el().key("manager").h(28.0).px(8.0).center()
+        let b = el().key("manager").h(28.0).px(4.0).center()
             .role("button").label(label.clone()).help(label)
             .on_secondary_press(|s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                 crate::manager::open_menu(s, Some((p.x, p.y)));
             })
-            .on_press(|s: &mut State| crate::manager::header_press(s));
-        b = if active {
-            b.child(crate::manager_ui::dot_field(t, s.manager_ui.wave_t, crate::manager::current_wave(s), crate::manager::wave_level(s)))
-        } else if wake_on {
-            b.child(crate::manager_ui::idle_dot_field(t))
-        } else {
-            b.size(32.0, 32.0).radius(3.0).hover_fill(t.hover)
-                .child(glyph(&ic::MANAGER, 16.0, t.muted.alpha(0.75)))
-        };
+            .on_press(|s: &mut State| crate::manager::header_press(s))
+            .child(crate::manager_ui::header_dot_field(s, t, dark, wake_on));
         right = right.child(b);
     }
     right = right.child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, s.right_open, t).key("right")

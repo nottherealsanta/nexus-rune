@@ -67,6 +67,10 @@ pub struct ManagerUi {
     pub menu_at: Option<(f32, f32)>,
     pub wave_t: f64,
     pub wave_ticking: bool,
+    /// The header waveform's smoothed level and speaker mix (0 = user/blue, 1 = Manager/violet).
+    pub wave_level_smooth: f32,
+    pub wave_speaker_mix: f32,
+    pub wave_step_at: f64,
     pub lfm: LfmUi,
 }
 
@@ -79,7 +83,8 @@ impl Default for ManagerUi {
             audio_requested: false, live: false, voice_connecting: false, muted: false, listening: false,
             speaking: false, mic: Mic::Off, mic_token: 0, capture: None, sending: false, mode: String::new(),
             speech_q: std::collections::VecDeque::new(), pending_audio: false,
-            indicator_hover: false, menu_open: false, menu_at: None, wave_t: 0.0, wave_ticking: false, lfm: LfmUi::default(),
+            indicator_hover: false, menu_open: false, menu_at: None, wave_t: 0.0, wave_ticking: false,
+            wave_level_smooth: 0.0, wave_speaker_mix: 0.0, wave_step_at: 0.0, lfm: LfmUi::default(),
         }
     }
 }
@@ -121,7 +126,7 @@ pub fn voice_connected(s: &State) -> bool { s.manager_ui.voice_enabled && (s.man
 /// A voice socket is open or opening: GPT-Live or the LFM voice (the header Stop, Mute and the live wave).
 pub fn voice_live(s: &State) -> bool { s.manager_ui.live || s.manager_ui.lfm.active }
 pub fn wave_visible(s: &State) -> bool {
-    s.manager_ui.open || s.manager_ui.call.is_some() || s.manager_ui.voice_connecting
+    s.manager_ui.open || s.manager_ui.call.is_some() || s.manager_ui.voice_connecting || voice_live(s)
         || (s.is_phone() && s.phone.page == crate::phone::Page::Manager)
 }
 pub fn wave_moving(s: &State) -> bool {
@@ -147,6 +152,25 @@ pub fn wave_level(s: &State) -> f32 {
     if !s.manager_ui.live { return 0.5; }
     let (mic, speech) = live_levels();
     if current_wave(s) == WaveMode::Speaking { speech } else { mic }
+}
+
+/// The header waveform's raw input: (level, whether the Manager is the speaker), or zero when silent.
+pub fn header_speech(s: &State) -> (f32, bool) {
+    let m = &s.manager_ui;
+    if m.live {
+        let (mic, speech) = live_levels();
+        if speech > 0.03 { return (speech, true); }
+        if !m.muted && mic > 0.03 { return (mic, false); }
+        return (0.0, false);
+    }
+    if m.lfm.active {
+        return if m.speaking { (0.55, true) } else { (0.0, false) };
+    }
+    if !m.muted && m.listening && let Some(rec) = &m.capture {
+        let level = rec.level();
+        if level > 0.03 { return (level, false); }
+    }
+    if m.speaking { (0.55, true) } else { (0.0, false) }
 }
 
 pub fn enabled(s: &State) -> bool { s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false) }
@@ -801,7 +825,9 @@ pub fn ensure_wave_tick(s: &mut State) {
 }
 
 fn wave_tick(s: &mut State) {
-    s.manager_ui.wave_t = crate::fmt::now();
+    let now = crate::fmt::now();
+    s.manager_ui.wave_t = now;
+    crate::manager_ui::step_header_wave(s, now);
     s.model.bump();
     net::after(&s.handle, 0.033, |s: &mut State, _| {
         if wave_visible(s) { wave_tick(s); } else { s.manager_ui.wave_ticking = false; }
