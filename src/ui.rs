@@ -231,13 +231,6 @@ fn copy_with_feedback(_s: &mut State, tx: &mut Tx, key: String, text: String) {
     });
 }
 
-fn content_copy_key(kind: &str, content: &str) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    content.hash(&mut hasher);
-    format!("{kind}:{:016x}", hasher.finish())
-}
-
 pub(crate) fn dots_full(size: f32, ink: rune::Color) -> El {
     let u = size / 16.0;
     let side = 2.0 * u;
@@ -1151,9 +1144,9 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
                 }
             })
             .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
-            .border_sides([0.0, 0.0, if split_focus { 2.0 } else if active { 1.0 } else { 0.0 }, 0.0],
-                if split_focus { t.accent } else { t.border })
-            .child(row().grow(1.0).min_w(0.0).h_full().px(10.0).gap(6.0).center_y().role("tab").label(title.clone()).focus_selected(active)
+            .border_sides(if split_focus { [2.0, 0.0, 2.0, 0.0] } else if active { [2.0, 0.0, 0.0, 0.0] } else { [0.0; 4] },
+                if split_focus { t.accent } else { t.text })
+            .child(row().grow(1.0).min_w(0.0).h_full().pl(12.0).pr(28.0).gap(8.0).center_y().role("tab").label(title.clone()).focus_selected(active)
                 .child(el().w(14.0).center().child(status))
                 .child(col().grow(1.0).shrink().min_w(0.0).h(24.0).child(title_view.w_full()))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
@@ -1577,7 +1570,7 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
             let copy_button = {
                 let copy_body = copy_text.clone();
                 el().key(format!("user-copy:{copy_key}")).size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover)
-                    .role("button").label(if copied { "Copied" } else { "Copy message" }).help(if copied { "Copied" } else { "Copy message" }).focusable(true).group_opacity(0.0, 1.0)
+                    .role("button").label(if copied { "Copied" } else { "Copy message" }).help(if copied { "Copied" } else { "Copy message" }).focusable(true)
                     .child(if copied { checkmark(t.faint) } else { glyph(&ic::COPY, 12.0, t.faint) })
                     .on_press_tx(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), copy_body.clone()))
             };
@@ -1677,13 +1670,13 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                     crate::timeline_menu::open(s, menu_items.clone(), (p.x, p.y));
                 })
-                .child(row().key(format!("user-band:{key}")).w_full().fill(t.band)
+                .child(row().key(format!("user-band:{key}")).w_full().fill(t.panel)
                     .child(el().w(2.0).self_stretch().fill(t.secondary))
                     .child(row().grow(1.0).min_w(0.0).pl(14.0).pr(16.0).py(10.0).gap(12.0).items_start()
                         .child(content)
                         .child(row().shrink().center_y().child(text(meta.clone()).font(META).color(t.muted).group_opacity(1.0, 0.0).key(format!("user-meta:{key}")))))
                     .child(row().key(format!("user-actions:{key}")).pin(None, Some(6.0), Some(8.0), None)
-                        .gap(2.0).padding(2.0).radius(3.0).fill(t.raised).group_opacity(0.0, 1.0)
+                        .gap(2.0).padding(2.0).radius(3.0).fill(t.raised).group_opacity(if copied { 1.0 } else { 0.0 }, 1.0)
                         .child(copy_button)))
         }
         Row::Pending { key, text: body, inline, images, note } => {
@@ -1751,7 +1744,7 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                     })
             }
         }
-        Row::Text { text: body, live, .. } => {
+        Row::Text { key, text: body, live } => {
             let focus = crate::timeline_menu::Focus::assistant((*body).to_owned());
             let menu = vec![crate::timeline_menu::Item::new("Copy message", crate::timeline_menu::Action::Copy((*body).to_owned()))];
             col().w_full().px(16.0).py(6.0)
@@ -1760,7 +1753,7 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                     crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
                 })
-                .child(assistant_markdown(s, body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
+                .child(assistant_markdown(s, key, body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
         }
         Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
         Row::Activity { key, items, running, waiting, summary, diff, denied, .. } => activity(s, key, items, *running, *waiting, summary, *diff, *denied, window_w, k, t),
@@ -1872,7 +1865,7 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                 let display = if copied { "✓" } else { label };
                 let mut b = el().key(key.to_owned()).h(24.0).px(6.0).center().radius(3.0)
                     .role("button").label(if copied { "Copied" } else { label }).opacity(if enabled { 1.0 } else { 0.5 })
-                    .focusable(true).group_opacity(0.0, 1.0)
+                    .focusable(true).group_opacity(if copied { 1.0 } else { 0.0 }, 1.0)
                     .child(text(display).font(META).color(t.secondary));
                 if label == "Copy" { b = b.w(44.0); } else { b = b.w(58.0); }
                 if enabled { b = b.hover_fill(t.hover).on_press_tx(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), copy.clone())); }
@@ -1916,41 +1909,41 @@ fn footer_shown(text: &str) -> String {
 
 /// An assistant reply as NSH draws it: selectable Markdown whose fenced code blocks carry a
 /// language label and a Copy button (NSH's `CodeFence`).
-pub(crate) fn assistant_markdown(s: &State, body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
+pub(crate) fn assistant_markdown(s: &State, scope: &str, body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
     let tables = crate::markdown_tables::tables(body);
-    if tables.is_empty() { return assistant_markdown_segment(s, body, live, dark, k, t, pictures); }
+    if tables.is_empty() { return assistant_markdown_segment(s, scope, 0, body, live, dark, k, t, pictures); }
     let mut result = col().w_full().selection_group(true);
     let mut at = 0;
     for table in tables {
         if at < table.range.start {
-            result = result.child(assistant_markdown_segment(s, &body[at..table.range.start], false, dark, k, t, pictures).selection_group(false));
+            result = result.child(assistant_markdown_segment(s, scope, at, &body[at..table.range.start], false, dark, k, t, pictures).selection_group(false));
         }
         let source = table.tsv;
-        let feedback_key = content_copy_key("table", &format!("{body}:{}", table.range.start));
+        let feedback_key = format!("table:{scope}:{}", table.range.start);
         let copied = copy_confirmed(s, &feedback_key);
         let feedback_key_for_action = feedback_key.clone();
         let action = row().w_full().h(24.0).justify_end().child(
-            el().key("table-copy").h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover).group_opacity(0.0, 1.0)
+            el().key("table-copy").h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover).group_opacity(if copied { 1.0 } else { 0.0 }, 1.0)
                 .role("button").label(if copied { "Copied" } else { "Copy table" })
                 .child(if copied { checkmark(t.muted) } else { glyph(&ic::COPY, 12.0, t.muted) })
                 .child(text("Copy").font(META).color(t.secondary))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key_for_action.clone(), source.clone())));
         result = result.child(col().w_full().mb(if body[table.range.end..].trim().is_empty() { 0.0 } else { 12.0 }).hover_group().child(action)
-            .child(assistant_markdown_segment(s, &body[table.range.clone()], live && table.range.end == body.len(), dark, k, t, pictures).selection_group(false)));
+            .child(assistant_markdown_segment(s, scope, table.range.start, &body[table.range.clone()], live && table.range.end == body.len(), dark, k, t, pictures).selection_group(false)));
         at = table.range.end;
     }
     if at < body.len() {
-        result = result.child(assistant_markdown_segment(s, &body[at..], live, dark, k, t, pictures).selection_group(false));
+        result = result.child(assistant_markdown_segment(s, scope, at, &body[at..], live, dark, k, t, pictures).selection_group(false));
     }
     result
 }
 
-fn assistant_markdown_segment(s: &State, body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
+fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
     let tt = *t;
     let pictures = pictures.clone();
     let code_index = std::cell::Cell::new(0usize);
     let feedback = s.copy_feedback.clone();
-    let segment = content_copy_key("segment", body);
+    let scope = scope.to_owned();
     crate::theme::flat_diagrams(Markdown::new(body.to_owned()), dark)
         .style(prose(dark).clone())
         .selectable(true)
@@ -1963,7 +1956,7 @@ fn assistant_markdown_segment(s: &State, body: &str, live: bool, dark: bool, k: 
             let source = c.source.to_owned();
             let index = code_index.get();
             code_index.set(index + 1);
-            let copy_id = content_copy_key("code", &format!("{segment}:{index}:{source}"));
+            let copy_id = format!("code:{scope}:{offset}:{index}");
             let copied = feedback.contains_key(&copy_id);
             let feedback_key = copy_id.clone();
             let focus_source = source.clone();
@@ -1974,7 +1967,7 @@ fn assistant_markdown_segment(s: &State, body: &str, live: bool, dark: bool, k: 
             col().w_full().my(4.0).gap(2.0)
                 .child(row().w_full().h(24.0).gap(6.0).center_y()
                     .child(text(language).font(META).color(tt.muted).grow(1.0).truncate().shrink().min_w(0.0))
-                    .child(el().h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(tt.hover)
+                    .child(el().key(format!("code-copy:{copy_id}")).h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(tt.hover).focusable(true)
                         .role("button").label(if copied { "Copied" } else { "Copy code" })
                         .child(if copied { checkmark(tt.muted) } else { glyph(&ic::COPY, 12.0, tt.muted) })
                         .child(text("Copy").font(META).color(tt.secondary))
@@ -3452,7 +3445,7 @@ mod tests {
         let state = State::new(app.handle());
         fn view(s: &State, body: &str, live: bool) -> El {
             let pictures = std::rc::Rc::new(std::collections::HashMap::new());
-            col().w(600.0).child(assistant_markdown(s, body, live, false, crate::theme::kit(false), &crate::theme::tokens(false), &pictures).key("reply"))
+            col().w(600.0).child(assistant_markdown(s, "reply", body, live, false, crate::theme::kit(false), &crate::theme::tokens(false), &pictures).key("reply"))
         }
         let render: fn(&State, &mut rune::Cx<State>) -> El = if live {
             |s, _| view(s, "Before\n\n| Name | Value |\n| --- | --- |\n| partial |", true)
@@ -3764,6 +3757,67 @@ mod tests {
         assert_eq!(clipboard.text().map(|v| v.to_string()).as_deref(), Some("Name\tValue\na|b\tlink"));
     }
 
+    const TWO_CODE_REPLY: &str = "One:\n\n```sh\nls\n```\n\nTwo:\n\n```sh\nls\n```\n";
+
+    fn two_code_runtime() -> rune::Runtime<State> {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let state = State::new(app.handle());
+        rune::Runtime::new(state, |s: &State, _: &mut rune::Cx<State>| {
+            let pictures = std::rc::Rc::new(std::collections::HashMap::new());
+            col().w(600.0).child(assistant_markdown(s, "reply", TWO_CODE_REPLY, false, false, crate::theme::kit(false), &crate::theme::tokens(false), &pictures))
+        }, (800.0, 600.0), rune::Env::new(false, 1.0))
+    }
+
+    fn label_of(rt: &rune::Runtime<State>, key: &str) -> Option<String> {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.label)
+    }
+
+    #[test]
+    fn copy_confirmation_is_per_control_and_restores() {
+        let mut rt = two_code_runtime();
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        rt.frame(0.0);
+        rt.click("code-copy:code:reply:0:0");
+        rt.frame(0.1);
+        assert_eq!(label_of(&rt, "code-copy:code:reply:0:0").as_deref(), Some("Copied"));
+        assert_eq!(label_of(&rt, "code-copy:code:reply:0:1").as_deref(), Some("Copy code"), "an identical block must not confirm");
+        let seq = rt.state.copy_feedback.get("code:reply:0:0").copied().expect("confirmed");
+        assert!(rt.update_if(|s, _| clear_copy_feedback(s, "code:reply:0:0", seq)));
+        rt.frame(0.2);
+        assert_eq!(label_of(&rt, "code-copy:code:reply:0:0").as_deref(), Some("Copy code"));
+    }
+
+    #[test]
+    fn failed_copy_shows_no_confirmation() {
+        let mut rt = two_code_runtime();
+        let clipboard = rune::clipboard::memory();
+        clipboard.fail_writes(Some("denied"));
+        rt.use_clipboard(&clipboard);
+        rt.frame(0.0);
+        rt.click("code-copy:code:reply:0:0");
+        rt.frame(0.1);
+        assert!(rt.state.copy_feedback.is_empty());
+        assert_eq!(label_of(&rt, "code-copy:code:reply:0:0").as_deref(), Some("Copy code"));
+    }
+
+    #[test]
+    fn keyboard_activation_confirms_like_a_pointer_press() {
+        let mut rt = two_code_runtime();
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        rt.frame(0.0);
+        for _ in 0..8 {
+            if rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("code-copy:code:reply:0:1")) { break; }
+            rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() });
+            rt.frame(0.05);
+        }
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
+        rt.frame(0.1);
+        assert_eq!(label_of(&rt, "code-copy:code:reply:0:1").as_deref(), Some("Copied"));
+        assert_eq!(label_of(&rt, "code-copy:code:reply:0:0").as_deref(), Some("Copy code"));
+    }
+
     #[test]
     fn streaming_partial_table_renders() {
         let mut rt = table_runtime(true);
@@ -3822,6 +3876,41 @@ mod tests {
         rt.frame(0.1);
         assert!(keyed(&rt, "tab-close:1:1"), "the hovered tab reveals its close button");
         assert!(!keyed(&rt, "tab-close:1:0"), "the other tab stays bare");
+    }
+
+    #[test]
+    fn long_tab_titles_truncate_without_moving_the_close_control() {
+        fn close_rect(title: &str) -> ([f32; 4], [f32; 4]) {
+            let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+            let mut state = State::new(app.handle());
+            state.layout.focused_mut().tabs = vec![Tab::Diff(title.into(), None)];
+            state.layout.focused_mut().active = Some(0);
+            let mut rt = rune::Runtime::new(state, |s: &State, _: &mut rune::Cx<State>| {
+                tab_strip(s, 1, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new())
+            }, (600.0, 100.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            let tab = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("d::"))).unwrap();
+            rt.pointer_move(tab.rect[0] + 30.0, tab.rect[1] + 10.0);
+            rt.frame(0.1);
+            let close = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tab-close:1:0")).expect("close shown");
+            (tab.rect, close.rect)
+        }
+        let (tab_a, close_a) = close_rect("a.rs");
+        let (tab_b, close_b) = close_rect("a_very_long_file_name_that_cannot_possibly_fit_in_one_tab_header_at_all.rs");
+        assert_eq!(tab_a[2], tab_b[2], "the tab keeps its width");
+        assert_eq!(close_a, close_b, "the close control does not move");
+    }
+
+    #[test]
+    fn the_close_tab_command_closes_the_active_tab_from_the_keyboard() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.layout.focused_mut().tabs = vec![Tab::Diff("one.rs".into(), None), Tab::Diff("two.rs".into(), None)];
+        state.layout.focused_mut().active = Some(1);
+        let mut rt = rune::Runtime::new(state, |_: &State, _: &mut rune::Cx<State>| rune::el(), (600.0, 100.0), rune::Env::new(false, 1.0));
+        rt.update(|s, tx| crate::commands::run(s, "layout.tab_close", tx));
+        assert_eq!(rt.state.layout.focused().tabs.len(), 1);
+        assert!(matches!(&rt.state.layout.focused().tabs[0], Tab::Diff(p, _) if p == "one.rs"));
     }
 
     #[test]

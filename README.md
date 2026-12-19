@@ -42,6 +42,10 @@ the prompt is not sent. The explicit **Unarchive** command shows the same warnin
 
 A provider error is current status, not permanent history: it goes when the session starts another step or message, or while a newer turn runs, even if that turn has no summary yet. Once the session is idle only the latest turn's error shows (as in the TUI); the inspector keeps every failure. Interruptions stay in the timeline.
 
+## Copy confirmation, user messages and tabs
+
+A successful copy (message, turn, table, code block) replaces only the activated control's icon or label with a checkmark (accessible label **Copied**) for 1.5 s and keeps it visible even when the pointer leaves; each control has its own identity, so two identical code blocks never confirm together. A failed clipboard write shows nothing. User messages sit on the neutral panel surface with a rail; the active tab has a 2 px top bar in text colour, and every tab reserves room for its close button, shown on hover (`layout.tab_close` closes the active tab from the keyboard), so titles truncate without moving it.
+
 ## Images in replies
 
 Assistant Markdown images (`![alt](src)`) are drawn scaled to the column width, keeping their aspect ratio. `data:image/...;base64,` sources decode locally; relative, absolute, `~` and `file://` sources are read from Core through the authenticated `GET /api/session/{session_id}/image?src=…` route (up to 64 MiB), cached per session and source. `http(s)://` sources stay as the fallback text, and a source Core cannot provide keeps the broken-image fallback without being fetched again.
