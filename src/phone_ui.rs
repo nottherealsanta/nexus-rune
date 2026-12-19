@@ -966,7 +966,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     if let Some(meter) = meter { controls = controls.child(meter); }
     let controls = controls.child(el().grow(1.0)).child(send);
     // The draft sits as far from the card's top edge as the chips' text sits from its bottom edge.
-    let mut card = col().w_full().px(14.0).pt(16.0).pb(6.0).radius(14.0).fill(t.card).border(1.0, t.border);
+    let mut card = col().w_full().px(crate::compose::composer_text_inset(true)).pt(16.0).pb(6.0).corners(crate::compose::composer_corners(s)).fill(t.card).border(1.0, t.border);
     if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
     card.child(area).child(el().h(4.0)).child(controls)

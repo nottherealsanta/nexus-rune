@@ -4544,7 +4544,7 @@ fn the_header_animates_starting_listening_thinking_and_ending() {
     for (theme, dark) in [("dark", true), ("light", false)] {
         let grey = if dark { "#4a4a50" } else { "#d4d5d2" };
         let muted = if dark { "#868c93" } else { "#5c636a" };
-        let violet = if dark { "#a78bfa" } else { "#6743ae" };
+        let teal = if dark { "#55b9a5" } else { "#126d5d" };
 
         let starting = run_client(&format!("manager-starting-state-{theme}"), "1440x900", Some("s1"), Some(tap), "3.4");
         let band = (0..37usize).filter(|c| {
@@ -4561,14 +4561,19 @@ fn the_header_animates_starting_listening_thinking_and_ending() {
         assert!(hex_alpha(centre) > hex_alpha(edge), "{theme}: breathing is on the centre row");
         assert!(edge["fill"].as_str().is_some_and(|f| f.starts_with(grey)) && hex_alpha(edge) > 0.3, "{theme}: the grid stays grey: {edge:?}");
 
-        let lit = |r: &Run| (0..37).filter(|c| {
-            el_with_key(r, &format!("manager-dot-{c}-4")).unwrap()["fill"].as_str().is_some_and(|f| f.starts_with(violet))
+        let lit = |r: &Run| (0..52).filter(|c| {
+            el_with_key(r, &format!("manager-dot-{c}-4")).unwrap()["fill"].as_str().is_some_and(|f| f.starts_with(teal))
         }).collect::<Vec<_>>();
         let think_a = run_client(&format!("manager-thinking-a-state-{theme}"), "1440x900", Some("s1"), Some(tap), "3.0");
         let think_b = run_client(&format!("manager-thinking-b-state-{theme}"), "1440x900", Some("s1"), Some(tap), "3.5");
         let (a, b) = (lit(&think_a), lit(&think_b));
-        assert!(!a.is_empty() && !b.is_empty(), "{theme}: the thinking line is drawn in violet");
-        assert_ne!(a, b, "{theme}: the thinking line moved between moments");
+        assert!(!a.is_empty() && !b.is_empty(), "{theme}: the thinking pulses are drawn in teal");
+        assert_ne!(a, b, "{theme}: the thinking pulses converge between moments");
+        for cols in [&a, &b] {
+            for &c in cols {
+                assert!(cols.contains(&(51 - c)), "{theme}: thinking pulses are symmetric about the centre: {cols:?}");
+            }
+        }
         let other = el_with_key(&think_a, "manager-dot-25-0").unwrap();
         assert!(other["fill"].as_str().is_some_and(|f| f.starts_with(muted)), "{theme}: unlit thinking dots stay faint grey");
 

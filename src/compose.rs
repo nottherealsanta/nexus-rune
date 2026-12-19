@@ -1751,6 +1751,17 @@ fn select_pending(s: &mut State, tx: &mut Tx, next: Option<String>) {
     s.pending_sel = next;
 }
 
+const PENDING_RADIUS: f32 = 4.0;
+
+pub fn composer_text_inset(phone: bool) -> f32 { if phone { 14.0 } else { 20.0 } }
+
+pub fn composer_corners(s: &State) -> [f32; 4] {
+    let has_pending = s.model.selected().and_then(|sid| s.inputs.by_session.get(sid))
+        .is_some_and(|(items, _)| !items.is_empty());
+    let top = if has_pending { PENDING_RADIUS } else { 14.0 };
+    [top, top, 14.0, 14.0]
+}
+
 pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
     let sid = s.model.selected()?;
     let (items, held) = s.inputs.by_session.get(sid).filter(|(v, _)| !v.is_empty())?;
@@ -1763,7 +1774,10 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
         let k = crate::phone_device::text_scale();
         rune::TextStyle::new((16.0 * k * 2.0).round() / 2.0, 400.0).lh((22.0 * k * 2.0).round() / 2.0)
     } else { BASE };
-    let mut c = col().key("pending").w_full().radius(4.0).border(1.0, t.border).fill(t.panel).px(8.0).py(4.0);
+    let left = if phone { 1.0 } else { 4.0 };
+    let gap = if phone { 1.0 } else { 4.0 };
+    let marker_w = composer_text_inset(phone) - left - gap;
+    let mut c = col().key("pending").w_full().radius(PENDING_RADIUS).border(1.0, t.border).fill(t.panel).pl(left).pr(8.0).py(4.0);
     if *held {
         c = c.child(row().key("held").w_full().justify_end().child(el().key("send-next").h(target).px(if phone { 12.0 } else { 8.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label("Send next")
             .child(text("Send next").font(label_style).color(t.text)).on_press(|s: &mut State| input_action(s, "", "next"))));
@@ -1787,10 +1801,11 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
             else { "enter edit · backspace remove · shift+↑/↓ move" };
             format!("  {actions}")
         } else { String::new() };
-        let mut r = row().key(i.id.clone()).w_full().min_h(row_h).gap(8.0).center_y()
-            .child(text(if queue { "Q" } else { "S" }).font(label_style).color(t.text).w(if phone { 20.0 } else { 16.0 }))
+        let label = row().grow(1.0).shrink().min_w(0.0).gap(gap).center_y()
+            .child(text(if queue { "Q" } else { "S" }).font(label_style).color(t.text).w(marker_w))
             .child(text(format!("{}{}{hint}", i.label, if *held { " held" } else { "" }))
                 .font(label_style).color(if selected { t.text } else { t.secondary }).truncate().grow(1.0).shrink().min_w(0.0));
+        let mut r = row().key(i.id.clone()).w_full().min_h(row_h).gap(8.0).center_y().child(label);
         if queue {
             r = r.child(act(&ic::EDIT, "Edit", &i.id, "edit")).child(act(&ic::ARROW_UP, "Move up", &i.id, "up"))
                 .child(act(&ic::ARROW_DOWN, "Move down", &i.id, "down"))

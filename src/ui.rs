@@ -1074,6 +1074,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         // A press on the active session tab of the focused group renames it, as in NSH.
         let rename_on_press = matches!(tab, Tab::Session(id) if active && focused && s.model.selected() == Some(id.as_str()));
         let (drag_group, drag_tab, drop_gid) = (gid, tab.clone(), gid);
+        let split_focus = active && focused && s.layout.groups.len() > 1;
         let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y().focusable(true)
             .instant_changes()
             .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
@@ -1084,7 +1085,8 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
                 }
             })
             .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
-            .border_sides([0.0, 0.0, if active && focused && s.layout.groups.len() > 1 { 2.0 } else { 0.0 }, 0.0], t.accent)
+            .border_sides([0.0, 0.0, if split_focus { 2.0 } else if active { 1.0 } else { 0.0 }, 0.0],
+                if split_focus { t.accent } else { t.border })
             .child(row().grow(1.0).min_w(0.0).h_full().px(10.0).gap(6.0).center_y().role("tab").label(title.clone()).focus_selected(active)
                 .child(el().w(14.0).center().child(status))
                 .child(col().grow(1.0).shrink().min_w(0.0).h(24.0).child(title_view.w_full()))
@@ -2963,7 +2965,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
 
     // Agent · model (with its provider) · effort, then context use, mic and send/stop.
     let (agent, model_ref, effort) = pickers::current(s);
-    let content_inset = 20.0;
+    let content_inset = crate::compose::composer_text_inset(false);
     let picker_pad = crate::metrics::SPACE_1;
     let pick = |kind: pickers::Kind, label: &str, body: El| row().h(crate::metrics::HEIGHT_COMPACT).px(picker_pad).gap(crate::metrics::SPACE_1).center_y().shrink().min_w(0.0).radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
         .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT })
@@ -3045,7 +3047,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     };
     controls = controls.child(send);
 
-    let mut card = col().key("composer-surface").w_full().pt(22.0).pb(10.0).radius(14.0).fill(card_fill).border(1.0, if focused { t.border } else { rune::Color::TRANSPARENT });
+    let mut card = col().key("composer-surface").w_full().pt(22.0).pb(10.0).corners(crate::compose::composer_corners(s)).fill(card_fill).border(1.0, if focused { t.border } else { rune::Color::TRANSPARENT });
     let mut content = col().w_full().px(content_inset);
     if let Some(a) = crate::compose::attachments(s, t) { content = content.child(a.key("attachments")); }
     // Dictation lines are out of flow over the input's own first line, so turning dictation on or
@@ -4019,12 +4021,14 @@ mod popup_overlay_tests {
             rt.frame(0.1);
             let before = timeline(&rt);
             let card = info(&rt, "composer-card").rect;
+            assert_eq!(crate::compose::composer_corners(&rt.state), [14.0; 4]);
             rt.update(|s, _| {
                 let items = (0..6).map(|i| crate::compose::Input {
                     id: format!("input-{i}"), mode: if i == 0 { "steer" } else { "queue" }.into(), label: format!("pending message {i}"),
                 }).collect();
                 s.inputs.by_session.insert("s".into(), (items, false));
             });
+            assert_eq!(crate::compose::composer_corners(&rt.state), [4.0, 4.0, 14.0, 14.0]);
             for elapsed in [0.0, 0.5] {
                 rt.frame(elapsed);
                 let pending = info(&rt, "pending").rect;

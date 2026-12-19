@@ -18,6 +18,8 @@ pub struct DraftChoice {
     pub agent: String,
     pub model: String,
     pub effort: String,
+    // An explicitly picked default must not fall back to the planned effort in the picker or cycle.
+    pub effort_default_selected: bool,
     /// Counts fresh drafts and the user's own choices, so a late answer from Core never overwrites a newer one.
     pub epoch: u64,
 }
@@ -55,7 +57,7 @@ pub fn current(s: &State) -> (String, String, String) {
         None => {
             let d = &s.draft_choice;
             (if d.agent.is_empty() { "build".into() } else { d.agent.clone() }, d.model.clone(),
-             if d.effort.is_empty() { planned_effort(s).unwrap_or_default() } else { d.effort.clone() })
+             if d.effort.is_empty() && !d.effort_default_selected { planned_effort(s).unwrap_or_default() } else { d.effort.clone() })
         }
     }
 }
@@ -120,7 +122,7 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
         Kind::Effort => {
             let efforts = s.catalog.get(&model).map(|c| c.efforts.clone()).filter(|e| !e.is_empty())
                 .unwrap_or_else(|| vec!["low".into(), "medium".into(), "high".into()]);
-            p.items = efforts.into_iter().map(|e| PickItem { current: e == effort, id: e.clone(), label: e, hint: "reasoning effort".into(), detail: vec![], favorite: false }).collect();
+            p.items = efforts.into_iter().map(|e| PickItem { current: e == effort, id: e.clone(), label: e, hint: String::new(), detail: vec![], favorite: false }).collect();
             p.items.push(PickItem { id: String::new(), label: "(default)".into(), hint: "follow the agent/provider".into(), current: effort.is_empty(), detail: vec![], favorite: false });
             p.idx = p.items.iter().position(|i| i.current).unwrap_or(0);
         }
@@ -263,9 +265,9 @@ fn apply_now_with(s: &mut State, kind: Kind, value: String, token: Option<u64>) 
         match kind {
             // A draft's effort belongs to the model it was picked for; let Core's remembered effort for
             // the newly selected model show instead of carrying a stale explicit choice over.
-            Kind::Model => { if d.model != value { d.model = value; d.effort.clear(); } }
+            Kind::Model => { if d.model != value { d.model = value; d.effort.clear(); d.effort_default_selected = false; } }
             Kind::Agent => { if d.agent != value { d.agent = value; remember_model(s); } }
-            Kind::Effort => d.effort = value,
+            Kind::Effort => { d.effort_default_selected = value.is_empty(); d.effort = value; }
         }
         crate::draft_context::ensure(s);
         if let Some(t) = token { crate::commands::confirm_done(s, t, Ok(())); }
@@ -352,7 +354,7 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
             line = line.child(text(if it.favorite { "★" } else { "" }).font(BASE).color(t.accent).w(14.0));
         }
         line = line.child(body);
-        if !provider_row {
+        if !provider_row && !it.hint.is_empty() {
             line = line.child(text(it.hint.clone()).font(META).color(t.muted).truncate().shrink().min_w(0.0));
         }
         let line = line.on_press_tx(move |s: &mut State, tx: &mut Tx| choose(s, tx, Some(id.clone())));
@@ -481,7 +483,8 @@ mod tests {
         let mut s = State::new(app.handle());
         s.draft_choice.model = "m/x".into();
         s.catalog.insert("m/x".into(), crate::app::CatalogModel { name: "X".into(), provider: "m".into(), context: 0, efforts: vec!["low".into(), "high".into()], zmx: false, input_cost: None, output_cost: None, cache_read_cost: None, tiers: Vec::new() });
-        s.draft_choice.effort = "low".into();
+        s.draft_ctx.answer = Some(json!({"session": {"effort": "low"}}));
+        assert_eq!(current(&s).2, "low", "a fresh draft shows the planned effort");
         let mut seen = vec![];
         for _ in 0..4 { cycle_effort(&mut s); seen.push(current(&s).2); }
         assert_eq!(seen, ["high", "", "low", "high"]);

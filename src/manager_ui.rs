@@ -93,7 +93,9 @@ pub const CROSSFADE_S: f32 = 0.20;
 
 pub const START_PERIOD_S: f64 = 0.9;
 pub const THINK_PERIOD_S: f64 = 1.4;
-pub const THINK_SEGMENT_COLS: f32 = 10.0;
+/// Pulse half-width and soft falloff as fractions of the header grid's half-width.
+pub const THINK_PULSE_HALF: f32 = 5.0 / 26.0;
+pub const THINK_SOFT: f32 = 2.0 / 26.0;
 pub const THINK_BRIGHT: f32 = 0.85;
 pub const ENDING_S: f64 = 0.4;
 pub const INTERRUPT_S: f64 = 0.35;
@@ -370,18 +372,28 @@ pub(crate) fn mode_color(mode: HeaderMode, time: f64, at: f64, reduced: bool, t:
         }
         HeaderMode::Thinking => {
             if row != DOT_ROWS / 2 { return t.muted.alpha(UNLIT_ALPHA); }
-            let elapsed = if reduced { THINK_PERIOD_S * 0.5 } else { (time - at).max(0.0) };
-            let cycle = (elapsed / THINK_PERIOD_S).rem_euclid(2.0);
-            let tri = if cycle < 1.0 { cycle } else { 2.0 - cycle };
-            let eased = (0.5 - 0.5 * (std::f64::consts::PI * tri).cos()) as f32;
-            let half = THINK_SEGMENT_COLS / 2.0;
-            let head = half + eased * (DOT_COLS as f32 - 1.0 - 2.0 * half);
-            let d = (col as f32 - head).abs();
-            if d < half {
-                t.violet.alpha(THINK_BRIGHT)
-            } else if d < half + 2.0 {
-                let soft = (1.0 - (d - half) / 2.0) * 0.45;
-                t.violet.alpha((THINK_BRIGHT * soft).clamp(0.0, 1.0))
+            let cols = DOT_COLS as f32;
+            let v = ((col as f32 + 0.5) - cols / 2.0) / (cols / 2.0);
+            let p = if reduced {
+                1.0
+            } else {
+                ((time - at).max(0.0) / THINK_PERIOD_S).rem_euclid(1.0) as f32
+            };
+            let eased = p * p * (3.0 - 2.0 * p);
+            let offset = (1.0 - eased) * (1.0 - THINK_PULSE_HALF);
+            let pulse = |centre: f32| {
+                let d = (v - centre).abs();
+                if d <= THINK_PULSE_HALF {
+                    1.0
+                } else if d <= THINK_PULSE_HALF + THINK_SOFT {
+                    0.55 * ((THINK_PULSE_HALF + THINK_SOFT - d) / THINK_SOFT)
+                } else {
+                    0.0
+                }
+            };
+            let brightness = pulse(-offset).max(pulse(offset));
+            if brightness > 0.04 {
+                t.agents[4].alpha((THINK_BRIGHT * brightness).clamp(0.0, 1.0))
             } else {
                 t.muted.alpha(UNLIT_ALPHA)
             }
@@ -806,7 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn starting_ripple_grows_and_thinking_line_moves_and_ending_collapses() {
+    fn starting_ripple_grows_and_thinking_pulses_move_and_ending_collapses() {
         let t = crate::theme::tokens(false);
         let start_left = mode_color(HeaderMode::Starting, 10.1, 10.0, false, t, false, 28, 4, 0.0, 0.0);
         let start_mid = mode_color(HeaderMode::Starting, 10.4, 10.0, false, t, false, 35, 4, 0.0, 0.0);
@@ -817,9 +829,8 @@ mod tests {
             .collect::<Vec<_>>();
         let a = lit(11.3);
         let b = lit(11.7);
-        assert!(!a.is_empty() && !b.is_empty(), "the thinking line is visible");
-        assert_ne!(a, b, "the thinking line sweeps across");
-        assert_ne!(lit(12.1), lit(12.8), "and sweeps back");
+        assert!(!a.is_empty() && !b.is_empty(), "the thinking pulses are visible");
+        assert_ne!(a, b, "the thinking pulses converge");
         let snap = HeaderSnapshot { mode: HeaderMode::UserSpeaking, user: 0.8, mgr: 0.0, at: 10.0 };
         let early = ending_color(snap, 0.0, 10.0, false, t, false, 25, 4, false);
         let mid = ending_color(snap, 0.5, 10.0, false, t, false, 25, 4, false);
@@ -857,29 +868,55 @@ mod tests {
     }
 
     #[test]
-    fn thinking_is_a_contiguous_bright_segment_that_moves_between_two_times() {
+    fn thinking_is_two_symmetric_teal_pulses_that_converge_on_the_centre() {
         let t = crate::theme::tokens(false);
         let unlit = t.muted.alpha(UNLIT_ALPHA);
-        let bright = t.violet.alpha(THINK_BRIGHT);
+        let bright = t.agents[4].alpha(THINK_BRIGHT);
         let bright_cols = |time: f64| (0..DOT_COLS)
             .filter(|c| mode_color(HeaderMode::Thinking, time, 0.0, false, t, false, *c, DOT_ROWS / 2, 0.0, 0.0) == bright)
             .collect::<Vec<_>>();
-        let a = bright_cols(0.35);
-        let b = bright_cols(0.70);
-        assert!((9..=11).contains(&a.len()), "a solid segment of about ten dots: {a:?}");
-        assert!(a.windows(2).all(|w| w[1] == w[0] + 1), "the segment is contiguous: {a:?}");
-        assert_ne!(a, b, "the segment slides between two moments");
+        let runs = |cols: &[usize]| {
+            let mut out: Vec<Vec<usize>> = Vec::new();
+            for &c in cols {
+                match out.last_mut() {
+                    Some(run) if run.last().is_some_and(|last| *last + 1 == c) => run.push(c),
+                    _ => out.push(vec![c]),
+                }
+            }
+            out
+        };
+        let early = bright_cols(0.2);
+        let mid = bright_cols(0.7);
+        let late = bright_cols(1.2);
+        let early_runs = runs(&early);
+        assert_eq!(early_runs.len(), 2, "two pulses at the start: {early_runs:?}");
+        for run in &early_runs {
+            assert!((9..=11).contains(&run.len()), "each pulse is about ten dots: {run:?}");
+        }
+        for c in &early {
+            assert!(early.contains(&(DOT_COLS - 1 - c)), "pulses mirror about the centre: {early:?}");
+        }
+        let mid_runs = runs(&mid);
+        assert_eq!(mid_runs.len(), 2, "two pulses still separate halfway: {mid_runs:?}");
+        let mid_gap = mid_runs[1][0] - mid_runs[0].last().unwrap();
+        let early_gap = early_runs[1][0] - early_runs[0].last().unwrap();
+        assert!(mid_gap < early_gap, "the pulses move inward: {early_gap} -> {mid_gap}");
+        assert_eq!(runs(&late).len(), 1, "the pulses merge at the centre: {late:?}");
         for row in 0..DOT_ROWS {
             if row == DOT_ROWS / 2 { continue; }
-            assert_eq!(mode_color(HeaderMode::Thinking, 0.35, 0.0, false, t, false, 18, row, 0.0, 0.0), unlit);
+            assert_eq!(mode_color(HeaderMode::Thinking, 0.2, 0.0, false, t, false, 18, row, 0.0, 0.0), unlit);
         }
         let soft = (0..DOT_COLS).filter(|c| {
-            let col = mode_color(HeaderMode::Thinking, 0.35, 0.0, false, t, false, *c, DOT_ROWS / 2, 0.0, 0.0);
+            let col = mode_color(HeaderMode::Thinking, 0.2, 0.0, false, t, false, *c, DOT_ROWS / 2, 0.0, 0.0);
             col != unlit && col != bright
         }).count();
-        assert!(soft >= 2 && soft <= 4, "soft dots at each end: {soft}");
-        assert_eq!(mode_color(HeaderMode::Thinking, 0.35, 0.0, true, t, false, 18, DOT_ROWS / 2, 0.0, 0.0),
-            mode_color(HeaderMode::Thinking, 0.85, 0.0, true, t, false, 18, DOT_ROWS / 2, 0.0, 0.0));
+        assert!(soft >= 4, "soft dots trail each pulse: {soft}");
+        let reduced_a = (0..DOT_COLS).map(|c| mode_color(HeaderMode::Thinking, 0.2, 0.0, true, t, false, c, DOT_ROWS / 2, 0.0, 0.0)).collect::<Vec<_>>();
+        let reduced_b = (0..DOT_COLS).map(|c| mode_color(HeaderMode::Thinking, 0.85, 0.0, true, t, false, c, DOT_ROWS / 2, 0.0, 0.0)).collect::<Vec<_>>();
+        assert_eq!(reduced_a, reduced_b, "reduced motion holds a static mark");
+        let centred = (0..DOT_COLS).filter(|c| reduced_a[*c] == bright).collect::<Vec<_>>();
+        assert_eq!(runs(&centred).len(), 1, "reduced motion is a centred mark: {centred:?}");
+        assert_eq!(centred.len(), early_runs[0].len(), "the static mark matches one pulse");
     }
 
     #[test]
