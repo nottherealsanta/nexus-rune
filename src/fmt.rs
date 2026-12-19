@@ -24,6 +24,25 @@ fn local_hm(secs: f64) -> (u32, u32) {
     }
 }
 
+/// Local calendar date of a Unix timestamp, shared by date-based sidebar grouping.
+pub fn local_ymd(secs: f64) -> Option<(i32, u32, u32)> {
+    if !secs.is_finite() || secs < 0.0 { return None; }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(secs * 1000.0));
+        let (y, m, day) = (d.get_full_year(), d.get_month(), d.get_date());
+        if y <= 0 || !(0..=11).contains(&m) || !(1..=31).contains(&day) { return None; }
+        Some((y, m as u32 + 1, day as u32))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let t = secs as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() { return None; }
+        Some((tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32))
+    }
+}
+
 /// Whether the platform prefers a 24-hour clock. Fall back to 24h if the OS cannot tell us.
 pub fn system_uses_24h() -> bool {
     #[cfg(target_arch = "wasm32")]

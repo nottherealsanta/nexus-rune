@@ -1017,7 +1017,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 // -------------------------------------------------------------------------------- rename / confirm
 
 #[derive(Clone)]
-pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String }, ResumePrompt(String, String), Unarchive(String) }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String }, ResumePrompt(String, String), Unarchive(String), ForkMessage { session: String, message_id: String, key: String } }
 
 impl ConfirmRun {
     fn is_resume(&self) -> bool { matches!(self, Self::ResumePrompt(..) | Self::Unarchive(_)) }
@@ -1031,6 +1031,19 @@ pub fn ask_resume(s: &mut State, run: ConfirmRun, tx: &mut Tx) {
         "This moves the session and its children out of the archive. The next request may start with an uncached large context, which can be slower and cost more. Archived code kernels restart with fresh state.",
         "Resume", run));
     tx.focus(RESUME_CANCEL, true);
+}
+
+/// Confirm a message fork and retain one idempotency key across any retry.
+pub fn ask_fork_message(s: &mut State, session: String, message_id: String) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_FORK: AtomicU64 = AtomicU64::new(1);
+    let key = format!("rune-fork-{}-{}", (crate::fmt::now() * 1000.0) as u64, NEXT_FORK.fetch_add(1, Ordering::Relaxed));
+    s.confirm = Some(Confirm::new(
+        "Fork from this message",
+        "Create an idle session with the settled context before this message, then open the message as an unsent draft?",
+        "Fork",
+        ConfirmRun::ForkMessage { session, message_id, key },
+    ));
 }
 
 pub fn resume_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1136,7 +1149,7 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         let mut cancel = crate::dialog_footer::button("Cancel", rune_kit::ButtonVariant::Ghost);
         if !busy { cancel = cancel.on_press(|s: &mut State| s.confirm = None); }
         let mut ok = crate::dialog_footer::button(if busy { "Working…".to_owned() } else { c.action.clone() },
-            if resume || matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..) | ConfirmRun::PasteTerminal(..) | ConfirmRun::BrowserDownload | ConfirmRun::VoiceDownload(..)) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger });
+            if resume || matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..) | ConfirmRun::PasteTerminal(..) | ConfirmRun::BrowserDownload | ConfirmRun::VoiceDownload(..) | ConfirmRun::ForkMessage { .. }) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger });
         if busy {
             ok = ok.leading(rune_kit::Spinner::new().size(14.0).color(t.text).build(k));
         } else {
@@ -1252,6 +1265,33 @@ fn commit_confirm(s: &mut State, tx: &mut Tx) {
         ConfirmRun::PasteTerminal(id, text) => { s.confirm = None; crate::terminal::confirm_paste(s, &id, &text); }
         ConfirmRun::FileDelete { project, session, path } => crate::panes::delete_file(s, project, session, path, Some(token)),
         ConfirmRun::RestartCore(force) => crate::alerts::post_restart(s, force, Some(token)),
+        ConfirmRun::ForkMessage { session, message_id, key } => {
+            crate::net::call_keyed(
+                &s.handle,
+                "POST",
+                format!("/api/session/{session}/fork"),
+                Some(json!({"message_id": message_id})),
+                Some(key),
+                Box::new(move |s: &mut State, result, tx| match result {
+                    Ok(response) => {
+                        let child = response["session"]["id"].as_str().map(str::to_owned);
+                        let draft = response["draft"]["parts"].as_array();
+                        match (child, draft) {
+                            (Some(child), Some(parts)) => {
+                                app::open_session(s, child);
+                                crate::compose::restore_pending_parts(s, parts);
+                                s.draft.set_caret(s.draft.text.len());
+                                s.resync.store(true, std::sync::atomic::Ordering::SeqCst);
+                                confirm_done(s, token, Ok(()));
+                                tx.focus("composer", true);
+                            }
+                            _ => confirm_done(s, token, Err("Core returned an incomplete message fork response".into())),
+                        }
+                    }
+                    Err(error) => confirm_done(s, token, Err(error)),
+                }),
+            );
+        }
     }
 }
 

@@ -44,6 +44,18 @@ impl Memory {
         self.manual.insert(scope.to_owned());
     }
 
+    /// A navigation action (for example, a message-rail jump) explicitly leaves the live tail.
+    pub fn detach(&mut self, scope: &str) {
+        let Some(session) = self.viewports.get(scope).map(|v| v.session.clone()) else { return };
+        if let Some(saved) = self.sessions.get_mut(&session) { saved.follow = false; }
+    }
+
+    /// Explicitly resume following after a jump-to-latest action.
+    pub fn attach(&mut self, scope: &str) {
+        let Some(session) = self.viewports.get(scope).map(|v| v.session.clone()) else { return };
+        if let Some(saved) = self.sessions.get_mut(&session) { saved.follow = true; }
+    }
+
     /// Whether a hand scroll moved this viewport since the last read.
     pub fn take_manual(&mut self, scope: &str) -> bool {
         self.manual.remove(scope)
@@ -231,6 +243,15 @@ mod tests {
                 follow: true
             }
         );
+    }
+
+    #[test]
+    fn explicit_navigation_detaches_the_active_session_from_the_tail() {
+        let mut memory = Memory::default();
+        memory.show("timeline", "a");
+        assert!(memory.sessions["a"].follow);
+        memory.detach("timeline");
+        assert!(!memory.sessions["a"].follow);
     }
 
     #[test]

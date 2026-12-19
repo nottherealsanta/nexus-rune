@@ -204,6 +204,39 @@ fn dialogs_enter_with_scale(layer: &mut Vec<El>, reduced: bool) {
 // ------------------------------------------------------------------------------------------ pieces
 
 fn glyph(i: &'static Icon, size: f32, c: rune::Color) -> El { icon(i, size).color(c) }
+fn checkmark(c: rune::Color) -> El { el().size(12.0, 12.0).center().child(text("✓").font(META).color(c)) }
+
+fn copy_confirmed(s: &State, key: &str) -> bool { s.copy_feedback.contains_key(key) }
+
+fn record_copy_result(s: &mut State, key: String, success: bool) -> Option<u64> {
+    if !success { return None; }
+    s.copy_feedback_seq = s.copy_feedback_seq.wrapping_add(1);
+    let seq = s.copy_feedback_seq;
+    s.copy_feedback.insert(key, seq);
+    Some(seq)
+}
+
+fn clear_copy_feedback(s: &mut State, key: &str, seq: u64) -> bool {
+    if s.copy_feedback.get(key) != Some(&seq) { return false; }
+    s.copy_feedback.remove(key);
+    true
+}
+
+fn copy_with_feedback(_s: &mut State, tx: &mut Tx, key: String, text: String) {
+    tx.copy_then(text, move |s: &mut State, result, _tx: &mut Tx| {
+        let Some(seq) = record_copy_result(s, key.clone(), result.is_ok()) else { return; };
+        crate::net::after(&s.handle, 1.5, move |s: &mut State, _| {
+            clear_copy_feedback(s, &key, seq);
+        });
+    });
+}
+
+fn content_copy_key(kind: &str, content: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    content.hash(&mut hasher);
+    format!("{kind}:{:016x}", hasher.finish())
+}
 
 pub(crate) fn dots_full(size: f32, ink: rune::Color) -> El {
     let u = size / 16.0;
@@ -578,11 +611,21 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                     .child(text(roots.len().to_string()).font(META).color(t.faint)));
             }
             let mut was_archived = false;
+            let mut previous_date_group = None;
+            let mut date_group_index = 0usize;
             for ses in roots {
                 if ses.archived && !was_archived {
                     list = list.child(el().key(format!("archived-rule-{pid}")).w_full().h(1.0).my(4.0).fill(t.border));
+                    previous_date_group = None;
                 }
                 was_archived = ses.archived;
+                let at = if ses.last_user > 0.0 { ses.last_user } else { ses.created };
+                let group = session_date_group(at, s.now);
+                if previous_date_group != Some(group) {
+                    list = list.child(text(group).key(format!("date-{pid}-{date_group_index}")).font(META).color(t.muted).pt(10.0).px(14.0).pb(4.0));
+                    previous_date_group = Some(group);
+                    date_group_index += 1;
+                }
                 list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), None, k, t));
             }
         }
@@ -636,6 +679,29 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             .child(foot)
     });
     body.grow(1.0).min_h(0.0)
+}
+
+fn session_date_group(at: f64, now: f64) -> &'static str {
+    let date = crate::fmt::local_ymd(at);
+    if date.is_some() && date == crate::fmt::local_ymd(now) { return "Today"; }
+    let yesterday = crate::fmt::local_ymd((now - 36.0 * 60.0 * 60.0).max(0.0));
+    if date.is_some() && date == yesterday { return "Yesterday"; }
+    "Earlier"
+}
+
+#[cfg(test)]
+mod sidebar_date_group_tests {
+    use super::session_date_group;
+
+    #[test]
+    fn session_dates_use_today_yesterday_and_earlier_buckets() {
+        let now = crate::fmt::now();
+        assert_eq!(session_date_group(now, now), "Today");
+        assert_eq!(session_date_group(now - 36.0 * 60.0 * 60.0, now), "Yesterday");
+        let old = now - 72.0 * 60.0 * 60.0;
+        assert_eq!(session_date_group(old, now), "Earlier");
+        assert_eq!(session_date_group(f64::NAN, now), "Earlier");
+    }
 }
 
 fn status_slot(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
@@ -1307,6 +1373,26 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
     let rail = crate::timeline_rail::view(s, &scroll_key, &scroll_key, &rail_users, t);
     if let Some(m) = s.rail.get(&scroll_key) { m.rail_shown.set(rail.is_some()); }
     let bar = if rail.is_none() { crate::timeline_rail::bar(s, &scroll_key, t) } else { None };
+    let detached = peer.is_none() && view.filter(|v| v.loaded).is_some_and(|v| {
+        s.timeline_scrolls.borrow().sessions.get(&v.session_id).is_some_and(|p| !p.follow)
+    });
+    let away_from_tail = peer.is_none() && s.rail.get("timeline").is_some_and(|m| {
+        crate::scroll_follow::timeline_end_gap(m.content_h, m.offset(), m.view_h, m.first_spacer)
+            > crate::scroll_follow::END_SLOP
+    });
+    let jump_latest = (detached || away_from_tail).then(|| {
+        col().key("timeline-jump-overlay").absolute(0.0, 0.0).w_full().h_full()
+            .items_end().justify_end().pr(30.0).pb(12.0)
+            .child(row().key("jump-latest").h(30.0).px(12.0).gap(6.0).center_y().radius(15.0)
+                .fill(t.raised).border(1.0, t.border).hover_fill(t.hover)
+                .role("button").label("Jump to latest")
+                .child(text("↓").font(META).color(t.accent))
+                .child(text("Jump to latest").font(META).color(t.text))
+                .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                    s.timeline_scrolls.borrow_mut().attach("timeline");
+                    crate::commands::run(s, "session.jump_latest", tx);
+                }))
+    });
     let claims_blank_clicks = peer.is_none();
     // While a first prompt is anchored, the viewport holds its offset instead of following the
     // bottom: a hand scroll or the reply outgrowing the viewport releases the anchor for good.
@@ -1413,6 +1499,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
     let mut outer = col().w_full().grow(1.0).shrink().min_h(0.0).child(scroller);
     if let Some(r) = rail { outer = outer.child(r); }
     if let Some(b) = bar { outer = outer.child(b); }
+    if let Some(jump) = jump_latest { outer = outer.child(jump); }
     // A session or tab switch replaces every row at once. Landing the subtree in the switch's frame keeps
     // the old rows from fading out under the new ones, so no blank frame or ghost rows appear.
     outer.instant_changes()
@@ -1485,17 +1572,22 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
             let copy_text = body.clone();
             let focus = crate::timeline_menu::Focus::user(copy_text.clone(), turn.clone());
             let copy_key = (*key).to_owned();
+            let feedback_key = format!("user:{copy_key}");
+            let copied = copy_confirmed(s, &feedback_key);
             let copy_button = {
-                let text = copy_text.clone();
+                let copy_body = copy_text.clone();
                 el().key(format!("user-copy:{copy_key}")).size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover)
-                    .role("button").label("Copy message").help("Copy message").focusable(true).group_opacity(0.0, 1.0)
-                    .child(glyph(&ic::COPY, 12.0, t.faint))
-                    .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(text.clone()))
+                    .role("button").label(if copied { "Copied" } else { "Copy message" }).help(if copied { "Copied" } else { "Copy message" }).focusable(true).group_opacity(0.0, 1.0)
+                    .child(if copied { checkmark(t.faint) } else { glyph(&ic::COPY, 12.0, t.faint) })
+                    .on_press_tx(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), copy_body.clone()))
             };
             let menu_items = vec![
                 crate::timeline_menu::Item::new("Copy message", crate::timeline_menu::Action::Copy(copy_text.clone())),
                 crate::timeline_menu::Item::new(if folded.is_some() { "Show message" } else { "Fold message" },
                     crate::timeline_menu::Action::Fold(turn.clone())),
+                crate::timeline_menu::Item::new("Fork from here…", crate::timeline_menu::Action::ForkMessage {
+                    session: session.to_owned(), message: (*key).to_owned(),
+                }),
             ];
             if let Some(summary) = folded {
                 let line = fmt::first_line(body).to_owned();
@@ -1586,7 +1678,7 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                     crate::timeline_menu::open(s, menu_items.clone(), (p.x, p.y));
                 })
                 .child(row().key(format!("user-band:{key}")).w_full().fill(t.band)
-                    .child(el().w(2.0).self_stretch().fill(t.border_strong))
+                    .child(el().w(2.0).self_stretch().fill(t.secondary))
                     .child(row().grow(1.0).min_w(0.0).pl(14.0).pr(16.0).py(10.0).gap(12.0).items_start()
                         .child(content)
                         .child(row().shrink().center_y().child(text(meta.clone()).font(META).color(t.muted).group_opacity(1.0, 0.0).key(format!("user-meta:{key}")))))
@@ -1668,7 +1760,7 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                     crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
                 })
-                .child(assistant_markdown(body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
+                .child(assistant_markdown(s, body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
         }
         Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
         Row::Activity { key, items, running, waiting, summary, diff, denied, .. } => activity(s, key, items, *running, *waiting, summary, *diff, *denied, window_w, k, t),
@@ -1772,15 +1864,18 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                     .child(text("Load older messages").font(BASE).color(t.secondary))
                     .on_press(|s: &mut State| app::load_older(s))
             }),
-        Row::Footer { text: f, copy, copy_all, .. } => {
+        Row::Footer { key: footer_key, text: f, copy, copy_all } => {
             let (turn_copy, all_copy) = (copy.clone(), copy_all.clone());
             let enabled = !copy.is_empty();
-            let button = |label: &str, key: &str, copy: String, enabled: bool| {
+            let button = |label: &str, key: &str, feedback_key: String, copy: String, enabled: bool| {
+                let copied = copy_confirmed(s, &feedback_key);
+                let display = if copied { "✓" } else { label };
                 let mut b = el().key(key.to_owned()).h(24.0).px(6.0).center().radius(3.0)
-                    .role("button").label(label.to_owned()).opacity(if enabled { 1.0 } else { 0.5 })
+                    .role("button").label(if copied { "Copied" } else { label }).opacity(if enabled { 1.0 } else { 0.5 })
                     .focusable(true).group_opacity(0.0, 1.0)
-                    .child(text(label.to_owned()).font(META).color(t.secondary));
-                if enabled { b = b.hover_fill(t.hover).on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(copy.clone())); }
+                    .child(text(display).font(META).color(t.secondary));
+                if label == "Copy" { b = b.w(44.0); } else { b = b.w(58.0); }
+                if enabled { b = b.hover_fill(t.hover).on_press_tx(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), copy.clone())); }
                 b
             };
             let menu = vec![
@@ -1788,8 +1883,8 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                 crate::timeline_menu::Item::new("Copy all turn", crate::timeline_menu::Action::CopyAll(all_copy)),
             ];
             row().w_full().px(16.0).pt(4.0).pb(8.0).gap(8.0).center_y().hover_group()
-                .child(button("Copy", "turn-copy", copy.clone(), enabled))
-                .child(button("Copy all", "turn-copy-all", copy_all.clone(), !copy_all.is_empty()))
+                .child(button("Copy", "turn-copy", format!("turn-reply:{footer_key}"), copy.clone(), enabled))
+                .child(button("Copy all", "turn-copy-all", format!("turn-all:{footer_key}"), copy_all.clone(), !copy_all.is_empty()))
                 .child(el().grow(1.0))
                 .child(text(footer_shown(f)).font(META).color(t.secondary).truncate())
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
@@ -1821,35 +1916,41 @@ fn footer_shown(text: &str) -> String {
 
 /// An assistant reply as NSH draws it: selectable Markdown whose fenced code blocks carry a
 /// language label and a Copy button (NSH's `CodeFence`).
-pub(crate) fn assistant_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
+pub(crate) fn assistant_markdown(s: &State, body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
     let tables = crate::markdown_tables::tables(body);
-    if tables.is_empty() { return assistant_markdown_segment(body, live, dark, k, t, pictures); }
+    if tables.is_empty() { return assistant_markdown_segment(s, body, live, dark, k, t, pictures); }
     let mut result = col().w_full().selection_group(true);
     let mut at = 0;
     for table in tables {
         if at < table.range.start {
-            result = result.child(assistant_markdown_segment(&body[at..table.range.start], false, dark, k, t, pictures).selection_group(false));
+            result = result.child(assistant_markdown_segment(s, &body[at..table.range.start], false, dark, k, t, pictures).selection_group(false));
         }
         let source = table.tsv;
+        let feedback_key = content_copy_key("table", &format!("{body}:{}", table.range.start));
+        let copied = copy_confirmed(s, &feedback_key);
+        let feedback_key_for_action = feedback_key.clone();
         let action = row().w_full().h(24.0).justify_end().child(
             el().key("table-copy").h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover).group_opacity(0.0, 1.0)
-                .role("button").label("Copy table")
-                .child(glyph(&ic::COPY, 12.0, t.muted))
+                .role("button").label(if copied { "Copied" } else { "Copy table" })
+                .child(if copied { checkmark(t.muted) } else { glyph(&ic::COPY, 12.0, t.muted) })
                 .child(text("Copy").font(META).color(t.secondary))
-                .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(source.clone())));
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key_for_action.clone(), source.clone())));
         result = result.child(col().w_full().mb(if body[table.range.end..].trim().is_empty() { 0.0 } else { 12.0 }).hover_group().child(action)
-            .child(assistant_markdown_segment(&body[table.range.clone()], live && table.range.end == body.len(), dark, k, t, pictures).selection_group(false)));
+            .child(assistant_markdown_segment(s, &body[table.range.clone()], live && table.range.end == body.len(), dark, k, t, pictures).selection_group(false)));
         at = table.range.end;
     }
     if at < body.len() {
-        result = result.child(assistant_markdown_segment(&body[at..], live, dark, k, t, pictures).selection_group(false));
+        result = result.child(assistant_markdown_segment(s, &body[at..], live, dark, k, t, pictures).selection_group(false));
     }
     result
 }
 
-fn assistant_markdown_segment(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
+fn assistant_markdown_segment(s: &State, body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
     let tt = *t;
     let pictures = pictures.clone();
+    let code_index = std::cell::Cell::new(0usize);
+    let feedback = s.copy_feedback.clone();
+    let segment = content_copy_key("segment", body);
     crate::theme::flat_diagrams(Markdown::new(body.to_owned()), dark)
         .style(prose(dark).clone())
         .selectable(true)
@@ -1860,6 +1961,11 @@ fn assistant_markdown_segment(body: &str, live: bool, dark: bool, k: &Kit, t: &T
         .code_link(t.accent, crate::markdown_links::code_span_link)
         .code_frame(move |card, c| {
             let source = c.source.to_owned();
+            let index = code_index.get();
+            code_index.set(index + 1);
+            let copy_id = content_copy_key("code", &format!("{segment}:{index}:{source}"));
+            let copied = feedback.contains_key(&copy_id);
+            let feedback_key = copy_id.clone();
             let focus_source = source.clone();
             let language = c.language.unwrap_or_default().to_owned();
             let card = card.focusable(true).on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| {
@@ -1869,13 +1975,13 @@ fn assistant_markdown_segment(body: &str, live: bool, dark: bool, k: &Kit, t: &T
                 .child(row().w_full().h(24.0).gap(6.0).center_y()
                     .child(text(language).font(META).color(tt.muted).grow(1.0).truncate().shrink().min_w(0.0))
                     .child(el().h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(tt.hover)
-                        .role("button").label("Copy code")
-                        .child(glyph(&ic::COPY, 12.0, tt.muted))
+                        .role("button").label(if copied { "Copied" } else { "Copy code" })
+                        .child(if copied { checkmark(tt.muted) } else { glyph(&ic::COPY, 12.0, tt.muted) })
                         .child(text("Copy").font(META).color(tt.secondary))
-                        .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(source.clone()))))
+                        .on_press_tx(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), source.clone()))))
                 .child(card)
         })
-        .code_frame_key((dark, live))
+        .code_frame_key((dark, live, s.copy_feedback_seq, s.copy_feedback.len()))
         .build(k)
         .w_full()
 }
@@ -3321,13 +3427,13 @@ mod tests {
     fn table_runtime(live: bool) -> rune::Runtime<State> {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let state = State::new(app.handle());
-        fn view(body: &str, live: bool) -> El {
+        fn view(s: &State, body: &str, live: bool) -> El {
             let pictures = std::rc::Rc::new(std::collections::HashMap::new());
-            col().w(600.0).child(assistant_markdown(body, live, false, crate::theme::kit(false), &crate::theme::tokens(false), &pictures).key("reply"))
+            col().w(600.0).child(assistant_markdown(s, body, live, false, crate::theme::kit(false), &crate::theme::tokens(false), &pictures).key("reply"))
         }
         let render: fn(&State, &mut rune::Cx<State>) -> El = if live {
-            |_, _| view("Before\n\n| Name | Value |\n| --- | --- |\n| partial |", true)
-        } else { |_, _| view(TABLE_REPLY, false) };
+            |s, _| view(s, "Before\n\n| Name | Value |\n| --- | --- |\n| partial |", true)
+        } else { |s, _| view(s, TABLE_REPLY, false) };
         rune::Runtime::new(state, render, (800.0, 600.0), rune::Env::new(false, 1.0))
     }
 

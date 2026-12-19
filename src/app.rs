@@ -334,6 +334,9 @@ pub struct State {
     /// The timeline row menu (right-click) and the last focused row's copy actions.
     pub timeline_menu: Option<crate::timeline_menu::Menu>,
     pub row_focus: Option<crate::timeline_menu::Focus>,
+    /// Persistent timeline copy controls confirmed by the clipboard backend, keyed per control.
+    pub copy_feedback: HashMap<String, u64>,
+    pub copy_feedback_seq: u64,
     /// The worktree details modal, while open.
     pub worktree_info: Option<WorktreeInfo>,
     /// The notice/pasted-text/chip detail dialog, while open.
@@ -548,6 +551,8 @@ impl State {
             row_menu: None,
             timeline_menu: None,
             row_focus: None,
+            copy_feedback: HashMap::new(),
+            copy_feedback_seq: 0,
             worktree_info: None,
             text_detail: None,
             subagent_done: None,

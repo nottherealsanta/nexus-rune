@@ -268,8 +268,16 @@ pub fn open_link(s: &mut State, tx: &mut Tx, url: &str) {
     let file = crate::editor::file_ref(s, &target.path);
     if alternate_click(tx) {
         open_file_system(s, tx, &file, target.line, target.col);
-    } else {
+    } else if target.line.is_some() || s.project.is_none() {
         open_file_tab(s, tx, &file, target.line, target.col);
+    } else {
+        crate::panes::probe_link_directory(s, target.path.clone(), move |s, is_dir, tx| {
+            if is_dir {
+                crate::panes::reveal_link_directory(s, target.path);
+            } else {
+                open_file_tab(s, tx, &file, target.line, target.col);
+            }
+        });
     }
 }
 

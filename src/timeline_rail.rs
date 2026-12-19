@@ -438,7 +438,11 @@ pub fn rail_el(m: &Measure, rows: &[UserRow], scope: &str, t: &Tokens, reduced: 
             .role("button").label(tip).help(lines.first().cloned().unwrap_or_default()).help_side(rune::Side::Left);
         for line in lines.iter().skip(1) { hit = hit.help_row(line.clone()); }
         rail = rail.child(hit.child(tick)
-            .on_press_tx_any(move |tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone())));
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                s.timeline_scrolls.borrow_mut().detach(&viewport);
+                tx.release_stick_bottom(viewport.clone());
+                tx.scroll_into_view_in(viewport.clone(), target.clone());
+            }));
     }
     Some(rail)
 }

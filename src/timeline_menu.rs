@@ -52,6 +52,7 @@ pub enum Action {
     CopyAll(String),
     Fold(String),
     OpenSession(String),
+    ForkMessage { session: String, message: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +101,9 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
                         s.ui_version += 1;
                     }
                     Action::OpenSession(id) => app::open_session(s, id.clone()),
+                    Action::ForkMessage { session, message } => {
+                        crate::commands::ask_fork_message(s, session.clone(), message.clone());
+                    }
                 }
             }));
     }
