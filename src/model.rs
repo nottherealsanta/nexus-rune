@@ -790,6 +790,18 @@ impl Model {
         Applied::Applied
     }
 
+    /// The newest session in the handoff chain starting at `id`, and how many continuations it is from `id`.
+    pub fn continuation_head(&self, id: &str) -> Option<(&Session, usize)> {
+        let mut head = self.sessions.get(id)?;
+        let mut count = 0;
+        for _ in 0..64 {
+            let Some(next) = head.continued_to.as_deref().and_then(|next| self.sessions.get(next)) else { break; };
+            head = next;
+            count += 1;
+        }
+        Some((head, count))
+    }
+
     pub fn busy(&self, id: &str) -> bool {
         self.running.contains(id) || self.sessions.get(id).is_some_and(|s| s.status == "busy")
             || self.sessions.values().any(|c| c.parent_id.as_deref() == Some(id) && self.busy(&c.id))

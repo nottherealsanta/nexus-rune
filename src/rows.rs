@@ -638,9 +638,18 @@ fn child_row<'a>(
 ) -> Row<'a> {
     let a: Value = serde_json::from_str(args).unwrap_or(Value::Null);
     let follow = name == "message_session";
-    let child = if follow { a["session"].as_str().and_then(|c| model.sessions.get(c)) }
-        else { model.sessions.values().find(|s| s.parent_id.as_deref() == Some(sid) && s.parent_call_id == call) };
-    let stale = child.is_some_and(|c| match followups.get(&c.id) { Some(latest) => *latest != call, None => follow });
+    let base_id = if follow {
+        a["session"].as_str().map(str::to_owned)
+    } else {
+        model.sessions.values().find(|s| s.parent_id.as_deref() == Some(sid) && s.parent_call_id == call).map(|s| s.id.clone())
+    };
+    let (child, continued) = base_id.as_deref()
+        .and_then(|id| model.continuation_head(id))
+        .map_or((None, 0), |(head, count)| (Some(head), count));
+    let stale = base_id.as_ref().is_some_and(|id| {
+        let latest = followups.get(id.as_str()).or_else(|| child.and_then(|c| followups.get(&c.id))).copied();
+        match latest { Some(latest) => latest != call, None => follow }
+    });
     let running = !stale && child.is_some_and(|c| model.busy(&c.id));
     let waiting = child.is_some_and(|c| model.attention(&c.id));
     let background = follow || a["wait"] == false || res.is_some_and(|r| r.0.starts_with("Started sub agent "));
@@ -676,6 +685,9 @@ fn child_row<'a>(
             if duration >= 0.05 {
                 meta.push(fmt::duration(duration));
             }
+        }
+        if continued > 0 {
+            meta.push(crate::commands::ui_text("subagent.continued", &[("count", continued.to_string())]));
         }
     }
     let outcome = if state == ChildState::Failed {
