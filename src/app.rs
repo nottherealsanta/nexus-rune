@@ -1857,13 +1857,13 @@ mod tests {
         s.draft.text = "hello".into();
         let mut tx = Tx::default();
         for mode in ["steer", "queue", "interrupt"] {
-            s.alerts.toasts.clear();
+            s.alerts.toasts.clear(); s.alerts.history.clear();
             crate::compose::send(&mut s, mode, &mut tx);
             assert!(s.alerts.toasts.iter().any(|t| t.text == "Steer and queue are not available for Manager sessions"), "{mode}");
             assert_eq!(s.draft.text, "hello");
             assert!(!s.sending);
         }
-        s.alerts.toasts.clear();
+        s.alerts.toasts.clear(); s.alerts.history.clear();
         s.model.apply(&serde_json::json!({"type":"session.updated", "data":{"id":"m1", "kind":"manager", "archived": true, "revision":2}}));
         crate::compose::send(&mut s, "send", &mut tx);
         assert!(s.alerts.toasts.is_empty(), "an archived Manager session is read-only, with no toast");
