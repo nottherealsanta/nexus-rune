@@ -651,9 +651,18 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                                 let projects: Vec<String> = if s.general { Vec::new() } else if s.phone.all_projects {
                                     s.model.ordered_projects().iter().map(|p| p.id.clone()).collect()
                                 } else { s.project.iter().cloned().collect() };
-                                let ids: Vec<String> = if s.general { s.model.manager_roots(s.show_archived) } else { projects.iter().flat_map(|p| s.model.roots_of(p, s.show_archived)).collect() }.into_iter()
+                                let mut ids: Vec<String> = if s.general { s.model.manager_roots(s.show_archived) } else { projects.iter().flat_map(|p| s.model.roots_of(p, s.show_archived)).collect() }.into_iter()
                                     .filter(|session| s.model.automation_run_listed(session, s.show_automation_runs))
                                     .map(|session| session.id.clone()).collect();
+                                // The Subagents section follows the session rows: its parent row then each child.
+                                if let Some(viewed) = s.model.selected() {
+                                    let root = s.model.root_of(viewed).to_owned();
+                                    let rows = s.model.subagent_rows(&root, !s.is_live());
+                                    if !rows.is_empty() {
+                                        ids.push("subagents-parent".to_owned());
+                                        ids.extend(rows.into_iter().map(|r| r.id));
+                                    }
+                                }
                                 if !ids.is_empty() {
                                     let current = s.focused_session_row.as_deref().or_else(|| s.model.selected());
                                     let at = current.and_then(|id| ids.iter().position(|v| v == id)).unwrap_or(0);
@@ -665,7 +674,10 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                             }
                             rune::Key::Enter => {
                                 if let Some(id) = s.focused_session_row.clone().or_else(|| s.model.selected().map(str::to_owned)) {
-                                    app::open_session(s, id);
+                                    let target = if id == "subagents-parent" {
+                                        s.model.selected().map(|v| s.model.root_of(v).to_owned()).unwrap_or(id)
+                                    } else { id };
+                                    app::open_session(s, target);
                                     tx.focus_when_shown("composer", true);
                                 }
                                 return true;
@@ -698,23 +710,34 @@ fn subagents_section(s: &State, t: &Tokens) -> Option<El> {
     let mut list = col().w_full().pb(6.0);
     let parent_id = root.clone();
     let on_parent = viewed == root;
+    let parent_focus = s.session_list_focused && s.focused_session_row.as_deref() == Some("subagents-parent");
     list = list.child(row().key("subagents-parent").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y()
         .fill(if on_parent { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
         .role("button").label(format!("Back to parent, {}", title_of(&root))).focusable(true).no_focus_ring().focus_selected(on_parent)
         .child(text("↑").font(BASE).color(t.muted))
-        .child(text(title_of(&root)).font(if on_parent { BASE_MED } else { BASE }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+        .child(text(title_of(&root)).font(if on_parent { BASE_MED } else { BASE }).color(if parent_focus { t.accent } else { t.text }).truncate().grow(1.0).shrink().min_w(0.0))
+        .on_focus_change(|s: &mut State, on, _| {
+            if on { s.focused_session_row = Some("subagents-parent".into()); }
+            else if s.focused_session_row.as_deref() == Some("subagents-parent") { s.focused_session_row = None; }
+        })
         .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::open_session(s, parent_id.clone()); tx.focus_when_shown("composer", true); }));
     for r in rows {
         let id = r.id.clone();
+        let id_for_focus = id.clone();
         let selected = viewed == r.id;
+        let row_focus = s.session_list_focused && s.focused_session_row.as_deref() == Some(r.id.as_str());
         let title = title_of(&r.id);
         let tone = match r.status { "Failed" => t.error, "Waiting for approval" | "Waiting for answer" => t.warning, "Disconnected" => t.muted, "Finished" => t.muted, _ => t.text };
         let elapsed = m.sessions.get(&r.id).map(|c| fmt::rel_time(c.updated, s.now)).unwrap_or_default();
-        list = list.child(row().key(format!("subagent-{}", r.id)).w_full().min_h(m::HEIGHT_TOUCH).pl(m::SPACE_3 + 14.0 * r.depth as f32).pr(m::SPACE_3).py(m::SPACE_1).gap(m::SPACE_2).center_y()
+        list = list.child(row().key(format!("subagent-{}", r.id)).w_full().min_h(m::HEIGHT_COMPACT).pl(m::SPACE_3 + 14.0 * r.depth as f32).pr(m::SPACE_3).py(1.0).gap(m::SPACE_2).center_y()
             .fill(if selected { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
             .role("button").label(format!("{title}, {}", r.status)).focusable(true).no_focus_ring().focus_selected(selected)
+            .on_focus_change(move |s: &mut State, on, _| {
+                if on { s.focused_session_row = Some(id_for_focus.clone()); }
+                else if s.focused_session_row.as_deref() == Some(id_for_focus.as_str()) { s.focused_session_row = None; }
+            })
             .child(col().grow(1.0).shrink().min_w(0.0)
-                .child(text(title).font(if selected { BASE_MED } else { BASE }).color(t.text).truncate())
+                .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if row_focus { t.accent } else { t.text }).truncate())
                 .child(row().gap(4.0)
                     .child(text(r.status).font(META).color(tone))
                     .child(text(if elapsed.is_empty() { String::new() } else { format!("· {elapsed}") }).font(META).color(t.muted))))

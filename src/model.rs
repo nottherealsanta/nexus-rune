@@ -888,7 +888,7 @@ impl Model {
 
     pub fn children_of(&self, id: &str) -> Vec<&Session> {
         let mut ss: Vec<&Session> = self.sessions.values().filter(|s| s.parent_id.as_deref() == Some(id)).collect();
-        ss.sort_by(|a, b| a.updated.total_cmp(&b.updated));
+        ss.sort_by(|a, b| a.updated.total_cmp(&b.updated).then(a.id.cmp(&b.id)));
         ss
     }
 
