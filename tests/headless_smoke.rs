@@ -344,6 +344,7 @@ fn keys_body(path: &str, d: &Deleted) -> Option<String> {
         // Dictation checks the speech model first; this fake Core has it ready, so the key reaches
         // the microphone (the test build reports the device unavailable).
         Some("/api/voice") => Some(r#"{"stt":{"state":"ready","repo":"org/whisper","size":1},"tts":{"state":"absent","repo":"org/voice","size":0}}"#.into()),
+        Some(p) if p.starts_with("/api/session/s1/inspect") => inspector_body(path, d),
         _ => body(path, d),
     }
 }
@@ -1064,7 +1065,10 @@ fn inspector_body(path: &str, d: &Deleted) -> Option<String> {
              "summary":"turn completed · 1 request","detail":"{\"turn\":\"t1\"}","detail_bytes":12,"detail_truncated":false},
             {"id":"s1:tool:call1","session":"Smoke session","session_id":"s1","kind":"tool","label":"bash",
              "start":100.2,"end":100.9,"running":false,"end_unknown":false,"status":"finished","ttfb":0.1,
-             "summary":"tool bash finished 700 ms","detail":"{\"call\":1}","detail_bytes":10,"detail_truncated":false}
+             "summary":"tool bash finished 700 ms","detail":"{\"call\":1}","detail_bytes":10,"detail_truncated":false},
+            {"id":"s1:model:req1","session":"Smoke session","session_id":"s1","kind":"model","label":"gpt-6-luna",
+             "start":100.05,"end":100.95,"running":false,"end_unknown":false,"status":"completed","ttfb":0.2,
+             "summary":"model gpt-6-luna completed 900 ms ttfb 200 ms","detail":"{\"request\":\"req1\"}","detail_bytes":20,"detail_truncated":false}
         ],
         "records": [
             {"id":"m1","kind":"message","seq":1,"role":"user","summary":"user · hello there",
@@ -2308,6 +2312,9 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
     if name.starts_with("resume-archived-") {
         std::fs::write(dir.join("rune-prefs.json"), r#"{"show_archived":true}"#).unwrap();
     }
+    if name.starts_with("inspect-panel-prefs-") {
+        std::fs::write(dir.join("rune-prefs.json"), r#"{"right_open":true,"right_section":"inspector"}"#).unwrap();
+    }
     // The scope run changes a client preference: keep it in the temporary home.
     if name.starts_with("scope-") { cmd.env("NEXUS10_HOME", &dir); }
     match session { Some(s) => { cmd.env("NEXUS_RUNE_SESSION", s); } None => { cmd.env_remove("NEXUS_RUNE_SESSION"); } }
@@ -3042,6 +3049,84 @@ fn command_g_opens_the_turn_picker_and_jumps_to_a_turn() {
     let row = el_with_key(&r, "u4").expect("fifth user row")["rect"].as_array().unwrap().clone();
     let (top, h, y) = (vp[1].as_f64().unwrap(), vp[3].as_f64().unwrap(), row[1].as_f64().unwrap());
     assert!(y >= top - 1.0 && y < top + h, "⌘G jumps to turn 5: {row:?}, viewport {vp:?}");
+}
+
+#[test]
+fn a_focused_tool_row_opens_the_inspector_at_its_record() {
+    let script = r#"[{"t":1.4,"type":"tap","key":"group:tool:call1:toggle"},{"t":2.2,"type":"tap","key":"tool:call1:toggle"},{"t":2.8,"type":"key","name":"i"}]"#;
+    let r = run_client("keys-tool-at", "1200x800", Some("s1"), Some(script), "3.6");
+    assert!(r.keyed("inspector"), "i opens the inspector: {:?}", r.texts());
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s1/inspect?view=Timing")), "{:?}", r.log);
+}
+
+#[test]
+fn the_inspector_panel_opens_in_the_right_sidebar_and_a_row_opens_the_modal() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"right"},{"t":2.0,"type":"tap","key":"details-tab-inspector"}]"#;
+    let r = run_client("inspect-panel", "1440x900", Some("s1"), Some(script), "3.5");
+    assert!(r.keyed("inspector-panel"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Recent steps"), "{:?}", r.texts());
+    let script = r#"[{"t":1.5,"type":"tap","key":"right"},{"t":2.0,"type":"tap","key":"details-tab-inspector"},{"t":2.6,"type":"tap","key":"inspector-step-s1:tool:call1"}]"#;
+    let r = run_client("inspect-panel-row", "1440x900", Some("s1"), Some(script), "4");
+    assert!(r.keyed("inspector") && r.keyed("lane-s1:tool:call1"), "{:?}", r.texts());
+}
+
+#[test]
+fn the_inspector_panel_in_both_themes_wide_and_narrow() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"right"},{"t":2.0,"type":"tap","key":"details-tab-inspector"}]"#;
+    for theme in ["light", "dark"] {
+        let wide = run_client(&format!("inspect-panel-wide-{theme}"), "1440x900", Some("s1"), Some(script), "3.5");
+        assert!(wide.keyed("inspector-panel"));
+        let narrow = run_client(&format!("inspect-panel-narrow-{theme}"), "1000x800", Some("s1"), Some(script), "3.5");
+        assert!(!narrow.keyed("inspector-panel"));
+    }
+}
+
+#[test]
+fn cmd_alt_i_toggles_the_inspector_panel_by_the_manifest_key() {
+    let open = r#"[{"t":1.5,"type":"key","name":"i","cmd":true,"alt":true}]"#;
+    let r = run_client("inspect-panel-key-open", "1440x900", Some("s1"), Some(open), "3.5");
+    assert!(r.keyed("inspector-panel"), "⌘⌥I opens the panel: {:?}", r.texts());
+    assert!(r.texts().contains(&"Recent steps"), "{:?}", r.texts());
+    let close = r#"[{"t":1.5,"type":"key","name":"i","cmd":true,"alt":true},{"t":2.3,"type":"key","name":"i","cmd":true,"alt":true}]"#;
+    let r = run_client("inspect-panel-key-close", "1440x900", Some("s1"), Some(close), "3.5");
+    assert!(!r.keyed("inspector-panel"), "⌘⌥I again closes it: {:?}", r.texts());
+}
+
+#[test]
+fn the_inspector_section_and_open_state_are_restored_from_prefs() {
+    let r = run_client("inspect-panel-prefs-restore", "1440x900", Some("s1"), None, "3.5");
+    assert!(r.keyed("inspector-panel"), "the remembered section opens: {:?}", r.texts());
+    assert!(r.texts().contains(&"Recent steps"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"gpt-6-luna · model gpt-6-luna completed 900 ms ttfb 200 ms"), "last request: {:?}", r.texts());
+}
+
+#[test]
+fn the_tool_row_menu_offers_open_in_inspector() {
+    let menu = r#"[{"t":1.4,"type":"tap","key":"group:tool:call1:toggle"},{"t":2.0,"type":"secondary-click","key":"tool:call1:toggle"}]"#;
+    let r = run_client("keys-tool-menu-items", "1200x800", Some("s1"), Some(menu), "3.0");
+    assert!(r.texts().contains(&"Open in inspector"), "menu item: {:?}", r.texts());
+    let script = r#"[{"t":1.4,"type":"tap","key":"group:tool:call1:toggle"},{"t":2.0,"type":"secondary-click","key":"tool:call1:toggle"},{"t":2.8,"type":"tap","key":"timeline-menu-2"}]"#;
+    let r = run_client("keys-tool-menu-open", "1200x800", Some("s1"), Some(script), "4.2");
+    assert!(r.keyed("inspector") && r.keyed("lane-s1:tool:call1"), "the call's lane opens: {:?}", r.texts());
+}
+
+#[test]
+fn the_inspector_panel_collapses_narrow_and_restores_when_widened() {
+    let open = r#"[{"t":1.5,"type":"key","name":"i","cmd":true,"alt":true}]"#;
+    let shrink = r#"[{"t":1.5,"type":"key","name":"i","cmd":true,"alt":true},{"t":2.0,"type":"resize","dw":-440,"dur":0.1}]"#;
+    let narrow = run_client("inspect-panel-fold-narrow", "1440x900", Some("s1"), Some(shrink), "3.2");
+    assert!(!narrow.keyed("inspector-panel"), "1440 minus 440 folds the panel: {:?}", narrow.texts());
+    let again = r#"[{"t":1.5,"type":"key","name":"i","cmd":true,"alt":true},{"t":2.0,"type":"resize","dw":-440,"dur":0.1},{"t":2.4,"type":"resize","dw":440,"dur":0.1}]"#;
+    let wide = run_client("inspect-panel-fold-wide", "1440x900", Some("s1"), Some(again), "3.6");
+    assert!(wide.keyed("inspector-panel"), "widening restores the panel: {:?}", wide.texts());
+    let _ = open;
+}
+
+#[test]
+fn the_inspector_panel_folds_away_when_the_window_is_narrow() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"right"},{"t":2.0,"type":"tap","key":"details-tab-inspector"}]"#;
+    let r = run_client("inspect-panel-narrow", "1000x800", Some("s1"), Some(script), "3.5");
+    assert!(!r.keyed("inspector-panel"), "1000 px leaves the conversation under 560 px");
 }
 
 #[test]

@@ -81,6 +81,10 @@ percentage, and session token usage and cost. There is no hover readout. The **M
 the right sidebar, with an occupancy grid, a cache bar, an estimated breakdown separating conversation,
 tool calls and results, and tool definitions, and session details.
 The sidebar labels estimates once per section, without `~` on the figures.
+The right sidebar's **Inspector** section (`inspector.toggle_panel`, ⌘⌥I; remembered in the client prefs) lists the
+selected session's model, tokens, cache hit, turn time, current or last request and recent steps; a row opens the
+full inspector at that record, as does **Open in inspector** (or `i`) on a tool row. It folds away, keeping the saved
+state, when the conversation column would be under 560 px.
 Use the copy icon beside the session ID to copy it.
 
 **Fork from a message.** A user message has a **Fork** control beside **Copy** (Rune: the branch icon beside the copy icon on the hovered or

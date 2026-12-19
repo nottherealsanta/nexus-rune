@@ -47,6 +47,16 @@ fn sticky_opacity(key: &str) -> rune::Live<f32> {
 const RAIL_W: f32 = 40.0;
 const LEFT_W: f32 = 272.0;
 const STRIP_H: f32 = 32.0;
+const RIGHT_W: f32 = 300.0;
+/// The narrowest the conversation column may get before the Inspector panel folds away (the 560 px at
+/// which the composer's provider joins its row); the remembered open state is not changed.
+pub const CONVERSATION_MIN_W: f32 = 560.0;
+
+/// Whether the right sidebar is drawn at window width `w`: open, and, for the Inspector section, only
+/// while the conversation column keeps `CONVERSATION_MIN_W`.
+pub fn right_docked(s: &State, w: f32) -> bool {
+    s.right_open && (!s.right_inspector || w - RAIL_W - if s.left_open { LEFT_W } else { 0.0 } - RIGHT_W >= CONVERSATION_MIN_W)
+}
 pub const COLUMN: f32 = 946.0;
 
 pub const BASE: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
@@ -90,9 +100,10 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     } else {
         let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark, &mut layer).key("rail"));
         if s.left_open { body = body.child(left_sidebar(s, k, t, dark).key("left")); }
-        let centre_w = w - RAIL_W - if s.left_open { LEFT_W } else { 0.0 } - if s.right_open { 300.0 } else { 0.0 };
+        let docked = right_docked(s, w);
+        let centre_w = w - RAIL_W - if s.left_open { LEFT_W } else { 0.0 } - if docked { RIGHT_W } else { 0.0 };
         body = body.child(centre(s, k, t, dark, centre_w, h - TOP_H, w, &mut layer).key("centre"));
-        if s.right_open { body = body.child(right_sidebar(s, t).key("right")); }
+        if docked { body = body.child(right_sidebar(s, t).key("right")); }
         col().w_full().h_full().fill(t.canvas)
             .child(top_bar(s, t, dark, inset, w).key("top"))
             .child(body)
@@ -959,7 +970,7 @@ fn subagent_heading(s: &State, id: &str, t: &Tokens, window_w: f32) -> El {
     // The heading spans the centre minus the docked sidebars; about 7.8 points per cell at BASE.
     let available = window_w - RAIL_W
         - if s.left_open { LEFT_W } else { 0.0 }
-        - if s.right_open { 300.0 } else { 0.0 }
+        - if right_docked(s, window_w) { RIGHT_W } else { 0.0 }
         - 32.0;
     let cells = (available / 7.8).max(1.0) as usize;
     let meta = heading_meta(&[agent, model_ref, provider, effort], heading_meta_room(cells));
@@ -2247,11 +2258,12 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
     let arg_font = if tool.name == "ask" { BASE } else { ARG };
     let summary = tool_summary(tool.name, tool.args, tool.output, tool.diff, tool.state, tool.media.len());
     let key = tool.key.clone();
-    let focus = crate::timeline_menu::Focus::tool(tool.args.to_owned(), tool.output.unwrap_or_default().to_owned());
+    let focus = crate::timeline_menu::Focus::tool(tool.args.to_owned(), tool.output.unwrap_or_default().to_owned()).with_tool_id(tool.id);
     let mut menu = vec![crate::timeline_menu::Item::new("Copy tool input", crate::timeline_menu::Action::Copy(tool.args.to_owned()))];
     if let Some(out) = tool.output.filter(|o| !o.is_empty()) {
         menu.push(crate::timeline_menu::Item::new("Copy tool output", crate::timeline_menu::Action::Copy(out.to_owned())));
     }
+    menu.push(crate::timeline_menu::Item::new("Open in inspector", crate::timeline_menu::Action::OpenInspector(tool.id.to_owned())));
     let state_word = match tool.state {
         ToolState::Running => "running",
         ToolState::Waiting => "waiting",
@@ -3247,24 +3259,69 @@ fn right_sidebar(s: &State, t: &Tokens) -> El {
     let mut tabs = row().w_full().gap(4.0).padding(4.0).radius(8.0).fill(t.panel);
     if let Some(sections) = crate::commands::manifest()["navigation"]["right_sidebar"]["section"].as_array() {
         for section in sections {
-            let Some(id @ ("context" | "subagents")) = section["id"].as_str() else { continue; };
+            let Some(id @ ("context" | "subagents" | "inspector")) = section["id"].as_str() else { continue; };
             let label = section["label"].as_str().unwrap_or(id);
             let subagents = id == "subagents";
-            let selected = subagents == s.right_subagents;
+            let inspector = id == "inspector";
+            let selected = if inspector { s.right_inspector } else { !s.right_inspector && subagents == s.right_subagents };
             tabs = tabs.child(el().key(format!("details-tab-{id}")).grow(1.0).h(29.0).radius(5.0).center()
                 .fill(if selected { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
                 .role("tab").label(label).focusable(true).focus_selected(selected)
                 .child(text(label).font(META).color(if selected { t.text } else { t.secondary }))
-                .on_press(move |s: &mut State| app::open_details(s, subagents)));
+                .on_press(move |s: &mut State| if inspector { s.right_inspector = true; app::set_details_open(s, true); } else { app::open_details(s, subagents) }));
         }
     }
-    let content = if s.right_subagents { subagent_details(s, t) } else { crate::composer_usage::details(s, t) };
-    col().w(300.0).h_full().fill(t.sidebar).border_sides([0.0, 0.0, 0.0, 1.0], t.border)
+    let content = if s.right_inspector { inspector_panel(s, t) } else if s.right_subagents { subagent_details(s, t) } else { crate::composer_usage::details(s, t) };
+    col().w(RIGHT_W).h_full().fill(t.sidebar).border_sides([0.0, 0.0, 0.0, 1.0], t.border)
         .child(col().padding(12.0).child(tabs))
-        .child(col().key(format!("details-scroll-{}-{}", s.model.selected().unwrap_or("draft"), s.right_subagents))
+        .child(col().key(format!("details-scroll-{}-{}-{}", s.model.selected().unwrap_or("draft"), s.right_subagents, s.right_inspector))
             .w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
             .child(col().w_full().px(12.0).pb(12.0).child(content))
             .scroll_bar_styled(crate::theme::scroll_style(t)))
+}
+
+/// The docked Inspector section: the selected session's model, token and timing stats, the current or last
+/// request and its recent steps and tool calls, read from the same `/inspect` Timing page the modal shows.
+/// A row opens the full inspector on that record.
+fn inspector_panel(s: &State, t: &Tokens) -> El {
+    let mut body = col().key("inspector-panel").w_full().gap(8.0);
+    let Some(sid) = s.model.selected() else { return body.child(text("Open a session to inspect it.").font(BASE).color(t.muted).wrap()); };
+    let ses = s.model.sessions.get(sid);
+    let model = ses.map(|x| x.model.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| "Not reported".into());
+    let data = s.inspector_panel.as_ref().filter(|(id, _)| id == sid).map(|(_, d)| d);
+    let used = s.context.get(sid).map(|&(used, _)| used);
+    let mut stats = col().w_full().gap(5.0).padding(10.0).radius(8.0).fill(t.panel).border(1.0, t.border)
+        .child(crate::composer_usage::field("Model", model, t))
+        .child(crate::composer_usage::field("Context", used.map_or_else(|| "Not reported".into(), fmt::count), t));
+    if let Some(d) = data {
+        let cache = &d["cache"];
+        stats = stats.child(crate::composer_usage::field("Input tokens", cache["input"].as_u64().map_or_else(|| "Not reported".into(), fmt::count), t))
+            .child(crate::composer_usage::field("Cache hit", cache["hit_percent"].as_f64().map_or_else(|| "Not reported".into(), |p| format!("{p:.0}%")), t));
+        let lanes = d["lanes"].as_array().cloned().unwrap_or_default();
+        let secs: f64 = lanes.iter().filter(|l| l["kind"] == "turn").map(|l| l["end"].as_f64().unwrap_or(0.0) - l["start"].as_f64().unwrap_or(0.0)).sum();
+        stats = stats.child(crate::composer_usage::field("Turn time", fmt::duration(secs), t));
+        body = body.child(stats);
+        let requests: Vec<&Value> = lanes.iter().filter(|l| l["kind"] == "model").collect();
+        let request = match requests.last() {
+            Some(r) => format!("{} · {}", r["label"].as_str().unwrap_or("request"), r["summary"].as_str().unwrap_or("")),
+            None => "No requests yet.".into(),
+        };
+        body = body.child(col().w_full().gap(3.0).child(text(if requests.iter().any(|r| r["running"] == true) { "Current request" } else { "Last request" }).font(META).color(t.secondary))
+            .child(text(request).font(META).color(t.text).wrap()));
+        body = body.child(text("Recent steps").font(META).color(t.secondary));
+        let steps: Vec<&Value> = lanes.iter().filter(|l| matches!(l["kind"].as_str(), Some("tool" | "model"))).collect();
+        if steps.is_empty() { body = body.child(text("No steps yet.").font(META).color(t.muted)); }
+        for l in steps.iter().rev().take(12) {
+            let (row_id, label) = (l["id"].as_str().unwrap_or_default().to_owned(), l["summary"].as_str().unwrap_or("step").to_owned());
+            let (session, key) = (sid.to_owned(), format!("inspector-step-{row_id}"));
+            body = body.child(row().key(key).w_full().min_h(28.0).px(8.0).py(4.0).radius(6.0).hover_fill(t.hover).role("button").label(format!("Open in inspector: {label}")).focusable(true)
+                .child(text(label).font(META).color(t.text).wrap().grow(1.0).shrink().min_w(0.0))
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::inspector::open_at(s, session.clone(), row_id.clone(), tx)));
+        }
+    } else {
+        body = body.child(stats).child(text("Loading…").font(META).color(t.muted));
+    }
+    body
 }
 
 fn subagent_details(s: &State, t: &Tokens) -> El {

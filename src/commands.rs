@@ -271,7 +271,7 @@ const IMPLEMENTED: &[&str] = &[
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "git.stage", "git.unstage", "git.open_diff",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
-    "app.open_inspector", "session.open_inspector", "tool.open_inspector", "app.onboarding", "onboarding.back",
+    "app.open_inspector", "session.open_inspector", "tool.open_inspector", "inspector.toggle_panel", "app.onboarding", "onboarding.back",
     "inspector.view_timing", "inspector.view_conversation", "inspector.view_steps", "inspector.view_requests",
     "inspector.view_raw", "inspector.view_questions", "inspector.refresh", "inspector.live_toggle",
     "inspector.session_next", "inspector.session_prev", "inspector.search", "inspector.filter_kind",
@@ -421,6 +421,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "layout.move_down" => crate::layout::move_dir(s, crate::layout::Dir::Down),
         "layout.group_menu" => s.group_menu = Some(s.layout.focus_id()),
         "sidebar.right.toggle" => app::set_details_open(s, !s.right_open),
+        "inspector.toggle_panel" => app::toggle_inspector_panel(s),
         "notifications.open" => s.notifications_open = !s.notifications_open,
         "notifications.mark_all_read" => {
             let ids: Vec<String> = s.model.unread.iter().cloned().collect();
@@ -543,7 +544,11 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             }
         },
         "search.start" => net::send(&s.handle, "POST", "/api/services/search/start", Some(json!({})), report),
-        "app.open_inspector" | "session.open_inspector" | "tool.open_inspector" => crate::inspector::open(s, sel, tx),
+        "app.open_inspector" | "session.open_inspector" => crate::inspector::open(s, sel, tx),
+        "tool.open_inspector" => match s.row_focus.as_ref().and_then(|f| f.tool_id.clone()) {
+            Some(call) => if let Some(sid) = sel { let row = format!("{sid}:tool:{call}"); crate::inspector::open_at(s, sid, row, tx) },
+            None => crate::inspector::open(s, sel, tx),
+        },
         "app.onboarding" | "onboarding.back" => { crate::onboarding::command(s, id, tx); }
         "app.usage" => app::load_usage(s),
         "voice.dictate" => {
