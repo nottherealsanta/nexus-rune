@@ -5182,6 +5182,14 @@ fn the_sidebar_subagents_section_opens_a_child_in_one_tap_and_returns_to_the_par
 }
 
 #[test]
+fn the_sidebar_subagents_section_renders_in_both_themes_wide_and_narrow() {
+    for (name, size) in [("subagentsec-wide-light", "1200x800"), ("subagentsec-wide-dark", "1200x800"), ("subagentsec-narrow-light", "760x640"), ("subagentsec-narrow-dark", "760x640")] {
+        let r = run_client(name, size, Some("s1"), None, "2");
+        assert!(r.keyed("subagents"), "{name}: the section renders {:?}", r.texts());
+    }
+}
+
+#[test]
 fn a_continued_child_shows_a_duration_only_on_its_latest_card() {
     let r = run_client("subagent-continued", "1200x800", Some("s1"), None, "2");
     let t = r.texts();
