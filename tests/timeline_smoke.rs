@@ -13,6 +13,8 @@ const LONG_SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"A deliberate
 const CHILD: &str = r#"{"id":"c1","project_id":"p1","parent_id":"s1","title":"Inspect parser","agent":"build","model":"copilot/gpt-6-luna","effort":"high","status":"idle","revision":1,"created":10.0,"updated":15.2,"archived":false}"#;
 const FORK: &str = r#"{"id":"f1","project_id":"p1","parent_id":"s1","parent_call_id":"call_fork","title":"Fork check","agent":"fork","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":20.0,"updated":22.0,"archived":false}"#;
 
+const FORKED: &str = r#"{"id":"fk1","project_id":"p1","title":"Timeline parity","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":30.0,"updated":30.0,"archived":false}"#;
+
 // 1x1 PNG in base64
 const TINY_PNG_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
@@ -93,6 +95,11 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
                 "projects":[{{"id":"p1","name":"tl","path":"/tmp/nexus-rune-tl","position":0,"status":"current","created":1.0}}],
                 "sessions":[{{"id":"s1","project_id":"p1","title":"Ask row","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":1.0,"updated":1.0,"archived":false}}],
                 "running":[{{"session_id":"s1"}}],"approvals":[],"questions":[]}}"#
+        )),
+        ("fork" | "fork-light", "/api/snapshot") => Some(format!(
+            r#"{{"watermark":{{"generation":"log_tl","head":1,"head_cursor":"log_tl:1","floor":0}},
+                "projects":[{{"id":"p1","name":"tl","path":"/tmp/nexus-rune-tl","position":0,"status":"current","created":1.0}}],
+                "sessions":[{SESSION}],"running":[],"approvals":[],"questions":[]}}"#
         )),
         (_, "/api/snapshot") => Some(format!(
             r#"{{"watermark":{{"generation":"log_tl","head":1,"head_cursor":"log_tl:1","floor":0}},
@@ -187,6 +194,27 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
                 {"id": "cu1", "seq": 1, "role": "user", "created": 10.0, "parts": [{"type": "text", "text": "Inspect parser"}]}
             ],
             "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        ("fork" | "fork-light", "/api/session/s1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages": [
+                {"id":"u1", "seq":1, "role":"user", "created":1.0, "parts":[{"type":"text","text":"Explain the parser"}]},
+                {"id":"a1", "seq":2, "role":"assistant", "created":2.0, "parts":[{"type":"text","text":"It reads tokens."}]},
+                {"id":"u2", "seq":3, "role":"user", "created":3.0, "parts":[{"type":"text","text":"Now rewrite the parser to stream tokens"}]},
+                {"id":"a2", "seq":4, "role":"assistant", "created":4.0, "parts":[{"type":"text","text":"Done."}]}
+            ], "messages_more":false, "turns":[], "starting":null
+        }).to_string()),
+        ("fork" | "fork-light", "/api/session/fk1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(FORKED).unwrap(),
+            "messages": [
+                {"id":"n1", "seq":1, "role":"user", "created":1.0, "parts":[{"type":"text","text":"Explain the parser"}]},
+                {"id":"n2", "seq":2, "role":"assistant", "created":2.0, "parts":[{"type":"text","text":"It reads tokens."}]}
+            ], "messages_more":false, "turns":[], "starting":null
+        }).to_string()),
+        ("fork" | "fork-light", "/api/session/s1/fork") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(FORKED).unwrap(),
+            "draft": {"id":"u2", "role":"user", "parts":[{"type":"text","text":"Now rewrite the parser to stream tokens"}],
+                "compose": {"text":"Now rewrite the parser to stream tokens","pastes":[],"images":[]}}
         }).to_string()),
         ("paste-mid" | "paste-mid-light", "/api/session/s1/open") => Some(serde_json::json!({
             "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
@@ -546,5 +574,36 @@ fn ask_preview_is_one_prose_line_in_the_header() {
         let arg = r.elements.iter().find(|e| e["text"].as_str() == Some(*preview)).expect("preview element");
         assert!(arg["rect"][3].as_f64().unwrap() <= 24.0, "{name}: the preview fits the header line: {arg}");
         assert_eq!(arg["textStyle"]["family"], "Allo", "{name}: the preview is prose, not mono: {arg}");
+    }
+}
+
+#[test]
+fn fork_control_sits_beside_copy_asks_first_and_opens_the_draft() {
+    let shots = std::env::var("P90_FORK_SHOTS").ok().map(PathBuf::from);
+    let shot = |name: &str| shots.as_ref().map(|d| { std::fs::create_dir_all(d).unwrap(); d.join(name) });
+    for (scenario, tag) in [("fork", "dark"), ("fork-light", "light")] {
+        let hover = r#"[{"t":1.5,"type":"move","x":700,"y":205}]"#;
+        let r = run_client("fork-hover", scenario, "1440x900", Some(hover), "2.4", shot(&format!("rune-fork-beside-copy-{tag}.png")).as_ref());
+        let (copy, fork) = (r.rect("user-copy:u2"), r.rect("user-fork:u2"));
+        assert!(fork[0] < copy[0] && (fork[1] - copy[1]).abs() < 1.0, "Fork sits beside Copy: {fork:?} {copy:?}");
+        assert!(!r.log.iter().any(|l| l.contains("/fork")), "hovering requests nothing");
+
+        let ask = r#"[{"t":1.5,"type":"tap","key":"user-fork:u2"}]"#;
+        let r = run_client("fork-ask", scenario, "1440x900", Some(ask), "2.4", shot(&format!("rune-fork-confirm-{tag}.png")).as_ref());
+        let texts = r.texts().join(" | ");
+        assert!(texts.contains("Fork from this message") && texts.contains("Message: “Now rewrite the parser to stream tokens”")
+            && texts.contains("a new session"), "{texts}");
+        assert!(!r.log.iter().any(|l| l.starts_with("POST") && l.contains("/fork")), "asking sends nothing");
+
+        let cancel = r#"[{"t":1.5,"type":"tap","key":"user-fork:u2"},{"t":2.0,"type":"tap","key":"cancel"}]"#;
+        let r = run_client("fork-cancel", scenario, "1440x900", Some(cancel), "2.8", None);
+        assert!(!r.log.iter().any(|l| l.contains("/fork")), "Cancel makes no request: {:?}", r.log);
+
+        let confirm = r#"[{"t":1.5,"type":"tap","key":"user-fork:u2"},{"t":2.0,"type":"tap","key":"ok"}]"#;
+        let r = run_client("fork-confirm", scenario, "1440x900", Some(confirm), "3.6", shot(&format!("rune-fork-draft-{tag}.png")).as_ref());
+        assert_eq!(r.log.iter().filter(|l| l.starts_with("POST") && l.ends_with("/api/session/s1/fork")).count(), 1, "{:?}", r.log);
+        assert!(r.log.iter().any(|l| l.contains("/api/session/fk1/open")), "the new session opens: {:?}", r.log);
+        assert!(!r.log.iter().any(|l| l.starts_with("POST") && (l.ends_with("/prompt") || l.ends_with("/continue"))), "no run starts: {:?}", r.log);
+        assert!(r.texts().iter().any(|t| t.contains("Now rewrite the parser to stream tokens")), "draft is in the composer");
     }
 }
