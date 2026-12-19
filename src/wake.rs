@@ -686,6 +686,7 @@ pub fn on_detected(
         report_detection,
         crate::manager::wake_start,
     );
+    crate::voice::play_wake_ack(s, &token, at);
     sync_runtime(s);
     s.model.bump();
 }

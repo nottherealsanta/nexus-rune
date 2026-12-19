@@ -5,13 +5,50 @@
 //! Native and browser differ only in their sockets and devices. iOS still reports the audio unavailable
 //! (the mobile scope does not include iOS call audio). No call is verified against the real service.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const RATE: u32 = 24_000;
 /// One 20 ms frame at 24 kHz.
 pub const FRAME: usize = 480;
+/// A wake acknowledgement is playing: drop Manager-call microphone frames instead of sending
+/// them, and count what was dropped.
+pub(crate) struct MicHold {
+    active: AtomicBool,
+    dropped: AtomicU64,
+}
+
+impl MicHold {
+    const fn new() -> Self {
+        Self { active: AtomicBool::new(false), dropped: AtomicU64::new(0) }
+    }
+    fn set(&self, active: bool) {
+        self.active.store(active, Ordering::SeqCst);
+    }
+    fn active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+    /// True when a frame may be sent; otherwise counts it as dropped.
+    fn allow(&self) -> bool {
+        if self.active() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            false
+        } else {
+            true
+        }
+    }
+    fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+
+static WAKE_ACK_HOLD: MicHold = MicHold::new();
+
+/// Hold (or release) the Manager call's microphone while the wake acknowledgement plays.
+pub(crate) fn set_wake_ack_hold(active: bool) {
+    WAKE_ACK_HOLD.set(active);
+}
 
 /// Raw PCM16 little-endian mono, both directions.
 pub fn to_pcm16(samples: &[f32]) -> Vec<u8> {
@@ -644,6 +681,7 @@ mod platform {
         gated_frames: u64,
         barge_opens: u64,
         local_cancels: u64,
+        hold_dropped: u64,
         mic_chunks: u64,
         mic_samples: u64,
         sent_chunks: u64,
@@ -659,7 +697,7 @@ mod platform {
             CallStats {
                 packets: 0, bytes: 0, samples: 0, accepted_frames: 0, pushes: 0,
                 push_errors: 0, flush_errors: 0, gated_frames: 0, barge_opens: 0, local_cancels: 0,
-                mic_chunks: 0, mic_samples: 0, sent_chunks: 0,
+                hold_dropped: 0, mic_chunks: 0, mic_samples: 0, sent_chunks: 0,
                 first_mic: false, first_sent: false, first_packet: false,
                 last_error: None, last_log: now,
             }
@@ -726,12 +764,12 @@ mod platform {
         emit(
             log,
             &format!(
-                "[manager-audio] call end t={:.1}s packets={} bytes={} samples={} accepted_frames={} pushes={} push_errors={} flush_errors={} gated_frames={} barge_opens={} local_cancels={} mic_chunks={} mic_samples={} sent_chunks={} last_error={}",
+                "[manager-audio] call end t={:.1}s packets={} bytes={} samples={} accepted_frames={} pushes={} push_errors={} flush_errors={} gated_frames={} barge_opens={} local_cancels={} hold_dropped={} mic_chunks={} mic_samples={} sent_chunks={} last_error={}",
                 started.elapsed().as_secs_f32(),
                 stats.packets, stats.bytes, stats.samples, stats.accepted_frames,
                 stats.pushes, stats.push_errors, stats.flush_errors,
                 stats.gated_frames, stats.barge_opens, stats.local_cancels,
-                stats.mic_chunks, stats.mic_samples, stats.sent_chunks,
+                stats.hold_dropped, stats.mic_chunks, stats.mic_samples, stats.sent_chunks,
                 stats.last_error.as_deref().unwrap_or("-"),
             ),
             true,
@@ -753,6 +791,7 @@ mod platform {
         let mut log = AudioLog::open();
         let mut stats = CallStats::new(started);
         log_call_start(&mut log);
+        let connect_at = Instant::now();
         let (mut ws, _) = match connect(url) {
             Ok(v) => v,
             Err(e) => {
@@ -760,7 +799,11 @@ mod platform {
                 return finish(Some(format!("Could not open the call's audio connection: {e}")));
             }
         };
+        emit(&mut log, &format!(
+            "[manager-audio] ws connected t={:.3}s connect_ms={:.1}",
+            started.elapsed().as_secs_f32(), connect_at.elapsed().as_secs_f64() * 1000.0), true);
         nonblocking(&mut ws);
+        let mic_at = Instant::now();
         let mic = match crate::mic::acquire(crate::mic::MicOwner::ManagerLive) {
             Ok(guard) => guard,
             Err(e) => {
@@ -768,23 +811,31 @@ mod platform {
                 return finish(Some(format!("No microphone: {e}")));
             }
         };
+        emit(&mut log, &format!(
+            "[manager-audio] mic acquired t={:.3}s acquire_ms={:.1}",
+            started.elapsed().as_secs_f32(), mic_at.elapsed().as_secs_f64() * 1000.0), true);
         #[cfg(target_os = "macos")]
-        match open_voice_engine() {
-            Ok(engine) => {
-                let path = CallAudioPath::select(engine.voice_processing_enabled());
-                emit(&mut log, &format!("[manager-audio] audio path: {}", path.label()), true);
-                run_voice_processing(handle, ws, shared, engine, mic, log, stats, started);
-                return;
-            }
-            Err(why) => {
-                emit(
-                    &mut log,
-                    &format!(
-                        "[manager-audio] voice processing unavailable: {why}; audio path: {}",
-                        CallAudioPath::select(false).label(),
-                    ),
-                    true,
-                );
+        {
+            let engine_at = Instant::now();
+            match open_voice_engine() {
+                Ok(engine) => {
+                    let path = CallAudioPath::select(engine.voice_processing_enabled());
+                    emit(&mut log, &format!(
+                        "[manager-audio] audio path: {} t={:.3}s engine_ms={:.1}",
+                        path.label(), started.elapsed().as_secs_f32(), engine_at.elapsed().as_secs_f64() * 1000.0), true);
+                    run_voice_processing(handle, ws, shared, engine, mic, log, stats, started);
+                    return;
+                }
+                Err(why) => {
+                    emit(
+                        &mut log,
+                        &format!(
+                            "[manager-audio] voice processing unavailable: {why}; audio path: {} (engine_ms={:.1})",
+                            CallAudioPath::select(false).label(), engine_at.elapsed().as_secs_f64() * 1000.0,
+                        ),
+                        true,
+                    );
+                }
             }
         }
         let path = CallAudioPath::select(false);
@@ -828,6 +879,13 @@ mod platform {
                 if ws.send(Message::text(if muted { "mute" } else { "unmute" })).is_err() { break; }
             }
             while let Ok(chunk) = mic_rx.try_recv() {
+                if !WAKE_ACK_HOLD.allow() {
+                    if stats.hold_dropped == 0 {
+                        emit(&mut log, "[manager-audio] wake ack hold: dropping mic frames", true);
+                    }
+                    stats.hold_dropped += 1;
+                    continue;
+                }
                 stats.note_mic(chunk.len(), &mut log, started, "chunk");
                 let mono = downsample.push(&chunk);
                 shared.levels.set_mic(&mono);
@@ -1029,13 +1087,13 @@ mod platform {
                 emit(
                     &mut log,
                     &format!(
-                        "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} free={}/{} state={:?} accepted_frames={} occupancy={} consumed_frames={} pushes={} push_errors={} flush_errors={} gated_frames={} barge_opens={} mic_chunks={} mic_samples={} sent_chunks={} last_error={}",
+                        "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} free={}/{} state={:?} accepted_frames={} occupancy={} consumed_frames={} pushes={} push_errors={} flush_errors={} gated_frames={} barge_opens={} hold_dropped={} mic_chunks={} mic_samples={} sent_chunks={} last_error={}",
                         now.saturating_duration_since(started).as_secs_f32(),
                         stats.packets, stats.bytes, stats.samples, speech.len(),
                         free, capacity, out.state(),
                         stats.accepted_frames, occupancy, consumed,
                         stats.pushes, stats.push_errors, stats.flush_errors,
-                        stats.gated_frames, stats.barge_opens,
+                        stats.gated_frames, stats.barge_opens, stats.hold_dropped,
                         stats.mic_chunks, stats.mic_samples, stats.sent_chunks,
                         stats.last_error.as_deref().unwrap_or("-"),
                     ),
@@ -1099,6 +1157,13 @@ mod platform {
                 if ws.send(Message::text(if muted { "mute" } else { "unmute" })).is_err() { break; }
             }
             while let Ok(frame) = frames.try_recv() {
+                if !WAKE_ACK_HOLD.allow() {
+                    if stats.hold_dropped == 0 {
+                        emit(&mut log, "[manager-audio] wake ack hold: dropping mic frames", true);
+                    }
+                    stats.hold_dropped += 1;
+                    continue;
+                }
                 stats.note_mic(frame.len(), &mut log, started, "frame");
                 shared.levels.set_mic(&frame);
                 if !muted {
@@ -1180,11 +1245,11 @@ mod platform {
                 emit(
                     &mut log,
                     &format!(
-                        "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} accepted_frames={} pushes={} push_errors={} gated_frames={} mic_chunks={} mic_samples={} sent_chunks={} last_error={}",
+                        "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} accepted_frames={} pushes={} push_errors={} gated_frames={} hold_dropped={} mic_chunks={} mic_samples={} sent_chunks={} last_error={}",
                         now.saturating_duration_since(started).as_secs_f32(),
                         stats.packets, stats.bytes, stats.samples, speech.len(),
                         stats.accepted_frames, stats.pushes, stats.push_errors,
-                        stats.gated_frames, stats.mic_chunks, stats.mic_samples, stats.sent_chunks,
+                        stats.gated_frames, stats.hold_dropped, stats.mic_chunks, stats.mic_samples, stats.sent_chunks,
                         stats.last_error.as_deref().unwrap_or("-"),
                     ),
                     true,
@@ -1457,6 +1522,20 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mic_hold_drops_frames_only_while_the_wake_ack_plays() {
+        let hold = MicHold::new();
+        assert!(hold.allow());
+        assert_eq!(hold.dropped(), 0);
+        hold.set(true);
+        assert!(!hold.allow());
+        assert!(!hold.allow());
+        assert_eq!(hold.dropped(), 2);
+        hold.set(false);
+        assert!(hold.allow());
+        assert_eq!(hold.dropped(), 2);
+    }
 
     #[test]
     fn pcm16_round_trips_and_frames_at_twenty_milliseconds() {

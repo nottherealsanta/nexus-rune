@@ -109,7 +109,7 @@ fn load(s: &mut State, image: ImagePart) {
                     if let Some(cache) = &s.image_cache { s.timeline_images.loaded.insert(id.clone(), cache.load(bytes)); s.model.bump(); }
                 }
             },
-            StreamMsg::Open => {}
+            StreamMsg::Open { .. } => {}
         }
     }));
 }
@@ -216,7 +216,7 @@ fn load_core(s: &mut State, key: (String, String), limit: usize) {
                 }
                 s.markdown_images.failed.insert(key.clone());
             }
-            StreamMsg::Open => {}
+            StreamMsg::Open { .. } => {}
         }
     }));
 }

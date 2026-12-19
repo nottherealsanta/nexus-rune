@@ -493,6 +493,12 @@ mod imp {
         });
     }
 
+    fn response_headers(res: &ureq::Response) -> Vec<(String, String)> {
+        res.headers_names().into_iter()
+            .filter_map(|name| res.header(&name).map(|value| (name.to_ascii_lowercase(), value.to_owned())))
+            .collect()
+    }
+
     pub fn open_stream<S: 'static>(h: &AppHandle<S>, path: String, cancel: Arc<AtomicBool>, on: StreamFn<S>) {
         let h = h.clone();
         std::thread::spawn(move || {
@@ -506,7 +512,9 @@ mod imp {
                 Err(ureq::Error::Status(c, r)) => return end(Some(error_text(c, &r.into_string().unwrap_or_default()))),
                 Err(e) => return end(Some(format!("Core unreachable: {e}"))),
             };
-            { let on = on.clone(); h.update(move |s, tx| on(s, StreamMsg::Open, tx)); }
+            let status = res.status();
+            let headers = response_headers(&res);
+            { let on = on.clone(); h.update(move |s, tx| on(s, StreamMsg::Open { status, headers }, tx)); }
             let mut reader = res.into_reader();
             let mut buf = [0u8; 16 * 1024];
             loop {
@@ -535,7 +543,9 @@ mod imp {
                 Err(ureq::Error::Status(c, r)) => return end(Some(error_text(c, &r.into_string().unwrap_or_default()))),
                 Err(e) => return end(Some(format!("Core unreachable: {e}"))),
             };
-            { let on = on.clone(); h.update(move |s, tx| on(s, StreamMsg::Open, tx)); }
+            let status = res.status();
+            let headers = response_headers(&res);
+            { let on = on.clone(); h.update(move |s, tx| on(s, StreamMsg::Open { status, headers }, tx)); }
             let mut reader = res.into_reader();
             let mut buf = [0u8; 16 * 1024];
             loop {
@@ -856,6 +866,11 @@ mod imp {
         });
     }
 
+    fn response_headers(res: &web_sys::Response) -> Vec<(String, String)> {
+        let headers = res.headers();
+        ["x-nexus-ack-text"].iter().filter_map(|name| headers.get(name).ok().flatten().map(|value| ((*name).to_owned(), value))).collect()
+    }
+
     pub fn open_stream<S: 'static>(h: &AppHandle<S>, path: String, cancel: Arc<AtomicBool>, on: StreamFn<S>) {
         let h = h.clone();
         wasm_bindgen_futures::spawn_local(async move {
@@ -863,7 +878,9 @@ mod imp {
             let r: Result<(), String> = async {
                 let res = fetch("GET", &path, None, "text/event-stream").await?;
                 if !res.ok() { let status = res.status(); let t = text(&res).await; return Err(error_text(status, &t)); }
-                send(StreamMsg::Open);
+                let status = res.status();
+                send(StreamMsg::Open { status, headers: response_headers(&res) });
+                if status == 204 { return Ok(()); }
                 let body = res.body().ok_or("no stream body")?;
                 let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().unchecked_into();
                 loop {
@@ -886,7 +903,9 @@ mod imp {
             let r: Result<(), String> = async {
                 let res = fetch("POST", &path, Some(&body), "audio/wav").await?;
                 if !res.ok() { let status = res.status(); let t = text(&res).await; return Err(error_text(status, &t)); }
-                send(StreamMsg::Open);
+                let status = res.status();
+                send(StreamMsg::Open { status, headers: response_headers(&res) });
+                if status == 204 { return Ok(()); }
                 let body = res.body().ok_or("no audio body")?;
                 let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().unchecked_into();
                 loop {
@@ -1005,7 +1024,7 @@ pub use imp::home;
 
 /// What a long-lived GET (a terminal's SSE stream) reports: opened, a chunk of its body, ended (with why).
 pub enum StreamMsg {
-    Open,
+    Open { status: u16, headers: Vec<(String, String)> },
     Data(Vec<u8>),
     End(Option<String>),
 }

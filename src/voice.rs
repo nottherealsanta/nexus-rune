@@ -360,6 +360,85 @@ pub fn play_cue(cue: Cue) {
 pub fn play_cue(_: Cue) {}
 
 
+/// Streaming PCM16 WAV decoder: accepts a RIFF/WAVE header whose data chunk has an unknown
+/// length (`0xFFFFFFFF`) or a known length, and returns samples as soon as each complete
+/// 16-bit sample arrives. Header/chunk boundaries and sample pairs may split across pushes.
+#[derive(Default)]
+pub struct WavStream {
+    buf: Vec<u8>,
+    tail: Vec<u8>,
+    format: Option<(u32, u16)>,
+    header_checked: bool,
+    in_data: bool,
+    data_remaining: Option<usize>,
+    finished: bool,
+}
+
+impl WavStream {
+    pub fn new() -> Self { Self::default() }
+
+    pub fn format(&self) -> Option<(u32, u16)> { self.format }
+
+    pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<f32>, String> {
+        if self.finished { return Ok(Vec::new()); }
+        self.buf.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        if !self.in_data {
+            if !self.header_checked {
+                if self.buf.len() < 12 { return Ok(out); }
+                if &self.buf[0..4] != b"RIFF" || &self.buf[8..12] != b"WAVE" { return Err("not a WAV".into()); }
+                self.buf.drain(..12);
+                self.header_checked = true;
+            }
+            loop {
+                if self.buf.len() < 8 { return Ok(out); }
+                let id = [self.buf[0], self.buf[1], self.buf[2], self.buf[3]];
+                let size = u32::from_le_bytes(self.buf[4..8].try_into().unwrap());
+                if &id == b"fmt " {
+                    let total = 8usize.checked_add(size as usize).and_then(|n| n.checked_add(size as usize & 1)).ok_or("WAV chunk too large")?;
+                    if self.buf.len() < total { return Ok(out); }
+                    let (format, channels, rate, bits) = {
+                        let body = &self.buf[8..8 + size as usize];
+                        if body.len() < 16 { return Err("short fmt chunk".into()); }
+                        (u16::from_le_bytes([body[0], body[1]]), u16::from_le_bytes([body[2], body[3]]),
+                         u32::from_le_bytes(body[4..8].try_into().unwrap()), u16::from_le_bytes([body[14], body[15]]))
+                    };
+                    if format != 1 || bits != 16 || rate == 0 || channels == 0 { return Err("unsupported WAV format".into()); }
+                    self.format = Some((rate, channels));
+                    self.buf.drain(..total);
+                } else if &id == b"data" {
+                    if self.format.is_none() { return Err("WAV data before fmt".into()); }
+                    self.buf.drain(..8);
+                    self.in_data = true;
+                    self.data_remaining = if size == u32::MAX { None } else { Some(size as usize) };
+                    break;
+                } else {
+                    if size == u32::MAX { return Err("unknown-length non-data WAV chunk".into()); }
+                    let total = 8usize.checked_add(size as usize).and_then(|n| n.checked_add(size as usize & 1)).ok_or("WAV chunk too large")?;
+                    if self.buf.len() < total { return Ok(out); }
+                    self.buf.drain(..total);
+                }
+            }
+        }
+        let take = match self.data_remaining {
+            Some(remaining) => remaining.min(self.buf.len()),
+            None => self.buf.len(),
+        };
+        if take == 0 { return Ok(out); }
+        self.tail.extend(self.buf.drain(..take));
+        if let Some(remaining) = &mut self.data_remaining {
+            *remaining -= take;
+            if *remaining == 0 { self.finished = true; }
+        }
+        let whole = self.tail.len() / 2 * 2;
+        for pair in self.tail[..whole].chunks_exact(2) {
+            out.push(i16::from_le_bytes([pair[0], pair[1]]) as f32 / i16::MAX as f32);
+        }
+        self.tail.drain(..whole);
+        Ok(out)
+    }
+}
+
 /// Decode a mono/stereo PCM16 WAV into interleaved f32 samples and its rate.
 pub fn decode_wav(bytes: &[u8]) -> Result<(u32, u16, Vec<f32>), String> {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" { return Err("not a WAV".into()); }
@@ -420,7 +499,7 @@ pub fn speak_request(s: &mut crate::app::State, body: Value) {
                     (Some(e), _) => { set_speaking(s, false); s.notice = Some(format!("Speaking failed: {e}")); }
                 }
             }
-            crate::net::StreamMsg::Open => {}
+            crate::net::StreamMsg::Open { .. } => {}
         }));
 }
 
@@ -466,6 +545,208 @@ fn play_samples(s: &mut crate::app::State, rate: u32, channels: u16, samples: Ve
         if s.voice.playback_gen == token { set_speaking(s, false); s.voice.playback = None; s.notice = None; }
     });
 }
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+enum AckAudio {
+    Format(u32, u16),
+    Samples(Vec<f32>),
+    End,
+    Abort,
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[derive(Default)]
+struct AckParser {
+    wav: WavStream,
+    format_sent: bool,
+    first_logged: bool,
+}
+
+/// Stream `/api/wake/acknowledge` and play the unknown-length WAV progressively while the Manager
+/// call starts. The wake listener stays paused because this is local speech (`voice.speaking`), and
+/// the Manager call holds its microphone frames for the playback (+150 ms tail).
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+pub(crate) fn play_wake_ack(s: &mut crate::app::State, token: &str, detected_at: f64) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    let cancel = Arc::new(AtomicBool::new(false));
+    s.voice.playback_gen += 1;
+    let ack_gen = s.voice.playback_gen;
+    s.voice.playback_cancel = cancel.clone();
+    let (audio_tx, audio_rx) = std::sync::mpsc::channel::<AckAudio>();
+    let audio_tx = Arc::new(Mutex::new(audio_tx));
+    let handle = s.handle.clone();
+    let cancel_player = cancel.clone();
+    std::thread::spawn(move || {
+        let cancel = cancel_player;
+        let mut format: Option<(u32, u16)> = None;
+        let mut out: Option<rune_media::AudioOutput> = None;
+        let mut pending: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
+        let mut started = false;
+        let mut ended = false;
+        let mut total_samples = 0u64;
+        let mut hold = false;
+        let mut failed = false;
+        loop {
+            if cancel.load(Ordering::SeqCst) { break; }
+            if let (Some(o), Some((_, channels))) = (out.as_ref(), format) {
+                let ch = channels.max(1) as usize;
+                while !pending.is_empty() {
+                    let free = o.free_frames() * ch;
+                    let n = pending.len().min(free) / ch * ch;
+                    if n == 0 { break; }
+                    let chunk: Vec<f32> = pending.iter().take(n).copied().collect();
+                    match o.push_f32(&chunk) {
+                        Ok(accepted) if accepted > 0 => {
+                            pending.drain(..accepted);
+                            if !started { o.play(); started = true; }
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            match audio_rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(AckAudio::Format(rate, channels)) => {
+                    format = Some((rate, channels));
+                    if out.is_none() {
+                        let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, rate.max(8_000), channels.max(1))
+                            .buffer_duration(Duration::from_millis(500));
+                        match rune_media::AudioOutput::open(spec) {
+                            Ok(o) => out = Some(o),
+                            Err(e) => {
+                                crate::wake::wake_log(format!("ack audio output failed: {e}"));
+                                failed = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                Ok(AckAudio::Samples(samples)) => {
+                    total_samples += samples.len() as u64;
+                    pending.extend(samples);
+                }
+                Ok(AckAudio::End) => ended = true,
+                Ok(AckAudio::Abort) => { failed = true; break; }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => ended = true,
+            }
+            if !hold && started {
+                crate::manager_live::set_wake_ack_hold(true);
+                hold = true;
+            }
+            if ended && pending.is_empty() {
+                if let Some(o) = out.as_ref() {
+                    if started {
+                        while !cancel.load(Ordering::SeqCst) && o.free_frames() < o.capacity_frames() {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        let tail = std::time::Instant::now();
+                        while !cancel.load(Ordering::SeqCst) && tail.elapsed() < Duration::from_millis(150) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        drop(out);
+        if hold { crate::manager_live::set_wake_ack_hold(false); }
+        if total_samples > 0 || failed {
+            let audio_ms = format
+                .map(|(rate, channels)| total_samples as f64 / (rate.max(1) as f64 * channels.max(1) as f64) * 1000.0)
+                .unwrap_or(0.0);
+            crate::wake::wake_log(format!(
+                "ack playback end samples={total_samples} audio_ms={audio_ms:.0} failed={failed} cancelled={}",
+                cancel.load(Ordering::SeqCst),
+            ));
+        }
+        handle.update(move |s: &mut crate::app::State, _: &mut rune::Tx| {
+            if s.voice.playback_gen == ack_gen {
+                set_speaking(s, false);
+                s.voice.playback = None;
+                s.model.bump();
+            }
+        });
+    });
+    let parser = Arc::new(Mutex::new(AckParser::default()));
+    let ack_text = Arc::new(Mutex::new(String::new()));
+    let text_cb = ack_text.clone();
+    let cancel_cb = cancel.clone();
+    let body = json!({"token": token});
+    crate::net::open_post_stream(
+        &s.handle,
+        "/api/wake/acknowledge".into(),
+        body,
+        cancel.clone(),
+        Arc::new(move |s: &mut crate::app::State, msg, _| {
+            if s.voice.playback_gen != ack_gen {
+                cancel_cb.store(true, Ordering::SeqCst);
+                return;
+            }
+            match msg {
+                crate::net::StreamMsg::Open { status, headers } => {
+                    let text = headers
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("x-nexus-ack-text"))
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or_default();
+                    if let Ok(mut slot) = text_cb.lock() { *slot = text.clone(); }
+                    crate::wake::wake_log(format!(
+                        "acknowledge response status={status} text={text:?}"
+                    ));
+                    if status != 200 {
+                        if let Ok(tx) = audio_tx.lock() { let _ = tx.send(AckAudio::End); }
+                    }
+                }
+                crate::net::StreamMsg::Data(chunk) => {
+                    let Ok(mut p) = parser.lock() else { return; };
+                    let samples = match p.wav.push(&chunk) {
+                        Ok(samples) => samples,
+                        Err(e) => {
+                            crate::wake::wake_log(format!("ack wav parse failed: {e}"));
+                            cancel_cb.store(true, Ordering::SeqCst);
+                            if let Ok(tx) = audio_tx.lock() { let _ = tx.send(AckAudio::Abort); }
+                            return;
+                        }
+                    };
+                    let Some((rate, channels)) = p.wav.format() else { return; };
+                    if !p.format_sent {
+                        p.format_sent = true;
+                        if let Ok(tx) = audio_tx.lock() { let _ = tx.send(AckAudio::Format(rate, channels)); }
+                    }
+                    if samples.is_empty() { return; }
+                    if !p.first_logged {
+                        p.first_logged = true;
+                        let text = ack_text.lock().map(|t| t.clone()).unwrap_or_default();
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs_f64())
+                            .unwrap_or(0.0);
+                        let first_audio_ms = ((now - detected_at) * 1000.0).max(0.0);
+                        crate::wake::wake_log(format!(
+                            "ack text={text:?} first_audio_ms={first_audio_ms:.1} rate={rate} channels={channels}"
+                        ));
+                        set_speaking(s, true);
+                    }
+                    if let Ok(tx) = audio_tx.lock() { let _ = tx.send(AckAudio::Samples(samples)); }
+                }
+                crate::net::StreamMsg::End(error) => {
+                    match error {
+                        Some(e) => {
+                            crate::wake::wake_log(format!("acknowledge failed: {e}"));
+                            if let Ok(tx) = audio_tx.lock() { let _ = tx.send(AckAudio::Abort); }
+                        }
+                        None => { if let Ok(tx) = audio_tx.lock() { let _ = tx.send(AckAudio::End); } }
+                    }
+                }
+            }
+        }),
+    );
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+pub(crate) fn play_wake_ack(_s: &mut crate::app::State, _token: &str, _detected_at: f64) {}
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
@@ -902,6 +1183,63 @@ mod tests {
         assert!(!voice.accepts(second));
     }
 
+
+    fn stream_wav_header(rate: u32, channels: u16, unknown: bool) -> Vec<u8> {
+        let mut w = Vec::new();
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&if unknown { u32::MAX } else { 0 }.to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        w.extend_from_slice(&16u32.to_le_bytes());
+        w.extend_from_slice(&1u16.to_le_bytes());
+        w.extend_from_slice(&channels.to_le_bytes());
+        w.extend_from_slice(&rate.to_le_bytes());
+        w.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
+        w.extend_from_slice(&(channels * 2).to_le_bytes());
+        w.extend_from_slice(&16u16.to_le_bytes());
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&(if unknown { u32::MAX } else { 0 }).to_le_bytes());
+        w
+    }
+
+    #[test]
+    fn a_streaming_wav_parses_unknown_length_headers_split_mid_sample() {
+        let samples: Vec<i16> = vec![1000, -2000, 32767, -32768, 0, 123];
+        let mut wav = stream_wav_header(24_000, 1, true);
+        for s in &samples { wav.extend_from_slice(&s.to_le_bytes()); }
+        let mut stream = WavStream::new();
+        let mut out = Vec::new();
+        for piece in wav.chunks(3) {
+            out.extend(stream.push(piece).unwrap());
+        }
+        assert_eq!(stream.format(), Some((24_000, 1)));
+        assert_eq!(out.len(), samples.len(), "split sample pairs are reassembled");
+        for (got, want) in out.iter().zip(&samples) {
+            assert!((got - *want as f32 / i16::MAX as f32).abs() < 1e-6);
+        }
+        assert!(!stream.push(&[1, 2]).unwrap().is_empty(), "unknown length accepts more data");
+    }
+
+    #[test]
+    fn a_streaming_wav_handles_known_length_and_byte_at_a_time_delivery() {
+        let samples: Vec<i16> = (0..64).map(|i| (i as i16 - 32) * 500).collect();
+        let mut wav = stream_wav_header(16_000, 1, false);
+        let data_len = (samples.len() * 2) as u32;
+        let riff_len = wav.len() as u32 + data_len - 8;
+        wav[4..8].copy_from_slice(&riff_len.to_le_bytes());
+        wav[40..44].copy_from_slice(&data_len.to_le_bytes());
+        for s in &samples { wav.extend_from_slice(&s.to_le_bytes()); }
+        let mut stream = WavStream::new();
+        let mut out = Vec::new();
+        for b in &wav {
+            out.extend(stream.push(std::slice::from_ref(b)).unwrap());
+        }
+        assert_eq!(stream.format(), Some((16_000, 1)));
+        assert_eq!(out.len(), samples.len());
+        assert!(stream.push(&[9, 9]).unwrap().is_empty(), "known data length stops at its end");
+        assert!(WavStream::new().push(b"nope").is_err() || WavStream::new().push(&[0; 12]).is_err());
+        let mut bad = WavStream::new();
+        assert!(bad.push(b"not a wav file").is_err());
+    }
 
     #[test]
     fn notification_events_follow_the_reference_cues() {

@@ -400,7 +400,7 @@ pub fn load_image(s: &mut State, file: FileRef, generation: u64) {
     let f = file.clone();
     net::open_stream(&s.handle, q, Arc::new(AtomicBool::new(false)), Arc::new(move |s: &mut State, msg, _| {
         match msg {
-            net::StreamMsg::Open => if let Ok(mut b) = p.lock() { *b = PendingImage::Bytes(Vec::new()); },
+            net::StreamMsg::Open { .. } => if let Ok(mut b) = p.lock() { *b = PendingImage::Bytes(Vec::new()); },
             net::StreamMsg::Data(chunk) => if let Ok(mut b) = p.lock() {
                 if let PendingImage::Bytes(bytes) = &mut *b {
                     if bytes.len().saturating_add(chunk.len()) <= IMAGE_FILE_LIMIT { bytes.extend(chunk); }

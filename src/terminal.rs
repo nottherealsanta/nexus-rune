@@ -720,7 +720,7 @@ fn attach(s: &mut State, id: &str, fresh: bool) {
 
 fn on_stream(s: &mut State, id: &str, epoch: u64, m: StreamMsg, _tx: &mut Tx) {
     match m {
-        StreamMsg::Open => {
+        StreamMsg::Open { .. } => {
             let running = {
                 let Some(t) = term_mut(s, id, epoch) else {
                     return;

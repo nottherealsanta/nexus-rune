@@ -401,16 +401,18 @@ fn start_call_via(s: &mut State, audio: bool, path: &'static str) {
             body["client_id"].as_str().unwrap_or("?"),
         ));
     }
+    let sent_at = std::time::Instant::now();
     net::send(&s.handle, "POST", path, Some(body), move |s: &mut State, r, _| {
         s.manager_ui.busy = false;
         match r {
             Ok(v) => {
                 if wake {
                     crate::wake::wake_log(format!(
-                        "POST /api/manager/wake ok call_id={} mode={} enabled_now={}",
+                        "POST /api/manager/wake ok call_id={} mode={} enabled_now={} roundtrip_ms={:.1}",
                         v.get("call_id").and_then(Value::as_str).unwrap_or("?"),
                         v.get("mode").and_then(Value::as_str).unwrap_or("?"),
                         v.get("enabled_now").and_then(Value::as_bool).unwrap_or(false),
+                        sent_at.elapsed().as_secs_f64() * 1000.0,
                     ));
                 }
                 call_started(s, &v, audio);
@@ -419,7 +421,8 @@ fn start_call_via(s: &mut State, audio: bool, path: &'static str) {
             Err(e) => {
                 if wake {
                     crate::wake::wake_log(format!(
-                        "POST /api/manager/wake failed error={e}"
+                        "POST /api/manager/wake failed roundtrip_ms={:.1} error={e}",
+                        sent_at.elapsed().as_secs_f64() * 1000.0,
                     ));
                 }
                 s.manager_ui.voice_connecting = false;
@@ -464,13 +467,16 @@ fn start_live(s: &mut State) {
     if std::env::var_os("NEXUS_RUNE_LIVE_MOCK").is_some() { live_ready(s); return; }
     if cfg!(test) { POSTS.with(|p| p.borrow_mut().push("/api/manager/live/start".to_owned())); return; }
     let sid = stream.clone();
+    let sent_at = std::time::Instant::now();
+    crate::wake::wake_log("POST /api/manager/live/start sent".to_owned());
     net::send(&s.handle, "POST", "/api/manager/live/start", Some(json!({"stream_id": stream})), move |s: &mut State, r, _| match r {
         Ok(_) => {
             let path = format!("/api/manager/live/audio?stream_id={}", crate::panes::encode(&sid));
             match net::socket_url(&path) {
                 Ok(url) => {
                     crate::wake::wake_log(format!(
-                        "POST /api/manager/live/start ok -> manager_live start stream={sid}"
+                        "POST /api/manager/live/start ok -> manager_live start stream={sid} roundtrip_ms={:.1}",
+                        sent_at.elapsed().as_secs_f64() * 1000.0,
                     ));
                     crate::manager_live::start(s.handle.clone(), url);
                 }
@@ -482,7 +488,8 @@ fn start_live(s: &mut State) {
         }
         Err(e) => {
             crate::wake::wake_log(format!(
-                "POST /api/manager/live/start failed error={e}"
+                "POST /api/manager/live/start failed roundtrip_ms={:.1} error={e}",
+                sent_at.elapsed().as_secs_f64() * 1000.0,
             ));
             live_lost(s, e)
         }

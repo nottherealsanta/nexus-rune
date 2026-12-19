@@ -166,6 +166,7 @@ fn config_path(id: &str) -> Option<&'static str> {
         "manager.live_warm" => "manager.live_warm",
         "manager.effort" => "manager.effort",
         "manager.model" => "manager.model",
+        "dictation.wake_acknowledgements" => "wake.acknowledgements",
         _ => return None,
     })
 }
@@ -176,7 +177,7 @@ fn config_value<'a>(s: &'a State, path: &str) -> Option<&'a Value> {
 }
 
 pub fn init_text(s: &mut State) {
-    for id in ["context.title_models", "manager.model", "manager.duplex_url", "browser.user_browser_path", "browser.user_browser_profile"] {
+    for id in ["context.title_models", "dictation.wake_acknowledgements", "manager.model", "manager.duplex_url", "browser.user_browser_path", "browser.user_browser_profile"] {
         let value = info(s, id);
         s.settings_text.entry(id.to_owned()).or_insert_with(|| rune::TextEdit::new(value));
     }
@@ -199,7 +200,7 @@ fn save_mcp_limit(s: &mut State) {
 }
 
 fn text_value(id: &str, text: &str) -> Value {
-    if id == "context.title_models" {
+    if id == "context.title_models" || id == "dictation.wake_acknowledgements" {
         json!(text.split(',').map(str::trim).filter(|v| !v.is_empty()).collect::<Vec<_>>())
     } else if id == "manager.duplex_url" {
         let url = text.trim();
@@ -1040,7 +1041,7 @@ fn wired(id: &str) -> bool {
         | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "browser.open_links" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.duplex_url" | "manager.live_warm" | "manager.effort" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
-        | "dictation.wake" | "dictation.wake_nexus" | "dictation.wake_hey_nexus" | "dictation.wake_sensitivity"
+        | "dictation.wake" | "dictation.wake_nexus" | "dictation.wake_hey_nexus" | "dictation.wake_sensitivity" | "dictation.wake_acknowledgements"
         | "tools.search_status" | "tools.pwa" | "tools.pwa_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
         | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
         | "browser.user_browser" | "browser.user_browser_path" | "browser.user_browser_profile" | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
@@ -1156,7 +1157,7 @@ fn info(s: &State, id: &str) -> String {
         }
         "about.daemon" => d("info").map(|v| format!("{} · pid {} · {}", v["url"].as_str().unwrap_or("?"), v["pid"], v["home"].as_str().unwrap_or("?")))
             .unwrap_or_else(|| "reading…".into()),
-        "context.title_models" | "manager.model" | "browser.user_browser_path" | "browser.user_browser_profile" => config_path(id).and_then(|p| config_value(s, p)).map(|v| match v {
+        "context.title_models" | "dictation.wake_acknowledgements" | "manager.model" | "browser.user_browser_path" | "browser.user_browser_profile" => config_path(id).and_then(|p| config_value(s, p)).map(|v| match v {
             Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
             Value::String(x) => x.clone(),
             other => other.to_string(),
@@ -1325,7 +1326,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
                 move |s: &mut State, tx: &mut Tx| commands::run(s, &cmd, tx))
         }
         (_, "number") => stepper(s, id, t),
-        (_, "text") if matches!(id, "context.title_models" | "manager.model" | "manager.duplex_url" | "browser.user_browser_path" | "browser.user_browser_profile") => {
+        (_, "text") if matches!(id, "context.title_models" | "dictation.wake_acknowledgements" | "manager.model" | "manager.duplex_url" | "browser.user_browser_path" | "browser.user_browser_profile") => {
             let Some(edit) = s.settings_text.get(id) else { return text("Reading…").font(BASE).color(t.muted) };
             let edit_id = id.to_owned();
             let submit_id = edit_id.clone();
@@ -2008,7 +2009,27 @@ mod tests {
     #[test]
     fn editable_text_maps_to_core_types() {
         assert_eq!(text_value("context.title_models", "a/b, c/d, ,"), json!(["a/b", "c/d"]));
+        assert_eq!(text_value("dictation.wake_acknowledgements", " On it,  Yes? , ,"), json!(["On it", "Yes?"]));
         assert_eq!(text_value("manager.model", " a/b "), json!("a/b"));
+    }
+
+    #[test]
+    fn wake_acknowledgements_row_round_trips_the_config_array() {
+        assert_eq!(config_path("dictation.wake_acknowledgements"), Some("wake.acknowledgements"));
+        assert!(wired("dictation.wake_acknowledgements"));
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.config = Some(json!({"values": {"wake": {"acknowledgements": ["On it", "Listening"]}}}));
+        assert_eq!(info(&s, "dictation.wake_acknowledgements"), "On it, Listening");
+        let value = text_value("dictation.wake_acknowledgements", &info(&s, "dictation.wake_acknowledgements"));
+        assert_eq!(value, json!(["On it", "Listening"]));
+        s.config = Some(json!({"values": {"wake": {"acknowledgements": value}}}));
+        assert_eq!(info(&s, "dictation.wake_acknowledgements"), "On it, Listening");
+        init_text(&mut s);
+        assert_eq!(s.settings_text.get("dictation.wake_acknowledgements").map(|e| e.text.as_str()), Some("On it, Listening"));
+        s.config = Some(json!({"values": {"wake": {"acknowledgements": []}}}));
+        assert_eq!(info(&s, "dictation.wake_acknowledgements"), "");
+        assert_eq!(text_value("dictation.wake_acknowledgements", ""), json!([]));
     }
 
     #[test]

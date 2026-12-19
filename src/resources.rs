@@ -446,7 +446,7 @@ fn request_shot(s: &mut State, id: &str) {
             }
             s.model.bump();
         }
-        net::StreamMsg::Open => {}
+        net::StreamMsg::Open { .. } => {}
     }));
 }
 
