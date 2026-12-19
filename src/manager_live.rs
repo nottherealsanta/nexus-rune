@@ -906,10 +906,13 @@ mod platform {
 
     #[cfg(target_os = "macos")]
     fn open_voice_engine() -> Result<nexus_voice::engine::Engine, String> {
-        let engine = nexus_voice::engine::Engine::start_with_capture(true, RATE, RATE, FRAME)?;
+        let mut engine =
+            nexus_voice::engine::Engine::start_with_capture(true, RATE, RATE, FRAME)?;
         if !engine.voice_processing_enabled() {
             return Err("voice processing did not become active".into());
         }
+        // AGC would lift residual echo and background noise while the gate is bypassed.
+        engine.set_voice_processing_agc(false);
         Ok(engine)
     }
 
