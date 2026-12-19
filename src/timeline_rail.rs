@@ -680,6 +680,56 @@ mod tests {
         assert_eq!(scroll_bar(&fits, 10.5), None);
     }
 
+    struct RailApp { m: Measure, rows: Vec<UserRow<'static>>, reduced: bool }
+
+    fn rail_view(s: &RailApp, _: &mut rune::Cx<RailApp>) -> rune::El {
+        rune::col().size(220.0, 200.0).child(rail_el(&s.m, &s.rows, "timeline", crate::theme::tokens(true), s.reduced).unwrap())
+    }
+
+    fn rail_app(reduced: bool) -> RailApp {
+        RailApp {
+            m: Measure { view_y: 0.0, view_h: 200.0, content_y: 0.0, content_h: 1000.0, ..Measure::default() },
+            rows: vec![
+                UserRow { key: "u0", n: 1, text: "first question", top: 10.0, height: 40.0 },
+                UserRow { key: "u1", n: 2, text: "second question", top: 20.0, height: 40.0 },
+                UserRow { key: "u2", n: 3, text: "third question", top: 500.0, height: 40.0 },
+            ],
+            reduced,
+        }
+    }
+
+    #[test]
+    fn every_dot_is_a_labelled_button_in_the_accessibility_tree() {
+        let mut rt = Runtime::new(rail_app(false), rail_view, (220.0, 200.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let tree = rt.accessibility_tree();
+        let node = |key: &str| tree.nodes.iter().find(|(_, n)| n.author_id() == Some(key)).map(|(_, n)| n).expect(key);
+        let grouped = node("rail-mark:u0");
+        assert_eq!(grouped.role(), rune::accesskit::Role::Button);
+        assert_eq!(grouped.label().as_deref(), Some("2 messages · #1–#2. Opens a list of 2 destinations"));
+        let single = node("rail-mark:u2");
+        assert_eq!(single.role(), rune::accesskit::Role::Button);
+        assert_eq!(single.label().as_deref(), Some("#3 · third question"));
+    }
+
+    #[test]
+    fn reduced_motion_skips_the_dot_hover_animation() {
+        let hover_after = |reduced: bool, frames: usize| {
+            let mut rt = Runtime::new(rail_app(reduced), rail_view, (220.0, 200.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            let dot = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("rail-mark:u2")).unwrap().rect;
+            rt.pointer_move(dot[0] + dot[2] / 2.0, dot[1] + dot[3] / 2.0);
+            for f in 0..frames { rt.frame(0.05 + f as f64 / 60.0); }
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some("rail-mark:u2")).unwrap().hover
+        };
+        let reduced = hover_after(true, 1);
+        assert!((reduced - 1.0).abs() < 0.01, "reduced motion jumps straight to the hover state: {reduced}");
+        let early = hover_after(false, 1);
+        assert!(early < 0.95, "the dot's hover fades in over 120 ms: {early}");
+        let settled = hover_after(false, 16);
+        assert!((settled - 1.0).abs() < 0.01, "the animated hover settles: {settled}");
+    }
+
     struct BarApp {
         m: Measure,
         reduced: bool,

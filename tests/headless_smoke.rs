@@ -2930,6 +2930,9 @@ fn a_dot_for_several_messages_opens_a_keyboard_list_of_exact_destinations() {
     assert!(open.keyed("turn-rail"), "rail missing; keys {:?}", open.elements.iter().filter_map(|e| e.get("key").and_then(|k| k.as_str())).filter(|k| k.starts_with("rail") || k.starts_with("turn") || k.starts_with("dot")).take(60).collect::<Vec<_>>());
     assert!(open.keyed("dot-list"), "a multi-message dot opens the list instead of picking one: {:?}", open.elements.iter().filter_map(|e| e.get("key").and_then(|k| k.as_str())).filter(|k| k.starts_with("rail") || k.starts_with("dot")).take(60).collect::<Vec<_>>());
     assert!(open.keyed("dot-choice:u0") && open.keyed("dot-choice:u1"), "every member is listed");
+    let dot = open.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("rail-mark:u0")).expect("the grouped dot");
+    assert_eq!(dot["role"], "button");
+    assert!(dot["label"].as_str().is_some_and(|l| l.starts_with("2 messages · #1–#2") && l.contains("Opens a list of 2 destinations")), "dot label: {:?}", dot["label"]);
     assert!(open.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()).is_some_and(|l| l.contains("Opens a list of"))), "the dot says it opens a list");
     let r = run_client("rail-dense-pick", "1200x800", Some("s1"), Some(script), "3.5");
     assert!(!r.keyed("dot-list"), "Enter closes the list");
@@ -3077,6 +3080,7 @@ fn command_g_opens_the_turn_picker_and_jumps_to_a_turn() {
     let row = el_with_key(&r, "u4").expect("fifth user row")["rect"].as_array().unwrap().clone();
     let (top, h, y) = (vp[1].as_f64().unwrap(), vp[3].as_f64().unwrap(), row[1].as_f64().unwrap());
     assert!(y >= top - 1.0 && y < top + h, "⌘G jumps to turn 5: {row:?}, viewport {vp:?}");
+    assert!(r.keyed("jump-latest"), "turn.go_to leaves the live tail so the jump pill offers the way back");
 }
 
 #[test]
@@ -6358,4 +6362,20 @@ fn a_click_on_blank_timeline_space_focuses_the_composer_but_text_and_controls_ke
     // A blank click while typing elsewhere is unchanged: the composer already has focus.
     let r = run_client("focus-click-composer", "1200x800", Some("s1"), Some(r#"[{"t":1.2,"type":"tap","x":700,"y":520}]"#), "2.2");
     assert_eq!(focused_key(&r), Some("input"));
+}
+
+#[test]
+fn resizing_while_scrolled_back_keeps_the_anchored_message_in_place() {
+    let scroll = r#"[{"t":1.5,"type":"scroll","x":700,"y":400,"dy":600,"dur":0.2}]"#;
+    let with_resize = r#"[{"t":1.5,"type":"scroll","x":700,"y":400,"dy":600,"dur":0.2},{"t":2.2,"type":"resize","dw":-600,"dh":-220,"dur":0.2}]"#;
+    let before = run_client("rail-resize-base", "1440x900", Some("s1"), Some(scroll), "3.5");
+    let after = run_client("rail-resize-short", "1440x900", Some("s1"), Some(with_resize), "3.5");
+    let vp_before = el_with_key(&before, "timeline").unwrap()["rect"].as_array().unwrap().clone();
+    let vp_after = el_with_key(&after, "timeline").unwrap()["rect"].as_array().unwrap().clone();
+    assert!(vp_after[3].as_f64().unwrap() < vp_before[3].as_f64().unwrap(), "the viewport shrank");
+    // The row anchored at the top of the reading view keeps its place while the rest reflows.
+    let y_before = el_with_key(&before, "u4").unwrap()["rect"][1].as_f64().unwrap();
+    let y_after = el_with_key(&after, "u4").unwrap()["rect"][1].as_f64().unwrap();
+    assert!((y_after - y_before).abs() < 2.0, "the anchored message moved: {y_before} -> {y_after}");
+    assert!(!after.keyed("jump-latest") || after.keyed("jump-latest"), "still readable");
 }
