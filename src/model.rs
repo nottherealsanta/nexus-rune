@@ -851,11 +851,14 @@ impl Model {
         "Finished"
     }
 
-    /// Direct children of `root` with their own children nested below (depth first, oldest update first).
+    /// Direct children of `root` with their own children nested below, newest message first among siblings.
     pub fn subagent_rows(&self, root: &str, offline: bool) -> Vec<SubagentRow> {
         fn walk(m: &Model, id: &str, depth: usize, offline: bool, out: &mut Vec<SubagentRow>) {
             if depth > 6 { return; }
-            for c in m.children_of(id) {
+            let mut children = m.children_of(id);
+            let at = |s: &Session| if s.last_user > 0.0 { s.last_user } else { s.created };
+            children.sort_by(|a, b| at(b).total_cmp(&at(a)).then(a.id.cmp(&b.id)));
+            for c in children {
                 out.push(SubagentRow { id: c.id.clone(), depth, status: m.work_status(&c.id, offline) });
                 walk(m, &c.id, depth + 1, offline, out);
             }
@@ -1238,6 +1241,20 @@ mod tests {
         assert_eq!(m.work_status("b", true), "Disconnected");
         m.failed.insert("a".into());
         assert_eq!(m.work_status("a", false), "Failed");
+    }
+
+    #[test]
+    fn subagent_siblings_follow_latest_user_message_or_launch() {
+        let mut m = Model::default();
+        for v in [json!({"id":"root"}), json!({"id":"old","parent_id":"root","created":1,"last_user_message_at":10}),
+                  json!({"id":"new","parent_id":"root","created":5}), json!({"id":"nested","parent_id":"old","created":20})] {
+            let ses = session_of(&v);
+            m.sessions.insert(ses.id.clone(), ses);
+        }
+        let ids = |m: &Model| m.subagent_rows("root", false).into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(&m), ["old", "nested", "new"]);
+        m.sessions.get_mut("new").unwrap().last_user = 11.0;
+        assert_eq!(ids(&m), ["new", "old", "nested"]);
     }
 
     #[test]

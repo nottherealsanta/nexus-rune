@@ -835,7 +835,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 })
                 .child(list).scroll_bar_styled(crate::theme::scroll_style(t)))
     });
-    match subagents_section(s, t) {
+    match subagents_section(s, k, t) {
         Some(section) => col().w_full().h_full().child(body.grow(1.0).min_h(0.0)).child(section),
         None => body.grow(1.0).min_h(0.0),
     }
@@ -843,7 +843,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
 
 /// The Subagents section below the session list: the viewed session tree's direct children, their own children
 /// nested below, one press to open, and the parent as the first row to return to.
-fn subagents_section(s: &State, t: &Tokens) -> Option<El> {
+fn subagents_section(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     let m = &s.model;
     let viewed = m.selected()?;
     let root = m.root_of(viewed).to_owned();
@@ -873,6 +873,14 @@ fn subagents_section(s: &State, t: &Tokens) -> Option<El> {
         let row_focus = s.session_list_focused && s.focused_session_row.as_deref() == Some(r.id.as_str());
         let title = title_of(&r.id);
         let tone = match r.status { "Failed" => t.error, "Waiting for approval" | "Waiting for answer" => t.warning, "Disconnected" => t.muted, "Finished" => t.muted, _ => t.text };
+        let ink = m.sessions.get(&r.id).map(|c| agent_color(t, &c.agent)).unwrap_or(t.muted);
+        let mark = match r.status {
+            "Working" | "Waiting on child" => Spinner::new().size(11.0).color(ink).build(k),
+            "Waiting for approval" | "Waiting for answer" => text("◆").font(BASE).color(t.accent),
+            "Failed" => dots_full(11.0, t.error),
+            "Finished" => dots_full(11.0, ink),
+            _ => dots_full(11.0, t.muted),
+        };
         let elapsed = m.sessions.get(&r.id).map(|c| fmt::rel_time(c.updated, s.now)).unwrap_or_default();
         list = list.child(row().key(format!("subagent-{}", r.id)).w_full().min_h(m::HEIGHT_COMPACT).pl(m::SPACE_3 + 14.0 * r.depth as f32).pr(m::SPACE_3).py(1.0).gap(m::SPACE_2).center_y()
             .fill(if selected { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
@@ -881,6 +889,7 @@ fn subagents_section(s: &State, t: &Tokens) -> Option<El> {
                 if on { s.focused_session_row = Some(id_for_focus.clone()); }
                 else if s.focused_session_row.as_deref() == Some(id_for_focus.as_str()) { s.focused_session_row = None; }
             })
+            .child(el().w(14.0).center().child(mark))
             .child(col().grow(1.0).shrink().min_w(0.0)
                 .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if row_focus { t.accent } else { t.text }).truncate())
                 .child(row().gap(4.0)
