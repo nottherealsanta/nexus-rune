@@ -2172,7 +2172,7 @@ dependencies = [
 [[package]]
 name = "nexus-voice"
 version = "0.10.0"
-source = "git+https://github.com/nottherealsanta/nexus-voice?rev=dc03bccc486077736835c2322d8dfd359ae5f5de#dc03bccc486077736835c2322d8dfd359ae5f5de"
+source = "git+https://github.com/nottherealsanta/nexus-voice?rev=530c63483683716266fd8a15bf0982a9ec1f53e6#530c63483683716266fd8a15bf0982a9ec1f53e6"
 dependencies = [
  "block2 0.6.2",
  "hound",

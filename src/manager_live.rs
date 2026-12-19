@@ -1003,10 +1003,12 @@ mod platform {
                 }
             }
             if shared.flush.swap(false, Ordering::SeqCst) {
+                let dropped = speech.len();
                 speech.clear();
                 engine.clear_playback();
                 jitter.reset();
                 shared.levels.set_speech(&[]);
+                emit(&mut log, &format!("[manager-audio] clear source=flush speech_samples={dropped} fade_out_ms=8"), true);
             }
             loop {
                 match ws.read() {
@@ -1020,10 +1022,12 @@ mod platform {
                         jitter.packet_arrived(Instant::now());
                     }
                     Ok(Message::Text(text)) if text_clears_output(text.as_str()) => {
+                        let dropped = speech.len();
                         speech.clear();
                         engine.clear_playback();
                         jitter.reset();
                         shared.levels.set_speech(&[]);
+                        emit(&mut log, &format!("[manager-audio] clear source=server speech_samples={dropped} fade_out_ms=8"), true);
                     }
                     Ok(Message::Close(_)) | Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Text(_)) | Ok(Message::Frame(_)) => {}
                     Err(tungstenite::Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => break,
@@ -1056,12 +1060,16 @@ mod platform {
                 while !speech.is_empty() {
                     let n = speech.len().min(FRAME);
                     let chunk: Vec<f32> = speech.iter().take(n).copied().collect();
+                    let starting = !engine.reply_playing();
                     match engine.play_raw_f32(&chunk) {
                         Ok(()) => {
                             speech.drain(..n);
                             stats.accepted_frames += n as u64;
                             stats.pushes += 1;
                             jitter.note_push();
+                            if starting {
+                                emit(&mut log, &format!("[manager-audio] playback start after idle/underrun speech_samples={} fade_in_ms=5", speech.len() + n), true);
+                            }
                         }
                         Err(e) => {
                             stats.push_errors += 1;
