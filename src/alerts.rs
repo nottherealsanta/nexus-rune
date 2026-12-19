@@ -55,7 +55,7 @@ pub struct Toast {
 }
 
 pub const CORE_UPDATE_TITLE: &str = "Nexus Core update ready";
-pub const CORE_UPDATE_BODY: &str = "Nexus Core is running older code than is on disk. Restart Core to load it; running turns stop as interrupted and do not resume by themselves.";
+pub const CORE_UPDATE_BODY: &str = "Nexus Core is running older code than is on disk. Restart Core to load it; running turns are interrupted and are not resumed automatically.";
 pub const CORE_UPDATE_ACTION: &str = "Restart Core";
 
 /// A banner: connection state, API compatibility, a resync, stale Core code, or other waits.

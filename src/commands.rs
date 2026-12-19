@@ -421,10 +421,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "layout.move_down" => crate::layout::move_dir(s, crate::layout::Dir::Down),
         "layout.group_menu" => s.group_menu = Some(s.layout.focus_id()),
         "sidebar.right.toggle" => app::set_details_open(s, !s.right_open),
-        "notifications.open" => {
-            s.notifications_open = !s.notifications_open;
-            if s.notifications_open { s.alerts.mark_all_read(); }
-        }
+        "notifications.open" => s.notifications_open = !s.notifications_open,
         "notifications.mark_all_read" => {
             s.alerts.mark_all_read();
             s.model.bump();

@@ -642,9 +642,12 @@ pub fn start(s: &mut State) {
     crate::phone_push::install(s);
     crate::os_notify::install(&s.handle);
     #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
-    if std::env::var("NEXUS_RUNE_TOASTS_TEST").is_ok() {
+    if let Ok(demo) = std::env::var("NEXUS_RUNE_TOASTS_TEST") {
         let now = s.now;
         s.alerts.push(crate::alerts::Level::Success, "Model catalog refreshed", None, now);
+        if demo == "dedup" {
+            s.alerts.push(crate::alerts::Level::Success, "Model catalog refreshed", None, now);
+        }
         s.alerts.push(crate::alerts::Level::Info, "Resynced with Core: cursor rejected", Some("s1".into()), now);
         s.alerts.push(crate::alerts::Level::Warning, "The file changed on disk: reload before saving", None, now);
         s.alerts.push(crate::alerts::Level::Error, "Answer failed: Core refused the reply", Some("s1".into()), now);
@@ -1713,6 +1716,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::scheduled::key(s, ev, tx) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
+        if s.alerts.detail.is_some() || !s.alerts.toasts.is_empty() { crate::alerts::dismiss_top(s); return true; }
         if s.context_popover { s.context_popover = false; s.model.bump(); return true; }
         if s.projects_overview.take().is_some() { return true; }
         if s.manager_ui.consent.is_some() { crate::manager::consent_answer(s, false); return true; }
@@ -1816,6 +1820,60 @@ pub fn option_event(s: &mut State, right: bool, pressed: bool, alone: bool, infe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_dismisses_a_sticky_notice() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.alerts.push_sticky(crate::alerts::Level::Error, "Core restart failed: x", 10.0);
+        let mut tx = Tx::default();
+        assert!(on_key(&mut s, &KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() }, &mut tx));
+        assert!(s.alerts.toasts.is_empty());
+        assert_eq!(s.alerts.history.len(), 1, "the drawer keeps the notice");
+    }
+
+    #[test]
+    fn stale_core_banner_names_service_action_and_consequence() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.conn = Conn::Live;
+        s.alerts.stale = true;
+        let list = crate::alerts::banners(&s);
+        let b = list.iter().find(|b| b.key == "core-stale").expect("core-stale banner");
+        assert_eq!(b.text, "Nexus Core update ready");
+        assert_eq!(b.sub, "Nexus Core is running older code than is on disk. Restart Core to load it; running turns are interrupted and are not resumed automatically.");
+        assert_eq!(b.actions.first().map(|a| a.0), Some("Restart Core"));
+    }
+
+    #[test]
+    fn reconnect_does_not_repeat_notices_or_move_focus() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply_snapshot(&serde_json::json!({
+            "projects":[{"id":"a","path":"/tmp/a"}],
+            "sessions":[{"id":"s1","project_id":"a","directory":"/tmp/a"}]
+        }));
+        s.project = Some("a".into());
+        s.model.select(Some("s1".into()));
+        s.session_list_focused = true;
+        s.focused_session_row = Some("s1".into());
+        s.project_rail_focused = true;
+        s.answer_focused = true;
+        s.alerts.push(crate::alerts::Level::Info, "Note", None, 10.0);
+        let mut tx = Tx::default();
+        crate::app::on_sync(&mut s, SyncMsg::Reconnecting { attempt: 1, retry_in: 1.0, reason: "x".into() }, &mut tx);
+        let snapshot = |s: &State, tx: &Tx| (
+            s.session_list_focused, s.focused_session_row.clone(), s.project_rail_focused, s.answer_focused,
+            s.project.clone(), s.model.selected().map(str::to_owned), tx.focused().map(str::to_owned),
+            s.alerts.toasts.len(), s.alerts.history.len(),
+        );
+        let before = snapshot(&s, &tx);
+        for _ in 0..2 {
+            crate::app::on_sync(&mut s, SyncMsg::Reconnecting { attempt: 1, retry_in: 1.0, reason: "x".into() }, &mut tx);
+            crate::app::on_sync(&mut s, SyncMsg::Live(Some("stream".into())), &mut tx);
+        }
+        assert_eq!(snapshot(&s, &tx), before);
+    }
 
     #[test]
     fn pressing_a_project_without_sessions_opens_its_new_session_view() {

@@ -124,6 +124,6 @@ Clicking a file opens its diff tab, including an untracked file's new-file diff 
 
 An identical notice (same level, session and normalized text) pushed while visible or within 10 s refreshes the
 existing toast and history row and shows `×N`. Notices that carry an action or report a blocked state stay until
-dismissed; informational toasts expire. The header badge (`● N`) counts unread drawer entries; opening the drawer or
-**Mark all read** marks them read and keeps the history. The Core update banner reads "Nexus Core update ready" with
+dismissed; informational toasts expire. The header badge (`● N`) counts unread drawer entries; **Mark all read**
+marks them read and keeps the history. The Core update banner reads "Nexus Core update ready" with
 the same body and **Restart Core** action as the TUI.
