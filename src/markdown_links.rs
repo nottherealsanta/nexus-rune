@@ -236,6 +236,22 @@ fn open_file_system(s: &mut State, tx: &mut Tx, file: &crate::layout::FileRef, l
     });
 }
 
+/// A link that names a folder by its trailing slash; such a link is never opened as a file.
+pub fn link_is_folder(url: &str) -> bool {
+    let page = url.split(['#', '?']).next().unwrap_or(url);
+    page.len() > 1 && page.ends_with('/')
+}
+
+/// Why a path link cannot be revealed: it resolves outside the workspace.
+pub fn link_outside_message(url: &str) -> String {
+    format!("Can't reveal {url}: it is outside the workspace")
+}
+
+/// Why a folder link cannot be revealed: the Core's listing refused it.
+pub fn folder_unavailable_message(path: &str) -> String {
+    format!("Can't reveal {path}: it is missing or not a folder")
+}
+
 /// Open a Markdown link: a web URL in the configured browser (Nexus by default), a workspace path
 /// as a file tab (Cmd/Ctrl-click on a local Core opens it with the system app). The phone has no
 /// file tabs, so it returns for file links (as NSH does).
@@ -261,10 +277,11 @@ pub fn open_link(s: &mut State, tx: &mut Tx, url: &str) {
         .unwrap_or_default();
     let Some(target) = markdown_file_target(url, Some(&root), None) else {
         if !url.is_empty() && !url.starts_with('#') {
-            s.notice = Some(format!("File not found: {url}"));
+            s.notice = Some(link_outside_message(url));
         }
         return;
     };
+    let folder_link = link_is_folder(url);
     let file = crate::editor::file_ref(s, &target.path);
     if alternate_click(tx) {
         open_file_system(s, tx, &file, target.line, target.col);
@@ -274,6 +291,8 @@ pub fn open_link(s: &mut State, tx: &mut Tx, url: &str) {
         crate::panes::probe_link_directory(s, target.path.clone(), move |s, is_dir, tx| {
             if is_dir {
                 crate::panes::reveal_link_directory(s, target.path);
+            } else if folder_link {
+                s.notice = Some(folder_unavailable_message(&target.path));
             } else {
                 open_file_tab(s, tx, &file, target.line, target.col);
             }
@@ -291,6 +310,17 @@ mod tests {
         assert_eq!(markdown_file_path("/work/demo/docs/guide.md", Some("/work/demo"), None).as_deref(), Some("docs/guide.md"));
         assert_eq!(markdown_file_path("../../outside", Some("/work/demo"), Some("docs/readme.md")), None);
         assert_eq!(markdown_file_path("https://example.test", Some("/work/demo"), None), None);
+    }
+
+    #[test]
+    fn folder_links_are_named_by_a_trailing_slash_and_failures_say_why() {
+        assert!(link_is_folder("src/ui/"));
+        assert!(link_is_folder("/work/demo/docs/#top"));
+        assert!(!link_is_folder("src/main.rs"));
+        assert!(!link_is_folder("/"));
+        assert_eq!(markdown_file_target("../../outside/", Some("/work/demo"), Some("docs/a.md")).map(|t| t.path), None);
+        assert_eq!(link_outside_message("/etc/"), "Can't reveal /etc/: it is outside the workspace");
+        assert_eq!(folder_unavailable_message("gone"), "Can't reveal gone: it is missing or not a folder");
     }
 
     #[test]

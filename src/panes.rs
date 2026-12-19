@@ -492,9 +492,15 @@ pub fn mention_text(path: &str) -> String { format!("@{path} ") }
 
 /// `copy.file_path`: the selected file or folder's absolute path.
 pub fn copy_path(s: &mut State, tx: &mut Tx) {
-    let Some(path) = s.files.selected.clone().filter(|_| selected_entry(s).is_some()) else { return };
-    tx.copy(absolute_path(s, &path));
+    let Some(path) = path_to_copy(s) else { return };
+    tx.copy(path);
     s.notice = Some("Copied path".into());
+}
+
+/// The plain-text absolute path of the selected file or folder.
+fn path_to_copy(s: &State) -> Option<String> {
+    let path = s.files.selected.clone().filter(|_| selected_entry(s).is_some())?;
+    Some(absolute_path(s, &path))
 }
 
 /// `layout.open_to_side`: a fresh group to the right, showing the selected file.
@@ -1227,6 +1233,24 @@ mod tests {
         assert!(!dir.contains(&"layout.open_to_side"), "a folder has no file to open to the side: {dir:?}");
         for id in file.iter().chain(dir.iter()) {
             if *id != "layout.open_to_side" { assert!(crate::commands::by_id(id).is_some(), "{id} is in the manifest"); }
+        }
+    }
+
+    #[test]
+    fn copy_path_gives_the_full_plain_path_of_a_selected_file_and_folder() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.project = Some("p1".into());
+        s.files.project_root = true;
+        s.model.projects.insert("p1".into(), crate::model::Project { id: "p1".into(), path: "/work/demo/".into(), ..Default::default() });
+        s.files.dirs.insert(String::new(), Ok(vec![
+            FileEntry { name: "src".into(), dir: true, git_status: None, ignored: false },
+            FileEntry { name: "README.md".into(), dir: false, git_status: None, ignored: false }]));
+        s.files.dirs.insert("src".into(), Ok(vec![FileEntry { name: "main.rs".into(), dir: false, git_status: None, ignored: false }]));
+        assert_eq!(path_to_copy(&s), None, "nothing selected copies nothing");
+        for (selected, want) in [("src", "/work/demo/src"), ("README.md", "/work/demo/README.md"), ("src/main.rs", "/work/demo/src/main.rs")] {
+            s.files.selected = Some(selected.into());
+            assert_eq!(path_to_copy(&s).as_deref(), Some(want));
         }
     }
 

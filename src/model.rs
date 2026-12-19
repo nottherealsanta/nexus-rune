@@ -82,6 +82,14 @@ pub struct Session {
     pub handing_off: bool,
 }
 
+/// One row of the sidebar's Subagents section.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubagentRow { pub id: String, pub depth: usize, pub status: &'static str }
+
+impl SubagentRow {
+    pub fn active(&self) -> bool { matches!(self.status, "Working" | "Waiting for approval" | "Waiting for answer" | "Waiting on child") }
+}
+
 #[derive(Clone, Debug)]
 pub enum Part {
     Text { text: String, collapsed: bool, label: Option<String> },
@@ -810,6 +818,32 @@ impl Model {
             || self.sessions.values().any(|c| c.parent_id.as_deref() == Some(id) && self.busy(&c.id))
     }
 
+    /// The sidebar's status word for a session from the evidence held: `Failed`, `Waiting for approval`, `Waiting for
+    /// answer`, `Disconnected` (work seen running while Core is unreachable), `Waiting on child`, `Working` or `Finished`.
+    pub fn work_status(&self, id: &str, offline: bool) -> &'static str {
+        let direct = self.running.contains(id) || self.sessions.get(id).is_some_and(|s| s.status == "busy");
+        if self.approvals.values().any(|a| a.session_id == id) { return "Waiting for approval"; }
+        if self.questions.values().any(|q| q.session_id == id) { return "Waiting for answer"; }
+        if self.failed.contains(id) { return "Failed"; }
+        if direct { return if offline { "Disconnected" } else { "Working" }; }
+        if self.busy(id) { return if offline { "Disconnected" } else { "Waiting on child" }; }
+        "Finished"
+    }
+
+    /// Direct children of `root` with their own children nested below (depth first, oldest update first).
+    pub fn subagent_rows(&self, root: &str, offline: bool) -> Vec<SubagentRow> {
+        fn walk(m: &Model, id: &str, depth: usize, offline: bool, out: &mut Vec<SubagentRow>) {
+            if depth > 6 { return; }
+            for c in m.children_of(id) {
+                out.push(SubagentRow { id: c.id.clone(), depth, status: m.work_status(&c.id, offline) });
+                walk(m, &c.id, depth + 1, offline, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, root, 0, offline, &mut out);
+        out
+    }
+
     pub fn waiting(&self, id: &str) -> bool {
         self.approvals.values().any(|a| a.session_id == id) || self.questions.values().any(|q| q.session_id == id)
     }
@@ -1098,6 +1132,32 @@ mod tests {
         m.apply_snapshot(&snap());
         assert!(matches!(m.apply(&json!({"id": 9, "cursor": "log_a:9", "type": "x"})), Applied::Duplicate));
         assert!(matches!(m.apply(&json!({"id": 12, "cursor": "log_b:12", "type": "x"})), Applied::Resync(_)));
+    }
+
+    #[test]
+    fn subagent_rows_nest_grandchildren_and_report_evidence_based_status() {
+        let mut m = Model::default();
+        for v in [json!({"id":"root"}), json!({"id":"a","parent_id":"root","updated":1}), json!({"id":"b","parent_id":"root","updated":2}),
+                  json!({"id":"c","parent_id":"root","updated":3}), json!({"id":"g","parent_id":"a","updated":4})] {
+            let ses = session_of(&v);
+            m.sessions.insert(ses.id.clone(), ses);
+        }
+        m.sessions.get_mut("a").unwrap().status = "idle".into();
+        m.sessions.get_mut("b").unwrap().status = "busy".into();
+        m.running.insert("g".into());
+        m.approvals.insert("ap".into(), approval_of(&json!({"id":"ap","session_id":"c"})));
+        let rows = m.subagent_rows("root", false);
+        let seen: Vec<_> = rows.iter().map(|r| (r.id.as_str(), r.depth, r.status)).collect();
+        assert_eq!(seen, [("a", 0, "Waiting on child"), ("g", 1, "Working"), ("b", 0, "Working"), ("c", 0, "Waiting for approval")]);
+        assert_eq!(rows.iter().filter(|r| r.active()).count(), 4);
+        m.running.clear();
+        m.sessions.get_mut("b").unwrap().status = "idle".into();
+        m.approvals.clear();
+        assert!(m.subagent_rows("root", false).iter().all(|r| r.status == "Finished" && !r.active()));
+        m.sessions.get_mut("b").unwrap().status = "busy".into();
+        assert_eq!(m.work_status("b", true), "Disconnected");
+        m.failed.insert("a".into());
+        assert_eq!(m.work_status("a", false), "Failed");
     }
 
     #[test]
