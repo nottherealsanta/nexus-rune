@@ -2087,7 +2087,7 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
             col().w_full().my(4.0).gap(2.0)
                 .child(row().w_full().h(24.0).gap(6.0).center_y()
                     .child(text(language).font(META).color(tt.muted).grow(1.0).truncate().shrink().min_w(0.0))
-                    .child(el().key(format!("code-copy:{copy_id}")).h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(tt.hover).focusable(true)
+                    .child(el().key(format!("code-copy:{copy_id}")).h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(tt.hover).focusable(true).press_on_return()
                         .role("button").label(if copied { "Copied" } else { "Copy code" })
                         .child(if copied { checkmark(tt.muted) } else { glyph(&ic::COPY, 12.0, tt.muted) })
                         .child(text("Copy").font(META).color(tt.secondary))
@@ -3968,7 +3968,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "plan 90 follow-up: Enter on the focused code Copy control doesn't activate it in the integrated build"]
     fn keyboard_activation_confirms_like_a_pointer_press() {
         let mut rt = two_code_runtime();
         let clipboard = rune::clipboard::memory();
@@ -3983,6 +3982,8 @@ mod tests {
         assert!(focused(&rt), "Tab reaches the second code block's Copy control");
         rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
         rt.frame(0.1);
+        // The key is handled in the first frame; the clipboard result lands in the next.
+        rt.frame(0.15);
         assert_eq!(label_of(&rt, "code-copy:code:reply:0:1").as_deref(), Some("Copied"));
         assert_eq!(label_of(&rt, "code-copy:code:reply:0:0").as_deref(), Some("Copy code"));
     }
