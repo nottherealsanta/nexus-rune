@@ -1806,11 +1806,13 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
             .child(text(format!("{}{}{hint}", i.label, if *held { " held" } else { "" }))
                 .font(label_style).color(if selected { t.text } else { t.secondary }).truncate().grow(1.0).shrink().min_w(0.0));
         let mut r = row().key(i.id.clone()).w_full().min_h(row_h).gap(8.0).center_y().child(label);
+        r = r.child(el().key("Edit").h(target).px(if phone { 10.0 } else { 6.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label("Edit")
+            .child(text("Edit").font(label_style).color(t.secondary)).on_press({ let id = i.id.clone(); move |s: &mut State| input_action(s, &id, "edit") }));
         if queue {
-            r = r.child(act(&ic::EDIT, "Edit", &i.id, "edit")).child(act(&ic::ARROW_UP, "Move up", &i.id, "up"))
+            r = r.child(act(&ic::ARROW_UP, "Move up", &i.id, "up"))
                 .child(act(&ic::ARROW_DOWN, "Move down", &i.id, "down"))
-                .child(el().key("steer").h(target).px(if phone { 10.0 } else { 6.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label("Steer now")
-                    .child(text("steer").font(label_style).color(t.secondary)).on_press({ let id = i.id.clone(); move |s: &mut State| input_action(s, &id, "steer") }));
+                .child(el().key("Promote to steer").h(target).px(if phone { 10.0 } else { 6.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label("Promote to steer")
+                    .child(text("Promote to steer").font(label_style).color(t.secondary)).on_press({ let id = i.id.clone(); move |s: &mut State| input_action(s, &id, "steer") }));
         }
         r = r.child(act(&ic::X, "Remove", &i.id, "remove"));
         rows = rows.child(if selected { r.fill(t.row_selected) } else { r });

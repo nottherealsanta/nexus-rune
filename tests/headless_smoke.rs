@@ -2926,6 +2926,19 @@ fn command_down_in_timeline_jumps_to_latest() {
 }
 
 #[test]
+fn jump_to_latest_button_appears_away_from_tail_and_uses_the_command() {
+    let detach = r#"[{"t":1.5,"type":"tap","key":"rail-mark:u2"}]"#;
+    let detached = run_client("rail-jump-button-detached", "1200x800", Some("s1"), Some(detach), "3.5");
+    assert!(detached.keyed("jump-latest"), "jump affordance missing while detached");
+    let script = r#"[{"t":1.5,"type":"tap","key":"rail-mark:u2"},{"t":2.4,"type":"tap","key":"jump-latest"}]"#;
+    let r = run_client("rail-jump-button", "1200x800", Some("s1"), Some(script), "3.5");
+    let vp = el_with_key(&r, "timeline").expect("timeline")["rect"].as_array().unwrap().clone();
+    let last = el_with_key(&r, "u7").expect("last user turn")["rect"].as_array().unwrap().clone();
+    assert!(last[1].as_f64().unwrap() < vp[1].as_f64().unwrap() + vp[3].as_f64().unwrap(), "button did not return to latest: {last:?}");
+    assert!(!r.keyed("jump-latest"), "jump affordance remained at the tail");
+}
+
+#[test]
 fn ctrl_x_then_m_opens_the_model_picker_with_the_composer_focused() {
     // Cmd+A selects the draft first: Ctrl+X is the leader even with a selection, so nothing is cut.
     let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"keep me"},{"t":1.8,"type":"key","name":"a","cmd":true},{"t":2.0,"type":"key","name":"x","ctrl":true},{"t":2.2,"type":"key","name":"m"}]"#;

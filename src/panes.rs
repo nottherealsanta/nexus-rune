@@ -323,6 +323,48 @@ fn open_query(s: &State, path: &str, reveal: bool) -> String {
     q
 }
 
+/// Probe a Markdown workspace link as a directory, then return to the link handler to open it as a
+/// file when it is not one. A successful Files listing is the Core's authoritative directory check.
+pub fn probe_link_directory(
+    s: &State,
+    path: String,
+    done: impl FnOnce(&mut State, bool, &mut Tx) + Send + 'static,
+) {
+    let query = file_query(s, &path);
+    let project = s.project.clone();
+    let session = s.model.selected().map(str::to_owned);
+    net::send(&s.handle, "GET", query, None, move |s: &mut State, result, tx| {
+        if s.project == project && s.model.selected() == session.as_deref() {
+            done(s, project.is_some() && result.is_ok(), tx);
+        }
+    });
+}
+
+/// Reveal a workspace folder in the sidebar without opening a file tab or changing the workspace.
+pub fn reveal_link_directory(s: &mut State, path: String) {
+    s.files.project_root = false;
+    crate::app::show_left(s, crate::app::LeftTab::Files);
+    load_dir(s, String::new());
+    let mut parent = String::new();
+    for part in path.split('/').filter(|part| !part.is_empty()) {
+        if !parent.is_empty() { parent.push('/'); }
+        parent.push_str(part);
+        s.files.expanded.insert(parent.clone());
+    }
+    s.files.selected = Some(path.clone());
+    // Load each expanded level so the tree can render its full ancestry, then the selected folder.
+    let mut dirs = Vec::new();
+    let mut parent = String::new();
+    let parts: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
+    for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        if !parent.is_empty() { parent.push('/'); }
+        parent.push_str(part);
+        dirs.push(parent.clone());
+    }
+    dirs.push(path);
+    for dir in dirs { load_dir(s, dir); }
+}
+
 pub fn load_dir(s: &mut State, dir: String) {
     let Some(project) = s.project.clone() else { return };
     let root = files_root(s).unwrap_or_default();
@@ -448,11 +490,11 @@ pub fn insert_mention(s: &mut State, tx: &mut Tx) {
 /// The composer text an inserted file mention adds (the path relative to the workspace).
 pub fn mention_text(path: &str) -> String { format!("@{path} ") }
 
-/// `copy.file_path`: the file's absolute path.
+/// `copy.file_path`: the selected file or folder's absolute path.
 pub fn copy_path(s: &mut State, tx: &mut Tx) {
-    let Some(path) = s.files.selected.clone().filter(|_| selected_entry(s).is_some_and(|e| !e.dir)) else { return };
+    let Some(path) = s.files.selected.clone().filter(|_| selected_entry(s).is_some()) else { return };
     tx.copy(absolute_path(s, &path));
-    s.notice = Some("Copied file path".into());
+    s.notice = Some("Copied path".into());
 }
 
 /// `layout.open_to_side`: a fresh group to the right, showing the selected file.
@@ -648,7 +690,8 @@ pub fn menu_ids(target: &FileMenuTarget) -> Vec<&'static str> {
             let mut ids: Vec<&str> = crate::commands::all().iter()
                 .filter(|c| c.placement.iter().any(|p| p == "row_menu") && c.id.starts_with("files."))
                 .map(|c| c.id.as_str()).collect();
-            if !dir { ids.extend(["copy.file_path", "file.insert_mention", "layout.open_to_side"]); }
+            ids.push("copy.file_path");
+            if !dir { ids.extend(["file.insert_mention", "layout.open_to_side"]); }
             ids
         }
     }
@@ -1171,7 +1214,7 @@ mod tests {
     }
 
     #[test]
-    fn the_file_menus_are_the_manifest_row_menu_plus_open_to_side() {
+    fn file_and_folder_menus_both_offer_copy_path() {
         let blank = menu_ids(&FileMenuTarget::Blank);
         assert_eq!(blank, ["files.open_location", "files.new_file", "files.new_folder", "files.refresh"]);
         let file = menu_ids(&FileMenuTarget::Entry { path: "src/main.rs".into(), dir: false });
@@ -1180,6 +1223,7 @@ mod tests {
         }
         assert!(file.contains(&"files.rename"));
         let dir = menu_ids(&FileMenuTarget::Entry { path: "src".into(), dir: true });
+        assert!(dir.contains(&"copy.file_path"));
         assert!(!dir.contains(&"layout.open_to_side"), "a folder has no file to open to the side: {dir:?}");
         for id in file.iter().chain(dir.iter()) {
             if *id != "layout.open_to_side" { assert!(crate::commands::by_id(id).is_some(), "{id} is in the manifest"); }
