@@ -119,3 +119,11 @@ The Git pane has VS Code's two sections, "Staged Changes" and "Changes" (unstage
 count and a collapsible nested folder tree. Single-child folder chains are compacted into one row, folders come
 before files, and every row ends with its status letter (`M`, `A`, `D`, `R`, `U`) in the shared theme colours.
 Clicking a file opens its diff tab, including an untracked file's new-file diff from Core.
+
+## Timeline navigation
+
+The message rail at the timeline's right edge draws grouped dots: marks that collide on the track share one dot with a
+count, labelled `3 messages · #4–#6` for the accessibility tree and the tooltip. A single-message dot jumps straight to
+its message; a multi-message dot opens a keyboard-selectable list of exact destinations (↑↓ move, enter jumps, esc
+closes; never silently one of them). Jumping from the rail leaves the live tail, **Jump to latest** resumes following,
+and the quiet scroll bar stays when the rail is off. Dot hover animation is skipped under reduced motion.
