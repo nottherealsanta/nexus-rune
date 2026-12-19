@@ -1907,14 +1907,14 @@ mod tests {
     }
 
     #[test]
-    fn manager_voice_settings_offer_duplex_and_live_only() {
+    fn manager_voice_settings_offer_duplex_live_and_cascade() {
         let rows: Vec<Value> = manifest()["settings"]["section"].as_array().into_iter().flatten()
             .filter(|sec| sec["id"] == "manager")
             .flat_map(|sec| sec["row"].as_array().into_iter().flatten()).cloned().collect();
         let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("missing {id}"));
         assert_eq!(row("manager.mode")["kind"], "choice");
         assert_eq!(row("manager.mode")["default"], "duplex");
-        assert_eq!(row("manager.mode")["options"], json!(["duplex", "live"]));
+        assert_eq!(row("manager.mode")["options"], json!(["duplex", "live", "cascade"]));
         assert_eq!(row("manager.duplex_url")["kind"], "text");
         assert_eq!(row("manager.duplex_url")["label"], "Nexus Full Duplex URL");
         assert_eq!(row("manager.duplex_url")["default"], "ws://127.0.0.1:8765/voice");

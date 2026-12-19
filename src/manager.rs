@@ -1,6 +1,6 @@
 //! The desktop Manager (docs/manager.md): a notification-style dropdown with the current caption, the
 //! Manager's card, a typed field and the debug-session link. No timeline of its own: Core keeps the hidden
-//! episode, and the dropdown only shows what the call says. Voice uses Core's shared duplex/live audio
+//! episode, and the dropdown only shows what the call says. Voice uses Core's shared duplex/live/cascade audio
 //! route; typed messages share the same call.
 
 use rune::{TextEdit, Tx};
@@ -35,7 +35,7 @@ pub struct ManagerUi {
     pub muted: bool,
     pub listening: bool,
     pub speaking: bool,
-    /// The call's mode from `/api/manager/start` (`duplex` or `live`).
+    /// The call's mode from `/api/manager/start` (`duplex`, `live` or `cascade`).
     pub mode: String,
     pub pending_audio: bool,
     /// Pointer over the header indicator: it reads Stop while a live voice is open.
@@ -86,7 +86,7 @@ pub fn wave_mode(voice_connected: bool, connecting: bool, listening: bool, muted
 }
 
 pub fn voice_connected(s: &State) -> bool { s.manager_ui.voice_enabled && (s.manager_ui.live || s.manager_ui.audio_requested) }
-/// A voice socket is open: duplex or GPT-Live (the header Stop, Mute and the live wave).
+/// A voice socket is open: duplex, cascade or GPT-Live (the header Stop, Mute and the live wave).
 pub fn voice_live(s: &State) -> bool { s.manager_ui.live }
 pub fn wave_visible(s: &State) -> bool {
     (s.is_phone() && s.phone.page == crate::phone::Page::Manager) || crate::manager_ui::header_requests_frames(s)
@@ -371,10 +371,10 @@ pub(crate) fn call_started(s: &mut State, v: &Value, audio: bool) {
     }
 }
 
-/// Open the held call's 24 kHz voice socket: duplex and live share the route; unknown modes fail visibly.
+/// Open the held call's 24 kHz voice socket: duplex, live and cascade share the route; unknown modes fail visibly.
 fn start_voice_mode(s: &mut State) {
     match s.manager_ui.mode.as_str() {
-        "duplex" | "live" => start_live(s),
+        "duplex" | "live" | "cascade" => start_live(s),
         other => {
             s.manager_ui.voice_connecting = false;
             s.manager_ui.audio_requested = false;
@@ -843,8 +843,8 @@ mod tests {
     fn posts() -> Vec<String> { POSTS.with(|p| p.borrow().clone()) }
 
     #[test]
-    fn duplex_and_live_both_dispatch_to_the_live_audio_route() {
-        for mode in ["duplex", "live"] {
+    fn duplex_live_and_cascade_all_dispatch_to_the_live_audio_route() {
+        for mode in ["duplex", "live", "cascade"] {
             let mut s = state();
             call_started(&mut s, &json!({"call_id": "c1", "mode": mode}), true);
             assert_eq!(s.manager_ui.mode, mode);

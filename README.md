@@ -91,7 +91,7 @@ like the shortcut. The browser and iOS build have no wake rows.
 ## Manager voice
 
 The Manager voice follows Core's `manager.mode`: `duplex` (default, AmphionLive at `manager.duplex_url`,
-default `ws://127.0.0.1:8765/voice`) or `live` (GPT-Live). Both use the same 24 kHz PCM16 `/api/manager/live/{start,stop,audio}` route
+default `ws://127.0.0.1:8765/voice`), `live` (GPT-Live) or `cascade` (local Cascade). All three use the same 24 kHz PCM16 `/api/manager/live/{start,stop,audio}` route
 and controls; only `live` asks for the separate GPT-Live consent. Typed messages work without voice, and the
 phone's existing Manager voice buttons use the same modes.
 

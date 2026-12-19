@@ -764,7 +764,7 @@ fn start_manager_voice(s: &mut State) {
                 s.phone.manager.call = v.get("call_id").and_then(Value::as_str).map(str::to_owned);
                 s.phone.manager.audio_requested = true;
                 match v.get("mode").and_then(Value::as_str).unwrap_or("duplex") {
-                    "duplex" | "live" => start_manager_live(s),
+                    "duplex" | "live" | "cascade" => start_manager_live(s),
                     other => {
                         s.phone.manager.voice_connecting = false;
                         s.phone.manager.audio_requested = false;
