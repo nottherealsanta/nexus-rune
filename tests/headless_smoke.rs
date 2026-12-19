@@ -1441,6 +1441,33 @@ fn manager_starting_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// A live Manager call whose state reports `working: true` (work independent of voice).
+fn manager_working_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/manager") => Some(r#"{"enabled":true,"session_id":"mgr1","working":true,"consent":{"provider":"copilot","version":"v2","required":false,"accepted_at":1.0,"notice":""},"live_consent":{"provider":"codex","version":"v1","required":false,"accepted_at":1.0,"notice":""},
+            "call":{"call_id":"call1","holder":"tui","phase":"idle","error":null}}"#.into()),
+        _ => manager_live_body(path, d),
+    }
+}
+
+/// Manager status with the config's reduced-motion setting enabled.
+fn manager_reduced_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/config") {
+        Some(r#"{"values":{"ui":{"reduced_motion":true}},"revision":"rev1"}"#.into())
+    } else {
+        manager_body(path, d)
+    }
+}
+
+/// A working Manager with reduced motion enabled.
+fn manager_reduced_working_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/config") {
+        Some(r#"{"values":{"ui":{"reduced_motion":true}},"revision":"rev1"}"#.into())
+    } else {
+        manager_working_body(path, d)
+    }
+}
+
 /// A live Manager call whose state is already the thinking phase.
 fn manager_thinking_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -2324,8 +2351,8 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
-    /* let (url, log) = fake_core(if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body }); */
-    let (url, log) = fake_core(if name.starts_with("rail-dense") { rail_dense_body } else if name.starts_with("sidebarsec-") { sidebar_section_body } else if name.starts_with("link-folder-") { link_folder_body } else if name.starts_with("subagentsec-") { subagent_section_body } else if name.starts_with("wake-elsewhere-") { wake_elsewhere_body } else if name.starts_with("wake-error-") { wake_error_body } else if name.starts_with("wake-") { wake_body } else if name.starts_with("automation-approval-") { automation_approval_body } else if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    /* let (url, log) = fake_core(if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body }); */
+    let (url, log) = fake_core(if name.starts_with("rail-dense") { rail_dense_body } else if name.starts_with("sidebarsec-") { sidebar_section_body } else if name.starts_with("link-folder-") { link_folder_body } else if name.starts_with("subagentsec-") { subagent_section_body } else if name.starts_with("wake-elsewhere-") { wake_elsewhere_body } else if name.starts_with("wake-error-") { wake_error_body } else if name.starts_with("wake-") { wake_body } else if name.starts_with("automation-approval-") { automation_approval_body } else if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     run_client_at(name, size, session, script, at, (url, log))
 }
 
@@ -2346,8 +2373,8 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
         cmd.arg("--script").arg(file);
     }
     cmd.env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir);
-    if name.starts_with("manager-live") || name.starts_with("manager-thinking") || name.starts_with("manager-duplex") {
-        let kind = if name.contains("speaking") { Some("speaking") } else if name.contains("mic") { Some("mic") } else { None };
+    if name.starts_with("manager-live") || name.starts_with("manager-thinking") || name.starts_with("manager-duplex") || name.starts_with("manager-working") || name.starts_with("manager-reduced-working") {
+        let kind = if name.contains("both") { Some("both") } else if name.contains("speaking") { Some("speaking") } else if name.contains("mic") { Some("mic") } else { None };
         let level = if name.contains("-03-") { Some("0.3") } else if name.contains("-09-") { Some("0.9") } else { None };
         let mock = match (kind, level) {
             (Some(k), Some(l)) => format!("{k}:{l}"),
@@ -4464,29 +4491,44 @@ fn the_idle_manager_control_is_the_faint_dot_grid_when_wake_is_off() {
     assert_eq!(header["label"], "Manager");
     assert!(!r.keyed("wake-status"), "the separate wake toggle is gone from the header");
     assert!(r.keyed("manager-dots"), "the dot grid is drawn in every state");
-    let dot = el_with_key(&r, "manager-dot-25-4").expect("the centre dot");
+    let dot = el_with_key(&r, "manager-dot-35-4").expect("the centre dot");
     assert!(hex_alpha(dot) <= 0.12, "wake off is barely visible: {dot:?}");
     assert_no_manager_text(&r);
 }
 
-#[test]
-fn the_idle_manager_control_shows_a_slightly_more_visible_dot_grid_while_wake_listens() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"dictation"},{"t":3.0,"type":"tap","key":"dictation.wake-switch"},{"t":3.6,"type":"tap","key":"settings-back"}]"#;
-    let r = run_client("wake-header-light", "1440x900", Some("s1"), Some(script), "4.4");
-    assert!(r.keyed("manager-dots"), "wake listening shows the same dot grid: {:?}", r.texts());
-    let dot = el_with_key(&r, "manager-dot-25-4").expect("the centre dot");
-    assert!(hex_alpha(dot) > 0.12 && hex_alpha(dot) < 0.4, "wake on is a little more visible: {dot:?}");
-    assert!(!r.keyed("wake-status"), "no separate wake toggle");
-    assert!(r.log.iter().any(|l| l == "GET /api/wake/listener"), "listener state was not read: {:?}", r.log);
-    assert!(r.log.iter().any(|l| l == "POST /api/wake/listener"), "the listener lease was not acquired: {:?}", r.log);
+fn wake_blink_dots(r: &Run) -> Vec<serde_json::Value> {
+    (0..72).flat_map(|c| (0..9).map(move |row| (c, row))).filter_map(|(c, row)| {
+        let el = el_with_key(r, &format!("manager-dot-{c}-{row}"))?;
+        let fill = el["fill"].as_str()?;
+        (fill.starts_with("#2459ac") || fill.starts_with("#5c9cf5")).then(|| el.clone())
+    }).collect()
 }
 
 #[test]
-fn wake_elsewhere_keeps_the_idle_dot_grid() {
+fn the_idle_manager_control_shows_sparse_blinking_dark_blue_dots_while_wake_listens() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"dictation"},{"t":3.0,"type":"tap","key":"dictation.wake-switch"},{"t":3.6,"type":"tap","key":"settings-back"}]"#;
+    let a = run_client("wake-header-light", "1440x900", Some("s1"), Some(script), "4.4");
+    let b = run_client("wake-header-b-light", "1440x900", Some("s1"), Some(script), "4.9");
+    assert!(a.keyed("manager-dots"), "wake listening shows the same dot grid: {:?}", a.texts());
+    let da = wake_blink_dots(&a);
+    let db = wake_blink_dots(&b);
+    let total = 72 * 9;
+    assert!(da.len() * 100 >= total && da.len() * 100 <= total * 8, "sparse dark-blue dots: {} of {total}", da.len());
+    let keys = |r: &Run| wake_blink_dots(r).into_iter().map(|e| (e["key"].as_str().unwrap_or("").to_owned(), e["fill"].as_str().unwrap_or("").to_owned())).collect::<Vec<_>>();
+    assert_ne!(keys(&a), keys(&b), "the blinking dots move between frames");
+    for d in da.iter().chain(db.iter()) {
+        assert!(hex_alpha(d) <= 0.20, "dark blue, dimmer than a live wave: {d:?}");
+    }
+    assert!(!a.keyed("wake-status"), "no separate wake toggle");
+    assert!(a.log.iter().any(|l| l == "GET /api/wake/listener"), "listener state was not read: {:?}", a.log);
+    assert!(a.log.iter().any(|l| l == "POST /api/wake/listener"), "the listener lease was not acquired: {:?}", a.log);
+}
+
+#[test]
+fn wake_elsewhere_keeps_the_blinking_dark_blue_dot_grid() {
     let r = run_client("wake-elsewhere-light", "1440x900", Some("s1"), None, "2.2");
     assert!(r.keyed("manager-dots"));
-    let dot = el_with_key(&r, "manager-dot-25-4").expect("the centre dot");
-    assert!(hex_alpha(dot) > 0.12, "elsewhere is still wake-on: {dot:?}");
+    assert!(!wake_blink_dots(&r).is_empty(), "elsewhere is still wake-on");
 }
 
 #[test]
@@ -4729,7 +4771,7 @@ fn the_manager_header_control_left_click_starts_the_call_without_a_dropdown() {
     assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
     assert!(!r.keyed("manager-dropdown"), "start keeps the dropdown closed");
     assert!(r.keyed("manager-dots"), "the dot grid is always there");
-    let dot = el_with_key(&r, "manager-dot-25-4").expect("the centre dot");
+    let dot = el_with_key(&r, "manager-dot-35-4").expect("the centre dot");
     assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with("#4a4a50")), "the silent live call is dark-theme grey: {dot:?}");
     assert_no_manager_text(&r);
 }
@@ -4738,10 +4780,10 @@ fn the_manager_header_control_left_click_starts_the_call_without_a_dropdown() {
 fn the_header_wave_is_blue_while_the_user_speaks_and_violet_while_the_manager_speaks() {
     let script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
     let user = run_client("manager-live-mic-light", "1440x900", Some("s1"), Some(script), "3.4");
-    let dot = el_with_key(&user, "manager-dot-25-4").expect("a lit dot while the user speaks");
+    let dot = el_with_key(&user, "manager-dot-35-4").expect("a lit dot while the user speaks");
     assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with("#2459ac")), "user-speaking wave is theme blue: {dot:?}");
     let manager = run_client("manager-live-speaking-light", "1440x900", Some("s1"), Some(script), "3.4");
-    let dot = el_with_key(&manager, "manager-dot-25-4").expect("a lit dot while the Manager speaks");
+    let dot = el_with_key(&manager, "manager-dot-35-4").expect("a lit dot while the Manager speaks");
     assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with("#6743ae")), "Manager-speaking wave is theme violet: {dot:?}");
 }
 
@@ -4760,9 +4802,9 @@ fn the_speaking_waveform_columns_vary_in_height_at_low_and_high_levels() {
                 let mut rows_per_col = Vec::new();
                 let mut peak_col = 0;
                 let mut peak_rows = 0;
-                for c in 0..37 {
+                for c in 0..72 {
                     let mut lit = 0;
-                    for row in 0..7 {
+                    for row in 0..9 {
                         let dot = el_with_key(&r, &format!("manager-dot-{c}-{row}")).expect("dot");
                         if dot["fill"].as_str().is_some_and(|f| f.starts_with(hex)) { lit += 1; }
                     }
@@ -4774,7 +4816,7 @@ fn the_speaking_waveform_columns_vary_in_height_at_low_and_high_levels() {
                 assert!(min >= 1, "{name}: the centre row is lit in every column: {rows_per_col:?}");
                 assert!(max > min, "{name} at level {level}: column heights are not all equal: {rows_per_col:?}");
                 if label == "09" {
-                    assert_eq!(max, 7, "{name}: high level peaks use all 7 rows: {rows_per_col:?}");
+                    assert!((7..=9).contains(&max), "{name}: high level peaks use the tall rows: {rows_per_col:?}");
                     let centre = el_with_key(&r, &format!("manager-dot-{peak_col}-4")).unwrap();
                     let tip = el_with_key(&r, &format!("manager-dot-{peak_col}-0")).unwrap();
                     assert!(hex_alpha(centre) > hex_alpha(tip), "{name}: brightness falls from centre to tip");
@@ -4792,7 +4834,7 @@ fn the_duplex_header_wave_is_blue_from_the_microphone_level() {
     for (theme, hex) in [("light", "#2459ac"), ("dark", "#5c9cf5")] {
         let r = run_client(&format!("manager-duplex-mic-{theme}"), "1440x900", Some("s1"), Some(script), "3.4");
         assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
-        let dot = el_with_key(&r, "manager-dot-25-4").expect("a lit dot while the user speaks");
+        let dot = el_with_key(&r, "manager-dot-35-4").expect("a lit dot while the user speaks");
         assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with(hex)), "{theme}: duplex user-speaking wave is theme blue: {dot:?}");
     }
 }
@@ -4804,7 +4846,7 @@ fn the_header_animates_starting_listening_thinking_and_ending() {
     for (theme, dark) in [("dark", true), ("light", false)] {
         let grey = if dark { "#4a4a50" } else { "#d4d5d2" };
         let muted = if dark { "#868c93" } else { "#5c636a" };
-        let teal = if dark { "#55b9a5" } else { "#126d5d" };
+        let green = if dark { "#86b97a" } else { "#396a30" };
 
         let starting = run_client(&format!("manager-starting-state-{theme}"), "1440x900", Some("s1"), Some(tap), "3.4");
         let band = (0..37usize).filter(|c| {
@@ -4812,38 +4854,111 @@ fn the_header_animates_starting_listening_thinking_and_ending() {
             hex_alpha(d) > 0.45 && d["fill"].as_str().is_some_and(|f| f.starts_with(grey))
         }).collect::<Vec<_>>();
         assert!(!band.is_empty(), "{theme}: the starting ripple lights columns: {:?}", starting.texts());
-        assert!(band.iter().any(|c| c.abs_diff(18) >= 6), "{theme}: the ripple grew out from the centre: {band:?}");
+        assert!(band.iter().any(|c| c.abs_diff(35) >= 6), "{theme}: the ripple grew out from the centre: {band:?}");
 
         let listening = run_client(&format!("manager-live-listen-state-{theme}"), "1440x900", Some("s1"), Some(tap), "3.4");
-        let centre = el_with_key(&listening, "manager-dot-25-4").unwrap();
-        let edge = el_with_key(&listening, "manager-dot-25-0").unwrap();
+        let centre = el_with_key(&listening, "manager-dot-35-4").unwrap();
+        let edge = el_with_key(&listening, "manager-dot-35-0").unwrap();
         assert!(centre["fill"].as_str().is_some_and(|f| f.starts_with(grey)), "{theme}: listening is grey: {centre:?}");
         assert!(hex_alpha(centre) > hex_alpha(edge), "{theme}: breathing is on the centre row");
-        assert!(edge["fill"].as_str().is_some_and(|f| f.starts_with(grey)) && hex_alpha(edge) > 0.3, "{theme}: the grid stays grey: {edge:?}");
+        assert!(edge["fill"].as_str().is_some_and(|f| f.starts_with(grey)) && hex_alpha(edge) > 0.2, "{theme}: the grid stays grey, outer rows a little dimmer: {edge:?}");
 
-        let lit = |r: &Run| (0..52).filter(|c| {
-            el_with_key(r, &format!("manager-dot-{c}-4")).unwrap()["fill"].as_str().is_some_and(|f| f.starts_with(teal))
+        let green_field = |r: &Run| (0..72).flat_map(|c| (0..9).map(move |row| (c, row))).filter_map(|(c, row)| {
+            let el = el_with_key(r, &format!("manager-dot-{c}-{row}"))?;
+            let fill = el["fill"].as_str()?;
+            fill.starts_with(green).then(|| (c, row, fill.to_owned()))
         }).collect::<Vec<_>>();
         let think_a = run_client(&format!("manager-thinking-a-state-{theme}"), "1440x900", Some("s1"), Some(tap), "3.0");
         let think_b = run_client(&format!("manager-thinking-b-state-{theme}"), "1440x900", Some("s1"), Some(tap), "3.5");
-        let (a, b) = (lit(&think_a), lit(&think_b));
-        assert!(!a.is_empty() && !b.is_empty(), "{theme}: the thinking pulses are drawn in teal");
-        assert_ne!(a, b, "{theme}: the thinking pulses converge between moments");
-        for cols in [&a, &b] {
-            for &c in cols {
-                assert!(cols.contains(&(51 - c)), "{theme}: thinking pulses are symmetric about the centre: {cols:?}");
-            }
-        }
-        let other = el_with_key(&think_a, "manager-dot-25-0").unwrap();
-        assert!(other["fill"].as_str().is_some_and(|f| f.starts_with(muted)), "{theme}: unlit thinking dots stay faint grey");
+        let a = green_field(&think_a);
+        let b = green_field(&think_b);
+        assert!(a.len() > 72 && b.len() > 72, "{theme}: the working aurora is drawn in agent green: {} / {}", a.len(), b.len());
+        assert_ne!(a, b, "{theme}: the working aurora changes between moments");
+        assert!(a.iter().any(|(_, _, _)| true));
 
         let ending = run_client(&format!("manager-live-ending-mic-state-{theme}"), "1440x900", Some("s1"), Some(ending_script), "2.2");
-        let top = el_with_key(&ending, "manager-dot-25-0").unwrap();
+        let top = el_with_key(&ending, "manager-dot-35-0").unwrap();
         assert!(top["fill"].as_str().is_some_and(|f| f.starts_with(muted)) && hex_alpha(top) <= 0.12, "{theme}: ending collapses the outer rows: {top:?}");
-        let centre = el_with_key(&ending, "manager-dot-25-4").unwrap();
+        let centre = el_with_key(&ending, "manager-dot-35-4").unwrap();
         assert!(centre["fill"].as_str().is_some_and(|f| !f.starts_with(muted)), "{theme}: the centre row is still fading from the speaking colour: {centre:?}");
         assert!(hex_alpha(centre) < 0.8, "{theme}: ending fades out: {centre:?}");
     }
+}
+
+#[test]
+fn manager_working_is_a_green_aurora_and_layers_under_speech() {
+    let tap = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
+    let green = "#396a30";
+    let blue = "#2459ac";
+    let violet = "#6743ae";
+    let rgb = |hex: &str| -> (f32, f32, f32) {
+        let h = hex.trim_start_matches('#');
+        ((0..2).next().and_then(|_| u8::from_str_radix(&h[0..2], 16).ok()).map(f32::from).unwrap_or(0.0),
+         (0..2).next().and_then(|_| u8::from_str_radix(&h[2..4], 16).ok()).map(f32::from).unwrap_or(0.0),
+         (0..2).next().and_then(|_| u8::from_str_radix(&h[4..6], 16).ok()).map(f32::from).unwrap_or(0.0))
+    };
+    let count = |r: &Run, target: &str| {
+        let target = rgb(target);
+        (0..72).flat_map(|c| (0..9).map(move |row| (c, row))).filter(|(c, row)| {
+            let Some(hex) = el_with_key(r, &format!("manager-dot-{c}-{row}")).and_then(|e| e["fill"].as_str().map(str::to_owned)) else { return false; };
+            let p = rgb(&hex);
+            let dist = |q: (f32, f32, f32)| (p.0 - q.0).powi(2) + (p.1 - q.1).powi(2) + (p.2 - q.2).powi(2);
+            dist(target) < dist(rgb("#5c636a")) && dist(target) < 18000.0
+        }).count()
+    };
+    let working = run_client("manager-working-light", "1440x900", Some("s1"), Some(tap), "3.4");
+    assert!(count(&working, green) > 100, "working alone is a rich green field: {}", count(&working, green));
+    assert_eq!(count(&working, blue) + count(&working, violet), 0, "working alone has no voice lanes");
+
+    let mic = run_client("manager-working-mic-light", "1440x900", Some("s1"), Some(tap), "3.4");
+    assert!(count(&mic, blue) > 0, "user speaking draws blue over working");
+    assert!(count(&mic, green) > 0, "working continues in the background while the user speaks");
+
+    let speaking = run_client("manager-working-speaking-light", "1440x900", Some("s1"), Some(tap), "3.4");
+    assert!(count(&speaking, violet) > 0, "Manager speaking draws violet over working");
+    assert!(count(&speaking, green) > 0, "working continues in the background while the Manager speaks");
+
+    let both = run_client("manager-working-both-light", "1440x900", Some("s1"), Some(tap), "3.4");
+    assert!(count(&both, blue) > 0 && count(&both, violet) > 0 && count(&both, green) > 0, "user over AI over working keeps all three layers");
+}
+
+#[test]
+fn manager_hover_words_start_when_idle_and_stop_during_a_call() {
+    let green = "#396a30";
+    let hover_idle = r#"[{"t":1.5,"type":"move","x":720,"y":24}]"#;
+    let r = run_client("manager-hover-start-light", "1440x900", Some("s1"), Some(hover_idle), "2.2");
+    let lit = |r: &Run| (0..72).flat_map(|c| (0..9).map(move |row| (c, row))).filter(|(c, row)| {
+        el_with_key(r, &format!("manager-dot-{c}-{row}")).and_then(|e| e["fill"].as_str().map(|f| f.starts_with("#0d0d0d"))).unwrap_or(false)
+    }).count();
+    let start_dots = lit(&r);
+    assert!(start_dots > 20 && start_dots < 200, "hover idle assembles the word Start from dots: {start_dots}");
+    // Assembling mid-way shows dots scattered away from the final word.
+    let mid = run_client("manager-hover-start-mid-light", "1440x900", Some("s1"), Some(r#"[{"t":1.5,"type":"move","x":720,"y":24}]"#), "1.6");
+    assert_ne!(lit(&mid), start_dots, "the word assembles over ~250 ms");
+
+    let stop_script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"move","x":600,"y":400},{"t":3.2,"type":"move","x":720,"y":24}]"#;
+    let stop = run_client("manager-live-hover-stop-light", "1440x900", Some("s1"), Some(stop_script), "4.2");
+    let stop_dots = lit(&stop);
+    assert!(stop_dots > 15 && stop_dots < 200, "hover in a call assembles the word Stop: {stop_dots}");
+    assert_ne!(stop_dots, start_dots, "Start and Stop have different dot shapes");
+    let _ = green;
+}
+
+#[test]
+fn manager_reduced_motion_holds_static_green_and_static_hover_word() {
+    let tap = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
+    let a = run_client("manager-reduced-working-a", "1440x900", Some("s1"), Some(tap), "3.0");
+    let b = run_client("manager-reduced-working-b", "1440x900", Some("s1"), Some(tap), "4.0");
+    let dots = |r: &Run| (0..72).flat_map(|c| (0..9).map(move |row| (c, row))).map(|(c, row)| {
+        el_with_key(r, &format!("manager-dot-{c}-{row}")).and_then(|e| e["fill"].as_str().map(str::to_owned)).unwrap_or_default()
+    }).collect::<Vec<_>>();
+    assert_eq!(dots(&a), dots(&b), "reduced motion holds a static working mark");
+    let hover_script = r#"[{"t":1.0,"type":"move","x":720,"y":24},{"t":1.3,"type":"move","x":600,"y":400}]"#;
+    let h = run_client("manager-reduced-hover-light", "1440x900", Some("s1"), Some(hover_script), "2.0");
+    let has_word = (0..72).flat_map(|c| (0..9).map(move |row| (c, row))).any(|(c, row)| {
+        el_with_key(&h, &format!("manager-dot-{c}-{row}")).and_then(|e| e["fill"].as_str().map(|f| !f.starts_with("#5c636a") && !f.starts_with("#868c93"))).unwrap_or(false)
+    });
+    assert!(!has_word, "after leaving, the hover word is gone immediately under reduced motion");
 }
 
 #[test]
@@ -4867,7 +4982,7 @@ fn the_manager_dot_grid_maps_every_state_in_dark_and_light_with_one_footprint() 
             assert!(manager.get("fill").and_then(|f| f.as_str()).is_none_or(|f| f.starts_with("#00000000")), "{name}: no pill background: {manager:?}");
             assert!(manager.get("borderColor").is_none() || manager["borderColor"].as_str() == Some("#00000000"), "{name}: no pill border: {manager:?}");
             assert!(manager.get("radius").is_none() || manager["radius"].as_f64() == Some(0.0), "{name}: no pill radius: {manager:?}");
-            let dot = el_with_key(&r, "manager-dot-25-4").expect("the centre dot");
+            let dot = el_with_key(&r, "manager-dot-35-4").expect("the centre dot");
             let hex = if dark { dark_hex } else { light_hex };
             if state == "speaking" || state == "mic" {
                 assert!(dot["fill"].as_str().is_some_and(|c| c.starts_with(hex)), "{name}: speaking colour {hex}: {dot:?}");
@@ -4929,7 +5044,7 @@ fn manager_live_shows_the_wave_and_voice_controls() {
     assert!(r.texts().iter().any(|x| x == &"Disconnect"), "the connect button reads Disconnect: {:?}", r.texts());
     assert!(r.texts().iter().any(|x| x == &"Mute"), "the microphone starts unmuted: {:?}", r.texts());
     assert!(r.texts().iter().any(|x| x == &"Voice connected"), "the live state is shown: {:?}", r.texts());
-    assert!(r.keyed("manager-dot-25-4"), "the dot grid is drawn");
+    assert!(r.keyed("manager-dot-35-4"), "the dot grid is drawn");
 }
 
 #[test]

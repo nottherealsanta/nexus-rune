@@ -19,6 +19,8 @@ pub struct ManagerUi {
     pub busy: bool,
     pub call: Option<String>,
     pub phase: String,
+    /// Manager work in flight (Core `working`, independent of whether the voice is speaking).
+    pub working: bool,
     pub caption: String,
     pub caption_user: bool,
     pub error: Option<String>,
@@ -56,7 +58,7 @@ pub struct ManagerUi {
 impl Default for ManagerUi {
     fn default() -> Self {
         ManagerUi {
-            open: false, context: None, field: TextEdit::new(""), field_focused: false, details_scroll: Default::default(), busy: false, call: None, phase: String::new(),
+            open: false, context: None, field: TextEdit::new(""), field_focused: false, details_scroll: Default::default(), busy: false, call: None, phase: String::new(), working: false,
             caption: String::new(), caption_user: false, error: None, card: None, consent: None,
             waiting_text: None, notice: None, client: String::new(), voice_enabled: true,
             audio_requested: false, live: false, voice_connecting: false, muted: false, listening: false,
@@ -102,6 +104,8 @@ fn mock_levels() -> Option<(f32, f32)> {
         Some("speaking") => Some((0.0, 0.8)),
         Some(s) if s.starts_with("mic:") => Some((s[4..].parse().unwrap_or(0.8), 0.0)),
         Some(s) if s.starts_with("speaking:") => Some((0.0, s[9..].parse().unwrap_or(0.8))),
+        Some("both") => Some((0.8, 0.8)),
+        Some(s) if s.starts_with("both:") => { let lv = s[5..].parse().unwrap_or(0.8); Some((lv, lv)) }
         _ => None,
     }
 }
@@ -152,7 +156,9 @@ pub fn sync_status(s: &mut State) {
     if s.manager_ui.open && status["consent"]["required"].as_bool() == Some(true) {
         s.manager_ui.consent = Some(status["consent"].clone());
     }
-    let Some(call) = status.get("call").filter(|c| !c.is_null()) else { s.manager_ui.call = None; return };
+    let Some(call) = status.get("call").filter(|c| !c.is_null()) else { s.manager_ui.call = None; s.manager_ui.working = false; return };
+    s.manager_ui.working = status.get("working").and_then(Value::as_bool)
+        .or_else(|| call.get("working").and_then(Value::as_bool)).unwrap_or(false);
     let ours = !s.manager_ui.client.is_empty() && call["holder"].as_str() == Some(s.manager_ui.client.as_str());
     s.manager_ui.call = ours.then(|| call["call_id"].as_str().map(str::to_owned)).flatten();
     if let Some(phase) = call["phase"].as_str() { s.manager_ui.phase = phase.to_owned(); }
@@ -415,6 +421,7 @@ pub fn stop_call(s: &mut State) {
     s.manager_ui.listening = false;
     let call = s.manager_ui.call.clone();
     s.manager_ui.phase = "idle".into();
+    s.manager_ui.working = false;
     s.manager_ui.error = None;
     crate::manager_live::stop();
     if let Some(stream) = stream {
@@ -650,10 +657,12 @@ pub fn event(s: &mut State, ev: &Value) {
             if d.get("active").and_then(Value::as_bool) == Some(false) {
                 s.manager_ui.call = None;
                 s.manager_ui.phase = "idle".into();
+                s.manager_ui.working = false;
                 stop_voice(s);
                 return;
             }
             s.manager_ui.phase = d.get("phase").and_then(Value::as_str).unwrap_or("idle").to_owned();
+            s.manager_ui.working = d.get("working").and_then(Value::as_bool).unwrap_or(false);
             s.manager_ui.error = d.get("error").filter(|e| !e.is_null()).map(|e| e["message"].as_str().or_else(|| e.as_str()).unwrap_or("Manager error").to_owned());
         }
         "manager.caption" => {
@@ -829,6 +838,23 @@ mod tests {
         s.manager_ui.open = true;
         sync_status(&mut s);
         assert!(s.manager_ui.consent.is_some());
+    }
+
+    #[test]
+    fn working_is_optional_on_status_and_manager_state_events() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.manager = Some(json!({"enabled": true, "call": {"call_id": "c1", "holder": "x", "phase": "idle"}}));
+        sync_status(&mut s);
+        assert!(!s.manager_ui.working, "absent working is false");
+        s.manager = Some(json!({"enabled": true, "working": true, "call": {"call_id": "c1", "holder": "x", "phase": "idle"}}));
+        sync_status(&mut s);
+        assert!(s.manager_ui.working, "top-level working is parsed");
+        s.manager_ui.call = Some("c1".into());
+        event(&mut s, &json!({"type": "manager.state", "data": {"call_id": "c1", "active": true, "phase": "idle", "working": true}}));
+        assert!(s.manager_ui.working, "event working is parsed");
+        event(&mut s, &json!({"type": "manager.state", "data": {"call_id": "c1", "active": true, "phase": "idle"}}));
+        assert!(!s.manager_ui.working, "event absent working is false");
     }
 
     fn state() -> State {

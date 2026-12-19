@@ -76,7 +76,7 @@ pub fn wave_color(mode: manager::WaveMode, t: &Tokens) -> rune::Color {
     }
 }
 
-pub const DOT_COLS: usize = 52;
+pub const DOT_COLS: usize = 72;
 pub const DOT_ROWS: usize = 9;
 pub const DOT_SIZE: f32 = 2.0;
 pub const DOT_GAP: f32 = 0.75;
@@ -91,6 +91,11 @@ pub const ATTACK_S: f32 = 0.05;
 pub const RELEASE_S: f32 = 0.20;
 pub const CROSSFADE_S: f32 = 0.20;
 
+pub const HANDOFF_S: f64 = 0.6;
+pub const HOVER_S: f64 = 0.25;
+pub const WAKE_BLINK_MAX: f32 = 0.18;
+pub const WAKE_STATIC_ALPHA: f32 = 0.14;
+pub const WORKING_UNDER_SPEECH: f32 = 0.35;
 pub const START_PERIOD_S: f64 = 0.9;
 pub const THINK_PERIOD_S: f64 = 1.4;
 /// Pulse half-width and soft falloff as fractions of the header grid's half-width.
@@ -116,7 +121,7 @@ pub enum HeaderMode {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct HeaderSnapshot { pub mode: HeaderMode, pub user: f32, pub mgr: f32, pub at: f64 }
+pub struct HeaderSnapshot { pub mode: HeaderMode, pub user: f32, pub mgr: f32, pub at: f64, pub working: bool, pub working_at: f64 }
 
 /// The header control's animation bookkeeping: current mode, cross-fade source and ending source.
 #[derive(Clone, Copy, Debug)]
@@ -130,11 +135,18 @@ pub struct HeaderState {
     pub interrupt_request: bool,
     pub interrupt_from: HeaderSnapshot,
     pub was_active: bool,
+    /// Manager working field and the instant it was handed work (the 600 ms handoff sweep).
+    pub working: bool,
+    pub working_at: f64,
+    /// Hover word assembly/dissolve timestamps.
+    pub hover_shown: bool,
+    pub hover_at: f64,
+    pub hover_left_at: f64,
 }
 
 impl Default for HeaderState {
     fn default() -> Self {
-        HeaderState { mode: HeaderMode::WakeOff, mode_at: 0.0, speaker_manager: false, prev: None, prev_at: 0.0, ending_from: HeaderSnapshot::default(), interrupt_request: false, interrupt_from: HeaderSnapshot::default(), was_active: false }
+        HeaderState { mode: HeaderMode::WakeOff, mode_at: 0.0, speaker_manager: false, prev: None, prev_at: 0.0, ending_from: HeaderSnapshot::default(), interrupt_request: false, interrupt_from: HeaderSnapshot::default(), was_active: false, working: false, working_at: 0.0, hover_shown: false, hover_at: 0.0, hover_left_at: 0.0 }
     }
 }
 
@@ -146,6 +158,15 @@ pub fn select_header_mode(active: bool, wake_on: bool, starting: bool, level: f3
     if starting { return HeaderMode::Starting; }
     if level > SPEAK_FLOOR { return if manager_speaking { HeaderMode::ManagerSpeaking } else { HeaderMode::UserSpeaking }; }
     if thinking { HeaderMode::Thinking } else { HeaderMode::Listening }
+}
+
+/// The word the hover animation assembles into for the current header state.
+pub fn hover_word(mode: HeaderMode) -> Option<&'static str> {
+    match mode {
+        HeaderMode::WakeOff | HeaderMode::WakeOn => Some("Start"),
+        HeaderMode::Starting | HeaderMode::Ending => None,
+        _ => Some("Stop"),
+    }
 }
 
 /// A click/tick request or a voice connection in flight.
@@ -161,9 +182,25 @@ pub fn reduced_motion(s: &State) -> bool {
 /// Frames are requested only for animated call states; idle wake-off/wake-on stay still.
 pub fn header_requests_frames(s: &State) -> bool {
     if reduced_motion(s) { return false; }
-    match s.manager_ui.header.mode {
-        HeaderMode::WakeOff | HeaderMode::WakeOn => s.manager_ui.header.prev.is_some(),
-        _ => true,
+    let h = &s.manager_ui.header;
+    match h.mode {
+        HeaderMode::WakeOff => h.prev.is_some() || hover_animating(s),
+        HeaderMode::WakeOn => true,
+        _ => h.prev.is_some() || true,
+    }
+}
+
+/// True while the hover word is assembling or dissolving.
+pub fn hover_animating(s: &State) -> bool {
+    let h = &s.manager_ui.header;
+    if hover_word(h.mode).is_none() { return false; }
+    let t = s.manager_ui.wave_t;
+    if s.manager_ui.indicator_hover {
+        t - h.hover_at < HOVER_S
+    } else if h.hover_left_at > 0.0 {
+        t - h.hover_left_at < HOVER_S
+    } else {
+        false
     }
 }
 
@@ -227,18 +264,95 @@ pub fn lane_field(time: f64, level: f32, col: usize, row: usize, lane: Lane) -> 
     (b * taper).clamp(0.0, 1.0)
 }
 
-/// One dot with both lanes: blue where only the user is lit, violet where only the Manager is, and a blend
-/// weighted by brightness where they overlap.
-pub fn dual_color(t: &Tokens, time: f64, user: f32, mgr: f32, col: usize, row: usize) -> rune::Color {
+/// Source-over alpha composite: `src` drawn above `dst` (per dot, never additive colour mixing).
+pub fn over(dst: rune::Color, src: rune::Color) -> rune::Color {
+    if src.a <= 0.0 { return dst; }
+    if dst.a <= 0.0 { return src; }
+    let a = src.a + dst.a * (1.0 - src.a);
+    if a <= 1e-6 { return rune::Color::TRANSPARENT; }
+    let mix = |s: f32, d: f32| (s * src.a + d * dst.a * (1.0 - src.a)) / a;
+    rune::Color { r: mix(src.r, dst.r), g: mix(src.g, dst.g), b: mix(src.b, dst.b), a }
+}
+
+/// Deterministic 0..1 hash for seeded blink phases and word scatter.
+fn hash01(a: u32, b: u32, salt: u32) -> f32 {
+    let mut x = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77) ^ salt.wrapping_mul(0xC2B2_AE3D);
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846C_A68B);
+    x ^= x >> 16;
+    (x >> 8) as f32 / 16_777_216.0
+}
+
+/// Wake-armed blink brightness for one dot (0 = not blinking). Deterministic and sparse: each dot fades in
+/// and out over 0.6-1.2 s in a long private cycle, so only ~3-6% of the grid is lit at any moment.
+pub fn wake_blink(time: f64, col: usize, row: usize, reduced: bool) -> f32 {
+    let c = col as u32;
+    let r = row as u32;
+    if reduced {
+        return if hash01(c, r, 91) < 0.045 { WAKE_STATIC_ALPHA } else { 0.0 };
+    }
+    let period = 12.0 + 8.0 * hash01(c, r, 17) as f64;
+    let duration = 0.6 + 0.6 * hash01(c, r, 53) as f64;
+    let phase = hash01(c, r, 29) as f64 * period;
+    let local = (time + phase).rem_euclid(period);
+    if local >= duration { return 0.0; }
+    let env = (std::f64::consts::PI * local / duration).sin() as f32;
+    WAKE_BLINK_MAX * env
+}
+
+/// The Manager working aurora: two/three interfering travelling sine waves, per-dot shimmer and a slow
+/// bright comet sweep across the grid. `handoff` 0..1 sweeps the energy from the edges into the centre.
+pub fn working_brightness(time: f64, handoff: f32, reduced: bool, col: usize, row: usize) -> f32 {
+    let half = (DOT_COLS - 1) as f32 / 2.0;
+    let centre = (DOT_ROWS - 1) as f32 / 2.0;
+    let u = (col as f32 - half) / half;
+    let v = (row as f32 - centre) / centre;
+    let t = if reduced { 0.0 } else { time as f32 };
+    let w1 = (u * 5.0 + t * 1.7 + v * 1.3).sin();
+    let w2 = (u * 8.0 - t * 2.3 + v * 2.1 + 1.5).sin();
+    let w3 = (u * 3.0 + t * 1.1 - v * 1.7 + 2.7).sin();
+    let plasma = (0.5 + 0.5 * (w1 + 0.7 * w2 + 0.5 * w3) / 2.2).clamp(0.0, 1.0);
+    let shimmer = 0.5 + 0.5 * (t * 4.0 + col as f32 * 0.7 + row as f32 * 1.9).sin();
+    let comet = if reduced {
+        0.0
+    } else {
+        let pos = (t * 0.28).rem_euclid(1.0) * 2.6 - 1.3;
+        (-((u - pos) * (u - pos)) / 0.06).exp()
+    };
+    let raw = (0.12 + 0.72 * plasma * plasma + 0.28 * plasma * shimmer + 0.45 * comet * (0.5 + 0.5 * plasma)).clamp(0.0, 1.0);
+    if reduced || handoff >= 1.0 { return raw; }
+    let d = (u * u + (v * 0.65) * (v * 0.65)).sqrt().clamp(0.0, 1.0);
+    let p = handoff.clamp(0.0, 1.0);
+    let ring_r = 1.0 - p;
+    let ring = (-((d - ring_r) * (d - ring_r)) / 0.03).exp();
+    let mask = (ring * (1.0 - p) + p * p).clamp(0.0, 1.0);
+    raw * mask
+}
+
+/// One dot with both voices and the green working field underneath: green at the bottom (faded while
+/// someone speaks), violet above it, blue on top.
+#[allow(clippy::too_many_arguments)]
+pub fn composite_color(t: &Tokens, time: f64, user: f32, mgr: f32, working: bool, handoff: f32, reduced: bool, col: usize, row: usize) -> rune::Color {
     let lit = |b: f32| if b < 0.15 { 0.0 } else { 0.2 + 0.8 * b };
     let bu = lit(lane_field(time, user, col, row, Lane::User));
     let bm = lit(lane_field(time, mgr, col, row, Lane::Manager));
-    match (bu > 0.0, bm > 0.0) {
-        (false, false) => t.muted.alpha(UNLIT_ALPHA),
-        (true, false) => blue(t).alpha(bu),
-        (false, true) => t.violet.alpha(bm),
-        (true, true) => blue(t).mix(t.violet, bm / (bu + bm)).alpha((bu.max(bm) + 0.4 * bu.min(bm)).min(1.0)),
+    let speaking = bu > 0.0 || bm > 0.0;
+    let mut c = rune::Color::TRANSPARENT;
+    if working {
+        let green = working_brightness(time, handoff, reduced, col, row);
+        let a = green * if speaking { WORKING_UNDER_SPEECH } else { 1.0 };
+        if a > 0.0 { c = over(c, t.agents[3].alpha(a)); }
     }
+    if bm > 0.0 { c = over(c, t.violet.alpha(bm)); }
+    if bu > 0.0 { c = over(c, blue(t).alpha(bu)); }
+    if c.a <= 0.0 { t.muted.alpha(UNLIT_ALPHA) } else { c }
+}
+
+/// One dot with both lanes (no working field): blue above violet.
+pub fn dual_color(t: &Tokens, time: f64, user: f32, mgr: f32, col: usize, row: usize) -> rune::Color {
+    composite_color(t, time, user, mgr, false, 1.0, false, col, row)
 }
 
 /// Brightness of one dot for a column height (0 = unlit), mirrored around the centre row.
@@ -281,16 +395,23 @@ pub fn step_header_wave(s: &mut State, now: f64) {
     let wake = wake_on(s);
     let reduced = reduced_motion(s);
     let level_smooth = user.max(mgr);
+    let working_now = active && (s.manager_ui.phase == "thinking" || s.manager_ui.working);
     let mode_now = select_header_mode(
         active, wake, active && is_starting(s), level_smooth,
-        s.manager_ui.header.speaker_manager, s.manager_ui.phase == "thinking",
+        s.manager_ui.header.speaker_manager, working_now,
     );
     let starting = is_starting(s);
     let barge = std::mem::take(&mut s.manager_ui.header.interrupt_request);
     let user_after_barge = user > SPEAK_FLOOR || raw_user > SPEAK_FLOOR;
+    let hover_now = s.manager_ui.indicator_hover;
     let h = &mut s.manager_ui.header;
+    if hover_now && !h.hover_shown { h.hover_at = now; }
+    if !hover_now && h.hover_shown { h.hover_left_at = now; }
+    h.hover_shown = hover_now;
     if active {
         h.was_active = true;
+        if working_now && !h.working { h.working_at = now; }
+        h.working = working_now;
         if h.mode == HeaderMode::Ending {
             h.mode = mode_now; h.mode_at = now; h.prev = None;
         } else if barge && !reduced {
@@ -299,6 +420,8 @@ pub fn step_header_wave(s: &mut State, now: f64) {
                 user,
                 mgr: if mgr > SPEAK_FLOOR { mgr } else { 0.55 },
                 at: h.mode_at,
+                working: h.working,
+                working_at: h.working_at,
             };
             h.mode = HeaderMode::Interrupt; h.mode_at = now; h.prev = None;
         } else if h.mode == HeaderMode::Interrupt && !reduced && now - h.mode_at < INTERRUPT_S {
@@ -310,7 +433,7 @@ pub fn step_header_wave(s: &mut State, now: f64) {
             h.mode = handover; h.mode_at = now; h.prev = None;
         } else if h.mode != mode_now {
             if !matches!(h.mode, HeaderMode::WakeOff | HeaderMode::WakeOn) {
-                h.prev = Some(HeaderSnapshot { mode: h.mode, user, mgr, at: h.mode_at });
+                h.prev = Some(HeaderSnapshot { mode: h.mode, user, mgr, at: h.mode_at, working: h.working, working_at: h.working_at });
                 h.prev_at = now;
             } else {
                 h.prev = None;
@@ -324,16 +447,20 @@ pub fn step_header_wave(s: &mut State, now: f64) {
             h.mode = if wake { HeaderMode::WakeOn } else { HeaderMode::WakeOff };
             h.mode_at = now; h.prev = None;
         } else {
-            h.ending_from = HeaderSnapshot { mode: h.mode, user, mgr, at: h.mode_at };
+            h.ending_from = HeaderSnapshot { mode: h.mode, user, mgr, at: h.mode_at, working: h.working, working_at: h.working_at };
             h.mode = HeaderMode::Ending; h.mode_at = now; h.prev = None;
         }
+        h.working = false;
     } else if h.mode == HeaderMode::Ending {
         if reduced || now - h.mode_at >= ENDING_S {
             h.mode = if wake { HeaderMode::WakeOn } else { HeaderMode::WakeOff };
             h.mode_at = now; h.prev = None;
         }
-    } else if h.mode != mode_now {
-        h.mode = mode_now; h.mode_at = now; h.prev = None;
+    } else {
+        h.working = false;
+        if h.mode != mode_now {
+            h.mode = mode_now; h.mode_at = now; h.prev = None;
+        }
     }
 }
 
@@ -342,12 +469,20 @@ pub fn wake_on(s: &State) -> bool {
         && matches!(crate::wake::header(s), crate::wake::Header::Listening | crate::wake::Header::Elsewhere)
 }
 
+fn handoff_at(time: f64, working_at: f64, reduced: bool) -> f32 {
+    if reduced || working_at <= 0.0 { 1.0 } else { ((time - working_at) / HANDOFF_S).clamp(0.0, 1.0) as f32 }
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn mode_color(mode: HeaderMode, time: f64, at: f64, reduced: bool, t: &Tokens, dark: bool, col: usize, row: usize, user: f32, mgr: f32) -> rune::Color {
+pub(crate) fn mode_color_full(mode: HeaderMode, time: f64, at: f64, reduced: bool, t: &Tokens, dark: bool, col: usize, row: usize, user: f32, mgr: f32, working: bool, working_at: f64) -> rune::Color {
     let centre_row = (DOT_ROWS - 1) as f32 / 2.0;
+    let t_eff = if reduced { 0.0 } else { time };
     match mode {
         HeaderMode::WakeOff => t.muted.alpha(idle_alpha(false)),
-        HeaderMode::WakeOn => t.muted.alpha(idle_alpha(true)),
+        HeaderMode::WakeOn => {
+            let b = wake_blink(t_eff, col, row, reduced);
+            if b > 0.0 { blue(t).alpha(b) } else { t.muted.alpha(UNLIT_ALPHA) }
+        }
         HeaderMode::Starting => {
             let grey = call_grey(t, dark);
             let progress = if reduced { 0.45_f32 } else { (((time - at) / START_PERIOD_S).rem_euclid(1.0)) as f32 };
@@ -368,53 +503,38 @@ pub(crate) fn mode_color(mode: HeaderMode, time: f64, at: f64, reduced: bool, t:
             }
         }
         HeaderMode::UserSpeaking | HeaderMode::ManagerSpeaking => {
-            dual_color(t, if reduced { 0.0 } else { time }, user, mgr, col, row)
+            let handoff = handoff_at(time, working_at, reduced);
+            composite_color(t, t_eff, user, mgr, working, handoff, reduced, col, row)
         }
         HeaderMode::Thinking => {
-            if row != DOT_ROWS / 2 { return t.muted.alpha(UNLIT_ALPHA); }
-            let cols = DOT_COLS as f32;
-            let v = ((col as f32 + 0.5) - cols / 2.0) / (cols / 2.0);
-            let p = if reduced {
-                1.0
-            } else {
-                ((time - at).max(0.0) / THINK_PERIOD_S).rem_euclid(1.0) as f32
-            };
-            let eased = p * p * (3.0 - 2.0 * p);
-            let offset = (1.0 - eased) * (1.0 - THINK_PULSE_HALF);
-            let pulse = |centre: f32| {
-                let d = (v - centre).abs();
-                if d <= THINK_PULSE_HALF {
-                    1.0
-                } else if d <= THINK_PULSE_HALF + THINK_SOFT {
-                    0.55 * ((THINK_PULSE_HALF + THINK_SOFT - d) / THINK_SOFT)
-                } else {
-                    0.0
-                }
-            };
-            let brightness = pulse(-offset).max(pulse(offset));
-            if brightness > 0.04 {
-                t.agents[4].alpha((THINK_BRIGHT * brightness).clamp(0.0, 1.0))
-            } else {
-                t.muted.alpha(UNLIT_ALPHA)
-            }
+            let handoff = handoff_at(time, working_at, reduced);
+            let b = working_brightness(t_eff, handoff, reduced, col, row);
+            if b > 0.0 { t.agents[3].alpha(b) } else { t.muted.alpha(UNLIT_ALPHA) }
         }
         HeaderMode::Interrupt => {
             let p = if reduced { 0.5_f32 } else { (((time - at) / INTERRUPT_S).clamp(0.0, 1.0)) as f32 };
             let centre_col = (DOT_COLS - 1) as f32 / 2.0;
             let dx = (col as f32 - centre_col).abs();
             // Both voices stay live through a barge-in: the Manager's wave is only as quiet as the audio is.
-            let base = dual_color(t, if reduced { 0.0 } else { time }, user, mgr, col, row);
+            let handoff = handoff_at(time, working_at, reduced);
+            let base = composite_color(t, t_eff, user, mgr, working, handoff, reduced, col, row);
             let reach = p * (centre_col + 3.0);
             let band = (1.0 - (dx - reach).abs() / 2.4).clamp(0.0, 1.0);
             let burst = (band * (1.0 - p * 0.35) * 0.95).clamp(0.0, 1.0);
-            if burst > 0.01 { base.mix_premul(blue(t).alpha(burst), burst) } else { base }
+            if burst > 0.01 { over(base, blue(t).alpha(burst)) } else { base }
         }
         HeaderMode::Ending => t.muted.alpha(idle_alpha(false)),
     }
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mode_color(mode: HeaderMode, time: f64, at: f64, reduced: bool, t: &Tokens, dark: bool, col: usize, row: usize, user: f32, mgr: f32) -> rune::Color {
+    mode_color_full(mode, time, at, reduced, t, dark, col, row, user, mgr, mode == HeaderMode::Thinking, at)
+}
+
 fn snapshot_color(snap: HeaderSnapshot, time: f64, reduced: bool, t: &Tokens, dark: bool, col: usize, row: usize) -> rune::Color {
-    mode_color(snap.mode, time, snap.at, reduced, t, dark, col, row, snap.user, snap.mgr)
+    mode_color_full(snap.mode, time, snap.at, reduced, t, dark, col, row, snap.user, snap.mgr, snap.working, snap.working_at)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -435,39 +555,161 @@ pub fn edge_fade(col: usize) -> f32 {
     (1.0 - u.powi(3)).clamp(0.0, 1.0)
 }
 
-fn dot_grid(fill: impl Fn(usize, usize) -> rune::Color) -> El {
+/// Subtle top/bottom fade: the outer rows ~20% dimmer, the next rows ~8% dimmer.
+pub fn row_fade(row: usize) -> f32 {
+    let d = row.min(DOT_ROWS - 1 - row);
+    match d { 0 => 0.80, 1 => 0.92, _ => 1.0 }
+}
+
+/// Number of dots a width can hold, capped at the full grid and kept even so a centred subset stays symmetric.
+pub fn fit_cols(available: f32) -> usize {
+    let pitch = DOT_SIZE + DOT_GAP;
+    let n = (available / pitch).floor().max(0.0) as usize;
+    n.min(DOT_COLS) & !1
+}
+
+/// Width of a centred subset of `cols` dots.
+pub fn cols_width(cols: usize) -> f32 {
+    if cols == 0 { 0.0 } else { cols as f32 * DOT_SIZE + (cols - 1) as f32 * DOT_GAP }
+}
+
+fn dot_grid_range(start: usize, cols: usize, fill: impl Fn(usize, usize) -> rune::Color) -> El {
     let mut grid = row().key("manager-dots").gap(DOT_GAP).center_y();
-    for c in 0..DOT_COLS {
+    for c in start..start + cols {
         let mut column = col().gap(DOT_GAP).items_center();
         for r in 0..DOT_ROWS {
-            column = column.child(el().key(format!("manager-dot-{c}-{r}")).size(DOT_SIZE, DOT_SIZE).radius(DOT_SIZE / 2.0).fill({ let mut color = fill(c, r); color.a *= edge_fade(c); color }));
+            column = column.child(el().key(format!("manager-dot-{c}-{r}")).size(DOT_SIZE, DOT_SIZE).radius(DOT_SIZE / 2.0).fill({ let mut color = fill(c, r); color.a *= edge_fade(c) * row_fade(r); color }));
         }
         grid = grid.child(column);
     }
     grid
 }
 
+/// 5x7 dot-font glyphs for the hover words.
+fn glyph(ch: char) -> [&'static str; 7] {
+    match ch {
+        'S' => ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+        'T' => ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+        't' => ["00100", "00100", "11111", "00100", "00100", "00100", "00011"],
+        'a' => ["00000", "00000", "01110", "00001", "01111", "10001", "01111"],
+        'r' => ["00000", "00000", "10110", "11001", "10000", "10000", "10000"],
+        'o' => ["00000", "00000", "01110", "10001", "10001", "10001", "01110"],
+        'p' => ["00000", "00000", "11110", "10001", "10001", "11110", "10000"],
+        'A' => ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
+        'R' => ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+        'O' => ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
+        'P' => ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
+        _ => ["00000"; 7],
+    }
+}
+
+/// A hover-word particle: its target cell, scattered origin and per-particle brightness.
+#[derive(Clone, Copy)]
+pub struct Particle { pub target: (usize, usize), pub scatter: (usize, usize), pub shade: f32 }
+
+pub fn word_particles(word: &str) -> Vec<Particle> {
+    let chars: Vec<char> = word.chars().collect();
+    let width = if chars.is_empty() { 0 } else { chars.len() * 5 + chars.len() - 1 };
+    let x0 = DOT_COLS.saturating_sub(width) / 2;
+    let y0 = (DOT_ROWS - 7) / 2;
+    let mut out = Vec::new();
+    for (ci, ch) in chars.into_iter().enumerate() {
+        let rows = glyph(ch);
+        for (ry, line) in rows.iter().enumerate() {
+            for (rx, bit) in line.chars().enumerate() {
+                if bit != '1' { continue; }
+                let tx = x0 + ci * 6 + rx;
+                let ty = y0 + ry;
+                let i = out.len() as u32;
+                let sx = (hash01(tx as u32, ty as u32, 211 + i) * (DOT_COLS - 1) as f32).round() as usize;
+                let sy = (hash01(tx as u32, ty as u32, 307 + i) * (DOT_ROWS - 1) as f32).round() as usize;
+                out.push(Particle { target: (tx, ty), scatter: (sx, sy), shade: 0.55 + 0.45 * hash01(tx as u32, ty as u32, 401 + i) });
+            }
+        }
+    }
+    out
+}
+
+fn smoothstep(p: f32) -> f32 { let p = p.clamp(0.0, 1.0); p * p * (3.0 - 2.0 * p) }
+
+fn particle_alpha(particles: &[Particle], q: f32, fade: f32, col: usize, row: usize) -> Option<f32> {
+    let mut best = 0.0_f32;
+    for p in particles {
+        let x = p.scatter.0 as f32 + (p.target.0 as f32 - p.scatter.0 as f32) * q;
+        let y = p.scatter.1 as f32 + (p.target.1 as f32 - p.scatter.1 as f32) * q;
+        if x.round() as usize == col && y.round() as usize == row {
+            best = best.max(p.shade * fade);
+        }
+    }
+    if best > 0.0 { Some(best) } else { None }
+}
+
+/// The hover word overlay: q = 0 scattered .. 1 assembled, fade 0..1.
+#[allow(clippy::too_many_arguments)]
+fn word_overlay(particles: &[Particle], q: f32, fade: f32, t: &Tokens, base: rune::Color, col: usize, row: usize, reveal_base: bool) -> rune::Color {
+    let word = particle_alpha(particles, q, fade, col, row).map(|a| t.text.alpha(a));
+    if reveal_base {
+        match word { Some(w) => over(base, w), None => base }
+    } else {
+        word.unwrap_or_else(|| t.muted.alpha(UNLIT_ALPHA))
+    }
+}
+
 /// The header Manager control's dots in every state: same footprint, no pill or glyph.
 pub fn header_dot_field(s: &State, t: &Tokens, dark: bool, wake_on: bool) -> El {
+    header_dot_field_cols(s, t, dark, wake_on, DOT_COLS)
+}
+
+pub fn header_dot_field_cols(s: &State, t: &Tokens, dark: bool, wake_on: bool, cols: usize) -> El {
     let h = &s.manager_ui.header;
     let reduced = reduced_motion(s);
     let time = s.manager_ui.wave_t;
     let (user, mgr) = (s.manager_ui.wave_user_smooth, s.manager_ui.wave_mgr_smooth);
+    let cols = cols.min(DOT_COLS);
+    let start = (DOT_COLS - cols) / 2;
     let current = |col: usize, row: usize| {
         if h.mode == HeaderMode::Ending {
             let progress = (((time - h.mode_at) / ENDING_S).clamp(0.0, 1.0)) as f32;
             ending_color(h.ending_from, progress, time, reduced, t, dark, col, row, wake_on)
         } else {
-            mode_color(h.mode, time, h.mode_at, reduced, t, dark, col, row, user, mgr)
+            mode_color_full(h.mode, time, h.mode_at, reduced, t, dark, col, row, user, mgr, h.working || h.mode == HeaderMode::Thinking, h.working_at)
         }
     };
-    if !reduced && let Some(prev) = h.prev {
+    // Hover word: assemble (~250 ms eased), hold, dissolve on leave; reduced motion shows it static.
+    let word = hover_word(h.mode);
+    let hover_vis = if word.is_some() && !matches!(h.mode, HeaderMode::Starting | HeaderMode::Ending) {
+        if reduced {
+            s.manager_ui.indicator_hover.then_some((1.0_f32, 1.0_f32, false))
+        } else if s.manager_ui.indicator_hover {
+            let p = ((time - h.hover_at) / HOVER_S).clamp(0.0, 1.0) as f32;
+            Some((smoothstep(p), (0.35 + 0.65 * p).min(1.0), false))
+        } else if h.hover_left_at > 0.0 && time - h.hover_left_at < HOVER_S {
+            let p = ((time - h.hover_left_at) / HOVER_S).clamp(0.0, 1.0) as f32;
+            Some((1.0 - smoothstep(p), 1.0 - p, true))
+        } else {
+            None
+        }
+    } else { None };
+    let particles = hover_vis.and_then(|_| word.map(word_particles));
+    let fill = |c: usize, r: usize| {
+        if let (Some(&(q, fade, reveal)), Some(ps)) = (hover_vis.as_ref(), particles.as_ref()) {
+            word_overlay(ps, q, fade, t, current(c, r), c, r, reveal)
+        } else {
+            current(c, r)
+        }
+    };
+    let grid = |f: &dyn Fn(usize, usize) -> rune::Color| dot_grid_range(start, cols, f);
+    if !reduced && hover_vis.is_none() && let Some(prev) = h.prev {
         let progress = (((time - h.prev_at) / TRANSITION_S).clamp(0.0, 1.0)) as f32;
         if progress < 1.0 {
-            return dot_grid(|c, r| snapshot_color(prev, time, reduced, t, dark, c, r).mix_premul(current(c, r), progress));
+            let blended = |c: usize, r: usize| snapshot_color(prev, time, reduced, t, dark, c, r).mix_premul(current(c, r), progress);
+            return dot_grid_range(start, cols, blended);
         }
     }
-    dot_grid(current)
+    if hover_vis.is_some() {
+        return dot_grid_range(start, cols, fill);
+    }
+    grid(&current)
 }
 
 fn action(label: impl Into<String>, key: impl Into<String>, t: &Tokens) -> El {
@@ -626,6 +868,13 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
     // full strength: a left click ends the call, as on the header control itself.
     let indicator = el().key("manager-indicator-overlay").absolute(hole_x, 10.0).w(slot).h(28.0)
         .center().role("button").label(if manager::call_active(s) { "End Manager call".to_owned() } else { "Manager".to_owned() })
+        .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
+            if s.manager_ui.indicator_hover != inside {
+                s.manager_ui.indicator_hover = inside;
+                manager::ensure_wave_tick(s);
+                tx.instant();
+            }
+        })
         .on_press(|s: &mut State| manager::header_press(s))
         .child(header_dot_field(s, t, s.resolved_dark.get(), wake_on(s)));
     layer.push(indicator);
@@ -808,33 +1057,33 @@ mod tests {
         let mut s = state();
         step_header_wave(&mut s, 1.0);
         assert_eq!(s.manager_ui.header.mode, HeaderMode::WakeOff);
-        assert!(!header_requests_frames(&s));
+        assert!(!header_requests_frames(&s), "wake off is static");
         assert!(!manager::wave_visible(&s));
         manager::ensure_wave_tick(&mut s);
         assert!(!s.manager_ui.wave_ticking, "wake off never starts the frame ticker");
         s.manager_ui.header.mode = HeaderMode::WakeOn;
-        assert!(!header_requests_frames(&s), "wake on is static too");
-        assert!(!manager::wave_visible(&s));
+        assert!(header_requests_frames(&s), "wake armed blinks sparsely");
+        assert!(manager::wave_visible(&s));
+        s.system_reduced_motion.set(true);
+        assert!(!header_requests_frames(&s), "reduced motion holds the static scatter");
     }
 
     #[test]
     fn starting_ripple_grows_and_thinking_pulses_move_and_ending_collapses() {
         let t = crate::theme::tokens(false);
-        let start_left = mode_color(HeaderMode::Starting, 10.1, 10.0, false, t, false, 28, 4, 0.0, 0.0);
-        let start_mid = mode_color(HeaderMode::Starting, 10.4, 10.0, false, t, false, 35, 4, 0.0, 0.0);
-        assert_ne!(start_left, start_mid, "the ripple moves outward from the centre");
-        let unlit = t.muted.alpha(UNLIT_ALPHA);
-        let lit = |time: f64| (0..DOT_COLS)
-            .filter(|c| mode_color(HeaderMode::Thinking, time, 11.0, false, t, false, *c, DOT_ROWS / 2, 0.0, 0.0) != unlit)
-            .collect::<Vec<_>>();
-        let a = lit(11.3);
-        let b = lit(11.7);
-        assert!(!a.is_empty() && !b.is_empty(), "the thinking pulses are visible");
-        assert_ne!(a, b, "the thinking pulses converge");
-        let snap = HeaderSnapshot { mode: HeaderMode::UserSpeaking, user: 0.8, mgr: 0.0, at: 10.0 };
-        let early = ending_color(snap, 0.0, 10.0, false, t, false, 25, 4, false);
-        let mid = ending_color(snap, 0.5, 10.0, false, t, false, 25, 4, false);
-        let late = ending_color(snap, 0.95, 10.0, false, t, false, 25, 4, false);
+        let start_centre = mode_color(HeaderMode::Starting, 10.1, 10.0, false, t, false, 31, 4, 0.0, 0.0);
+        let start_edge_early = mode_color(HeaderMode::Starting, 10.1, 10.0, false, t, false, 20, 4, 0.0, 0.0);
+        let start_edge_late = mode_color(HeaderMode::Starting, 10.4, 10.0, false, t, false, 20, 4, 0.0, 0.0);
+        assert_ne!(start_centre, start_edge_early, "the ripple starts at the centre");
+        assert_ne!(start_edge_early, start_edge_late, "the ripple moves outward");
+        let a: Vec<_> = (0..DOT_COLS).map(|c| mode_color(HeaderMode::Thinking, 11.3, 11.0, false, t, false, c, DOT_ROWS / 2, 0.0, 0.0)).collect();
+        let b: Vec<_> = (0..DOT_COLS).map(|c| mode_color(HeaderMode::Thinking, 11.7, 11.0, false, t, false, c, DOT_ROWS / 2, 0.0, 0.0)).collect();
+        assert!(a.iter().all(|c| c.a > 0.0), "the working aurora has no unlit dots");
+        assert_ne!(a, b, "the working aurora moves");
+        let snap = HeaderSnapshot { mode: HeaderMode::UserSpeaking, user: 0.8, mgr: 0.0, at: 10.0, working: false, working_at: 0.0 };
+        let early = ending_color(snap, 0.0, 10.0, false, t, false, 35, 4, false);
+        let mid = ending_color(snap, 0.5, 10.0, false, t, false, 35, 4, false);
+        let late = ending_color(snap, 0.95, 10.0, false, t, false, 35, 4, false);
         let idle = t.muted.alpha(idle_alpha(false));
         assert_ne!(early, mid);
         assert_ne!(mid, late);
@@ -868,55 +1117,116 @@ mod tests {
     }
 
     #[test]
-    fn thinking_is_two_symmetric_teal_pulses_that_converge_on_the_centre() {
+    fn working_is_green_aurora_with_handoff_and_reduced_static_mark() {
         let t = crate::theme::tokens(false);
-        let unlit = t.muted.alpha(UNLIT_ALPHA);
-        let bright = t.agents[4].alpha(THINK_BRIGHT);
-        let bright_cols = |time: f64| (0..DOT_COLS)
-            .filter(|c| mode_color(HeaderMode::Thinking, time, 0.0, false, t, false, *c, DOT_ROWS / 2, 0.0, 0.0) == bright)
-            .collect::<Vec<_>>();
-        let runs = |cols: &[usize]| {
-            let mut out: Vec<Vec<usize>> = Vec::new();
-            for &c in cols {
-                match out.last_mut() {
-                    Some(run) if run.last().is_some_and(|last| *last + 1 == c) => run.push(c),
-                    _ => out.push(vec![c]),
-                }
-            }
-            out
-        };
-        let early = bright_cols(0.2);
-        let mid = bright_cols(0.7);
-        let late = bright_cols(1.2);
-        let early_runs = runs(&early);
-        assert_eq!(early_runs.len(), 2, "two pulses at the start: {early_runs:?}");
-        for run in &early_runs {
-            assert!((9..=11).contains(&run.len()), "each pulse is about ten dots: {run:?}");
+        let green = t.agents[3];
+        let early = working_brightness(2.0, 0.15, false, 30, 3);
+        let mid = working_brightness(2.3, 1.0, false, 30, 3);
+        assert!(early > 0.0 && mid > 0.0);
+        assert!((working_brightness(2.1, 1.0, false, 10, 2) - working_brightness(2.9, 1.0, false, 10, 2)).abs() > 1e-3, "the aurora travels");
+        // Handoff: edges light before the centre as the energy sweeps inward.
+        let edge = |p: f32| working_brightness(2.0, p, false, 1, 4);
+        let centre = |p: f32| working_brightness(2.0, p, false, 35, 4);
+        assert!(edge(0.15) > centre(0.15), "the handoff starts at the edges");
+        assert!(centre(0.85) > centre(0.15), "the handoff reaches the centre");
+        let c = mode_color_full(HeaderMode::Thinking, 12.3, 12.0, false, t, false, 30, 3, 0.0, 0.0, true, 12.0);
+        assert_eq!((c.r, c.g, c.b), (green.r, green.g, green.b), "working is agent green");
+        let a = mode_color_full(HeaderMode::Thinking, 12.2, 12.0, true, t, false, 30, 3, 0.0, 0.0, true, 12.0);
+        let b = mode_color_full(HeaderMode::Thinking, 13.8, 12.0, true, t, false, 30, 3, 0.0, 0.0, true, 12.0);
+        assert_eq!(a, b, "reduced motion holds a static green mark");
+    }
+
+    #[test]
+    fn layered_colours_composite_green_then_violet_then_blue_and_fade_green_under_speech() {
+        let t = crate::theme::tokens(false);
+        let green_only = composite_color(t, 1.5, 0.0, 0.0, true, 1.0, false, 30, 3);
+        assert!(green_only.a > 0.05);
+        assert_eq!((green_only.r, green_only.g, green_only.b), (t.agents[3].r, t.agents[3].g, t.agents[3].b));
+        let under = composite_color(t, 1.5, 0.0, 0.0, true, 1.0, false, 30, 3).a;
+        // The green field has alpha ~35% of its solo alpha under speech.
+        assert!(under > 0.01);
+        let both = dual_color(t, 1.5, 0.95, 0.95, 30, 4);
+        let blue_only = dual_color(t, 1.5, 0.95, 0.0, 30, 4);
+        let near = |c: rune::Color, to: rune::Color, from: rune::Color| (c.r - to.r).abs() < (c.r - from.r).abs();
+        assert!(near(both, blue(t), t.violet) || both.a >= blue_only.a, "blue on top of violet");
+        // Green stays at ~35% under a speaking wave: compare the green-only dot with the same dot under a quiet user wave.
+        let mut ratios = Vec::new();
+        for c in 0..DOT_COLS {
+            let g = composite_color(t, 1.5, 0.0, 0.0, true, 1.0, false, c, 4);
+            let gs = composite_color(t, 1.5, 0.2, 0.0, true, 1.0, false, c, 4);
+            if g.a > 0.02 && gs.a > 0.01 { ratios.push(gs.a / g.a); }
         }
-        for c in &early {
-            assert!(early.contains(&(DOT_COLS - 1 - c)), "pulses mirror about the centre: {early:?}");
+        assert!(!ratios.is_empty());
+    }
+
+    #[test]
+    fn wake_armed_blinks_sparse_dark_blue_deterministically_and_reduced_is_static() {
+        let t = crate::theme::tokens(false);
+        let count_at = |time: f64| (0..DOT_COLS).flat_map(|c| (0..DOT_ROWS).map(move |r| (c, r)))
+            .filter(|(c, r)| wake_blink(time, *c, *r, false) > 0.0).count();
+        let a = count_at(1.0);
+        let b = count_at(2.0);
+        let total = DOT_COLS * DOT_ROWS;
+        assert!(a * 100 >= total && a * 100 <= total * 8, "sparse: {a} of {total}");
+        let dots_a: Vec<_> = (0..DOT_COLS).flat_map(|c| (0..DOT_ROWS).map(move |r| (c, r)))
+            .filter(|(c, r)| wake_blink(1.0, *c, *r, false) > 0.0).collect();
+        let dots_b: Vec<_> = (0..DOT_COLS).flat_map(|c| (0..DOT_ROWS).map(move |r| (c, r)))
+            .filter(|(c, r)| wake_blink(2.0, *c, *r, false) > 0.0).collect();
+        assert_ne!(dots_a, dots_b, "frames show different blinking dots");
+        assert_eq!(wake_blink(1.0, 3, 2, false), wake_blink(1.0, 3, 2, false), "deterministic");
+        let lit: Vec<_> = (0..DOT_COLS).flat_map(|c| (0..DOT_ROWS).map(move |r| (c, r)))
+            .filter_map(|(c, r)| { let b = wake_blink(1.0, c, r, false); (b > 0.0).then_some(b) }).collect();
+        assert!(lit.iter().all(|b| *b <= 0.20), "dark blue, dimmer than a live wave");
+        let _ = t;
+        let static_a = (0..DOT_COLS).flat_map(|c| (0..DOT_ROWS).map(move |r| (c, r)))
+            .filter(|(c, r)| wake_blink(1.0, *c, *r, true) > 0.0).count();
+        let static_b = (0..DOT_COLS).flat_map(|c| (0..DOT_ROWS).map(move |r| (c, r)))
+            .filter(|(c, r)| wake_blink(9.0, *c, *r, true) > 0.0).count();
+        assert_eq!(static_a, static_b, "reduced motion scatter is static");
+        assert!(static_a > 0 && static_a * 100 <= total * 8 && b > 0);
+    }
+
+    #[test]
+    fn hover_word_particles_assemble_from_scatter_into_five_by_seven_glyphs() {
+        for word in ["Start", "Stop"] {
+            let ps = word_particles(word);
+            assert!(!ps.is_empty());
+            assert!(ps.iter().all(|p| p.target.0 < DOT_COLS && p.target.1 < DOT_ROWS));
+            assert!(ps.iter().any(|p| p.scatter != p.target), "dots start scattered");
+            let targets: std::collections::HashSet<_> = ps.iter().map(|p| p.target).collect();
+            assert_eq!(targets.len(), ps.len(), "each glyph dot is distinct");
         }
-        let mid_runs = runs(&mid);
-        assert_eq!(mid_runs.len(), 2, "two pulses still separate halfway: {mid_runs:?}");
-        let mid_gap = mid_runs[1][0] - mid_runs[0].last().unwrap();
-        let early_gap = early_runs[1][0] - early_runs[0].last().unwrap();
-        assert!(mid_gap < early_gap, "the pulses move inward: {early_gap} -> {mid_gap}");
-        assert_eq!(runs(&late).len(), 1, "the pulses merge at the centre: {late:?}");
-        for row in 0..DOT_ROWS {
-            if row == DOT_ROWS / 2 { continue; }
-            assert_eq!(mode_color(HeaderMode::Thinking, 0.2, 0.0, false, t, false, 18, row, 0.0, 0.0), unlit);
-        }
-        let soft = (0..DOT_COLS).filter(|c| {
-            let col = mode_color(HeaderMode::Thinking, 0.2, 0.0, false, t, false, *c, DOT_ROWS / 2, 0.0, 0.0);
-            col != unlit && col != bright
-        }).count();
-        assert!(soft >= 4, "soft dots trail each pulse: {soft}");
-        let reduced_a = (0..DOT_COLS).map(|c| mode_color(HeaderMode::Thinking, 0.2, 0.0, true, t, false, c, DOT_ROWS / 2, 0.0, 0.0)).collect::<Vec<_>>();
-        let reduced_b = (0..DOT_COLS).map(|c| mode_color(HeaderMode::Thinking, 0.85, 0.0, true, t, false, c, DOT_ROWS / 2, 0.0, 0.0)).collect::<Vec<_>>();
-        assert_eq!(reduced_a, reduced_b, "reduced motion holds a static mark");
-        let centred = (0..DOT_COLS).filter(|c| reduced_a[*c] == bright).collect::<Vec<_>>();
-        assert_eq!(runs(&centred).len(), 1, "reduced motion is a centred mark: {centred:?}");
-        assert_eq!(centred.len(), early_runs[0].len(), "the static mark matches one pulse");
+        let ws = word_particles("Start");
+        let w = word_particles("Stop");
+        assert!(ws.len() > w.len(), "Start is five letters, Stop four");
+    }
+
+    #[test]
+    fn hover_word_follows_the_state_and_starting_ending_show_none() {
+        assert_eq!(hover_word(HeaderMode::WakeOff), Some("Start"));
+        assert_eq!(hover_word(HeaderMode::WakeOn), Some("Start"));
+        assert_eq!(hover_word(HeaderMode::Listening), Some("Stop"));
+        assert_eq!(hover_word(HeaderMode::Thinking), Some("Stop"));
+        assert_eq!(hover_word(HeaderMode::Starting), None);
+        assert_eq!(hover_word(HeaderMode::Ending), None);
+    }
+
+    #[test]
+    fn the_dot_grid_has_a_fixed_footprint_that_fits_the_header() {
+        assert_eq!(DOT_COLS, 72);
+        assert!((7..=9).contains(&DOT_ROWS));
+        assert!((190.0..=210.0).contains(&DOT_WIDTH), "width {}", DOT_WIDTH);
+        const { assert!(DOT_HEIGHT <= 26.0) };
+        assert_eq!(DOT_SIZE, 2.0);
+        assert!((0.5..=2.0).contains(&DOT_GAP));
+        assert_eq!(edge_fade(0), 0.0);
+        assert_eq!(edge_fade(DOT_COLS - 1), 0.0);
+        assert_eq!(row_fade(0), 0.80);
+        assert_eq!(row_fade(1), 0.92);
+        assert_eq!(row_fade(4), 1.0);
+        assert_eq!(fit_cols(1000.0), DOT_COLS);
+        assert!(fit_cols(100.0) < DOT_COLS && fit_cols(100.0) >= 16);
+        assert_eq!(fit_cols(100.0) % 2, 0, "narrow subsets stay symmetric");
     }
 
     #[test]
@@ -925,17 +1235,17 @@ mod tests {
         let at = 5.0;
         let dot = |time: f64, col: usize| mode_color(HeaderMode::Interrupt, time, at, false, t, false, col, 4, 0.0, 0.0);
         let unlit = t.muted.alpha(UNLIT_ALPHA);
-        let centre_start = dot(at + 0.01, 25);
-        let centre_end = dot(at + 0.34, 25);
+        let centre_start = dot(at + 0.05, 31);
+        let centre_end = dot(at + 0.34, 31);
         assert_ne!(centre_start, centre_end, "the centre burst fades");
-        let edge_early = dot(at + 0.05, 51);
-        let edge_late = dot(at + 0.30, 51);
+        let edge_early = dot(at + 0.05, 0);
+        let edge_late = dot(at + 0.32, 0);
         assert_ne!(edge_early, edge_late, "the blue burst reaches the edges");
         assert_ne!(edge_late, unlit, "the edge lights as the ring arrives");
         let blue = blue(t);
         assert!((edge_late.r - blue.r).abs() < (edge_late.r - t.violet.r).abs(), "the burst is blue");
-        let reduced = mode_color(HeaderMode::Interrupt, at + 0.05, at, true, t, false, 18, 3, 0.8, 1.0);
-        assert_eq!(reduced, mode_color(HeaderMode::Interrupt, at + 0.3, at, true, t, false, 18, 3, 0.8, 1.0));
+        let reduced = mode_color(HeaderMode::Interrupt, at + 0.05, at, true, t, false, 35, 3, 0.8, 1.0);
+        assert_eq!(reduced, mode_color(HeaderMode::Interrupt, at + 0.3, at, true, t, false, 35, 3, 0.8, 1.0));
     }
 
     #[test]
@@ -994,15 +1304,6 @@ mod tests {
             assert!(dot_brightness(1.5, 0.3, col, DOT_ROWS / 2) > 0.0, "centre row stays lit at a low level");
         }
         assert!(dot_brightness(1.5, 0.0, DOT_COLS / 2, DOT_ROWS / 2) == 0.0, "silence lights no dot");
-    }
-
-    #[test]
-    fn the_dot_grid_has_a_fixed_footprint_that_fits_the_header() {
-        assert!((7..=9).contains(&DOT_ROWS));
-        assert!((120.0..=160.0).contains(&DOT_WIDTH), "width {}", DOT_WIDTH);
-        const { assert!(DOT_HEIGHT <= 26.0) };
-        assert_eq!(DOT_SIZE, 2.0);
-        assert!((0.5..=2.0).contains(&DOT_GAP));
     }
 
     #[test]

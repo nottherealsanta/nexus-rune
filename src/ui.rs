@@ -355,14 +355,25 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
     if manager_on || crate::wake::AVAILABLE {
         let active = crate::manager::call_active(s);
         let label = if active { "End Manager call".to_owned() } else { "Manager".to_owned() };
-        let dots_w = crate::manager_ui::DOT_WIDTH + 8.0;
+        // Narrow windows shrink the dot grid symmetrically so it never collides with the header groups.
+        let left_extent = if s.left_open { LEFT_W + RAIL_W + 8.0 } else { RAIL_W + 8.0 };
+        let avail = (window_w - 2.0 * left_extent.max(96.0)).max(0.0);
+        let cols = crate::manager_ui::fit_cols(avail);
+        let dots_w = crate::manager_ui::cols_width(cols) + 8.0;
         let b = el().key("manager").absolute(((window_w - dots_w) / 2.0).max(0.0), 0.0).w(dots_w).h(TOP_H).center()
             .role("button").label(label.clone()).help(label)
+            .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
+                if s.manager_ui.indicator_hover != inside {
+                    s.manager_ui.indicator_hover = inside;
+                    crate::manager::ensure_wave_tick(s);
+                    tx.instant();
+                }
+            })
             .on_secondary_press(|s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                 crate::manager::open_menu(s, Some((p.x, p.y)));
             })
             .on_press(|s: &mut State| crate::manager::header_press(s))
-            .child(crate::manager_ui::header_dot_field(s, t, dark, wake_on));
+            .child(crate::manager_ui::header_dot_field_cols(s, t, dark, wake_on, cols));
         centre = Some(b);
     }
     right = right.child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, s.right_open, t).key("right")
