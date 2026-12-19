@@ -1209,6 +1209,30 @@ pub fn open(s: &mut State, session: Option<String>, tx: &mut Tx) {
 
 pub fn close(s: &mut State) { s.inspector = None; }
 
+/// Open the full inspector on `session`'s Timing view with the lane `row` selected and expanded (a docked panel row, a tool row).
+pub fn open_at(s: &mut State, session: String, row: String, tx: &mut Tx) {
+    let mut i = Inspector::new(session);
+    i.view = 0;
+    let page = i.page_mut();
+    page.selected = Some(row.clone());
+    page.expanded.insert(row);
+    s.inspector = Some(i);
+    s.inspector_q = rune::TextEdit::new("");
+    s.inspector_types = rune::TextEdit::new("");
+    tx.instant();
+    refresh(s);
+}
+
+/// The docked panel's data: the selected session's newest Timing page, the same `/inspect` read the modal uses.
+pub fn load_panel(s: &mut State) {
+    let Some(id) = s.model.selected().map(str::to_owned) else { return };
+    let path = format!("/api/session/{}/inspect?view=Timing&limit=50", crate::panes::encode(&id));
+    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _: &mut Tx| {
+        if s.model.selected() != Some(id.as_str()) { return; }
+        if let Ok(data) = r { s.inspector_panel = Some((id.clone(), data)); s.model.bump(); }
+    });
+}
+
 /// Fetch the current page. Any response older than this request is ignored.
 pub fn refresh(s: &mut State) {
     let Some(i) = s.inspector.as_mut() else { return };

@@ -32,6 +32,7 @@ struct ClientPrefs {
     dark: Option<bool>,
     left_open: Option<bool>,
     right_open: Option<bool>,
+    right_section: Option<String>,
     show_archived: Option<bool>,
     show_automation_runs: Option<bool>,
     all_projects: Option<bool>,
@@ -89,6 +90,11 @@ pub fn restore_prefs(s: &mut State) {
         s.dark = p.dark;
         s.left_open = p.left_open.unwrap_or(s.left_open);
         s.right_open = p.right_open.unwrap_or(s.right_open);
+        match p.right_section.as_deref() {
+            Some("inspector") => s.right_inspector = true,
+            Some("subagents") => s.right_subagents = true,
+            _ => {}
+        }
         s.show_archived = p.show_archived.unwrap_or(s.show_archived);
         s.show_automation_runs = p.show_automation_runs.unwrap_or(s.show_automation_runs);
         s.phone.all_projects = p.all_projects.unwrap_or(s.phone.all_projects);
@@ -108,6 +114,7 @@ pub fn restore_prefs(s: &mut State) {
 fn prefs_json(s: &State) -> String {
     let p = ClientPrefs {
         dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open),
+        right_section: Some(if s.right_inspector { "inspector" } else if s.right_subagents { "subagents" } else { "context" }.into()),
         show_archived: Some(s.show_archived), show_automation_runs: Some(s.show_automation_runs),
         all_projects: Some(s.phone.all_projects), option_key: s.voice.option_key,
         notification_sounds: s.voice.notification_sounds, wake: s.wake.settings.enabled,
@@ -1941,7 +1948,7 @@ mod tests {
     #[test]
     fn client_prefs_round_trip_and_accept_missing_fields() {
         let p = ClientPrefs {
-            dark: Some(true), left_open: Some(false), right_open: Some(true),
+            dark: Some(true), left_open: Some(false), right_open: Some(true), right_section: Some("inspector".into()),
             show_archived: Some(true), show_automation_runs: Some(true), all_projects: Some(true),
             option_key: Some(false), notification_sounds: Some(false),
             wake: Some(true), wake_nexus: Some(false), wake_hey_nexus: Some(true), wake_sensitivity: Some("high".into()),

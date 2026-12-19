@@ -141,6 +141,9 @@ pub struct State {
     /// The right sidebar (session info), the notifications list and the group menu.
     pub right_open: bool,
     pub right_subagents: bool,
+    /// The right sidebar shows its Inspector section (`inspector.toggle_panel`), and that section's Steps page.
+    pub right_inspector: bool,
+    pub inspector_panel: Option<(String, Value)>,
     pub notifications_open: bool,
     pub group_menu: Option<u32>,
     /// The Manager's state (`GET /api/manager`).
@@ -406,6 +409,8 @@ impl State {
             terms: crate::terminal::Terms::new(),
             right_open: false,
             right_subagents: false,
+            right_inspector: false,
+            inspector_panel: None,
             notifications_open: false,
             group_menu: None,
             manager: None,
@@ -975,7 +980,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             }
             if ty == "provider.login" { crate::settings::provider_event(s, &v); }
             if ty.starts_with("mcp.") { crate::settings::mcp_event(s, &v); }
-            if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); if s.right_open && !s.right_subagents { load_context_breakdown(s); } }
+            if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); if s.right_open && s.right_inspector { crate::inspector::load_panel(s); } else if s.right_open && !s.right_subagents { load_context_breakdown(s); } }
             if s.right_open && s.right_subagents
                 && (ty == "session.created" || (ty == "turn.summary" && v["data"]["status"] != "running"))
                 && owner.zip(sel.as_deref()).is_some_and(|(child, root)| child != root && s.model.in_tree(child, root))
@@ -1148,7 +1153,16 @@ pub fn set_details_open(s: &mut State, open: bool) {
 
 pub fn open_details(s: &mut State, subagents: bool) {
     s.context_popover = false;
+    s.right_inspector = false;
     s.right_subagents = subagents;
+    set_details_open(s, true);
+}
+
+/// `inspector.toggle_panel`: open the right sidebar on its Inspector section, or close it from there.
+pub fn toggle_inspector_panel(s: &mut State) {
+    if s.right_open && s.right_inspector { set_details_open(s, false); return; }
+    s.context_popover = false;
+    s.right_inspector = true;
     set_details_open(s, true);
 }
 
@@ -1168,7 +1182,8 @@ pub fn load_context_breakdown(s: &mut State) {
 }
 
 fn refresh_details(s: &mut State) {
-    if s.right_subagents { load_subagent_usage(s); } else { load_context_breakdown(s); }
+    if s.right_inspector { crate::inspector::load_panel(s); }
+    else if s.right_subagents { load_subagent_usage(s); } else { load_context_breakdown(s); }
 }
 
 fn load_subagent_usage(s: &mut State) {

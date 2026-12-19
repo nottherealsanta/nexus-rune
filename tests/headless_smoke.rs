@@ -3030,6 +3030,43 @@ fn command_g_opens_the_turn_picker_and_jumps_to_a_turn() {
 }
 
 #[test]
+fn a_focused_tool_row_opens_the_inspector_at_its_record() {
+    let script = r#"[{"t":1.4,"type":"tap","key":"group:tool:call1:toggle"},{"t":2.2,"type":"tap","key":"tool:call1:toggle"},{"t":2.8,"type":"key","name":"i"}]"#;
+    let r = run_client("keys-tool-at", "1200x800", Some("s1"), Some(script), "3.6");
+    assert!(r.keyed("inspector"), "i opens the inspector: {:?}", r.texts());
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s1/inspect?view=Timing")), "{:?}", r.log);
+}
+
+#[test]
+fn the_inspector_panel_opens_in_the_right_sidebar_and_a_row_opens_the_modal() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"right"},{"t":2.0,"type":"tap","key":"details-tab-inspector"}]"#;
+    let r = run_client("inspect-panel", "1440x900", Some("s1"), Some(script), "3.5");
+    assert!(r.keyed("inspector-panel"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Recent steps"), "{:?}", r.texts());
+    let script = r#"[{"t":1.5,"type":"tap","key":"right"},{"t":2.0,"type":"tap","key":"details-tab-inspector"},{"t":2.6,"type":"tap","key":"inspector-step-s1:tool:call1"}]"#;
+    let r = run_client("inspect-panel-row", "1440x900", Some("s1"), Some(script), "4");
+    assert!(r.keyed("inspector") && r.keyed("lane-s1:tool:call1"), "{:?}", r.texts());
+}
+
+#[test]
+fn the_inspector_panel_in_both_themes_wide_and_narrow() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"right"},{"t":2.0,"type":"tap","key":"details-tab-inspector"}]"#;
+    for theme in ["light", "dark"] {
+        let wide = run_client(&format!("inspect-panel-wide-{theme}"), "1440x900", Some("s1"), Some(script), "3.5");
+        assert!(wide.keyed("inspector-panel"));
+        let narrow = run_client(&format!("inspect-panel-narrow-{theme}"), "1000x800", Some("s1"), Some(script), "3.5");
+        assert!(!narrow.keyed("inspector-panel"));
+    }
+}
+
+#[test]
+fn the_inspector_panel_folds_away_when_the_window_is_narrow() {
+    let script = r#"[{"t":1.5,"type":"tap","key":"right"},{"t":2.0,"type":"tap","key":"details-tab-inspector"}]"#;
+    let r = run_client("inspect-panel-narrow", "1000x800", Some("s1"), Some(script), "3.5");
+    assert!(!r.keyed("inspector-panel"), "1000 px leaves the conversation under 560 px");
+}
+
+#[test]
 fn a_focused_tool_row_opens_the_inspector_with_i() {
     let script = r#"[{"t":1.4,"type":"tap","key":"group:tool:call1:toggle"},{"t":2.2,"type":"tap","key":"tool:call1:toggle"},{"t":2.8,"type":"key","name":"i"}]"#;
     let r = run_client("keys-tool", "1200x800", Some("s1"), Some(script), "3.6");

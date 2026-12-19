@@ -28,6 +28,8 @@ pub struct Focus {
     pub copy_all: String,
     pub tool_input: String,
     pub tool_output: String,
+    /// The tool call id, so Open in inspector lands on its Steps record.
+    pub tool_id: Option<String>,
     pub fold: Option<String>,
 }
 
@@ -41,6 +43,7 @@ impl Focus {
     pub fn code(copy: String) -> Focus {
         Focus { kind: FocusKind::CodeBlock, copy, ..Focus::default() }
     }
+    pub fn with_tool_id(mut self, id: &str) -> Focus { self.tool_id = Some(id.to_owned()); self }
     pub fn tool(input: String, output: String) -> Focus {
         Focus { kind: FocusKind::Tool, tool_input: input, tool_output: output, ..Focus::default() }
     }
@@ -52,6 +55,8 @@ pub enum Action {
     CopyAll(String),
     Fold(String),
     OpenSession(String),
+    /// Open the inspector on the tool call's record (`tool.open_inspector`).
+    OpenInspector(String),
     ForkMessage { session: String, message: String },
 }
 
@@ -101,6 +106,12 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
                         s.ui_version += 1;
                     }
                     Action::OpenSession(id) => app::open_session(s, id.clone()),
+                    Action::OpenInspector(call) => {
+                        if let Some(sid) = s.model.selected().map(str::to_owned) {
+                            let row = format!("{sid}:tool:{call}");
+                            crate::inspector::open_at(s, sid, row, tx);
+                        }
+                    }
                     Action::ForkMessage { session, message } => {
                         crate::commands::ask_fork_message(s, session.clone(), message.clone());
                     }
