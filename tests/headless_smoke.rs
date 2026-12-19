@@ -119,64 +119,50 @@ fn rail_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
-/// Nested subagent navigation: root -> child -> grandchild, in-tab without opening new tabs.
+/// Nested subagent navigation: root -> child -> grandchild, in-tab without opening new tabs,
+/// served from `interface/scenarios/grandchild-subagent.json`.
 fn subagent_nav_body(path: &str, d: &Deleted) -> Option<String> {
-    let session = |id: &str, title: &str, agent: &str, parent: Option<&str>, call: Option<&str>| {
-        serde_json::json!({
-            "id": id, "project_id": "p1", "title": title, "agent": agent, "model": "codex/gpt-6.1-terra",
-            "effort": "high", "status": "idle", "revision": 1, "created": 100.0, "updated": 103.0,
-            "archived": false, "parent_id": parent, "parent_call_id": call
-        })
-    };
-    match path.split('?').next() {
-        Some("/api/snapshot") => Some(serde_json::json!({
+    use serde_json::{Value, json};
+    let scenario: Value = serde_json::from_str(nexus_interface::scenarios::get("grandchild-subagent").unwrap()).unwrap();
+    let mut sessions = scenario["sessions"].clone();
+    for session in sessions.as_array_mut().unwrap() {
+        session["project_id"] = json!("p1");
+    }
+    let id_of = |key: &str| scenario[key].as_str().unwrap().to_owned();
+    let session = |id: &str| sessions.as_array().unwrap().iter().find(|s| s["id"] == id).unwrap().clone();
+    let messages = |session_id: &str, key: &str| scenario[key].as_array().unwrap().iter().map(|m| {
+        let mut m = m.clone();
+        m["session_id"] = json!(session_id);
+        m
+    }).collect::<Vec<_>>();
+    let open = |id: &str, messages_key: &str| Some(json!({
+        "session": session(id),
+        "messages": messages(id, messages_key),
+        "messages_more": false, "turns": [], "starting": null
+    }).to_string());
+    let clean = path.split('?').next()?;
+    match clean {
+        "/api/snapshot" => Some(json!({
             "watermark": {"generation": "log_nav", "head": 1, "head_cursor": "log_nav:1", "floor": 0},
             "projects": [{"id": "p1", "name": "smoke", "path": "/tmp/nexus-rune-smoke", "position": 0, "status": "current", "created": 1.0}],
-            "sessions": [
-                session("s1", "Root session", "build", None, None),
-                session("c1", "First child", "scout", Some("s1"), Some("call_1")),
-                session("c2", "Second grandchild", "quick", Some("c1"), Some("call_2"))
-            ],
+            "sessions": sessions,
             "running": [], "approvals": [], "questions": []
         }).to_string()),
-        Some("/api/session/s1/open") => Some(serde_json::json!({
-            "session": session("s1", "Root session", "build", None, None),
-            "messages": [
-                {"id": "u1", "seq": 1, "role": "user", "created": 99.0, "parts": [{"type": "text", "text": "Start root"}]},
-                {"id": "a1", "seq": 2, "role": "assistant", "created": 100.0, "parts": [
-                    {"type": "tool_call", "id": "call_1", "name": "session", "arguments": serde_json::json!({"agent": "scout", "prompt": "First child"}).to_string()}
-                ]},
-                {"id": "t1", "seq": 3, "role": "tool", "created": 101.0, "parts": [
-                    {"type": "tool_result", "call_id": "call_1", "output": "Sub agent c1 (agent scout) finished.\n\nDone.", "is_error": false}
-                ]}
-            ],
-            "messages_more": false, "turns": [], "starting": null
-        }).to_string()),
-        Some("/api/session/c1/open") => Some(serde_json::json!({
-            "session": session("c1", "First child", "scout", Some("s1"), Some("call_1")),
-            "messages": [
-                {"id": "cu1", "seq": 1, "role": "user", "created": 100.0, "parts": [{"type": "text", "text": "First child"}]},
-                {"id": "ca1", "seq": 2, "role": "assistant", "created": 101.0, "parts": [
-                    {"type": "tool_call", "id": "call_2", "name": "session", "arguments": serde_json::json!({"agent": "quick", "prompt": "Second grandchild"}).to_string()}
-                ]},
-                {"id": "ct1", "seq": 3, "role": "tool", "created": 102.0, "parts": [
-                    {"type": "tool_result", "call_id": "call_2", "output": "Sub agent c2 (agent quick) finished.\n\nDone.", "is_error": false}
-                ]}
-            ],
-            "messages_more": false, "turns": [], "starting": null
-        }).to_string()),
-        Some("/api/session/c2/open") => Some(serde_json::json!({
-            "session": session("c2", "Second grandchild", "quick", Some("c1"), Some("call_2")),
-            "messages": [
-                {"id": "gu1", "seq": 1, "role": "user", "created": 101.0, "parts": [{"type": "text", "text": "Second grandchild"}]},
-                {"id": "ga1", "seq": 2, "role": "assistant", "created": 102.0, "parts": [{"type": "text", "text": "Grandchild reply"}]}
-            ],
-            "messages_more": false, "turns": [], "starting": null
-        }).to_string()),
-        Some("/api/session/c1/context") | Some("/api/session/c2/context") => Some(r#"{"used":0,"window":0}"#.into()),
-        Some("/api/session/c1/input") | Some("/api/session/c2/input") => Some(r#"{"inputs":[],"held":false}"#.into()),
-        Some("/api/session/c1/seen") | Some("/api/session/c2/seen") => Some(String::new()),
-        _ => body(path, d),
+        _ => {
+            let open_session = match clean.strip_prefix("/api/session/").and_then(|rest| rest.split_once('/')) {
+                Some((id, "open")) if id == id_of("root") => open(&id_of("root"), "messages"),
+                Some((id, "open")) if id == id_of("child") => open(&id_of("child"), "child_messages"),
+                Some((id, "open")) if id == id_of("grandchild") => open(&id_of("grandchild"), "grandchild_messages"),
+                Some((id, "open")) if id == id_of("fork") => open(&id_of("fork"), "fork_messages"),
+                _ => None,
+            };
+            open_session.or_else(|| match clean.split_once("/api/session/").map(|(_, rest)| rest.split_once('/')) {
+                Some(Some((_, "context"))) => Some(r#"{"used":0,"window":0}"#.into()),
+                Some(Some((_, "input"))) => Some(r#"{"inputs":[],"held":false}"#.into()),
+                Some(Some((_, "seen"))) => Some(String::new()),
+                _ => body(path, d),
+            })
+        }
     }
 }
 
@@ -5116,35 +5102,59 @@ fn a_continued_child_shows_a_duration_only_on_its_latest_card() {
 
 #[test]
 fn opening_subagents_keeps_one_tab_with_back_bar_and_nests_two_levels() {
+    let scenario: serde_json::Value = serde_json::from_str(nexus_interface::scenarios::get("grandchild-subagent").unwrap()).unwrap();
+    let facts = |key: &str| scenario[key].as_array().unwrap().iter().filter_map(|v| v.as_str()).map(str::to_owned).collect::<Vec<_>>();
+    let has = |r: &Run, facts: &[String]| -> String { facts.iter().filter(|f| !r.texts().iter().any(|t| t.contains(f.as_str()))).cloned().collect::<Vec<_>>().join(" | ") };
+    let id = |key: &str| scenario[key].as_str().unwrap();
+    let notice_id = id("notice");
     let tab_count = |r: &Run| r.elements.iter().filter(|e| e.get("role").and_then(|v| v.as_str()) == Some("tab")).count();
 
+    // Root timeline: the build child card, working in the background.
+    for (name, size) in [("subnav-root-1440-light", "1440x900"), ("subnav-root-1200-light", "1200x800")] {
+        let r0 = run_client(name, size, Some(id("root")), None, "2.2");
+        assert!(r0.keyed("child:call_build:open"), "{name}: build child card missing: {:?}", r0.texts());
+        assert!(has(&r0, &facts("expect")).is_empty(), "{name}: missing {} in {:?}", has(&r0, &facts("expect")), r0.texts());
+        assert!(!r0.keyed("session-back"), "{name}: root must have no back bar");
+    }
+
     // Open child from root timeline row -> still 1 tab, back bar visible, child heading shown.
-    let open_child = r#"[{"t":1.2,"type":"tap","key":"child:call_1:open"}]"#;
-    let r1 = run_client("subnav-child", "1200x800", Some("s1"), Some(open_child), "2.2");
-    assert_eq!(tab_count(&r1), 1, "expected 1 tab when viewing child: {:?}", r1.texts());
-    assert!(r1.keyed("session-back"), "left back bar missing in child view");
-    assert!(r1.keyed("session-heading"), "subagent heading missing in child view");
-    assert!(r1.texts().contains(&"Root session") && r1.texts().contains(&"First child"), "{:?}", r1.texts());
+    let open_child = r#"[{"t":1.2,"type":"tap","key":"child:call_build:open"}]"#;
+    for (name, size) in [("subnav-child-1440-light", "1440x900"), ("subnav-child-1200-light", "1200x800")] {
+        let r1 = run_client(name, size, Some(id("root")), Some(open_child), "2.4");
+        assert_eq!(tab_count(&r1), 1, "{name}: expected 1 tab when viewing child: {:?}", r1.texts());
+        assert!(r1.keyed("session-back"), "{name}: left back bar missing in child view");
+        assert!(r1.keyed("session-heading"), "{name}: subagent heading missing in child view");
+        assert!(r1.keyed("child:call_quick:open"), "{name}: grandchild card missing in child view");
+        assert!(r1.keyed(notice_id), "{name}: delivered grandchild notice missing in child view: {:?}", r1.texts());
+        assert!(has(&r1, &facts("expect_child")).is_empty(), "{name}: missing {} in {:?}", has(&r1, &facts("expect_child")), r1.texts());
+    }
+    // The delivered notice opens the Subagent done modal with the report and its subtree size footer.
+    let notice_script = format!(r#"[{{"t":1.2,"type":"tap","key":"child:call_build:open"}},{{"t":2.0,"type":"tap","key":"{notice_id}"}}]"#);
+    let r_notice = run_client("subnav-notice-1440-light", "1440x900", Some(id("root")), Some(&notice_script), "2.8");
+    assert!(r_notice.keyed("subagent-done-exact"), "Subagent done modal missing: {:?}", r_notice.texts());
+    assert!(has(&r_notice, &facts("expect_notice")).is_empty(), "missing {} in {:?}", has(&r_notice, &facts("expect_notice")), r_notice.texts());
 
     // Open grandchild from child -> still 1 tab, back bar goes up to c1, then again to s1.
-    let nested = r#"[{"t":1.2,"type":"tap","key":"child:call_1:open"},{"t":2.0,"type":"tap","key":"child:call_2:open"}]"#;
-    let r2 = run_client("subnav-grandchild", "1200x800", Some("s1"), Some(nested), "3.0");
-    assert_eq!(tab_count(&r2), 1, "expected 1 tab when viewing grandchild");
-    assert!(r2.keyed("session-back"), "left back bar missing in grandchild view");
-    assert!(r2.texts().contains(&"Grandchild reply"), "grandchild timeline missing: {:?}", r2.texts());
-
+    let nested = r#"[{"t":1.2,"type":"tap","key":"child:call_build:open"},{"t":2.0,"type":"tap","key":"child:call_quick:open"}]"#;
+    for (name, size) in [("subnav-grandchild-1440-light", "1440x900"), ("subnav-grandchild-1200-light", "1200x800")] {
+        let r2 = run_client(name, size, Some(id("root")), Some(nested), "3.0");
+        assert_eq!(tab_count(&r2), 1, "{name}: expected 1 tab when viewing grandchild");
+        assert!(r2.keyed("session-back"), "{name}: left back bar missing in grandchild view");
+        assert!(has(&r2, &facts("expect_grandchild")).is_empty(), "{name}: missing {} in {:?}", has(&r2, &facts("expect_grandchild")), r2.texts());
+    }
     // The back rail jumps straight to the root (NSH's `nav.root`); Esc still steps to the parent.
-    let back_once = r#"[{"t":1.2,"type":"tap","key":"child:call_1:open"},{"t":2.0,"type":"tap","key":"child:call_2:open"},{"t":2.8,"type":"tap","key":"session-back"}]"#;
-    let r3 = run_client("subnav-back-once", "1200x800", Some("s1"), Some(back_once), "3.8");
+    let back_once = r#"[{"t":1.2,"type":"tap","key":"child:call_build:open"},{"t":2.0,"type":"tap","key":"child:call_quick:open"},{"t":2.8,"type":"tap","key":"session-back"}]"#;
+    let r3 = run_client("subnav-back-once", "1200x800", Some(id("root")), Some(back_once), "3.8");
     assert_eq!(tab_count(&r3), 1);
     assert!(!r3.keyed("session-back"), "back bar should be gone on the root");
-    assert!(r3.texts().contains(&"Start root") && !r3.texts().contains(&"Grandchild reply"), "expected root s1 after 1 back: {:?}", r3.texts());
+    assert!(r3.texts().iter().any(|t| t.contains("Add retry handling to the uploader.")) && !r3.texts().iter().any(|t| t.contains("The retry tests pass")), "expected root after 1 back: {:?}", r3.texts());
 
-    let escape_twice = r#"[{"t":1.2,"type":"tap","key":"child:call_1:open"},{"t":2.0,"type":"tap","key":"child:call_2:open"},{"t":2.8,"type":"key","name":"Escape"},{"t":3.6,"type":"key","name":"Escape"}]"#;
-    let r4 = run_client("subnav-back-root", "1200x800", Some("s1"), Some(escape_twice), "4.6");
+    // Esc steps from the idle grandchild up to the busy build child (which keeps its back rail).
+    let escape_once = r#"[{"t":1.2,"type":"tap","key":"child:call_build:open"},{"t":2.0,"type":"tap","key":"child:call_quick:open"},{"t":2.8,"type":"key","name":"Escape"}]"#;
+    let r4 = run_client("subnav-back-parent", "1200x800", Some(id("root")), Some(escape_once), "3.8");
     assert_eq!(tab_count(&r4), 1);
-    assert!(!r4.keyed("session-back"), "back bar should disappear on root");
-    assert!(r4.texts().contains(&"Start root"), "expected root session s1 after 2 escapes: {:?}", r4.texts());
+    assert!(r4.keyed("session-back"), "back bar should stay on the child");
+    assert!(r4.texts().iter().any(|t| t.contains("Add retry handling to the uploader. Run the tests.")), "expected the child timeline after 1 escape: {:?}", r4.texts());
 }
 
 #[test]
