@@ -1570,7 +1570,8 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
             let cursor_fold = turn.clone();
             let toggle_fold = move |s: &mut State| { if !s.folded.remove(&fold_key) { s.folded.insert(fold_key.clone()); } };
             let copy_text = body.clone();
-            let focus = crate::timeline_menu::Focus::user(copy_text.clone(), turn.clone());
+            let fork_preview = crate::fmt::first_line(body).chars().take(80).collect::<String>();
+            let focus = crate::timeline_menu::Focus::user(copy_text.clone(), turn.clone()).with_fork(session, key);
             let copy_key = (*key).to_owned();
             let feedback_key = format!("user:{copy_key}");
             let copied = copy_confirmed(s, &feedback_key);
@@ -1581,12 +1582,19 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                     .child(if copied { checkmark(t.faint) } else { glyph(&ic::COPY, 12.0, t.faint) })
                     .on_press_tx(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), copy_body.clone()))
             };
+            let fork_button = {
+                let (fork_session, fork_message, preview) = (session.to_owned(), (*key).to_owned(), fork_preview.clone());
+                el().key(format!("user-fork:{copy_key}")).size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover)
+                    .role("button").label("Fork from this message").help("Fork from this message").focusable(true).group_opacity(0.0, 1.0)
+                    .child(glyph(&ic::BRANCH, 12.0, t.faint))
+                    .on_press_tx(move |s: &mut State, _: &mut Tx| crate::commands::ask_fork_message(s, fork_session.clone(), fork_message.clone(), preview.clone()))
+            };
             let menu_items = vec![
                 crate::timeline_menu::Item::new("Copy message", crate::timeline_menu::Action::Copy(copy_text.clone())),
                 crate::timeline_menu::Item::new(if folded.is_some() { "Show message" } else { "Fold message" },
                     crate::timeline_menu::Action::Fold(turn.clone())),
                 crate::timeline_menu::Item::new("Fork from here…", crate::timeline_menu::Action::ForkMessage {
-                    session: session.to_owned(), message: (*key).to_owned(),
+                    session: session.to_owned(), message: (*key).to_owned(), preview: fork_preview.clone(),
                 }),
             ];
             if let Some(summary) = folded {
@@ -1684,6 +1692,7 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                         .child(row().shrink().center_y().child(text(meta.clone()).font(META).color(t.muted).group_opacity(1.0, 0.0).key(format!("user-meta:{key}")))))
                     .child(row().key(format!("user-actions:{key}")).pin(None, Some(6.0), Some(8.0), None)
                         .gap(2.0).padding(2.0).radius(3.0).fill(t.raised).group_opacity(0.0, 1.0)
+                        .child(fork_button)
                         .child(copy_button)))
         }
         Row::Pending { key, text: body, inline, images, note } => {
