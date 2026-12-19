@@ -799,7 +799,8 @@ fn question(card: &Value, t: &Tokens) -> El {
 }
 
 fn markdown(s: &State, md: String, k: &Kit) -> El {
-    crate::theme::flat_diagrams(Markdown::new(md), s.dark.unwrap_or(true)).style(crate::theme::prose(s.dark.unwrap_or(true)).clone()).selectable(true).wrap_code(true).build(k).w_full()
+    let dark = s.resolved_dark.get();
+    crate::theme::flat_diagrams(Markdown::new(md), dark).style(crate::theme::prose(dark).clone()).selectable(true).wrap_code(true).build(k).w_full()
 }
 
 fn clipped(card: &Value, t: &Tokens) -> Option<El> {
