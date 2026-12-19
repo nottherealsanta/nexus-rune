@@ -639,7 +639,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 .child(glyph(&ic::ARCHIVE, 16.0, if s.show_archived { t.violet } else { t.muted }))
                 .child(text("Show archived").font(BASE).color(t.text))
                 .on_press(|s: &mut State| { s.show_archived = !s.show_archived; s.model.bump(); }));
-        col().w_full().h_full()
+        col().w_full().grow(1.0).min_h(0.0)
             .child(head)
             .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true).no_focus_ring()
                 .on_focus_within_change(|s: &mut State, on, _| {
@@ -655,9 +655,18 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                                 let projects: Vec<String> = if s.general { Vec::new() } else if s.phone.all_projects {
                                     s.model.ordered_projects().iter().map(|p| p.id.clone()).collect()
                                 } else { s.project.iter().cloned().collect() };
-                                let ids: Vec<String> = if s.general { s.model.manager_roots(s.show_archived) } else { projects.iter().flat_map(|p| s.model.roots_of(p, s.show_archived)).collect() }.into_iter()
+                                let mut ids: Vec<String> = if s.general { s.model.manager_roots(s.show_archived) } else { projects.iter().flat_map(|p| s.model.roots_of(p, s.show_archived)).collect() }.into_iter()
                                     .filter(|session| s.model.automation_run_listed(session, s.show_automation_runs))
                                     .map(|session| session.id.clone()).collect();
+                                // The Subagents section follows the session rows: its parent row then each child.
+                                if let Some(viewed) = s.model.selected() {
+                                    let root = s.model.root_of(viewed).to_owned();
+                                    let rows = s.model.subagent_rows(&root, !s.is_live());
+                                    if !rows.is_empty() {
+                                        ids.push("subagents-parent".to_owned());
+                                        ids.extend(rows.into_iter().map(|r| r.id));
+                                    }
+                                }
                                 if !ids.is_empty() {
                                     let current = s.focused_session_row.as_deref().or_else(|| s.model.selected());
                                     let at = current.and_then(|id| ids.iter().position(|v| v == id)).unwrap_or(0);
@@ -669,7 +678,10 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                             }
                             rune::Key::Enter => {
                                 if let Some(id) = s.focused_session_row.clone().or_else(|| s.model.selected().map(str::to_owned)) {
-                                    app::open_session(s, id);
+                                    let target = if id == "subagents-parent" {
+                                        s.model.selected().map(|v| s.model.root_of(v).to_owned()).unwrap_or(id)
+                                    } else { id };
+                                    app::open_session(s, target);
                                     tx.focus_when_shown("composer", true);
                                 }
                                 return true;
@@ -682,29 +694,116 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 .child(list).scroll_bar_styled(crate::theme::scroll_style(t)))
             .child(foot)
     });
-    body.grow(1.0).min_h(0.0)
+    match subagents_section(s, t) {
+        Some(section) => col().w_full().h_full().child(body.grow(1.0).min_h(0.0)).child(section),
+        None => body.grow(1.0).min_h(0.0),
+    }
+}
+
+/// The Subagents section below the session list: the viewed session tree's direct children, their own children
+/// nested below, one press to open, and the parent as the first row to return to.
+fn subagents_section(s: &State, t: &Tokens) -> Option<El> {
+    let m = &s.model;
+    let viewed = m.selected()?;
+    let root = m.root_of(viewed).to_owned();
+    let offline = !s.is_live();
+    let rows = m.subagent_rows(&root, offline);
+    if rows.is_empty() { return None; }
+    let active = rows.iter().filter(|r| r.active()).count();
+    let title_of = |id: &str| m.sessions.get(id).map(|c| if c.title.trim().is_empty() { "Untitled".to_owned() } else { c.title.clone() }).unwrap_or_default();
+    let mut list = col().w_full().pb(6.0);
+    let parent_id = root.clone();
+    let on_parent = viewed == root;
+    let parent_focus = s.session_list_focused && s.focused_session_row.as_deref() == Some("subagents-parent");
+    list = list.child(row().key("subagents-parent").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y()
+        .fill(if on_parent { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+        .role("button").label(format!("Back to parent, {}", title_of(&root))).focusable(true).no_focus_ring().focus_selected(on_parent)
+        .child(text("↑").font(BASE).color(t.muted))
+        .child(text(title_of(&root)).font(if on_parent { BASE_MED } else { BASE }).color(if parent_focus { t.accent } else { t.text }).truncate().grow(1.0).shrink().min_w(0.0))
+        .on_focus_change(|s: &mut State, on, _| {
+            if on { s.focused_session_row = Some("subagents-parent".into()); }
+            else if s.focused_session_row.as_deref() == Some("subagents-parent") { s.focused_session_row = None; }
+        })
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::open_session(s, parent_id.clone()); tx.focus_when_shown("composer", true); }));
+    for r in rows {
+        let id = r.id.clone();
+        let id_for_focus = id.clone();
+        let selected = viewed == r.id;
+        let row_focus = s.session_list_focused && s.focused_session_row.as_deref() == Some(r.id.as_str());
+        let title = title_of(&r.id);
+        let tone = match r.status { "Failed" => t.error, "Waiting for approval" | "Waiting for answer" => t.warning, "Disconnected" => t.muted, "Finished" => t.muted, _ => t.text };
+        let elapsed = m.sessions.get(&r.id).map(|c| fmt::rel_time(c.updated, s.now)).unwrap_or_default();
+        list = list.child(row().key(format!("subagent-{}", r.id)).w_full().min_h(m::HEIGHT_COMPACT).pl(m::SPACE_3 + 14.0 * r.depth as f32).pr(m::SPACE_3).py(1.0).gap(m::SPACE_2).center_y()
+            .fill(if selected { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+            .role("button").label(format!("{title}, {}", r.status)).focusable(true).no_focus_ring().focus_selected(selected)
+            .on_focus_change(move |s: &mut State, on, _| {
+                if on { s.focused_session_row = Some(id_for_focus.clone()); }
+                else if s.focused_session_row.as_deref() == Some(id_for_focus.as_str()) { s.focused_session_row = None; }
+            })
+            .child(col().grow(1.0).shrink().min_w(0.0)
+                .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if row_focus { t.accent } else { t.text }).truncate())
+                .child(row().gap(4.0)
+                    .child(text(r.status).font(META).color(tone))
+                    .child(text(if elapsed.is_empty() { String::new() } else { format!("· {elapsed}") }).font(META).color(t.muted))))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::open_session(s, id.clone()); tx.focus_when_shown("composer", true); }));
+    }
+    Some(col().key("subagents").w_full().border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+        .child(row().key("subagents-head").w_full().px(14.0).pt(8.0).pb(4.0).gap(6.0).center_y()
+            .child(text("Subagents").font(META).color(t.muted).grow(1.0))
+            .child(text(format!("{active} active")).font(META).color(if active > 0 { t.text } else { t.faint })))
+        .child(col().w_full().max_h(224.0).scroll(ScrollSpec::default()).child(list).scroll_bar_styled(crate::theme::scroll_style(t))))
 }
 
 fn session_date_group(at: f64, now: f64) -> &'static str {
-    let date = crate::fmt::local_ymd(at);
-    if date.is_some() && date == crate::fmt::local_ymd(now) { return "Today"; }
-    let yesterday = crate::fmt::local_ymd((now - 36.0 * 60.0 * 60.0).max(0.0));
-    if date.is_some() && date == yesterday { return "Yesterday"; }
+    date_group(crate::fmt::local_ymd(at), crate::fmt::local_ymd(now))
+}
+
+/// Today / Yesterday / Earlier by local calendar date: yesterday is the previous calendar day, not now minus a fixed span.
+fn date_group(date: Option<(i32, u32, u32)>, today: Option<(i32, u32, u32)>) -> &'static str {
+    let (Some(date), Some(today)) = (date, today) else { return "Earlier" };
+    if date == today { return "Today"; }
+    if date == previous_day(today) { return "Yesterday"; }
     "Earlier"
+}
+
+fn previous_day((y, m, d): (i32, u32, u32)) -> (i32, u32, u32) {
+    if d > 1 { return (y, m, d - 1); }
+    let (py, pm) = if m > 1 { (y, m - 1) } else { (y - 1, 12) };
+    let leap = (py % 4 == 0 && py % 100 != 0) || py % 400 == 0;
+    let days = match pm { 2 => if leap { 29 } else { 28 }, 4 | 6 | 9 | 11 => 30, _ => 31 };
+    (py, pm, days)
 }
 
 #[cfg(test)]
 mod sidebar_date_group_tests {
-    use super::session_date_group;
+    use super::{date_group, session_date_group};
 
     #[test]
     fn session_dates_use_today_yesterday_and_earlier_buckets() {
         let now = crate::fmt::now();
         assert_eq!(session_date_group(now, now), "Today");
-        assert_eq!(session_date_group(now - 36.0 * 60.0 * 60.0, now), "Yesterday");
-        let old = now - 72.0 * 60.0 * 60.0;
-        assert_eq!(session_date_group(old, now), "Earlier");
+        assert_eq!(session_date_group(now - 72.0 * 60.0 * 60.0, now), "Earlier");
         assert_eq!(session_date_group(f64::NAN, now), "Earlier");
+    }
+
+    #[test]
+    fn yesterday_is_the_previous_calendar_date_at_boundaries() {
+        let today = Some((2026, 12, 19));
+        assert_eq!(date_group(Some((2026, 12, 18)), today), "Yesterday");
+        assert_eq!(date_group(Some((2026, 12, 17)), today), "Earlier");
+        assert_eq!(date_group(None, today), "Earlier");
+        // just after midnight: 23:59 the night before is still Yesterday
+        assert_eq!(date_group(Some((2026, 12, 31)), Some((2027, 1, 1))), "Yesterday");
+        assert_eq!(date_group(Some((2028, 2, 29)), Some((2028, 3, 1))), "Yesterday");
+        assert_eq!(date_group(Some((2027, 2, 28)), Some((2027, 3, 1))), "Yesterday");
+        assert_eq!(date_group(Some((2026, 4, 30)), Some((2026, 5, 1))), "Yesterday");
+    }
+
+    #[test]
+    fn a_dst_length_day_still_buckets_by_date() {
+        // 23h and 25h days: the previous date never depends on elapsed hours.
+        assert_eq!(date_group(Some((2026, 3, 28)), Some((2026, 3, 29))), "Yesterday");
+        assert_eq!(date_group(Some((2026, 10, 24)), Some((2026, 10, 25))), "Yesterday");
     }
 }
 

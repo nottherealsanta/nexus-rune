@@ -162,6 +162,33 @@ fn a_files_entry_and_the_blank_area_open_the_manifest_context_menus() {
 }
 
 #[test]
+fn copy_path_runs_from_the_file_menu_and_from_its_key_binding() {
+    let script = r#"[
+        {"t":1.2,"type":"tap","key":"Files"},
+        {"t":2.0,"type":"secondary-click","key":"README.md"},
+        {"t":2.6,"type":"tap","key":"copy.file_path"}
+    ]"#;
+    let r = run_client("files-copy-menu", script, "3.4");
+    assert!(r.texts().contains(&"Copied path"), "menu Copy Path shows its notice: {:?}", r.texts());
+
+    let script = r#"[
+        {"t":1.2,"type":"tap","key":"Files"},
+        {"t":2.0,"type":"tap","key":"README.md"},
+        {"t":2.6,"type":"key","name":"y"}
+    ]"#;
+    let r = run_client("files-copy-key", script, "3.4");
+    assert!(r.texts().contains(&"Copied path"), "y copies the selected file path: {:?}", r.texts());
+
+    let script = r#"[
+        {"t":1.2,"type":"tap","key":"Files"},
+        {"t":2.0,"type":"tap","key":"src"},
+        {"t":2.6,"type":"key","name":"y"}
+    ]"#;
+    let r = run_client("files-copy-key-dir", script, "3.4");
+    assert!(r.texts().contains(&"Copied path"), "y copies the selected folder path: {:?}", r.texts());
+}
+
+#[test]
 fn new_file_rename_and_delete_run_through_the_dialogs_and_core() {
     let script = r#"[
         {"t":1.2,"type":"tap","key":"Files"},

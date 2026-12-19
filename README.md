@@ -99,6 +99,8 @@ open that session. The composer’s subagent count and `/subagents`
 open the tab directly on desktop.
 In split layouts, navigating into a subagent or back to its root changes only that group's session view.
 
+The left sidebar groups sessions under **Today**, **Yesterday** and **Earlier** by the local calendar date of the last user message (creation date when there is none); Yesterday is the previous calendar day, not the last 36 hours. A **Subagents** section below the list follows the viewed session tree: direct children with their own children indented, `N active` in the header, a status line per row (`Working`, `Waiting for approval`, `Waiting for answer`, `Waiting on child`, `Disconnected`, `Failed`, `Finished`, age after it) and a `↑` parent row; one press opens a row. A folder link that cannot be revealed says why in the notice and neither changes the workspace nor opens a file. **Copy Path** (right-click menu and `copy.file_path`) copies the selected file or folder's full path.
+
 While a session is working, the composer shows Interrupt only when it has no message or active dictation.
 Typing, attaching an image, or starting dictation switches it to Send. Sending during dictation waits for the
 final transcript before delivering the message.
