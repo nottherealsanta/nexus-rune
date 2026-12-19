@@ -114,6 +114,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::recorder_ui::stage(s, k, t, w, &mut layer);
     crate::commands::palette(s, k, t, &mut layer);
     crate::commands::turn_picker_dialog(s, k, t, &mut layer);
+    crate::timeline_rail::dot_list_dialog(s, k, t, &mut layer);
     crate::projects_overview::dialog(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
     crate::context_detail::dialog(s, k, t, (w, h), &mut layer);

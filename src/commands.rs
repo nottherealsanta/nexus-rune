@@ -875,7 +875,7 @@ fn choose_turn(s: &mut State, key: Option<String>, tx: &mut Tx) {
     tx.instant();
     if let (Some(key), Some(sid)) = (key, s.model.selected().map(str::to_owned)) {
         s.turn_cursor.insert(sid, key.clone());
-        tx.scroll_into_view_in("timeline", key);
+        crate::timeline_rail::jump_to(s, "timeline", &key, tx);
     }
 }
 

@@ -318,6 +318,8 @@ pub struct State {
     pub wait_note: Option<(String, TextEdit)>,
     /// The `turn.go_to` picker, while open.
     pub turn_picker: Option<crate::commands::TurnPicker>,
+    /// The destination list a multi-message timeline dot opens.
+    pub dot_list: Option<crate::timeline_rail::DotList>,
     /// Each timeline's measured layout for the message rail and scroll bar, by scroll key.
     pub rail: HashMap<String, crate::timeline_rail::Measure>,
     pub timeline_scrolls: std::rc::Rc<std::cell::RefCell<crate::scroll_follow::Memory>>,
@@ -548,6 +550,7 @@ impl State {
             wait_idx: 0,
             wait_note: None,
             turn_picker: None,
+            dot_list: None,
             rail: HashMap::new(),
             timeline_scrolls: Default::default(),
             first_prompt_sessions: HashSet::new(),

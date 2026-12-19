@@ -153,3 +153,11 @@ existing toast and history row and shows `×N`. Notices that carry an action or 
 dismissed; informational toasts expire. The header badge (`● N`) counts unread drawer entries; **Mark all read**
 marks them read and keeps the history. The Core update banner reads "Nexus Core update ready" with
 the same body and **Restart Core** action as the TUI.
+
+## Timeline navigation
+
+The message rail at the timeline's right edge draws grouped dots: marks that collide on the track share one dot with a
+count, labelled `3 messages · #4–#6` for the accessibility tree and the tooltip. A single-message dot jumps straight to
+its message; a multi-message dot opens a keyboard-selectable list of exact destinations (↑↓ move, enter jumps, esc
+closes; never silently one of them). Jumping from the rail leaves the live tail, **Jump to latest** resumes following,
+and the quiet scroll bar stays when the rail is off. Dots are buttons in the accessibility tree with their message label; keyboard users can also reach an exact turn with **Go to turn** (`turn.go_to`, `⌘G`), which leaves the live tail. Dot hover animation is skipped under reduced motion.

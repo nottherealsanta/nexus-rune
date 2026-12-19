@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rune::{Anim, Color, Curve, Easing, Live, Phase, Tx, el};
+use rune::{Anim, Color, Curve, Easing, Live, Phase, Tx, el, row, text};
 
 use crate::app::State;
 use crate::theme::Tokens;
@@ -24,10 +24,8 @@ const THUMB_HOVER: f32 = 6.0;
 const TRACK: f32 = 4.0;
 /// The rail's visible-range band.
 const BAND: f32 = 6.0;
-/// A tick, and a tick with focus (the current or hovered one).
-const MARK: f32 = 7.0;
-const MARK_ACTIVE: f32 = 10.0;
-const MARK_H: f32 = 1.0;
+/// A grouped dot; a multi-member dot is slightly larger and carries its count.
+const DOT: f32 = 6.0;
 /// CSS `transition: width 120ms ease, background-color 120ms ease` for the timeline's own bar and rail.
 const EASE: Anim = Anim::new(Curve::tween(0.12, Easing::EASE));
 const KEPT: usize = 256;
@@ -96,6 +94,108 @@ pub fn layout(users: &[UserRow], total: f32, scroll: f32, view_h: f32, track_h: 
         seen: u.top < scroll + view && u.top + u.height > scroll,
     }).collect();
     Some(RailLayout { band_top: band_top.min(track_h - band_h), band_h, marks })
+}
+
+/// Marks closer than this many track points (a dot's hit height) share one dot.
+pub const GROUP_GAP: f32 = 14.0;
+
+/// One dot on the rail: every mark that collides at this spot, in timeline order, with none dropped.
+#[derive(Debug, PartialEq)]
+pub struct RailGroup { pub top: f32, pub seen: bool, pub members: Vec<RailMark> }
+
+impl RailGroup {
+    pub fn count(&self) -> usize { self.members.len() }
+
+    /// A single member reads `#n · first line`; several read `3 messages · #4–#6`.
+    pub fn label(&self) -> String {
+        match self.members.as_slice() {
+            [one] => label(one.n, &one.text),
+            [first, .., last] => format!("{} messages · #{}–#{}", self.members.len(), first.n, last.n),
+            [] => String::new(),
+        }
+    }
+}
+
+/// Coalesce marks (in track order) whose rows fall within `gap` of the group's first mark.
+pub fn group_marks(marks: Vec<RailMark>, gap: f32) -> Vec<RailGroup> {
+    let mut groups: Vec<RailGroup> = Vec::new();
+    for mark in marks {
+        match groups.last_mut() {
+            Some(g) if mark.top - g.top < gap => {
+                g.seen |= mark.seen;
+                g.members.push(mark);
+            }
+            _ => groups.push(RailGroup { top: mark.top, seen: mark.seen, members: vec![mark] }),
+        }
+    }
+    groups
+}
+
+/// The destination list a multi-member dot opens: its label, and each member's (key, label).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DotList { pub scope: String, pub label: String, pub members: Vec<(String, String)>, pub idx: usize }
+
+/// Move the list selection by `delta`, clamped to the members.
+pub fn step_list(idx: usize, delta: i32, len: usize) -> usize {
+    if len == 0 { return 0; }
+    (idx as i32 + delta).clamp(0, len as i32 - 1) as usize
+}
+
+/// Jump the timeline to a user row and leave the live tail.
+pub fn jump_to(s: &mut State, scope: &str, key: &str, tx: &mut Tx) {
+    s.timeline_scrolls.borrow_mut().detach(scope);
+    tx.release_stick_bottom(scope.to_owned());
+    tx.scroll_into_view_in(scope.to_owned(), key.to_owned());
+}
+
+/// Activate a dot: one member jumps straight to it; several open the destination list.
+pub fn activate(s: &mut State, scope: &str, label: String, members: Vec<(String, String)>, tx: &mut Tx) {
+    match members.as_slice() {
+        [(key, _)] => { let key = key.clone(); jump_to(s, scope, &key, tx); }
+        [] => {}
+        _ => { s.dot_list = Some(DotList { scope: scope.to_owned(), label, members, idx: 0 }); tx.instant(); tx.focus("dot-list", false); }
+    }
+}
+
+fn dot_list_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    let Some(l) = s.dot_list.as_mut() else { return false };
+    match ev.key {
+        rune::Key::Down => { l.idx = step_list(l.idx, 1, l.members.len()); true }
+        rune::Key::Up => { l.idx = step_list(l.idx, -1, l.members.len()); true }
+        rune::Key::Escape => { s.dot_list = None; tx.instant(); true }
+        rune::Key::Enter => {
+            if let Some(l) = s.dot_list.take() {
+                tx.instant();
+                if let Some((key, _)) = l.members.get(l.idx) { jump_to(s, &l.scope, key, tx); }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The open destination list, as a dialog.
+pub fn dot_list_dialog(s: &State, k: &rune_kit::Kit, t: &Tokens, layer: &mut Vec<rune::El>) {
+    use rune::{col, row, text};
+    let Some(l) = &s.dot_list else { return };
+    let mut list = col().w_full().gap(1.0);
+    for (i, (key, label)) in l.members.iter().enumerate() {
+        let (scope, target) = (l.scope.clone(), key.clone());
+        let line = row().key(format!("dot-choice:{key}")).w_full().min_h(32.0).px(12.0).gap(8.0).center_y().radius(3.0)
+            .role("button").label(label.clone())
+            .child(text(label.clone()).font(crate::ui::BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.dot_list = None; tx.instant(); jump_to(s, &scope, &target, tx); });
+        list = list.child(if i == l.idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
+    }
+    let count = l.members.len();
+    let footer = crate::dialog_footer::bar(t, Some("↑↓ move · enter jump · esc close"), vec![
+        text(format!("{count} messages")).font(crate::ui::META).color(t.muted),
+    ]);
+    rune_kit::Dialog::new("dot-list", l.label.clone()).open(true).width(520.0).fit()
+        .on_close(|s: &mut State| s.dot_list = None)
+        .child(col().w_full().px(16.0).gap(8.0).key("dot-list").focusable(true).on_key(dot_list_key).child(list))
+        .footer(footer)
+        .build(k, layer);
 }
 
 /// The track: put the conversation at track row `y` in the middle of the viewport.
@@ -408,21 +508,16 @@ pub fn rail_el(m: &Measure, rows: &[UserRow], scope: &str, t: &Tokens, reduced: 
         .on_drag_any(track_drag(mo, scope.to_owned(), *t, offset, max, travel, rl.band_h, true))
         .child(track)
         .child(band_el);
-    for mark in rl.marks {
-        let target = mark.key.clone();
+    for group in group_marks(rl.marks, GROUP_GAP) {
         let viewport = scope.to_owned();
-        let tip = label(mark.n, &mark.text);
-        let color = if mark.seen { t.accent } else { t.faint };
-        let mut tick = el().w(MARK_ACTIVE).h(MARK_H);
-        if mark.seen {
-            tick = tick.child(el().w(MARK_ACTIVE).h(MARK_H).absolute(0.0, 0.0).radius(MARK_H / 2.0).fill(color));
-        } else {
-            tick = tick
-                .child(el().w(MARK).h(MARK_H).absolute(across(MARK), 0.0).radius(MARK_H / 2.0).fill(color))
-                .child(el().w(MARK_ACTIVE).h(MARK_H).absolute(0.0, 0.0).radius(MARK_H / 2.0).fill(color)
-                    .group_opacity(0.0, 1.0).group_motion(EASE, EASE));
-        }
-        let words = format!("#{} · {}", mark.n, mark.text.split_whitespace().collect::<Vec<_>>().join(" "));
+        let tip = group.label();
+        let count = group.count();
+        let color = if group.seen { t.accent } else { t.faint };
+        let mut dot = el().w(DOT).h(DOT).radius(DOT / 2.0).fill(color);
+        if count > 1 { dot = dot.w(DOT + 4.0).h(DOT + 4.0).radius((DOT + 4.0) / 2.0); }
+        let first_text = group.members.first().map(|m| m.text.clone()).unwrap_or_default();
+        let first_n = group.members.first().map_or(0, |m| m.n);
+        let words = if count == 1 { format!("#{} · {}", first_n, first_text.split_whitespace().collect::<Vec<_>>().join(" ")) } else { tip.clone() };
         let mut remaining = words.as_str();
         let mut lines = Vec::new();
         while !remaining.is_empty() && lines.len() < 3 {
@@ -432,17 +527,22 @@ pub fn rail_el(m: &Measure, rows: &[UserRow], scope: &str, t: &Tokens, reduced: 
             remaining = remaining[cut..].trim_start();
         }
         if !remaining.is_empty() { if let Some(last) = lines.last_mut() { last.push('…'); } }
-        let mut hit = el().key(format!("rail-mark:{}", mark.key)).w(RAIL_W).h(14.0).pin(None, Some((mark.top - 3.0).max(0.0)), Some(0.0), None)
+        let accessible = if count > 1 { format!("{tip}. Opens a list of {count} destinations") } else { tip.clone() };
+        let members: Vec<(String, String)> = group.members.iter().map(|m| (m.key.clone(), label(m.n, &m.text))).collect();
+        let id = group.members[0].key.clone();
+        let mut hit = el().key(format!("rail-mark:{id}")).w(RAIL_W).h(14.0).pin(None, Some((group.top - 3.0).max(0.0)), Some(0.0), None)
             .center_y().justify_center().radius(3.0).fill(Color::TRANSPARENT).hover_fill(t.row_selected.alpha(0.55))
-            .hover_group_pointer().hover_motion(EASE, EASE)
-            .role("button").label(tip).help(lines.first().cloned().unwrap_or_default()).help_side(rune::Side::Left);
+            .hover_group_pointer()
+            .role("button").label(accessible).help(lines.first().cloned().unwrap_or_default()).help_side(rune::Side::Left);
+        if !reduced { hit = hit.hover_motion(EASE, EASE); }
         for line in lines.iter().skip(1) { hit = hit.help_row(line.clone()); }
-        rail = rail.child(hit.child(tick)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                s.timeline_scrolls.borrow_mut().detach(&viewport);
-                tx.release_stick_bottom(viewport.clone());
-                tx.scroll_into_view_in(viewport.clone(), target.clone());
-            }));
+        let mut stack = row().w(RAIL_W).h(DOT + 4.0).gap(2.0).center_y().justify_end().pr(2.0);
+        if count > 1 {
+            stack = stack.child(text(count.to_string()).font(crate::ui::META).color(t.muted));
+        }
+        stack = stack.child(dot);
+        rail = rail.child(hit.child(stack)
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| activate(s, &viewport, tip.clone(), members.clone(), tx)));
     }
     Some(rail)
 }
@@ -497,6 +597,43 @@ mod tests {
         assert_eq!(r.band_top, 192.0);
     }
 
+    fn mark(key: &str, n: u32, top: f32, seen: bool) -> RailMark {
+        RailMark { key: key.into(), n, text: format!("message {n}"), top, seen }
+    }
+
+    #[test]
+    fn colliding_marks_share_one_dot_and_keep_every_member() {
+        let g = group_marks(vec![mark("a", 1, 0.0, false), mark("b", 2, 4.0, false), mark("c", 3, 9.0, true), mark("d", 4, 40.0, false)], GROUP_GAP);
+        assert_eq!(g.len(), 2);
+        assert_eq!(g[0].count(), 3);
+        assert_eq!(g[0].members.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert!(g[0].seen, "a group is seen when any member is");
+        assert_eq!(g[1].count(), 1);
+        assert!(!g[1].seen);
+    }
+
+    #[test]
+    fn a_group_is_labelled_with_its_count_and_range() {
+        let g = group_marks(vec![mark("a", 4, 0.0, false), mark("b", 5, 2.0, false), mark("c", 6, 3.0, false), mark("z", 9, 90.0, false)], GROUP_GAP);
+        assert_eq!(g[0].label(), "3 messages · #4–#6");
+        assert_eq!(g[1].label(), "#9 · message 9");
+    }
+
+    #[test]
+    fn grouping_does_not_chain_across_the_gap() {
+        // Each mark is within the gap of the previous one, but the group is measured from its first mark.
+        let g = group_marks(vec![mark("a", 1, 0.0, false), mark("b", 2, 8.0, false), mark("c", 3, 16.0, false)], GROUP_GAP);
+        assert_eq!(g.iter().map(RailGroup::count).collect::<Vec<_>>(), [2, 1]);
+    }
+
+    #[test]
+    fn the_list_selection_stays_on_its_members() {
+        assert_eq!(step_list(0, -1, 3), 0);
+        assert_eq!(step_list(0, 1, 3), 1);
+        assert_eq!(step_list(2, 1, 3), 2);
+        assert_eq!(step_list(0, 1, 0), 0);
+    }
+
     #[test]
     fn turn_stepping_walks_the_user_rows_and_starts_at_the_first() {
         let keys: Vec<String> = ["u0", "u1", "u2"].iter().map(|k| k.to_string()).collect();
@@ -541,6 +678,56 @@ mod tests {
         assert_eq!(scroll_bar(&m, 12.0), None);
         let fits = Measure { content_h: 150.0, ..m };
         assert_eq!(scroll_bar(&fits, 10.5), None);
+    }
+
+    struct RailApp { m: Measure, rows: Vec<UserRow<'static>>, reduced: bool }
+
+    fn rail_view(s: &RailApp, _: &mut rune::Cx<RailApp>) -> rune::El {
+        rune::col().size(220.0, 200.0).child(rail_el(&s.m, &s.rows, "timeline", crate::theme::tokens(true), s.reduced).unwrap())
+    }
+
+    fn rail_app(reduced: bool) -> RailApp {
+        RailApp {
+            m: Measure { view_y: 0.0, view_h: 200.0, content_y: 0.0, content_h: 1000.0, ..Measure::default() },
+            rows: vec![
+                UserRow { key: "u0", n: 1, text: "first question", top: 10.0, height: 40.0 },
+                UserRow { key: "u1", n: 2, text: "second question", top: 20.0, height: 40.0 },
+                UserRow { key: "u2", n: 3, text: "third question", top: 500.0, height: 40.0 },
+            ],
+            reduced,
+        }
+    }
+
+    #[test]
+    fn every_dot_is_a_labelled_button_in_the_accessibility_tree() {
+        let mut rt = Runtime::new(rail_app(false), rail_view, (220.0, 200.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let tree = rt.accessibility_tree();
+        let node = |key: &str| tree.nodes.iter().find(|(_, n)| n.author_id() == Some(key)).map(|(_, n)| n).expect(key);
+        let grouped = node("rail-mark:u0");
+        assert_eq!(grouped.role(), rune::accesskit::Role::Button);
+        assert_eq!(grouped.label().as_deref(), Some("2 messages · #1–#2. Opens a list of 2 destinations"));
+        let single = node("rail-mark:u2");
+        assert_eq!(single.role(), rune::accesskit::Role::Button);
+        assert_eq!(single.label().as_deref(), Some("#3 · third question"));
+    }
+
+    #[test]
+    fn reduced_motion_skips_the_dot_hover_animation() {
+        let hover_after = |reduced: bool, frames: usize| {
+            let mut rt = Runtime::new(rail_app(reduced), rail_view, (220.0, 200.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            let dot = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("rail-mark:u2")).unwrap().rect;
+            rt.pointer_move(dot[0] + dot[2] / 2.0, dot[1] + dot[3] / 2.0);
+            for f in 0..frames { rt.frame(0.05 + f as f64 / 60.0); }
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some("rail-mark:u2")).unwrap().hover
+        };
+        let reduced = hover_after(true, 1);
+        assert!((reduced - 1.0).abs() < 0.01, "reduced motion jumps straight to the hover state: {reduced}");
+        let early = hover_after(false, 1);
+        assert!(early < 0.95, "the dot's hover fades in over 120 ms: {early}");
+        let settled = hover_after(false, 16);
+        assert!((settled - 1.0).abs() < 0.01, "the animated hover settles: {settled}");
     }
 
     struct BarApp {
