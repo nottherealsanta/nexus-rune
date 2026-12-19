@@ -320,7 +320,7 @@ fn picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Up => { p.idx = p.idx.saturating_sub(1); true }
         Key::Tab if p.kind == Kind::Model => { toggle_favorite(s); true }
         Key::Tab | Key::Enter => { choose(s, tx, None); true }
-        Key::Escape => { s.picker = None; tx.instant(); tx.focus("composer", false); true }
+        Key::Escape => { dismiss(s, tx); true }
         _ => false,
     }
 }

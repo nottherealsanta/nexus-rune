@@ -4181,6 +4181,37 @@ mod popup_overlay_tests {
     }
 
     #[test]
+    fn escape_in_the_composer_model_picker_returns_focus_and_keeps_the_draft() {
+        let mut rt = runtime(false);
+        rt.update(|s, tx| {
+            s.draft = rune::TextEdit::new("keep this draft");
+            tx.focus("composer", false);
+        });
+        rt.frame(0.1);
+        let composer = focused(&rt).expect("the composer has focus");
+        rt.update(|s, tx| {
+            s.project = Some("p".into());
+            crate::commands::run(s, "model.change", tx);
+        });
+        rt.frame(0.1);
+        rt.frame(0.5);
+        assert!(rt.state.picker.is_some(), "the model picker opened: {:?}", focused(&rt));
+        assert!(focused(&rt).is_some_and(|p| p.contains("picker-input")), "the picker's filter has focus: {:?}", focused(&rt));
+        for ch in ["m", "o"] {
+            rt.key(KeyEvent { key: rune::Key::Text(ch.into()), mods: rune::Mods::default() });
+            rt.frame(0.1);
+        }
+        assert_eq!(rt.state.picker.as_ref().map(|p| p.query.text.as_str()), Some("mo"));
+        assert_eq!(rt.state.draft.text, "keep this draft", "typing in the picker never touches the draft");
+        rt.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+        rt.frame(0.1);
+        rt.frame(0.3);
+        assert!(rt.state.picker.is_none(), "Esc closes the picker");
+        assert_eq!(focused(&rt), Some(composer), "Esc returns focus to the composer");
+        assert_eq!(rt.state.draft.text, "keep this draft", "the draft is intact after cancel");
+    }
+
+    #[test]
     fn composer_draft_and_focus_survive_background_updates() {
         let mut rt = runtime(false);
         rt.update(|s, tx| { s.draft = rune::TextEdit::new("half typed"); tx.focus("composer", false); });
