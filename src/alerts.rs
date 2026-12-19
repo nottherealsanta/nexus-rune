@@ -46,7 +46,17 @@ pub struct Toast {
     pub session: Option<String>,
     /// When it first became visible (queued toasts start their timer then).
     pub born: f64,
+    /// How many times the same notice arrived (shown as `×N`).
+    pub count: u32,
+    /// Unread in the drawer; the header badge counts these.
+    pub read: bool,
+    /// Carries an action or reports a blocked state: stays until handled or dismissed.
+    pub sticky: bool,
 }
+
+pub const CORE_UPDATE_TITLE: &str = "Nexus Core update ready";
+pub const CORE_UPDATE_BODY: &str = "Nexus Core is running older code than is on disk. Restart Core to load it; running turns are interrupted and are not resumed automatically.";
+pub const CORE_UPDATE_ACTION: &str = "Restart Core";
 
 /// A banner: connection state, API compatibility, a resync, stale Core code, or other waits.
 #[derive(Clone, Debug)]
@@ -80,6 +90,12 @@ pub const SHOWN: usize = 3;
 const QUEUE: usize = 20;
 /// NSH keeps the newest hundred.
 const HISTORY: usize = 100;
+/// An identical notice within this many seconds refreshes the earlier one.
+const DEDUP_SECS: f64 = 10.0;
+
+fn normalize(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
 
 pub struct Alerts {
     pub toasts: Vec<Toast>,
@@ -113,9 +129,36 @@ impl Default for Alerts {
 
 impl Alerts {
     pub fn push(&mut self, level: Level, text: impl Into<String>, session: Option<String>, now: f64) -> u64 {
+        self.push_with(level, text, session, now, false)
+    }
+
+    /// A notice that blocks something or carries an action: no timed expiry.
+    pub fn push_sticky(&mut self, level: Level, text: impl Into<String>, now: f64) -> u64 {
+        self.push_with(level, text, None, now, true)
+    }
+
+    fn push_with(&mut self, level: Level, text: impl Into<String>, session: Option<String>, now: f64, sticky: bool) -> u64 {
+        let text = text.into();
+        let norm = normalize(&text);
+        let same = |t: &Toast| t.level == level && t.session == session && normalize(&t.text) == norm;
+        let visible = self.toasts.iter().position(|t| same(t));
+        let recent = self.history.iter().position(|t| same(t) && (now - t.at < DEDUP_SECS || self.toasts.iter().any(|v| v.id == t.id)));
+        if let Some(h) = recent.or_else(|| visible.and_then(|v| self.history.iter().position(|t| t.id == self.toasts[v].id))) {
+            let mut entry = self.history.remove(h);
+            entry.count += 1;
+            entry.at = now;
+            entry.read = false;
+            entry.sticky |= sticky;
+            let id = entry.id;
+            if let Some(t) = self.toasts.iter_mut().find(|t| t.id == id) {
+                t.count = entry.count; t.at = now; t.born = now; t.sticky |= sticky;
+            }
+            self.history.insert(0, entry);
+            return id;
+        }
         self.next += 1;
         let id = self.next;
-        let toast = Toast { id, level, text: text.into(), at: now, session, born: now };
+        let toast = Toast { id, level, text, at: now, session, born: now, count: 1, read: false, sticky };
         self.history.insert(0, toast.clone());
         self.history.truncate(HISTORY);
         self.toasts.push(toast);
@@ -132,7 +175,9 @@ impl Alerts {
         if let Some(t) = toast { self.detail = Some(t); self.dismiss(id); }
     }
 
-    pub fn mark_all_read(&mut self) { self.history.clear(); }
+    pub fn mark_all_read(&mut self) { self.history.iter_mut().for_each(|n| n.read = true); }
+
+    pub fn unread(&self) -> usize { self.history.iter().filter(|n| !n.read).count() }
 
     /// Drop toasts whose text is (or starts with) `text`, for a state that was cleared elsewhere.
     pub fn clear_text(&mut self, text: &str) {
@@ -145,7 +190,7 @@ impl Alerts {
     /// Drop expired toasts, except one the pointer holds; queued toasts start their timer when drawn.
     pub fn expire(&mut self, now: f64, held: Option<u64>) {
         for t in self.toasts.iter_mut().skip(SHOWN) { t.born = now; }
-        let keep = |t: &Toast| held == Some(t.id) || now - t.born < Self::lifetime(t.level);
+        let keep = |t: &Toast| t.sticky || held == Some(t.id) || now - t.born < Self::lifetime(t.level);
         self.toasts.retain(|t| keep(t));
     }
 
@@ -268,8 +313,8 @@ pub fn banners(s: &State) -> Vec<Banner> {
     if s.alerts.stale && s.conn == Conn::Live && !s.is_phone() {
         out.push(Banner {
             key: "core-stale".into(), level: Level::Warning, loading: false,
-            text: "Core is running old code".into(), sub: "Restart to load the changes on disk.".into(),
-            actions: vec![("Restart", "app.restart_core", "banner-restart")], dismissible: false,
+            text: CORE_UPDATE_TITLE.into(), sub: CORE_UPDATE_BODY.into(),
+            actions: vec![(CORE_UPDATE_ACTION, "app.restart_core", "banner-restart")], dismissible: false,
         });
     }
     let others = waiting_elsewhere(s);
@@ -336,9 +381,14 @@ pub fn split_alert(text: &str) -> (String, String, bool) {
 }
 
 fn toast_card(_s: &State, toast: &Toast, t: &Tokens, _now: f64) -> El {
-    let (title, body, inline) = split_alert(&toast.text);
+    let (mut title, body, mut inline) = split_alert(&toast.text);
+    let mut body = body;
+    if toast.count > 1 {
+        if inline { body = format!("{body} ×{}", toast.count); } else { title = format!("{title} ×{}", toast.count); }
+    }
+    let _ = &mut inline;
     let id = toast.id;
-    let open = el().key(format!("toast-open-{id}")).grow(1.0).min_w(0.0).py(9.0).pr(2.0).gap(10.0).items_start().role("button")
+    let open = el().key(format!("toast-open-{id}")).grow(1.0).min_w(0.0).py(9.0).pr(2.0).gap(10.0).items_start().role("button").focusable(true)
         .label(format!("{}: {}", toast.level.word(), toast.text))
         .on_press(move |s: &mut State| s.alerts.open(id));
     let mut card = open.child(text(toast.level.glyph()).font(BASE).color(toast.level.color(t)).key(format!("toast-glyph-{id}")));
@@ -502,7 +552,7 @@ fn net_continue(s: &mut State, id: String) {
             Err(e) => {
                 s.pending.remove(&id);
                 s.pending_failed.insert(id.clone(), e.clone());
-                s.alerts.toast(Level::Error, format!("Continue refused: {e}"), crate::fmt::now());
+                s.alerts.push_sticky(Level::Error, format!("Continue refused: {e}"), crate::fmt::now());
             }
         }
         s.model.bump();
@@ -565,7 +615,7 @@ pub fn post_restart(s: &mut State, force: bool, token: Option<u64>) {
                 return;
             }
             Err(e) => {
-                if token.is_some() { } else { s.alerts.toast(Level::Error, format!("Core restart failed: {e}"), crate::fmt::now()); }
+                if token.is_some() { } else { s.alerts.push_sticky(Level::Error, format!("Core restart failed: {e}"), crate::fmt::now()); }
             }
         }
         if let Some(t) = token { crate::commands::confirm_done(s, t, r.map(|_| ())); }
@@ -617,4 +667,53 @@ pub fn classify_offline(s: &mut State, reason: &str) {
     s.alerts.no_daemon = reason.contains("Core is not running") || reason.contains("daemon.json");
     s.alerts.auth_failed = reason.contains("401") || reason.to_ascii_lowercase().contains("token")
         || reason.to_ascii_lowercase().contains("auth");
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_identical_notice_is_one_entry_with_a_count() {
+        let mut a = Alerts::default();
+        a.toast(Level::Info, "Saved  file", 1.0);
+        a.toast(Level::Info, "saved file", 5.0);
+        a.toast(Level::Info, "Saved file", 9.0);
+        assert_eq!((a.toasts.len(), a.history.len(), a.history[0].count), (1, 1, 3));
+        a.expire(130.0, None);
+        a.toast(Level::Info, "Saved file", 130.0);
+        assert_eq!(a.history.len(), 2, "outside the window and no longer visible");
+    }
+
+    #[test]
+    fn resync_banner_is_replaced_not_repeated() {
+        let mut a = Alerts::default();
+        a.resynced("cursor"); a.resynced("cursor"); a.daemon_restarted(); a.daemon_restarted();
+        assert_eq!(a.state_banners.len(), 2);
+    }
+
+    #[test]
+    fn actionable_notice_outlives_the_toast_expiry() {
+        let mut a = Alerts::default();
+        a.push_sticky(Level::Error, "Core restart failed: x", 0.0);
+        a.toast(Level::Info, "quiet", 0.0);
+        a.expire(60.0, None);
+        assert_eq!(a.toasts.len(), 1);
+        assert!(a.toasts[0].sticky);
+        let id = a.toasts[0].id;
+        a.dismiss(id);
+        assert!(a.toasts.is_empty());
+    }
+
+    #[test]
+    fn badge_counts_unread_and_mark_all_read_keeps_history() {
+        let mut a = Alerts::default();
+        a.toast(Level::Info, "one", 0.0);
+        a.toast(Level::Info, "two", 0.0);
+        assert_eq!(a.unread(), 2);
+        a.mark_all_read();
+        assert_eq!((a.unread(), a.history.len()), (0, 2));
+        a.toast(Level::Info, "one", 1.0);
+        assert_eq!(a.unread(), 1);
+    }
 }

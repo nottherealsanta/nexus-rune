@@ -143,3 +143,11 @@ The Git pane has VS Code's two sections, "Staged Changes" and "Changes" (unstage
 count and a collapsible nested folder tree. Single-child folder chains are compacted into one row, folders come
 before files, and every row ends with its status letter (`M`, `A`, `D`, `R`, `U`) in the shared theme colours.
 Clicking a file opens its diff tab, including an untracked file's new-file diff from Core.
+
+## Notices
+
+An identical notice (same level, session and normalized text) pushed while visible or within 10 s refreshes the
+existing toast and history row and shows `×N`. Notices that carry an action or report a blocked state stay until
+dismissed; informational toasts expire. The header badge (`● N`) counts unread drawer entries; **Mark all read**
+marks them read and keeps the history. The Core update banner reads "Nexus Core update ready" with
+the same body and **Restart Core** action as the TUI.

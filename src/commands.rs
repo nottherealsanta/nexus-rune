@@ -201,7 +201,7 @@ fn term(s: &State, t: &str) -> bool {
         "terminal.open" => crate::terminal::any_open(s),
         "terminal.selected" => crate::terminal::active_id(s).is_some(),
         "terminal.controlled" => crate::terminal::active_id(s).is_some_and(|id| s.terms.items.get(&id).is_some_and(|t| t.controlled)),
-        "has_notifications" => !s.model.unread.is_empty(),
+        "has_notifications" => s.alerts.unread() > 0,
         "focus.user_message" => s.row_focus.as_ref().is_some_and(|f| f.kind == crate::timeline_menu::FocusKind::UserMessage),
         "focus.assistant_block" => s.row_focus.as_ref().is_some_and(|f| f.kind == crate::timeline_menu::FocusKind::AssistantBlock),
         "focus.code_block" => s.row_focus.as_ref().is_some_and(|f| f.kind == crate::timeline_menu::FocusKind::CodeBlock),
@@ -424,9 +424,6 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "inspector.toggle_panel" => app::toggle_inspector_panel(s),
         "notifications.open" => s.notifications_open = !s.notifications_open,
         "notifications.mark_all_read" => {
-            let ids: Vec<String> = s.model.unread.iter().cloned().collect();
-            for i in ids { net::send(&s.handle, "POST", format!("/api/session/{i}/seen"), Some(json!({})), report); }
-            s.model.unread.clear();
             s.alerts.mark_all_read();
             s.model.bump();
         }

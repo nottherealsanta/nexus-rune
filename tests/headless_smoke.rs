@@ -5922,7 +5922,7 @@ fn a_toast_opens_the_full_notification_with_copy_session_and_time() {
 fn stale_core_shows_a_restart_banner_that_posts_the_restart() {
     let r = run_client("alerts-stale", "1200x800", Some("s1"), None, "2.0");
     assert!(r.keyed("banner") && r.keyed("banner-restart"), "the stale banner is missing: {:?}", r.texts());
-    assert!(r.texts().contains(&"Core is running old code"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Nexus Core update ready"), "{:?}", r.texts());
 
     let acted = run_client("alerts-stale-restart", "1200x800", Some("s1"),
         Some(r#"[{"t":1.5,"type":"tap","key":"banner-restart"}]"#), "2.8");
