@@ -2129,7 +2129,7 @@ dependencies = [
 [[package]]
 name = "nexus-interface"
 version = "0.10.0"
-source = "git+https://github.com/nottherealsanta/nexus-interface?rev=4c0b7ef3bda5b340caef54a09c13f56e45df5c6f#4c0b7ef3bda5b340caef54a09c13f56e45df5c6f"
+source = "git+https://github.com/nottherealsanta/nexus-interface?rev=13be2a5d4ad25620a26ea204fb53ab29aa456e31#13be2a5d4ad25620a26ea204fb53ab29aa456e31"
 
 [[package]]
 name = "nexus-recorder-spool"
