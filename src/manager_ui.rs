@@ -93,9 +93,9 @@ pub const CROSSFADE_S: f32 = 0.20;
 
 pub const HANDOFF_S: f64 = 0.6;
 pub const HOVER_S: f64 = 0.25;
-pub const WAKE_BLINK_MAX: f32 = 0.18;
-pub const WAKE_STATIC_ALPHA: f32 = 0.14;
-pub const WORKING_UNDER_SPEECH: f32 = 0.35;
+pub const WAKE_BLINK_MAX: f32 = 0.78;
+pub const WAKE_STATIC_ALPHA: f32 = 0.30;
+pub const WORKING_UNDER_SPEECH: f32 = 0.30;
 pub const START_PERIOD_S: f64 = 0.9;
 pub const THINK_PERIOD_S: f64 = 1.4;
 /// Pulse half-width and soft falloff as fractions of the header grid's half-width.
@@ -299,36 +299,50 @@ pub fn wake_blink(time: f64, col: usize, row: usize, reduced: bool) -> f32 {
     let local = (time + phase).rem_euclid(period);
     if local >= duration { return 0.0; }
     let env = (std::f64::consts::PI * local / duration).sin() as f32;
-    WAKE_BLINK_MAX * env
+    if env <= 0.05 { 0.0 } else { WAKE_BLINK_MAX * env }
 }
 
-/// The Manager working aurora: two/three interfering travelling sine waves, per-dot shimmer and a slow
-/// bright comet sweep across the grid. `handoff` 0..1 sweeps the energy from the edges into the centre.
+/// Wake-armed dot colour: agent.blue darkened to a navy/deep blue that is quiet but clearly distinct from
+/// the grey idle grid on both light and dark headers.
+pub fn wake_color(t: &Tokens) -> rune::Color {
+    blue(t).mix(rune::Color::BLACK, 0.5)
+}
+
+/// The Manager working aurora: travelling interference crests with dark troughs, per-dot shimmer, a slow
+/// bright comet sweep and a breathing shape that is not a full rectangle. `handoff` 0..1 sweeps the energy
+/// from the edges into the centre.
 pub fn working_brightness(time: f64, handoff: f32, reduced: bool, col: usize, row: usize) -> f32 {
     let half = (DOT_COLS - 1) as f32 / 2.0;
     let centre = (DOT_ROWS - 1) as f32 / 2.0;
-    let u = (col as f32 - half) / half;
-    let v = (row as f32 - centre) / centre;
-    let t = if reduced { 0.0 } else { time as f32 };
-    let w1 = (u * 5.0 + t * 1.7 + v * 1.3).sin();
-    let w2 = (u * 8.0 - t * 2.3 + v * 2.1 + 1.5).sin();
-    let w3 = (u * 3.0 + t * 1.1 - v * 1.7 + 2.7).sin();
+    // f64 time keeps the phase from collapsing at Unix-epoch timestamps.
+    let u = (col as f64 - half as f64) / half as f64;
+    let v = (row as f64 - centre as f64) / centre as f64;
+    let t = if reduced { 0.0 } else { time };
+    let w1 = (u * 5.0 + t * 1.9 + v * 1.4).sin();
+    let w2 = (u * 8.0 - t * 2.5 + v * 2.3 + 1.5).sin();
+    let w3 = (u * 3.2 + t * 1.2 - v * 1.8 + 2.7).sin();
     let plasma = (0.5 + 0.5 * (w1 + 0.7 * w2 + 0.5 * w3) / 2.2).clamp(0.0, 1.0);
-    let shimmer = 0.5 + 0.5 * (t * 4.0 + col as f32 * 0.7 + row as f32 * 1.9).sin();
+    // Clear crests and near-off troughs: the threshold leaves dark gaps between aurora bands.
+    let crest = ((plasma - 0.40) / 0.60).clamp(0.0, 1.0);
+    let crest = crest * crest * (3.0 - 2.0 * crest);
+    let shimmer = 0.5 + 0.5 * (t * 4.5 + col as f64 * 0.7 + row as f64 * 1.9).sin();
     let comet = if reduced {
         0.0
     } else {
-        let pos = (t * 0.28).rem_euclid(1.0) * 2.6 - 1.3;
-        (-((u - pos) * (u - pos)) / 0.06).exp()
+        let pos = (t * 0.34).rem_euclid(1.0) * 2.7 - 1.35;
+        (-((u - pos) * (u - pos)) / 0.055).exp()
     };
-    let raw = (0.12 + 0.72 * plasma * plasma + 0.28 * plasma * shimmer + 0.45 * comet * (0.5 + 0.5 * plasma)).clamp(0.0, 1.0);
-    if reduced || handoff >= 1.0 { return raw; }
+    // The lit band breathes in height across x and time, so the mark is an organic shape rather than a block.
+    let breath = 0.50 + 0.26 * (t * 0.9 + u * 1.8).sin() + 0.08 * (t * 1.7 - u * 2.6).sin();
+    let shape = (1.0 - (v.abs() / breath.max(0.16)).powi(4)).clamp(0.0, 1.0);
+    let raw = ((0.06 + crest * 1.10 * (0.65 + 0.35 * shimmer) + 1.0 * comet * (0.45 + 0.55 * plasma)) * shape).clamp(0.0, 1.0);
+    if reduced || handoff >= 1.0 { return raw as f32; }
     let d = (u * u + (v * 0.65) * (v * 0.65)).sqrt().clamp(0.0, 1.0);
-    let p = handoff.clamp(0.0, 1.0);
+    let p = handoff.clamp(0.0, 1.0) as f64;
     let ring_r = 1.0 - p;
-    let ring = (-((d - ring_r) * (d - ring_r)) / 0.03).exp();
-    let mask = (ring * (1.0 - p) + p * p).clamp(0.0, 1.0);
-    raw * mask
+    let ring = (-((d - ring_r) * (d - ring_r)) / 0.018).exp();
+    let mask = (ring * (1.0 - 0.25 * p) + p.powi(4) * 0.35).clamp(0.0, 1.0);
+    (raw * mask) as f32
 }
 
 /// One dot with both voices and the green working field underneath: green at the bottom (faded while
@@ -343,11 +357,14 @@ pub fn composite_color(t: &Tokens, time: f64, user: f32, mgr: f32, working: bool
     if working {
         let green = working_brightness(time, handoff, reduced, col, row);
         let a = green * if speaking { WORKING_UNDER_SPEECH } else { 1.0 };
-        if a > 0.0 { c = over(c, t.agents[3].alpha(a)); }
+        if a > 0.02 { c = over(c, t.agents[3].alpha(a)); }
     }
     if bm > 0.0 { c = over(c, t.violet.alpha(bm)); }
     if bu > 0.0 { c = over(c, blue(t).alpha(bu)); }
-    if c.a <= 0.0 { t.muted.alpha(UNLIT_ALPHA) } else { c }
+    if c.a <= 0.0 {
+        // An active working/speaking mark has no grey idle grid showing through its gaps.
+        if working { rune::Color::TRANSPARENT } else { t.muted.alpha(UNLIT_ALPHA) }
+    } else { c }
 }
 
 /// One dot with both lanes (no working field): blue above violet.
@@ -481,7 +498,7 @@ pub(crate) fn mode_color_full(mode: HeaderMode, time: f64, at: f64, reduced: boo
         HeaderMode::WakeOff => t.muted.alpha(idle_alpha(false)),
         HeaderMode::WakeOn => {
             let b = wake_blink(t_eff, col, row, reduced);
-            if b > 0.0 { blue(t).alpha(b) } else { t.muted.alpha(UNLIT_ALPHA) }
+            if b > 0.0 { wake_color(t).alpha(b) } else { t.muted.alpha(UNLIT_ALPHA) }
         }
         HeaderMode::Starting => {
             let grey = call_grey(t, dark);
@@ -509,7 +526,7 @@ pub(crate) fn mode_color_full(mode: HeaderMode, time: f64, at: f64, reduced: boo
         HeaderMode::Thinking => {
             let handoff = handoff_at(time, working_at, reduced);
             let b = working_brightness(t_eff, handoff, reduced, col, row);
-            if b > 0.0 { t.agents[3].alpha(b) } else { t.muted.alpha(UNLIT_ALPHA) }
+            if b > 0.04 { t.agents[3].alpha(b) } else { rune::Color::TRANSPARENT }
         }
         HeaderMode::Interrupt => {
             let p = if reduced { 0.5_f32 } else { (((time - at) / INTERRUPT_S).clamp(0.0, 1.0)) as f32 };
@@ -1078,7 +1095,8 @@ mod tests {
         assert_ne!(start_edge_early, start_edge_late, "the ripple moves outward");
         let a: Vec<_> = (0..DOT_COLS).map(|c| mode_color(HeaderMode::Thinking, 11.3, 11.0, false, t, false, c, DOT_ROWS / 2, 0.0, 0.0)).collect();
         let b: Vec<_> = (0..DOT_COLS).map(|c| mode_color(HeaderMode::Thinking, 11.7, 11.0, false, t, false, c, DOT_ROWS / 2, 0.0, 0.0)).collect();
-        assert!(a.iter().all(|c| c.a > 0.0), "the working aurora has no unlit dots");
+        assert!(a.iter().any(|c| c.a > 0.2), "the working aurora has bright crests");
+        assert!(a.iter().any(|c| c.a <= 1e-6), "the working aurora has near-off troughs");
         assert_ne!(a, b, "the working aurora moves");
         let snap = HeaderSnapshot { mode: HeaderMode::UserSpeaking, user: 0.8, mgr: 0.0, at: 10.0, working: false, working_at: 0.0 };
         let early = ending_color(snap, 0.0, 10.0, false, t, false, 35, 4, false);
@@ -1129,8 +1147,10 @@ mod tests {
         let centre = |p: f32| working_brightness(2.0, p, false, 35, 4);
         assert!(edge(0.15) > centre(0.15), "the handoff starts at the edges");
         assert!(centre(0.85) > centre(0.15), "the handoff reaches the centre");
-        let c = mode_color_full(HeaderMode::Thinking, 12.3, 12.0, false, t, false, 30, 3, 0.0, 0.0, true, 12.0);
-        assert_eq!((c.r, c.g, c.b), (green.r, green.g, green.b), "working is agent green");
+        let lit = (0..DOT_COLS).flat_map(|c| (0..DOT_ROWS).map(move |row| (c, row)))
+            .map(|(c, row)| mode_color_full(HeaderMode::Thinking, 12.3, 12.0, false, t, false, c, row, 0.0, 0.0, true, 12.0))
+            .find(|c| c.a > 0.2).expect("a bright green crest dot");
+        assert_eq!((lit.r, lit.g, lit.b), (green.r, green.g, green.b), "working is agent green");
         let a = mode_color_full(HeaderMode::Thinking, 12.2, 12.0, true, t, false, 30, 3, 0.0, 0.0, true, 12.0);
         let b = mode_color_full(HeaderMode::Thinking, 13.8, 12.0, true, t, false, 30, 3, 0.0, 0.0, true, 12.0);
         assert_eq!(a, b, "reduced motion holds a static green mark");
@@ -1176,8 +1196,14 @@ mod tests {
         assert_eq!(wake_blink(1.0, 3, 2, false), wake_blink(1.0, 3, 2, false), "deterministic");
         let lit: Vec<_> = (0..DOT_COLS).flat_map(|c| (0..DOT_ROWS).map(move |r| (c, r)))
             .filter_map(|(c, r)| { let b = wake_blink(1.0, c, r, false); (b > 0.0).then_some(b) }).collect();
-        assert!(lit.iter().all(|b| *b <= 0.20), "dark blue, dimmer than a live wave");
-        let _ = t;
+        assert!(lit.iter().all(|b| *b <= WAKE_BLINK_MAX), "quieter than a full wave");
+        assert!(lit.iter().any(|b| *b > 0.2), "visible at its peak");
+        let sample = (0..DOT_COLS).flat_map(|c| (0..DOT_ROWS).map(move |r| (c, r)))
+            .find(|(c, r)| wake_blink(1.0, *c, *r, false) > 0.2).expect("a lit blink dot");
+        let dot = mode_color_full(HeaderMode::WakeOn, 1.0, 0.0, false, t, false, sample.0, sample.1, 0.0, 0.0, false, 0.0);
+        let wc = wake_color(t);
+        assert_eq!((dot.r, dot.g, dot.b), (wc.r, wc.g, wc.b), "wake dots use the darkened navy blue");
+        assert!(wc.b > wc.g && wc.g > wc.r && wc.r < blue(t).r && wc.g < blue(t).g && wc.b < blue(t).b, "agent.blue darkened toward navy");
         let static_a = (0..DOT_COLS).flat_map(|c| (0..DOT_ROWS).map(move |r| (c, r)))
             .filter(|(c, r)| wake_blink(1.0, *c, *r, true) > 0.0).count();
         let static_b = (0..DOT_COLS).flat_map(|c| (0..DOT_ROWS).map(move |r| (c, r)))

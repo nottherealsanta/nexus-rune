@@ -4500,7 +4500,7 @@ fn wake_blink_dots(r: &Run) -> Vec<serde_json::Value> {
     (0..72).flat_map(|c| (0..9).map(move |row| (c, row))).filter_map(|(c, row)| {
         let el = el_with_key(r, &format!("manager-dot-{c}-{row}"))?;
         let fill = el["fill"].as_str()?;
-        (fill.starts_with("#2459ac") || fill.starts_with("#5c9cf5")).then(|| el.clone())
+        (!fill.starts_with("#5c636a") && !fill.starts_with("#868c93") && hex_alpha(el) > 0.0).then(|| el.clone())
     }).collect()
 }
 
@@ -4517,8 +4517,18 @@ fn the_idle_manager_control_shows_sparse_blinking_dark_blue_dots_while_wake_list
     let keys = |r: &Run| wake_blink_dots(r).into_iter().map(|e| (e["key"].as_str().unwrap_or("").to_owned(), e["fill"].as_str().unwrap_or("").to_owned())).collect::<Vec<_>>();
     assert_ne!(keys(&a), keys(&b), "the blinking dots move between frames");
     for d in da.iter().chain(db.iter()) {
-        assert!(hex_alpha(d) <= 0.20, "dark blue, dimmer than a live wave: {d:?}");
+        assert!(hex_alpha(d) > 0.0 && hex_alpha(d) <= 0.85, "dark blue dots are quiet: {d:?}");
     }
+    assert!(da.iter().chain(db.iter()).any(|d| hex_alpha(d) > 0.35), "some blink dots are clearly visible");
+    let sample = da.iter().max_by(|a, b| hex_alpha(a).total_cmp(&hex_alpha(b))).expect("a lit dot");
+    let hex = sample["fill"].as_str().unwrap();
+    let rgb = |s: &str| -> (u8, u8, u8) {
+        (u8::from_str_radix(&s[1..3], 16).unwrap(), u8::from_str_radix(&s[3..5], 16).unwrap(), u8::from_str_radix(&s[5..7], 16).unwrap())
+    };
+    let (r, g, b) = rgb(hex);
+    assert!(b > g && g > r, "wake dots are navy-ish dark blue: {hex}");
+    let (br, bg, bb) = rgb("#2459ac");
+    assert!(r < br && g < bg && b < bb, "darkened from agent.blue: {hex}");
     assert!(!a.keyed("wake-status"), "no separate wake toggle");
     assert!(a.log.iter().any(|l| l == "GET /api/wake/listener"), "listener state was not read: {:?}", a.log);
     assert!(a.log.iter().any(|l| l == "POST /api/wake/listener"), "the listener lease was not acquired: {:?}", a.log);
@@ -4920,6 +4930,37 @@ fn manager_working_is_a_green_aurora_and_layers_under_speech() {
 
     let both = run_client("manager-working-both-light", "1440x900", Some("s1"), Some(tap), "3.4");
     assert!(count(&both, blue) > 0 && count(&both, violet) > 0 && count(&both, green) > 0, "user over AI over working keeps all three layers");
+}
+
+#[test]
+fn manager_working_aurora_moves_and_handoff_sweeps_from_the_edges() {
+    let tap = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.1,"type":"move","x":600,"y":400}]"#;
+    let fills = |r: &Run| (0..72).flat_map(|c| (0..9).map(move |row| (c, row))).map(|(c, row)| {
+        el_with_key(r, &format!("manager-dot-{c}-{row}")).and_then(|e| e["fill"].as_str().map(str::to_owned)).unwrap_or_default()
+    }).collect::<Vec<_>>();
+    for (theme, green) in [("light", "#396a30"), ("dark", "#86b97a")] {
+        let frames: Vec<Run> = ["3.8", "4.1", "4.4"].iter().enumerate().map(|(i, at)| {
+            run_client(&format!("manager-working-motion-{i}-{theme}"), "1440x900", Some("s1"), Some(tap), at)
+        }).collect();
+        let dots: Vec<Vec<String>> = frames.iter().map(fills).collect();
+        assert_ne!(dots[0], dots[1], "{theme}: aurora changes over ~300 ms");
+        assert_ne!(dots[1], dots[2], "{theme}: aurora keeps changing");
+        for (i, d) in dots.iter().enumerate() {
+            let green_lit = d.iter().filter(|f| f.starts_with(green)).count();
+            let bright = d.iter().filter(|f| f.starts_with(green) && f.len() >= 9 && u8::from_str_radix(&f[7..9], 16).unwrap_or(0) > 127).count();
+            let off = d.iter().filter(|f| f.ends_with("00")).count();
+            assert!(green_lit > 60, "{theme} frame {i}: green crests are visible: {green_lit}");
+            assert!(bright > 5, "{theme} frame {i}: crests are bright against dark troughs: {bright}");
+            assert!(off > 50, "{theme} frame {i}: troughs are near-off, not a full block: {off}");
+        }
+    }
+    let final_dots = fills(&run_client("manager-working-motion-0-light", "1440x900", Some("s1"), Some(tap), "4.4"));
+    let final_green = final_dots.iter().filter(|f| f.starts_with("#396a30")).count();
+    let mid = run_client("manager-working-handoff-mid-light", "1440x900", Some("s1"), Some(tap), "2.5");
+    let mid_dots = fills(&mid);
+    let mid_green = mid_dots.iter().filter(|f| f.starts_with("#396a30")).count();
+    assert!(mid_green > 60 && mid_green < final_green - 50, "mid-handoff shows a partial incoming green sweep: {mid_green} of {final_green}");
+    assert_ne!(mid_dots, final_dots, "the handoff sweep is mid-transition, not the steady field");
 }
 
 #[test]
