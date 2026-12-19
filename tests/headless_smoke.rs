@@ -2730,7 +2730,7 @@ fn the_usage_panel_shows_every_provider_window_reset_and_state() {
     assert!(r.log.iter().any(|l| l == "GET /api/usage"), "{:?}", r.log);
     let t = r.texts();
     for text in [
-        "Provider usage", "Window", "Progress", "Left", "Reserve", "Expires",
+        "Provider usage", "Window", "Progress", "Left", "Reserve", "Runs out", "Expires",
         "ChatGPT (Codex)", "Claude (Agent SDK)", "Plus", "Pro",
         "Unavailable provider", "Could not read the limits: timed out",
     ] {

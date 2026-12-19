@@ -61,6 +61,27 @@ pub fn duration(at: Option<f64>, now: f64) -> String {
     }
 }
 
+/// Seconds until the window is used up if the usage so far continues at the same rate;
+/// `None` when it would outlast the window or there is nothing to extrapolate.
+pub fn runs_out(used: Option<f64>, reset: Option<f64>, period: Option<f64>, now: f64) -> Option<f64> {
+    let (used, reset, period) = (used?, reset?, period?);
+    if !used.is_finite() || !reset.is_finite() || !period.is_finite() || period <= 0.0 || reset <= now {
+        return None;
+    }
+    let used = used.clamp(0.0, 100.0);
+    let elapsed = period - (reset - now);
+    if used <= 0.0 || elapsed <= 0.0 {
+        return None;
+    }
+    let left = (100.0 - used) * elapsed / used;
+    (now + left < reset).then_some(left)
+}
+
+/// Time until the window runs out at the current rate, or `—`.
+pub fn runs_out_text(used: Option<f64>, reset: Option<f64>, period: Option<f64>, now: f64) -> String {
+    duration(runs_out(used, reset, period, now).map(|s| now + s), now)
+}
+
 fn age(at: f64, now: f64) -> String {
     let secs = (now - at).max(0.0) as u64;
     if secs < 60 { format!("{secs}s") } else { duration(Some(now), at) }
@@ -120,6 +141,7 @@ pub enum Row {
         left: String,
         reserve: String,
         level: Level,
+        runs_out: String,
         expires: String,
     },
     Note(String),
@@ -222,6 +244,7 @@ pub fn rows(usage: &Value, now: f64) -> Vec<Row> {
                 left: percent_left(used),
                 reserve: reserve_text(value),
                 level: reserve_level(value),
+                runs_out: runs_out_text(used, reset, w["period_seconds"].as_f64(), now),
                 expires: duration(reset, now),
             });
         }
@@ -345,6 +368,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
                         .child(text("Progress").font(META).color(t.muted).w(190.0))
                         .child(column("Left", 56.0, t))
                         .child(column("Reserve", 64.0, t))
+                        .child(column("Runs out", 76.0, t))
                         .child(column("Expires", 76.0, t)))
                         .child(el().w_full().h(1.0).fill(t.border).mb(6.0));
                 }
@@ -365,7 +389,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
                     if !url.is_empty() { chip = chip.child(link(&format!("resets-{i}"), url, t).h(18.0).px(2.0)); }
                     c = c.child(row().w_full().pb(4.0).key(format!("usage-resets-{i}")).child(chip));
                 }
-                Row::Window { label, used, kind, left, reserve, level, expires } => {
+                Row::Window { label, used, kind, left, reserve, level, runs_out, expires } => {
                     let frac = (*used).filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 100.0) as f32 / 100.0;
                     let bar_key = format!("usage-bar-{i}-{kind}");
                     c = c.child(row().w_full().gap(12.0).center_y().min_h(28.0).key(format!("usage-window-{i}"))
@@ -378,6 +402,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
                             .child(el().key(format!("{bar_key}-fill")).h(6.0).radius(3.0).w_frac(frac).fill(tone(t, *used))))
                         .child(row().w(56.0).justify_end().child(text(left.clone()).font(NUM).color(t.text)))
                         .child(row().w(64.0).justify_end().child(text(reserve.clone()).font(NUM).color(level_color(t, *level))))
+                        .child(row().w(76.0).justify_end().child(text(runs_out.clone()).font(NUM).color(if runs_out.as_str() == "—" { t.muted } else { t.text })))
                         .child(row().w(76.0).justify_end().child(text(expires.clone()).font(NUM).color(if expires.as_str() == "—" { t.muted } else { t.text }))));
                 }
                 Row::Note(n) => {
@@ -446,6 +471,16 @@ pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn runs_out_extrapolates_the_current_rate() {
+        // Half the week gone, half used: lasts exactly to the reset, so it never runs out early.
+        assert_eq!(runs_out_text(Some(50.), Some(WEEK / 2.0), Some(WEEK), 0.), "—");
+        // A quarter of the week gone, half used: runs out after another quarter (1d 18h).
+        assert_eq!(runs_out_text(Some(50.), Some(WEEK * 0.75), Some(WEEK), 0.), "1d 18h");
+        assert_eq!(runs_out_text(Some(0.), Some(WEEK / 2.0), Some(WEEK), 0.), "—");
+        assert_eq!(runs_out_text(None, Some(100.), Some(WEEK), 0.), "—");
+    }
 
     #[test]
     fn usage_gauge_left_reserve_and_duration_match_the_tui() {
