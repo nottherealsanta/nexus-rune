@@ -3296,7 +3296,7 @@ fn notifications(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     for n in &s.alerts.history {
         let id = n.id;
         list = list.child(row().key(format!("notification-{id}")).w_full().min_h(36.0).px(10.0).gap(10.0).items_start().py(6.0).radius(3.0)
-            .hover_fill(t.hover).role("button").label(format!("{}: {}", n.level.word(), n.text))
+            .hover_fill(t.hover).role("button").focusable(true).label(format!("{}: {}", n.level.word(), n.text))
             .child(text(n.level.glyph()).font(BASE).color(n.level.color(t)).pt(1.0))
             .child(text(if n.count > 1 { format!("{} ×{}", n.text, n.count) } else { n.text.clone() }).font(BASE).color(t.text).wrap().grow(1.0).shrink().min_w(0.0))
             .on_press(move |s: &mut State| { s.notifications_open = false; s.alerts.open(id); }));

@@ -388,7 +388,7 @@ fn toast_card(_s: &State, toast: &Toast, t: &Tokens, _now: f64) -> El {
     }
     let _ = &mut inline;
     let id = toast.id;
-    let open = el().key(format!("toast-open-{id}")).grow(1.0).min_w(0.0).py(9.0).pr(2.0).gap(10.0).items_start().role("button")
+    let open = el().key(format!("toast-open-{id}")).grow(1.0).min_w(0.0).py(9.0).pr(2.0).gap(10.0).items_start().role("button").focusable(true)
         .label(format!("{}: {}", toast.level.word(), toast.text))
         .on_press(move |s: &mut State| s.alerts.open(id));
     let mut card = open.child(text(toast.level.glyph()).font(BASE).color(toast.level.color(t)).key(format!("toast-glyph-{id}")));

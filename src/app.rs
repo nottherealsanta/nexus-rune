@@ -1716,7 +1716,11 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::scheduled::key(s, ev, tx) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
-        if s.alerts.detail.is_some() || !s.alerts.toasts.is_empty() { crate::alerts::dismiss_top(s); return true; }
+        let alert_focus = tx.focused().is_some_and(|k| k.starts_with("toast-") || k.starts_with("notification-"));
+        if alert_focus && (s.alerts.detail.is_some() || !s.alerts.toasts.is_empty()) {
+            crate::alerts::dismiss_top(s);
+            return true;
+        }
         if s.context_popover { s.context_popover = false; s.model.bump(); return true; }
         if s.projects_overview.take().is_some() { return true; }
         if s.manager_ui.consent.is_some() { crate::manager::consent_answer(s, false); return true; }
@@ -1822,14 +1826,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn escape_dismisses_a_sticky_notice() {
+    fn escape_in_the_composer_leaves_a_sticky_notice() {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let mut s = State::new(app.handle());
         s.alerts.push_sticky(crate::alerts::Level::Error, "Core restart failed: x", 10.0);
         let mut tx = Tx::default();
-        assert!(on_key(&mut s, &KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() }, &mut tx));
-        assert!(s.alerts.toasts.is_empty());
-        assert_eq!(s.alerts.history.len(), 1, "the drawer keeps the notice");
+        // Composer focus (no focused key): Esc does not touch the notice.
+        on_key(&mut s, &KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() }, &mut tx);
+        assert_eq!(s.alerts.toasts.len(), 1, "Esc in the composer leaves the sticky notice");
+        assert_eq!(s.alerts.history.len(), 1);
     }
 
     #[test]
