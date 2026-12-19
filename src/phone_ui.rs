@@ -777,6 +777,8 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
                     .child(text("Load older messages").font(s_secondary()).color(t.secondary))
                     .on_press(|s: &mut State| app::load_older(s))
             }),
+        Row::Divider { text: label, .. } => row().w_full().py(4.0).justify_center()
+            .child(text(label.clone()).font(s_note()).color(t.muted)),
         Row::Notice { .. } | Row::Thought(_) | Row::Footer { .. } => el(),
     }
 }

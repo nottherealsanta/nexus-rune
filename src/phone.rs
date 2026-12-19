@@ -175,7 +175,7 @@ pub fn status(waiting: bool, running: bool, archived: bool) -> (&'static str, To
 pub fn keeps(row: &Row) -> bool {
     match row {
         Row::User { .. } | Row::Pending { .. } | Row::Text { .. } | Row::Older { .. } | Row::Child { .. }
-        | Row::Handoff { .. } | Row::Compacting { .. } => true,
+        | Row::Handoff { .. } | Row::Compacting { .. } | Row::Divider { .. } => true,
         Row::Activity { items, .. } => items.iter().any(|i| matches!(i, Item::Tool(_))),
         Row::Diag { tone, .. } => *tone == rows::Tone::Error,
         Row::Notice { .. } | Row::Thought(_) | Row::Footer { .. } => false,

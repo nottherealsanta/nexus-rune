@@ -5230,6 +5230,12 @@ fn opening_a_handed_off_child_opens_the_continuation_with_its_handoff_card() {
         assert!(has(&r1, &facts("expect_continuation")).is_empty(), "{name}: missing {} in {:?}", has(&r1, &facts("expect_continuation")), r1.texts());
     }
 
+    // The continuation's subagents list includes the carried grandchild, marked carried.
+    let open_subagents = r#"[{"t":1.2,"type":"tap","key":"child:call_build:open"},{"t":2.0,"type":"tap","key":"location-subagents"}]"#;
+    let rc = run_client("handoffnav-continuation-subagents", "1200x800", Some(id("root")), Some(open_subagents), "3.0");
+    assert!(rc.keyed("details-subagent-ses_grand"), "carried grandchild missing from subagents: {:?}", rc.texts());
+    assert!(rc.texts().iter().any(|t| t.contains("carried")), "carried marker missing: {:?}", rc.texts());
+
     // Back from the continuation (the back rail) returns to its parent, the root.
     let back = r#"[{"t":1.2,"type":"tap","key":"child:call_build:open"},{"t":2.0,"type":"tap","key":"session-back"}]"#;
     let r2 = run_client("handoffnav-back-parent", "1200x800", Some(id("root")), Some(back), "3.0");

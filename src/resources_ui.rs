@@ -241,11 +241,15 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         let live = busy || waiting;
         let tone = match state { "active" => t.accent, "waiting" => t.warning, "failed" => t.error.alpha(0.75), _ => t.faint };
         let agent_tone = if live { agent_color(t, &child.agent) } else { t.faint };
+        let mut agent_label = child.agent.clone();
+        if child.carried_to.as_deref() == s.model.selected() {
+            agent_label.push_str(&format!(" · {}", crate::commands::ui_text("subagent.carried", &[])));
+        }
         let mut r = entry(format!("resource-subagent-{id}"), format!("Subagent {title}"), i == selected, t)
             .child(mark(k, t, state, if live { t.accent } else if state == "failed" { t.error.alpha(0.75) } else { t.faint }))
             .child(text(title).font(if live { BASE_MED } else { BASE }).color(if live { t.text } else { t.faint }).truncate().grow(1.0).shrink().min_w(0.0))
             .child(text(label).font(META).color(tone).w(72.0))
-            .child(row().w(110.0).justify_end().child(text(child.agent.clone()).font(META).color(agent_tone).truncate().shrink().min_w(0.0)))
+            .child(row().w(140.0).justify_end().child(text(agent_label).font(META).color(agent_tone).truncate().shrink().min_w(0.0)))
             .on_press(move |s: &mut State| { resources::close(s); crate::app::open_session(s, id.clone()); });
         if i == selected { r = r.fill(t.row_selected); }
         list = list.child(r);

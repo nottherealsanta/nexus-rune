@@ -1711,7 +1711,7 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
             }
             col().w_full().px(16.0).py(4.0).child(card)
         }
-        Row::Handoff { key, from, summary, time, origin } => {
+        Row::Handoff { key, from, summary, time, origin, omitted } => {
             let open_key = format!("handoff:{key}");
             let expanded = s.toggled.contains(&open_key);
             let name = origin.as_ref().and_then(|id| s.model.sessions.get(id))
@@ -1743,8 +1743,19 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                     .child(text("Open the original session").font(META).color(t.secondary))
                     .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.open_origin", tx)));
             }
-            card.child(actions)
+            let card = card.child(actions);
+            if let Some(note) = omitted {
+                col().w_full().gap(4.0)
+                    .child(card)
+                    .child(text(note.clone()).font(META).color(t.muted).px(16.0).key("handoff-omitted"))
+            } else {
+                card
+            }
         }
+        Row::Divider { text: label, .. } => row().w_full().px(16.0).py(4.0).gap(10.0).center_y().key("carried-divider")
+            .child(el().grow(1.0).h(1.0).fill(t.border))
+            .child(text(label.clone()).font(META).color(t.muted))
+            .child(el().grow(1.0).h(1.0).fill(t.border)),
         Row::Compacting { text: message, .. } => row().w_full().px(16.0).py(6.0).gap(8.0).center_y().key("compacting-row")
             .child(Spinner::new().size(11.0).color(t.accent).build(k))
             .child(text(message.clone()).font(BASE).color(t.secondary).key("compacting-text")),
@@ -3127,7 +3138,7 @@ fn right_sidebar(s: &State, t: &Tokens) -> El {
 
 fn subagent_details(s: &State, t: &Tokens) -> El {
     let root = s.model.selected();
-    let mut children = s.model.sessions.values().filter(|c| root.is_some_and(|id| c.id != id && s.model.in_tree(&c.id, id))).collect::<Vec<_>>();
+    let mut children = s.model.sessions.values().filter(|c| root.is_some_and(|id| c.id != id && (s.model.in_tree(&c.id, id) || c.carried_to.as_deref() == Some(id)))).collect::<Vec<_>>();
     let status = |c: &crate::model::Session| if s.model.waiting(&c.id) { "waiting" } else if s.model.busy(&c.id) { "working" }
         else if s.model.failed.contains(&c.id) || matches!(c.status.as_str(), "error" | "failed") { "failed" }
         else if c.archived { "archived" } else { "idle" };
@@ -3142,7 +3153,12 @@ fn subagent_details(s: &State, t: &Tokens) -> El {
         let title = if child.title.trim().is_empty() { child.id.clone() } else { child.title.clone() };
         let status = status(child);
         let tone = match status { "working" => t.accent, "waiting" => t.warning, "failed" => t.error, _ => t.muted };
-        let model = if child.model.is_empty() { child.agent.clone() } else { format!("{} · {}", child.agent, child.model) };
+        let mut model_parts = Vec::new();
+        if child.carried_to.as_deref() == root {
+            model_parts.push(crate::commands::ui_text("subagent.carried", &[]));
+        }
+        model_parts.push(if child.model.is_empty() { child.agent.clone() } else { format!("{} · {}", child.agent, child.model) });
+        let model = model_parts.join(" · ");
         let usage = &s.subagent_usage[&id];
         let context = usage["used"].as_u64().map_or_else(|| "Not reported".into(), |used|
             crate::composer_usage::budget(used, usage["window"].as_u64().unwrap_or(0), true));

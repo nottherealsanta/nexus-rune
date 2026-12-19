@@ -140,7 +140,11 @@ pub fn view_tabs(s: &State) -> Vec<&BrowserTab> {
 
 /// The viewed session's child sessions (running and done), oldest first, for the subagents chip and list.
 pub fn view_children(s: &State) -> Vec<&crate::model::Session> {
-    let mut out = s.model.selected().map_or_else(Vec::new, |id| s.model.children_of(id));
+    let mut out: Vec<&crate::model::Session> = s.model.selected().map_or_else(Vec::new, |id| {
+        s.model.sessions.values()
+            .filter(|c| c.parent_id.as_deref() == Some(id) || c.carried_to.as_deref() == Some(id))
+            .collect()
+    });
     out.sort_by_key(|child| !child_active(s, child));
     out
 }

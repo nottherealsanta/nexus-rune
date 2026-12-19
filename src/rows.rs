@@ -79,13 +79,15 @@ pub enum Row<'a> {
     /// A locally sent message Core has not confirmed yet: drawn like a user row, dimmed, with `note`.
     Pending { key: String, text: String, inline: Vec<InlineSegment>, images: Vec<ImagePart>, note: String },
     Notice { key: &'a str, text: &'a str, subagent: Option<SubagentNotice> },
+    /// A divider before the first message carried from the previous session by a handoff.
+    Divider { key: String, text: String },
     Text { key: String, text: &'a str, live: bool },
     Thought(Thought<'a>),
     Activity { key: String, items: Vec<Item<'a>>, running: bool, waiting: bool, live: bool, summary: String, diff: Option<(usize, usize)>, denied: usize },
     /// A sub agent the turn started or messaged (`session`, `message_session`).
     Child { key: String, child: Option<String>, agent: String, title: String, state: ChildState, background: bool, stale: bool, meta: String, outcome: String },
     /// A continued session's first user message: the handoff summary it starts from.
-    Handoff { key: &'a str, from: String, summary: String, time: String, origin: Option<String> },
+    Handoff { key: &'a str, from: String, summary: String, time: String, origin: Option<String>, omitted: Option<String> },
     /// A diagnostic: a turn's error, a recovery, a live provider error.
     Diag { key: String, text: String, tone: Tone },
     Footer { key: String, text: String, copy: String, copy_all: String },
@@ -108,7 +110,8 @@ impl Row<'_> {
         match self {
             Row::User { key, .. } | Row::Notice { key, .. } => key,
             Row::Text { key, .. } | Row::Activity { key, .. } | Row::Footer { key, .. } | Row::Child { key, .. }
-            | Row::Diag { key, .. } | Row::Older { key, .. } | Row::Compacting { key, .. } | Row::Pending { key, .. } => key,
+            | Row::Diag { key, .. } | Row::Older { key, .. } | Row::Compacting { key, .. } | Row::Pending { key, .. }
+            | Row::Divider { key, .. } => key,
             Row::Handoff { key, .. } => key,
             Row::Thought(t) => &t.key,
         }
@@ -479,6 +482,27 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
                 flat.push(Row::Diag { key: format!("ev-{}", d.id), text: d.text.clone(), tone: Tone::Info });
             }
         }
+        if msg.origin.as_deref() == Some("handoff_tail") {
+            if let Some(n) = msg.notices.iter().find(|n| {
+                n["kind"] == "handoff_tail"
+                    && n["omitted"].as_str().map_or(true, str::is_empty)
+                    && n["from"].as_str().is_some_and(|f| !f.is_empty())
+            }) {
+                let from = n["from"].as_str().unwrap_or("").to_owned();
+                let text = if n["partial"].as_bool() == Some(true) {
+                    crate::commands::ui_text("handoff.tail.steps", &[
+                        ("from", from),
+                        ("steps", n["steps"].as_u64().unwrap_or(0).to_string()),
+                    ])
+                } else {
+                    crate::commands::ui_text("handoff.tail", &[
+                        ("from", from),
+                        ("turns", n["turns"].as_u64().unwrap_or(0).to_string()),
+                    ])
+                };
+                flat.push(Row::Divider { key: format!("carried:{}", msg.id), text });
+            }
+        }
         match msg.role.as_str() {
             "user" => {
                 let (text, inline) = user_parts(msg);
@@ -487,7 +511,13 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
                     let (from, summary) = handoff_parts(&text);
                     let time = fmt::clock_with(msg.created, time_format);
                     let origin = model.sessions.get(sid).and_then(|s| s.continued_from.clone());
-                    flat.push(Row::Handoff { key: &msg.id, from, summary, time, origin });
+                    let omitted = msg.notices.iter()
+                        .find(|n| n["kind"] == "handoff_tail" && n["omitted"] == "oversized")
+                        .map(|n| crate::commands::ui_text("handoff.omitted", &[
+                            ("tokens", n["tokens"].as_u64().unwrap_or(0).to_string()),
+                            ("limit", n["limit"].as_u64().unwrap_or(0).to_string()),
+                        ]));
+                    flat.push(Row::Handoff { key: &msg.id, from, summary, time, origin, omitted });
                 } else if is_notice(&text) {
                     if !hide {
                         if let Some(Part::Text { text, .. }) = msg.parts.iter().find(|p| matches!(p, Part::Text { .. })) {
@@ -503,7 +533,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
                     if steer && hide { continue; }
                     let mut meta: Vec<String> = Vec::new();
                     if let Some(d) = msg.delivery.as_deref().filter(|d| *d == "steer" || *d == "queued") { meta.push(d.to_owned()); }
-                    if let Some(o) = msg.origin.as_deref().filter(|o| *o != "user") { meta.push(format!("via {}", capitalise(o))); }
+                    if let Some(o) = msg.origin.as_deref().filter(|o| *o != "user" && *o != "handoff_tail") { meta.push(format!("via {}", capitalise(o))); }
                     meta.push(format!("#{}", n + 1));
                     let c = fmt::clock_with(msg.created, time_format);
                     if !c.is_empty() { meta.push(c); }
@@ -1005,7 +1035,7 @@ mod tests {
             Row::Footer { .. } => "footer", Row::Thought(_) => "thought", Row::Notice { .. } => "notice",
             Row::Child { .. } => "child", Row::Diag { .. } => "diag", Row::Older { .. } => "older",
             Row::Handoff { .. } => "handoff", Row::Compacting { .. } => "compacting",
-            Row::Pending { .. } => "pending",
+            Row::Pending { .. } => "pending", Row::Divider { .. } => "divider",
         }).collect();
         // Folding the turn leaves only its band, with the turn's summary.
         let folded: HashSet<String> = ["turn:0".to_owned()].into();
@@ -1052,6 +1082,28 @@ mod tests {
         assert_eq!(from, "ses_parent_1");
         assert!(summary.starts_with("# Summary"), "{summary}");
         assert!(rows.iter().any(|r| matches!(r, Row::Footer { .. })));
+    }
+
+    #[test]
+    fn a_handoff_tail_draws_the_divider_and_oversized_note() {
+        let m = model_with(json!([
+            {"id": "h1", "seq": 1, "role": "user", "delivery": "handoff", "created": 100.0,
+             "notices": [{"kind": "handoff_tail", "from": "ses_old", "turns": 0, "omitted": "oversized", "tokens": 30000, "limit": 20000}],
+             "parts": [{"type": "text", "text": "[Handoff from session ses_old] # Summary\n\nDid the work."}]},
+            {"id": "h2", "seq": 2, "role": "assistant", "origin": "handoff_tail", "created": 101.0,
+             "notices": [{"kind": "handoff_tail", "from": "ses_old", "turns": 1, "steps": 7, "partial": true}],
+             "parts": [{"type": "text", "text": "old reply"}]},
+            {"id": "h3", "seq": 3, "role": "user", "origin": "handoff_tail", "created": 102.0,
+             "parts": [{"type": "text", "text": "old prompt"}]}
+        ]), false);
+        let v = m.view.as_ref().unwrap();
+        let rows = build(&m, v, &|r: &str| r.to_owned(), &HashSet::new(), "24h");
+        let Row::Handoff { omitted, .. } = rows.iter().find(|r| matches!(r, Row::Handoff { .. })).unwrap() else { panic!() };
+        assert_eq!(omitted.as_deref(), Some("Recent turns not carried (too large: 30000 of 20000 tokens)"));
+        let dividers: Vec<&str> = rows.iter().filter_map(|r| match r { Row::Divider { text, .. } => Some(text.as_str()), _ => None }).collect();
+        assert_eq!(dividers, ["Carried from ses_old (last 7 steps)"]);
+        let Row::User { meta, .. } = rows.iter().find(|r| matches!(r, Row::User { key, .. } if *key == "h3")).unwrap() else { panic!() };
+        assert!(!meta.contains("Handoff_tail"), "{meta}");
     }
 
     #[test]

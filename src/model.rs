@@ -76,6 +76,8 @@ pub struct Session {
     /// The session whose handoff summary this one starts from, and the one it was continued into.
     pub continued_from: Option<String>,
     pub continued_to: Option<String>,
+    /// The continuation session this child was carried into across a handoff.
+    pub carried_to: Option<String>,
     /// A handoff summary is being written: the session takes no new messages until the new one opens.
     pub handing_off: bool,
 }
@@ -405,6 +407,7 @@ pub fn session_of(v: &Value) -> Session {
         continued_from: opt(v, "continued_from"),
         handing_off: v.get("handing_off").and_then(Value::as_bool).unwrap_or(false),
         continued_to: opt(v, "continued_to"),
+        carried_to: opt(v, "carried_to"),
     }
 }
 
