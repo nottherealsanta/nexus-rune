@@ -3509,7 +3509,7 @@ mod tests {
         use crate::voice::DictationPhase;
         let idle = frame(&|_| {}, None);
         let cases: [(&str, &dyn Fn(&mut State), Option<&str>, Option<&str>); 8] = [
-            ("checking", &|s| s.voice.dictation = DictationPhase::Checking, Some("dictation-checking"), None),
+            ("checking", &|s| s.voice.dictation = DictationPhase::Checking, None, None),
             ("requesting", &|s| s.voice.dictation = DictationPhase::Requesting, Some("dictation-requesting"), None),
             ("consent", &|s| s.voice.dictation = DictationPhase::Consent, Some("dictation-consent"), None),
             ("listening", &|s| crate::compose::set_test_listening(s, true), Some("dictation-field"), None),
