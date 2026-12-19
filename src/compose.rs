@@ -1653,6 +1653,20 @@ fn is_image_marker(text: &str) -> bool {
 
 /// Put removed pending input back in the draft: its text above the draft on a new line, its images
 /// attached, its collapsed pastes as markers (NSH's `restorePendingParts`).
+/// Load a message fork's `draft.compose` (`text`, `pastes`, `images`) into the empty composer, unsent.
+pub fn load_fork_draft(s: &mut State, compose: &Value) {
+    s.draft.replace_text(compose["text"].as_str().unwrap_or_default().to_owned());
+    s.pastes = compose["pastes"].as_array().map(|list| list.iter().filter_map(|p| Some(Paste {
+        marker: p["marker"].as_str()?.to_owned(), text: p["text"].as_str()?.to_owned() })).collect()).unwrap_or_default();
+    s.images = compose["images"].as_array().map(|list| list.iter().enumerate().filter_map(|(n, p)| Some(Image {
+        id: format!("restored-{n}"),
+        name: p["name"].as_str().filter(|n| !n.is_empty()).map_or_else(|| image_name(n), str::to_owned),
+        data_url: p["data_url"].as_str().filter(|d| !d.is_empty())?.to_owned(),
+        preview: None,
+    })).collect()).unwrap_or_default();
+    s.model.bump();
+}
+
 pub fn restore_pending_parts(s: &mut State, parts: &[Value]) {
     let mut texts: Vec<String> = Vec::new();
     let mut images: Vec<Image> = Vec::new();

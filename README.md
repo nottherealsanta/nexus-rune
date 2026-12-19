@@ -82,6 +82,13 @@ the right sidebar, with an occupancy grid, a cache bar, an estimated breakdown s
 tool calls and results, and tool definitions, and session details.
 The sidebar labels estimates once per section, without `~` on the figures.
 Use the copy icon beside the session ID to copy it.
+
+**Fork from a message.** A user message has a **Fork** control beside **Copy** (Rune: the branch icon beside the copy icon on the hovered or
+focused row, the row menu, and key `f` on a focused user message, `message.fork`). It asks first (`Fork from this message`: the source
+message, the destination a new session, parent unchanged, draft unsent), and Cancel sends nothing. Confirm posts once to
+`POST /api/session/{id}/fork` with one `Idempotency-Key` that a retry after a failure reuses, then opens the new idle
+session with the message's text, collapsed pastes and images in its composer. Nothing runs. Not a Git snapshot and not
+the read-only agent fork. Unavailable while the session is busy.
 The **Subagents** tab shows the viewed session’s descendants, their status,
 agent and model, last measured context, retained tool-call count, and estimated cost. Choose a row to
 open that session. The composer’s subagent count and `/subagents`

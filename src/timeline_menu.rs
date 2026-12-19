@@ -29,11 +29,17 @@ pub struct Focus {
     pub tool_input: String,
     pub tool_output: String,
     pub fold: Option<String>,
+    /// The session and message a user row can fork from (`message.fork`).
+    pub fork: Option<(String, String)>,
 }
 
 impl Focus {
     pub fn user(copy: String, fold: String) -> Focus {
         Focus { kind: FocusKind::UserMessage, copy, fold: Some(fold), ..Focus::default() }
+    }
+    pub fn with_fork(mut self, session: &str, message: &str) -> Focus {
+        self.fork = Some((session.to_owned(), message.to_owned()));
+        self
     }
     pub fn assistant(copy: String) -> Focus {
         Focus { kind: FocusKind::AssistantBlock, copy, ..Focus::default() }
@@ -52,7 +58,7 @@ pub enum Action {
     CopyAll(String),
     Fold(String),
     OpenSession(String),
-    ForkMessage { session: String, message: String },
+    ForkMessage { session: String, message: String, preview: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,8 +107,8 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
                         s.ui_version += 1;
                     }
                     Action::OpenSession(id) => app::open_session(s, id.clone()),
-                    Action::ForkMessage { session, message } => {
-                        crate::commands::ask_fork_message(s, session.clone(), message.clone());
+                    Action::ForkMessage { session, message, preview } => {
+                        crate::commands::ask_fork_message(s, session.clone(), message.clone(), preview.clone());
                     }
                 }
             }));

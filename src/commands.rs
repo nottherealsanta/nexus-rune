@@ -282,7 +282,7 @@ const IMPLEMENTED: &[&str] = &[
     "waiting.allow_once", "waiting.allow_session", "waiting.deny", "waiting.deny_note",
     "waiting.submit_answers", "waiting.next", "waiting.prev", "waiting.scroll_up", "waiting.scroll_down",
     "waiting.focus", "waiting.options", "tool.expand_toggle", "tool.raw_toggle", "tool.show_all_output", "turn.fold_toggle",
-    "turn.go_to", "terminal.focus_list", "terminal.find",
+    "message.fork", "turn.go_to", "terminal.focus_list", "terminal.find",
 ];
 
 pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
@@ -577,6 +577,12 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             let text = copy_for(&focus, id);
             if text.trim().is_empty() { s.notice = Some("Nothing to copy here".into()); }
             else { tx.copy(text); }
+        }
+        "message.fork" => {
+            if let Some((session, message)) = s.row_focus.as_ref().and_then(|f| f.fork.clone()) {
+                let preview = s.row_focus.as_ref().map(|f| crate::fmt::first_line(&f.copy).chars().take(80).collect::<String>()).unwrap_or_default();
+                ask_fork_message(s, session, message, preview);
+            }
         }
         "overlay.close" => {
             if s.btw.is_some() { crate::btw::close(s); }
@@ -1034,14 +1040,16 @@ pub fn ask_resume(s: &mut State, run: ConfirmRun, tx: &mut Tx) {
 }
 
 /// Confirm a message fork and retain one idempotency key across any retry.
-pub fn ask_fork_message(s: &mut State, session: String, message_id: String) {
+pub fn ask_fork_message(s: &mut State, session: String, message_id: String, preview: String) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_FORK: AtomicU64 = AtomicU64::new(1);
     let key = format!("rune-fork-{}-{}", (crate::fmt::now() * 1000.0) as u64, NEXT_FORK.fetch_add(1, Ordering::Relaxed));
+    let title = s.model.sessions.get(&session).map(|x| x.title.clone()).unwrap_or_default();
     s.confirm = Some(Confirm::new(
-        "Fork from this message",
-        "Create an idle session with the settled context before this message, then open the message as an unsent draft?",
-        "Fork",
+        ui_text("fork.confirm.title", &[]),
+        format!("{}\n{}\n{}", ui_text("fork.confirm.source", &[("message", format!("“{preview}”"))]),
+            ui_text("fork.confirm.destination", &[("title", title)]), ui_text("fork.confirm.draft", &[])),
+        ui_text("fork.confirm.action", &[]),
         ConfirmRun::ForkMessage { session, message_id, key },
     ));
 }
@@ -1275,11 +1283,11 @@ fn commit_confirm(s: &mut State, tx: &mut Tx) {
                 Box::new(move |s: &mut State, result, tx| match result {
                     Ok(response) => {
                         let child = response["session"]["id"].as_str().map(str::to_owned);
-                        let draft = response["draft"]["parts"].as_array();
-                        match (child, draft) {
-                            (Some(child), Some(parts)) => {
+                        let compose = response["draft"]["compose"].is_object().then(|| response["draft"]["compose"].clone());
+                        match (child, compose) {
+                            (Some(child), Some(compose)) => {
                                 app::open_session(s, child);
-                                crate::compose::restore_pending_parts(s, parts);
+                                crate::compose::load_fork_draft(s, &compose);
                                 s.draft.set_caret(s.draft.text.len());
                                 s.resync.store(true, std::sync::atomic::Ordering::SeqCst);
                                 confirm_done(s, token, Ok(()));
@@ -1315,6 +1323,60 @@ mod tests {
         assert!(!when_ok(&terms(&["has_project", "session.busy"]), has));
         assert!(when_ok(&terms(&["has_project", "!session.busy"]), has));
         assert!(!when_ok(&terms(&["!has_project"]), has));
+    }
+
+    fn fork_state() -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply_snapshot(&json!({"projects":[{"id":"a","path":"/tmp/a"}],"sessions":[{"id":"s1","project_id":"a","directory":"/tmp/a","title":"Parent"}]}));
+        s.model.select(Some("s1".into()));
+        s.row_focus = Some(crate::timeline_menu::Focus::user("revise this\nmore".into(), "turn:0".into()).with_fork("s1", "m3"));
+        s
+    }
+
+    #[test]
+    fn the_fork_key_asks_first_and_cancel_sends_nothing() {
+        let mut s = fork_state();
+        let c = by_id("message.fork").expect("manifest command");
+        assert!(c.key.iter().any(|k| k == "f") && c.context == "turn");
+        assert!(availability(&s, c).is_ok());
+        let mut tx = Tx::default();
+        use rune::{Key, KeyEvent, Mods};
+        let f = KeyEvent { key: Key::Text("f".into()), mods: Mods::default() };
+        let space = KeyEvent { key: Key::Text(" ".into()), mods: Mods::default() };
+        assert_eq!(binding_for("turn", &f).map(|c| c.id.as_str()), Some("message.fork"));
+        assert_eq!(binding_for("turn", &space).map(|c| c.id.as_str()), Some("turn.fold_toggle"));
+        assert!(binding_for("timeline", &f).is_none(), "f is not bound in the timeline context");
+        assert!(dispatch_context_key(&mut s, "turn", &f, &mut tx));
+        let confirm = s.confirm.take().expect("confirmation open");
+        assert_eq!(confirm.title, "Fork from this message");
+        assert!(confirm.body.contains("Message: “revise this”") && confirm.body.contains("a new session") && confirm.body.contains("“Parent” stays unchanged"));
+        assert!(matches!(&confirm.run, ConfirmRun::ForkMessage { session, message_id, .. } if session == "s1" && message_id == "m3"));
+        assert!(!confirm.busy, "nothing was requested before Confirm");
+    }
+
+    #[test]
+    fn a_fork_retry_reuses_its_idempotency_key() {
+        let mut s = fork_state();
+        ask_fork_message(&mut s, "s1".into(), "m3".into(), "x".into());
+        let token = s.confirm.as_ref().unwrap().token;
+        let key = |s: &State| match &s.confirm.as_ref().unwrap().run { ConfirmRun::ForkMessage { key, .. } => key.clone(), _ => unreachable!() };
+        let first = key(&s);
+        confirm_done(&mut s, token, Err("Core unreachable".into()));
+        assert_eq!(s.confirm.as_ref().unwrap().error.as_deref(), Some("Core unreachable"));
+        assert_eq!(key(&s), first, "the dialog, and so its key, stays for the retry");
+        ask_fork_message(&mut s, "s1".into(), "m3".into(), "x".into());
+        assert_ne!(key(&s), first, "a new confirmation is a new action");
+    }
+
+    #[test]
+    fn the_fork_draft_loads_text_pastes_and_images_without_sending() {
+        let mut s = fork_state();
+        crate::compose::load_fork_draft(&mut s, &json!({"text":"look [Pasted ~4 tokens]","pastes":[{"marker":"[Pasted ~4 tokens]","text":"full body"}],
+            "images":[{"name":"shot.png","data_url":"data:image/png;base64,AA=="}]}));
+        assert_eq!(s.draft.text, "look [Pasted ~4 tokens]");
+        assert_eq!((s.pastes.len(), s.pastes[0].text.as_str()), (1, "full body"));
+        assert_eq!((s.images.len(), s.images[0].name.as_str()), (1, "shot.png"));
     }
 
     #[test]
