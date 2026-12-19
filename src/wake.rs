@@ -10,6 +10,11 @@ use crate::{fmt, recorder};
 
 pub const AVAILABLE: bool = cfg!(all(target_os = "macos", not(target_arch = "wasm32")));
 
+/// Append one `[wake]` line to the persistent rune-audio log (all platforms log only where audio exists).
+pub(crate) fn wake_log(line: impl AsRef<str>) {
+    crate::manager_live::log_wake(line.as_ref());
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phrase {
     Nexus,
@@ -628,10 +633,13 @@ fn report_detection(s: &mut State, token: &str, phrase: Phrase, score: f32, at: 
         "/api/wake",
         Some(body),
         move |_: &mut State, r, _| {
-            if let Err(e) = r {
-                eprintln!(
-                    "wake detection report failed phrase={key} score={score:.4} at={at:.3}: {e}"
-                );
+            match r {
+                Ok(_) => wake_log(format!(
+                    "POST /api/wake ok phrase={key} score={score:.4} at={at:.3}"
+                )),
+                Err(e) => wake_log(format!(
+                    "POST /api/wake failed phrase={key} score={score:.4} at={at:.3} error={e}"
+                )),
             }
         },
     );
@@ -650,9 +658,25 @@ pub fn on_detected(
         .lease
         .as_ref()
         .is_some_and(|l| l.generation == generation && l.token == token);
-    if !valid || paused(s) {
+    if !valid {
+        wake_log(format!(
+            "detection rejected reason=stale_lease gen={generation} phrase={} score={score:.4}",
+            phrase.key()
+        ));
         return;
     }
+    if paused(s) {
+        wake_log(format!(
+            "detection rejected reason=paused({}) gen={generation} phrase={} score={score:.4}",
+            pause_reason(s),
+            phrase.key(),
+        ));
+        return;
+    }
+    wake_log(format!(
+        "detection accepted gen={generation} phrase={} score={score:.4} at={at:.3} -> report + wake_start",
+        phrase.key()
+    ));
     handle_detection(
         s,
         &token,
@@ -708,7 +732,25 @@ fn local_busy(s: &State) -> bool {
         || s.voice.busy
         || s.recorder.phase.active()
         || s.manager_ui.live
+        || s.manager_ui.busy
+        || s.manager_ui.voice_connecting
         || s.phone.manager.live
+}
+
+fn pause_reason(s: &State) -> &'static str {
+    if s.wake.playing {
+        "remote_playback"
+    } else if s.voice.speaking {
+        "local_speech"
+    } else if s.voice.recording.is_some() || s.voice.dictation != crate::voice::DictationPhase::Idle || s.voice.busy {
+        "voice_busy"
+    } else if s.recorder.phase.active() {
+        "recorder"
+    } else if s.manager_ui.live || s.manager_ui.busy || s.manager_ui.voice_connecting || s.phone.manager.live {
+        "manager_call"
+    } else {
+        "unknown"
+    }
 }
 
 pub fn should_pause(remote_playing: bool, local_speaking: bool, busy: bool) -> bool {
@@ -750,6 +792,9 @@ pub(crate) fn on_listener_event(
             kind,
             message,
         } => {
+            wake_log(format!(
+                "listener event failed gen={generation} kind={kind:?} error={message}"
+            ));
             if s.wake
                 .lease
                 .as_ref()

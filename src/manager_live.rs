@@ -116,6 +116,12 @@ pub fn set_muted(muted: bool) { platform::set_muted(muted); }
 pub fn interrupt() { platform::interrupt(); }
 pub fn levels() -> (f32, f32) { platform::levels() }
 
+/// Append one `[wake]` diagnostic line to the same persistent log as `[manager-audio]`.
+pub(crate) fn log_wake(line: &str) {
+    if cfg!(test) { return; }
+    platform::log_wake(line);
+}
+
 /// Core's text control frame: the model interrupted, so queued playback is dropped.
 pub fn text_clears_output(text: &str) -> bool { text.trim() == "clear" }
 
@@ -586,6 +592,14 @@ mod platform {
         }
     }
 
+    /// Writes one `[wake]` line, flushed, to `$NEXUS10_HOME/logs/rune-audio.log`.
+    pub(crate) fn log_wake(line: &str) {
+        let full = if line.starts_with("[wake]") { line.to_owned() } else { format!("[wake] {line}") };
+        eprintln!("{full}");
+        let mut log = AudioLog::open();
+        log.write_line(&full, true);
+    }
+
     fn iso_timestamp(now: SystemTime) -> String {
         let since = now.duration_since(UNIX_EPOCH).unwrap_or_default();
         let secs = since.as_secs();
@@ -630,6 +644,12 @@ mod platform {
         gated_frames: u64,
         barge_opens: u64,
         local_cancels: u64,
+        mic_chunks: u64,
+        mic_samples: u64,
+        sent_chunks: u64,
+        first_mic: bool,
+        first_sent: bool,
+        first_packet: bool,
         last_error: Option<String>,
         last_log: Instant,
     }
@@ -639,7 +659,36 @@ mod platform {
             CallStats {
                 packets: 0, bytes: 0, samples: 0, accepted_frames: 0, pushes: 0,
                 push_errors: 0, flush_errors: 0, gated_frames: 0, barge_opens: 0, local_cancels: 0,
+                mic_chunks: 0, mic_samples: 0, sent_chunks: 0,
+                first_mic: false, first_sent: false, first_packet: false,
                 last_error: None, last_log: now,
+            }
+        }
+
+        fn note_mic(&mut self, samples: usize, log: &mut AudioLog, started: Instant, kind: &str) {
+            self.mic_chunks += 1;
+            self.mic_samples += samples as u64;
+            if !self.first_mic {
+                self.first_mic = true;
+                emit(log, &format!("[manager-audio] first mic {kind} t={:.3}s samples={samples}",
+                    started.elapsed().as_secs_f32()), true);
+            }
+        }
+
+        fn note_sent(&mut self, bytes: usize, log: &mut AudioLog, started: Instant) {
+            self.sent_chunks += 1;
+            if !self.first_sent {
+                self.first_sent = true;
+                emit(log, &format!("[manager-audio] first audio packet sent t={:.3}s bytes={bytes}",
+                    started.elapsed().as_secs_f32()), true);
+            }
+        }
+
+        fn note_packet(&mut self, bytes: usize, log: &mut AudioLog, started: Instant) {
+            if !self.first_packet {
+                self.first_packet = true;
+                emit(log, &format!("[manager-audio] first server packet t={:.3}s bytes={bytes}",
+                    started.elapsed().as_secs_f32()), true);
             }
         }
 
@@ -677,11 +726,12 @@ mod platform {
         emit(
             log,
             &format!(
-                "[manager-audio] call end t={:.1}s packets={} bytes={} samples={} accepted_frames={} pushes={} push_errors={} flush_errors={} gated_frames={} barge_opens={} local_cancels={} last_error={}",
+                "[manager-audio] call end t={:.1}s packets={} bytes={} samples={} accepted_frames={} pushes={} push_errors={} flush_errors={} gated_frames={} barge_opens={} local_cancels={} mic_chunks={} mic_samples={} sent_chunks={} last_error={}",
                 started.elapsed().as_secs_f32(),
                 stats.packets, stats.bytes, stats.samples, stats.accepted_frames,
                 stats.pushes, stats.push_errors, stats.flush_errors,
                 stats.gated_frames, stats.barge_opens, stats.local_cancels,
+                stats.mic_chunks, stats.mic_samples, stats.sent_chunks,
                 stats.last_error.as_deref().unwrap_or("-"),
             ),
             true,
@@ -778,6 +828,7 @@ mod platform {
                 if ws.send(Message::text(if muted { "mute" } else { "unmute" })).is_err() { break; }
             }
             while let Ok(chunk) = mic_rx.try_recv() {
+                stats.note_mic(chunk.len(), &mut log, started, "chunk");
                 let mono = downsample.push(&chunk);
                 shared.levels.set_mic(&mono);
                 if !muted {
@@ -810,7 +861,9 @@ mod platform {
                             let h = handle.clone();
                             h.update(|s: &mut crate::app::State, _: &mut rune::Tx| crate::manager::cancel_turn(s));
                         }
+                        let bytes = frame.len();
                         if ws.send(Message::binary(frame)).is_err() { break; }
+                        stats.note_sent(bytes, &mut log, started);
                     }
                 }
             }
@@ -822,6 +875,7 @@ mod platform {
             loop {
                 match ws.read() {
                     Ok(Message::Binary(bytes)) => {
+                        stats.note_packet(bytes.len(), &mut log, started);
                         stats.packets += 1;
                         stats.bytes += bytes.len() as u64;
                         let samples = from_pcm16(&bytes);
@@ -975,13 +1029,14 @@ mod platform {
                 emit(
                     &mut log,
                     &format!(
-                        "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} free={}/{} state={:?} accepted_frames={} occupancy={} consumed_frames={} pushes={} push_errors={} flush_errors={} gated_frames={} barge_opens={} last_error={}",
+                        "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} free={}/{} state={:?} accepted_frames={} occupancy={} consumed_frames={} pushes={} push_errors={} flush_errors={} gated_frames={} barge_opens={} mic_chunks={} mic_samples={} sent_chunks={} last_error={}",
                         now.saturating_duration_since(started).as_secs_f32(),
                         stats.packets, stats.bytes, stats.samples, speech.len(),
                         free, capacity, out.state(),
                         stats.accepted_frames, occupancy, consumed,
                         stats.pushes, stats.push_errors, stats.flush_errors,
                         stats.gated_frames, stats.barge_opens,
+                        stats.mic_chunks, stats.mic_samples, stats.sent_chunks,
                         stats.last_error.as_deref().unwrap_or("-"),
                     ),
                     true,
@@ -1044,6 +1099,7 @@ mod platform {
                 if ws.send(Message::text(if muted { "mute" } else { "unmute" })).is_err() { break; }
             }
             while let Ok(frame) = frames.try_recv() {
+                stats.note_mic(frame.len(), &mut log, started, "frame");
                 shared.levels.set_mic(&frame);
                 if !muted {
                     let audible = engine.reply_playing() || !speech.is_empty();
@@ -1070,7 +1126,9 @@ mod platform {
                         h.update(|s: &mut crate::app::State, _: &mut rune::Tx| crate::manager::cancel_turn(s));
                     }
                     let pcm = to_pcm16(&frame);
+                    let bytes = pcm.len();
                     if ws.send(Message::binary(pcm)).is_err() { break; }
+                    stats.note_sent(bytes, &mut log, started);
                 }
             }
             if shared.flush.swap(false, Ordering::SeqCst) {
@@ -1085,6 +1143,7 @@ mod platform {
             loop {
                 match ws.read() {
                     Ok(Message::Binary(bytes)) => {
+                        stats.note_packet(bytes.len(), &mut log, started);
                         stats.packets += 1;
                         stats.bytes += bytes.len() as u64;
                         let samples = from_pcm16(&bytes);
@@ -1121,11 +1180,11 @@ mod platform {
                 emit(
                     &mut log,
                     &format!(
-                        "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} accepted_frames={} pushes={} push_errors={} gated_frames={} last_error={}",
+                        "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} accepted_frames={} pushes={} push_errors={} gated_frames={} mic_chunks={} mic_samples={} sent_chunks={} last_error={}",
                         now.saturating_duration_since(started).as_secs_f32(),
                         stats.packets, stats.bytes, stats.samples, speech.len(),
                         stats.accepted_frames, stats.pushes, stats.push_errors,
-                        stats.gated_frames,
+                        stats.gated_frames, stats.mic_chunks, stats.mic_samples, stats.sent_chunks,
                         stats.last_error.as_deref().unwrap_or("-"),
                     ),
                     true,
@@ -1239,6 +1298,8 @@ mod platform {
     pub fn levels() -> (f32, f32) {
         LIVE.with(|l| l.borrow().as_ref().map(|c| (c.levels.mic(), c.levels.speech())).unwrap_or((0.0, 0.0)))
     }
+
+    pub(crate) fn log_wake(_line: &str) {}
 
     pub fn start(handle: rune::AppHandle<crate::app::State>, url: String, shared: Shared) {
         wasm_bindgen_futures::spawn_local(async move {
@@ -1387,6 +1448,7 @@ mod platform {
     pub fn set_muted(_: bool) {}
     pub fn interrupt() {}
     pub fn levels() -> (f32, f32) { (0.0, 0.0) }
+    pub(crate) fn log_wake(_line: &str) {}
     pub fn start(handle: rune::AppHandle<crate::app::State>, _url: String, _shared: Shared) {
         handle.update(|s: &mut crate::app::State, _: &mut rune::Tx| crate::manager::live_lost(s, "Manager call audio is not available on iOS yet.".into()));
     }

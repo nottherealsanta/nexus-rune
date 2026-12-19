@@ -3,7 +3,7 @@
 //! audio callback only resamples and queues; the detector loads and runs on the worker thread.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,6 +11,16 @@ use crate::mic::{self, MicGuard, MicOwner};
 use crate::wake::{DetectorSettings, Phrase};
 
 const QUEUE_CHUNKS: usize = 32;
+const NEAR_MISS_SCORE: f32 = 0.3;
+const DIAGNOSTIC_WINDOW: Duration = Duration::from_secs(5);
+
+fn wake_log(line: &str) {
+    crate::manager_live::log_wake(&format!("[wake] {line}"));
+}
+
+fn token_prefix(token: &str) -> &str {
+    &token[..token.len().min(6)]
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureKind {
@@ -97,8 +107,17 @@ impl Listener {
         on_event: EventFn,
     ) -> Self {
         let control = Arc::new(ListenerControl::new(settings, paused));
+        let current = control.settings();
+        wake_log(&format!(
+            "listener start gen={generation} token={}.. paused={paused} nexus={} hey_nexus={} sensitivity={}",
+            token_prefix(&token),
+            current.nexus,
+            current.hey_nexus,
+            current.sensitivity,
+        ));
         if std::env::var_os("NEXUS_RUNE_WAKE_TEST").is_some() {
             // Headless UI/smoke runs: keep the lease state and header real without touching the device.
+            wake_log(&format!("listener stub gen={generation}: NEXUS_RUNE_WAKE_TEST uses SilentDetector/SilentSource"));
             return spawn(
                 control,
                 generation,
@@ -118,11 +137,24 @@ impl Listener {
                 enabled_hey_nexus: settings.hey_nexus,
                 ..Default::default()
             };
-            let detector = nexus_wake::Detector::embedded(options).map_err(|e| e.to_string())?;
-            eprintln!(
-                "wake detector loaded in {:.2}s",
-                started.elapsed().as_secs_f64()
-            );
+            wake_log(&format!(
+                "detector load start enabled_nexus={} enabled_hey_nexus={} sensitivity={}",
+                settings.nexus, settings.hey_nexus, settings.sensitivity
+            ));
+            let detector = match nexus_wake::Detector::embedded(options) {
+                Ok(detector) => detector,
+                Err(e) => {
+                    wake_log(&format!(
+                        "detector load failed load_ms={:.1} error={e}",
+                        started.elapsed().as_secs_f64() * 1000.0
+                    ));
+                    return Err(e.to_string());
+                }
+            };
+            wake_log(&format!(
+                "detector loaded load_ms={:.1}",
+                started.elapsed().as_secs_f64() * 1000.0
+            ));
             Ok(Box::new(CoreMlDetector(detector)) as Box<dyn DetectorBackend>)
         });
         spawn(
@@ -219,6 +251,7 @@ fn run_listener(
     let mut detector = match detector_factory(&initial) {
         Ok(detector) => detector,
         Err(message) => {
+            wake_log(&format!("listener failed gen={generation} kind=wake error={message}"));
             on_event(ListenerEvent::Failed {
                 generation,
                 kind: FailureKind::Wake,
@@ -229,50 +262,80 @@ fn run_listener(
     };
     apply_settings(&mut *detector, &initial);
     let mut applied = initial;
+    let mut paused_logged = false;
     while !control.stopped() {
+        if control.is_paused() {
+            if !paused_logged {
+                paused_logged = true;
+                wake_log(&format!("listener paused gen={generation} (not holding mic)"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        if paused_logged {
+            paused_logged = false;
+            wake_log(&format!("listener resumed gen={generation}"));
+        }
         let Some(guard) = acquire_wake(&control) else {
+            wake_log(&format!("listener stop gen={generation}: microphone wait ended"));
             return;
         };
+        wake_log(&format!("mic acquired gen={generation}"));
         let preempted = Arc::new(AtomicBool::new(false));
         let flag = preempted.clone();
         if !guard.set_stop_callback(move || flag.store(true, Ordering::SeqCst)) {
+            wake_log(&format!("mic guard stale gen={generation}; reacquiring"));
             drop(guard);
             continue;
         }
         if preempted.load(Ordering::SeqCst) {
+            wake_log(&format!("mic preempted before stream open gen={generation}"));
             drop(guard);
             continue;
         }
         let queue = Arc::new(FrameQueue::new(QUEUE_CHUNKS));
+        let rate = source.sample_rate();
+        let meters = Arc::new(Mutex::new(CaptureMeters::new(rate)));
         let callback = {
             let queue = queue.clone();
             let control = control.clone();
-            let rate = source.sample_rate();
-            let resampler =
-                Mutex::new(crate::recorder::Resampler::new(rate, 1).expect("valid source rate"));
+            let meters = meters.clone();
             move |chunk: &[f32]| {
                 if control.stopped() || control.is_paused() {
                     return;
                 }
-                let Ok(mut resampler) = resampler.lock() else {
+                let Ok(mut meters) = meters.lock() else {
                     return;
                 };
-                let Ok(resampled) = resampler.push(chunk) else {
+                meters.chunks += 1;
+                meters.in_samples += chunk.len() as u64;
+                let Ok(resampled) = meters.resampler.push(chunk) else {
                     return;
                 };
                 if resampled.is_empty() {
                     return;
                 }
-                let pcm: Vec<i16> = resampled
-                    .into_iter()
-                    .map(|s| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
-                    .collect();
+                let mut pcm = Vec::with_capacity(resampled.len());
+                for s in resampled {
+                    let c = s.clamp(-1.0, 1.0);
+                    if (s - c).abs() > 0.0 {
+                        meters.clipped += 1;
+                    }
+                    meters.peak = meters.peak.max(c.abs());
+                    meters.sum_sq += f64::from(c) * f64::from(c);
+                    pcm.push((c * i16::MAX as f32) as i16);
+                }
+                meters.out_samples += pcm.len() as u64;
                 queue.push(pcm);
             }
         };
         let stream = match source.open(Box::new(callback)) {
-            Ok(stream) => stream,
+            Ok(stream) => {
+                wake_log(&format!("input stream open gen={generation} sample_rate={rate}"));
+                stream
+            }
             Err(message) => {
+                wake_log(&format!("input stream open failed gen={generation} error={message}"));
                 drop(guard);
                 on_event(ListenerEvent::Failed {
                     generation,
@@ -283,9 +346,11 @@ fn run_listener(
             }
         };
         detector.reset();
-        let mut need_reset = false;
-        let mut was_paused = false;
+        let mut paused_break = false;
         let mut failed = false;
+        let mut window_start = std::time::Instant::now();
+        let mut window_max = [0.0f32; 2];
+        let mut window_feeds = 0u32;
         loop {
             if control.stopped() || preempted.load(Ordering::SeqCst) {
                 break;
@@ -296,32 +361,56 @@ fn run_listener(
                 applied = now;
             }
             if control.is_paused() {
-                if !was_paused {
-                    need_reset = true;
-                }
-                was_paused = true;
-                queue.clear();
-                std::thread::sleep(Duration::from_millis(10));
-                continue;
+                paused_break = true;
+                break;
             }
-            was_paused = false;
-            if need_reset {
-                detector.reset();
-                need_reset = false;
+            if window_start.elapsed() >= DIAGNOSTIC_WINDOW {
+                let snap = meters
+                    .lock()
+                    .map(|mut m| m.take_window())
+                    .unwrap_or_default();
+                wake_log(&format!(
+                    "listen gen={generation} window_s={:.1} chunks={} in_samples={} out_samples={} rms={:.4} peak={:.3} clipped={} queue_drops={} feeds={} max_nexus={:.3} max_hey_nexus={:.3}",
+                    window_start.elapsed().as_secs_f64(),
+                    snap.chunks,
+                    snap.in_samples,
+                    snap.out_samples,
+                    snap.rms(),
+                    snap.peak,
+                    snap.clipped,
+                    queue.dropped(),
+                    window_feeds,
+                    window_max[0],
+                    window_max[1],
+                ));
+                if window_max[0] >= NEAR_MISS_SCORE || window_max[1] >= NEAR_MISS_SCORE {
+                    wake_log(&format!(
+                        "near-miss gen={generation} window_s=5.0 nexus={:.3} hey_nexus={:.3} (below threshold, no detection)",
+                        window_max[0], window_max[1]
+                    ));
+                }
+                window_start = std::time::Instant::now();
+                window_max = [0.0f32; 2];
+                window_feeds = 0;
             }
             let Some(frame) = queue.pop_timeout(Duration::from_millis(20)) else {
                 continue;
             };
             match detector.feed(&frame) {
-                Ok(detections) => {
-                    for d in detections {
+                Ok(outcome) => {
+                    window_feeds += 1;
+                    for (idx, score) in outcome.scores.iter().enumerate() {
+                        if let Some(score) = score {
+                            window_max[idx] = window_max[idx].max(*score);
+                        }
+                    }
+                    for d in outcome.detections {
                         let at = now_unix();
-                        eprintln!(
-                            "wake detected phrase={} score={:.4} at={:.3}",
+                        wake_log(&format!(
+                            "detected gen={generation} phrase={} score={:.4} at={at:.3}",
                             d.phrase.key(),
                             d.score,
-                            at
-                        );
+                        ));
                         on_event(ListenerEvent::Detected {
                             generation,
                             token: token.clone(),
@@ -332,6 +421,7 @@ fn run_listener(
                     }
                 }
                 Err(message) => {
+                    wake_log(&format!("detector feed failed gen={generation} error={message}"));
                     on_event(ListenerEvent::Failed {
                         generation,
                         kind: FailureKind::Wake,
@@ -345,8 +435,21 @@ fn run_listener(
         stream.stop();
         drop(stream);
         drop(guard);
+        if !failed {
+            let why = if paused_break {
+                "paused"
+            } else if preempted.load(Ordering::SeqCst) {
+                "preempted"
+            } else {
+                "stopped"
+            };
+            wake_log(&format!("mic released gen={generation} reason={why}"));
+        }
         if failed {
             return;
+        }
+        if paused_break {
+            continue;
         }
         if preempted.load(Ordering::SeqCst) {
             // Let the owner that preempted us take the microphone first; then wait for it to finish.
@@ -374,6 +477,68 @@ fn run_listener(
     }
 }
 
+struct CaptureMeters {
+    resampler: crate::recorder::Resampler,
+    chunks: u64,
+    in_samples: u64,
+    out_samples: u64,
+    clipped: u64,
+    peak: f32,
+    sum_sq: f64,
+}
+
+#[derive(Default)]
+struct MeterSnapshot {
+    chunks: u64,
+    in_samples: u64,
+    out_samples: u64,
+    clipped: u64,
+    peak: f32,
+    sum_sq: f64,
+}
+
+impl MeterSnapshot {
+    fn rms(&self) -> f32 {
+        if self.out_samples == 0 {
+            0.0
+        } else {
+            (self.sum_sq / self.out_samples as f64).sqrt() as f32
+        }
+    }
+}
+
+impl CaptureMeters {
+    fn new(rate: u32) -> Self {
+        Self {
+            resampler: crate::recorder::Resampler::new(rate, 1).expect("valid source rate"),
+            chunks: 0,
+            in_samples: 0,
+            out_samples: 0,
+            clipped: 0,
+            peak: 0.0,
+            sum_sq: 0.0,
+        }
+    }
+
+    fn take_window(&mut self) -> MeterSnapshot {
+        let snap = MeterSnapshot {
+            chunks: self.chunks,
+            in_samples: self.in_samples,
+            out_samples: self.out_samples,
+            clipped: self.clipped,
+            peak: self.peak,
+            sum_sq: self.sum_sq,
+        };
+        self.chunks = 0;
+        self.in_samples = 0;
+        self.out_samples = 0;
+        self.clipped = 0;
+        self.peak = 0.0;
+        self.sum_sq = 0.0;
+        snap
+    }
+}
+
 fn apply_settings(detector: &mut dyn DetectorBackend, settings: &DetectorSettings) {
     detector.set_enabled(Phrase::Nexus, settings.nexus);
     detector.set_enabled(Phrase::HeyNexus, settings.hey_nexus);
@@ -381,13 +546,23 @@ fn apply_settings(detector: &mut dyn DetectorBackend, settings: &DetectorSetting
 }
 
 fn acquire_wake(control: &ListenerControl) -> Option<MicGuard> {
+    let mut logged_wait = false;
     loop {
         if control.stopped() {
             return None;
         }
         match mic::acquire(MicOwner::Wake) {
-            Ok(guard) => return Some(guard),
-            Err(_) => {
+            Ok(guard) => {
+                if logged_wait {
+                    wake_log("mic acquired after wait");
+                }
+                return Some(guard);
+            }
+            Err(message) => {
+                if !logged_wait {
+                    logged_wait = true;
+                    wake_log(&format!("mic busy: {message}; waiting"));
+                }
                 let mut watch = mic::watch_free();
                 let free = watch.wait(Duration::from_millis(50));
                 if control.stopped() {
@@ -412,6 +587,7 @@ struct FrameQueue {
     inner: Mutex<VecDeque<Vec<i16>>>,
     ready: Condvar,
     capacity: usize,
+    dropped: AtomicU64,
 }
 
 impl FrameQueue {
@@ -420,6 +596,7 @@ impl FrameQueue {
             inner: Mutex::new(VecDeque::new()),
             ready: Condvar::new(),
             capacity: capacity.max(1),
+            dropped: AtomicU64::new(0),
         }
     }
 
@@ -428,11 +605,20 @@ impl FrameQueue {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut dropped = 0u64;
         while queue.len() >= self.capacity {
             queue.pop_front();
+            dropped += 1;
+        }
+        if dropped > 0 {
+            self.dropped.fetch_add(dropped, Ordering::Relaxed);
         }
         queue.push_back(frame);
         self.ready.notify_one();
+    }
+
+    fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
     }
 
     fn pop_timeout(&self, timeout: Duration) -> Option<Vec<i16>> {
@@ -451,13 +637,6 @@ impl FrameQueue {
         guard.pop_front()
     }
 
-    fn clear(&self) {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-    }
-
     #[cfg(test)]
     fn len(&self) -> usize {
         self.inner
@@ -472,10 +651,26 @@ pub(crate) struct DetectedPhrase {
     pub score: f32,
 }
 
+/// One detector feed: any detections plus the best near-miss score per phrase (index 0 Nexus,
+/// 1 Hey Nexus) seen across the steps it produced.
+pub(crate) struct FeedOutcome {
+    pub detections: Vec<DetectedPhrase>,
+    pub scores: [Option<f32>; 2],
+}
+
+impl FeedOutcome {
+    fn empty() -> Self {
+        Self {
+            detections: Vec::new(),
+            scores: [None, None],
+        }
+    }
+}
+
 pub(crate) trait DetectorBackend: Send {
     fn set_enabled(&mut self, phrase: Phrase, enabled: bool);
     fn set_sensitivity(&mut self, sensitivity: &str);
-    fn feed(&mut self, pcm: &[i16]) -> Result<Vec<DetectedPhrase>, String>;
+    fn feed(&mut self, pcm: &[i16]) -> Result<FeedOutcome, String>;
     fn reset(&mut self);
 }
 
@@ -507,20 +702,26 @@ impl DetectorBackend for CoreMlDetector {
         );
     }
 
-    fn feed(&mut self, pcm: &[i16]) -> Result<Vec<DetectedPhrase>, String> {
+    fn feed(&mut self, pcm: &[i16]) -> Result<FeedOutcome, String> {
         let steps = self.0.feed_i16(pcm).map_err(|e| e.to_string())?;
-        Ok(steps
-            .into_iter()
-            .filter_map(|step| {
-                step.detection.map(|d| DetectedPhrase {
+        let mut outcome = FeedOutcome::empty();
+        for step in steps {
+            for (idx, key) in ["nexus", "hey_nexus"].into_iter().enumerate() {
+                if let Some(score) = step.scores.get(key).and_then(|s| *s) {
+                    outcome.scores[idx] = Some(outcome.scores[idx].map_or(score, |m| m.max(score)));
+                }
+            }
+            if let Some(d) = step.detection {
+                outcome.detections.push(DetectedPhrase {
                     phrase: match d.phrase {
                         nexus_wake::Phrase::Nexus => Phrase::Nexus,
                         nexus_wake::Phrase::HeyNexus => Phrase::HeyNexus,
                     },
                     score: d.score,
-                })
-            })
-            .collect())
+                });
+            }
+        }
+        Ok(outcome)
     }
 
     fn reset(&mut self) {
@@ -561,8 +762,8 @@ struct SilentDetector;
 impl DetectorBackend for SilentDetector {
     fn set_enabled(&mut self, _: Phrase, _: bool) {}
     fn set_sensitivity(&mut self, _: &str) {}
-    fn feed(&mut self, _: &[i16]) -> Result<Vec<DetectedPhrase>, String> {
-        Ok(Vec::new())
+    fn feed(&mut self, _: &[i16]) -> Result<FeedOutcome, String> {
+        Ok(FeedOutcome::empty())
     }
     fn reset(&mut self) {}
 }
@@ -606,15 +807,18 @@ mod tests {
         fn set_sensitivity(&mut self, sensitivity: &str) {
             self.0.enabled.lock().unwrap().2 = sensitivity.to_owned();
         }
-        fn feed(&mut self, _: &[i16]) -> Result<Vec<DetectedPhrase>, String> {
+        fn feed(&mut self, _: &[i16]) -> Result<FeedOutcome, String> {
             self.0.feeds.fetch_add(1, Ordering::SeqCst);
             if self.0.detect_next.swap(false, Ordering::SeqCst) {
-                Ok(vec![DetectedPhrase {
-                    phrase: Phrase::Nexus,
-                    score: 0.9,
-                }])
+                Ok(FeedOutcome {
+                    detections: vec![DetectedPhrase {
+                        phrase: Phrase::Nexus,
+                        score: 0.9,
+                    }],
+                    scores: [Some(0.9), Some(0.1)],
+                })
             } else {
-                Ok(Vec::new())
+                Ok(FeedOutcome::empty())
             }
         }
         fn reset(&mut self) {
@@ -697,6 +901,7 @@ mod tests {
             queue.push(vec![i]);
         }
         assert_eq!(queue.len(), 4);
+        assert_eq!(queue.dropped(), 2);
         let oldest = queue.pop_timeout(Duration::from_millis(1)).unwrap();
         assert_eq!(oldest, vec![2], "the oldest frames were dropped");
     }
@@ -762,6 +967,12 @@ mod tests {
             callback(&vec![0.1f32; 160]);
         }
         std::thread::sleep(Duration::from_millis(60));
+        assert!(
+            wait_until(Duration::from_secs(1), || {
+                mic::current_owner().is_none() && source.stopped.load(Ordering::SeqCst) >= 1
+            }),
+            "pausing releases the microphone and stops the input stream"
+        );
         assert_eq!(
             detector.feeds.load(Ordering::SeqCst),
             0,
@@ -769,7 +980,16 @@ mod tests {
         );
 
         listener.set_paused(false);
-        callback(&vec![0.1f32; 160]);
+        assert!(wait_until(Duration::from_secs(2), || {
+            mic::current_owner() == Some(MicOwner::Wake)
+                && source.opened.load(Ordering::SeqCst) >= 2
+        }));
+        source
+            .callback
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap()(&vec![0.1f32; 160]);
         assert!(wait_until(Duration::from_secs(1), || detector
             .feeds
             .load(Ordering::SeqCst)
@@ -861,6 +1081,71 @@ mod tests {
             (at_seconds - 2.16).abs() < 0.25,
             "detected at {at_seconds:.2}s"
         );
+    }
+
+    #[test]
+    fn the_48k_listener_pipeline_resamples_and_detects_the_nexus_fixture() {
+        // The fixture is 16 kHz mono; upsample to 48 kHz and feed it through the same resampler,
+        // 20 ms chunking, clamp and i16 conversion the listener's capture callback uses.
+        let wav = include_bytes!("../assets/fixtures/nexus_positive.wav");
+        let (rate, channels, samples) = crate::voice::decode_wav(wav).expect("fixture WAV decodes");
+        assert_eq!((rate, channels), (16_000, 1));
+        let mut up = Vec::with_capacity(samples.len() * 3);
+        for pair in samples.windows(2) {
+            for step in 0..3 {
+                up.push(pair[0] + (pair[1] - pair[0]) * (step as f32 / 3.0));
+            }
+        }
+        let mut meters = CaptureMeters::new(48_000);
+        let mut detector =
+            nexus_wake::Detector::embedded(nexus_wake::DetectorOptions::default())
+                .expect("embedded detector");
+        let started = std::time::Instant::now();
+        let mut detected = None;
+        let mut max_scores = [0.0f32; 2];
+        for chunk in up.chunks(960) {
+            meters.chunks += 1;
+            meters.in_samples += chunk.len() as u64;
+            let resampled = meters.resampler.push(chunk).expect("resample");
+            let mut pcm = Vec::with_capacity(resampled.len());
+            for s in resampled {
+                let c = s.clamp(-1.0, 1.0);
+                if (s - c).abs() > 0.0 {
+                    meters.clipped += 1;
+                }
+                meters.peak = meters.peak.max(c.abs());
+                meters.sum_sq += f64::from(c) * f64::from(c);
+                pcm.push((c * i16::MAX as f32) as i16);
+            }
+            meters.out_samples += pcm.len() as u64;
+            for step in detector.feed_i16(&pcm).expect("feed fixture PCM") {
+                for (idx, key) in ["nexus", "hey_nexus"].into_iter().enumerate() {
+                    if let Some(score) = step.scores.get(key).and_then(|s| *s) {
+                        max_scores[idx] = max_scores[idx].max(score);
+                    }
+                }
+                if let Some(d) = step.detection {
+                    detected = Some(d);
+                }
+            }
+        }
+        let snap = meters.take_window();
+        let detection = detected.expect("the 48 kHz pipeline detects Nexus");
+        eprintln!(
+            "wake 48k pipeline: {} in -> {} at 16k in {:.3}s, rms={:.4}, peak={:.3}, clipped={}, max_nexus={:.3}, max_hey_nexus={:.3}, score={:.4}, at={:.2}s",
+            snap.in_samples,
+            snap.out_samples,
+            started.elapsed().as_secs_f64(),
+            snap.rms(),
+            snap.peak,
+            snap.clipped,
+            max_scores[0],
+            max_scores[1],
+            detection.score,
+            detection.at_sample as f64 / 16_000.0,
+        );
+        assert_eq!(detection.phrase, nexus_wake::Phrase::Nexus);
+        assert_eq!(snap.in_samples / 3, snap.out_samples, "48k -> 16k keeps exact 3:1 duration");
     }
 
     #[test]

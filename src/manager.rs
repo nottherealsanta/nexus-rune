@@ -315,7 +315,19 @@ fn start_call(s: &mut State, audio: bool) { start_call_via(s, audio, "/api/manag
 
 /// The wake word always starts the Manager: Core enables it if needed and starts a call in its mode.
 pub fn wake_start(s: &mut State) {
-    if !s.is_live() { s.notice = Some("Read-only until Core is connected again.".into()); return; }
+    crate::wake::wake_log(format!(
+        "wake_start begin live={} busy={} connecting={} call={} mode={}",
+        s.is_live(),
+        s.manager_ui.busy,
+        s.manager_ui.voice_connecting,
+        s.manager_ui.call.is_some(),
+        s.manager_ui.mode,
+    ));
+    if !s.is_live() {
+        crate::wake::wake_log("wake_start rejected reason=read_only_core");
+        s.notice = Some("Read-only until Core is connected again.".into());
+        return;
+    }
     s.manager_ui.voice_enabled = true;
     s.manager_ui.audio_requested = true;
     start_call_via(s, true, "/api/manager/wake");
@@ -323,28 +335,58 @@ pub fn wake_start(s: &mut State) {
 }
 
 fn start_call_via(s: &mut State, audio: bool, path: &'static str) {
-    if s.manager_ui.busy { return; }
-    if path != "/api/manager/wake" {
-        if let Some(why) = blocker(s) { s.manager_ui.error = Some(why.into()); return; }
+    let wake = path == "/api/manager/wake";
+    if s.manager_ui.busy {
+        if wake {
+            crate::wake::wake_log(format!(
+                "wake_start rejected reason=busy call={} connecting={}",
+                s.manager_ui.call.is_some(),
+                s.manager_ui.voice_connecting,
+            ));
+        }
+        return;
     }
-    let Some(stream) = s.stream_id.clone() else { if audio { s.manager_ui.error = Some("Core is not connected: the Manager is unavailable.".into()); } return; };
+    if !wake {
+        if let Some(why) = blocker(s) {
+            s.manager_ui.error = Some(why.into());
+            return;
+        }
+    }
+    let Some(stream) = s.stream_id.clone() else {
+        if wake { crate::wake::wake_log("wake_start rejected reason=no_stream"); }
+        if audio { s.manager_ui.error = Some("Core is not connected: the Manager is unavailable.".into()); }
+        return;
+    };
     if audio {
         let mode = if s.manager_ui.call.is_some() { s.manager_ui.mode.as_str() }
             else { s.manager.as_ref().and_then(|m| m.get("mode")).and_then(Value::as_str).unwrap_or("duplex") };
         if mode == "live" {
             if let Some(c) = s.manager.as_ref().and_then(|m| m.get("live_consent")).filter(|c| c["required"].as_bool() == Some(true) && c.get("accepted_at").is_none_or(Value::is_null)) {
+                if wake {
+                    crate::wake::wake_log("wake_start deferred reason=live_consent");
+                }
                 s.manager_ui.consent = Some(c.clone());
                 s.manager_ui.pending_audio = true;
                 return;
             }
         }
         if let Some(c) = s.manager.as_ref().and_then(|m| m.get("consent")).filter(|c| c["required"].as_bool() == Some(true) && c.get("accepted_at").is_none_or(Value::is_null)) {
+            if wake {
+                crate::wake::wake_log("wake_start deferred reason=consent");
+            }
             s.manager_ui.consent = Some(c.clone());
             s.manager_ui.pending_audio = true;
             return;
         }
     }
     if s.manager_ui.call.is_some() {
+        if wake {
+            crate::wake::wake_log(format!(
+                "wake_start existing_call call={} mode={} -> start_voice_mode audio={audio}",
+                s.manager_ui.call.as_deref().unwrap_or("?"),
+                s.manager_ui.mode,
+            ));
+        }
         if audio { start_voice_mode(s); }
         return;
     }
@@ -352,19 +394,40 @@ fn start_call_via(s: &mut State, audio: bool, path: &'static str) {
     if audio { s.manager_ui.voice_connecting = true; }
     let body = json!({"stream_id": stream, "client_id": client_id(s), "audio": audio});
     if cfg!(test) { POSTS.with(|p| p.borrow_mut().push(path.to_owned())); return; }
+    if wake {
+        crate::wake::wake_log(format!(
+            "POST /api/manager/wake sent stream={} client={} audio={audio}",
+            body["stream_id"].as_str().unwrap_or("?"),
+            body["client_id"].as_str().unwrap_or("?"),
+        ));
+    }
     net::send(&s.handle, "POST", path, Some(body), move |s: &mut State, r, _| {
         s.manager_ui.busy = false;
         match r {
             Ok(v) => {
+                if wake {
+                    crate::wake::wake_log(format!(
+                        "POST /api/manager/wake ok call_id={} mode={} enabled_now={}",
+                        v.get("call_id").and_then(Value::as_str).unwrap_or("?"),
+                        v.get("mode").and_then(Value::as_str).unwrap_or("?"),
+                        v.get("enabled_now").and_then(Value::as_bool).unwrap_or(false),
+                    ));
+                }
                 call_started(s, &v, audio);
                 if path == "/api/manager/wake" { app::load_manager(s); }
             }
             Err(e) => {
+                if wake {
+                    crate::wake::wake_log(format!(
+                        "POST /api/manager/wake failed error={e}"
+                    ));
+                }
                 s.manager_ui.voice_connecting = false;
                 s.manager_ui.error = Some(e);
                 if audio { s.manager_ui.voice_enabled = false; }
             }
         }
+        if wake { crate::wake::sync_runtime(s); }
         s.model.bump();
     });
 }
@@ -405,11 +468,24 @@ fn start_live(s: &mut State) {
         Ok(_) => {
             let path = format!("/api/manager/live/audio?stream_id={}", crate::panes::encode(&sid));
             match net::socket_url(&path) {
-                Ok(url) => crate::manager_live::start(s.handle.clone(), url),
-                Err(e) => live_lost(s, e),
+                Ok(url) => {
+                    crate::wake::wake_log(format!(
+                        "POST /api/manager/live/start ok -> manager_live start stream={sid}"
+                    ));
+                    crate::manager_live::start(s.handle.clone(), url);
+                }
+                Err(e) => {
+                    crate::wake::wake_log(format!("manager live socket url failed: {e}"));
+                    live_lost(s, e);
+                }
             }
         }
-        Err(e) => live_lost(s, e),
+        Err(e) => {
+            crate::wake::wake_log(format!(
+                "POST /api/manager/live/start failed error={e}"
+            ));
+            live_lost(s, e)
+        }
     });
 }
 
@@ -1062,6 +1138,7 @@ mod tests {
         crate::wake::handle_detection(&mut s, "tok", crate::wake::Phrase::Nexus, 0.9, 1.0, |_, _, _, _, _| {}, wake_start);
         assert_eq!(posts(), ["/api/manager/wake"]);
         assert!(s.manager_ui.voice_enabled && s.manager_ui.voice_connecting);
+        assert!(crate::wake::paused(&s), "wake setup pauses the wake listener before the call opens the mic");
         assert!(s.voice.recording.is_none());
     }
 
