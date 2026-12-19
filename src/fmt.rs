@@ -30,7 +30,7 @@ pub fn local_ymd(secs: f64) -> Option<(i32, u32, u32)> {
     #[cfg(target_arch = "wasm32")]
     {
         let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(secs * 1000.0));
-        let (y, m, day) = (d.get_full_year(), d.get_month(), d.get_date());
+        let (y, m, day) = (d.get_full_year() as i32, d.get_month(), d.get_date());
         if y <= 0 || !(0..=11).contains(&m) || !(1..=31).contains(&day) { return None; }
         Some((y, m as u32 + 1, day as u32))
     }
