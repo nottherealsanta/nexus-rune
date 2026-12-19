@@ -6,7 +6,8 @@
 //! (the mobile scope does not include iOS call audio). No call is verified against the real service.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const RATE: u32 = 24_000;
@@ -38,6 +39,7 @@ impl MicHold {
             true
         }
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
@@ -48,6 +50,203 @@ static WAKE_ACK_HOLD: MicHold = MicHold::new();
 /// Hold (or release) the Manager call's microphone while the wake acknowledgement plays.
 pub(crate) fn set_wake_ack_hold(active: bool) {
     WAKE_ACK_HOLD.set(active);
+}
+
+/// How long after detection the call's VPIO engine must be up to take the acknowledgement.
+pub(crate) const WAKE_ACK_TIMEOUT: Duration = Duration::from_secs(3);
+/// Samples per scheduling step (200 ms at 24 kHz) pushed into the call engine's player.
+const WAKE_ACK_CHUNK: usize = RATE as usize / 5;
+
+/// The acknowledgement fetched at detection and played by the Manager call's VPIO engine player
+/// once it is up. Pure state machine with an injectable clock so routing and the 3 s timeout are
+/// testable without audio devices.
+pub(crate) struct WakeAckRelay {
+    state: Mutex<WakeAckState>,
+}
+
+struct WakeAckState {
+    active: bool,
+    detected_at: Option<Instant>,
+    deadline: Option<Instant>,
+    samples: VecDeque<f32>,
+    total_samples: u64,
+    complete: bool,
+    text: String,
+    engine_seen: bool,
+    routed: bool,
+    routed_at: Option<Instant>,
+}
+
+impl WakeAckState {
+    const fn new() -> Self {
+        Self {
+            active: false,
+            detected_at: None,
+            deadline: None,
+            samples: VecDeque::new(),
+            total_samples: 0,
+            complete: false,
+            text: String::new(),
+            engine_seen: false,
+            routed: false,
+            routed_at: None,
+        }
+    }
+    fn take_chunk(&mut self) -> Option<Vec<f32>> {
+        if self.samples.is_empty() { return None; }
+        let n = self.samples.len().min(WAKE_ACK_CHUNK);
+        Some(self.samples.drain(..n).collect())
+    }
+    fn timeout_reason(&self, now: Instant) -> Option<String> {
+        let detected = self.detected_at?;
+        let late_ms = now.saturating_duration_since(detected).as_secs_f64() * 1000.0;
+        let deadline = self.deadline?;
+        if now >= deadline { Some(format!("reason=call_engine_not_ready elapsed_ms={late_ms:.0}")) } else { None }
+    }
+}
+
+/// What the call's audio loop should do with the wake acknowledgement this tick.
+pub(crate) enum WakeAckPoll {
+    None,
+    /// Schedule these 24 kHz mono samples on the call engine's player now.
+    Schedule(Vec<f32>),
+    /// Playback is over: the full phrase was scheduled and the engine finished playing it.
+    Done { text: String, start_ms: f64, audio_ms: f64, wall_ms: f64 },
+    /// The acknowledgement was abandoned before it could be played.
+    Dropped(String),
+}
+
+impl WakeAckRelay {
+    const fn new() -> Self {
+        Self { state: Mutex::new(WakeAckState::new()) }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, WakeAckState> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Begin a new acknowledgement: it must be routed to the call engine before `deadline`.
+    pub(crate) fn begin(&self, detected_at: Instant, deadline: Instant) {
+        let mut state = self.lock();
+        *state = WakeAckState::new();
+        state.active = true;
+        state.detected_at = Some(detected_at);
+        state.deadline = Some(deadline);
+    }
+
+    /// Buffer more of the fetched phrase (24 kHz mono). Returns a drop reason if the deadline passed.
+    pub(crate) fn push(&self, now: Instant, samples: &[f32]) -> Option<String> {
+        let mut state = self.lock();
+        if !state.active { return None; }
+        if !state.engine_seen && !state.routed && let Some(reason) = state.timeout_reason(now) {
+            state.active = false;
+            return Some(reason);
+        }
+        state.total_samples += samples.len() as u64;
+        state.samples.extend(samples.iter().copied());
+        None
+    }
+
+    /// The fetch ended; all PCM for the phrase is buffered.
+    pub(crate) fn finish(&self, text: String) {
+        let mut state = self.lock();
+        if !state.active { return; }
+        if !text.is_empty() { state.text = text; }
+        state.complete = true;
+    }
+
+    /// Fetch failed / disabled / parse error: nothing will play.
+    pub(crate) fn abort(&self, reason: &str) -> Option<String> {
+        let mut state = self.lock();
+        if !state.active { return None; }
+        state.active = false;
+        Some(reason.to_owned())
+    }
+
+    /// Watchdog: drop the phrase if the call engine did not start playing it within 3 s.
+    pub(crate) fn expire(&self, now: Instant) -> Option<String> {
+        let mut state = self.lock();
+        if !state.active || state.routed || state.engine_seen { return None; }
+        if let Some(reason) = state.timeout_reason(now) {
+            state.active = false;
+            return Some(reason);
+        }
+        None
+    }
+
+    pub(crate) fn poll(&self, now: Instant, engine_busy: bool) -> WakeAckPoll {
+        let mut state = self.lock();
+        if !state.active { return WakeAckPoll::None; }
+        if !state.routed {
+            if !state.engine_seen {
+                if let Some(reason) = state.timeout_reason(now) {
+                    state.active = false;
+                    return WakeAckPoll::Dropped(reason);
+                }
+                state.engine_seen = true;
+            }
+            if let Some(chunk) = state.take_chunk() {
+                state.routed = true;
+                state.routed_at = Some(now);
+                return WakeAckPoll::Schedule(chunk);
+            }
+            if state.complete && state.total_samples == 0 {
+                state.active = false;
+                return WakeAckPoll::Dropped("reason=empty_ack".into());
+            }
+            return WakeAckPoll::None;
+        }
+        if let Some(chunk) = state.take_chunk() {
+            return WakeAckPoll::Schedule(chunk);
+        }
+        if state.complete && !engine_busy {
+            let started = state.routed_at.unwrap_or(now);
+            let detected = state.detected_at.unwrap_or(started);
+            let result = WakeAckPoll::Done {
+                text: std::mem::take(&mut state.text),
+                start_ms: started.saturating_duration_since(detected).as_secs_f64() * 1000.0,
+                audio_ms: state.total_samples as f64 / RATE as f64 * 1000.0,
+                wall_ms: now.saturating_duration_since(started).as_secs_f64() * 1000.0,
+            };
+            state.active = false;
+            return result;
+        }
+        WakeAckPoll::None
+    }
+}
+
+static WAKE_ACK_RELAY: WakeAckRelay = WakeAckRelay::new();
+
+/// Start buffering the wake acknowledgement for the next Manager call engine (3 s timeout).
+pub(crate) fn wake_ack_begin(detected_at: Instant) {
+    WAKE_ACK_RELAY.begin(detected_at, detected_at + WAKE_ACK_TIMEOUT);
+}
+
+pub(crate) fn wake_ack_push(samples: &[f32]) {
+    match WAKE_ACK_RELAY.push(Instant::now(), samples) {
+        Some(reason) if !reason.is_empty() => crate::wake::wake_log(format!("ack dropped {reason}")),
+        _ => {}
+    }
+}
+
+pub(crate) fn wake_ack_finish(text: String) {
+    WAKE_ACK_RELAY.finish(text);
+}
+
+pub(crate) fn wake_ack_abort(reason: &str) {
+    if let Some(reason) = WAKE_ACK_RELAY.abort(reason) {
+        crate::wake::wake_log(format!("ack dropped reason={reason}"));
+    }
+}
+
+pub(crate) fn wake_ack_expire() {
+    if let Some(reason) = WAKE_ACK_RELAY.expire(Instant::now()) {
+        crate::wake::wake_log(format!("ack dropped {reason}"));
+    }
+}
+
+pub(crate) fn wake_ack_poll(now: Instant, engine_busy: bool) -> WakeAckPoll {
+    WAKE_ACK_RELAY.poll(now, engine_busy)
 }
 
 /// Raw PCM16 little-endian mono, both directions.
@@ -840,6 +1039,7 @@ mod platform {
         }
         let path = CallAudioPath::select(false);
         emit(&mut log, &format!("[manager-audio] audio path: {}", path.label()), true);
+        wake_ack_abort("no_vpio_engine");
         let (mic_tx, mic_rx) = std::sync::mpsc::channel::<Vec<f32>>();
         let input = rune_media::AudioInputStream::open(
             rune_media::AudioInputConfig::new(48_000, 1)
@@ -1150,7 +1350,47 @@ mod platform {
         let mut jitter = Jitter::new(started);
         let path = CallAudioPath::select(engine.voice_processing_enabled());
         let mut echo = EchoGate::with_thresholds(path.barge_rms(), path.hold_rms());
+        let mut ack_hold = false;
+        let mut ack_tail_until: Option<Instant> = None;
         while !shared.stop.load(Ordering::SeqCst) {
+            let ack_now = Instant::now();
+            if let Some(until) = ack_tail_until && ack_now >= until {
+                ack_tail_until = None;
+                if ack_hold {
+                    ack_hold = false;
+                    set_wake_ack_hold(false);
+                }
+            }
+            match wake_ack_poll(ack_now, engine.reply_playing()) {
+                WakeAckPoll::None => {}
+                WakeAckPoll::Schedule(chunk) => {
+                    if !ack_hold {
+                        ack_hold = true;
+                        set_wake_ack_hold(true);
+                    }
+                    if let Err(e) = engine.play_raw_f32(&chunk) {
+                        crate::wake::wake_log(format!("ack via call engine failed: {e}"));
+                        wake_ack_abort("engine_error");
+                        if ack_hold {
+                            ack_hold = false;
+                            set_wake_ack_hold(false);
+                        }
+                    }
+                }
+                WakeAckPoll::Done { text, start_ms, audio_ms, wall_ms } => {
+                    crate::wake::wake_log(format!(
+                        "ack via call engine start_ms={start_ms:.1} audio_ms={audio_ms:.0} wall_ms={wall_ms:.0} text={text:?}"
+                    ));
+                    ack_tail_until = Some(Instant::now() + Duration::from_millis(150));
+                }
+                WakeAckPoll::Dropped(reason) => {
+                    crate::wake::wake_log(format!("ack dropped {reason}"));
+                    if ack_hold {
+                        ack_hold = false;
+                        set_wake_ack_hold(false);
+                    }
+                }
+            }
             let muted = shared.muted.load(Ordering::SeqCst);
             if muted != was_muted {
                 was_muted = muted;
@@ -1286,6 +1526,10 @@ mod platform {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+        if ack_hold {
+            set_wake_ack_hold(false);
+        }
+        wake_ack_abort("call_ended");
         let _ = ws.close(None);
         drop(engine);
         drop(mic);
@@ -1522,6 +1766,64 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_ack_routes_to_the_call_engine_and_is_dropped_after_three_seconds() {
+        let t0 = Instant::now();
+        let relay = WakeAckRelay::new();
+        relay.begin(t0, t0 + WAKE_ACK_TIMEOUT);
+        assert!(relay.push(t0 + Duration::from_millis(60), &vec![0.1; 4800]).is_none());
+        assert!(relay.push(t0 + Duration::from_millis(120), &vec![0.2; 2400]).is_none());
+        relay.finish("On it".into());
+        let started = t0 + Duration::from_secs(1);
+        match relay.poll(started, false) {
+            WakeAckPoll::Schedule(chunk) => assert_eq!(chunk.len(), 4800, "first 200 ms routed to the call engine"),
+            other => panic!("expected first scheduled chunk, got {}", poll_name(&other)),
+        }
+        match relay.poll(t0 + Duration::from_millis(1005), false) {
+            WakeAckPoll::Schedule(chunk) => assert_eq!(chunk.len(), 2400, "remaining samples follow"),
+            other => panic!("expected second scheduled chunk, got {}", poll_name(&other)),
+        }
+        match relay.poll(t0 + Duration::from_millis(1300), true) {
+            WakeAckPoll::None => {}
+            other => panic!("still playing, expected None, got {}", poll_name(&other)),
+        }
+        match relay.poll(t0 + Duration::from_millis(1305), false) {
+            WakeAckPoll::Done { text, start_ms, audio_ms, wall_ms } => {
+                assert_eq!(text, "On it");
+                assert!((start_ms - 1000.0).abs() < 1.0, "start_ms {start_ms}");
+                assert!((audio_ms - 300.0).abs() < 1.0, "audio_ms {audio_ms}");
+                assert!((wall_ms - 305.0).abs() < 1.0, "wall_ms {wall_ms}");
+            }
+            other => panic!("expected Done, got {}", poll_name(&other)),
+        }
+        assert!(matches!(relay.poll(t0 + Duration::from_secs(3), false), WakeAckPoll::None));
+
+        let late = WakeAckRelay::new();
+        late.begin(t0, t0 + WAKE_ACK_TIMEOUT);
+        assert!(late.push(t0 + Duration::from_millis(100), &vec![0.1; 2400]).is_none());
+        assert!(late.expire(t0 + Duration::from_millis(2999)).is_none());
+        match late.poll(t0 + Duration::from_millis(3001), false) {
+            WakeAckPoll::Dropped(reason) => assert!(reason.contains("call_engine_not_ready"), "{reason}"),
+            other => panic!("expected Dropped after 3 s, got {}", poll_name(&other)),
+        }
+        assert!(late.push(t0 + Duration::from_millis(3100), &[0.1]).is_none());
+        assert!(matches!(late.poll(t0 + Duration::from_secs(4), false), WakeAckPoll::None));
+
+        let expired = WakeAckRelay::new();
+        expired.begin(t0, t0 + WAKE_ACK_TIMEOUT);
+        assert!(expired.expire(t0 + WAKE_ACK_TIMEOUT + Duration::from_millis(1)).is_some_and(|r| r.contains("call_engine_not_ready")));
+        assert!(expired.expire(t0 + Duration::from_secs(4)).is_none());
+    }
+
+    fn poll_name(p: &WakeAckPoll) -> &'static str {
+        match p {
+            WakeAckPoll::None => "None",
+            WakeAckPoll::Schedule(_) => "Schedule",
+            WakeAckPoll::Done { .. } => "Done",
+            WakeAckPoll::Dropped(_) => "Dropped",
+        }
+    }
 
     #[test]
     fn mic_hold_drops_frames_only_while_the_wake_ack_plays() {

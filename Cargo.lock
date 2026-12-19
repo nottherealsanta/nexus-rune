@@ -2119,7 +2119,6 @@ dependencies = [
 [[package]]
 name = "nexus-annotate"
 version = "0.10.0"
-source = "git+https://github.com/nottherealsanta/nexus-annotate?rev=3a0d727f50d8a264504dcc72aa597647786297f5#3a0d727f50d8a264504dcc72aa597647786297f5"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -2129,12 +2128,10 @@ dependencies = [
 [[package]]
 name = "nexus-interface"
 version = "0.10.0"
-source = "git+https://github.com/nottherealsanta/nexus-interface?rev=88738945bc773f6efc381f68be4d08413d95e651#88738945bc773f6efc381f68be4d08413d95e651"
 
 [[package]]
 name = "nexus-recorder-spool"
 version = "0.10.0"
-source = "git+https://github.com/nottherealsanta/nexus-recorder-spool?rev=17c5dd6d90dd60fadf310e288049ea895b4172db#17c5dd6d90dd60fadf310e288049ea895b4172db"
 dependencies = [
  "libc",
 ]
@@ -2172,7 +2169,6 @@ dependencies = [
 [[package]]
 name = "nexus-voice"
 version = "0.10.0"
-source = "git+https://github.com/nottherealsanta/nexus-voice?rev=1faf10640361d1605ad06521e901d0ad7764aa41#1faf10640361d1605ad06521e901d0ad7764aa41"
 dependencies = [
  "block2 0.6.2",
  "hound",
@@ -2188,7 +2184,6 @@ dependencies = [
 [[package]]
 name = "nexus-vt"
 version = "0.1.0"
-source = "git+https://github.com/nottherealsanta/nexus-vt?rev=86e71f403a0f2433e54d2983e93a847a372eb78a#86e71f403a0f2433e54d2983e93a847a372eb78a"
 dependencies = [
  "memchr",
  "sha2",
@@ -6040,3 +6035,7 @@ dependencies = [
  "syn 3.0.10",
  "winnow 1.0.5",
 ]
+
+[[patch.unused]]
+name = "nexus-mermaid"
+version = "0.10.0"

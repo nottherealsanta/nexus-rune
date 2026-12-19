@@ -546,128 +546,156 @@ fn play_samples(s: &mut crate::app::State, rate: u32, channels: u16, samples: Ve
     });
 }
 
+/// Output rate of the instant wake chime (pre-generated at listener start).
+pub(crate) const WAKE_CHIME_RATE: u32 = 48_000;
+
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
-enum AckAudio {
-    Format(u32, u16),
-    Samples(Vec<f32>),
-    End,
-    Abort,
+fn unix_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// Play the short wake chime on a local output immediately at detection, before the call engine
+/// exists. The samples are pre-generated when the listener starts; playback is ~180 ms, long before
+/// the Manager call's VPIO engine engages.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+pub(crate) fn play_wake_chime(s: &mut crate::app::State, detected_at: f64) {
+    let samples = if s.wake.chime.is_empty() {
+        nexus_interface::wake_fx::chime(WAKE_CHIME_RATE)
+    } else {
+        s.wake.chime.clone()
+    };
+    std::thread::spawn(move || {
+        use std::time::{Duration, Instant};
+        let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, WAKE_CHIME_RATE, 1)
+            .buffer_duration(Duration::from_millis(200));
+        let out = match rune_media::AudioOutput::open(spec) {
+            Ok(out) => out,
+            Err(e) => {
+                crate::wake::wake_log(format!("chime output failed: {e}"));
+                return;
+            }
+        };
+        let mut at = 0usize;
+        let mut started = false;
+        while at < samples.len() {
+            let free = out.free_frames() as usize;
+            if free == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            let end = (at + free).min(samples.len());
+            match out.push_f32(&samples[at..end]) {
+                Ok(n) if n > 0 => {
+                    at += n;
+                    if !started {
+                        out.play();
+                        started = true;
+                        let first_ms = ((unix_now() - detected_at) * 1000.0).max(0.0);
+                        crate::wake::wake_log(format!("chime first_audio_ms={first_ms:.1}"));
+                    }
+                }
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        let tail = Instant::now();
+        let total = Duration::from_secs_f32(nexus_interface::wake_fx::CHIME_SECONDS + 0.04);
+        while tail.elapsed() < total {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(out);
+    });
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+pub(crate) fn play_wake_chime(_s: &mut crate::app::State, _detected_at: f64) {}
+
+/// Streaming linear resampler for the fetched acknowledgement into the call engine's 24 kHz mono.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+struct StreamResampler {
+    in_rate: u32,
+    next_pos: f64,
+    base: u64,
+    buf: std::collections::VecDeque<f32>,
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+impl StreamResampler {
+    fn new(in_rate: u32) -> Self {
+        Self { in_rate: in_rate.max(1), next_pos: 0.0, base: 0, buf: std::collections::VecDeque::new() }
+    }
+
+    fn push(&mut self, mono: &[f32], final_chunk: bool) -> Vec<f32> {
+        self.buf.extend(mono.iter().copied());
+        self.emit(final_chunk)
+    }
+
+    fn finish(&mut self) -> Vec<f32> {
+        self.emit(true)
+    }
+
+    fn emit(&mut self, final_chunk: bool) -> Vec<f32> {
+        let mut out = Vec::new();
+        let step = self.in_rate as f64 / f64::from(crate::manager_live::RATE);
+        loop {
+            let pos = self.next_pos;
+            let i = pos.floor() as u64;
+            let frac = (pos - i as f64) as f32;
+            let available_end = self.base + self.buf.len() as u64;
+            if i >= available_end { break; }
+            let s0 = self.buf[(i - self.base) as usize];
+            let value = if frac == 0.0 {
+                s0
+            } else if i + 1 < available_end {
+                let s1 = self.buf[(i + 1 - self.base) as usize];
+                s0 + (s1 - s0) * frac
+            } else if final_chunk {
+                s0
+            } else {
+                break;
+            };
+            out.push(value);
+            self.next_pos += step;
+        }
+        let keep = self.next_pos.floor() as u64;
+        while self.base < keep && !self.buf.is_empty() {
+            self.buf.pop_front();
+            self.base += 1;
+        }
+        out
+    }
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 #[derive(Default)]
 struct AckParser {
     wav: WavStream,
-    format_sent: bool,
+    accept: bool,
+    format_logged: bool,
     first_logged: bool,
+    mono_tail: Vec<f32>,
+    resampler: Option<StreamResampler>,
+    pushed_24k: u64,
 }
 
-/// Stream `/api/wake/acknowledge` and play the unknown-length WAV progressively while the Manager
-/// call starts. The wake listener stays paused because this is local speech (`voice.speaking`), and
-/// the Manager call holds its microphone frames for the playback (+150 ms tail).
+/// Fetch `/api/wake/acknowledge` concurrently with the Manager call, parse the unknown-length WAV
+/// as it streams, resample it to 24 kHz mono and buffer it for the call's VPIO engine player
+/// (`manager_live`). If the engine is not up within 3 s of detection the relay drops it.
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub(crate) fn play_wake_ack(s: &mut crate::app::State, token: &str, detected_at: f64) {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     let cancel = Arc::new(AtomicBool::new(false));
-    s.voice.playback_gen += 1;
-    let ack_gen = s.voice.playback_gen;
-    s.voice.playback_cancel = cancel.clone();
-    let (audio_tx, audio_rx) = std::sync::mpsc::channel::<AckAudio>();
-    let audio_tx = Arc::new(Mutex::new(audio_tx));
-    let handle = s.handle.clone();
-    let cancel_player = cancel.clone();
+    let elapsed = (unix_now() - detected_at).clamp(0.0, 3600.0);
+    let detected_instant = Instant::now() - Duration::from_secs_f64(elapsed);
+    crate::manager_live::wake_ack_begin(detected_instant);
+    let deadline_left = crate::manager_live::WAKE_ACK_TIMEOUT.saturating_sub(Duration::from_secs_f64(elapsed));
     std::thread::spawn(move || {
-        let cancel = cancel_player;
-        let mut format: Option<(u32, u16)> = None;
-        let mut out: Option<rune_media::AudioOutput> = None;
-        let mut pending: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
-        let mut started = false;
-        let mut ended = false;
-        let mut total_samples = 0u64;
-        let mut hold = false;
-        let mut failed = false;
-        loop {
-            if cancel.load(Ordering::SeqCst) { break; }
-            if let (Some(o), Some((_, channels))) = (out.as_ref(), format) {
-                let ch = channels.max(1) as usize;
-                while !pending.is_empty() {
-                    let free = o.free_frames() * ch;
-                    let n = pending.len().min(free) / ch * ch;
-                    if n == 0 { break; }
-                    let chunk: Vec<f32> = pending.iter().take(n).copied().collect();
-                    match o.push_f32(&chunk) {
-                        Ok(accepted) if accepted > 0 => {
-                            pending.drain(..accepted);
-                            if !started { o.play(); started = true; }
-                        }
-                        _ => break,
-                    }
-                }
-            }
-            match audio_rx.recv_timeout(Duration::from_millis(5)) {
-                Ok(AckAudio::Format(rate, channels)) => {
-                    format = Some((rate, channels));
-                    if out.is_none() {
-                        let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, rate.max(8_000), channels.max(1))
-                            .buffer_duration(Duration::from_millis(500));
-                        match rune_media::AudioOutput::open(spec) {
-                            Ok(o) => out = Some(o),
-                            Err(e) => {
-                                crate::wake::wake_log(format!("ack audio output failed: {e}"));
-                                failed = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                Ok(AckAudio::Samples(samples)) => {
-                    total_samples += samples.len() as u64;
-                    pending.extend(samples);
-                }
-                Ok(AckAudio::End) => ended = true,
-                Ok(AckAudio::Abort) => { failed = true; break; }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => ended = true,
-            }
-            if !hold && started {
-                crate::manager_live::set_wake_ack_hold(true);
-                hold = true;
-            }
-            if ended && pending.is_empty() {
-                if let Some(o) = out.as_ref() {
-                    if started {
-                        while !cancel.load(Ordering::SeqCst) && o.free_frames() < o.capacity_frames() {
-                            std::thread::sleep(Duration::from_millis(5));
-                        }
-                        let tail = std::time::Instant::now();
-                        while !cancel.load(Ordering::SeqCst) && tail.elapsed() < Duration::from_millis(150) {
-                            std::thread::sleep(Duration::from_millis(5));
-                        }
-                    }
-                }
-                break;
-            }
-        }
-        drop(out);
-        if hold { crate::manager_live::set_wake_ack_hold(false); }
-        if total_samples > 0 || failed {
-            let audio_ms = format
-                .map(|(rate, channels)| total_samples as f64 / (rate.max(1) as f64 * channels.max(1) as f64) * 1000.0)
-                .unwrap_or(0.0);
-            crate::wake::wake_log(format!(
-                "ack playback end samples={total_samples} audio_ms={audio_ms:.0} failed={failed} cancelled={}",
-                cancel.load(Ordering::SeqCst),
-            ));
-        }
-        handle.update(move |s: &mut crate::app::State, _: &mut rune::Tx| {
-            if s.voice.playback_gen == ack_gen {
-                set_speaking(s, false);
-                s.voice.playback = None;
-                s.model.bump();
-            }
-        });
+        std::thread::sleep(deadline_left);
+        crate::manager_live::wake_ack_expire();
     });
     let parser = Arc::new(Mutex::new(AckParser::default()));
     let ack_text = Arc::new(Mutex::new(String::new()));
@@ -679,11 +707,8 @@ pub(crate) fn play_wake_ack(s: &mut crate::app::State, token: &str, detected_at:
         "/api/wake/acknowledge".into(),
         body,
         cancel.clone(),
-        Arc::new(move |s: &mut crate::app::State, msg, _| {
-            if s.voice.playback_gen != ack_gen {
-                cancel_cb.store(true, Ordering::SeqCst);
-                return;
-            }
+        Arc::new(move |_s: &mut crate::app::State, msg, _| {
+            let Ok(mut p) = parser.lock() else { return; };
             match msg {
                 crate::net::StreamMsg::Open { status, headers } => {
                     let text = headers
@@ -695,49 +720,81 @@ pub(crate) fn play_wake_ack(s: &mut crate::app::State, token: &str, detected_at:
                     crate::wake::wake_log(format!(
                         "acknowledge response status={status} text={text:?}"
                     ));
-                    if status != 200 {
-                        if let Ok(tx) = audio_tx.lock() { let _ = tx.send(AckAudio::End); }
+                    if status == 200 {
+                        p.accept = true;
+                    } else if status == 204 {
+                        crate::manager_live::wake_ack_abort("disabled_204");
+                    } else {
+                        crate::manager_live::wake_ack_abort(&format!("status_{status}"));
+                        cancel_cb.store(true, Ordering::SeqCst);
                     }
                 }
                 crate::net::StreamMsg::Data(chunk) => {
-                    let Ok(mut p) = parser.lock() else { return; };
+                    if !p.accept { return; }
                     let samples = match p.wav.push(&chunk) {
                         Ok(samples) => samples,
                         Err(e) => {
                             crate::wake::wake_log(format!("ack wav parse failed: {e}"));
+                            crate::manager_live::wake_ack_abort("wav_parse_failed");
                             cancel_cb.store(true, Ordering::SeqCst);
-                            if let Ok(tx) = audio_tx.lock() { let _ = tx.send(AckAudio::Abort); }
                             return;
                         }
                     };
                     let Some((rate, channels)) = p.wav.format() else { return; };
-                    if !p.format_sent {
-                        p.format_sent = true;
-                        if let Ok(tx) = audio_tx.lock() { let _ = tx.send(AckAudio::Format(rate, channels)); }
+                    if !p.format_logged {
+                        p.format_logged = true;
+                        p.resampler = Some(StreamResampler::new(rate));
                     }
                     if samples.is_empty() { return; }
                     if !p.first_logged {
                         p.first_logged = true;
                         let text = ack_text.lock().map(|t| t.clone()).unwrap_or_default();
-                        let now = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_secs_f64())
-                            .unwrap_or(0.0);
-                        let first_audio_ms = ((now - detected_at) * 1000.0).max(0.0);
+                        let first_audio_ms = ((unix_now() - detected_at) * 1000.0).max(0.0);
                         crate::wake::wake_log(format!(
                             "ack text={text:?} first_audio_ms={first_audio_ms:.1} rate={rate} channels={channels}"
                         ));
-                        set_speaking(s, true);
                     }
-                    if let Ok(tx) = audio_tx.lock() { let _ = tx.send(AckAudio::Samples(samples)); }
+                    p.mono_tail.extend(samples);
+                    let ch = channels.max(1) as usize;
+                    let frames = p.mono_tail.len() / ch;
+                    let mut mono = Vec::with_capacity(frames);
+                    for f in 0..frames {
+                        let start = f * ch;
+                        mono.push(p.mono_tail[start..start + ch].iter().sum::<f32>() / ch as f32);
+                    }
+                    p.mono_tail.drain(..frames * ch);
+                    let Some(rs) = p.resampler.as_mut() else { return; };
+                    let out = rs.push(&mono, false);
+                    if !out.is_empty() {
+                        p.pushed_24k += out.len() as u64;
+                        crate::manager_live::wake_ack_push(&out);
+                    }
                 }
                 crate::net::StreamMsg::End(error) => {
                     match error {
                         Some(e) => {
                             crate::wake::wake_log(format!("acknowledge failed: {e}"));
-                            if let Ok(tx) = audio_tx.lock() { let _ = tx.send(AckAudio::Abort); }
+                            crate::manager_live::wake_ack_abort("fetch_failed");
                         }
-                        None => { if let Ok(tx) = audio_tx.lock() { let _ = tx.send(AckAudio::End); } }
+                        None if p.accept => {
+                            let mut tail = Vec::new();
+                            if let Some(rs) = p.resampler.as_mut() { tail.extend(rs.finish()); }
+                            if !tail.is_empty() { p.pushed_24k += tail.len() as u64; crate::manager_live::wake_ack_push(&tail); }
+                            let text = ack_text.lock().map(|t| t.clone()).unwrap_or_default();
+                            if p.pushed_24k == 0 {
+                                crate::wake::wake_log("acknowledge empty audio");
+                                crate::manager_live::wake_ack_abort("empty_ack");
+                            } else {
+                                let fetch_ms = ((unix_now() - detected_at) * 1000.0).max(0.0);
+                                crate::wake::wake_log(format!(
+                                    "ack buffered samples_24k={} audio_ms={:.0} fetch_ms={fetch_ms:.1}",
+                                    p.pushed_24k,
+                                    p.pushed_24k as f64 / f64::from(crate::manager_live::RATE) * 1000.0,
+                                ));
+                                crate::manager_live::wake_ack_finish(text);
+                            }
+                        }
+                        None => {}
                     }
                 }
             }
@@ -1239,6 +1296,26 @@ mod tests {
         assert!(WavStream::new().push(b"nope").is_err() || WavStream::new().push(&[0; 12]).is_err());
         let mut bad = WavStream::new();
         assert!(bad.push(b"not a wav file").is_err());
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn streaming_ack_resampler_maps_input_rate_to_call_engine_24k() {
+        let input: Vec<f32> = (0..1600).map(|i| i as f32 / 1600.0).collect();
+        let mut rs = StreamResampler::new(16_000);
+        let mut out = Vec::new();
+        for chunk in input.chunks(333) {
+            out.extend(rs.push(chunk, false));
+        }
+        out.extend(rs.finish());
+        assert!((out.len() as i64 - 2400).abs() <= 2, "len {}", out.len());
+        assert!(out.windows(2).all(|w| w[1] >= w[0] - 1e-6));
+        assert!(out[0].abs() < 1e-6 && (out[out.len() - 1] - 0.9993).abs() < 0.01);
+        let mut same = StreamResampler::new(24_000);
+        let a = same.push(&[0.25, -0.5, 0.75], false);
+        let b = same.finish();
+        assert_eq!(a, vec![0.25, -0.5, 0.75]);
+        assert!(b.is_empty());
     }
 
     #[test]

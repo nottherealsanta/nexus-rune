@@ -193,6 +193,8 @@ pub struct Wake {
     next_generation: u64,
     pub want_hold: bool,
     pub local_playing: bool,
+    /// Pre-generated wake chime samples (48 kHz mono), generated when the listener starts.
+    pub chime: Vec<f32>,
     playback_reported: Option<(String, String, bool)>,
     pub error: Option<String>,
     failed: bool,
@@ -674,9 +676,10 @@ pub fn on_detected(
         return;
     }
     wake_log(format!(
-        "detection accepted gen={generation} phrase={} score={score:.4} at={at:.3} -> report + wake_start",
+        "detection accepted gen={generation} phrase={} score={score:.4} at={at:.3} -> chime + report + wake_start",
         phrase.key()
     ));
+    crate::voice::play_wake_chime(s, at);
     handle_detection(
         s,
         &token,
@@ -694,6 +697,7 @@ pub fn on_detected(
 #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
 fn start_runtime(s: &mut State, generation: u64, token: String) {
     stop_runtime(s);
+    s.wake.chime = nexus_interface::wake_fx::chime(crate::voice::WAKE_CHIME_RATE);
     let on_event = {
         let handle = s.handle.clone();
         std::sync::Arc::new(move |ev| {
