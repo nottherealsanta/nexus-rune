@@ -801,7 +801,8 @@ fn pending_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/session/s1/input") => Some(r#"{"inputs":[
             {"id":"p1","mode":"queue","origin":"user","parts":[{"type":"text","text":"first queued message"}]},
-            {"id":"p2","mode":"queue","parts":[{"type":"text","text":"a second queued message"}]}
+            {"id":"p2","mode":"queue","parts":[{"type":"text","text":"a second queued message"}]},
+            {"id":"p3","mode":"steer","parts":[{"type":"text","text":"a pending steer message"}]}
         ],"held":true}"#.into()),
         Some("/api/session/s3/input") => Some(r#"{"inputs":[],"held":false}"#.into()),
         _ => phone_body(path, d),
@@ -2796,6 +2797,20 @@ fn a_multiline_phone_composer_keeps_nsh_24px_between_lines() {
     let input = r.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("input")).expect("composer input");
     let h = input["rect"][3].as_f64().unwrap_or_default();
     assert!((h - 72.0).abs() < 1.0, "three lines are {h} high, expected 72 (3 × 24)");
+}
+
+#[test]
+fn the_desktop_pending_stack_shows_edit_on_a_steer_and_promote_on_a_queued_input() {
+    for theme in ["light", "dark"] {
+        let script = r#"[{"t":1.0,"type":"tap","key":"composer"},{"t":1.2,"type":"type","text":"next thought"}]"#;
+        let r = run_client(&format!("pending-desktop-{theme}"), "1200x800", Some("s1"), Some(script), "2.5");
+        let texts = r.texts();
+        assert!(texts.iter().any(|t| t.contains("a pending steer message")), "{theme}: {texts:?}");
+        assert_eq!(texts.iter().filter(|t| **t == "Edit").count(), 3, "{theme}: every pending row, steers included, has Edit: {texts:?}");
+        assert_eq!(texts.iter().filter(|t| **t == "Promote to steer").count(), 2, "{theme}: only queued rows promote: {texts:?}");
+        assert!(r.keyed("send-actions") && (r.keyed("send") || r.keyed("steer")), "{theme}: the send control is labeled: {texts:?}");
+        assert!(texts.contains(&"Send") || texts.contains(&"Steer"), "{theme}: {texts:?}");
+    }
 }
 
 #[test]
