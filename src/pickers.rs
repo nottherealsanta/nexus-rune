@@ -304,6 +304,14 @@ fn apply_now_with(s: &mut State, kind: Kind, value: String, token: Option<u64>) 
     });
 }
 
+/// Close the picker without choosing. Focus goes back to the composer unless the user has put it on
+/// another surface: only an empty focus or the picker's own filter field counts as "nowhere else".
+pub fn dismiss(s: &mut State, tx: &mut Tx) {
+    if s.picker.take().is_none() { return; }
+    tx.instant();
+    if tx.focused().is_none() || tx.focus_within("picker-input") || tx.focus_within("composer") { tx.focus("composer", false); }
+}
+
 fn picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(p) = s.picker.as_mut() else { return false };
     let n = shown(p).len();
@@ -379,9 +387,9 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     }
     let card = card.on_any_press(|s: &mut State, btn: PointerButton, p: PointerEvent, tx: &mut Tx| {
         if btn == PointerButton::Primary && (p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h) {
-            if let Some(open) = s.picker.take() {
-                s.picker_dismissed = Some((open.kind, crate::fmt::now()));
-                tx.instant();
+            if let Some(kind) = s.picker.as_ref().map(|p| p.kind) {
+                s.picker_dismissed = Some((kind, crate::fmt::now()));
+                dismiss(s, tx);
             }
         }
     });

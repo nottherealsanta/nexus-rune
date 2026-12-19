@@ -609,7 +609,12 @@ extern "C" {
 }
 
 #[derive(Clone, Debug)]
-pub struct Input { pub id: String, pub mode: String, pub label: String }
+pub struct Input { pub id: String, pub mode: String, pub label: String, pub text: String }
+
+/// A pending input being edited in the composer: saving PATCHes this input, so its id, mode and
+/// attachments stay Core's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Editing { pub session: String, pub id: String }
 
 /// Queued and steering inputs per session, and whether the queue is held.
 #[derive(Default)]
@@ -928,6 +933,7 @@ pub fn resume_send(s: &mut State, id: &str, mode: &str, tx: &mut Tx) {
 }
 
 fn send_with_resume(s: &mut State, mode: &str, confirmed: Option<&str>, tx: &mut Tx) {
+    if s.editing.is_some() { submit_edit(s); return; }
     #[cfg(not(target_arch = "wasm32"))]
     crate::presence::active(s);
     if let Some(id) = s.model.selected().filter(|id| s.model.is_manager(id)).map(str::to_owned) {
@@ -1199,6 +1205,7 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if (ev.mods.cmd || ev.mods.ctrl || ev.mods.alt) && commands::dispatch_waiting_key(s, ev, tx) { return true; }
     match ev.key {
         Key::Escape if crate::schedule::mode(s) => { crate::schedule::leave(s); true }
+        Key::Escape if s.editing.is_some() && !any_overlay(s) && s.mention.is_none() => { cancel_edit(s); true }
         Key::Escape => app::on_key(s, ev, tx),
         Key::Enter if ev.mods.alt => { send(s, "interrupt", tx); true }
         Key::Enter if !ev.mods.shift => { send(s, "send", tx); true }
@@ -1613,7 +1620,9 @@ fn input_of(i: &Value) -> Option<Input> {
         if p["collapsed"] == true { paste_label(p["text"].as_str().unwrap_or_default()) } else { p["text"].as_str().unwrap_or_default().lines().next().unwrap_or_default().to_owned() }
     }).unwrap_or_else(|| "[image]".into());
     let via = i["origin"].as_str().filter(|o| *o != "user").map(|o| format!("via {} · ", crate::rows::capitalise(o))).unwrap_or_default();
-    Some(Input { id: id.to_owned(), mode: i["mode"].as_str().unwrap_or("queue").to_owned(), label: format!("{via}{text}") })
+    let editable = parts.iter().filter(|p| p["type"] == "text" && p["collapsed"] != true)
+        .filter_map(|p| p["text"].as_str()).filter(|t| !is_image_marker(t)).collect::<Vec<_>>().join("\n");
+    Some(Input { id: id.to_owned(), mode: i["mode"].as_str().unwrap_or("queue").to_owned(), label: format!("{via}{text}"), text: editable })
 }
 
 pub fn input_added(inputs: &mut Inputs, sid: &str, item: &Value) -> bool {
@@ -1631,8 +1640,10 @@ pub fn load_inputs(s: &mut State, id: &str) {
     net::send(&s.handle, "GET", format!("/api/session/{id}/input"), None, move |s: &mut State, r, _| {
         let Ok(v) = r else { return };
         if s.inputs.revisions.get(&sid).copied().unwrap_or(0) != revision { return; }
-        let items = v["inputs"].as_array().into_iter().flatten().filter_map(input_of).collect();
-        s.inputs.by_session.insert(sid, (items, v["held"].as_bool().unwrap_or(false)));
+        let items: Vec<Input> = v["inputs"].as_array().into_iter().flatten().filter_map(input_of).collect();
+        let gone = s.editing.as_ref().is_some_and(|e| e.session == sid && !items.iter().any(|i| i.id == e.id));
+        s.inputs.by_session.insert(sid.clone(), (items, v["held"].as_bool().unwrap_or(false)));
+        if gone { edit_dispatched(s, &sid); }
     });
 }
 
@@ -1723,15 +1734,14 @@ fn input_action(s: &mut State, id: &str, action: &str) {
     match action {
         "remove" => net::send(&s.handle, "DELETE", format!("/api/session/{sid}/input/{id}"), None, reload),
         "edit" => {
-            if !s.draft.text.trim().is_empty() || !s.images.is_empty() { s.notice = Some("Clear the draft before restoring a pending input".into()); return; }
-            net::send(&s.handle, "DELETE", format!("/api/session/{sid}/input/{id}"), None, move |s: &mut State, r, tx| {
-                if let Ok(v) = &r {
-                    let parts = v["parts"].as_array().or_else(|| v.pointer("/input/parts").and_then(Value::as_array)).cloned().unwrap_or_default();
-                    restore_pending_parts(s, &parts);
-                    tx.focus("composer", true);
-                }
-                reload(s, r.map(|_| Value::Null), tx);
-            });
+            if !s.draft.text.trim().is_empty() || !s.images.is_empty() { s.notice = Some("Clear the draft before editing a pending input".into()); return; }
+            let Some(item) = s.inputs.by_session.get(&sid).and_then(|(v, _)| v.iter().find(|i| i.id == id)).cloned() else { return };
+            s.draft.replace_text(item.text);
+            s.editing = Some(Editing { session: sid, id: id.to_owned() });
+            s.pending_sel = None;
+            s.notice = Some("Editing a pending input: enter saves · esc cancels".into());
+            s.model.bump();
+            s.focus_composer_pending = true;
         }
         "up" | "down" => {
             let Some(at) = at else { return };
@@ -1744,6 +1754,38 @@ fn input_action(s: &mut State, id: &str, action: &str) {
         "next" => net::send(&s.handle, "POST", format!("/api/session/{sid}/input/next"), Some(json!({})), reload),
         _ => {}
     }
+}
+
+/// Save the composer's text into the input being edited (never a new send). Core refuses an input it has
+/// already dispatched; the text then stays as an unsent draft.
+fn submit_edit(s: &mut State) {
+    let Some(edit) = s.editing.clone() else { return };
+    let text = s.draft.text.trim().to_owned();
+    if text.is_empty() { s.notice = Some("A pending input cannot be empty: esc cancels the edit".into()); return; }
+    net::send_detailed(&s.handle, "PATCH", format!("/api/session/{}/input/{}", edit.session, edit.id), Some(json!({"text": text})), move |s: &mut State, r, _| {
+        if s.editing.as_ref() != Some(&edit) { return; }
+        match r {
+            Ok(_) => { s.editing = None; s.draft.clear(); s.notice = None; load_inputs(s, &edit.session); }
+            Err(e) if matches!(e.status, Some(404 | 409)) => edit_dispatched(s, &edit.session),
+            Err(e) => s.notice = Some(e.message),
+        }
+    });
+}
+
+/// The input being edited left the pending list: it was sent (or removed) first. Keep the edited text as
+/// an unsent draft and say so; nothing is resent.
+pub fn edit_dispatched(s: &mut State, session: &str) {
+    if s.editing.as_ref().is_none_or(|e| e.session != session) { return; }
+    s.editing = None;
+    s.notice = None;
+    s.alerts.toast(crate::alerts::Level::Warning, "That input was already sent; your edit is kept as an unsent draft", crate::fmt::now());
+    load_inputs(s, session);
+}
+
+fn cancel_edit(s: &mut State) {
+    s.editing = None;
+    s.draft.clear();
+    s.notice = None;
 }
 
 fn select_pending(s: &mut State, tx: &mut Tx, next: Option<String>) {
@@ -1803,7 +1845,7 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
         } else { String::new() };
         let label = row().grow(1.0).shrink().min_w(0.0).gap(gap).center_y()
             .child(text(if queue { "Q" } else { "S" }).font(label_style).color(t.text).w(marker_w))
-            .child(text(format!("{}{}{hint}", i.label, if *held { " held" } else { "" }))
+            .child(text(format!("{}{}{}{hint}", i.label, if *held { " held" } else { "" }, if s.editing.as_ref().is_some_and(|e| e.id == i.id) { " · editing" } else { "" }))
                 .font(label_style).color(if selected { t.text } else { t.secondary }).truncate().grow(1.0).shrink().min_w(0.0));
         let mut r = row().key(i.id.clone()).w_full().min_h(row_h).gap(8.0).center_y().child(label);
         r = r.child(el().key("Edit").h(target).px(if phone { 10.0 } else { 6.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label("Edit")
@@ -2319,13 +2361,90 @@ mod tests {
 
     #[test]
     fn pending_selection_steps_inside_the_stack() {
-        let input = |id: &str, mode: &str| Input { id: id.into(), mode: mode.into(), label: id.into() };
+        let input = |id: &str, mode: &str| Input { id: id.into(), mode: mode.into(), label: id.into(), text: String::new() };
         let items = vec![input("a", "queue"), input("b", "steer"), input("c", "queue")];
         assert_eq!(pending_step(&items, None, -1).as_deref(), Some("c"));
         assert_eq!(pending_step(&items, Some("c"), -1).as_deref(), Some("b"));
         assert_eq!(pending_step(&items, Some("b"), 1).as_deref(), Some("c"));
         assert_eq!(pending_step(&items, Some("c"), 1).as_deref(), Some("c"));
         assert_eq!(pending_step(&[], None, -1), None);
+    }
+
+    fn composer_state() -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "n", "created": 1.0, "path": "/tmp/n"}],
+            "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": "busy", "model": "x/m", "agent": "build"}],
+            "running": [], "approvals": [], "questions": []
+        }));
+        s.model.select(Some("s".into()));
+        s
+    }
+
+    #[test]
+    fn draft_caret_and_selection_survive_stream_activity_and_reconnect() {
+        let mut s = composer_state();
+        s.draft = TextEdit::new("keep this draft");
+        s.draft.anchor = 5;
+        s.draft.focus = 9;
+        s.draft.focused = true;
+        let before = (s.draft.text.clone(), s.draft.anchor, s.draft.focus, s.draft.focused);
+        let mut tx = Tx::default();
+        let events = [
+            json!({"type": "message.delta", "session_id": "s", "data": {"text": "streaming"}}),
+            json!({"type": "session.status", "session_id": "s", "data": {"status": "busy"}}),
+            json!({"type": "activity.updated", "session_id": "s", "data": {}}),
+        ];
+        for ev in events { crate::app::on_sync(&mut s, net::SyncMsg::Event(ev), &mut tx); }
+        crate::app::on_sync(&mut s, net::SyncMsg::Offline("down".into()), &mut tx);
+        crate::app::on_sync(&mut s, net::SyncMsg::Reconnecting { attempt: 1, retry_in: 0.5, reason: "x".into() }, &mut tx);
+        crate::app::on_sync(&mut s, net::SyncMsg::Live(Some("stream-2".into())), &mut tx);
+        assert_eq!((s.draft.text.clone(), s.draft.anchor, s.draft.focus, s.draft.focused), before);
+    }
+
+    fn pending(id: &str, mode: &str, text: &str) -> Input {
+        Input { id: id.into(), mode: mode.into(), label: text.into(), text: text.into() }
+    }
+
+    #[test]
+    fn edit_restores_the_text_and_keeps_the_input_in_the_stack_with_its_id_and_mode() {
+        let mut s = composer_state();
+        s.inputs.by_session.insert("s".into(), (vec![pending("inp1", "steer", "fix the bug")], false));
+        input_action(&mut s, "inp1", "edit");
+        assert_eq!(s.draft.text, "fix the bug");
+        assert_eq!(s.editing, Some(Editing { session: "s".into(), id: "inp1".into() }));
+        // The stack row stays (nothing was DELETEd), so mode, id and attachments remain Core's.
+        let (items, _) = &s.inputs.by_session["s"];
+        assert_eq!((items[0].id.as_str(), items[0].mode.as_str()), ("inp1", "steer"));
+        s.draft.clear();
+        s.editing = None;
+        s.draft = TextEdit::new("typed");
+        input_action(&mut s, "inp1", "edit");
+        assert!(s.editing.is_none(), "an edit never overwrites a draft in progress");
+        assert_eq!(s.draft.text, "typed");
+    }
+
+    #[test]
+    fn input_text_excludes_image_markers_and_collapsed_pastes() {
+        let item = json!({"id": "i", "mode": "queue", "parts": [
+            {"type": "text", "text": "look [Image A]"}, {"type": "text", "text": "[Image A]"},
+            {"type": "text", "text": "BIG PASTE", "collapsed": true}, {"type": "image", "data_url": "data:x"}]});
+        assert_eq!(input_of(&item).unwrap().text, "look [Image A]");
+    }
+
+    #[test]
+    fn an_input_dispatched_during_an_edit_keeps_the_text_as_an_unsent_draft() {
+        let mut s = composer_state();
+        s.inputs.by_session.insert("s".into(), (vec![pending("inp1", "steer", "fix the bug")], false));
+        input_action(&mut s, "inp1", "edit");
+        s.draft.replace_text("fix the bug properly");
+        edit_dispatched(&mut s, "s");
+        assert!(s.editing.is_none());
+        assert_eq!(s.draft.text, "fix the bug properly", "the edited text stays in the composer");
+        assert!(s.alerts.toasts.iter().any(|t| t.text.contains("already sent")), "the user is told it was sent");
+        assert!(!s.sending, "nothing was sent again");
     }
 
     #[test]
