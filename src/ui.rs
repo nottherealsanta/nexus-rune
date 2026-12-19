@@ -3264,8 +3264,7 @@ fn inspector_panel(s: &State, t: &Tokens) -> El {
     let ses = s.model.sessions.get(sid);
     let model = ses.map(|x| x.model.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| "Not reported".into());
     let data = s.inspector_panel.as_ref().filter(|(id, _)| id == sid).map(|(_, d)| d);
-    let usage = s.context_breakdown.as_ref();
-    let used = usage.and_then(|u| u["used"].as_u64());
+    let used = s.context.get(sid).map(|&(used, _)| used);
     let mut stats = col().w_full().gap(5.0).padding(10.0).radius(8.0).fill(t.panel).border(1.0, t.border)
         .child(crate::composer_usage::field("Model", model, t))
         .child(crate::composer_usage::field("Context", used.map_or_else(|| "Not reported".into(), fmt::count), t));
