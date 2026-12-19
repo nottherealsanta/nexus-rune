@@ -188,10 +188,8 @@ fn term(s: &State, t: &str) -> bool {
         "manager.in_call" => s.manager_ui.call.is_some() || crate::manager::voice_live(s),
         "manager.speaking" => s.manager_ui.speaking,
         "manager.listening" => s.manager_ui.listening,
-        "manager.focused" => s.manager_ui.open,
-        "manager.engaged" => s.manager_ui.open,
-        "manager.field" => s.manager_ui.open && s.manager_ui.field_focused,
-        "manager.card_focused" => s.manager_ui.open && s.manager_ui.card.is_some() && !s.manager_ui.field_focused,
+        "manager.card_focused" => s.manager_ui.card.is_some(),
+        "manager.last_card" => s.manager_ui.last_card.is_some(),
         "focus.file" => crate::panes::selected_entry(s).is_some_and(|e| !e.dir),
         "focus.file_entry" => crate::panes::selected_entry(s).is_some(),
         "panel.file" => crate::editor::active_file(s).is_some(),
@@ -264,7 +262,7 @@ const IMPLEMENTED: &[&str] = &[
     "notifications.mark_all_read", "app.start_daemon", "app.restart_core", "alert.dismiss", "alert.confirm", "alert.cancel", "manager.header", "manager.open_session", "manager.all_sessions", "manager.card_dismiss",
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel",
     "manager.stop", "manager.context",
-    "manager.details_up", "manager.details_down", "manager.field_send", "manager.card_mic",
+    "manager.card_mic", "manager.reopen_card",
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "app.quit", "app.usage", "voice.dictate",
     "voice.download_stt", "voice.remove_stt", "voice.download_tts", "voice.remove_tts",
     "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
@@ -427,7 +425,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             s.alerts.mark_all_read();
             s.model.bump();
         }
-        "manager.header" | "manager.open_session" | "manager.all_sessions" | "manager.card_dismiss" | "manager.details_up" | "manager.details_down" | "manager.field_send" | "manager.card_mic" | "manager.context" => { crate::manager::command(s, id, tx); }
+        "manager.header" | "manager.open_session" | "manager.all_sessions" | "manager.card_dismiss" | "manager.reopen_card" | "manager.card_mic" | "manager.context" => { crate::manager::command(s, id, tx); }
         "manager.audio_toggle" => crate::manager::toggle_audio(s),
         "manager.mute_toggle" => crate::manager::toggle_mute(s),
         "manager.talk" => crate::manager::talk(s),
@@ -1520,9 +1518,6 @@ mod tests {
         assert_eq!(binding_for("global", &cancel).map(|c| c.id.as_str()), Some("manager.turn_cancel"));
         let stop = KeyEvent { key: Key::Command('s'), mods: Mods { cmd: true, shift: true, ..Mods::default() } };
         assert_eq!(binding_for("global", &stop).map(|c| c.id.as_str()), Some("manager.speech_stop"));
-        assert_eq!(binding_for("manager.focused", &plain(Key::PageUp)).map(|c| c.id.as_str()), Some("manager.details_up"));
-        assert_eq!(binding_for("manager.focused", &plain(Key::PageDown)).map(|c| c.id.as_str()), Some("manager.details_down"));
-        assert_eq!(binding_for("manager.field", &plain(Key::Enter)).map(|c| c.id.as_str()), Some("manager.field_send"));
         assert_eq!(binding_for("manager.card", &plain(Key::Text(" ".into()))).map(|c| c.id.as_str()), Some("manager.card_mic"));
         // Every inspector binding in the manifest is a command Rune implements.
         for c in all().iter().filter(|c| c.context == "inspector" && c.key.is_some()) {

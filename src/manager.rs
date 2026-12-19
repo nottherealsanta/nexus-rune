@@ -1,33 +1,32 @@
-//! The desktop Manager (docs/manager.md): a notification-style dropdown with the current caption, the
-//! Manager's card, a typed field and the debug-session link. No timeline of its own: Core keeps the hidden
-//! episode, and the dropdown only shows what the call says. Voice uses Core's shared duplex/live/cascade audio
-//! route; typed messages share the same call.
+//! The desktop Manager (docs/manager.md): a header dot matrix, a small header menu, centred card modals
+//! and the debug-session link. No timeline of its own: Core keeps the hidden episode, and cards show what
+//! the Manager asks. Voice uses Core's shared duplex/live/cascade audio route.
 
-use rune::{TextEdit, Tx};
+use rune::Tx;
 use serde_json::{Value, json};
 
 use crate::app::{self, State};
 use crate::net;
 
+pub const CARD_STALE: &str = "That card has changed";
+
 pub struct ManagerUi {
-    pub open: bool,
     /// `manager.context`'s read-only debug text (Core formats it).
     pub context: Option<ManagerContext>,
-    pub field: TextEdit,
-    pub field_focused: bool,
-    pub details_scroll: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    pub card_scroll: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     pub busy: bool,
     pub call: Option<String>,
     pub phase: String,
     /// Manager work in flight (Core `working`, independent of whether the voice is speaking).
     pub working: bool,
-    pub caption: String,
-    pub caption_user: bool,
     pub error: Option<String>,
     pub card: Option<Value>,
+    pub last_card: Option<Value>,
+    pub card_notice: Option<String>,
+    pub closed_by_client: Option<String>,
+    pub card_choice: usize,
+    pub user_talking: bool,
     pub consent: Option<Value>,
-    pub waiting_text: Option<String>,
-    pub notice: Option<String>,
     pub client: String,
     /// The voice is enabled unless the user pressed Disconnect / Stop.
     pub voice_enabled: bool,
@@ -58,9 +57,9 @@ pub struct ManagerUi {
 impl Default for ManagerUi {
     fn default() -> Self {
         ManagerUi {
-            open: false, context: None, field: TextEdit::new(""), field_focused: false, details_scroll: Default::default(), busy: false, call: None, phase: String::new(), working: false,
-            caption: String::new(), caption_user: false, error: None, card: None, consent: None,
-            waiting_text: None, notice: None, client: String::new(), voice_enabled: true,
+            context: None, card_scroll: Default::default(), busy: false, call: None, phase: String::new(), working: false,
+            error: None, card: None, last_card: None, card_notice: None, closed_by_client: None, card_choice: 0, user_talking: false, consent: None,
+            client: String::new(), voice_enabled: true,
             audio_requested: false, live: false, voice_connecting: false, muted: false, listening: false,
             speaking: false, mode: String::new(), pending_audio: false,
             indicator_hover: false, menu_open: false, menu_at: None, wave_t: 0.0, wave_ticking: false,
@@ -95,7 +94,7 @@ pub fn wave_visible(s: &State) -> bool {
 }
 pub fn wave_moving(s: &State) -> bool {
     let m = &s.manager_ui;
-    (voice_connected(s) || m.voice_connecting) && (m.open || m.voice_connecting || (m.listening && !m.muted) || m.speaking || m.phase != "idle")
+    (voice_connected(s) || m.voice_connecting) && (m.voice_connecting || (m.listening && !m.muted) || m.speaking || m.phase != "idle")
 }
 /// The headless snapshot seam (`NEXUS_RUNE_LIVE_MOCK=mic|speaking`) stands in for the call's RMS levels.
 fn mock_levels() -> Option<(f32, f32)> {
@@ -149,14 +148,20 @@ fn client_id(s: &mut State) -> String {
     s.manager_ui.client.clone()
 }
 
-/// Fold `GET /api/manager` into the dropdown: the call, its phase, card and caption. Consent is only
-/// requested when the user opens the Manager, sends a line, or starts Live.
+/// Fold `GET /api/manager` into the UI: the call, its phase, the card modal and `last_card`.
 pub fn sync_status(s: &mut State) {
     let Some(status) = s.manager.as_ref().cloned() else { return };
-    if s.manager_ui.open && status["consent"]["required"].as_bool() == Some(true) {
-        s.manager_ui.consent = Some(status["consent"].clone());
-    }
-    let Some(call) = status.get("call").filter(|c| !c.is_null()) else { s.manager_ui.call = None; s.manager_ui.working = false; return };
+    let Some(call) = status.get("call").filter(|c| !c.is_null()) else {
+        s.manager_ui.call = None;
+        s.manager_ui.working = false;
+        s.manager_ui.card = None;
+        s.manager_ui.card_notice = None;
+        s.manager_ui.card_choice = 0;
+        s.manager_ui.closed_by_client = None;
+        s.manager_ui.last_card = None;
+        s.manager_ui.user_talking = false;
+        return;
+    };
     s.manager_ui.working = status.get("working").and_then(Value::as_bool)
         .or_else(|| call.get("working").and_then(Value::as_bool)).unwrap_or(false);
     let ours = !s.manager_ui.client.is_empty() && call["holder"].as_str() == Some(s.manager_ui.client.as_str());
@@ -166,8 +171,22 @@ pub fn sync_status(s: &mut State) {
     if let Some(err) = call.get("error").filter(|e| !e.is_null()) {
         s.manager_ui.error = Some(err["message"].as_str().or_else(|| err.as_str()).unwrap_or("Manager error").to_owned());
     }
-    if let Some(card) = call.get("card").filter(|c| !c.is_null()) { s.manager_ui.card = Some(card.clone()); }
-    if let Some(caption) = call["caption"].as_str().filter(|c| !c.is_empty()) { s.manager_ui.caption = caption.to_owned(); }
+    let last = call.get("last_card").filter(|v| v.is_object()).cloned();
+    match call.get("card").filter(|c| c.is_object()) {
+        Some(card) => {
+            let id = card.get("id").and_then(Value::as_str).unwrap_or("");
+            let open = s.manager_ui.card.as_ref().and_then(|c| c.get("id")).and_then(Value::as_str);
+            if open != Some(id) { show_card(s, card.clone()); }
+            s.manager_ui.last_card = last;
+        }
+        None => {
+            let reopened = s.manager_ui.card.as_ref().is_some_and(|c| {
+                last.as_ref().and_then(|v| v.get("id")).and_then(Value::as_str) == c.get("id").and_then(Value::as_str)
+            });
+            if !reopened { s.manager_ui.card = None; s.manager_ui.card_choice = 0; }
+            s.manager_ui.last_card = last;
+        }
+    }
 }
 
 /// One call is on this client (or opening on it).
@@ -186,7 +205,6 @@ pub fn header_press(s: &mut State) {
 pub fn start_voice_call(s: &mut State) {
     if let Some(why) = blocker(s) { s.notice = Some(why.into()); return; }
     s.manager_ui.voice_enabled = true;
-    s.manager_ui.open = false;
     app::load_manager(s);
     start_call(s, true);
     ensure_wave_tick(s);
@@ -209,25 +227,6 @@ pub fn close_menu(s: &mut State) {
 pub fn toggle_wake(s: &mut State) {
     close_menu(s);
     crate::wake::set_enabled(s, !s.wake.settings.enabled());
-}
-
-pub fn toggle(s: &mut State) {
-    close_menu(s);
-    if s.manager_ui.open { close(s); return; }
-    if let Some(why) = blocker(s) { s.notice = Some(why.into()); return; }
-    s.manager_ui.open = true;
-    s.manager_ui.indicator_hover = false;
-    app::load_manager(s);
-    sync_status(s);
-    // The voice is connected by default: explicitly opening Manager starts Live.
-    ensure_voice(s);
-    ensure_wave_tick(s);
-}
-
-/// Closing the dropdown keeps the call and typed field. Esc reaches here.
-pub fn close(s: &mut State) {
-    s.manager_ui.open = false;
-    s.manager_ui.field_focused = false;
 }
 
 /// Start the call's voice when the voice is enabled and no local socket is open.
@@ -273,13 +272,16 @@ pub fn toggle_mute(s: &mut State) {
     crate::manager_live::set_muted(muted);
 }
 
-/// `manager.talk`: open the panel, barge in when the Manager is busy/speaking, and open the voice.
+/// `manager.talk`: start a call when none is running, barge in when the Manager is busy/speaking,
+/// and open the voice.
 pub fn talk(s: &mut State) {
-    if !s.manager_ui.open {
-        if let Some(why) = blocker(s) { s.notice = Some(why.into()); return; }
-        s.manager_ui.open = true;
-        app::load_manager(s);
-        sync_status(s);
+    if s.manager_ui.call.is_none() && s.manager_ui.voice_connecting {
+        ensure_wave_tick(s);
+        return;
+    }
+    if s.manager_ui.call.is_none() && blocker(s).is_some() {
+        if let Some(why) = blocker(s) { s.notice = Some(why.into()); }
+        return;
     }
     if s.manager_ui.muted { toggle_mute(s); }
     if s.manager_ui.speaking || s.manager_ui.phase != "idle" { cancel_turn(s); }
@@ -371,6 +373,7 @@ fn start_call_via(s: &mut State, audio: bool, path: &'static str) {
 pub(crate) fn call_started(s: &mut State, v: &Value, audio: bool) {
     s.manager_ui.call = v.get("call_id").and_then(Value::as_str).map(str::to_owned);
     s.manager_ui.mode = v.get("mode").and_then(Value::as_str).unwrap_or("duplex").to_owned();
+    s.manager_ui.last_card = None;
     if audio {
         s.manager_ui.audio_requested = true;
         start_voice_mode(s);
@@ -423,6 +426,11 @@ pub fn stop_call(s: &mut State) {
     s.manager_ui.phase = "idle".into();
     s.manager_ui.working = false;
     s.manager_ui.error = None;
+    s.manager_ui.card = None;
+    s.manager_ui.card_notice = None;
+    s.manager_ui.card_choice = 0;
+    s.manager_ui.closed_by_client = None;
+    s.manager_ui.user_talking = false;
     crate::manager_live::stop();
     if let Some(stream) = stream {
         core_post(s, "/api/manager/stop", stop_body(stream, call));
@@ -532,7 +540,7 @@ pub fn live_stopped(s: &mut State) {
 
 pub fn poll(s: &mut State) {
     ensure_wave_tick(s);
-    let (_, speech) = live_levels();
+    let (user, speech) = live_levels();
     let speaking = speech > 0.03;
     if s.manager_ui.live && speaking != s.manager_ui.speaking {
         s.manager_ui.speaking = speaking;
@@ -544,6 +552,19 @@ pub fn poll(s: &mut State) {
         s.phone.manager.listening = !speaking;
         s.model.bump();
     }
+    let user_talking = s.manager_ui.live && !s.manager_ui.muted && user > 0.05;
+    maybe_auto_dismiss(s, user_talking);
+}
+
+/// Auto-dismiss a non-sticky card when the user's microphone lane starts becoming active during a call.
+fn maybe_auto_dismiss(s: &mut State, user_talking: bool) {
+    let started = user_talking && !s.manager_ui.user_talking;
+    s.manager_ui.user_talking = user_talking;
+    if !started || s.manager_ui.call.is_none() || s.manager_ui.card.is_none() { return; }
+    let sticky = s.manager_ui.card.as_ref().is_some_and(|c| {
+        matches!(c.get("type").and_then(Value::as_str), Some("choices" | "approval" | "question"))
+    });
+    if !sticky { dismiss_card(s); }
 }
 
 pub fn ensure_wave_tick(s: &mut State) {
@@ -566,59 +587,9 @@ fn wave_tick(s: &mut State) {
     });
 }
 
-/// Send the typed line: the first one starts a control call with `audio: false`, after consent if Core asks.
-pub fn say(s: &mut State) {
-    let text = s.manager_ui.field.text.trim().to_owned();
-    say_text(s, text);
-}
-
-/// One typed utterance: the first line starts a control call quietly.
-fn say_text(s: &mut State, text: String) {
-    let text = text.trim().to_owned();
-    if text.is_empty() || s.manager_ui.busy { return; }
-    if let Some(why) = blocker(s) { s.manager_ui.error = Some(why.into()); return; }
-    let Some(stream) = s.stream_id.clone() else { s.manager_ui.error = Some("Core is not connected: the Manager is unavailable.".into()); return; };
-    if s.manager_ui.consent.is_none() {
-        if let Some(c) = s.manager.as_ref().and_then(|m| m.get("consent")).filter(|c| c["required"].as_bool() == Some(true)) {
-            s.manager_ui.consent = Some(c.clone());
-        }
-    }
-    if s.manager_ui.consent.is_some() {
-        s.manager_ui.waiting_text = Some(text);
-        s.manager_ui.field.clear();
-        return;
-    }
-    s.manager_ui.field.clear();
-    s.manager_ui.error = None;
-    s.manager_ui.notice = None;
-    s.manager_ui.caption = text.clone();
-    s.manager_ui.caption_user = true;
-    if s.manager_ui.call.is_some() { post_say(s, stream, text); return; }
-    s.manager_ui.busy = true;
-    let body = json!({"stream_id": stream, "client_id": client_id(s), "audio": false});
-    net::send(&s.handle, "POST", "/api/manager/start", Some(body), move |s: &mut State, r, _| {
-        s.manager_ui.busy = false;
-        match r {
-            Ok(v) => {
-                s.manager_ui.call = v.get("call_id").and_then(Value::as_str).map(str::to_owned);
-                if let Some(mode) = v.get("mode").and_then(Value::as_str) { s.manager_ui.mode = mode.to_owned(); }
-                post_say(s, stream, text);
-            }
-            Err(e) => { s.manager_ui.error = Some(e); s.manager_ui.field = TextEdit::new(text); }
-        }
-    });
-}
-
-fn post_say(s: &mut State, stream: String, text: String) {
-    net::send(&s.handle, "POST", "/api/manager/say", Some(json!({"stream_id": stream, "text": text, "source": "typed"})), |s: &mut State, r, _| {
-        if let Err(e) = r { s.manager_ui.error = Some(e); }
-    });
-}
-
 /// Accept or refuse the privacy notice; accepting sends the line that was waiting for it.
 pub fn consent_answer(s: &mut State, accept: bool) {
     let Some(c) = s.manager_ui.consent.take() else { return };
-    let text = s.manager_ui.waiting_text.take();
     if !accept { return; }
     let mut body = json!({"accept": true, "version": c["version"].clone()});
     if c["provider"].as_str() == Some("codex") { body["provider"] = json!("codex"); }
@@ -628,8 +599,6 @@ pub fn consent_answer(s: &mut State, accept: bool) {
             if s.manager_ui.pending_audio {
                 s.manager_ui.pending_audio = false;
                 start_call(s, true);
-            } else if let Some(t) = text {
-                say_text(s, t);
             }
         }
         Err(e) => s.manager_ui.error = Some(e),
@@ -646,8 +615,9 @@ pub fn event(s: &mut State, ev: &Value) {
     if ty == "manager.state" && d.get("active").and_then(Value::as_bool) != Some(false) && mine.as_deref() != call && mine.is_some() {
         s.manager_ui.call = None;
         stop_voice(s);
-        s.manager_ui.caption = "Moved to another client".into();
-        s.manager_ui.caption_user = false;
+        clear_call_card(s);
+        s.manager_ui.last_card = None;
+        s.notice = Some("Moved to another client".into());
         s.model.bump();
         return;
     }
@@ -658,6 +628,8 @@ pub fn event(s: &mut State, ev: &Value) {
                 s.manager_ui.call = None;
                 s.manager_ui.phase = "idle".into();
                 s.manager_ui.working = false;
+                clear_call_card(s);
+                s.manager_ui.last_card = None;
                 stop_voice(s);
                 return;
             }
@@ -673,43 +645,175 @@ pub fn event(s: &mut State, ev: &Value) {
                     stop_call(s);
                     return;
                 }
-                s.manager_ui.caption = text.to_owned();
-                s.manager_ui.caption_user = user;
             }
         }
-        "manager.card" => {
-            s.manager_ui.card = d.get("card").filter(|c| !c.is_null()).cloned();
-            if s.manager_ui.card.is_some() { s.manager_ui.open = true; }
-        }
+        "manager.card" => match d.get("card").and_then(Value::as_object) {
+            None => {
+                let ours = s.manager_ui.closed_by_client.take().is_some();
+                if !ours { s.manager_ui.last_card = None; }
+                s.manager_ui.card = None;
+                s.manager_ui.card_notice = None;
+                s.manager_ui.card_choice = 0;
+            }
+            Some(_) => show_card(s, d["card"].clone()),
+        },
         _ => {}
     }
     s.model.bump();
 }
 
+fn clear_call_card(s: &mut State) {
+    s.manager_ui.card = None;
+    s.manager_ui.card_notice = None;
+    s.manager_ui.card_choice = 0;
+    s.manager_ui.closed_by_client = None;
+    s.manager_ui.user_talking = false;
+}
+
+fn show_card(s: &mut State, card: Value) {
+    s.manager_ui.card = Some(card);
+    s.manager_ui.last_card = None;
+    s.manager_ui.card_notice = None;
+    s.manager_ui.card_choice = 0;
+    s.manager_ui.closed_by_client = None;
+    s.manager_ui.card_scroll.set((0.0, 0.0));
+    s.model.bump();
+}
+
 pub fn dismiss_card(s: &mut State) {
     let Some(card) = s.manager_ui.card.take() else { return };
+    let id = card.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+    s.manager_ui.last_card = Some(card);
+    s.manager_ui.closed_by_client = Some(id.clone());
+    s.manager_ui.card_notice = None;
+    s.manager_ui.card_choice = 0;
+    s.model.bump();
     let Some(stream) = s.stream_id.clone() else { return };
-    let id = card["id"].as_str().unwrap_or_default().to_owned();
     net::send(&s.handle, "POST", "/api/manager/card/dismiss", Some(json!({"stream_id": stream, "card_id": id})), |_: &mut State, _, _| {});
+}
+
+pub fn reopen_last_card(s: &mut State) {
+    let Some(card) = s.manager_ui.last_card.clone() else { return };
+    s.manager_ui.card = Some(card);
+    s.manager_ui.card_notice = None;
+    s.manager_ui.card_choice = 0;
+    s.manager_ui.closed_by_client = None;
+    s.manager_ui.card_scroll.set((0.0, 0.0));
+    s.model.bump();
+}
+
+fn card_options(card: &Value) -> usize {
+    card.get("options").and_then(Value::as_array).map_or(0, Vec::len)
+}
+
+pub fn card_max_n(s: &State) -> usize {
+    let Some(card) = s.manager_ui.card.as_ref() else { return 0 };
+    card_rows(card).iter().filter_map(|r| r.get("n").and_then(Value::as_i64)).max().unwrap_or(0).max(0) as usize
+}
+
+pub fn card_rows(card: &Value) -> Vec<Value> {
+    if card.get("type").and_then(Value::as_str) == Some("sessions") {
+        card.get("rows").and_then(Value::as_array).cloned().unwrap_or_default()
+    } else {
+        ["needs_you", "running", "finished"].iter()
+            .flat_map(|k| card.pointer(&format!("/columns/{k}")).and_then(Value::as_array).cloned().unwrap_or_default())
+            .collect()
+    }
+}
+
+pub fn choose_option(s: &mut State, at: usize) {
+    let Some(card) = s.manager_ui.card.clone() else { return };
+    if card.get("type").and_then(Value::as_str) != Some("choices") { return; }
+    let Some(option) = card.get("options").and_then(Value::as_array).and_then(|o| o.get(at)).and_then(Value::as_str).map(str::to_owned) else { return };
+    let Some(id) = card.get("id").and_then(Value::as_str).map(str::to_owned) else { return };
+    let mine = id.clone();
+    net::send_detailed(&s.handle, "POST", "/api/manager/card/choose", Some(json!({"card_id": id, "option": option})), move |s: &mut State, r, _| match r {
+        Ok(_) => {
+            if s.manager_ui.card.as_ref().and_then(|c| c.get("id")).and_then(Value::as_str) == Some(mine.as_str()) {
+                clear_call_card(s);
+                s.manager_ui.last_card = None;
+                s.model.bump();
+            }
+        }
+        Err(e) if e.status == Some(409) || e.code.as_deref() == Some("card_stale") => {
+            s.manager_ui.card_notice = Some(CARD_STALE.to_owned());
+            s.notice = Some(CARD_STALE.to_owned());
+            s.model.bump();
+            app::load_manager(s);
+        }
+        Err(e) => { s.notice = Some(format!("Manager: {}", e.message)); s.model.bump(); }
+    });
 }
 
 /// A numbered card row: open that session and dismiss the card.
 pub fn pick_row(s: &mut State, n: i64) {
     let Some(card) = s.manager_ui.card.clone() else { return };
-    let rows: Vec<Value> = if card["type"] == "sessions" {
-        card["rows"].as_array().cloned().unwrap_or_default()
-    } else {
-        ["needs_you", "running", "finished"].iter().flat_map(|k| card["columns"][*k].as_array().cloned().unwrap_or_default()).collect()
-    };
-    let Some(row) = rows.into_iter().find(|r| r["n"].as_i64() == Some(n)) else { return };
-    let Some(id) = row["session_id"].as_str().map(str::to_owned) else { return };
+    let Some(row) = card_rows(&card).into_iter().find(|r| r.get("n").and_then(Value::as_i64) == Some(n)) else { return };
+    let Some(id) = row.get("session_id").and_then(Value::as_str).map(str::to_owned) else { return };
     if !s.model.sessions.contains_key(&id) {
-        s.manager_ui.notice = Some("That session no longer exists.".into());
+        s.notice = Some("That session no longer exists.".into());
         return;
     }
     dismiss_card(s);
-    s.manager_ui.open = false;
     app::open_session(s, id);
+}
+
+/// Keys while the card modal is open: it owns every bare key (ctrl/cmd chords stay the app's).
+pub fn card_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    let Some(card) = s.manager_ui.card.as_ref() else { return false };
+    if ev.mods.cmd || ev.mods.ctrl { return false; }
+    let kind = card.get("type").and_then(Value::as_str).unwrap_or("").to_owned();
+    let options = card_options(card);
+    match ev.key {
+        rune::Key::Escape => { dismiss_card(s); return true; }
+        rune::Key::Text(ref t) if t == " " => { talk(s); return true; }
+        rune::Key::PageUp => { scroll_card(s, -1, tx); return true; }
+        rune::Key::PageDown => { scroll_card(s, 1, tx); return true; }
+        rune::Key::Home => { scroll_card_to(s, 0.0, tx); return true; }
+        rune::Key::End => { scroll_card_to(s, f32::MAX, tx); return true; }
+        rune::Key::Up | rune::Key::Left if kind == "choices" => { move_choice(s, -1); return true; }
+        rune::Key::Down | rune::Key::Right if kind == "choices" => { move_choice(s, 1); return true; }
+        rune::Key::Enter if kind == "choices" => { choose_option(s, s.manager_ui.card_choice); return true; }
+        rune::Key::Up => { scroll_card(s, -1, tx); return true; }
+        rune::Key::Down => { scroll_card(s, 1, tx); return true; }
+        _ => {}
+    }
+    if let rune::Key::Text(ref text) = ev.key
+        && let Some(n) = text.chars().next().and_then(|c| c.to_digit(10)).filter(|n| *n >= 1)
+    {
+        let n = n as usize;
+        if kind == "choices" && n <= options && n <= 6 {
+            choose_option(s, n - 1);
+            return true;
+        }
+        if card_max_n(s) >= n {
+            pick_row(s, n as i64);
+            return true;
+        }
+    }
+    true
+}
+
+fn move_choice(s: &mut State, delta: isize) {
+    let Some(card) = s.manager_ui.card.as_ref() else { return };
+    let len = card_options(card) as isize;
+    if len <= 0 { return; }
+    s.manager_ui.card_choice = (s.manager_ui.card_choice as isize + delta).rem_euclid(len) as usize;
+    s.model.bump();
+}
+
+fn scroll_card(s: &mut State, page: isize, tx: &mut Tx) {
+    let (offset, max) = s.manager_ui.card_scroll.get();
+    let next = (offset + page as f32 * 160.0).clamp(0.0, max);
+    s.manager_ui.card_scroll.set((next, max));
+    tx.scroll_to_y("manager-card-body", next);
+}
+
+fn scroll_card_to(s: &mut State, y: f32, tx: &mut Tx) {
+    let (_, max) = s.manager_ui.card_scroll.get();
+    let next = y.clamp(0.0, max);
+    s.manager_ui.card_scroll.set((next, max));
+    tx.scroll_to_y("manager-card-body", next);
 }
 
 pub fn card_title(card: &Value) -> String {
@@ -717,12 +821,18 @@ pub fn card_title(card: &Value) -> String {
     match card["type"].as_str().unwrap_or("") {
         "board" => card["project"].as_str().map_or("Sessions".into(), |p| format!("Sessions in {p}")),
         "sessions" => "Matching sessions".into(),
+        "markdown" => "Markdown".into(),
+        "diff" => "Diff".into(),
+        "choices" => "Choices".into(),
         "approval" => "Approval".into(),
         "question" => "Question".into(),
         "diagram" => "Diagram".into(),
         "excerpt" => "Excerpt".into(),
         "note" => "Note".into(),
-        _ => "Card".into(),
+        other => {
+            let kind = card["kind"].as_str().filter(|k| !k.is_empty()).unwrap_or(other);
+            if kind.is_empty() { "Card".into() } else { kind.to_owned() }
+        }
     }
 }
 
@@ -737,21 +847,14 @@ pub fn state_word(state: &str) -> String {
     }.to_owned()
 }
 
-pub fn command(s: &mut State, id: &str, tx: &mut Tx) -> bool {
+pub fn command(s: &mut State, id: &str, _tx: &mut Tx) -> bool {
     match id {
-        "manager.details_up" | "manager.details_down" => {
-            let (offset, max) = s.manager_ui.details_scroll.get();
-            let next = (offset + if id == "manager.details_up" { -200.0 } else { 200.0 }).clamp(0.0, max);
-            s.manager_ui.details_scroll.set((next, max));
-            tx.scroll_to_y("manager-details", next);
-            true
-        }
         "manager.context" => { open_context(s); true }
-        "manager.all_sessions" => { close(s); app::show_general(s); true }
-        "manager.field_send" => { say(s); true }
+        "manager.all_sessions" => { app::show_general(s); true }
         "manager.card_mic" => { talk(s); true }
         "manager.header" => { open_menu(s, None); true }
         "manager.card_dismiss" => { dismiss_card(s); true }
+        "manager.reopen_card" => { reopen_last_card(s); true }
         "manager.open_session" => {
             let mid = s.manager.as_ref().and_then(|m| m.get("session_id").or_else(|| m.pointer("/call/session_id")).and_then(Value::as_str).map(str::to_owned));
             match mid { Some(m) => app::open_session(s, m), None => s.notice = Some("The Manager has no session yet.".into()) }
@@ -835,9 +938,7 @@ mod tests {
         }));
         sync_status(&mut s);
         assert!(s.manager_ui.consent.is_none());
-        s.manager_ui.open = true;
-        sync_status(&mut s);
-        assert!(s.manager_ui.consent.is_some());
+        assert!(s.manager_ui.consent.is_none());
     }
 
     #[test]
@@ -929,7 +1030,7 @@ mod tests {
         assert_eq!(posts(), ["/api/manager/stop"]);
         assert!(s.manager_ui.call.is_none() && !s.manager_ui.live && !s.manager_ui.listening && !s.manager_ui.audio_requested);
         event(&mut s, &json!({"type":"manager.caption","data":{"call_id":"c1","role":"user","text":"hello"}}));
-        assert!(s.manager_ui.call.is_none() && s.manager_ui.caption.is_empty());
+        assert!(s.manager_ui.call.is_none());
     }
 
     #[test]
@@ -960,7 +1061,6 @@ mod tests {
         s.manager = Some(json!({"enabled": false}));
         crate::wake::handle_detection(&mut s, "tok", crate::wake::Phrase::Nexus, 0.9, 1.0, |_, _, _, _, _| {}, wake_start);
         assert_eq!(posts(), ["/api/manager/wake"]);
-        assert!(!s.manager_ui.open);
         assert!(s.manager_ui.voice_enabled && s.manager_ui.voice_connecting);
         assert!(s.voice.recording.is_none());
     }
@@ -971,14 +1071,13 @@ mod tests {
         s.manager = Some(json!({"enabled": true}));
         header_press(&mut s);
         assert_eq!(posts(), ["/api/manager/start"]);
-        assert!(!s.manager_ui.open && s.manager_ui.voice_enabled && s.manager_ui.voice_connecting);
+        assert!(s.manager_ui.voice_enabled && s.manager_ui.voice_connecting);
         s.manager_ui.busy = false;
         s.manager_ui.voice_connecting = false;
         s.manager_ui.call = Some("c1".into());
         header_press(&mut s);
         assert_eq!(posts(), ["/api/manager/start", "/api/manager/stop"]);
         assert!(s.manager_ui.call.is_none());
-        assert!(!s.manager_ui.open);
     }
 
     #[test]
@@ -991,6 +1090,35 @@ mod tests {
         s.manager_ui.live = true;
         start_recording_event(&mut s);
         assert_eq!(posts(), ["/api/manager/stop", "recorder.start"]);
+    }
+
+    #[test]
+    fn card_modal_dismiss_reopen_and_auto_dismiss_follow_the_contract() {
+        let mut s = state();
+        s.stream_id = None;
+        s.manager_ui.call = Some("c1".into());
+        let note = json!({"id":"c1","type":"note","markdown":"hello"});
+        event(&mut s, &json!({"type":"manager.card","data":{"call_id":"c1","card":note}}));
+        assert_eq!(s.manager_ui.card.as_ref().unwrap()["id"], "c1");
+        dismiss_card(&mut s);
+        assert!(s.manager_ui.card.is_none());
+        assert_eq!(s.manager_ui.last_card.as_ref().unwrap()["id"], "c1");
+        reopen_last_card(&mut s);
+        assert!(s.manager_ui.card.is_some());
+        event(&mut s, &json!({"type":"manager.card","data":{"call_id":"c1","card":null}}));
+        assert!(s.manager_ui.card.is_none());
+        assert!(s.manager_ui.last_card.is_none(), "Core's null clears last_card when the client did not dismiss");
+
+        let choices = json!({"id":"c2","type":"choices","prompt":"pick","options":["a","b"]});
+        event(&mut s, &json!({"type":"manager.card","data":{"call_id":"c1","card":choices}}));
+        maybe_auto_dismiss(&mut s, true);
+        assert!(s.manager_ui.card.is_some(), "choices stay on speech");
+        event(&mut s, &json!({"type":"manager.card","data":{"call_id":"c1","card":note}}));
+        assert!(s.manager_ui.card.is_some());
+        s.manager_ui.user_talking = false;
+        maybe_auto_dismiss(&mut s, true);
+        assert!(s.manager_ui.card.is_none(), "non-sticky cards auto-dismiss");
+        assert!(s.manager_ui.last_card.is_some(), "auto-dismiss keeps last_card");
     }
 
     #[test]

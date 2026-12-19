@@ -1696,7 +1696,7 @@ fn leader_allowed(s: &State) -> bool {
         && s.row_menu.is_none() && !s.usage_open && !s.onboarding.open && s.image_edit.is_none()
         && s.btw.is_none() && !s.automations.open && !s.scheduled.open
         && s.scheduled_sidebar.menu.is_none() && s.scheduled_sidebar.confirm.is_none()
-        && !s.recorder.open && s.manager_ui.consent.is_none() && s.manager_ui.context.is_none() && !s.manager_ui.open && !s.manager_ui.menu_open
+        && !s.recorder.open && s.manager_ui.consent.is_none() && s.manager_ui.context.is_none() && s.manager_ui.card.is_none() && !s.manager_ui.menu_open
         && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
         && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
         && s.editor.find.is_none() && s.history_search.is_none() && s.worktree_info.is_none()
@@ -1753,7 +1753,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.projects_overview.take().is_some() { return true; }
         if s.manager_ui.consent.is_some() { crate::manager::consent_answer(s, false); return true; }
         if s.manager_ui.context.take().is_some() { return true; }
-        if s.manager_ui.open { crate::manager::close(s); return true; }
+        if s.manager_ui.card.is_some() { crate::manager::dismiss_card(s); return true; }
         if s.onboarding.open && s.provider_detail.is_none() {
             if s.onboarding.pick.take().is_some() { return true; }
             crate::onboarding::back(s);
@@ -1790,6 +1790,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.model.selected().is_some_and(|id| s.model.busy(id)) { interrupt(s); return true; }
         return false;
     }
+    if crate::manager::card_key(s, ev, tx) { return true; }
     if s.centre == Centre::Settings && crate::settings::nav_key(s, ev, tx) { return true; }
     // `dialog` context: Enter confirms a dialog when nothing inside it claimed the key.
     if s.confirm.is_some() && ev.key == Key::Enter && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift {
@@ -1805,7 +1806,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
         || s.btw.is_some() || s.automations.open || s.scheduled.open
         || s.scheduled_sidebar.menu.is_some() || s.scheduled_sidebar.confirm.is_some()
-        || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.manager_ui.context.is_some() || s.manager_ui.menu_open;
+        || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.manager_ui.context.is_some() || s.manager_ui.card.is_some() || s.manager_ui.menu_open;
     // A video file tab owns bare Space when no control has focus. The manifest's Space bindings are scoped to
     // a focused turn or Manager card, so a file tab does not collide with them.
     let space = matches!(&ev.key, Key::Text(t) if t == " ") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift;

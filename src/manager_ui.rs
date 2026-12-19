@@ -1,8 +1,8 @@
-//! The Manager's desktop surface (NSH's `ui/manager/stage.tsx` and `cards.tsx`): the header dropdown with
+//! The Manager's desktop surface: the header dot matrix, small header menu and card modal with
 //! its caption, one card and typed field, plus the privacy notice. No timeline and no voice.
 
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Dialog, Kit, Markdown, TextInput};
+use rune_kit::{Dialog, Kit, Markdown};
 use serde_json::Value;
 
 use crate::app::State;
@@ -729,27 +729,27 @@ pub fn header_dot_field_cols(s: &State, t: &Tokens, dark: bool, wake_on: bool, c
     grid(&current)
 }
 
-fn action(label: impl Into<String>, key: impl Into<String>, t: &Tokens) -> El {
-    let label = label.into();
-    el().key(key).h(28.0).px(10.0).center().radius(3.0).border(1.0, t.border).hover_fill(t.hover)
-        .role("button").label(label.clone()).child(text(label).font(BASE).color(t.text))
-}
 
 fn session_row(s: &State, rowv: &Value, t: &Tokens) -> El {
     let n = rowv["n"].as_i64().unwrap_or_default();
     let handle = rowv["handle"].as_str().unwrap_or_default();
+    let project = rowv["project"].as_str().unwrap_or_default();
+    let why = rowv["why"].as_str().unwrap_or_default();
     let id = rowv["session_id"].as_str().unwrap_or_default();
     let (title, state) = s.model.sessions.get(id).map(|x| {
         let st = if s.model.attention(id) { "needs_you" } else if s.model.busy(id) { "running" } else { x.status.as_str() };
-        (if x.title.trim().is_empty() { x.id.clone() } else { x.title.clone() }, st.to_owned())
+        (if x.title.trim().is_empty() { x.id.clone() } else { x.title.clone() }, if rowv["state"].as_str().is_some() { rowv["state"].as_str().unwrap().to_owned() } else { st.to_owned() })
     }).unwrap_or_else(|| (rowv["title"].as_str().unwrap_or(handle).to_owned(), rowv["state"].as_str().unwrap_or("idle").to_owned()));
     let glyph = match manager::column_of(&state) { "needs_you" => ("◆", t.warning), "running" => ("●", t.info), _ => ("·", t.muted) };
+    let head = if project.is_empty() { format!("{n} {handle}") } else { format!("{n} {handle}  {project}") };
+    let mut lines = col().grow(1.0).min_w(0.0).gap(1.0)
+        .child(text(head).font(BASE_MED).color(t.text).truncate())
+        .child(text(title).font(META).color(t.secondary).truncate());
+    if !why.is_empty() { lines = lines.child(text(why.to_owned()).font(META).color(t.muted).truncate()); }
     el().key(format!("manager-row-{n}")).w_full().min_h(30.0).px(6.0).py(2.0).gap(8.0).items_start().radius(3.0).hover_fill(t.hover)
         .role("button").label(format!("{n} {handle}, {}", manager::state_word(&state)))
         .child(text(glyph.0).font(BASE).color(glyph.1))
-        .child(col().grow(1.0).gap(1.0)
-            .child(text(format!("{n} {handle}")).font(BASE_MED).color(t.text).truncate())
-            .child(text(format!("{title} · {}", manager::state_word(&state))).font(META).color(t.muted).truncate()))
+        .child(lines)
         .on_press(move |s: &mut State| manager::pick_row(s, n))
 }
 
@@ -760,7 +760,7 @@ fn board(s: &State, card: &Value, t: &Tokens) -> El {
         let rows = card["columns"][key].as_array().cloned().unwrap_or_default();
         if rows.is_empty() { colv = colv.child(text("—").font(META).color(t.muted)); }
         for r in &rows { colv = colv.child(session_row(s, r, t)); }
-        if let Some(more) = card["more"][key].as_u64().filter(|n| *n > 0) { colv = colv.child(text(format!("and {more} more")).font(META).color(t.muted)); }
+        if let Some(more) = card["more"][key].as_u64().filter(|n| *n > 0) { colv = colv.child(text(format!("+{more} more")).font(META).color(t.muted)); }
         c = c.child(colv);
     }
     c
@@ -774,7 +774,8 @@ fn approval(card: &Value, t: &Tokens) -> El {
         text(if line.is_empty() { " ".into() } else { line.to_owned() }).font(MONO).color(color)
     });
     let mut c = col().w_full().gap(6.0).key("manager-approval")
-        .child(text(card["handle"].as_str().unwrap_or("")).font(BASE_MED).color(t.text));
+        .child(row().gap(6.0).child(text(card["handle"].as_str().unwrap_or("")).font(BASE_MED).color(t.text))
+            .child(text("◆").font(BASE).color(t.warning)));
     let summary = card["summary"].as_str().unwrap_or("");
     if !summary.is_empty() && !detail.contains(summary) { c = c.child(text(summary.to_owned()).font(BASE).color(t.secondary).wrap()); }
     let mut body = col().key("manager-detail").w_full().gap(0.0).radius(3.0).fill(t.panel).px(10.0).py(6.0);
@@ -786,11 +787,12 @@ fn approval(card: &Value, t: &Tokens) -> El {
 
 fn question(card: &Value, t: &Tokens) -> El {
     let mut c = col().w_full().gap(6.0).key("manager-question")
-        .child(text(card["handle"].as_str().unwrap_or("")).font(BASE_MED).color(t.text))
+        .child(row().gap(6.0).child(text(card["handle"].as_str().unwrap_or("")).font(BASE_MED).color(t.text))
+            .child(text("◆").font(BASE).color(t.warning)))
         .child(text(card["question"].as_str().unwrap_or("")).font(BASE).color(t.text).wrap());
     for option in card["options"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         c = c.child(row().w_full().gap(6.0).radius(3.0).fill(t.panel).px(10.0).py(4.0)
-            .child(text("·").font(BASE).color(t.muted))
+            .child(text("•").font(BASE).color(t.muted))
             .child(text(option.to_owned()).font(BASE).color(t.text).wrap()));
     }
     c
@@ -800,52 +802,84 @@ fn markdown(s: &State, md: String, k: &Kit) -> El {
     crate::theme::flat_diagrams(Markdown::new(md), s.dark.unwrap_or(true)).style(crate::theme::prose(s.dark.unwrap_or(true)).clone()).selectable(true).wrap_code(true).build(k).w_full()
 }
 
+fn clipped(card: &Value, t: &Tokens) -> Option<El> {
+    (card["clipped"] == true).then(|| text("… cut".to_owned()).font(META).color(t.muted))
+}
+
+fn diff_card(card: &Value, t: &Tokens) -> El {
+    let mut c = col().key("manager-diff").w_full().gap(0.0);
+    let handle = card["handle"].as_str().unwrap_or("");
+    let path = card["path"].as_str().unwrap_or("");
+    if !handle.is_empty() || !path.is_empty() {
+        let mut head = row().w_full().gap(8.0).pb(6.0);
+        if !handle.is_empty() { head = head.child(text(handle.to_owned()).font(BASE_MED).color(t.secondary)); }
+        if !path.is_empty() { head = head.child(text(path.to_owned()).font(META).color(t.muted)); }
+        c = c.child(head);
+    }
+    for raw in card["diff"].as_str().unwrap_or("").lines() {
+        let (fg, bg) = if raw.starts_with("+++") || raw.starts_with("---") { (t.muted, None) }
+            else if raw.starts_with("@@") { (t.secondary, None) }
+            else if raw.starts_with('+') { (t.success, Some(t.add_bg)) }
+            else if raw.starts_with('-') { (t.error, Some(t.del_bg)) }
+            else if raw.starts_with('\\') { (t.muted, None) }
+            else { (t.text, None) };
+        let mut line = row().w_full().px(4.0)
+            .child(text(if raw.is_empty() { " ".into() } else { raw.to_owned() }).font(MONO).color(fg).wrap());
+        if let Some(bg) = bg { line = line.fill(bg); }
+        c = c.child(line);
+    }
+    c
+}
+
+
+fn choices_card(s: &State, card: &Value, t: &Tokens) -> El {
+    let mut c = col().key("manager-choices").w_full().gap(4.0);
+    let prompt = card["prompt"].as_str().unwrap_or("");
+    if !prompt.is_empty() { c = c.child(text(prompt.to_owned()).font(BASE).color(t.text).wrap().pb(6.0)); }
+    let selected = s.manager_ui.card_choice;
+    for (i, option) in card["options"].as_array().into_iter().flatten().filter_map(Value::as_str).enumerate() {
+        let active = i == selected;
+        let prefix = format!("{}{}. ", if active { "> " } else { "  " }, i + 1);
+        let color = if active { t.text } else { t.secondary };
+        c = c.child(row().key(format!("manager-choice-{i}")).w_full().gap(4.0).px(6.0).py(5.0).radius(4.0)
+            .fill(if active { t.row_selected } else { t.raised })
+            .hover_fill(t.hover).role("button").label(format!("{}. {option}", i + 1))
+            .child(text(prefix).font(BASE_MED).color(if active { t.text } else { t.muted }))
+            .child(text(option.to_owned()).font(if active { BASE_MED } else { BASE }).color(color).grow(1.0).wrap())
+            .on_press(move |s: &mut State| manager::choose_option(s, i)));
+    }
+    c
+}
+
 fn card_body(s: &State, card: &Value, k: &Kit, t: &Tokens) -> El {
     let ty = card["type"].as_str().unwrap_or("");
-    let mut c = col().key("manager-card").w_full().gap(6.0)
-        .child(text(manager::card_title(card)).font(BASE_MED).color(t.secondary));
-    c = c.child(match ty {
+    let mut c = match ty {
         "board" => board(s, card, t),
         "sessions" => {
-            let mut list = col().key("manager-sessions").w_full().gap(1.0);
+            let mut list = col().key("manager-sessions").w_full().gap(3.0);
             for r in card["rows"].as_array().into_iter().flatten() { list = list.child(session_row(s, r, t)); }
-            if let Some(more) = card["more"].as_u64().filter(|n| *n > 0) { list = list.child(text(format!("and {more} more")).font(META).color(t.muted)); }
+            if let Some(more) = card["more"].as_u64().filter(|n| *n > 0) { list = list.child(text(format!("+{more} more")).font(META).color(t.muted)); }
             list
         }
+        "markdown" => col().key("manager-markdown").w_full().child(markdown(s, card["markdown"].as_str().unwrap_or("").to_owned(), k)),
+        "diff" => diff_card(card, t),
+        "choices" => choices_card(s, card, t),
         "approval" => approval(card, t),
         "question" => question(card, t),
         "diagram" => {
             let src = card["source"].as_str().unwrap_or("");
-            let mut body = col().key("manager-diagram").w_full().gap(4.0).child(markdown(s, format!("```mermaid\n{src}\n```"), k));
-            if card["clipped"] == true { body = body.child(text("… cut").font(META).color(t.muted)); }
-            body
+            col().key("manager-diagram").w_full().gap(4.0).child(markdown(s, format!("```mermaid\n{src}\n```"), k))
         }
-        "excerpt" => {
-            let mut body = col().key("manager-excerpt").w_full().gap(4.0)
-                .child(text(format!("From {}", card["handle"].as_str().unwrap_or(""))).font(META).color(t.muted))
-                .child(markdown(s, card["markdown"].as_str().unwrap_or("").to_owned(), k));
-            if card["clipped"] == true { body = body.child(text("… cut").font(META).color(t.muted)); }
-            body
-        }
-        "note" => {
-            let mut body = col().key("manager-note").w_full().gap(4.0).child(markdown(s, card["markdown"].as_str().unwrap_or("").to_owned(), k));
-            if card["clipped"] == true { body = body.child(text("… cut").font(META).color(t.muted)); }
-            body
-        }
+        "excerpt" => col().key("manager-excerpt").w_full().gap(4.0)
+            .child(text(format!("From {}", card["handle"].as_str().unwrap_or(""))).font(META).color(t.muted))
+            .child(markdown(s, card["markdown"].as_str().unwrap_or("").to_owned(), k)),
+        "note" => col().key("manager-note").w_full().child(markdown(s, card["markdown"].as_str().unwrap_or("").to_owned(), k)),
         _ => text("Unsupported card.").font(BASE).color(t.muted),
-    });
+    };
+    if ty != "approval" && let Some(cut) = clipped(card, t) {
+        c = col().w_full().gap(4.0).child(c).child(cut);
+    }
     c
-}
-
-pub(crate) fn caption(s: &State) -> (String, bool) {
-    if let Some(e) = &s.manager_ui.error { return (e.clone(), false); }
-    if s.manager_ui.voice_connecting || s.manager_ui.busy { return ("Connecting…".into(), false); }
-    if let Some(n) = &s.manager_ui.notice { return (n.clone(), false); }
-    if manager::voice_live(s) && s.manager_ui.muted { return ("Muted".into(), false); }
-    if manager::voice_live(s) && s.manager_ui.speaking { return ("Speaking".into(), false); }
-    if s.manager_ui.listening { return ("Listening".into(), false); }
-    if !s.manager_ui.caption.is_empty() { return (s.manager_ui.caption.clone(), s.manager_ui.caption_user); }
-    match s.manager_ui.phase.as_str() { "thinking" => ("Thinking".into(), false), "replying" => ("Speaking".into(), false), _ => ("Ready".into(), false) }
 }
 
 pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El>) {
@@ -865,24 +899,11 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
             .build(k, layer);
     }
     menu(s, t, win, layer);
-    if !s.manager_ui.open { return; }
-    let width = 560.0_f32.min(win.0 - 24.0);
-    let top = 52.0_f32;
-    let max_h = (win.1 - top - 16.0).max(200.0);
-    // NSH's backdrop leaves the measured header indicator undimmed; the indicator's right-hand slot is
-    // the Manager control's footprint before the 32 px sidebar toggle and the right group's 8 px inset.
+    let Some(card) = s.manager_ui.card.as_ref() else { return };
     let slot = crate::manager_ui::DOT_WIDTH + 8.0;
     let hole_x = (win.0 - 8.0 - 32.0 - 4.0 - slot).max(0.0);
-    let (top, header) = (52.0_f32, 48.0_f32);
-    layer.push(el().key("manager-backdrop").pin(Some(0.0), Some(header), Some(0.0), Some(0.0))
-        .fill(rune::Color::BLACK.alpha(0.4)).on_press(|s: &mut State| manager::close(s)));
-    layer.push(el().key("manager-backdrop-header").pin(Some(0.0), Some(0.0), None, Some(win.1 - header))
-        .w(hole_x).fill(rune::Color::BLACK.alpha(0.4)).on_press(|s: &mut State| manager::close(s)));
-    layer.push(el().key("manager-backdrop-header-right").pin(Some(hole_x + slot), Some(0.0), Some(0.0), Some(win.1 - header))
-        .fill(rune::Color::BLACK.alpha(0.4)).on_press(|s: &mut State| manager::close(s)));
-    let (cap, dim) = caption(s);
-    // The header indicator stays above the scrim (NSH cuts the backdrop around it), so its wave is
-    // full strength: a left click ends the call, as on the header control itself.
+    layer.push(el().key("manager-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(rune::Color::BLACK.alpha(0.4)).on_press(|s: &mut State| manager::dismiss_card(s)));
     let indicator = el().key("manager-indicator-overlay").absolute(hole_x, 10.0).w(slot).h(28.0)
         .center().role("button").label(if manager::call_active(s) { "End Manager call".to_owned() } else { "Manager".to_owned() })
         .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
@@ -896,61 +917,53 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
         .child(header_dot_field(s, t, s.resolved_dark.get(), wake_on(s)));
     layer.push(indicator);
 
-    let mut body = col().w_full().gap(8.0)
-        .child(text("Manager").font(BASE_MED).color(t.text).key("manager-title"))
-        .child(text(cap).font(BASE).color(if dim { t.secondary } else { t.text }).wrap().selectable(true).key("manager-caption"));
-    if let Some(card) = &s.manager_ui.card {
-        body = body.child(card_body(s, card, k, t));
+    let ty = card["type"].as_str().unwrap_or("");
+    let width = match ty {
+        "board" => 780.0_f32, "diagram" => 740.0, "sessions" | "excerpt" | "approval" | "diff" => 700.0,
+        "markdown" => 660.0, _ => 560.0,
+    }.min(win.0 - 32.0).max(280.0);
+    let max_h = (win.1 * 0.8).max(180.0).min(win.1 - 24.0);
+    let body_h = (max_h - 116.0).max(90.0);
+    let title = manager::card_title(card);
+    let mut title_row = row().w_full().gap(8.0).center_y()
+        .child(text(title).font(BASE_MED).color(t.text).key("manager-card-title").grow(1.0).truncate());
+    if let Some(notice) = s.manager_ui.card_notice.as_ref().filter(|n| !n.is_empty()) {
+        title_row = title_row.child(text(notice.clone()).font(META).color(t.warning).key("manager-card-notice"));
     }
-    body = body.child(text(if s.manager_ui.call.is_some() || manager::voice_live(s) { "enter send · esc close" } else { "enter starts the call · esc close" })
-        .font(META).color(t.muted).key("manager-hints"));
-    let field = TextInput::new(&s.manager_ui.field).plain().placeholder("Tell the Manager…").label("Tell the Manager").text_style(BASE)
-        .on_edit(|s: &mut State| &mut s.manager_ui.field)
-        .on_focus_change(|s: &mut State, focused, _| s.manager_ui.field_focused = focused)
-        .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
-            crate::commands::dispatch_context_key(s, "manager.field", ev, tx)
-        })
-        .build(k).key("manager-field").autofocus().w_full();
-    let connected = manager::voice_connected(s) || s.manager_ui.voice_connecting;
-    let mut voice = row().w_full().gap(6.0).center_y()
-        .child(action(if connected { "Disconnect" } else { "Connect" }, "manager-voice-connect", t)
-            .on_press(|s: &mut State| manager::toggle_audio(s)))
-        .child(action(if s.manager_ui.muted { "Unmute" } else { "Mute" }, "manager-voice-mute", t)
-            .opacity(if manager::voice_live(s) { 1.0 } else { 0.45 })
-            .on_press(|s: &mut State| manager::toggle_mute(s)));
-    if manager::voice_live(s) {
-        voice = voice.child(text(if s.manager_ui.muted { "Microphone muted" } else { "Voice connected" }).font(META).color(t.muted).key("manager-voice-state"));
-    }
-    let mut buttons = row().w_full().gap(6.0).center_y();
-    if s.manager_ui.card.is_some() {
-        buttons = buttons.child(action("Dismiss card", "manager-card-dismiss", t).on_press(|s: &mut State| manager::dismiss_card(s)));
-    }
-    buttons = buttons.child(el().grow(1.0))
-        .child(action("Open Manager session", "manager-open-session", t).on_press_tx(|s: &mut State, tx: &mut Tx| { crate::manager::command(s, "manager.open_session", tx); }));
-    let all_sessions = row().w_full().center_y().child(el().grow(1.0))
-        .child(action("View all sessions", "manager-all-sessions", t).on_press_tx(|s: &mut State, tx: &mut Tx| { crate::manager::command(s, "manager.all_sessions", tx); }));
-    let scroll = s.manager_ui.details_scroll.clone();
-    let panel = col().key("manager-dropdown").w(width).absolute(win.0 - width - 12.0, top).max_h(max_h)
-        .padding(14.0).gap(8.0).radius(6.0).fill(t.raised).border(1.0, t.border_strong)
-        .focusable(true).on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
-            crate::commands::dispatch_context_key(s, "manager.focused", ev, tx)
-                || crate::commands::dispatch_context_key(s, "manager.card", ev, tx)
-                || crate::commands::dispatch_context_key(s, "manager.listening", ev, tx)
-        })
-        .child(col().key("manager-details").w_full().max_h((max_h - 190.0).max(80.0)).scroll(ScrollSpec::default())
-            .on_scroll_offset(move |p| scroll.set((p.offset[1], p.max[1]))).child(body))
-        .child(field)
-        .child(voice)
-        .child(buttons)
-        .child(all_sessions);
-    layer.push(panel);
+    let options = card["options"].as_array().map_or(0, Vec::len);
+    let max_n = manager::card_rows(card).iter().filter_map(|r| r.get("n").and_then(Value::as_i64)).max().unwrap_or(0);
+    let hint = if ty == "choices" && options > 0 {
+        let keys = if options == 1 { "1".to_owned() } else { format!("1-{}", options.min(6)) };
+        format!("{keys} choose · ↑↓ enter · esc dismiss")
+    } else if max_n > 0 {
+        let keys = if max_n == 1 { "1".to_owned() } else { format!("1-{}", max_n.min(9)) };
+        format!("{keys} open · space talk · esc dismiss")
+    } else if ty == "choices" || ty == "approval" || ty == "question" {
+        "space talk · esc dismiss".to_owned()
+    } else {
+        "↑↓ scroll · space talk · esc dismiss".to_owned()
+    };
+    let scroll = s.manager_ui.card_scroll.clone();
+    let panel = col().key("manager-card").w(width).max_h(max_h).padding(16.0).gap(10.0).radius(8.0)
+        .fill(t.raised).border(1.0, t.border_strong).on_press(|_: &mut State| {})
+        .child(title_row)
+        .child(col().key("manager-card-body").w_full().max_h(body_h).scroll(ScrollSpec::default())
+            .on_scroll_offset(move |p| scroll.set((p.offset[1], p.max[1])))
+            .child(card_body(s, card, k, t)))
+        .child(text(hint).font(META).color(t.muted).key("manager-hints"));
+    layer.push(col().key("manager-card-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .w_full().h_full().items_center().justify_center().child(panel));
 }
 
-/// The header Manager control's small menu: Wake word on/off, the full dropdown, and all sessions.
+/// The header Manager control's small menu: Wake word on/off, Mute/Unmute during a call,
+/// Reopen last card when one exists, Open Manager session and View all sessions.
 pub fn menu(s: &State, t: &Tokens, win: (f32, f32), layer: &mut Vec<El>) {
     if !s.manager_ui.menu_open { return; }
-    let width = 220.0_f32;
-    let height = 3.0 * 29.0 + 16.0;
+    let width = 232.0_f32;
+    let in_call = s.manager_ui.call.is_some() || crate::manager::voice_live(s) || s.manager_ui.voice_connecting;
+    let has_last = s.manager_ui.last_card.is_some();
+    let count = 1 + usize::from(in_call) + usize::from(has_last) + 2;
+    let height = count as f32 * 29.0 + 16.0;
     let (x, y) = match s.manager_ui.menu_at {
         Some((px, py)) => (px.min(win.0 - width - 8.0).max(8.0), py.min(win.1 - height - 8.0).max(8.0)),
         None => ((win.0 - width - 56.0).max(8.0), 44.0_f32),
@@ -960,9 +973,19 @@ pub fn menu(s: &State, t: &Tokens, win: (f32, f32), layer: &mut Vec<El>) {
         el().key(key).w_full().h(28.0).px(8.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
             .label(label.clone()).child(text(label).font(BASE).color(t.text))
     };
-    let list = col().key("manager-menu").padding(8.0).gap(1.0).radius(6.0).fill(t.raised).border(1.0, t.border)
-        .child(item("manager-menu-wake", wake.to_owned()).on_press(|s: &mut State| manager::toggle_wake(s)))
-        .child(item("manager-menu-open", "Open Manager panel".to_owned()).on_press(|s: &mut State| manager::toggle(s)))
+    let mut list = col().key("manager-menu").padding(8.0).gap(1.0).radius(6.0).fill(t.raised).border(1.0, t.border)
+        .child(item("manager-menu-wake", wake.to_owned()).on_press(|s: &mut State| manager::toggle_wake(s)));
+    if in_call {
+        let label = if s.manager_ui.muted { "Unmute" } else { "Mute" };
+        list = list.child(item("manager-menu-mute", label.to_owned())
+            .on_press(|s: &mut State| { manager::close_menu(s); manager::toggle_mute(s); }));
+    }
+    if has_last {
+        list = list.child(item("manager-menu-reopen", "Reopen last card".to_owned())
+            .on_press(|s: &mut State| { manager::close_menu(s); manager::reopen_last_card(s); }));
+    }
+    list = list.child(item("manager-menu-open-session", "Open Manager session".to_owned())
+            .on_press_tx(|s: &mut State, tx: &mut Tx| { manager::close_menu(s); manager::command(s, "manager.open_session", tx); }))
         .child(item("manager-menu-all-sessions", "View all sessions".to_owned())
             .on_press_tx(|s: &mut State, tx: &mut Tx| { manager::close_menu(s); manager::command(s, "manager.all_sessions", tx); }));
     layer.push(el().key("manager-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
