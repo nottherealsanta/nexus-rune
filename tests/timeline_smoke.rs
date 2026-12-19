@@ -99,7 +99,7 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
         ("fork" | "fork-light", "/api/snapshot") => Some(format!(
             r#"{{"watermark":{{"generation":"log_tl","head":1,"head_cursor":"log_tl:1","floor":0}},
                 "projects":[{{"id":"p1","name":"tl","path":"/tmp/nexus-rune-tl","position":0,"status":"current","created":1.0}}],
-                "sessions":[{SESSION}],"running":[],"approvals":[],"questions":[]}}"#
+                "sessions":[{SESSION},{FORKED}],"running":[],"approvals":[],"questions":[]}}"#
         )),
         (_, "/api/snapshot") => Some(format!(
             r#"{{"watermark":{{"generation":"log_tl","head":1,"head_cursor":"log_tl:1","floor":0}},
@@ -200,7 +200,7 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
             "messages": [
                 {"id":"u1", "seq":1, "role":"user", "created":1.0, "parts":[{"type":"text","text":"Explain the parser"}]},
                 {"id":"a1", "seq":2, "role":"assistant", "created":2.0, "parts":[{"type":"text","text":"It reads tokens."}]},
-                {"id":"u2", "seq":3, "role":"user", "created":3.0, "parts":[{"type":"text","text":"Now rewrite the parser to stream tokens"}]},
+                {"id":"u2", "seq":3, "role":"user", "created":3.0, "parts":[{"type":"text","text":"Rewrite "},{"type":"text","text":"the whole parser","collapsed":true},{"type":"image","name":"shot.png","data_url":TINY_PNG_URL}]},
                 {"id":"a2", "seq":4, "role":"assistant", "created":4.0, "parts":[{"type":"text","text":"Done."}]}
             ], "messages_more":false, "turns":[], "starting":null
         }).to_string()),
@@ -213,8 +213,10 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
         }).to_string()),
         ("fork" | "fork-light", "/api/session/s1/fork") => Some(serde_json::json!({
             "session": serde_json::from_str::<serde_json::Value>(FORKED).unwrap(),
-            "draft": {"id":"u2", "role":"user", "parts":[{"type":"text","text":"Now rewrite the parser to stream tokens"}],
-                "compose": {"text":"Now rewrite the parser to stream tokens","pastes":[],"images":[]}}
+            "draft": {"id":"u2", "role":"user", "parts":[{"type":"text","text":"Rewrite [Pasted ~4 tokens]"},
+                {"type":"text","text":"the whole parser","collapsed":true},{"type":"image","name":"shot.png","data_url":TINY_PNG_URL}],
+                "compose": {"text":"Rewrite [Pasted ~4 tokens]","pastes":[{"marker":"[Pasted ~3 tokens]","text":"the whole parser"}],
+                    "images":[{"name":"shot.png","data_url":TINY_PNG_URL}]}}
         }).to_string()),
         ("paste-mid" | "paste-mid-light", "/api/session/s1/open") => Some(serde_json::json!({
             "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
@@ -582,8 +584,10 @@ fn fork_control_sits_beside_copy_asks_first_and_opens_the_draft() {
     let shots = std::env::var("P90_FORK_SHOTS").ok().map(PathBuf::from);
     let shot = |name: &str| shots.as_ref().map(|d| { std::fs::create_dir_all(d).unwrap(); d.join(name) });
     for (scenario, tag) in [("fork", "dark"), ("fork-light", "light")] {
-        let hover = r#"[{"t":1.5,"type":"move","x":700,"y":205}]"#;
-        let r = run_client("fork-hover", scenario, "1440x900", Some(hover), "2.4", shot(&format!("rune-fork-beside-copy-{tag}.png")).as_ref());
+        let measure = run_client("fork-measure", scenario, "1440x900", None, "2.0", None);
+        let band = measure.rect("user-actions:u2");
+        let hover = format!(r#"[{{"t":1.5,"type":"move","x":{},"y":{}}}]"#, band[0] + band[2] - 20.0, band[1] + band[3] / 2.0);
+        let r = run_client("fork-hover", scenario, "1440x900", Some(&hover), "2.4", shot(&format!("rune-fork-beside-copy-{tag}.png")).as_ref());
         let (copy, fork) = (r.rect("user-copy:u2"), r.rect("user-fork:u2"));
         assert!(fork[0] < copy[0] && (fork[1] - copy[1]).abs() < 1.0, "Fork sits beside Copy: {fork:?} {copy:?}");
         assert!(!r.log.iter().any(|l| l.contains("/fork")), "hovering requests nothing");
@@ -591,7 +595,7 @@ fn fork_control_sits_beside_copy_asks_first_and_opens_the_draft() {
         let ask = r#"[{"t":1.5,"type":"tap","key":"user-fork:u2"}]"#;
         let r = run_client("fork-ask", scenario, "1440x900", Some(ask), "2.4", shot(&format!("rune-fork-confirm-{tag}.png")).as_ref());
         let texts = r.texts().join(" | ");
-        assert!(texts.contains("Fork from this message") && texts.contains("Message: “Now rewrite the parser to stream tokens”")
+        assert!(texts.contains("Fork from this message") && texts.contains("Message: “Rewrite")
             && texts.contains("a new session"), "{texts}");
         assert!(!r.log.iter().any(|l| l.starts_with("POST") && l.contains("/fork")), "asking sends nothing");
 
@@ -599,11 +603,19 @@ fn fork_control_sits_beside_copy_asks_first_and_opens_the_draft() {
         let r = run_client("fork-cancel", scenario, "1440x900", Some(cancel), "2.8", None);
         assert!(!r.log.iter().any(|l| l.contains("/fork")), "Cancel makes no request: {:?}", r.log);
 
+        // Keyboard path: focus the user message row and press f, then Confirm.
+        let keys = r#"[{"t":1.5,"type":"tap","key":"user-band:u2"},{"t":1.9,"type":"key","name":"f"}]"#;
+        let kb = run_client("fork-key", scenario, "1440x900", Some(keys), "2.6", None);
+        assert!(kb.texts().iter().any(|t| t.contains("Fork from this message")), "the f key asks: {:?}", kb.texts());
+        assert!(!kb.log.iter().any(|l| l.starts_with("POST") && l.ends_with("/fork")), "f sends nothing before Confirm: {:?}", kb.log);
+
         let confirm = r#"[{"t":1.5,"type":"tap","key":"user-fork:u2"},{"t":2.0,"type":"tap","key":"ok"}]"#;
         let r = run_client("fork-confirm", scenario, "1440x900", Some(confirm), "3.6", shot(&format!("rune-fork-draft-{tag}.png")).as_ref());
         assert_eq!(r.log.iter().filter(|l| l.starts_with("POST") && l.ends_with("/api/session/s1/fork")).count(), 1, "{:?}", r.log);
         assert!(r.log.iter().any(|l| l.contains("/api/session/fk1/open")), "the new session opens: {:?}", r.log);
         assert!(!r.log.iter().any(|l| l.starts_with("POST") && (l.ends_with("/prompt") || l.ends_with("/continue"))), "no run starts: {:?}", r.log);
-        assert!(r.texts().iter().any(|t| t.contains("Now rewrite the parser to stream tokens")), "draft is in the composer");
+        assert!(r.keyed("timeline-content:fk1"), "the new session is open: {:?}", r.log);
+        assert!(r.texts().iter().any(|t| t.contains("Rewrite [Pasted ~4 tokens]")), "draft text is in the composer");
+        assert!(r.keyed("thumb-restored-0"), "the image attachment chip is in the composer");
     }
 }

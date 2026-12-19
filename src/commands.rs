@@ -1341,7 +1341,13 @@ mod tests {
         assert!(c.key.iter().any(|k| k == "f") && c.context == "turn");
         assert!(availability(&s, c).is_ok());
         let mut tx = Tx::default();
-        run(&mut s, "message.fork", &mut tx);
+        use rune::{Key, KeyEvent, Mods};
+        let f = KeyEvent { key: Key::Text("f".into()), mods: Mods::default() };
+        let space = KeyEvent { key: Key::Text(" ".into()), mods: Mods::default() };
+        assert_eq!(binding_for("turn", &f).map(|c| c.id.as_str()), Some("message.fork"));
+        assert_eq!(binding_for("turn", &space).map(|c| c.id.as_str()), Some("turn.fold_toggle"));
+        assert!(binding_for("timeline", &f).is_none(), "f is not bound in the timeline context");
+        assert!(dispatch_context_key(&mut s, "turn", &f, &mut tx));
         let confirm = s.confirm.take().expect("confirmation open");
         assert_eq!(confirm.title, "Fork from this message");
         assert!(confirm.body.contains("Message: “revise this”") && confirm.body.contains("a new session") && confirm.body.contains("“Parent” stays unchanged"));
