@@ -582,7 +582,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             if s.btw.is_some() { crate::btw::close(s); }
             else if s.automations.open { crate::automations::close(s); }
             else if s.scheduled.open { crate::scheduled::close(s); }
-            else { s.palette = None; s.switcher = None; s.picker = None; }
+            else { s.palette = None; s.switcher = None; crate::pickers::dismiss(s, tx); }
         }
         "turn.unfold_all" => { s.folded.clear(); s.ui_version += 1; }
         "turn.load_older" => app::load_older(s),

@@ -293,6 +293,8 @@ pub struct State {
     pub mention: Option<crate::compose::Mention>,
     pub mention_dismissed: Option<String>,
     pub pending_sel: Option<String>,
+    pub editing: Option<crate::compose::Editing>,
+    pub focus_composer_pending: bool,
     pub history_search: Option<crate::compose::HistorySearch>,
     /// Decodes image attachments for the composer's previews (installed in `AppSpec::setup`).
     pub image_cache: Option<rune::ImageCache>,
@@ -528,6 +530,8 @@ impl State {
             mention: None,
             mention_dismissed: None,
             pending_sel: None,
+            editing: None,
+            focus_composer_pending: false,
             history_search: None,
             image_cache: None,
             timeline_images: Default::default(),
@@ -696,6 +700,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             return true;
         }
     }
+    if std::mem::take(&mut s.focus_composer_pending) { tx.focus("composer", true); }
     if std::mem::take(&mut s.composer_focus_pending) && !s.is_phone() {
         tx.focus_when_shown("composer", true);
     }
@@ -1005,6 +1010,9 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             if ty.starts_with("input.") {
                 if let Some(o) = owner {
                     *s.inputs.revisions.entry(o.to_owned()).or_default() += 1;
+                    if ty == "input.delivered" && s.editing.as_ref().is_some_and(|e| e.session == o && v["data"]["id"].as_str() == Some(e.id.as_str())) {
+                        crate::compose::edit_dispatched(s, o);
+                    }
                     if ty != "input.added" || !crate::compose::input_added(&mut s.inputs, o, &v["data"]) {
                         crate::compose::load_inputs(s, o);
                     }
@@ -1311,6 +1319,7 @@ pub fn select_session(s: &mut State, id: String) {
     s.picker = None;
     s.recall = None;
     s.pending_sel = None;
+    s.editing = None;
     s.mention = None;
     s.send_after_dictation = None;
     s.worktree_info = None;
@@ -1576,6 +1585,7 @@ fn show_new(s: &mut State) {
     s.picker = None;
     s.recall = None;
     s.pending_sel = None;
+    s.editing = None;
     s.mention = None;
     s.send_after_dictation = None;
     s.worktree_info = None;
@@ -1737,7 +1747,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.editor.find.take().is_some() { return true; }
         if s.git_ui.input.take().is_some() || std::mem::take(&mut s.git_ui.picker) { return true; }
         if s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.rename.is_some() || s.confirm.is_some() {
-            s.palette = None; s.switcher = None; s.turn_picker = None; s.picker = None; s.rename = None;
+            s.palette = None; s.switcher = None; s.turn_picker = None; s.rename = None;
+            crate::pickers::dismiss(s, tx);
             if !s.confirm.as_ref().is_some_and(|c| c.busy) { s.confirm = None; }
             return true;
         }

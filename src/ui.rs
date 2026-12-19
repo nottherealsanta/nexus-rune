@@ -3143,7 +3143,30 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }));
     let quiet = t.panel;
     let strong = if dark { t.raised } else { t.row_selected };
-    let send = if busy && !crate::compose::has_send_content(s) {
+    let labeled = !s.is_phone() && !crate::schedule::mode(s) && id.is_some() && !crate::commands::question_locked(s)
+        && !id.is_some_and(|id| m.is_manager(id) && busy);
+    let send = if labeled && crate::compose::has_send_content(s) {
+        // Labeled, state-aware actions: Send when idle; Steer, Queue and Interrupt while busy. The keys
+        // come from the manifest (tooltip); a press runs the same composer send.
+        let can = crate::compose::can_send(s);
+        let pill = |key: &'static str, label: &'static str, command: &'static str, mode: &'static str| {
+            let tip = crate::commands::by_id(command).and_then(|c| c.key.as_deref().map(crate::commands::key_label))
+                .map_or_else(|| label.to_owned(), |k| format!("{label} ({k})"));
+            el().key(key).h(30.0).px(10.0).radius(8.0).center().role("button").label(label).help(tip)
+                .child(text(label).font(BASE_MED).color(if can { t.text } else { t.muted }))
+                .disabled(!can).fill(if can { strong } else { quiet }).hover_fill(t.hover)
+                .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::compose::send(s, mode, tx))
+        };
+        if busy {
+            row().gap(6.0).center_y().key("send-actions")
+                .child(pill("steer", "Steer", "composer.steer", "send"))
+                .child(pill("queue", "Queue", "composer.queue", "queue"))
+                .child(pill("interrupt", "Interrupt", "composer.interrupt_send", "interrupt"))
+        } else {
+            row().key("send-actions").child(pill("send", "Send", "session.send", "send"))
+        }
+    } else if busy && !crate::compose::has_send_content(s) {
         el().key("stop").size(30.0, 30.0).radius(8.0).center().role("button").label("Interrupt")
             .fill(strong).child(el().size(9.0, 9.0).radius(2.0).fill(t.text))
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
@@ -4127,6 +4150,86 @@ mod popup_overlay_tests {
             |s| s.picker.as_mut().unwrap().query = rune::TextEdit::new("mini"), |s| s.picker = None, &["picker"], "picker");
     }
 
+    fn focused(rt: &rune::Runtime<State>) -> Option<String> {
+        rt.elements().into_iter().find(|e| e.focused).map(|e| e.path)
+    }
+
+    #[test]
+    fn cancelling_the_picker_returns_focus_to_the_composer_and_never_steals_another_surface() {
+        let mut rt = runtime(false);
+        rt.update(|_, tx| tx.focus("composer", false));
+        rt.frame(0.1);
+        let composer = focused(&rt).expect("the composer has focus");
+        rt.update(|s, tx| crate::pickers::open(s, crate::pickers::Kind::Model, tx));
+        rt.frame(0.1);
+        rt.frame(0.5);
+        assert!(focused(&rt).is_some_and(|p| p.contains("picker-input")), "the picker's filter takes focus: {:?}", focused(&rt));
+        rt.update(|s, tx| crate::pickers::dismiss(s, tx));
+        rt.frame(0.1);
+        assert_eq!(focused(&rt), Some(composer.clone()), "cancel hands focus back to the composer");
+
+        rt.update(|s, tx| crate::pickers::open(s, crate::pickers::Kind::Model, tx));
+        rt.frame(0.5);
+        // The user deliberately moves to the sidebar list while the picker is open.
+        rt.update(|_, tx| tx.focus("list", true));
+        rt.frame(0.1);
+        assert!(focused(&rt).is_some_and(|p| p.ends_with("list")), "{:?}", focused(&rt));
+        let elsewhere = focused(&rt);
+        rt.update(|s, tx| crate::pickers::dismiss(s, tx));
+        rt.frame(0.1);
+        assert_eq!(focused(&rt), elsewhere, "a deliberate focus on another surface is kept");
+    }
+
+    #[test]
+    fn escape_in_the_composer_model_picker_returns_focus_and_keeps_the_draft() {
+        let mut rt = runtime(false);
+        rt.update(|s, tx| {
+            s.draft = rune::TextEdit::new("keep this draft");
+            tx.focus("composer", false);
+        });
+        rt.frame(0.1);
+        let composer = focused(&rt).expect("the composer has focus");
+        rt.update(|s, tx| {
+            s.project = Some("p".into());
+            crate::commands::run(s, "model.change", tx);
+        });
+        rt.frame(0.1);
+        rt.frame(0.5);
+        assert!(rt.state.picker.is_some(), "the model picker opened: {:?}", focused(&rt));
+        assert!(focused(&rt).is_some_and(|p| p.contains("picker-input")), "the picker's filter has focus: {:?}", focused(&rt));
+        for ch in ["m", "o"] {
+            rt.key(KeyEvent { key: rune::Key::Text(ch.into()), mods: rune::Mods::default() });
+            rt.frame(0.1);
+        }
+        assert_eq!(rt.state.picker.as_ref().map(|p| p.query.text.as_str()), Some("mo"));
+        assert_eq!(rt.state.draft.text, "keep this draft", "typing in the picker never touches the draft");
+        rt.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+        rt.frame(0.1);
+        rt.frame(0.3);
+        assert!(rt.state.picker.is_none(), "Esc closes the picker");
+        assert_eq!(focused(&rt), Some(composer), "Esc returns focus to the composer");
+        assert_eq!(rt.state.draft.text, "keep this draft", "the draft is intact after cancel");
+    }
+
+    #[test]
+    fn composer_draft_and_focus_survive_background_updates() {
+        let mut rt = runtime(false);
+        rt.update(|s, tx| { s.draft = rune::TextEdit::new("half typed"); tx.focus("composer", false); });
+        rt.frame(0.1);
+        let composer = focused(&rt).expect("the composer has focus");
+        for i in 0..3 {
+            rt.update(|s, _| {
+                s.model.apply(&json!({"type": "session.status", "session_id": "s", "data": {"status": "busy"}}));
+                s.model.bump();
+            });
+            rt.frame(0.1);
+            rt.update(|s, tx| crate::app::on_sync(s, crate::net::SyncMsg::Live(Some(format!("stream-{i}"))), tx));
+            rt.frame(0.1);
+        }
+        assert_eq!(rt.state.draft.text, "half typed");
+        assert_eq!(focused(&rt), Some(composer), "streaming, status and reconnect leave focus on the composer");
+    }
+
     #[test]
     fn pending_inputs_reserve_space_without_moving_the_composer() {
         let bottom = |r: [f32; 4]| r[1] + r[3];
@@ -4146,7 +4249,7 @@ mod popup_overlay_tests {
             assert_eq!(crate::compose::composer_corners(&rt.state), [14.0; 4]);
             rt.update(|s, _| {
                 let items = (0..6).map(|i| crate::compose::Input {
-                    id: format!("input-{i}"), mode: if i == 0 { "steer" } else { "queue" }.into(), label: format!("pending message {i}"),
+                    id: format!("input-{i}"), mode: if i == 0 { "steer" } else { "queue" }.into(), label: format!("pending message {i}"), text: String::new(),
                 }).collect();
                 s.inputs.by_session.insert("s".into(), (items, false));
             });

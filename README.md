@@ -54,6 +54,15 @@ Pending steers and queued messages reserve their own space between the timeline 
 covering the latest timeline rows. Their text aligns with the draft, and the composer’s top corners
 match the pending message panel while it is visible. The list scrolls when it has more than four rows.
 
+Every pending row has a visible **Edit** button, and queued rows also have **Promote to steer**. Edit puts the
+text in the composer while the input stays in the stack (Core keeps its id, mode and attachments); Enter saves
+it with a PATCH, never a new send, and Esc cancels. If Core dispatched the input meanwhile, a toast says it was
+already sent and the edited text stays in the composer as an unsent draft; nothing is resent. With text in the
+composer the send control is labeled: **Send** when idle, **Steer**, **Queue** and **Interrupt** while busy
+(tooltips show the manifest keys). The draft, caret and focus survive streaming, status updates and
+reconnects, and cancelling the model/agent/effort picker returns focus to the composer unless the user has
+moved it to another surface.
+
 When a slash-command suggestion is highlighted, Enter runs it and Tab completes its name without sending.
 Up and Down select a suggestion; modified send shortcuts retain their usual behavior.
 
