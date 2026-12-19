@@ -119,6 +119,32 @@ pub fn levels() -> (f32, f32) { platform::levels() }
 /// Core's text control frame: the model interrupted, so queued playback is dropped.
 pub fn text_clears_output(text: &str) -> bool { text.trim() == "clear" }
 
+/// Which audio path a Manager call uses for capture and playback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallAudioPath {
+    /// macOS AVAudioEngine voice processing handles echo cancellation; no gate is applied.
+    VoiceProcessing,
+    /// rune_media devices with the software `EchoGate` muting the mic during playback.
+    GatedFallback,
+}
+
+impl CallAudioPath {
+    pub(crate) fn select(voice_processing_active: bool) -> Self {
+        if voice_processing_active { Self::VoiceProcessing } else { Self::GatedFallback }
+    }
+
+    pub(crate) fn gates_echo(self) -> bool {
+        matches!(self, Self::GatedFallback)
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::VoiceProcessing => "AVAudioEngine voice-processing (no EchoGate)",
+            Self::GatedFallback => "rune_media with EchoGate",
+        }
+    }
+}
+
 /// Pure recovery logic for the call's audio output, kept free of rune-media so it can be tested.
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 mod output_watch {
@@ -617,6 +643,27 @@ mod platform {
                 return finish(Some(format!("No microphone: {e}")));
             }
         };
+        #[cfg(target_os = "macos")]
+        match open_voice_engine() {
+            Ok(engine) => {
+                let path = CallAudioPath::select(engine.voice_processing_enabled());
+                emit(&mut log, &format!("[manager-audio] audio path: {}", path.label()), true);
+                run_voice_processing(handle, ws, shared, engine, mic, log, stats, started);
+                return;
+            }
+            Err(why) => {
+                emit(
+                    &mut log,
+                    &format!(
+                        "[manager-audio] voice processing unavailable: {why}; audio path: {}",
+                        CallAudioPath::select(false).label(),
+                    ),
+                    true,
+                );
+            }
+        }
+        let path = CallAudioPath::select(false);
+        emit(&mut log, &format!("[manager-audio] audio path: {}", path.label()), true);
         let (mic_tx, mic_rx) = std::sync::mpsc::channel::<Vec<f32>>();
         let input = rune_media::AudioInputStream::open(
             rune_media::AudioInputConfig::new(48_000, 1)
@@ -659,20 +706,24 @@ mod platform {
                 shared.levels.set_mic(&mono);
                 if !muted {
                     for frame in framer.push(&mono) {
-                        let samples = from_pcm16(&frame);
-                        let outcome = echo.frame(
-                            Instant::now(),
-                            &samples,
-                            speech.len(),
-                            out.free_frames(),
-                            out.capacity_frames(),
-                        );
-                        if outcome.barge_opened { stats.barge_opens += 1; }
-                        let frame = if outcome.pass {
-                            frame
+                        let frame = if path.gates_echo() {
+                            let samples = from_pcm16(&frame);
+                            let outcome = echo.frame(
+                                Instant::now(),
+                                &samples,
+                                speech.len(),
+                                out.free_frames(),
+                                out.capacity_frames(),
+                            );
+                            if outcome.barge_opened { stats.barge_opens += 1; }
+                            if outcome.pass {
+                                frame
+                            } else {
+                                stats.gated_frames += 1;
+                                super::echo_gate::gated(&frame)
+                            }
                         } else {
-                            stats.gated_frames += 1;
-                            super::echo_gate::gated(&frame)
+                            frame
                         };
                         if ws.send(Message::binary(frame)).is_err() { break; }
                     }
@@ -848,6 +899,133 @@ mod platform {
         }
         let _ = ws.close(None);
         drop(out);
+        drop(mic);
+        log_call_end(&mut log, &stats, started);
+        finish(None);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open_voice_engine() -> Result<nexus_voice::engine::Engine, String> {
+        let engine = nexus_voice::engine::Engine::start_with_capture(true, RATE, RATE, FRAME)?;
+        if !engine.voice_processing_enabled() {
+            return Err("voice processing did not become active".into());
+        }
+        Ok(engine)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    fn run_voice_processing(
+        handle: rune::AppHandle<crate::app::State>,
+        mut ws: WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+        shared: Shared,
+        mut engine: nexus_voice::engine::Engine,
+        mic: crate::mic::MicGuard,
+        mut log: AudioLog,
+        mut stats: CallStats,
+        started: Instant,
+    ) {
+        let finish = |why: Option<String>| {
+            let stop = shared.stop.load(Ordering::SeqCst);
+            handle.update(move |s: &mut crate::app::State, _: &mut rune::Tx| {
+                if stop { crate::manager::live_stopped(s); } else { crate::manager::live_lost(s, why.unwrap_or_else(|| "The voice connection closed.".into())); }
+            });
+        };
+        let frames = engine.take_capture_frames();
+        let Some(frames) = frames else {
+            log_call_end(&mut log, &stats, started);
+            return finish(Some("The call's audio engine has no capture stream.".into()));
+        };
+        handle.update(|s: &mut crate::app::State, _: &mut rune::Tx| crate::manager::live_ready(s));
+        let mut speech: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
+        let mut was_muted = false;
+        let mut jitter = Jitter::new(started);
+        while !shared.stop.load(Ordering::SeqCst) {
+            let muted = shared.muted.load(Ordering::SeqCst);
+            if muted != was_muted {
+                was_muted = muted;
+                if ws.send(Message::text(if muted { "mute" } else { "unmute" })).is_err() { break; }
+            }
+            while let Ok(frame) = frames.try_recv() {
+                shared.levels.set_mic(&frame);
+                if !muted && ws.send(Message::binary(to_pcm16(&frame))).is_err() { break; }
+            }
+            if shared.flush.swap(false, Ordering::SeqCst) {
+                speech.clear();
+                engine.clear_playback();
+                jitter.reset();
+                shared.levels.set_speech(&[]);
+            }
+            loop {
+                match ws.read() {
+                    Ok(Message::Binary(bytes)) => {
+                        stats.packets += 1;
+                        stats.bytes += bytes.len() as u64;
+                        let samples = from_pcm16(&bytes);
+                        stats.samples += samples.len() as u64;
+                        shared.levels.set_speech(&samples);
+                        speech.extend(samples);
+                        jitter.packet_arrived(Instant::now());
+                    }
+                    Ok(Message::Text(text)) if text_clears_output(text.as_str()) => {
+                        speech.clear();
+                        engine.clear_playback();
+                        jitter.reset();
+                        shared.levels.set_speech(&[]);
+                    }
+                    Ok(Message::Close(_)) | Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Text(_)) | Ok(Message::Frame(_)) => {}
+                    Err(tungstenite::Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        log_call_end(&mut log, &stats, started);
+                        return finish(None);
+                    }
+                }
+            }
+            let now = Instant::now();
+            if now.saturating_duration_since(stats.last_log) >= Duration::from_secs(1) {
+                stats.last_log = now;
+                emit(
+                    &mut log,
+                    &format!(
+                        "[manager-audio] t={:.1}s packets={} bytes={} samples={} speech={} accepted_frames={} pushes={} push_errors={} gated_frames={} last_error={}",
+                        now.saturating_duration_since(started).as_secs_f32(),
+                        stats.packets, stats.bytes, stats.samples, speech.len(),
+                        stats.accepted_frames, stats.pushes, stats.push_errors,
+                        stats.gated_frames,
+                        stats.last_error.as_deref().unwrap_or("-"),
+                    ),
+                    true,
+                );
+            }
+            if !speech.is_empty() && !jitter.is_primed() {
+                let _ = jitter.ready(now, speech.len(), true);
+            }
+            if jitter.is_primed() {
+                while !speech.is_empty() {
+                    let n = speech.len().min(FRAME);
+                    let chunk: Vec<f32> = speech.iter().take(n).copied().collect();
+                    match engine.play_raw_f32(&chunk) {
+                        Ok(()) => {
+                            speech.drain(..n);
+                            stats.accepted_frames += n as u64;
+                            stats.pushes += 1;
+                            jitter.note_push();
+                        }
+                        Err(e) => {
+                            stats.push_errors += 1;
+                            stats.last_error = Some(format!("push: {e}"));
+                            break;
+                        }
+                    }
+                }
+            }
+            if speech.is_empty() && !engine.reply_playing() {
+                jitter.reset();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = ws.close(None);
+        drop(engine);
         drop(mic);
         log_call_end(&mut log, &stats, started);
         finish(None);
@@ -1125,6 +1303,18 @@ mod tests {
         assert!(text_clears_output(" clear\n"));
         assert!(!text_clears_output("mute"));
         assert!(!text_clears_output(""));
+    }
+
+    #[test]
+    fn voice_processing_path_skips_the_echo_gate_and_fallback_gates() {
+        let vpio = CallAudioPath::select(true);
+        assert_eq!(vpio, CallAudioPath::VoiceProcessing);
+        assert!(!vpio.gates_echo());
+        assert!(vpio.label().contains("no EchoGate"));
+        let fallback = CallAudioPath::select(false);
+        assert_eq!(fallback, CallAudioPath::GatedFallback);
+        assert!(fallback.gates_echo());
+        assert!(fallback.label().contains("EchoGate"));
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
