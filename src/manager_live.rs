@@ -119,10 +119,16 @@ pub fn levels() -> (f32, f32) { platform::levels() }
 /// Core's text control frame: the model interrupted, so queued playback is dropped.
 pub fn text_clears_output(text: &str) -> bool { text.trim() == "clear" }
 
+/// `EchoGate` open/hold thresholds on the macOS VPIO path: the steady residual echo with
+/// VPIO enabled measured ~0.016 RMS (~2.5x below the open threshold), while close speech is
+/// typically 0.05+ RMS.
+pub(crate) const VPIO_GATE_OPEN_RMS: f32 = 0.04;
+pub(crate) const VPIO_GATE_HOLD_RMS: f32 = 0.024;
+
 /// Which audio path a Manager call uses for capture and playback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallAudioPath {
-    /// macOS AVAudioEngine voice processing handles echo cancellation; no gate is applied.
+    /// macOS AVAudioEngine voice processing, with `EchoGate` at the VPIO threshold.
     VoiceProcessing,
     /// rune_media devices with the software `EchoGate` muting the mic during playback.
     GatedFallback,
@@ -133,13 +139,23 @@ impl CallAudioPath {
         if voice_processing_active { Self::VoiceProcessing } else { Self::GatedFallback }
     }
 
-    pub(crate) fn gates_echo(self) -> bool {
-        matches!(self, Self::GatedFallback)
+    pub(crate) fn barge_rms(self) -> f32 {
+        match self {
+            Self::VoiceProcessing => VPIO_GATE_OPEN_RMS,
+            Self::GatedFallback => 0.03,
+        }
+    }
+
+    pub(crate) fn hold_rms(self) -> f32 {
+        match self {
+            Self::VoiceProcessing => VPIO_GATE_HOLD_RMS,
+            Self::GatedFallback => 0.018,
+        }
     }
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::VoiceProcessing => "AVAudioEngine voice-processing (no EchoGate)",
+            Self::VoiceProcessing => "AVAudioEngine voice-processing + EchoGate (VPIO threshold)",
             Self::GatedFallback => "rune_media with EchoGate",
         }
     }
@@ -325,11 +341,24 @@ mod echo_gate {
         loud_run: u32,
         barge_open: bool,
         last_loud: Option<Instant>,
+        open_rms: f32,
+        hold_rms: f32,
     }
 
     impl EchoGate {
         pub(crate) fn new() -> Self {
-            EchoGate { last_push: None, loud_run: 0, barge_open: false, last_loud: None }
+            Self::with_thresholds(BARGE_RMS, BARGE_HOLD_RMS)
+        }
+
+        pub(crate) fn with_thresholds(open_rms: f32, hold_rms: f32) -> Self {
+            EchoGate {
+                last_push: None,
+                loud_run: 0,
+                barge_open: false,
+                last_loud: None,
+                open_rms,
+                hold_rms,
+            }
         }
 
         /// Record an accepted push into the output ring.
@@ -360,7 +389,17 @@ mod echo_gate {
             free_frames: usize,
             capacity_frames: usize,
         ) -> GateOutcome {
-            if !self.audible(now, speech_len, free_frames, capacity_frames) {
+            let audible = self.audible(now, speech_len, free_frames, capacity_frames);
+            self.frame_audible(now, samples, audible)
+        }
+
+        pub(crate) fn frame_audible(
+            &mut self,
+            now: Instant,
+            samples: &[f32],
+            audible: bool,
+        ) -> GateOutcome {
+            if !audible {
                 self.loud_run = 0;
                 self.barge_open = false;
                 self.last_loud = None;
@@ -369,7 +408,7 @@ mod echo_gate {
             let level = rms(samples);
             let mut barge_opened = false;
             if !self.barge_open {
-                if level >= BARGE_RMS {
+                if level >= self.open_rms {
                     self.loud_run += 1;
                     if self.loud_run >= BARGE_FRAMES {
                         self.barge_open = true;
@@ -387,7 +426,7 @@ mod echo_gate {
                 Some(at) => now.saturating_duration_since(at) < BARGE_HOLD,
                 None => false,
             };
-            if level >= BARGE_HOLD_RMS {
+            if level >= self.hold_rms {
                 self.last_loud = Some(now);
             } else if !held {
                 self.barge_open = false;
@@ -693,7 +732,7 @@ mod platform {
         let mut was_muted = false;
         let mut watch = OutputWatch::new(started, MAX_REOPENS);
         let mut jitter = Jitter::new(started);
-        let mut echo = EchoGate::new();
+        let mut echo = EchoGate::with_thresholds(path.barge_rms(), path.hold_rms());
         let mut last_play_state: Option<rune_media::AudioOutputState> = None;
         while !shared.stop.load(Ordering::SeqCst) {
             let muted = shared.muted.load(Ordering::SeqCst);
@@ -706,24 +745,20 @@ mod platform {
                 shared.levels.set_mic(&mono);
                 if !muted {
                     for frame in framer.push(&mono) {
-                        let frame = if path.gates_echo() {
-                            let samples = from_pcm16(&frame);
-                            let outcome = echo.frame(
-                                Instant::now(),
-                                &samples,
-                                speech.len(),
-                                out.free_frames(),
-                                out.capacity_frames(),
-                            );
-                            if outcome.barge_opened { stats.barge_opens += 1; }
-                            if outcome.pass {
-                                frame
-                            } else {
-                                stats.gated_frames += 1;
-                                super::echo_gate::gated(&frame)
-                            }
-                        } else {
+                        let samples = from_pcm16(&frame);
+                        let outcome = echo.frame(
+                            Instant::now(),
+                            &samples,
+                            speech.len(),
+                            out.free_frames(),
+                            out.capacity_frames(),
+                        );
+                        if outcome.barge_opened { stats.barge_opens += 1; }
+                        let frame = if outcome.pass {
                             frame
+                        } else {
+                            stats.gated_frames += 1;
+                            super::echo_gate::gated(&frame)
                         };
                         if ws.send(Message::binary(frame)).is_err() { break; }
                     }
@@ -943,6 +978,8 @@ mod platform {
         let mut speech: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
         let mut was_muted = false;
         let mut jitter = Jitter::new(started);
+        let path = CallAudioPath::select(engine.voice_processing_enabled());
+        let mut echo = EchoGate::with_thresholds(path.barge_rms(), path.hold_rms());
         while !shared.stop.load(Ordering::SeqCst) {
             let muted = shared.muted.load(Ordering::SeqCst);
             if muted != was_muted {
@@ -951,7 +988,19 @@ mod platform {
             }
             while let Ok(frame) = frames.try_recv() {
                 shared.levels.set_mic(&frame);
-                if !muted && ws.send(Message::binary(to_pcm16(&frame))).is_err() { break; }
+                if !muted {
+                    let audible = engine.reply_playing() || !speech.is_empty();
+                    let outcome = echo.frame_audible(Instant::now(), &frame, audible);
+                    if outcome.barge_opened { stats.barge_opens += 1; }
+                    let pcm = to_pcm16(&frame);
+                    let pcm = if outcome.pass {
+                        pcm
+                    } else {
+                        stats.gated_frames += 1;
+                        super::echo_gate::gated(&pcm)
+                    };
+                    if ws.send(Message::binary(pcm)).is_err() { break; }
+                }
             }
             if shared.flush.swap(false, Ordering::SeqCst) {
                 speech.clear();
@@ -1309,14 +1358,17 @@ mod tests {
     }
 
     #[test]
-    fn voice_processing_path_skips_the_echo_gate_and_fallback_gates() {
+    fn voice_processing_gates_at_vpio_threshold_and_fallback_at_old_threshold() {
         let vpio = CallAudioPath::select(true);
         assert_eq!(vpio, CallAudioPath::VoiceProcessing);
-        assert!(!vpio.gates_echo());
-        assert!(vpio.label().contains("no EchoGate"));
+        assert_eq!(vpio.barge_rms(), 0.04);
+        assert_eq!(vpio.hold_rms(), 0.024);
+        assert!(vpio.barge_rms() > 0.016 * 2.4);
+        assert!(vpio.label().contains("VPIO threshold"));
         let fallback = CallAudioPath::select(false);
         assert_eq!(fallback, CallAudioPath::GatedFallback);
-        assert!(fallback.gates_echo());
+        assert_eq!(fallback.barge_rms(), 0.03);
+        assert_eq!(fallback.hold_rms(), 0.018);
         assert!(fallback.label().contains("EchoGate"));
     }
 
