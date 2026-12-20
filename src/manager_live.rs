@@ -2,8 +2,9 @@
 //! PCM16 mono 24 kHz both ways over `/api/manager/live/audio`, captures the microphone and plays the
 //! voice's speech. It also keeps the call's measured levels and the mute/flush controls.
 //!
-//! Native and browser differ only in their sockets and devices. iOS still reports the audio unavailable
-//! (the mobile scope does not include iOS call audio). No call is verified against the real service.
+//! Native and browser differ only in their sockets and devices. Native (macOS and iOS) uses the
+//! AVAudioEngine voice-processing engine; the browser uses Web Audio. No call is verified against
+//! the real service.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::collections::VecDeque;
@@ -486,7 +487,7 @@ mod output_watch {
     }
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(target_arch = "wasm32"))]
 mod jitter {
     use super::{Duration, Instant};
 
@@ -552,7 +553,7 @@ mod jitter {
     }
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(target_arch = "wasm32"))]
 mod echo_gate {
     use super::{rms, Duration, Instant};
 
@@ -716,10 +717,11 @@ mod echo_gate {
     }
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(target_arch = "wasm32"))]
 mod platform {
     use super::*;
     use super::echo_gate::{DUCK_GAIN, EchoGate};
+    #[cfg(not(target_os = "ios"))]
     use super::output_watch::{OutputAction, OutputWatch, MAX_REOPENS, STALL_AFTER};
     use super::jitter::Jitter;
     use std::fs::{File, OpenOptions};
@@ -763,6 +765,7 @@ mod platform {
         std::thread::spawn(move || run(handle, url, slot));
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn open_call_output() -> Result<rune_media::AudioOutput, rune_media::AudioOutputError> {
         crate::open_audio_output(
             rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, RATE, 1)
@@ -780,6 +783,9 @@ mod platform {
 
     impl AudioLog {
         pub(crate) fn open() -> Self {
+            #[cfg(target_os = "ios")]
+            let path = std::env::temp_dir().join("rune-audio.log");
+            #[cfg(not(target_os = "ios"))]
             let path = crate::net::home().join("logs").join("rune-audio.log");
             Self::open_at(&path)
         }
@@ -930,6 +936,7 @@ mod platform {
         }
 
         /// `AudioOutput::flush` returns no error; a flush that leaves the device lost is an error.
+        #[cfg(not(target_os = "ios"))]
         fn flush(&mut self, out: &rune_media::AudioOutput, log: &mut AudioLog) {
             out.flush();
             if let rune_media::AudioOutputState::DeviceLost(why) = out.state() {
@@ -941,6 +948,7 @@ mod platform {
     }
 
     /// Calls `play()` and reports the resulting state.
+    #[cfg(not(target_os = "ios"))]
     fn play_output(
         out: &rune_media::AudioOutput,
         log: &mut AudioLog,
@@ -975,6 +983,7 @@ mod platform {
         );
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn log_output_device(log: &mut AudioLog, _out: &rune_media::AudioOutput) {
         emit(log, "[manager-audio] output device: unknown", true);
     }
@@ -1024,7 +1033,7 @@ mod platform {
         emit(&mut log, &format!(
             "[manager-audio] mic acquired t={:.3}s acquire_ms={:.1}",
             started.elapsed().as_secs_f32(), mic_at.elapsed().as_secs_f64() * 1000.0), true);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             let engine_at = Instant::now();
             match open_voice_engine() {
@@ -1045,9 +1054,16 @@ mod platform {
                         ),
                         true,
                     );
+                    #[cfg(target_os = "ios")]
+                    {
+                        log_call_end(&mut log, &stats, started);
+                        return finish(Some(format!("The call's audio engine is unavailable: {why}")));
+                    }
                 }
             }
         }
+        #[cfg(not(target_os = "ios"))]
+        {
         let path = CallAudioPath::select(false);
         emit(&mut log, &format!("[manager-audio] audio path: {}", path.label()), true);
         wake_ack_abort("no_vpio_engine");
@@ -1318,9 +1334,10 @@ mod platform {
         drop(mic);
         log_call_end(&mut log, &stats, started);
         finish(None);
+        }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn open_voice_engine() -> Result<nexus_voice::engine::Engine, String> {
         let mut engine =
             nexus_voice::engine::Engine::start_with_capture(true, RATE, RATE, FRAME)?;
@@ -1332,7 +1349,7 @@ mod platform {
         Ok(engine)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     #[allow(clippy::too_many_arguments)]
     fn run_voice_processing(
         handle: rune::AppHandle<crate::app::State>,
@@ -1757,20 +1774,6 @@ mod platform {
             stop: shared.stop.clone(), muted: shared.muted.clone(), flush: shared.flush.clone(),
             levels: shared.levels.clone(), sources,
         })
-    }
-}
-
-#[cfg(target_os = "ios")]
-mod platform {
-    use super::*;
-    pub fn is_open() -> bool { false }
-    pub fn stop() {}
-    pub fn set_muted(_: bool) {}
-    pub fn interrupt() {}
-    pub fn levels() -> (f32, f32) { (0.0, 0.0) }
-    pub(crate) fn log_wake(_line: &str) {}
-    pub fn start(handle: rune::AppHandle<crate::app::State>, _url: String, _shared: Shared) {
-        handle.update(|s: &mut crate::app::State, _: &mut rune::Tx| crate::manager::live_lost(s, "Manager call audio is not available on iOS yet.".into()));
     }
 }
 

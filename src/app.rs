@@ -882,7 +882,12 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             if let Some(stream) = s.stream_id.clone() {
                 // A full Rune app can show browser tabs; Core then routes shown pages here, not to a window.
                 // Core drops the registration with the old stream, so every connection registers again.
+                #[cfg(target_os = "macos")]
                 if !crate::browser_window::is_browser_window() && crate::browser_pane::needs_registration(s, &stream) {
+                    crate::browser_pane::register_client(s, &stream);
+                }
+                #[cfg(not(target_os = "macos"))]
+                if crate::browser_pane::needs_registration(s, &stream) {
                     crate::browser_pane::register_client(s, &stream);
                 }
             }

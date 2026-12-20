@@ -51,7 +51,7 @@ pub mod manager_ui;
 pub mod markdown_links;
 pub mod markdown_tables;
 pub mod metrics;
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod mic;
 pub mod model;
 pub mod net;

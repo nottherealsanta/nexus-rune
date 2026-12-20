@@ -2172,12 +2172,13 @@ dependencies = [
 [[package]]
 name = "nexus-voice"
 version = "0.10.0"
-source = "git+https://github.com/nottherealsanta/nexus-voice?rev=1faf10640361d1605ad06521e901d0ad7764aa41#1faf10640361d1605ad06521e901d0ad7764aa41"
+source = "git+https://github.com/nottherealsanta/nexus-voice?rev=200d0e51265f584a2b112bce2272e9d014281d08#200d0e51265f584a2b112bce2272e9d014281d08"
 dependencies = [
  "block2 0.6.2",
  "hound",
  "objc2 0.6.5",
  "objc2-avf-audio",
+ "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
  "tungstenite",
@@ -2548,6 +2549,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]

@@ -40,16 +40,18 @@ libc = "0.2"
 getrandom = "0.3"
 # The Manager's GPT-Live audio socket (raw PCM16 both ways); Core owns WebRTC.
 tungstenite = { version = "=0.28.0", features = ["native-tls"] }
-# Microphone capture for dictation, native desktop only: Rune keeps its audio input private, and its iOS
-# audio input is not wired (dictation reports unavailable there).
+# Microphone capture for dictation, native macOS only: iOS captures through nexus-voice's AVAudioEngine.
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))'.dependencies]
 rune-media = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", default-features = false }
 
 # Offline wake word (plan 83), native macOS only: Core ML detector and models compiled into the crate.
 [target.'cfg(target_os = "macos")'.dependencies]
 nexus-wake = { git = "https://github.com/nottherealsanta/nexus-wake", rev = "b3eb5439b9c6eb0d04b90dddb1cd6cc6cf7c9d97", default-features = false }
-# Manager LFM voice (macOS only): the call's audio through Core's voice socket.
-nexus-voice = { git = "https://github.com/nottherealsanta/nexus-voice", rev = "1faf10640361d1605ad06521e901d0ad7764aa41" }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+# Shared AVAudioEngine voice engine (macOS and iOS): dictation capture, speak playback and the
+# Manager call's audio through Core's voice socket.
+nexus-voice = { git = "https://github.com/nottherealsanta/nexus-voice", rev = "200d0e51265f584a2b112bce2272e9d014281d08" }
 
 # The iPad/iPhone idiom on iOS (Rune exposes no device-idiom API).
 [target.'cfg(target_os = "ios")'.dependencies]

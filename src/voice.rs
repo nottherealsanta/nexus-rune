@@ -357,7 +357,25 @@ pub fn play_cue(cue: Cue) {
 }
 
 #[cfg(target_os = "ios")]
-pub fn play_cue(_: Cue) {}
+pub fn play_cue(cue: Cue) {
+    std::thread::spawn(move || {
+        let Ok(mut engine) = nexus_voice::engine::Engine::start_output_only(48_000) else { return };
+        let mut samples = Vec::new();
+        for &hz in frequencies(cue) {
+            for i in 0..4800 {
+                let time = i as f32 / 48_000.0;
+                let gain = if time < 0.02 { 0.0001 * 1000.0_f32.powf(time / 0.02) }
+                    else if time < 0.09 { 0.1 * 0.001_f32.powf((time - 0.02) / 0.07) } else { 0.0 };
+                samples.push((time * hz * std::f32::consts::TAU).sin() * gain);
+            }
+        }
+        let total = samples.len() as f64 / 48_000.0;
+        if engine.play_raw_f32(&samples).is_ok() {
+            std::thread::sleep(std::time::Duration::from_secs_f64(total + 0.1));
+            engine.clear_playback();
+        }
+    });
+}
 
 
 /// Streaming PCM16 WAV decoder: accepts a RIFF/WAVE header whose data chunk has an unknown
@@ -856,9 +874,47 @@ fn play_samples(s: &mut crate::app::State, _rate: u32, _channels: u16, _samples:
 }
 
 #[cfg(target_os = "ios")]
-fn play_samples(s: &mut crate::app::State, _rate: u32, _channels: u16, _samples: Vec<f32>, _wav: &[u8], _token: u64) {
-    set_speaking(s, false);
-    s.notice = Some("Audio playback is not available on iOS yet".into());
+fn play_samples(s: &mut crate::app::State, rate: u32, channels: u16, samples: Vec<f32>, _wav: &[u8], token: u64) {
+    let ch = channels.max(1) as usize;
+    let mut mono = Vec::with_capacity(samples.len() / ch);
+    for frame in samples.chunks_exact(ch) {
+        mono.push(frame.iter().sum::<f32>() / ch as f32);
+    }
+    let rate = rate.max(8_000).min(48_000);
+    let cancel = s.voice.playback_cancel.clone();
+    let total = mono.len() as f64 / rate as f64;
+    let handle = s.handle.clone();
+    std::thread::spawn(move || {
+        let Ok(mut engine) = nexus_voice::engine::Engine::start_output_only(rate) else {
+            handle.update(move |s: &mut crate::app::State, _| {
+                if s.voice.playback_gen == token {
+                    set_speaking(s, false);
+                    s.notice = Some("No audio output".into());
+                }
+            });
+            return;
+        };
+        let chunk = (rate as usize / 50).max(1);
+        for block in mono.chunks(chunk) {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                engine.clear_playback();
+                return;
+            }
+            if engine.play_raw_f32(block).is_err() { return; }
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(total + 0.25);
+        while std::time::Instant::now() < deadline {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                engine.clear_playback();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        engine.clear_playback();
+    });
+    crate::net::after(&s.handle, total + 0.5, move |s: &mut crate::app::State, _| {
+        if s.voice.playback_gen == token { set_speaking(s, false); s.notice = None; }
+    });
 }
 
 
@@ -897,7 +953,12 @@ impl Drop for Recorder {
 }
 
 #[cfg(target_os = "ios")]
-pub struct Recorder { pub started: f64 }
+pub struct Recorder {
+    _mic: Option<crate::mic::MicGuard>,
+    _engine: Option<nexus_voice::engine::Engine>,
+    samples: std::sync::Arc<std::sync::Mutex<CaptureSamples>>,
+    pub started: f64,
+}
 
 /// The device callback holds only a `Weak`, so a dropped `Recorder` frees its samples and later callbacks do nothing.
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
@@ -957,7 +1018,23 @@ pub fn start_capture(s: &mut crate::app::State) -> Result<Option<Recorder>, Stri
 }
 
 #[cfg(target_os = "ios")]
-pub fn start() -> Result<Recorder, String> { Err("Dictation is not available on iOS yet".into()) }
+pub fn start() -> Result<Recorder, String> {
+    use std::sync::{Arc, Mutex};
+    if std::env::var_os("NEXUS_RUNE_DICTATION_TEST").is_some() { return Err("test microphone unavailable".into()); }
+    let mic = crate::mic::acquire(crate::mic::MicOwner::Dictation)?;
+    nexus_voice::engine::Engine::request_record_permission()?;
+    let limit = Some(MAX_SECONDS as usize * SAMPLE_RATE);
+    let samples = Arc::new(Mutex::new(CaptureSamples::new(16_000, limit)));
+    let mut engine = nexus_voice::engine::Engine::start_with_capture(true, 16_000, 16_000, 320)?;
+    let frames = engine.take_capture_frames().ok_or("dictation capture stream unavailable")?;
+    let sink = samples.clone();
+    std::thread::spawn(move || {
+        while let Ok(frame) = frames.recv() {
+            if let Ok(mut capture) = sink.lock() { capture.push(&frame); }
+        }
+    });
+    Ok(Recorder { _mic: Some(mic), _engine: Some(engine), samples, started: crate::fmt::now() })
+}
 
 /// Drop the recording (if any) and its pending permission request, so a late answer is ignored.
 pub fn cancel_capture(s: &mut crate::app::State) {
@@ -1042,26 +1119,16 @@ impl Recorder {
 
     /// Recent microphone RMS without stopping capture or copying the recording.
     pub fn level(&self) -> f32 {
-        #[cfg(not(target_os = "ios"))]
-        {
-            let Ok(samples) = self.samples.try_lock() else { return 0.0 };
-            let (sum, count) = samples.pcm.iter().rev().flat_map(|block| block.iter().rev()).take(2048)
-                .fold((0.0f32, 0usize), |(sum, count), v| (sum + (*v as f32 / i16::MAX as f32).powi(2), count + 1));
-            if count == 0 { return 0.0; }
-            (sum / count as f32).sqrt().mul_add(5.0, 0.0).clamp(0.0, 1.0)
-        }
-        #[cfg(target_os = "ios")]
-        { 0.0 }
+        let Ok(samples) = self.samples.try_lock() else { return 0.0 };
+        let (sum, count) = samples.pcm.iter().rev().flat_map(|block| block.iter().rev()).take(2048)
+            .fold((0.0f32, 0usize), |(sum, count), v| (sum + (*v as f32 / i16::MAX as f32).powi(2), count + 1));
+        if count == 0 { return 0.0; }
+        (sum / count as f32).sqrt().mul_add(5.0, 0.0).clamp(0.0, 1.0)
     }
     /// Recorded seconds so far, without stopping capture.
     pub fn seconds(&self) -> f64 {
-        #[cfg(not(target_os = "ios"))]
-        {
-            let len = self.samples.try_lock().map(|samples| samples.len).unwrap_or(0);
-            len as f64 / SAMPLE_RATE as f64
-        }
-        #[cfg(target_os = "ios")]
-        { 0.0 }
+        let len = self.samples.try_lock().map(|samples| samples.len).unwrap_or(0);
+        len as f64 / SAMPLE_RATE as f64
     }
 }
 
@@ -1082,13 +1149,8 @@ pub fn wav(rec: &Recorder) -> Vec<u8> {
 
 /// The recording so far as a WAV, leaving capture running for the next preview.
 pub fn wav_snapshot(rec: &Recorder) -> Vec<u8> {
-    #[cfg(not(target_os = "ios"))]
-    {
-        let (blocks, len) = rec.samples.lock().map(|samples| (samples.pcm.clone(), samples.len)).unwrap_or_default();
-        pcm_wav(&blocks, len)
-    }
-    #[cfg(target_os = "ios")]
-    { let _ = rec; pcm_wav(&[], 0) }
+    let (blocks, len) = rec.samples.lock().map(|samples| (samples.pcm.clone(), samples.len)).unwrap_or_default();
+    pcm_wav(&blocks, len)
 }
 
 /// Encode the stored 16 kHz mono PCM16 without making an intermediate sample copy.
