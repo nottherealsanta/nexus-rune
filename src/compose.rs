@@ -35,6 +35,10 @@ pub struct DictationFx {
     /// The stopped recording's WAV waits here while a partial request is in flight.
     pending_final: Option<Vec<u8>>,
     final_seconds: f64,
+    /// When the microphone became pending (Checking or Requesting), on the frame clock.
+    wait_since: Option<f64>,
+    /// The mic shows a spinner once the microphone has been pending for more than 1 s.
+    mic_spinner: bool,
     #[cfg(debug_assertions)]
     fixture_listening: bool,
     #[cfg(debug_assertions)]
@@ -122,7 +126,23 @@ pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
     s.dictation_fx.listening = recording;
     if changed && recording { _tx.focus("composer", true); }
     if recording { request_preview(s); }
-    changed || capped
+    let pending = matches!(s.voice.dictation, crate::voice::DictationPhase::Checking | crate::voice::DictationPhase::Requesting);
+    let mut spinner_changed = false;
+    if pending {
+        let now = s.frame_clock;
+        let since = *s.dictation_fx.wait_since.get_or_insert(now);
+        if !s.dictation_fx.mic_spinner {
+            if now - since >= 1.0 {
+                s.dictation_fx.mic_spinner = true;
+                spinner_changed = true;
+            } else {
+                _tx.wake_after(std::time::Duration::from_secs_f64((since + 1.0 - now).max(0.001)));
+            }
+        }
+    } else if s.dictation_fx.wait_since.take().is_some() | std::mem::take(&mut s.dictation_fx.mic_spinner) {
+        spinner_changed = true;
+    }
+    changed || capped || spinner_changed
 }
 
 fn stop_dictation_at_limit(s: &mut State, limit: f64) -> bool {
@@ -152,6 +172,9 @@ pub fn dictation_test_fixture(s: &mut State) {
 }
 
 pub fn dictation_listening(s: &State) -> bool { s.dictation_fx.listening }
+
+/// Whether the mic button should show the spinner while microphone access is pending.
+pub fn dictation_mic_spinner(s: &State) -> bool { s.dictation_fx.mic_spinner }
 
 #[cfg(test)]
 pub(crate) fn start_test_listening(s: &mut State) { s.dictation_fx.fixture_listening = true; }
@@ -362,12 +385,11 @@ fn display_dictation(draft: &TextEdit, preview: Option<&str>, anchor: Option<usi
     edit
 }
 
-/// NSH's `DictationStatus` lines before the microphone opens: asking for permission, or waiting for
-/// the speech-model download's consent. The availability check is silent (it is brief and the TUI
-/// shows nothing for it either). The download itself shows in the activity rule.
+/// NSH's `DictationStatus` line before the microphone opens, waiting for the speech-model
+/// download's consent. The availability check and permission request are silent: the mic button
+/// shows a spinner if they take longer than a second. The download itself shows in the activity rule.
 pub fn dictation_status(s: &State, t: &Tokens) -> Option<El> {
     let (key, msg) = match s.voice.dictation {
-        crate::voice::DictationPhase::Requesting => ("dictation-requesting", "Requesting microphone access…"),
         crate::voice::DictationPhase::Consent => ("dictation-consent", "Speech model download consent is required."),
         _ => return None,
     };

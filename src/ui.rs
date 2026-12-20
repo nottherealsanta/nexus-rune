@@ -3508,11 +3508,23 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     }
     // Dictation: press to record, press again to stop and insert the transcript.
     let recording = s.voice.recording.is_some() || crate::compose::dictation_listening(s);
-    let (mic_label, mic_color) = if recording { ("Stop dictation and insert", t.accent) } else { ("Dictate into composer", t.secondary) };
+    let requesting = matches!(s.voice.dictation, crate::voice::DictationPhase::Checking | crate::voice::DictationPhase::Requesting);
+    let (mic_label, mic_color) = if recording {
+        ("Stop dictation and insert", t.accent)
+    } else if requesting {
+        ("Requesting microphone access…", t.secondary)
+    } else {
+        ("Dictate into composer", t.secondary)
+    };
+    let mic_child = if crate::compose::dictation_mic_spinner(s) {
+        Spinner::new().size(17.0).color(mic_color).build(composer_kit(dark)).key("mic-spinner")
+    } else {
+        glyph(&ic::MIC, 17.0, mic_color).key("mic-glyph")
+    };
     controls = controls.child(el().key("mic").size(32.0, 32.0).radius(8.0).center().role("button").label(mic_label)
         .fill(if recording { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
         .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-        .child(glyph(&ic::MIC, 17.0, mic_color))
+        .child(mic_child)
         .on_press(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }));
     let quiet = t.panel;
     let strong = if dark { t.raised } else { t.row_selected };
@@ -3964,7 +3976,7 @@ mod tests {
         let idle = frame(&|_| {}, None);
         let cases: [(&str, &dyn Fn(&mut State), Option<&str>, Option<&str>); 8] = [
             ("checking", &|s| s.voice.dictation = DictationPhase::Checking, None, None),
-            ("requesting", &|s| s.voice.dictation = DictationPhase::Requesting, Some("dictation-requesting"), None),
+            ("requesting", &|s| s.voice.dictation = DictationPhase::Requesting, None, None),
             ("consent", &|s| s.voice.dictation = DictationPhase::Consent, Some("dictation-consent"), None),
             ("listening", &|s| crate::compose::set_test_listening(s, true), Some("dictation-field"), None),
             ("partial transcript", &|s| {
@@ -4182,6 +4194,42 @@ mod tests {
             assert_eq!(height(phase, false), idle, "{phase:?} reflows the composer");
         }
         assert_eq!(height(DictationPhase::Idle, true), idle, "listening reflows the composer");
+    }
+
+    #[test]
+    fn mic_shows_a_spinner_only_after_a_second_of_pending_access() {
+        use crate::voice::DictationPhase;
+        let app = rune::App::new(rune::AppSpec::new("Test", (900.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.draft = rune::TextEdit::new("typed draft");
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            col().w(900.0).h(600.0).child(composer(s, None, &crate::theme::tokens(false), false))
+        };
+        let mut rt = rune::Runtime::new(state, render, (900.0, 600.0), rune::Env::new(false, 1.0));
+        let step = |rt: &mut rune::Runtime<State>, phase: DictationPhase, clock: f64| {
+            rt.update(|s, tx| {
+                s.voice.dictation = phase;
+                s.frame_clock = clock;
+                crate::compose::poll_dictation_fx(s, 0.0, tx);
+            });
+            rt.frame(0.01);
+        };
+        let has = |rt: &rune::Runtime<State>, key: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(key) && !e.exiting);
+        let label = |rt: &rune::Runtime<State>| label_of(rt, "mic");
+        step(&mut rt, DictationPhase::Checking, 0.0);
+        assert!(has(&rt, "mic-glyph") && !has(&rt, "mic-spinner"), "under 1 s the mic stays the glyph");
+        assert!(!has(&rt, "dictation-requesting"), "no requesting text in the composer");
+        step(&mut rt, DictationPhase::Checking, 0.9);
+        assert!(has(&rt, "mic-glyph") && !has(&rt, "mic-spinner"), "still the glyph at 0.9 s");
+        step(&mut rt, DictationPhase::Checking, 1.0);
+        assert!(has(&rt, "mic-spinner") && !has(&rt, "mic-glyph"), "the spinner appears at 1 s");
+        assert_eq!(label(&rt).as_deref(), Some("Requesting microphone access…"));
+        step(&mut rt, DictationPhase::Requesting, 1.2);
+        assert!(has(&rt, "mic-spinner"), "the spinner stays through Requesting");
+        step(&mut rt, DictationPhase::Idle, 1.3);
+        assert!(has(&rt, "mic-glyph") && !has(&rt, "mic-spinner"), "leaving the pending phases restores the glyph");
+        assert_eq!(label(&rt).as_deref(), Some("Dictate into composer"));
+        assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("dictation-requesting")));
     }
 
     #[test]
