@@ -716,6 +716,9 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
                     .child(el().w(4.0))
                     .child(text(format!("−{}", g.del)).font(s_note()).color(t.error));
             }
+            if g.failed > 0 {
+                line = line.child(el().w(4.0)).child(text(format!("✕ {} failed", g.failed)).font(s_note()).color(t.error));
+            }
             line.child(el().w(6.0)).child(text(g.word).font(wt(NOTE, 500.0)).color(c).key("word"))
         }
         Row::Child { child, agent, title, state, background, meta, outcome, .. } => {
@@ -940,10 +943,9 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
         text(effort_name.clone()).font(s_body()).color(t.secondary).truncate().shrink().min_w(0.0)).key("effort");
 
     // The desktop's context meter, only when it leaves the model name a readable width.
-    let meter = id.and_then(|id| s.context.get(id).filter(|c| c.0 > 0).map(|&(used, window)| (used, window)))
-        .and_then(|(used, window)| {
-            let pct = if window > 0 { format!(" · {}%", (100.0 * used as f64 / window as f64).round()) } else { String::new() };
-            let label = format!("{}{pct}", fmt::count(used));
+    let meter = id.and_then(|id| s.context.get(id).filter(|c| c.0 > 0).map(|&(used, window)| (used, window, s.context_exact.get(id).copied().unwrap_or(true))))
+        .and_then(|(used, window, exact)| {
+            let label = crate::composer_usage::meter_label(used, window, exact);
             let need = text_width_guess(&label, 13.0) + 4.0;
             let spare = room - chip_w(&agent_name) - chip_w(&effort_name) - need;
             (spare >= min_model).then(|| row().key("composer-meter").h(TARGET).px(2.0).center_y().role("button").label(label.clone())

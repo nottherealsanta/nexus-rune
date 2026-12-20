@@ -51,8 +51,18 @@ fn reading(s: &State, id: Option<&str>) -> Option<(u64, u64, bool)> {
 pub(crate) fn budget(used: u64, window: u64, exact: bool) -> String {
     let prefix = if exact { "" } else { "~" };
     let used_text = crate::fmt::count(used);
-    if window == 0 { return format!("{prefix}{used_text} tokens · window unknown"); }
+    if window == 0 { return format!("{prefix}{used_text} tok · window unknown"); }
     format!("{prefix}{used_text} / {} · {:.0}%", crate::fmt::count(window), (100.0 * used as f64 / window as f64).round())
+}
+
+/// The composer meter's compact label: the share of a known window, else the token count.
+pub(crate) fn meter_label(used: u64, window: u64, exact: bool) -> String {
+    let prefix = if exact { "" } else { "~" };
+    if window > 0 {
+        format!("{prefix}{:.0}%", (100.0 * used as f64 / window as f64).round())
+    } else {
+        format!("{prefix}{} tok", crate::fmt::count(used))
+    }
 }
 
 fn occupancy_tone(fraction: f64, t: &Tokens) -> Color {
@@ -281,7 +291,11 @@ mod tests {
     #[test]
     fn budget_distinguishes_estimates_and_unknown_windows() {
         assert_eq!(budget(45_000, 200_000, true), "45.0K / 200K · 23%");
-        assert_eq!(budget(45_000, 0, false), "~45.0K tokens · window unknown");
+        assert_eq!(budget(45_000, 0, false), "~45.0K tok · window unknown");
+        assert_eq!(meter_label(45_000, 200_000, true), "23%");
+        assert_eq!(meter_label(45_000, 200_000, false), "~23%");
+        assert_eq!(meter_label(80, 0, true), "80 tok");
+        assert_eq!(meter_label(82, 0, false), "~82 tok");
     }
 
     #[test]

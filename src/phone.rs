@@ -195,19 +195,20 @@ pub fn child_status(state: ChildState) -> (&'static str, Tone) {
 
 /// A tool group's summary row: counts (`3 commands, 1 read`), its `+N −M` diff, and the status word, in the
 /// order the user acts on it: waiting outranks running.
-pub struct GroupSummary { pub counts: String, pub add: usize, pub del: usize, pub word: &'static str, pub tone: Tone }
+pub struct GroupSummary { pub counts: String, pub add: usize, pub del: usize, pub failed: usize, pub word: &'static str, pub tone: Tone }
 
 pub fn group_summary(items: &[Item], running: bool, waiting: bool) -> GroupSummary {
-    let (mut add, mut del) = (0, 0);
+    let (mut add, mut del, mut failed) = (0, 0, 0);
     for it in items {
         if let Item::Tool(t) = it {
+            if t.state == rows::ToolState::Error { failed += 1; }
             for l in t.diff.unwrap_or_default().lines() {
                 if l.starts_with('+') && !l.starts_with("+++") { add += 1; } else if l.starts_with('-') && !l.starts_with("---") { del += 1; }
             }
         }
     }
     let (word, tone) = if waiting && running { ("Waiting", Tone::Warning) } else if running { ("Working", Tone::Info) } else { ("Done", Tone::Muted) };
-    GroupSummary { counts: rows::activity_summary(items), add, del, word, tone }
+    GroupSummary { counts: rows::activity_summary(items), add, del, failed, word, tone }
 }
 
 fn one_line(s: &str) -> String {
@@ -975,6 +976,7 @@ mod tests {
         ];
         let fg = group_summary(&failed, false, false);
         assert_eq!(fg.counts, "1 command, 1 read");
+        assert_eq!(fg.failed, 1);
         assert_eq!((fg.word, fg.tone), ("Done", Tone::Muted));
     }
 
@@ -987,8 +989,8 @@ mod tests {
         assert!(keeps(&Row::Text { key: "a".into(), text: "hi", live: false }));
         assert!(keeps(&Row::Diag { key: "d".into(), text: "x".into(), tone: rows::Tone::Error }));
         assert!(!keeps(&Row::Diag { key: "d".into(), text: "x".into(), tone: rows::Tone::Warning }));
-        assert!(keeps(&Row::Activity { key: "g".into(), items: vec![tool("bash", None)], running: false, waiting: false, live: false, summary: String::new(), diff: None, denied: 0 }));
-        let only_thoughts = Row::Activity { key: "g".into(), items: vec![Item::Thought(rows::Thought { key: "t".into(), text: "x", running: false })], running: false, waiting: false, live: false, summary: String::new(), diff: None, denied: 0 };
+        assert!(keeps(&Row::Activity { key: "g".into(), items: vec![tool("bash", None)], running: false, waiting: false, live: false, summary: String::new(), diff: None, denied: 0, failed: 0 }));
+        let only_thoughts = Row::Activity { key: "g".into(), items: vec![Item::Thought(rows::Thought { key: "t".into(), text: "x", running: false })], running: false, waiting: false, live: false, summary: String::new(), diff: None, denied: 0, failed: 0 };
         assert!(!keeps(&only_thoughts));
         assert!(keeps(&Row::Child { key: "c".into(), child: None, agent: "build".into(), title: String::new(), state: ChildState::Done, background: false, stale: false, provider: None, meta: String::new(), outcome: String::new() }));
         assert_eq!(child_status(ChildState::Waiting).0, "Needs you");

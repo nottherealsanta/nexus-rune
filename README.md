@@ -74,12 +74,14 @@ When a slash-command suggestion is highlighted, Enter runs it and Tab completes 
 Up and Down select a suggestion; modified send shortcuts retain their usual behavior.
 
 On desktop, the composer uses compact agent, model and effort controls. The agent label starts at the
-same left edge as the draft and the folder line below the card. The context count and percentage use
-smaller type, visually centred beside the mic and send controls.
+same left edge as the draft and the folder line below the card. The context meter uses
+smaller type, visually centred beside the mic and send controls: the share of the window (`23%`) when it
+is known, otherwise the token count (`80 tok`), with `~` marking estimates.
+Collapsed activity groups count failed tools in their summary (`✕ 1 failed`) and keep failed members visible.
 
 Open provider usage with Ctrl+U, Cmd+Shift+U, `/usage`, or the Provider usage rail button.
 
-Click the context count for occupancy, remaining tokens, price tiers when known, cached-input
+Click the context meter for occupancy, remaining tokens, price tiers when known, cached-input
 percentage, and session token usage and cost. There is no hover readout. The **More** button opens **Context** in
 the right sidebar, with an occupancy grid, a cache bar, an estimated breakdown separating conversation,
 tool calls and results, and tool definitions, and session details.
