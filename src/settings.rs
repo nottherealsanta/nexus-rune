@@ -1511,6 +1511,45 @@ fn context_label(context: &str) -> String {
     }.to_owned()
 }
 
+/// The union of the agents a person manages here: built-ins in their list order, then any other
+/// subagent-capable agent the workspace defines.
+fn agent_list(s: &State) -> Vec<Value> {
+    let all = s.settings_data.get("agents").and_then(|v| v["agents"].as_array()).cloned().unwrap_or_default();
+    let mut out: Vec<Value> = Vec::new();
+    for a in &all {
+        if a["builtin"] == true { out.push(a.clone()); }
+    }
+    for a in all {
+        if a["builtin"] == true || !matches!(a["mode"].as_str(), Some("all" | "subagent")) { continue; }
+        let name = a["name"].as_str().unwrap_or_default();
+        if out.iter().any(|x| x["name"].as_str() == Some(name)) { continue; }
+        out.push(a);
+    }
+    out
+}
+
+fn agent_summary(s: &State, name: &str) -> String {
+    let pool = agent_refs(s, "models", name);
+    let fallbacks = agent_refs(s, "fallbacks", name);
+    let skipped = pool.iter().chain(&fallbacks).filter(|m| !agent_connected(s, m)).count();
+    let mut summary = match pool.len() {
+        0 => "Uses the parent's model".to_owned(),
+        1 => pool[0].clone(),
+        n => format!("{n} models"),
+    };
+    if !fallbacks.is_empty() {
+        summary.push_str(&format!(" · {} fallback{}", fallbacks.len(), if fallbacks.len() == 1 { "" } else { "s" }));
+    }
+    if skipped > 0 { summary.push_str(&format!(" · {skipped} skipped")); }
+    summary
+}
+
+fn agent_badge(customized: bool, builtin: bool, t: &Tokens) -> El {
+    let label = if customized { "Customized" } else if builtin { "Built-in" } else { "Custom" };
+    el().h(20.0).px(6.0).center().radius(5.0).fill(t.panel).border(1.0, t.border)
+        .child(text(label).font(META).color(t.muted))
+}
+
 fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     let mut c = col().w_full().gap(16.0);
     match id {
@@ -1551,12 +1590,10 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                 .child(secondary_button("+ Connect provider".into(), "provider-connect".into(), t, |s: &mut State| { s.provider_connect_picker = true; })));
             c = c.child(group);
         }
-        "agents" | "agents-subagents" | "agents-builtins" => {
+        "agents" => {
             let selected = s.settings_data.get("agent_detail").and_then(Value::as_str);
-            let mut sub_first = true;
-            for a in s.settings_data.get("agents").map(|v| v["agents"].as_array().cloned().unwrap_or_default()).unwrap_or_default() {
+            for (i, a) in agent_list(s).into_iter().enumerate() {
                 let name = a["name"].as_str().unwrap_or_default();
-                if !matches!(a["mode"].as_str(), Some("all" | "subagent")) { continue; }
                 if selected == Some(name) {
                     c = c.child(row().px(4.0).child(link_button("‹ Back to Agents".into(), "agent-back".into(), t, |s| { s.settings_data.remove("agent_detail"); })))
                         .child(text(name.to_owned()).font(PAGE_TITLE).color(t.text).px(4.0).pt(8.0));
@@ -1564,40 +1601,21 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                         c = c.child(text(description.to_owned()).font(META).color(t.muted).wrap().px(4.0).pt(4.0));
                     }
                     c = c.child(agent_pool(s, name, "models", t)).child(agent_pool(s, name, "fallbacks", t));
-                } else if selected.is_none() && id == "agents-subagents" {
-                    if !sub_first { c = c.child(divider(t)); }
-                    sub_first = false;
-                    let pool = agent_refs(s, "models", name); let fallbacks = agent_refs(s, "fallbacks", name);
-                    let skipped = pool.iter().chain(&fallbacks).filter(|m| !agent_connected(s, m)).count();
-                    let mut summary = match pool.len() { 0 => "Uses the parent's model".to_owned(), 1 => pool[0].clone(), n => format!("{n} models") };
-                    if !fallbacks.is_empty() { summary.push_str(&format!(" · {} fallback{}", fallbacks.len(), if fallbacks.len() == 1 { "" } else { "s" })); }
-                    if skipped > 0 { summary.push_str(&format!(" · {skipped} skipped")); }
+                } else if selected.is_none() {
+                    if i > 0 { c = c.child(divider(t)); }
+                    let summary = agent_summary(s, name);
+                    let customized = a["customized"] == true;
+                    let builtin = a["builtin"] == true;
                     let n = name.to_owned();
-                    c = c.child(row().key(format!("agent-row-{name}")).w_full().min_h(56.0).px(16.0).py(12.0).gap(12.0).center_y().role("button")
+                    c = c.child(row().key(format!("agent-row-{name}")).w_full().min_h(56.0).px(16.0).py(10.0).gap(12.0).center_y().role("button")
                         .hover_fill(t.hover)
                         .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
                             .child(text(name.to_owned()).font(BASE_MED).color(t.text))
-                            .child(text(summary).font(META).color(t.muted).truncate()))
+                            .child(row().gap(8.0).center_y()
+                                .child(text(summary).font(META).color(t.muted).truncate().shrink().min_w(0.0))
+                                .child(agent_badge(customized, builtin, t))))
                         .child(icon(&crate::icons::CHEVRON_RIGHT, 14.0).color(t.faint))
                         .on_press(move |s: &mut State| { s.settings_data.insert("agent_detail", json!(n)); }));
-                }
-            }
-            if selected.is_none() && id == "agents-builtins" {
-                let mut builtin_first = true;
-                for a in s.settings_data.get("agents").and_then(|v| v["agents"].as_array()).into_iter().flatten().filter(|a| a["builtin"] == true) {
-                    if !builtin_first { c = c.child(divider(t)); }
-                    builtin_first = false;
-                    let name = a["name"].as_str().unwrap_or_default();
-                    let customized = a["customized"] == true;
-                    let status = if !customized { commands::ui_text("agents.builtin_status", &[]) }
-                        else if a["outdated"] == true { commands::ui_text("agents.outdated_status", &[]) }
-                        else { commands::ui_text("agents.customized_status", &[("path", a["custom_path"].as_str().unwrap_or_default().to_owned())]) };
-                    let action = if customized { "reset" } else { "customize" };
-                    let label = commands::ui_text(if customized { "agents.reset" } else { "agents.customize" }, &[]);
-                    let n = name.to_owned();
-                    c = c.child(row().w_full().min_h(56.0).px(16.0).py(10.0).gap(12.0).center_y()
-                        .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(text(name.to_owned()).font(BASE).color(t.text)).child(text(status).font(META).color(t.muted).truncate()))
-                        .child(secondary_button(label, format!("agent-{action}-{name}"), t, move |s| change_builtin_agent(s, &n, action))));
                 }
             }
         }
@@ -1869,13 +1887,9 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
             if current_id == "agents" {
                 pane = pane
                     .child(col().w_full().gap(8.0).pt(12.0)
-                        .child(text("Subagents").font(META).color(t.muted).px(4.0))
-                        .child(text("Choose models and fallbacks for each subagent.").font(META).color(t.faint).wrap().px(4.0)))
-                    .child(group(t).key("agents-subagents-card").child(page(s, "agents-subagents", k, t).key("page")))
-                    .child(col().w_full().gap(8.0).pt(12.0)
-                        .child(text("Built-in agents").font(META).color(t.muted).px(4.0))
-                        .child(text("Agent definitions shipped with Nexus. Customize copies one to ~/.nexus/agents so you can edit it; Reset restores the built-in.").font(META).color(t.faint).wrap().px(4.0)))
-                    .child(group(t).key("agents-builtins-card").child(page(s, "agents-builtins", k, t).key("builtins")));
+                        .child(text("Agents").font(META).color(t.muted))
+                        .child(text("Models, fallbacks and definitions for each agent.").font(META).color(t.faint).wrap()))
+                    .child(group(t).key("agents-card").child(page(s, "agents", k, t).key("page")));
             }
         }
     }
