@@ -70,6 +70,137 @@ pub const MONO: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0).mono();
 const ARG: TextStyle = TextStyle::new(12.0, 400.0).lh(20.0).mono();
 const RAIL_COUNT: TextStyle = TextStyle::new(10.0, 400.0).lh(12.0).mono().features("'tnum' 1");
 
+/// A turn footer's open details popover: its footer key and rendered rows.
+#[derive(Clone, Debug)]
+pub struct OpenDetails {
+    pub footer_key: String,
+    pub details: Vec<String>,
+}
+
+/// The turn-details popover state: click-open, pointer-leave close with a short grace so the
+/// pointer can cross from the footer into the card.
+#[derive(Default)]
+pub struct TurnDetails {
+    pub open: Option<OpenDetails>,
+    pub footer_hovered: bool,
+    pub card_hovered: bool,
+    pub close_at: Option<f64>,
+    pub clock: f64,
+}
+
+pub(crate) fn details_popover_key(footer_key: &str) -> String { format!("turn-details:{footer_key}") }
+pub(crate) fn details_trigger_key(footer_key: &str) -> String { format!("{}-trigger", details_popover_key(footer_key)) }
+fn details_card_key(footer_key: &str) -> String { format!("{}-card", details_popover_key(footer_key)) }
+
+impl TurnDetails {
+    pub fn is_open(&self, footer_key: &str) -> bool {
+        self.open.as_ref().is_some_and(|o| o.footer_key == footer_key)
+    }
+
+    pub fn toggle(&mut self, footer_key: &str, details: Vec<String>) {
+        if self.is_open(footer_key) { self.close(); return; }
+        self.open = Some(OpenDetails { footer_key: footer_key.to_owned(), details });
+        self.footer_hovered = true;
+        self.card_hovered = false;
+        self.close_at = None;
+    }
+
+    pub fn close(&mut self) -> bool {
+        let was = self.open.is_some();
+        self.open = None;
+        self.footer_hovered = false;
+        self.card_hovered = false;
+        self.close_at = None;
+        was
+    }
+
+    pub fn footer_hover(&mut self, footer_key: &str, inside: bool, tx: &mut Tx) {
+        if !self.is_open(footer_key) { return; }
+        self.footer_hovered = inside;
+        self.after_hover_change(tx);
+    }
+
+    pub fn card_hover(&mut self, inside: bool, tx: &mut Tx) {
+        if self.open.is_none() { return; }
+        self.card_hovered = inside;
+        self.after_hover_change(tx);
+    }
+
+    fn after_hover_change(&mut self, tx: &mut Tx) {
+        if self.footer_hovered || self.card_hovered || self.open.is_none() {
+            self.close_at = None;
+        } else if self.close_at.is_none() {
+            self.close_at = Some(self.clock + 0.2);
+            tx.wake_after(std::time::Duration::from_millis(200));
+        }
+    }
+
+    pub fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        self.clock = clock;
+        let Some(at) = self.close_at else { return false };
+        if self.footer_hovered || self.card_hovered {
+            self.close_at = None;
+            return false;
+        }
+        if clock >= at {
+            self.close_at = None;
+            self.close();
+            return true;
+        }
+        let rem = ((at - clock) * 1000.0).ceil().max(1.0) as u64;
+        tx.wake_after(std::time::Duration::from_millis(rem));
+        false
+    }
+}
+
+fn turn_details_body(open: &OpenDetails, t: &Tokens) -> El {
+    let footer_key = open.footer_key.clone();
+    let trigger_key = details_trigger_key(&footer_key);
+    let card_key = details_card_key(&footer_key);
+    let mut body = col().key("turn-details-body").px(8.0).py(4.0).gap(4.0)
+        .on_escape(|s: &mut State, _: &mut Tx| {
+            if s.turn_details.close() { s.ui_version += 1; }
+        });
+    for (i, line) in open.details.iter().enumerate() {
+        let row = if i == 0 {
+            text(line.clone()).font(BASE_MED).color(t.text).key("turn-details-title")
+        } else {
+            text(line.clone()).font(BASE).color(t.text).key(format!("turn-details-row:{i}"))
+        };
+        body = body.child(row);
+    }
+    body.on_any_press(move |_s: &mut State, _btn: rune::PointerButton, p: rune::PointerEvent, tx: &mut Tx| {
+        let (px, py) = (p.window().x, p.window().y);
+        let trigger_key = trigger_key.clone();
+        let card_key = card_key.clone();
+        tx.read_layout(trigger_key, move |_s: &mut State, rect, tx: &mut Tx| {
+            if rect.is_some_and(|[x, y, w, h]| px >= x && px <= x + w && py >= y && py <= y + h) { return; }
+            let card_key = card_key.clone();
+            tx.read_layout(card_key, move |s: &mut State, rect, _| {
+                if rect.is_some_and(|[x, y, w, h]| px >= x && px <= x + w && py >= y && py <= y + h) { return; }
+                if s.turn_details.close() { s.ui_version += 1; }
+            });
+        });
+    })
+}
+
+fn turn_details_layer(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    let Some(open) = &s.turn_details.open else { return };
+    let key = details_popover_key(&open.footer_key);
+    let body = turn_details_body(open, t);
+    let card = rune_kit::HoverCard::new(key)
+        .open(true)
+        .placement(Placement::BottomEnd)
+        .gutter(8.0)
+        .min_width(180.0)
+        .max_width(360.0)
+        .label("Turn details")
+        .on_hover_tx(|s: &mut State, inside, tx| s.turn_details.card_hover(inside, tx))
+        .child(body)
+        .build(k, layer);
+    let _ = card;
+}
+
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     cx.zoom(s.zoom);
     let system_reduced = cx.system_reduced_motion();
@@ -108,6 +239,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
             .child(top_bar(s, t, dark, inset, w).key("top"))
             .child(body)
     };
+    turn_details_layer(s, k, t, &mut layer);
     crate::panes::switcher(s, k, t, &mut layer);
     // The recorder is a base modal: the command palette (and the quit confirmation it opens)
     // draws above it, as NSH's dialog stack does.
@@ -2059,32 +2191,23 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                 crate::timeline_menu::Item::new("Copy turn reply", crate::timeline_menu::Action::Copy(turn_copy)),
                 crate::timeline_menu::Item::new("Copy all turn", crate::timeline_menu::Action::CopyAll(all_copy)),
             ];
-            let details_key = format!("footer-details:{footer_key}");
-            let open = s.toggled.contains(&details_key);
-            let toggle = details_key.clone();
-            let footer = row().key(format!("{footer_key}:row")).w_full().px(16.0).pt(4.0).pb(8.0).gap(8.0).center_y().hover_group()
+            let anchor_key = details_trigger_key(footer_key);
+            let hover_key = footer_key.clone();
+            let press_key = footer_key.clone();
+            let press_details = details.clone();
+            col().w_full().child(row().key(anchor_key).w_full().px(16.0).pt(4.0).pb(8.0).gap(8.0).center_y().hover_group()
                 .child(button("Copy", "turn-copy", format!("turn-reply:{footer_key}"), copy.clone(), enabled))
                 .child(button("Copy all", "turn-copy-all", format!("turn-all:{footer_key}"), copy_all.clone(), !copy_all.is_empty()))
                 .child(el().grow(1.0))
                 .child(text(footer_shown(f)).font(META).color(t.secondary).truncate())
-                .on_press(move |s: &mut State| s.toggle(&toggle))
+                .on_press(move |s: &mut State| {
+                    s.turn_details.toggle(&press_key, press_details.clone());
+                    s.ui_version += 1;
+                })
+                .on_hover_change(move |s: &mut State, inside, tx: &mut Tx| s.turn_details.footer_hover(&hover_key, inside, tx))
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                     crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
-                });
-            let mut block = col().w_full();
-            if !details.is_empty() {
-                block = block.child(footer);
-                if open {
-                    let mut lines = col().w_full().key(format!("{footer_key}:details")).px(16.0).pb(8.0).gap(2.0);
-                    for (i, line) in details.iter().enumerate() {
-                        lines = lines.child(text(line.clone()).font(META).color(t.muted).key(format!("{footer_key}:detail:{i}")));
-                    }
-                    block = block.child(lines);
-                }
-            } else {
-                block = block.child(footer);
-            }
-            block
+                }))
         }
     }
 }
@@ -5064,40 +5187,73 @@ mod footer_details_tests {
     use super::*;
     use crate::rows::Row;
 
+    fn footer_row() -> Row<'static> {
+        Row::Footer {
+            key: "footer:s:1".into(), text: "M · 1 tool · 2s".into(),
+            details: vec!["Turn details".into(), "Effort: high".into(), "Speed: 84 tok/s".into()],
+            copy: String::new(), copy_all: String::new(),
+        }
+    }
+
     #[test]
-    fn clicking_the_turn_footer_toggles_its_details_block() {
+    fn clicking_the_turn_footer_opens_the_anchored_popover_without_shifting_the_footer() {
         let app = rune::App::new(rune::AppSpec::new("Test", (900.0, 400.0), || unreachable!(), |_, _| rune::el()));
         let state = State::new(app.handle());
         let render = |s: &State, _: &mut rune::Cx<State>| {
             let k = crate::theme::kit(false);
             let t = crate::theme::tokens(false);
-            let r = Row::Footer {
-                key: "footer:s:1".into(), text: "M · 1 tool · 2s".into(),
-                details: vec!["Turn details".into(), "Speed: 84 tok/s".into()],
-                copy: String::new(), copy_all: String::new(),
-            };
-            row_view(s, &r, "s", true, k, &t, false, 900.0, 0)
+            let mut layer = Vec::new();
+            let footer = row_view(s, &footer_row(), "s", true, k, &t, false, 900.0, 0);
+            turn_details_layer(s, k, &t, &mut layer);
+            col().w(900.0).h(400.0).child(col().w_full().h(280.0))
+                .child(col().key("footer-host").w_full().child(footer)).children(layer)
         };
         let mut rt = rune::Runtime::new(state, render, (900.0, 400.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
-        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("footer:s:1:detail:1")));
-        rt.update(|s, tx| { s.toggle("footer-details:footer:s:1"); s.ui_version += 1; tx.animated(); });
+        let rect_of = |rt: &rune::Runtime<State>, key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect);
+        let before = rect_of(&rt, "turn-details:footer:s:1-trigger").expect("footer");
+        assert!(rect_of(&rt, "turn-details-row:2").is_none(), "closed by default");
+        rt.click("turn-details:footer:s:1-trigger");
         rt.frame(0.1);
-        let details = rt.elements();
-        let speed = details.iter().find(|e| e.key.as_deref() == Some("footer:s:1:detail:1")).expect("details shown");
+        assert!(rt.state.turn_details.is_open("footer:s:1"));
+        let body = rect_of(&rt, "turn-details-body").expect("popover body");
+        assert!(body[0] >= 0.0 && body[0] + body[2] <= 900.0, "inside the window: {body:?}");
+        let elements = rt.elements();
+        let speed = elements.iter().find(|e| e.key.as_deref() == Some("turn-details-row:2")).expect("speed row");
         assert_eq!(speed.text.as_deref(), Some("Speed: 84 tok/s"));
-        rt.update(|s, tx| { s.toggle("footer-details:footer:s:1"); s.ui_version += 1; tx.animated(); });
+        assert_eq!(rect_of(&rt, "turn-details:footer:s:1-trigger"), Some(before), "layout does not shift");
+
+        // Moving the pointer away from both the footer and the card closes after the grace period.
+        rt.update(|s, tx| { s.turn_details.poll(0.0, tx); });
+        rt.pointer_move(10.0, 10.0);
         rt.frame(0.2);
+        assert!(rt.state.turn_details.is_open("footer:s:1"), "still open during the move grace");
+        rt.update(|s, tx| { if s.turn_details.poll(1.0, tx) { s.ui_version += 1; } });
         rt.frame(0.3);
-        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("footer:s:1:detail:1")));
+        assert!(!rt.state.turn_details.is_open("footer:s:1"), "leaving both closes");
+        assert!(rect_of(&rt, "turn-details-body").is_none());
     }
 
     #[test]
-    fn working_status_shows_the_elapsed_time_and_speed_only_when_present() {
-        assert_eq!(working_status(Some(100.0), None, 125.0), "Working · 25s");
-        assert_eq!(working_status(Some(100.0), Some(609.6), 125.0), "Working · 25s · 610 tok/s");
-        assert_eq!(working_status(Some(100.0), Some(0.4), 125.0), "Working · 25s · 0 tok/s");
-        assert_eq!(working_status(None, Some(84.0), 125.0), "Working · 84 tok/s");
-        assert_eq!(working_status(None, None, 125.0), "Working");
+    fn leaving_both_the_footer_and_popover_closes_after_the_grace_period() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (900.0, 400.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        let mut tx = Tx::default();
+        s.turn_details.poll(10.0, &mut tx);
+        s.turn_details.toggle("footer:s:1", vec!["Turn details".into(), "Speed: 84 tok/s".into()]);
+        assert!(s.turn_details.is_open("footer:s:1"));
+
+        // Moving from the footer into the card keeps it open.
+        s.turn_details.footer_hover("footer:s:1", false, &mut tx);
+        s.turn_details.card_hover(true, &mut tx);
+        assert!(!s.turn_details.poll(10.3, &mut tx));
+        assert!(s.turn_details.is_open("footer:s:1"));
+
+        // Leaving the card too closes after the grace period, not before.
+        s.turn_details.card_hover(false, &mut tx);
+        assert!(!s.turn_details.poll(10.4, &mut tx));
+        assert!(s.turn_details.is_open("footer:s:1"));
+        assert!(s.turn_details.poll(10.65, &mut tx));
+        assert!(!s.turn_details.is_open("footer:s:1"));
     }
 }

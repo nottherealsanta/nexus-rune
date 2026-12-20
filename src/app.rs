@@ -138,6 +138,8 @@ pub struct State {
     pub rail_hover: crate::rail_hover::RailHover,
     /// Rail `Provider usage` button hover preview (`rail_hover::UsageHover`).
     pub usage_hover: crate::rail_hover::UsageHover,
+    /// The turn-details popover opened from a timeline turn footer.
+    pub turn_details: crate::ui::TurnDetails,
     /// Desktop sessions sidebar inline filter and Core message matches.
     pub sidebar_query: TextEdit,
     pub sidebar_hits: Option<(String, Vec<(String, String)>)>,
@@ -446,6 +448,7 @@ impl State {
             browser_comment: Default::default(),
             rail_hover: Default::default(),
             usage_hover: Default::default(),
+            turn_details: Default::default(),
             sidebar_query: TextEdit::new(""),
             sidebar_hits: None,
             sidebar_search_seq: 0,
@@ -763,6 +766,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let activity = crate::activity::poll(s, clock, tx);
     let rail_hover = s.rail_hover.poll(clock, tx);
     let usage_hover = s.usage_hover.poll(clock, tx);
+    let turn_details = s.turn_details.poll(clock, tx);
     crate::settings::save_changed_prefs(s);
     crate::layout_store::save(s);
     crate::draft_context::ensure(s);
@@ -832,7 +836,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // the once-a-second view rebuild; otherwise this would rebuild the whole timeline at rest.
         return minute || needs_second_redraw(s);
     }
-    groups_moving || dictation_changed || activity || rail_hover || usage_hover || alerts || splash || browser_live || browser_comment || videos
+    groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos
 }
 
 fn needs_second_redraw(s: &State) -> bool {
@@ -1786,6 +1790,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             crate::alerts::dismiss_top(s);
             return true;
         }
+        if s.turn_details.close() { s.ui_version += 1; return true; }
         if s.context_popover { s.context_popover = false; s.model.bump(); return true; }
         if s.projects_overview.take().is_some() { return true; }
         if s.manager_ui.consent.is_some() { crate::manager::consent_answer(s, false); return true; }
