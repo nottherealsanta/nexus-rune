@@ -78,6 +78,9 @@ pub struct Resources {
     /// A shell's captured output, fetched when its row opens (`GET /api/bash/{id}`).
     pub job_outputs: HashMap<String, Result<String, String>>,
     job_output_at: HashMap<String, f64>,
+    /// Full kernel metadata (cells, variables, users), fetched when a kernel's details open
+    /// (`GET /api/kernel/{id}`).
+    pub kernel_details: HashMap<String, Result<Value, String>>,
     shots: HashMap<String, rune::Image>,
     shot_errors: HashMap<String, String>,
     pending: HashMap<String, Vec<u8>>,
@@ -232,12 +235,12 @@ pub fn subagent_parent(s: &State) -> Option<String> {
     s.model.selected().map(|id| s.model.root_of(id).to_owned())
 }
 
-/// `(active, total)` child sessions for the subagents chip. Active means the child's turn is
-/// running (`Model::busy`: the running set or status `busy`); idle and failed children are not.
+/// `(active, total)` subagents in the viewed session's tree for the subagents chip. Active means
+/// the child is working or waiting; idle and failed children are not.
 pub fn child_counts(s: &State) -> (usize, usize) {
-    let children = view_children(s);
-    let active = children.iter().filter(|child| s.model.busy(&child.id)).count();
-    (active, children.len())
+    let tree = view_subagents(s);
+    let active = tree.iter().filter(|c| matches!(c.status, "Working" | "Waiting on child" | "Waiting for approval" | "Waiting for answer")).count();
+    (active, tree.len())
 }
 
 /// `(live kernels, running shells, browser tabs)` for the location line's counts.
@@ -335,12 +338,65 @@ pub fn close(s: &mut State) {
 pub fn toggle_expanded(s: &mut State, index: usize) {
     s.resources.expanded = if s.resources.expanded == Some(index) { None } else { Some(index) };
     if let Some(id) = preview_id(s) { ensure_shot(s, &id); }
+    if s.resources.expanded == Some(index) {
+        if let Some(id) = view_kernels(s).get(index).and_then(|k| k.get("id")).and_then(Value::as_str).map(str::to_owned) {
+            load_kernel_details(s, &id);
+        }
+    }
     let (k, j, _) = lenses(s);
     if index >= k && index < k + j {
         if let Some(id) = view_jobs(s).get(index - k).and_then(|job| job.get("id")).and_then(Value::as_str).map(str::to_owned) {
             load_job_output(s, &id, false);
         }
     }
+}
+
+/// Read a kernel's full metadata (cells, variables, users) once when its details open.
+pub fn load_kernel_details(s: &mut State, id: &str) {
+    if s.resources.kernel_details.contains_key(id) { return; }
+    let key = id.to_owned();
+    net::send(&s.handle, "GET", format!("/api/kernel/{}", crate::panes::encode(id)), None, move |s: &mut State, r, _| {
+        let value = match r { Ok(v) => Ok(v), Err(e) => Err(e) };
+        s.resources.kernel_details.insert(key.clone(), value);
+        s.model.bump();
+    });
+}
+
+pub fn kernel_detail<'a>(s: &'a State, id: &str) -> Option<&'a Result<Value, String>> {
+    s.resources.kernel_details.get(id)
+}
+
+/// Delete a kernel (`DELETE /api/kernel/{id}`); its details close and the list reloads.
+pub fn delete_kernel(s: &mut State, id: &str, token: Option<u64>) {
+    let id = id.to_owned();
+    net::send(&s.handle, "DELETE", format!("/api/kernel/{}", crate::panes::encode(&id)), None, move |s: &mut State, r, _| {
+        let result: Result<(), String> = r.map(|_| ());
+        match &result {
+            Ok(()) => {
+                if let Some(i) = view_kernels(s).iter().position(|k| k.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                    if s.resources.expanded == Some(i) { s.resources.expanded = None; }
+                }
+                s.resources.kernels.retain(|k| k.get("id").and_then(Value::as_str) != Some(id.as_str()));
+                s.resources.kernel_details.remove(&id);
+                clamp(s);
+                load(s);
+            }
+            Err(e) => s.notice = Some(format!("Could not delete the kernel: {e}")),
+        }
+        if let Some(t) = token { crate::commands::confirm_done(s, t, result); }
+        s.model.bump();
+    });
+}
+
+/// A chip press: toggles the anchored popover; the kernel chip with exactly one kernel opens its details.
+pub fn press_chip(s: &mut State, kind: Kind) {
+    let open_same = s.resources.open && s.resources.anchored && s.resources.kind == kind;
+    if kind == Kind::Kernels && !open_same && view_kernels(s).len() == 1 {
+        open_chip(s, Kind::Kernels);
+        toggle_expanded(s, 0);
+        return;
+    }
+    toggle_chip(s, kind);
 }
 
 pub fn job_output<'a>(s: &'a State, id: &str) -> Option<&'a Result<String, String>> {

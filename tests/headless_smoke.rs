@@ -995,6 +995,14 @@ fn resources_body(path: &str, d: &Deleted) -> Option<String> {
              "variables":[{"name":"x","type":"int","repr":"1"}]}),
             serde_json::json!({"id":"k9","created_by":"s9","users":["s9"],"busy":false,"cell_count":1,"created":1.0,"variables":[]})
         ])).to_string()),
+        Some("/api/kernel/k1") => Some(serde_json::json!({
+            "id":"k1","created_by":"s1","users":["s1","s2"],"busy":false,"cell_count":7,"created":1.0,"cells_clipped":3,"last_used":500.0,
+            "variables":[{"name":"x","type":"int","repr":"1"}],
+            "cells":[
+                {"number":4,"session_id":"s1","code":"rows = load('a.csv')\nprint(len(rows))","started":1.0,"duration_s":0.42,"calls":[]},
+                {"number":5,"session_id":"s1","code":"1/0","started":2.0,"duration_s":0.01,"error":"ZeroDivisionError: division by zero","calls":[]}
+            ]
+        }).to_string()),
         Some("/api/bash") => Some(serde_json::json!(keep(vec![
             serde_json::json!({"id":"j1","session_id":"s1","root":"s1","status":"running","command":"npm test","duration_s":12.0,"output_chars":100}),
             serde_json::json!({"id":"j2","session_id":"s1","root":"s1","status":"done","command":"npm build","duration_s":3.0,"output_chars":20,"exit_code":0}),
@@ -1049,6 +1057,14 @@ fn activity_resources_body(path: &str, d: &Deleted) -> Option<String> {
         Some(p) if p.starts_with("/api/bash/") => Some(serde_json::json!({
             "id": p.rsplit('/').next().unwrap_or("job"),
             "output": "> npm test\n\nPASS src/app.test.ts\n  ✓ renders the activity modal\n"
+        }).to_string()),
+        Some("/api/kernel/k1") => Some(serde_json::json!({
+            "id":"k1","created_by":"s2","users":["s2","s1"],"busy":true,"cell_count":7,"created":1.0,"cells_clipped":3,"last_used":500.0,
+            "variables":[{"name":"rows","type":"list","repr":"[1, 2, 3]"}],
+            "cells":[
+                {"number":4,"session_id":"s2","code":"rows = load('a.csv')\nprint(len(rows))","started":1.0,"duration_s":0.42,"calls":[]},
+                {"number":5,"session_id":"s2","code":"1/0","started":2.0,"duration_s":0.01,"error":"ZeroDivisionError: division by zero","calls":[]}
+            ]
         }).to_string()),
         _ => body(path, d),
     }
@@ -1782,7 +1798,7 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     if method == "POST" && (path == "/api/browser/show" || path == "/api/browser/hide" || path.ends_with("/control") || path == "/api/browser/install" || path == "/api/browser/clear") {
         log.lock().unwrap().push(format!("BROWSER_BODY {} {}", path, request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
     }
-    if method == "DELETE" && (path.starts_with("/api/browser/tabs/") || path.starts_with("/api/bash/")) {
+    if method == "DELETE" && (path.starts_with("/api/browser/tabs/") || path.starts_with("/api/bash/") || path.starts_with("/api/kernel/")) {
         if let Some(id) = path.trim_end_matches('/').rsplit('/').next() { deleted.lock().unwrap().insert(id.to_owned()); }
     }
     if method == "DELETE" && path == "/api/project/p1" {
@@ -4429,6 +4445,44 @@ fn opening_a_shell_row_reads_and_shows_its_output() {
     let r = run_client("resource-shell-output", "1200x800", Some("s1"), Some(script), "4");
     assert!(r.log.iter().any(|l| l == "GET /api/bash/j1"), "{:?}", r.log);
     assert!(r.texts().iter().any(|t| t.contains("renders the activity modal")), "the shell output is missing: {:?}", r.texts());
+}
+
+#[test]
+fn clicking_a_kernel_opens_its_details_and_fetches_cells_once() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"location-resources"},{"t":2.6,"type":"tap","key":"resource-kernel-k1"}]"#;
+    let r = run_client("resource-activity-kernel-details", "1200x800", Some("s1"), Some(script), "4");
+    assert!(r.keyed("resource-details") && r.keyed("resource-kernel-detail-head"), "kernel details are not open: {:?}", r.texts());
+    assert_eq!(r.log.iter().filter(|l| *l == "GET /api/kernel/k1").count(), 1, "kernel details fetched once: {:?}", r.log);
+    let t = r.texts();
+    for expected in ["rows: list = [1, 2, 3]", "In [4]", "rows = load('a.csv')", "In [5]", "ZeroDivisionError: division by zero", "3 earlier cells not retained", "Audit the migration", "Smoke session", "Created by", "Also used by"] {
+        assert!(t.iter().any(|x| x.contains(expected)), "missing {expected:?}: {t:?}");
+    }
+    assert!(!t.iter().any(|x| x.contains("print(len(rows))")), "only the code's first line is shown: {t:?}");
+}
+
+#[test]
+fn the_kernel_chip_with_one_kernel_opens_its_details() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"location-resources"}]"#;
+    let r = run_client("resource-kernel-chip", "1200x800", Some("s1"), Some(script), "3.5");
+    assert!(r.keyed("resource-details") && r.keyed("resource-kernel-detail-head"), "the single kernel's details did not open: {:?}", r.texts());
+    assert_eq!(r.log.iter().filter(|l| *l == "GET /api/kernel/k1").count(), 1, "kernel details fetched once: {:?}", r.log);
+    assert!(r.texts().iter().any(|x| x.contains("In [5]")), "{:?}", r.texts());
+    // A second click toggles the details away; a third reopens them without another fetch.
+    let twice = r#"[{"t":2.0,"type":"tap","key":"location-resources"},{"t":2.8,"type":"tap","key":"location-resources"}]"#;
+    let r = run_client("resource-kernel-chip-off", "1200x800", Some("s1"), Some(twice), "3.8");
+    assert!(!r.keyed("resources-popover") && !r.keyed("resource-details"), "the second chip click did not close the popover");
+}
+
+#[test]
+fn deleting_a_kernel_confirms_first_then_calls_core() {
+    let cancel = r#"[{"t":2.0,"type":"tap","key":"location-resources"},{"t":2.6,"type":"key","name":"d"},{"t":3.2,"type":"tap","key":"cancel"}]"#;
+    let r = run_client("resource-kernel-delete-cancel", "1200x800", Some("s1"), Some(cancel), "4");
+    assert!(!r.log.iter().any(|l| l == "DELETE /api/kernel/k1"), "cancelling still deleted the kernel: {:?}", r.log);
+    assert!(r.keyed("resource-kernel-k1"), "the kernel is still listed after cancel");
+    let confirm = r#"[{"t":2.0,"type":"tap","key":"location-resources"},{"t":2.6,"type":"key","name":"d"},{"t":3.2,"type":"tap","key":"ok"}]"#;
+    let r = run_client("resource-kernel-delete", "1200x800", Some("s1"), Some(confirm), "4.5");
+    assert!(r.log.iter().any(|l| l == "DELETE /api/kernel/k1"), "delete did not reach Core: {:?}", r.log);
+    assert!(!r.keyed("resource-kernel-k1"), "the deleted kernel is still listed: {:?}", r.texts());
 }
 
 #[test]

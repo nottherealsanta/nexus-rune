@@ -32,7 +32,7 @@ fn chip(label: String, key: &'static str, mark: &'static Icon, live: bool, t: &T
         .child(body)
         .on_press(move |s: &mut State| {
             if kind == Kind::Subagents && s.phone_layout.get() { resources::open(s, kind); }
-            else { resources::toggle_chip(s, kind); }
+            else { resources::press_chip(s, kind); }
         })
 }
 
@@ -163,34 +163,27 @@ fn key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
             if let Some((id, _)) = resources::selected_job(s).filter(|(_, r)| *r) { resources::stop_job(s, &id); }
             true
         }
+        Key::Text(k) if !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd && k == "d" => {
+            if let Some(id) = selected_kernel(s) { ask_delete_kernel(s, id); }
+            true
+        }
         _ => false,
     }
 }
 
-fn session_label(s: &State, id: &str) -> String {
-    s.model.sessions.get(id).map(|x| if x.title.trim().is_empty() { x.id.clone() } else { x.title.clone() }).unwrap_or_else(|| id.to_owned())
+/// The kernel row under the cursor, for `d` and the details' Delete button.
+fn selected_kernel(s: &State) -> Option<String> {
+    resources::view_kernels(s).get(s.resources.selected).and_then(|k| k.get("id")).and_then(Value::as_str).map(str::to_owned)
 }
 
-/// `(label, value, monospace)` rows of a kernel's details.
-fn kernel_fields(s: &State, k: &Value) -> Vec<(String, String, bool)> {
-    let id = k.get("id").and_then(Value::as_str).unwrap_or("kernel");
-    let created = k.get("created_by").and_then(Value::as_str).unwrap_or("unknown");
-    let users = k["users"].as_array().map_or(0, Vec::len);
-    let busy = resources::kernel_active(k);
-    let age = s.now - k.get("created").and_then(Value::as_f64).unwrap_or(s.now);
-    let cells = k.get("cell_count").and_then(Value::as_u64).unwrap_or(0);
-    let vars: Vec<String> = k["variables"].as_array().into_iter().flatten().map(|v| {
-        format!("{}: {} = {}", v.get("name").and_then(Value::as_str).unwrap_or("?"), v.get("type").and_then(Value::as_str).unwrap_or("?"), v.get("repr").and_then(Value::as_str).unwrap_or(""))
-    }).collect();
-    vec![
-        ("Kernel".into(), id.to_owned(), true),
-        ("State".into(), if busy { "busy" } else { "idle" }.into(), false),
-        ("Created by".into(), session_label(s, created), false),
-        ("Created".into(), format!("{} ago", fmt::duration(age.max(0.0))), false),
-        ("Cells".into(), cells.to_string(), false),
-        ("Users".into(), format!("{users} {}", if users == 1 { "session" } else { "sessions" }), false),
-        ("Variables".into(), if vars.is_empty() { "None".into() } else { vars.join("\n") }, true),
-    ]
+fn ask_delete_kernel(s: &mut State, id: String) {
+    s.confirm = Some(crate::commands::Confirm::new("Delete kernel",
+        format!("Delete kernel {id}? Its variables and retained cells are discarded."),
+        "Delete", crate::commands::ConfirmRun::DeleteKernel(id)));
+}
+
+fn session_label(s: &State, id: &str) -> String {
+    s.model.sessions.get(id).map(|x| if x.title.trim().is_empty() { x.id.clone() } else { x.title.clone() }).unwrap_or_else(|| id.to_owned())
 }
 
 /// `(label, value, monospace)` rows of a background shell's details, output last.
@@ -320,7 +313,109 @@ fn empty_label(kind: Kind) -> &'static str {
     }
 }
 
-fn details(s: &State, t: &Tokens, v: &View, index: usize, compact: bool) -> Option<El> {
+fn session_link(s: &State, id: &str, key: String, t: &Tokens) -> El {
+    let title = session_label(s, id);
+    let target = id.to_owned();
+    el().key(key).h(24.0).px(6.0).radius(4.0).center().shrink().hover_fill(t.hover).role("button")
+        .label(format!("Open session {title}")).focusable(true)
+        .child(text(title).font(BASE).color(t.accent).truncate().shrink().min_w(0.0))
+        .on_press(move |s: &mut State| { crate::app::open_session(s, target.clone()); })
+}
+
+/// A kernel's information panel: header, times, who uses it, variables, recent cells and delete.
+fn kernel_panel(s: &State, k: &Kit, t: &Tokens, summary: &Value) -> El {
+    let id = summary.get("id").and_then(Value::as_str).unwrap_or("kernel").to_owned();
+    let fetched = resources::kernel_detail(s, &id);
+    let data = match fetched { Some(Ok(v)) => v, _ => summary };
+    let busy = resources::kernel_active(summary) || resources::kernel_active(data);
+    let mut body = col().w_full().gap(6.0);
+    body = body.child(row().w_full().gap(10.0).center_y().key("resource-kernel-detail-head")
+        .child(mark(k, t, if busy { "active" } else { "idle" }, if busy { t.accent } else { t.faint }))
+        .child(id_title("Kernel ", &id, BASE_MED, if busy { t.text } else { t.secondary }))
+        .child(el().grow(1.0))
+        .child(state_text(if busy { "busy" } else { "idle" }, if busy { t.accent } else { t.faint }, 64.0)));
+    let created = data.get("created").or_else(|| summary.get("created")).and_then(Value::as_f64).unwrap_or(0.0);
+    if created > 0.0 {
+        body = body.child(field_row("Created", &format!("{} ago", fmt::duration((s.now - created).max(0.0))), false, t));
+    }
+    // Core reports `last_used` as a monotonic timestamp (`time.monotonic`), not wall clock; the
+    // client cannot turn it into a relative time without a wall-clock field from Core.
+    body = body.child(field_row("Last used", "Not reported", false, t));
+    let creator = data.get("created_by").or_else(|| summary.get("created_by")).and_then(Value::as_str).unwrap_or("unknown");
+    body = body.child(row().w_full().gap(10.0).center_y()
+        .child(text("Created by".to_owned()).font(META).color(t.muted).w(104.0).shrink())
+        .child(session_link(s, creator, "resource-kernel-creator".into(), t).grow(1.0).shrink().min_w(0.0)));
+    let users: Vec<String> = data.get("users").or_else(|| summary.get("users")).and_then(Value::as_array).into_iter().flatten()
+        .filter_map(Value::as_str).filter(|u| *u != creator).map(str::to_owned).collect();
+    if users.is_empty() {
+        body = body.child(field_row("Also used by", "No other sessions", false, t));
+    } else {
+        let mut list = col().gap(2.0);
+        for uid in &users { list = list.child(session_link(s, uid, format!("resource-kernel-user-{uid}"), t)); }
+        body = body.child(row().w_full().gap(10.0).items_start()
+            .child(text("Also used by".to_owned()).font(META).color(t.muted).w(104.0).shrink().pt(2.0))
+            .child(list.grow(1.0).shrink().min_w(0.0)));
+    }
+    let vars: Vec<String> = data["variables"].as_array().into_iter().flatten().map(|v| {
+        format!("{}: {} = {}", v.get("name").and_then(Value::as_str).unwrap_or("?"), v.get("type").and_then(Value::as_str).unwrap_or("?"), v.get("repr").and_then(Value::as_str).unwrap_or(""))
+    }).collect();
+    let vars_text = if vars.is_empty() { "None".to_owned() } else { vars.join("\n") };
+    body = body.child(field_row("Variables", &vars_text, !vars.is_empty(), t));
+    let count = data.get("cell_count").and_then(Value::as_u64).unwrap_or(0);
+    let clipped = data.get("cells_clipped").and_then(Value::as_u64).unwrap_or(0);
+    let cells_note = if clipped > 0 {
+        format!("{count} · {clipped} earlier {} not retained", if clipped == 1 { "cell" } else { "cells" })
+    } else {
+        count.to_string()
+    };
+    body = body.child(field_row("Cells", &cells_note, false, t));
+    match fetched {
+        None => { body = body.child(field_row("Recent cells", "Loading…", false, t)); }
+        Some(Err(e)) => { body = body.child(field_row("Recent cells", &format!("Could not read the kernel: {e}"), false, t)); }
+        Some(Ok(v)) => {
+            let cells = v["cells"].as_array().cloned().unwrap_or_default();
+            if cells.is_empty() {
+                let note = if clipped > 0 || count > 0 { "No retained cells." } else { "No cells yet." };
+                body = body.child(field_row("Recent cells", note, false, t));
+            } else {
+                let mut list = col().w_full().gap(8.0);
+                for cell in cells.iter().rev().take(4).rev() {
+                    let number = cell.get("number").and_then(Value::as_u64).unwrap_or(0);
+                    let code = cell.get("code").and_then(Value::as_str).unwrap_or("");
+                    let first = code.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+                    let error = cell.get("error").and_then(Value::as_str).filter(|e| !e.trim().is_empty());
+                    let duration = cell.get("duration_s").and_then(Value::as_f64);
+                    let (state, tone) = if error.is_some() { ("error", t.error.alpha(0.85)) }
+                        else if duration.is_some() { ("ok", t.secondary) } else { ("running", t.accent) };
+                    let head = row().w_full().gap(8.0).center_y()
+                        .child(text(format!("In [{number}]")).font(MONO).color(t.secondary))
+                        .child(text(state.to_owned()).font(META).color(tone))
+                        .child(el().grow(1.0))
+                        .child(text(duration.map(|d| fmt::duration(d.max(0.0))).unwrap_or_default()).font(META).color(t.muted).shrink());
+                    let mut block = col().key(format!("resource-kernel-cell-{number}")).w_full().gap(1.0).child(head)
+                        .child(text(first.to_owned()).font(MONO).color(if error.is_some() { t.secondary } else { t.text }).truncate().shrink().min_w(0.0));
+                    if let Some(err) = error {
+                        let line = err.lines().next().unwrap_or("").trim().to_owned();
+                        block = block.child(text(line).font(META).color(t.error).truncate().shrink().min_w(0.0));
+                    }
+                    list = list.child(block);
+                }
+                body = body.child(row().w_full().gap(10.0).items_start()
+                    .child(text("Recent cells".to_owned()).font(META).color(t.muted).w(104.0).shrink().pt(2.0))
+                    .child(list.grow(1.0).shrink().min_w(0.0)));
+            }
+        }
+    }
+    let delete_id = id.clone();
+    body = body.child(row().w_full().pt(4.0).child(
+        el().key("resource-kernel-delete").h(28.0).px(10.0).radius(5.0).center().fill(t.raised).border(1.0, t.border)
+            .hover_fill(t.hover).role("button").label(format!("Delete kernel {id}")).focusable(true)
+            .child(text("Delete kernel").font(META).color(t.error))
+            .on_press(move |s: &mut State| ask_delete_kernel(s, delete_id.clone()))));
+    body
+}
+
+fn details(s: &State, k: &Kit, t: &Tokens, v: &View, index: usize, compact: bool) -> Option<El> {
     let mut block = if compact {
         col().w_full().gap(6.0).pt(2.0).pb(10.0).pl(38.0).pr(12.0)
     } else {
@@ -328,7 +423,7 @@ fn details(s: &State, t: &Tokens, v: &View, index: usize, compact: bool) -> Opti
     };
     block = block.key("resource-details");
     if let Some(kern) = v.kernels.get(index) {
-        for (label, value, mono) in kernel_fields(s, kern) { block = block.child(field_row(&label, &value, mono, t)); }
+        block = block.child(kernel_panel(s, k, t, kern));
     } else if index >= v.kernels.len() && index < v.kernels.len() + v.jobs.len() {
         let job = v.jobs.get(index - v.kernels.len())?;
         for (label, value, mono) in job_fields(s, job) { block = block.child(field_row(&label, &value, mono, t)); }
@@ -359,7 +454,7 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
     let mut pending_details = None;
     let add_details = |list: &mut Vec<El>, pending: &mut Option<El>, index: usize| {
         if s.resources.expanded == Some(index) {
-            if let Some(d) = details(s, t, v, index, compact) {
+            if let Some(d) = details(s, k, t, v, index, compact) {
                 if inline_details { list.push(d); } else { *pending = Some(d); }
             }
         }
@@ -529,6 +624,7 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
 fn hints(kind: Kind, v: &View, total: usize) -> String {
     let mut h = Vec::new();
     if total > 0 { h.extend(["↑↓ move", if kind.subagents() { "enter open" } else { "enter details" }]); }
+    if !v.kernels.is_empty() { h.push("d delete kernel"); }
     if !v.jobs.is_empty() { h.push("s stop"); }
     if !v.tabs.is_empty() { h.extend(["x close tab", "f front"]); }
     h.push("esc close");
