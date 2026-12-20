@@ -4,14 +4,14 @@
 use std::collections::HashMap;
 
 use rune::{El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{Kit, ScrollBar, Select, SelectAppearance, Switch, TextInput};
+use rune_kit::{Kit, ScrollBar, Select, SelectAppearance, Switch, TextArea, TextInput};
 use serde_json::{Value, json};
 
 use crate::app::{self, State};
 use crate::commands::{self, all, key_label, manifest};
 use crate::metrics as metrics;
 use crate::net;
-use crate::theme::{Tokens, settings_kit};
+use crate::theme::{Tokens, settings_editor_kit, settings_kit};
 use crate::ui::{BASE, BASE_MED, META, MONO};
 
 /// A Settings page's heading: the section title, not a dialog title bar.
@@ -269,6 +269,12 @@ pub fn load(s: &mut State) {
     let project = s.project.clone().unwrap_or_default();
     load_mcp(s);
     net::send(&s.handle, "GET", format!("/api/agent?project={project}"), None, |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert("agents", v); } });
+    for key in ["manager.memory", "manager.soul"] {
+        let doc = if key == "manager.soul" { "soul" } else { "memory" };
+        net::send(&s.handle, "GET", format!("/api/manager/{doc}"), None, move |s: &mut State, r, _| {
+            if let Ok(v) = r { s.settings_data.insert(key, v); s.model.bump(); }
+        });
+    }
 }
 
 fn load_mcp(s: &mut State) {
@@ -564,9 +570,14 @@ fn secondary_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut Sta
 }
 
 fn primary_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut State) + 'static) -> El {
-    el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0).gap(6.0)
+    primary_button_state(label, key, t, true, on)
+}
+
+fn primary_button_state(label: String, key: String, t: &Tokens, enabled: bool, on: impl Fn(&mut State) + 'static) -> El {
+    let b = el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0).gap(6.0)
         .fill(t.accent).border(1.0, t.accent).hover_fill(t.accent.mix(t.text, 0.08)).role("button").label(label.clone())
-        .child(text(label).font(BASE_MED).color(t.on_accent)).on_press(on)
+        .child(text(label).font(BASE_MED).color(t.on_accent));
+    if enabled { b.on_press(on) } else { b.disabled(true).opacity(0.45) }
 }
 
 fn secondary_button_tx(label: String, key: String, t: &Tokens, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
@@ -1222,7 +1233,8 @@ fn wired(id: &str) -> bool {
         | "dictation.wake" | "dictation.wake_nexus" | "dictation.wake_hey_nexus" | "dictation.wake_sensitivity" | "dictation.wake_acknowledgements"
         | "tools.search_status" | "tools.pwa" | "tools.pwa_status" | "dictation.stt_model" | "dictation.tts_model" | "dictation.tts_voice" | "dictation.tts_test" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
         | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
-        | "browser.user_browser" | "browser.user_browser_path" | "browser.user_browser_profile" | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
+        | "browser.user_browser" | "browser.user_browser_path" | "browser.user_browser_profile" | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove"
+        | "manager.memory" | "manager.soul")
 }
 
 /// On/off as a compact, neutral switch.
@@ -1470,6 +1482,262 @@ fn picker(s: &State, id: &str, label: &str, options: &[String], default: Option<
         .build(k, layer)
 }
 
+fn manifest_row(id: &str) -> Option<&'static Value> {
+    manifest()["settings"]["section"].as_array()?.iter()
+        .flat_map(|sec| sec["row"].as_array().into_iter().flatten())
+        .find(|r| r["id"] == id)
+}
+
+fn format_chars(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(','); }
+        out.push(ch);
+    }
+    out
+}
+
+fn manager_doc_key(doc: &str) -> &'static str {
+    if doc == "soul" { "manager.soul" } else { "manager.memory" }
+}
+
+fn manager_doc_id(doc: &str) -> &'static str {
+    if doc == "soul" { "manager.soul" } else { "manager.memory" }
+}
+
+fn manager_doc_title(doc: &str) -> &'static str { if doc == "soul" { "Soul" } else { "Memory" } }
+
+fn manager_doc_summary(s: &State, id: &str) -> String {
+    let Some(v) = s.settings_data.get(id) else { return "Loading…".into(); };
+    let text = v["text"].as_str().unwrap_or("");
+    let n = text.chars().count();
+    if n == 0 { "Empty".into() } else { format!("{} character{}", format_chars(n), if n == 1 { "" } else { "s" }) }
+}
+
+fn manager_editor_doc(s: &State) -> Option<&'static str> {
+    let doc = s.settings_data.get("manager_edit")?.get("doc")?.as_str()?;
+    Some(if doc == "soul" { "soul" } else { "memory" })
+}
+
+fn open_manager_editor(s: &mut State, doc: &'static str) {
+    let key = manager_doc_key(doc);
+    let text = s.settings_data.get(key).and_then(|v| v["text"].as_str()).unwrap_or("").to_owned();
+    s.settings_text.insert("manager.draft".into(), rune::TextEdit::new(text));
+    s.settings_data.insert("manager_edit", json!({"doc": doc, "conflict": Value::Null, "error": Value::Null, "saving": false}));
+    s.model.bump();
+}
+
+fn manager_doc_dirty(s: &State, doc: &str) -> bool {
+    let loaded = s.settings_data.get(manager_doc_key(doc)).and_then(|v| v["text"].as_str()).unwrap_or("");
+    s.settings_text.get("manager.draft").is_some_and(|e| e.text != loaded)
+}
+
+pub fn discard_manager_edit(s: &mut State) {
+    s.settings_data.remove("manager_edit");
+    s.settings_text.remove("manager.draft");
+    s.model.bump();
+}
+
+fn request_manager_back(s: &mut State) {
+    let Some(doc) = manager_editor_doc(s) else { return };
+    if manager_doc_dirty(s, doc) {
+        s.confirm = Some(crate::commands::Confirm::new(
+            "Discard changes?",
+            format!("Your changes to {} will not be saved.", manager_doc_title(doc)),
+            "Discard",
+            crate::commands::ConfirmRun::DiscardManagerEdit,
+        ));
+    } else {
+        discard_manager_edit(s);
+    }
+}
+
+fn manager_doc_limit(s: &State, doc: &str) -> usize {
+    s.settings_data.get(manager_doc_key(doc)).and_then(|v| v["limit"].as_u64()).unwrap_or(8000) as usize
+}
+
+fn manager_doc_over(s: &State, doc: &str) -> bool {
+    let count = s.settings_text.get("manager.draft").map(|e| e.text.chars().count()).unwrap_or(0);
+    count > manager_doc_limit(s, doc)
+}
+
+fn manager_doc_can_save(s: &State, doc: &str) -> bool {
+    let edit = s.settings_data.get("manager_edit");
+    let saving = edit.is_some_and(|e| e["saving"] == true);
+    let conflict = edit.is_some_and(|e| e["conflict"].is_object());
+    manager_doc_dirty(s, doc) && !manager_doc_over(s, doc) && !conflict && !saving
+}
+
+fn put_manager_doc(s: &mut State, doc: &'static str, revision: Value) {
+    let draft = s.settings_text.get("manager.draft").map(|e| e.text.clone()).unwrap_or_default();
+    if let Some(edit) = s.settings_data.get_mut("manager_edit") {
+        edit["saving"] = json!(true);
+        edit["error"] = Value::Null;
+    }
+    s.model.bump();
+    let key = manager_doc_key(doc);
+    net::send_detailed(&s.handle, "PUT", format!("/api/manager/{doc}"), Some(json!({"text": draft, "revision": revision})), move |s: &mut State, r, _| {
+        if s.settings_data.get("manager_edit").is_none() { return; }
+        match r {
+            Ok(v) => {
+                s.settings_data.insert(key, v);
+                s.settings_text.remove("manager.draft");
+                s.settings_data.remove("manager_edit");
+                s.settings_section = "manager".into();
+                s.notice = Some("Saved".into());
+                s.model.bump();
+            }
+            Err(e) => {
+                let conflict = e.status == Some(409) || e.body.as_ref().and_then(|b| b.get("error")).and_then(Value::as_str) == Some("conflict");
+                if let Some(edit) = s.settings_data.get_mut("manager_edit") {
+                    edit["saving"] = json!(false);
+                    if conflict {
+                        let body = e.body.as_ref();
+                        let text = body.and_then(|b| b.get("text")).and_then(Value::as_str).unwrap_or("").to_owned();
+                        let rev = body.and_then(|b| b.get("revision")).cloned().unwrap_or(Value::Null);
+                        edit["conflict"] = json!({"text": text, "revision": rev});
+                        edit["error"] = Value::Null;
+                    } else {
+                        edit["error"] = json!(e.message);
+                    }
+                }
+                s.model.bump();
+            }
+        }
+    });
+}
+
+fn save_manager_doc(s: &mut State) {
+    let Some(doc) = manager_editor_doc(s) else { return };
+    if !manager_doc_can_save(s, doc) { return; }
+    let rev = s.settings_data.get(manager_doc_key(doc)).and_then(|v| v.get("revision")).cloned().unwrap_or(Value::Null);
+    put_manager_doc(s, doc, rev);
+}
+
+fn overwrite_manager_doc(s: &mut State) {
+    let Some(doc) = manager_editor_doc(s) else { return };
+    let rev = s.settings_data.get("manager_edit")
+        .and_then(|e| e.get("conflict"))
+        .and_then(|c| c.get("revision")).cloned()
+        .unwrap_or(Value::Null);
+    put_manager_doc(s, doc, rev);
+}
+
+fn reload_manager_doc(s: &mut State) {
+    let Some(doc) = manager_editor_doc(s) else { return };
+    let key = manager_doc_key(doc);
+    net::send_detailed(&s.handle, "GET", format!("/api/manager/{doc}"), None, move |s: &mut State, r, _| {
+        match r {
+            Ok(v) => {
+                let text = v["text"].as_str().unwrap_or("").to_owned();
+                s.settings_data.insert(key, v);
+                s.settings_text.insert("manager.draft".into(), rune::TextEdit::new(text));
+                if let Some(edit) = s.settings_data.get_mut("manager_edit") {
+                    edit["conflict"] = Value::Null;
+                    edit["error"] = Value::Null;
+                }
+            }
+            Err(e) => {
+                if let Some(edit) = s.settings_data.get_mut("manager_edit") {
+                    edit["error"] = json!(e.message);
+                }
+            }
+        }
+        s.model.bump();
+    });
+}
+
+fn save_shortcut(ev: &rune::KeyEvent) -> bool {
+    let s = matches!(&ev.key, rune::Key::Command('s' | 'S'))
+        || matches!(&ev.key, rune::Key::Text(t) if t.eq_ignore_ascii_case("s"));
+    s && (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt && !ev.mods.shift
+}
+
+fn manager_doc_control(s: &State, id: &str, t: &Tokens) -> El {
+    let doc = if id == "manager.soul" { "soul" } else { "memory" };
+    row().gap(12.0).center_y()
+        .child(text(manager_doc_summary(s, id)).font(META).color(t.muted).key(format!("{id}-value")))
+        .child(secondary_button("Edit".into(), format!("{id}-edit"), t, move |s: &mut State| open_manager_editor(s, doc)))
+}
+
+fn manager_doc_row(s: &State, r: &Value, t: &Tokens) -> El {
+    let id = r["id"].as_str().unwrap_or_default();
+    let doc = if id == "manager.soul" { "soul" } else { "memory" };
+    let label = r["label"].as_str().unwrap_or_default().to_owned();
+    let mut label_col = col().grow(1.0).shrink().min_w(0.0).gap(3.0)
+        .child(text(label.clone()).font(BASE_MED).color(t.text));
+    if let Some(note) = r["note"].as_str() { label_col = label_col.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
+    let press_doc = doc;
+    row().key(id.to_owned()).w_full().min_h(ROW_MIN_H).px(16.0).py(12.0).gap(24.0).center_y().role("button").label(label)
+        .hover_fill(t.hover)
+        .child(label_col)
+        .child(manager_doc_control(s, id, t))
+        .on_press(move |s: &mut State| open_manager_editor(s, press_doc))
+}
+
+fn manager_editor_page(s: &State, t: &Tokens) -> El {
+    let Some(doc) = manager_editor_doc(s) else { return el(); };
+    let id = manager_doc_id(doc);
+    let key = manager_doc_key(doc);
+    let data = s.settings_data.get(key);
+    let empty = rune::TextEdit::new("");
+    let draft = s.settings_text.get("manager.draft").unwrap_or(&empty);
+    let text_len = draft.text.chars().count();
+    let limit = manager_doc_limit(s, doc);
+    let over = text_len > limit;
+    let edit = s.settings_data.get("manager_edit");
+    let conflict = edit.is_some_and(|e| e["conflict"].is_object());
+    let error = edit.and_then(|e| e["error"].as_str()).map(str::to_owned);
+    let can_save = manager_doc_can_save(s, doc);
+    let applies = data.and_then(|v| v["applies"].as_str()).unwrap_or(if doc == "soul" { "next_voice_call" } else { "next_episode" });
+    let applies_phrase = match applies {
+        "next_episode" => "the next episode",
+        "next_voice_call" => "the next voice call",
+        other => other,
+    };
+    let editor_kit = settings_editor_kit(s.resolved_dark.get());
+    let area = TextArea::new(draft).plain().label(format!("{} text", manager_doc_title(doc)))
+        .width(None).auto_grow(20, 60).reveal_caret_on_focus(true)
+        .scroll_bar_styled(crate::theme::scroll_style(t))
+        .on_edit(|s: &mut State| s.settings_text.get_mut("manager.draft").expect("manager draft initialized"))
+        .on_key(|s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| {
+            if save_shortcut(ev) { save_manager_doc(s); true } else { false }
+        })
+        .build(editor_kit).key("manager-editor-input").w_full();
+    let mut card_inner = col().w_full();
+    if conflict {
+        card_inner = card_inner.child(row().key("manager-editor-conflict").w_full().px(16.0).py(12.0).gap(12.0).center_y()
+            .child(text("Changed elsewhere since you opened it.").font(BASE).color(t.text).grow(1.0).shrink().min_w(0.0))
+            .child(secondary_button("Reload".into(), "manager-conflict-reload".into(), t, reload_manager_doc))
+            .child(secondary_button("Overwrite".into(), "manager-conflict-overwrite".into(), t, overwrite_manager_doc)))
+            .child(divider(t));
+    }
+    card_inner = card_inner.child(area);
+    let card = group(t).key("manager-editor-card").child(card_inner);
+    let note = manifest_row(id).and_then(|r| r["note"].as_str()).unwrap_or("");
+    let counter = format!("{} / {} · Applies from {}", format_chars(text_len), format_chars(limit), applies_phrase);
+    let footer = row().w_full().gap(12.0).center_y()
+        .child(text(counter).font(META).color(if over { t.warning } else { t.muted }).grow(1.0).shrink().min_w(0.0).key("manager-editor-counter"))
+        .child(secondary_button("Cancel".into(), "manager-editor-cancel".into(), t, request_manager_back))
+        .child(primary_button_state("Save".into(), "manager-editor-save".into(), t, can_save, |s| save_manager_doc(s)));
+    let mut c = col().w_full().gap(12.0)
+        .child(row().key("manager-editor-back").w_fit().h(32.0).pr(10.0).gap(6.0).center_y().radius(8.0)
+            .role("button").label("Back to Manager").hover_fill(t.hover)
+            .child(icon(&crate::icons::CHEVRON_LEFT, 16.0).color(t.muted))
+            .child(text("Manager").font(BASE).color(t.secondary))
+            .on_press(request_manager_back))
+        .child(col().w_full().gap(4.0)
+            .child(text(manager_doc_title(doc)).font(PAGE_TITLE).color(t.text).key("title"))
+            .child(text(note.to_owned()).font(META).color(t.muted).wrap()))
+        .child(card);
+    if let Some(err) = error {
+        c = c.child(text(format!("Could not save: {err}")).font(META).color(t.error).wrap().key("manager-editor-error"));
+    }
+    c = c.child(footer);
+    c
+}
+
 fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El>>) -> El {
     let id = r["id"].as_str().unwrap_or_default();
     let kind = r["kind"].as_str().unwrap_or_default();
@@ -1494,6 +1762,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
             if dirty { r = r.child(secondary_button("Save".into(), "mcp-max-listed-tools-save".into(), t, |s: &mut State| save_mcp_limit(s))); }
             r
         }
+        ("manager.memory" | "manager.soul", _) => manager_doc_control(s, id, t),
         ("tools.defaults", _) => {
             let off: Vec<String> = config_value(s, "tools.disabled").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
             let mut wrap = row().w_full().gap(6.0).flex_wrap().justify_start();
@@ -2028,14 +2297,18 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
         if results.is_empty() { card = card.child(text("No settings match.").font(BASE).color(t.muted).px(16.0).py(18.0)); }
         pane = pane.child(card);
     } else if let Some(sec) = sections.get(current_id.as_str()).copied() {
-        let detail = current_id == "agents" && s.settings_data.contains_key("agent_detail");
+        let manager_edit = current_id == "manager" && s.settings_data.contains_key("manager_edit");
+        let agent_detail = current_id == "agents" && s.settings_data.contains_key("agent_detail");
+        let detail = manager_edit || agent_detail;
         if !detail {
             pane = pane.child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(PAGE_TITLE).color(t.text).key("title"));
             if let Some(note) = sec["note"].as_str() {
                 pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().key("note"));
             }
         }
-        if detail {
+        if manager_edit {
+            pane = pane.child(manager_editor_page(s, t).key("page"));
+        } else if detail {
             pane = pane.child(page(s, "agents", k, t).key("page"));
         } else {
             if sec["page"].as_bool() == Some(true) && current_id != "agents" {
@@ -2067,6 +2340,12 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                         pane = pane.child(section_head(heading, None, t).pt(24.0));
                     }
                     last_group = heading.map(str::to_owned);
+                }
+                if matches!(id, "manager.memory" | "manager.soul") {
+                    if !first { card = card.child(divider(t)); }
+                    first = false;
+                    card = card.child(manager_doc_row(s, r, t));
+                    continue;
                 }
                 let ok = wired(id);
                 let note = r["note"].as_str().map(str::to_owned);
@@ -2139,9 +2418,12 @@ fn nav_sections() -> Vec<String> {
 /// `settings.navigation`: `/` focuses Search, Left hands the keys to the section rail, Up/Down/Home/End
 /// step the rail (as the TUI/NSH do), and Right or Enter enters the pane.
 pub fn nav_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    if s.centre != crate::app::Centre::Settings || tx.text_focused() { return false; }
+    if s.centre != crate::app::Centre::Settings { return false; }
+    if manager_editor_doc(s).is_some() && save_shortcut(ev) { save_manager_doc(s); return true; }
+    if tx.text_focused() { return false; }
     if s.provider_detail.is_some() || s.provider_connect_picker || s.settings_confirm.is_some() || s.settings_select.is_some()
-        || s.settings_data.contains_key("agent_detail") || s.settings_data.contains_key("agent_picker") { return false; }
+        || s.settings_data.contains_key("agent_detail") || s.settings_data.contains_key("agent_picker")
+        || s.settings_data.contains_key("manager_edit") { return false; }
     let ids = nav_sections();
     if ids.is_empty() { return false; }
     let focused = tx.focused().map(str::to_owned);
@@ -2169,12 +2451,14 @@ pub fn nav_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
 
 /// Escape inside the Settings modal: close the innermost layer first, then the modal.
 pub fn escape(s: &mut State) {
+    if s.confirm.is_some() { return; }
     if !s.settings_search.text.is_empty() { s.settings_search = rune::TextEdit::new(""); return; }
     if s.settings_select.take().is_some() { return; }
     if s.settings_confirm.take().is_some() { return; }
     if s.provider_keying { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); return; }
     if s.provider_connect_picker { s.provider_connect_picker = false; return; }
     if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); return; }
+    if manager_editor_doc(s).is_some() { request_manager_back(s); return; }
     if s.settings_data.remove("agent_detail").is_some() { return; }
     close(s);
 }
@@ -2186,6 +2470,8 @@ fn close(s: &mut State) {
     s.settings_confirm = None;
     s.settings_data.remove("agent_detail");
     s.settings_data.remove("agent_picker");
+    s.settings_data.remove("manager_edit");
+    s.settings_text.remove("manager.draft");
     s.provider_detail = None;
     s.provider_connect_picker = false;
     s.provider_keying = false;

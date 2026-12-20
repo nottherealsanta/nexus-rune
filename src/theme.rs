@@ -172,6 +172,19 @@ pub fn settings_kit(dark: bool) -> &'static Kit {
     })
 }
 
+/// Settings' free-text document editors: monospace, 16-point inner padding, on the settings field look.
+pub fn settings_editor_kit(dark: bool) -> &'static Kit {
+    static KITS: [OnceLock<Kit>; 2] = [const { OnceLock::new() }; 2];
+    KITS[dark as usize].get_or_init(|| {
+        let mut k = settings_kit(dark).clone();
+        k.metrics.text_area = Some(TextAreaMetrics {
+            style: TextStyle::new(13.0, 400.0).lh(20.0).mono(),
+            padding: 16.0,
+        });
+        k
+    })
+}
+
 /// Assistant prose as NSH sets it: 16 on 24, headings 20/18/17/16 medium, code 14 on 22 in mono.
 pub fn prose(dark: bool) -> &'static MarkdownStyle {
     static STYLES: [OnceLock<MarkdownStyle>; 2] = [const { OnceLock::new() }; 2];

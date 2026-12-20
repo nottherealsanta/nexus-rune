@@ -1208,6 +1208,103 @@ fn settings_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+fn doc_state_get(d: &Deleted, key: &str) -> Option<String> {
+    d.lock().unwrap().iter().find_map(|x| x.strip_prefix(key).map(str::to_owned))
+}
+
+fn doc_state_set(d: &Deleted, key: &str, value: &str) {
+    let mut l = d.lock().unwrap();
+    l.retain(|x| !x.starts_with(key));
+    l.insert(format!("{key}{value}"));
+}
+
+fn manager_docs_text(is_memory: bool) -> String {
+    if is_memory {
+        "The user prefers concise, direct answers.\nThey live in Lisbon and work on Nexus.\n".repeat(20)
+    } else {
+        "You are Nexus: warm, concise, and curious.\n".repeat(10)
+    }
+}
+
+/// Manager memory/soul docs with a working PUT alongside the Provider/Settings fixture.
+fn manager_docs_body(path: &str, d: &Deleted) -> Option<String> {
+    let path_only = path.split('?').next().unwrap_or(path);
+    let is_memory = match path_only {
+        "/api/manager/memory" => true,
+        "/api/manager/soul" => false,
+        _ => return settings_body(path, d),
+    };
+    let put = d.lock().unwrap().iter().find_map(|x| x.strip_prefix("putbody:").map(str::to_owned));
+    let text_key = if is_memory { "doc-memory-text:" } else { "doc-soul-text:" };
+    let rev_key = if is_memory { "doc-memory-rev:" } else { "doc-soul-rev:" };
+    let applies = if is_memory { "next_episode" } else { "next_voice_call" };
+    if let Some(put) = put {
+        let body: serde_json::Value = serde_json::from_str(&put).unwrap_or_default();
+        let text = body["text"].as_str().unwrap_or("");
+        doc_state_set(d, text_key, text);
+        doc_state_set(d, rev_key, "rev2");
+        return Some(serde_json::json!({"text": text, "revision": "rev2", "limit": 8000, "applies": applies}).to_string());
+    }
+    let text = doc_state_get(d, text_key).unwrap_or_else(|| manager_docs_text(is_memory));
+    let rev = doc_state_get(d, rev_key).unwrap_or_else(|| "rev1".into());
+    Some(serde_json::json!({"text": text, "revision": rev, "limit": 8000, "applies": applies}).to_string())
+}
+
+/// Memory starts as old text; the first save conflicts with newer remote text (rev2), and a
+/// second save carrying that conflict revision succeeds.
+fn manager_conflict_body(path: &str, d: &Deleted) -> Option<String> {
+    let path_only = path.split('?').next().unwrap_or(path);
+    if path_only != "/api/manager/memory" { return manager_docs_body(path, d); }
+    let put = d.lock().unwrap().iter().find_map(|x| x.strip_prefix("putbody:").map(str::to_owned));
+    let current_text = doc_state_get(d, "conflict-text:").unwrap_or_else(|| "Old memory".into());
+    let current_rev = doc_state_get(d, "conflict-rev:").unwrap_or_else(|| "rev1".into());
+    if let Some(put) = put {
+        let body: serde_json::Value = serde_json::from_str(&put).unwrap_or_default();
+        let text = body["text"].as_str().unwrap_or("");
+        if body["revision"].as_str() != Some(current_rev.as_str()) {
+            return Some(format!("409 {}", serde_json::json!({"error": "conflict", "text": current_text, "revision": current_rev})));
+        }
+        if current_rev == "rev1" {
+            doc_state_set(d, "conflict-text:", "Updated elsewhere");
+            doc_state_set(d, "conflict-rev:", "rev2");
+            return Some(format!("409 {}", serde_json::json!({"error": "conflict", "text": "Updated elsewhere", "revision": "rev2"})));
+        }
+        doc_state_set(d, "conflict-text:", text);
+        doc_state_set(d, "conflict-rev:", "rev3");
+        return Some(serde_json::json!({"text": text, "revision": "rev3", "limit": 8000, "applies": "next_episode"}).to_string());
+    }
+    Some(serde_json::json!({"text": current_text, "revision": current_rev, "limit": 8000, "applies": "next_episode"}).to_string())
+}
+
+/// A tiny limit so typing a few characters goes over it; memory starts empty.
+fn manager_small_limit_body(path: &str, d: &Deleted) -> Option<String> {
+    let path_only = path.split('?').next().unwrap_or(path);
+    if path_only != "/api/manager/memory" { return manager_docs_body(path, d); }
+    let put = d.lock().unwrap().iter().find_map(|x| x.strip_prefix("putbody:").map(str::to_owned));
+    let text = doc_state_get(d, "limit-text:").unwrap_or_default();
+    let rev = doc_state_get(d, "limit-rev:").unwrap_or_else(|| "rev1".into());
+    if let Some(put) = put {
+        let body: serde_json::Value = serde_json::from_str(&put).unwrap_or_default();
+        let text = body["text"].as_str().unwrap_or("").to_owned();
+        if text.chars().count() > 5 {
+            return Some(format!("400 {}", serde_json::json!({"error": "Text is over the 5-character limit."})));
+        }
+        doc_state_set(d, "limit-text:", &text);
+        doc_state_set(d, "limit-rev:", "rev2");
+        return Some(serde_json::json!({"text": text, "revision": "rev2", "limit": 5, "applies": "next_episode"}).to_string());
+    }
+    Some(serde_json::json!({"text": text, "revision": rev, "limit": 5, "applies": "next_episode"}).to_string())
+}
+
+/// Memory with a generous limit, but the server refuses the PUT with 400.
+fn manager_reject_body(path: &str, d: &Deleted) -> Option<String> {
+    let path_only = path.split('?').next().unwrap_or(path);
+    if path_only == "/api/manager/memory" && d.lock().unwrap().iter().any(|x| x.starts_with("putbody:")) {
+        return Some(format!("400 {}", serde_json::json!({"error": "Text contains unsupported characters."})));
+    }
+    manager_docs_body(path, d)
+}
+
 /// Wake-word lease and speech-playback answers for the shared client contract.
 fn wake_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -1757,6 +1854,31 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     }
     if method == "DELETE" && path.starts_with("/api/bash/") {
         let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+        return;
+    }
+    if method == "PUT" && (path.split('?').next() == Some("/api/manager/memory") || path.split('?').next() == Some("/api/manager/soul")) {
+        let body = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        log.lock().unwrap().push(format!("MANAGER_DOC_BODY {method} {path} {body}"));
+        {
+            let mut d = deleted.lock().unwrap();
+            d.retain(|x| !x.starts_with("putbody:"));
+            d.insert(format!("putbody:{body}"));
+        }
+        let served = serve(path, &deleted);
+        deleted.lock().unwrap().retain(|x| !x.starts_with("putbody:"));
+        let (status, json) = match served.as_deref() {
+            Some(v) if v.starts_with("409 ") => (409, v[4..].to_owned()),
+            Some(v) if v.starts_with("400 ") => (400, v[4..].to_owned()),
+            Some(v) => (200, v.to_owned()),
+            None => (404, String::new()),
+        };
+        let line = match status {
+            200 => "HTTP/1.1 200 OK",
+            409 => "HTTP/1.1 409 Conflict",
+            400 => "HTTP/1.1 400 Bad Request",
+            _ => "HTTP/1.1 404 Not Found",
+        };
+        let _ = write!(stream, "{line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", json.len(), json);
         return;
     }
     if method == "POST" && path.starts_with("/api/manager/") && path != "/api/manager/start" && path != "/api/manager/say" {
@@ -2505,7 +2627,7 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
     if name.starts_with("scope-") { cmd.env("NEXUS10_HOME", &dir); }
     match session { Some(s) => { cmd.env("NEXUS_RUNE_SESSION", s); } None => { cmd.env_remove("NEXUS_RUNE_SESSION"); } }
     let output = cmd.output().expect("run the Rune binary");
-    assert!(output.status.success(), "client exited: {:?}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "client exited: {:?}\n{}\n{}", output.status, String::from_utf8_lossy(&output.stderr), String::from_utf8_lossy(&output.stdout));
     if let Ok(keep) = std::env::var("NEXUS_RUNE_SNAP_DIR") {
         let _ = std::fs::create_dir_all(&keep);
         let _ = std::fs::copy(&snap, std::path::Path::new(&keep).join(format!("{name}.png")));
@@ -4409,6 +4531,194 @@ fn settings_escape_closes_the_detail_then_the_page() {
     let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"agents"},{"t":2.3,"type":"tap","key":"agent-row-scout"},{"t":2.8,"type":"key","name":"Escape"},{"t":3.3,"type":"key","name":"Escape"}]"#;
     let r = run_client("agents-page-escape", "1440x900", Some("s1"), Some(script), "3.9");
     assert!(!r.keyed("settings-page"), "the second Escape did not close the page");
+}
+
+
+fn manager_script(extra: &str) -> String {
+    format!(r#"[{{"t":1.2,"type":"tap","key":"Settings"}},{{"t":1.8,"type":"tap","key":"manager"}}{extra}]"#)
+}
+
+#[test]
+fn manager_rows_show_memory_and_soul_counts() {
+    let script = manager_script("");
+    let r = run_client_at("manager-docs-rows", "1440x2000", Some("s1"), Some(&script), "2.8", fake_core(manager_docs_body));
+    for key in ["manager.memory", "manager.soul", "manager.memory-edit", "manager.soul-edit", "manager.memory-value", "manager.soul-value"] {
+        assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
+    }
+    assert!(r.texts().contains(&"1,620 characters"), "memory count missing: {:?}", r.texts());
+    assert!(r.texts().contains(&"430 characters"), "soul count missing: {:?}", r.texts());
+    for id in ["manager.memory", "manager.soul"] {
+        let row = el_with_key(&r, id).expect("row");
+        assert_eq!(row["role"], "button", "{id} row should be a button");
+    }
+    assert_eq!(r.log.iter().filter(|l| l.as_str() == "GET /api/manager/memory" || l.as_str() == "GET /api/manager/soul").count(), 2, "{:?}", r.log);
+    // An empty document reads "Empty".
+    let r = run_client_at("manager-docs-empty", "1440x2000", Some("s1"), Some(&script), "2.8", fake_core(manager_small_limit_body));
+    assert!(r.texts().contains(&"Empty"), "empty memory count missing: {:?}", r.texts());
+    assert!(r.texts().contains(&"430 characters"), "soul count missing: {:?}", r.texts());
+}
+
+#[test]
+fn manager_memory_editor_saves_with_revision_and_updates_row() {
+    let script = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"tap","key":"manager-editor-input"},{"t":3.2,"type":"type","text":"extra"},{"t":3.8,"type":"tap","key":"manager-editor-save"}"#);
+    let r = run_client_at("manager-docs-save", "1440x2000", Some("s1"), Some(&script), "4.6", fake_core(manager_docs_body));
+    let puts: Vec<&String> = r.log.iter().filter(|l| l.starts_with("MANAGER_DOC_BODY PUT ")).collect();
+    assert_eq!(puts.len(), 1, "{:?}", r.log);
+    let put = puts[0].strip_prefix("MANAGER_DOC_BODY PUT ").unwrap();
+    let (head, body) = put.split_once(' ').unwrap();
+    assert_eq!(head, "/api/manager/memory");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["revision"], "rev1", "{body}");
+    let text = body["text"].as_str().unwrap();
+    assert!(text.contains("extra"), "edit was not in the PUT: {text}");
+    assert!(text.starts_with("The user prefers concise, direct answers."), "{text}");
+    assert!(!r.keyed("manager-editor-input"), "the editor stayed open: {:?}", r.texts());
+    assert!(r.keyed("manager.memory"), "back at the Manager rows: {:?}", r.texts());
+    assert!(r.texts().contains(&"Saved"), "saved notice missing: {:?}", r.texts());
+    assert!(r.texts().contains(&"1,625 characters"), "row count did not update: {:?}", r.texts());
+}
+
+#[test]
+fn manager_memory_editor_saves_with_cmd_s() {
+    let script = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"tap","key":"manager-editor-input"},{"t":3.2,"type":"type","text":"!"},{"t":3.8,"type":"key","name":"s","cmd":true}"#);
+    let r = run_client_at("manager-docs-cmd-s", "1440x2000", Some("s1"), Some(&script), "4.6", fake_core(manager_docs_body));
+    let puts: Vec<&String> = r.log.iter().filter(|l| l.starts_with("MANAGER_DOC_BODY PUT ")).collect();
+    assert_eq!(puts.len(), 1, "{:?}", r.log);
+    assert!(puts[0].contains(r#""revision":"rev1""#), "{:?}", puts);
+    assert!(!r.keyed("manager-editor-input"), "the editor stayed open after Cmd+S");
+    assert!(r.texts().contains(&"Saved"), "saved notice missing: {:?}", r.texts());
+
+    // Ctrl+S saves too (off macOS it is the primary shortcut; the same handler covers both).
+    let script = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"tap","key":"manager-editor-input"},{"t":3.2,"type":"type","text":"?"},{"t":3.8,"type":"key","name":"s","ctrl":true}"#);
+    let r = run_client_at("manager-docs-ctrl-s", "1440x2000", Some("s1"), Some(&script), "4.6", fake_core(manager_docs_body));
+    assert!(r.log.iter().any(|l| l.starts_with("MANAGER_DOC_BODY PUT ")), "Ctrl+S did not save: {:?}", r.log.iter().filter(|l| l.starts_with("MANAGER_DOC_BODY")).collect::<Vec<_>>());
+    assert!(!r.keyed("manager-editor-input"), "the editor stayed open after Ctrl+S");
+}
+
+#[test]
+fn manager_editor_opens_from_the_edit_button_and_shows_its_footer() {
+    let script = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.soul-edit"}"#);
+    let r = run_client_at("manager-docs-soul", "1440x2000", Some("s1"), Some(&script), "3.2", fake_core(manager_docs_body));
+    for key in ["manager-editor-input", "manager-editor-counter", "manager-editor-cancel", "manager-editor-save", "manager-editor-card"] {
+        assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
+    }
+    assert!(r.texts().contains(&"Soul"), "title missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| *t == "430 / 8,000 · Applies from the next voice call"), "footer missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| *t == "Manager"), "back link missing: {:?}", r.texts());
+    let save = el_with_key(&r, "manager-editor-save").expect("save");
+    assert!(save["opacity"].as_f64().unwrap_or(1.0) < 1.0, "unchanged Save is not visibly disabled: {save}");
+    let rect = |key: &str| el_with_key(&r, key).and_then(|e| e["rect"].as_array()).map(|r| [0, 1, 2, 3].map(|i| r[i].as_f64().unwrap_or_default()));
+    let (Some(card), Some(input)) = (rect("manager-editor-card"), rect("manager-editor-input")) else { panic!("editor bounds missing: {:?}", r.texts()) };
+    assert!(card[3] >= 420.0, "editor card is shorter than its minimum height: {card:?}");
+    assert!((input[2] - card[2]).abs() <= 2.0, "editor does not fill the card: input {input:?} card {card:?}");
+    assert!(r.keyed("manager-editor-back"), "the back link is missing: {:?}", r.texts());
+}
+
+#[test]
+fn manager_editor_clean_escape_goes_back_without_a_confirm() {
+    let script = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"key","name":"Escape"}"#);
+    let r = run_client_at("manager-clean-escape", "1440x2000", Some("s1"), Some(&script), "3.8", fake_core(manager_docs_body));
+    assert!(!r.keyed("ok") && !r.keyed("cancel"), "clean Escape should not ask to discard: {:?}", r.texts());
+    assert!(!r.keyed("manager-editor-input"), "clean Escape should close the editor: {:?}", r.texts());
+    assert!(r.keyed("manager.memory"), "clean Escape should return to the Manager rows: {:?}", r.texts());
+}
+
+#[test]
+fn manager_conflict_reload_discards_edits_and_loads_the_newer_text() {
+    let script = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"tap","key":"manager-editor-input"},{"t":3.2,"type":"type","text":" local"},{"t":3.8,"type":"tap","key":"manager-editor-save"}"#);
+    let r = run_client_at("manager-conflict-banner", "1440x2000", Some("s1"), Some(&script), "4.6", fake_core(manager_conflict_body));
+    assert!(r.keyed("manager-editor-conflict"), "conflict banner missing: {:?}", r.texts());
+    assert!(r.texts().contains(&"Changed elsewhere since you opened it."), "{:?}", r.texts());
+    assert!(r.keyed("manager-conflict-reload") && r.keyed("manager-conflict-overwrite"), "{:?}", r.texts());
+    let gets_before = r.log.iter().filter(|l| l.as_str() == "GET /api/manager/memory").count();
+
+    let script2 = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"tap","key":"manager-editor-input"},{"t":3.2,"type":"type","text":" local"},{"t":3.8,"type":"tap","key":"manager-editor-save"},{"t":4.5,"type":"tap","key":"manager-conflict-reload"}"#);
+    let r = run_client_at("manager-conflict-reload", "1440x2000", Some("s1"), Some(&script2), "5.4", fake_core(manager_conflict_body));
+    assert!(!r.keyed("manager-editor-conflict"), "conflict banner stayed after reload: {:?}", r.texts());
+    assert!(r.keyed("manager-editor-input"), "reload should keep the editor open");
+    let gets_after = r.log.iter().filter(|l| l.as_str() == "GET /api/manager/memory").count();
+    assert_eq!(gets_after, gets_before + 1, "reload should GET the document again: {:?}", r.log);
+    assert!(r.texts().contains(&"Updated elsewhere"), "draft was not replaced with the newer text: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| *t == "17 / 8,000 · Applies from the next episode"), "draft counter was not replaced: {:?}", r.texts());
+    let puts = r.log.iter().filter(|l| l.starts_with("MANAGER_DOC_BODY PUT ")).count();
+    assert_eq!(puts, 1, "reload must not PUT: {:?}", r.log);
+}
+
+#[test]
+fn manager_conflict_overwrite_puts_again_with_the_conflict_revision() {
+    let script = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"tap","key":"manager-editor-input"},{"t":3.2,"type":"type","text":" local"},{"t":3.8,"type":"tap","key":"manager-editor-save"},{"t":4.5,"type":"tap","key":"manager-conflict-overwrite"}"#);
+    let r = run_client_at("manager-conflict-overwrite", "1440x2000", Some("s1"), Some(&script), "5.4", fake_core(manager_conflict_body));
+    let puts: Vec<&String> = r.log.iter().filter(|l| l.starts_with("MANAGER_DOC_BODY PUT ")).collect();
+    assert_eq!(puts.len(), 2, "{:?}", r.log);
+    assert!(puts[0].contains(r#""revision":"rev1""#), "{:?}", puts);
+    assert!(puts[1].contains(r#""revision":"rev2""#), "{:?}", puts);
+    let second: serde_json::Value = serde_json::from_str(puts[1].strip_prefix("MANAGER_DOC_BODY PUT /api/manager/memory ").unwrap()).unwrap();
+    assert!(second["text"].as_str().unwrap().contains(" local"), "{second}");
+    assert!(!r.keyed("manager-editor-input"), "the editor stayed open: {:?}", r.texts());
+    assert!(r.texts().contains(&"Saved"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"16 characters"), "row count did not update to the saved text: {:?}", r.texts());
+}
+
+#[test]
+fn manager_editor_dirty_escape_confirms_discard() {
+    let script = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"tap","key":"manager-editor-input"},{"t":3.2,"type":"type","text":" changes"},{"t":3.8,"type":"key","name":"Escape"}"#);
+    let r = run_client_at("manager-escape-confirm", "1440x2000", Some("s1"), Some(&script), "4.4", fake_core(manager_docs_body));
+    assert!(r.keyed("ok") && r.keyed("cancel"), "confirm dialog missing: {:?}", r.texts());
+    assert!(r.texts().contains(&"Discard changes?"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Discard") && r.texts().contains(&"Keep editing"), "{:?}", r.texts());
+    assert!(r.keyed("manager-editor-input"), "the editor should stay open under the confirm");
+
+    // Esc dismisses the confirm and keeps the editor with the draft.
+    let script2 = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"tap","key":"manager-editor-input"},{"t":3.2,"type":"type","text":" changes"},{"t":3.8,"type":"key","name":"Escape"},{"t":4.3,"type":"key","name":"Escape"}"#);
+    let r = run_client_at("manager-escape-keep", "1440x2000", Some("s1"), Some(&script2), "4.9", fake_core(manager_docs_body));
+    assert!(!r.keyed("ok") && !r.keyed("cancel"), "confirm stayed open: {:?}", r.texts());
+    assert!(r.keyed("manager-editor-input"), "the editor closed after keeping the edit: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.starts_with("1,628 / 8,000")), "draft was lost: {:?}", r.texts());
+
+    // Discard leaves the editor and never PUTs.
+    let script3 = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"tap","key":"manager-editor-input"},{"t":3.2,"type":"type","text":" changes"},{"t":3.8,"type":"key","name":"Escape"},{"t":4.4,"type":"tap","key":"ok"}"#);
+    let r = run_client_at("manager-escape-discard", "1440x2000", Some("s1"), Some(&script3), "5.0", fake_core(manager_docs_body));
+    assert!(!r.keyed("manager-editor-input"), "the editor stayed open: {:?}", r.texts());
+    assert!(r.keyed("manager.memory"), "back at the Manager rows: {:?}", r.texts());
+    assert!(!r.log.iter().any(|l| l.starts_with("MANAGER_DOC_BODY")), "discard must not save: {:?}", r.log);
+    assert!(r.texts().contains(&"1,620 characters"), "the row keeps the saved count: {:?}", r.texts());
+}
+
+#[test]
+fn manager_editor_over_limit_disables_save() {
+    let over = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"tap","key":"manager-editor-input"},{"t":3.2,"type":"type","text":"toolong"},{"t":3.8,"type":"tap","key":"manager-editor-save"}"#);
+    let r = run_client_at("manager-over-limit", "1440x2000", Some("s1"), Some(&over), "4.6", fake_core(manager_small_limit_body));
+    assert!(r.texts().iter().any(|t| *t == "7 / 5 · Applies from the next episode"), "counter missing or not updated: {:?}", r.texts());
+    assert!(r.keyed("manager-editor-input"), "over-limit save should not close the editor");
+    assert!(!r.log.iter().any(|l| l.starts_with("MANAGER_DOC_BODY")), "over-limit PUT was sent: {:?}", r.log);
+    let save = el_with_key(&r, "manager-editor-save").expect("save");
+    assert!(save["opacity"].as_f64().unwrap_or(1.0) < 1.0, "Save is not visibly disabled when over the limit: {save}");
+
+    // Within the limit, Save sends the PUT.
+    let ok = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"tap","key":"manager-editor-input"},{"t":3.2,"type":"type","text":"ok"},{"t":3.8,"type":"tap","key":"manager-editor-save"}"#);
+    let r = run_client_at("manager-within-limit", "1440x2000", Some("s1"), Some(&ok), "4.6", fake_core(manager_small_limit_body));
+    assert!(r.log.iter().any(|l| l.starts_with("MANAGER_DOC_BODY PUT ")), "within-limit PUT missing: {:?}", r.log);
+    assert!(!r.keyed("manager-editor-input"), "the editor stayed open after save");
+}
+
+#[test]
+fn manager_editor_shows_a_server_error_under_the_card() {
+    let script = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"tap","key":"manager-editor-input"},{"t":3.2,"type":"type","text":"??? "},{"t":3.8,"type":"tap","key":"manager-editor-save"}"#);
+    let r = run_client_at("manager-save-error", "1440x2000", Some("s1"), Some(&script), "4.6", fake_core(manager_reject_body));
+    assert!(r.keyed("manager-editor-error"), "server error missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|t| t.contains("Could not save: Text contains unsupported characters.")), "{:?}", r.texts());
+    assert!(r.keyed("manager-editor-input"), "the editor should stay open after a failed save");
+}
+
+#[test]
+fn manager_docs_screenshots() {
+    let rows = manager_script("");
+    let _ = run_client_at("manager-docs-rows-light", "1440x2000", Some("s1"), Some(&rows), "2.8", fake_core(manager_docs_body));
+    let editor = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"}"#);
+    let _ = run_client_at("manager-docs-memory-light", "1440x2000", Some("s1"), Some(&editor), "3.4", fake_core(manager_docs_body));
+    let _ = run_client_at("manager-docs-memory-dark", "1440x2000", Some("s1"), Some(&editor), "3.4", fake_core(manager_docs_body));
+    let conflict = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.memory"},{"t":3.0,"type":"tap","key":"manager-editor-input"},{"t":3.2,"type":"type","text":" local"},{"t":3.8,"type":"tap","key":"manager-editor-save"}"#);
+    let _ = run_client_at("manager-docs-conflict-light", "1440x2000", Some("s1"), Some(&conflict), "4.8", fake_core(manager_conflict_body));
 }
 
 #[test]

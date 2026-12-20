@@ -1026,10 +1026,11 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 // -------------------------------------------------------------------------------- rename / confirm
 
 #[derive(Clone)]
-pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String }, ResumePrompt(String, String), Unarchive(String), ForkMessage { session: String, message_id: String, key: String } }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String }, ResumePrompt(String, String), Unarchive(String), ForkMessage { session: String, message_id: String, key: String }, DiscardManagerEdit }
 
 impl ConfirmRun {
     fn is_resume(&self) -> bool { matches!(self, Self::ResumePrompt(..) | Self::Unarchive(_)) }
+    fn cancel_label(&self) -> &'static str { match self { Self::DiscardManagerEdit => "Keep editing", _ => "Cancel" } }
 }
 
 const RESUME_CANCEL: &str = "resume-cancel";
@@ -1157,7 +1158,7 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         let resume = c.run.is_resume();
         let cancel_key = if resume { RESUME_CANCEL } else { "cancel" };
         let ok_key = if resume { RESUME_OK } else { "ok" };
-        let mut cancel = crate::dialog_footer::button("Cancel", rune_kit::ButtonVariant::Ghost);
+        let mut cancel = crate::dialog_footer::button(c.run.cancel_label(), rune_kit::ButtonVariant::Ghost);
         if !busy { cancel = cancel.on_press(|s: &mut State| s.confirm = None); }
         let mut ok = crate::dialog_footer::button(if busy { "Working…".to_owned() } else { c.action.clone() },
             if resume || matches!(c.run, ConfirmRun::Switch(..) | ConfirmRun::AttachTerminal(..) | ConfirmRun::PasteTerminal(..) | ConfirmRun::BrowserDownload | ConfirmRun::VoiceDownload(..) | ConfirmRun::ForkMessage { .. }) { rune_kit::ButtonVariant::Contrast } else { rune_kit::ButtonVariant::Danger });
@@ -1167,7 +1168,7 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             ok = ok.on_press_tx(|s: &mut State, tx| commit_confirm(s, tx));
         }
         let cancel = if busy {
-            el().h(28.0).px(10.0).center().child(text("Cancel").font(BASE).color(t.muted)).key(cancel_key)
+            el().h(28.0).px(10.0).center().child(text(c.run.cancel_label()).font(BASE).color(t.muted)).key(cancel_key)
         } else { cancel.build(k).key(cancel_key) };
         let hint = (resume && !s.is_phone()).then_some("←→ choose · Enter confirm · Esc cancel");
         let buttons = crate::dialog_footer::bar(t, hint, vec![
@@ -1276,6 +1277,7 @@ fn commit_confirm(s: &mut State, tx: &mut Tx) {
         ConfirmRun::PasteTerminal(id, text) => { s.confirm = None; crate::terminal::confirm_paste(s, &id, &text); }
         ConfirmRun::FileDelete { project, session, path } => crate::panes::delete_file(s, project, session, path, Some(token)),
         ConfirmRun::RestartCore(force) => crate::alerts::post_restart(s, force, Some(token)),
+        ConfirmRun::DiscardManagerEdit => { crate::settings::discard_manager_edit(s); s.confirm = None; }
         ConfirmRun::ForkMessage { session, message_id, key } => {
             crate::net::call_keyed(
                 &s.handle,
