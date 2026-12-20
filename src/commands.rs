@@ -27,6 +27,7 @@ pub struct Cmd {
     /// The TUI's Ctrl+X leader keys (`leader`).
     pub leader: Vec<String>,
     pub context: String,
+    pub category: String,
     pub placement: Vec<String>,
     pub status: Option<String>,
     pub when: Vec<String>,
@@ -51,6 +52,7 @@ pub fn all() -> &'static [Cmd] {
                 aliases: c.pointer("/key_aliases/nsh").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
                 leader: list("leader"),
                 context: st("key_context").unwrap_or_default(),
+                category: st("category").unwrap_or_default(),
                 placement: list("placement"),
                 status: st("status"),
                 when: list("when"),

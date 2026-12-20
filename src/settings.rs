@@ -12,7 +12,7 @@ use crate::commands::{self, all, key_label, manifest};
 use crate::metrics as metrics;
 use crate::net;
 use crate::theme::{Tokens, settings_kit};
-use crate::ui::{BASE, BASE_MED, META};
+use crate::ui::{BASE, BASE_MED, META, MONO};
 
 /// A Settings page's heading: the section title, not a dialog title bar.
 const PAGE_TITLE: rune::TextStyle = rune::TextStyle::new(24.0, 400.0).lh(32.0);
@@ -1585,18 +1585,71 @@ fn keymap_commands() -> impl Iterator<Item = &'static commands::Cmd> {
     all().iter().filter(|c| c.key.is_some())
 }
 
-fn keymap_table(t: &Tokens, query: &str) -> El {
-    let mut matched: Vec<_> = keymap_commands().filter(|cmd| query.is_empty()
+fn keycap(label: &str, t: &Tokens) -> El {
+    el().h(20.0).px(5.0).center().radius(4.0).fill(t.panel).border(1.0, t.border)
+        .child(text(label.to_owned()).font(MONO).color(t.text))
+}
+
+fn key_chips(chord: &str, t: &Tokens) -> El {
+    let mut r = row().gap(3.0).center_y();
+    for part in chord.split('+').filter(|p| !p.is_empty()) {
+        r = r.child(keycap(&key_label(part), t));
+    }
+    r
+}
+
+fn keymap_row(cmd: &commands::Cmd, inset: bool, t: &Tokens) -> El {
+    let row_el = row().key(cmd.id.clone()).w_full().min_h(32.0).gap(12.0).center_y()
+        .child(text(cmd.title.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+        .child(text(context_label(&cmd.context)).font(META).color(t.faint))
+        .child(key_chips(cmd.key.as_deref().unwrap_or_default(), t));
+    if inset { row_el.px(16.0).py(6.0) } else { row_el.py(4.0) }
+}
+
+/// Matching keyed commands grouped by the manifest's category, in first-seen order.
+fn keymap_groups(query: &str) -> (Vec<(String, Vec<&'static commands::Cmd>)>, usize) {
+    let mut matched: Vec<&'static commands::Cmd> = keymap_commands().filter(|cmd| query.is_empty()
         || contains(query, &cmd.id) || contains(query, &cmd.title) || contains(query, &cmd.context)
-        || contains(query, &context_label(&cmd.context))).collect();
+        || contains(query, &cmd.category) || contains(query, &context_label(&cmd.context))
+        || contains(query, &display_option(&cmd.category).to_lowercase())).collect();
     let total = matched.len();
     if !query.is_empty() { matched.truncate(12); }
-    let mut c = col().w_full().gap(2.0);
+    let mut groups: Vec<(String, Vec<&'static commands::Cmd>)> = Vec::new();
     for cmd in matched {
-        c = c.child(row().key(cmd.id.clone()).w_full().min_h(28.0).gap(12.0).center_y()
-            .child(text(cmd.title.clone()).font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
-            .child(text(context_label(&cmd.context)).font(META).color(t.faint))
-            .child(el().w(110.0).child(text(key_label(cmd.key.as_deref().unwrap_or_default())).font(META).color(t.text))));
+        let cat = display_option(&cmd.category);
+        if let Some((_, list)) = groups.iter_mut().find(|(c, _)| *c == cat) { list.push(cmd); }
+        else { groups.push((cat, vec![cmd])); }
+    }
+    (groups, total)
+}
+
+fn keymap_table(t: &Tokens, query: &str) -> El {
+    let (groups, total) = keymap_groups(query);
+    let mut c = col().w_full().gap(10.0);
+    for (cat, cmds) in &groups {
+        let mut list = col().w_full().gap(2.0).child(text(cat.clone()).font(META).color(t.muted));
+        for cmd in cmds { list = list.child(keymap_row(cmd, false, t)); }
+        c = c.child(list);
+    }
+    if total > 12 && !query.is_empty() {
+        c = c.child(text(format!("{} more matching command{}", total - 12, if total - 12 == 1 { "" } else { "s" }))
+            .font(META).color(t.muted).pt(4.0).key("keymap-more"));
+    }
+    c
+}
+
+fn keymap_page(t: &Tokens, query: &str) -> El {
+    let (groups, total) = keymap_groups(query);
+    let mut c = col().w_full().gap(16.0);
+    for (cat, cmds) in groups {
+        let mut card = group(t).key(format!("keymap-group-{}", cat.to_lowercase().replace(' ', "-")));
+        for (i, cmd) in cmds.iter().enumerate() {
+            if i > 0 { card = card.child(divider(t)); }
+            card = card.child(keymap_row(cmd, true, t));
+        }
+        c = c.child(col().w_full().gap(8.0)
+            .child(section_head(&cat, None, t))
+            .child(card));
     }
     if total > 12 && !query.is_empty() {
         c = c.child(text(format!("{} more matching command{}", total - 12, if total - 12 == 1 { "" } else { "s" }))
@@ -1750,6 +1803,7 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
             }
         }
         "mcp" => return mcp_page(s, k, t),
+        "keybindings" => return keymap_page(t, &s.settings_search.text.trim().to_lowercase()),
         _ => {}
     }
     c
@@ -1980,11 +2034,16 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
             if sec["page"].as_bool() == Some(true) && current_id != "agents" {
                 pane = pane.child(page(s, &current_id, k, t).key("page"));
             }
+            if current_id == "keybindings" {
+                pane = pane.child(page(s, &current_id, k, t).key("page"));
+            }
             if current_id == "agents" {
                 pane = pane.child(col().w_full().gap(8.0).pt(8.0)
                     .child(section_head("Defaults", Some("Defaults for new sessions."), t)));
             }
-            let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_available(r)).collect();
+            let rows: Vec<&Value> = if current_id == "keybindings" { Vec::new() } else {
+                sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_available(r)).collect()
+            };
             let mut card = group(t);
             let mut first = true;
             for r in &rows {
