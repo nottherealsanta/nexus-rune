@@ -4283,7 +4283,7 @@ fn find_scrolls_exactly_to_a_match_below_a_long_wrapped_line() {
 
 #[test]
 fn closing_a_file_with_unsaved_text_asks_first() {
-    let script = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"editor:README.md"}},{{"t":3.2,"type":"type","text":"Z"}},{{"t":3.8,"type":"key","name":"p","cmd":true}},{{"t":4.3,"type":"type","text":"Close editor"}},{{"t":4.9,"type":"key","name":"Enter"}}]"#);
+    let script = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"editor:README.md"}},{{"t":3.2,"type":"type","text":"Z"}},{{"t":3.8,"type":"key","name":"p","cmd":true}},{{"t":4.3,"type":"type","text":"Close tab"}},{{"t":4.9,"type":"key","name":"Enter"}}]"#);
     let r = run_client("edit-close", "1200x800", Some("s1"), Some(&script), "6.5");
     let t = r.texts();
     assert!(t.contains(&"Unsaved changes"), "{t:?}");

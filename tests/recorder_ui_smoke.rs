@@ -339,14 +339,14 @@ fn delete_from_list_confirms_and_deletes_one_recording() {
 
 #[test]
 fn quit_while_recording_confirms_and_keep_recording_cancels() {
-    let prompt = format!(r#"[{OPEN},{{"t":1.8,"type":"tap","key":"recorder-start"}},{{"t":2.6,"type":"key","name":"p","cmd":true}},{{"t":3.2,"type":"tap","key":"app.quit"}}]"#);
-    let r = run_client("recorder-ui-quit-prompt", Some(&prompt), "4.2");
+    let prompt = format!(r#"[{OPEN},{{"t":1.8,"type":"tap","key":"recorder-start"}},{{"t":2.6,"type":"key","name":"p","cmd":true}},{{"t":3.0,"type":"type","text":"quit"}},{{"t":3.7,"type":"tap","key":"app.quit"}}]"#);
+    let r = run_client("recorder-ui-quit-prompt", Some(&prompt), "4.8");
     assert!(r.keyed("recorder-quit-dialog"), "quit confirmation missing: {:?}", r.texts());
     assert!(r.has_text("Stop recording and quit?") && r.has_text("Quitting closes this client's microphone"), "{:?}", r.texts());
     assert!(r.keyed("recorder-quit-keep") && r.keyed("recorder-quit-exit"), "{:?}", r.elements);
 
-    let cancel = format!(r#"[{OPEN},{{"t":1.8,"type":"tap","key":"recorder-start"}},{{"t":2.6,"type":"key","name":"p","cmd":true}},{{"t":3.2,"type":"tap","key":"app.quit"}},{{"t":3.9,"type":"key","name":"Escape"}}]"#);
-    let r = run_client("recorder-ui-quit", Some(&cancel), "4.6");
+    let cancel = format!(r#"[{OPEN},{{"t":1.8,"type":"tap","key":"recorder-start"}},{{"t":2.6,"type":"key","name":"p","cmd":true}},{{"t":3.0,"type":"type","text":"quit"}},{{"t":3.7,"type":"tap","key":"app.quit"}},{{"t":4.3,"type":"key","name":"Escape"}}]"#);
+    let r = run_client("recorder-ui-quit", Some(&cancel), "5.1");
     assert!(r.keyed("recorder-stop"), "Keep recording/Escape left the recorder: {:?}", r.texts());
     assert!(!r.log.iter().any(|l| l == &format!("POST /api/recordings/{REC_ID}/stop")), "cancelling quit stopped the capture: {:?}", r.log);
 }
