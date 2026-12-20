@@ -186,6 +186,7 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     if s.layout_store.key.as_ref() == Some(&next_key) { return false; }
     let old_key = s.layout_store.key.clone();
     let old_scope = scope(s);
+    let live_scope = s.new_draft_scope.clone();
     crate::new_draft::leaving(s);
     save(s);
     let saved = entries().get(&next_key).and_then(|v| Layout::from_saved(v));
@@ -216,6 +217,7 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
         if let Some(d) = s.new_drafts.remove(&old_scope) { s.new_drafts.entry(next_key.clone()).or_insert(d); }
         if s.draft_tabs.remove(&old_scope) { s.draft_tabs.insert(next_key.clone()); }
         if s.draft_active.remove(&old_scope) { s.draft_active.insert(next_key.clone()); }
+        if live_scope.as_deref() == Some(old_scope.as_str()) { s.new_draft_scope = Some(next_key.clone()); }
     }
     // Layouts saved before file tabs carried their root get this layout's project and workspace.
     for g in &mut s.layout.groups {

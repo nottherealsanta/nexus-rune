@@ -783,6 +783,7 @@ fn new_session_body(path: &str, d: &Deleted) -> Option<String> {
             "sessions":[],"running":[],"approvals":[],"questions":[]}"#.into()),
         "/api/model/last" => Some(r#"{"model":"copilot/gpt-6-luna"}"#.into()),
         "/api/draft/agent" => Some(r#"{"agent":"plan"}"#.into()),
+        "/api/draft/context" => Some(r#"{"window":1050000,"details":{"system_prompt":"You are Nexus.","tools":{}},"tools":[],"skills":[],"mcp":[],"worktree":{"available":false}}"#.into()),
         _ => body(path, d),
     }
 }
@@ -790,8 +791,7 @@ fn new_session_body(path: &str, d: &Deleted) -> Option<String> {
 fn first_prompt_fixture(path: &str, d: &Deleted, reply_kind: u8) -> Option<String> {
     match path.split('?').next().unwrap_or(path) {
         "/api/event" if reply_kind == 2 => Some("SSE-FIRST-LONG".into()),
-        "/api/snapshot" => new_session_body(path, d),
-        "/api/model/last" => new_session_body(path, d),
+        "/api/snapshot" | "/api/model/last" | "/api/draft/agent" | "/api/draft/context" => new_session_body(path, d),
         "/api/session" => Some(SESSION.into()),
         "/api/session/s1/prompt" => Some("{}".into()),
         "/api/session/s1/open" => {
