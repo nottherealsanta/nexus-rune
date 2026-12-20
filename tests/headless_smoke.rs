@@ -4974,8 +4974,8 @@ fn wake_blink_dots(r: &Run) -> Vec<serde_json::Value> {
 #[test]
 fn the_idle_manager_control_shows_sparse_blinking_dark_blue_dots_while_wake_listens() {
     let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"dictation"},{"t":3.0,"type":"tap","key":"dictation.wake-switch"},{"t":3.6,"type":"tap","key":"settings-back"}]"#;
-    let a = run_client("wake-header-light", "1440x900", Some("s1"), Some(script), "4.4");
-    let b = run_client("wake-header-b-light", "1440x900", Some("s1"), Some(script), "4.9");
+    let a = run_client("wake-header-light", "1440x1400", Some("s1"), Some(script), "4.4");
+    let b = run_client("wake-header-b-light", "1440x1400", Some("s1"), Some(script), "4.9");
     assert!(a.keyed("manager-dots"), "wake listening shows the same dot grid: {:?}", a.texts());
     let da = wake_blink_dots(&a);
     let db = wake_blink_dots(&b);
