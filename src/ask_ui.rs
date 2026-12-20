@@ -143,7 +143,8 @@ pub fn card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens, look: &L
         .focusable(true).no_focus_ring().child(body));
 
     let mut field_on = false;
-    if let Some(item) = item {
+    if look.phone {
+      if let Some(item) = item {
         field_on = s.answer_focused;
         let empty = TextEdit::new("");
         let pick = s.asks.drafts.get(&q.id).and_then(|d| d.picks.get(at));
@@ -158,6 +159,7 @@ pub fn card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens, look: &L
         card = card.child(row().w_full().gap(8.0).items_start()
             .child(text("▸").font(look.body).color(if field_on { rail } else { t.faint }).h(24.0))
             .child(area));
+      }
     }
 
     let label = if sent { "Sending…" } else if review { "Submit" } else if total == 1 { "Send" }

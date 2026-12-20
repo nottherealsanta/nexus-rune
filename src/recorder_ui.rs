@@ -1538,7 +1538,7 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
     if detail { body = body.pt(16.0); }
     Dialog::new("recorder-modal", if v.state.page == Page::Recent { txt("recorder.library.title") } else { txt("recorder.title") }).open(s.recorder.open).width(740.0).fit()
         .header(!detail)
-        .close_button(false).click_outside(false)
+        .close_button(false)
         .on_close(|s: &mut State| {
             if matches!(s.recorder.phase, Phase::Interrupted | Phase::Failed) { s.recorder.ui.seen_interrupted = true; }
             recorder::close(s);
@@ -1559,7 +1559,7 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
                 .build(k).key("recorder-delete-confirm").press_on_return().tab_always(true),
         ]);
         Dialog::new("recorder-delete-modal", txt("recorder.delete.title")).open(true).width(460.0).fit()
-            .close_button(false).click_outside(false)
+            .close_button(false)
             .on_close(|s: &mut State| { recorder::cancel_delete(s); })
             .child(text(txt("recorder.delete.body")).font(BASE).color(t.muted).wrap().padding(16.0).key("recorder-delete-body"))
             .footer(footer)
@@ -1576,7 +1576,7 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
                 .build(k).key("recorder-quit-exit").press_on_return().tab_always(true),
         ]);
         Dialog::new("recorder-quit", txt("recorder.quit.title")).open(true).width(460.0).fit()
-            .close_button(false).click_outside(false)
+            .close_button(false)
             .on_close(|s: &mut State| { s.recorder.ui.quit_prompt = false; })
             .child(col().gap(12.0).padding(16.0).key("recorder-quit-dialog")
                 .child(text(txt("recorder.quit.body")).font(BASE).color(t.muted).wrap().key("recorder-quit-body")))

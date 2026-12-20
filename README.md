@@ -62,10 +62,13 @@ Every pending row has a visible **Edit** button, and queued rows also have **Pro
 text in the composer while the input stays in the stack (Core keeps its id, mode and attachments); Enter saves
 it with a PATCH, never a new send, and Esc cancels. If Core dispatched the input meanwhile, a toast says it was
 already sent and the edited text stays in the composer as an unsent draft; nothing is resent. With text in the
-composer the send control is labeled: **Send** when idle, **Steer**, **Queue** and **Interrupt** while busy
+composer the send control is labeled: **Send** when idle, **Interrupt**, **Queue** and **Steer** while busy
 (tooltips show the manifest keys). The draft, caret and focus survive streaming, status updates and
 reconnects, and cancelling the model/agent/effort picker returns focus to the composer unless the user has
 moved it to another surface.
+
+On desktop, questions sit above the normal composer, whose placeholder says **Add more details here**. Type or use the mic to
+answer or add context; each question keeps its own text, and the ordinary composer draft returns afterward.
 
 When a slash-command suggestion is highlighted, Enter runs it and Tab completes its name without sending.
 Up and Down select a suggestion; modified send shortcuts retain their usual behavior.

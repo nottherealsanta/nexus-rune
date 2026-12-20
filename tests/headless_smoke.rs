@@ -2242,7 +2242,13 @@ fn ask_child_is_visible_in_parent_and_child_on_desktop_and_phone() {
         assert!(r.texts().contains(&"Alpha"));
         assert!(r.texts().iter().any(|t| t.contains("question 1 of 2")), "{name}: one question per page: {:?}", r.texts());
         assert!(!r.texts().contains(&"Why?"), "{name}: the second question waits for its page");
-        assert!(r.keyed("answer-q1-features"), "{name}: the context line sits under the options");
+        if name == "ask-phone" {
+            assert!(r.keyed("answer-q1-features"), "phone retains its compact context field");
+        } else {
+            assert!(r.keyed("composer-card"), "{name}: question composer is present");
+            assert!(!r.keyed("question-composer-hint"), "{name}: no separate hint strip");
+            assert!(!r.keyed("answer-q1-features"), "{name}: desktop has one answer input, the composer");
+        }
         assert_eq!(r.texts().contains(&"in child: Child session"), session == "s1", "{name}: {:?}", r.texts());
     }
 }
@@ -2252,7 +2258,6 @@ const ASK_SCRIPT: &str = r#"[
  {"t":1.5,"type":"tap","key":"opt-q1-features-a"},
  {"t":1.8,"type":"tap","key":"opt-q1-features-b"},
  {"t":2.1,"type":"tap","key":"submit-q1"},
- {"t":2.4,"type":"tap","key":"answer-q1-reason"},
  {"t":2.7,"type":"type","text":"because it works"},
  {"t":4.5,"type":"tap","key":"submit-q1"},
  {"t":5.0,"type":"tap","key":"submit-q1"}
@@ -2288,7 +2293,7 @@ fn ask_incomplete_request_cannot_be_submitted() {
     let r = run_client("ask-incomplete", "1200x800", Some("s1"), Some(script), "3.5");
     assert!(!r.log.iter().any(|l| l.starts_with("POST /api/session/s2/question/")), "{:?}", r.log);
     assert!(r.keyed("question-q1"));
-    assert!(r.keyed("answer-q1-reason"), "stays on the unanswered page");
+    assert!(r.texts().contains(&"Why?"), "stays on the unanswered page");
 }
 
 #[test]
@@ -2300,7 +2305,6 @@ fn ask_child_can_also_answer_and_failure_can_be_retried() {
     let retry = r#"[
      {"t":1.5,"type":"tap","key":"opt-q1-features-a"},
      {"t":1.8,"type":"tap","key":"submit-q1"},
-     {"t":2.1,"type":"tap","key":"answer-q1-reason"},
      {"t":2.4,"type":"type","text":"retry text"},
      {"t":4.0,"type":"tap","key":"submit-q1"},
      {"t":4.5,"type":"tap","key":"submit-q1"},
@@ -2322,20 +2326,25 @@ fn ask_phone_answers_child_question() {
 
 #[test]
 fn ask_keys_drive_the_card_like_the_tui() {
-    // Down moves a single choice's highlight and picks it, Enter goes on; the second question has no
-    // options, so its field has the keys: type, Enter opens the review, Enter sends.
+    // Text starts in the composer; Escape and Up return to options, then the second answer is
+    // typed and sent through the composer before review.
     let script = r#"[
-     {"t":1.4,"type":"key","name":"Down"},
-     {"t":1.7,"type":"key","name":"Enter"},
-     {"t":2.0,"type":"type","text":"because it works"},
-     {"t":3.6,"type":"key","name":"Enter"},
-     {"t":4.0,"type":"key","name":"Enter"}
+     {"t":1.4,"type":"type","text":"x"},
+     {"t":2.4,"type":"key","name":"Escape"},
+     {"t":3.4,"type":"type","text":"y"},
+     {"t":4.4,"type":"key","name":"Up"},
+     {"t":5.4,"type":"key","name":"Down"},
+     {"t":6.4,"type":"key","name":" "},
+     {"t":7.4,"type":"key","name":"Enter"},
+     {"t":8.4,"type":"type","text":"because it works"},
+     {"t":10.0,"type":"key","name":"Enter"},
+     {"t":11.0,"type":"key","name":"Enter"}
     ]"#;
-    let r = run_client("ask-single-keys", "1200x800", Some("s1"), Some(script), "5.5");
+    let r = run_client("ask-single-keys", "1200x800", Some("s1"), Some(script), "12");
     let body = r.log.iter().find_map(|l| l.strip_prefix("ASK_BODY ")).expect("answer body");
     let body: serde_json::Value = serde_json::from_str(body).unwrap();
     assert_eq!(body["answers"], serde_json::json!([
-        {"question_id":"features", "selected":["b"], "text":null},
+        {"question_id":"features", "selected":["b"], "text":"xy"},
         {"question_id":"reason", "selected":[], "text":"because it works"}
     ]));
 }
@@ -2359,10 +2368,13 @@ fn ask_review_lists_every_answer_before_it_is_sent() {
 }
 
 #[test]
-fn ask_replaces_the_composer_while_it_waits() {
+fn ask_keeps_the_composer_below_the_question_while_it_waits() {
     let r = run_client("ask-composer", "1200x800", Some("s1"), None, "3");
     assert!(r.keyed("question-q1"));
-    assert!(!r.keyed("composer-card"), "the card's context line is the input");
+    assert!(r.keyed("composer-card"));
+    assert!(!r.keyed("question-composer-hint"));
+    assert!(!r.texts().contains(&"Add details here"));
+    assert!(!r.keyed("answer-q1-features"), "the desktop has no duplicate card input");
 }
 
 #[test]
@@ -2371,6 +2383,18 @@ fn ask_lone_question_sends_at_once_on_a_digit() {
     let body = r.log.iter().find_map(|l| l.strip_prefix("ASK_BODY ")).expect("answer body");
     let body: serde_json::Value = serde_json::from_str(body).unwrap();
     assert_eq!(body["answers"], serde_json::json!([{"question_id":"features", "selected":["b"], "text":null}]));
+    assert_eq!(r.log.iter().filter(|l| l.starts_with("ASK_BODY ")).count(), 1);
+}
+
+#[test]
+fn ask_lone_composer_answer_is_posted_without_being_captured_twice() {
+    let script = r#"[{"t":1.4,"type":"type","text":"my own answer"},{"t":3.0,"type":"tap","key":"send"}]"#;
+    let r = run_client_at("ask-lone-composer", "1200x800", Some("s1"), Some(script), "4", fake_core(ask_lone_body));
+    let body = r.log.iter().find_map(|l| l.strip_prefix("ASK_BODY ")).expect("answer body");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["answers"], serde_json::json!([
+        {"question_id":"features", "selected":[], "text":"my own answer"}
+    ]));
     assert_eq!(r.log.iter().filter(|l| l.starts_with("ASK_BODY ")).count(), 1);
 }
 
@@ -2742,11 +2766,12 @@ fn interrupt_restores_the_pending_queue_into_the_draft() {
 
 #[test]
 fn a_question_in_view_blocks_the_prompt_send() {
-    // The card replaces the composer: typed text goes into its answer, and Enter answers, not sends.
+    // The question owns the composer: typed text answers it, and can never escape as a prompt.
     let script = r#"[{"t":1.5,"type":"type","text":"should not send"},{"t":3.0,"type":"key","name":"Enter"}]"#;
     let r = run_client("ask-lock", "1200x800", Some("s1"), Some(script), "4");
     assert!(!r.log.iter().any(|l| l.starts_with("PROMPT_BODY ")), "a prompt was sent past the question: {:?}", r.log);
-    assert!(!r.keyed("composer-card"), "no composer beside the question");
+    assert!(r.keyed("composer-card"), "question composer remains visible");
+    assert!(!r.keyed("question-composer-hint"));
     assert!(r.keyed("question-q1"));
 }
 
@@ -3542,9 +3567,12 @@ fn waiting_next_previous_and_submit_answers_follow_the_manifest() {
         Some(r#"[{"t":1.4,"type":"key","name":"PageDown"},{"t":2.0,"type":"key","name":"PageUp"}]"#), "2.8");
     assert!(r.keyed("question-q1") && r.keyed("approval-perm1"), "PageUp/Down stay with the waiting card");
 
-    let script = r#"[{"t":1.3,"type":"tap","key":"opt-q1-features-a"},{"t":1.5,"type":"tap","key":"submit-q1"},{"t":1.7,"type":"tap","key":"answer-q1-reason"},{"t":2.0,"type":"type","text":"because"},{"t":3.2,"type":"key","name":"Enter","cmd":true}]"#;
+    let script = r#"[{"t":1.3,"type":"tap","key":"opt-q1-features-a"},{"t":1.5,"type":"tap","key":"submit-q1"},{"t":2.0,"type":"type","text":"because"},{"t":3.2,"type":"key","name":"Enter","cmd":true}]"#;
     let r = run_client("ask-key-submit", "1200x800", Some("s1"), Some(script), "4.5");
     assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "⌘Enter submits the answers: {:?}", r.log);
+    let body = r.log.iter().find_map(|l| l.strip_prefix("ASK_BODY ")).expect("answers body");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["answers"][1]["text"], "because", "Cmd+Enter includes the active composer answer");
     assert!(!r.keyed("question-q1"));
 }
 

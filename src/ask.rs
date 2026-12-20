@@ -35,10 +35,30 @@ pub struct Draft {
 #[derive(Default)]
 pub struct Asks {
     pub drafts: HashMap<String, Draft>,
+    /// The ordinary composer and attachments, parked while the desktop answers a question.
+    pub normal_draft: Option<NormalComposer>,
+    /// Long text-paste payloads for desktop question answers, expanded before the answer POST.
+    pub question_pastes: HashMap<String, Vec<crate::compose::Paste>>,
+    /// Question owning a dictation capture, even if another card becomes current before it ends.
+    pub dictation_question: Option<String>,
     /// The request that last took the keys, so a card takes them once each time it comes into view.
     seen: Option<String>,
     /// The request whose card had focus last frame: when it is answered, focus moves on.
     focused: Option<String>,
+}
+
+pub struct NormalComposer {
+    pub draft: TextEdit,
+    pub pastes: Vec<crate::compose::Paste>,
+    pub images: Vec<crate::compose::Image>,
+}
+
+pub(crate) fn restore_normal_composer(s: &mut State) {
+    if let Some(normal) = s.asks.normal_draft.take() {
+        s.draft = normal.draft;
+        s.pastes = normal.pastes;
+        s.images = normal.images;
+    }
 }
 
 /// Why `Enter` on a page of `item` is not ready to go on, if it is not.
@@ -67,6 +87,17 @@ pub fn answers(q: &Question, picks: &[Pick]) -> Vec<Value> {
         let text = pick.input.text.trim();
         json!({"question_id": item.id, "selected": selected, "text": if text.is_empty() { Value::Null } else { Value::from(text) }})
     }).collect()
+}
+
+pub(crate) fn expand_question_pastes(s: &State, qid: &str, picks: &mut [Pick]) {
+    let Some(pastes) = s.asks.question_pastes.get(qid) else { return };
+    for paste in pastes {
+        for pick in picks.iter_mut() {
+            if pick.input.text.contains(&paste.marker) {
+                pick.input.replace_text(pick.input.text.replace(&paste.marker, &paste.text));
+            }
+        }
+    }
 }
 
 /// The selected option labels and free text of one answer, as the review shows them.
@@ -121,7 +152,9 @@ pub fn options_key(qid: &str) -> String { format!("question-scroll-{qid}") }
 /// no options, else the option list (or the review).
 pub fn focus_key(s: &State, q: &Question) -> String {
     match q.items.get(page_of(s, q)) {
-        Some(item) if item.options.is_empty() && !is_review(s, q) => field_key(&q.id, item),
+        Some(item) if item.options.is_empty() && !is_review(s, q) => {
+            if s.is_phone() { field_key(&q.id, item) } else { "composer".into() }
+        }
         _ => options_key(&q.id),
     }
 }
@@ -198,10 +231,15 @@ pub fn page(s: &mut State, qid: &str, forward: bool, tx: &mut Tx) {
     let Some(q) = question(s, qid) else { return };
     let total = q.items.len();
     if s.answering.contains(qid) || total < 2 { return; }
+    if !s.is_phone() && (crate::compose::dictation_pending(s) || crate::compose::dictation_listening(s)) { return; }
     let at = page_of(s, &q);
     let target = if forward { (at + 1).min(total) } else { at.saturating_sub(1) };
     if target == at { return; }
+    if !s.is_phone() && at < total { add_composer_details(s, &q, at); }
     draft_mut(s, &q).page = target;
+    if !s.is_phone() {
+        s.draft = if target < total { pick_of(s, &q, target).input } else { TextEdit::new("") };
+    }
     land(s, &q, tx);
 }
 
@@ -214,7 +252,15 @@ pub fn confirm(s: &mut State, qid: &str, from_key: bool, tx: &mut Tx) {
     if !s.is_live() { return read_only(s); }
     let total = q.items.len();
     let at = page_of(s, &q);
-    if total >= 2 && at >= total { return submit(s, qid, tx); }
+    if !s.is_phone() && crate::compose::dictation_pending(s) {
+        crate::compose::send(s, "send", tx); return;
+    }
+    if !s.is_phone() && crate::compose::dictation_listening(s) { return; }
+    if total >= 2 && at >= total {
+        if !s.is_phone() && !s.draft.text.trim().is_empty() { append_review_details(s, &q, total - 1); }
+        return submit_saved(s, qid, tx);
+    }
+    if !s.is_phone() { add_composer_details(s, &q, at); }
     let Some(item) = q.items.get(at) else { return };
     let mut p = pick_of(s, &q, at);
     let n = item.options.len();
@@ -225,9 +271,66 @@ pub fn confirm(s: &mut State, qid: &str, from_key: bool, tx: &mut Tx) {
     }
     if let Some(why) = problem(item, &p) { return notify(s, why); }
     draft_mut(s, &q).picks[at] = p;
-    if total == 1 { return submit(s, qid, tx); }
+    if total == 1 { return submit_saved(s, qid, tx); }
     draft_mut(s, &q).page = at + 1;
+    if !s.is_phone() {
+        let next = at + 1;
+        s.draft = if next < total { pick_of(s, &q, next).input } else { TextEdit::new("") };
+    }
     land(s, &q, tx);
+}
+
+/// Move text typed or dictated in the desktop composer into this page's answer draft.
+fn add_composer_details(s: &mut State, q: &Question, at: usize) {
+    let details = s.draft.text.trim().to_owned();
+    let picks = &mut draft_mut(s, q).picks;
+    let Some(pick) = picks.get_mut(at) else { return };
+    pick.input.replace_text(details);
+    s.draft.clear();
+}
+
+fn append_review_details(s: &mut State, q: &Question, at: usize) {
+    let details = s.draft.text.trim().to_owned();
+    if details.is_empty() { return; }
+    let picks = &mut draft_mut(s, q).picks;
+    let Some(pick) = picks.get_mut(at) else { return };
+    let existing = pick.input.text.trim();
+    let combined = if existing.is_empty() { details.to_owned() } else { format!("{existing}\n{details}") };
+    pick.input.replace_text(combined);
+    s.draft.clear();
+}
+
+/// The desktop composer's send action continues the current question rather than sending a prompt.
+pub fn composer_send(s: &mut State, tx: &mut Tx) -> bool {
+    if s.is_phone() { return false; }
+    let q = s.asks.dictation_question.as_deref().and_then(|id| question(s, id))
+        .or_else(|| crate::commands::current_question(s));
+    let Some(q) = q else { return false };
+    if s.answering.contains(&q.id) { return false; }
+    s.asks.dictation_question = None;
+    confirm(s, &q.id, false, tx);
+    true
+}
+
+/// Whether the composer's answer action is valid for the active page, even with no free text.
+pub fn composer_ready(s: &State) -> bool {
+    let Some(q) = crate::commands::current_question(s) else { return false };
+    if s.answering.contains(&q.id) { return false; }
+    if is_review(s, &q) { return true; }
+    let at = page_of(s, &q);
+    let Some(item) = q.items.get(at) else { return false };
+    let mut pick = pick_of(s, &q, at);
+    pick.input = s.draft.clone();
+    problem(item, &pick).is_none()
+}
+
+pub fn composer_action(s: &State) -> &'static str {
+    let Some(q) = crate::commands::current_question(s) else { return "Answer" };
+    let at = page_of(s, &q);
+    if is_review(s, &q) { "Submit" }
+    else if q.items.len() < 2 { "Answer" }
+    else if at + 1 < q.items.len() { "Next" }
+    else { "Review" }
 }
 
 fn read_only(s: &mut State) {
@@ -239,10 +342,35 @@ pub fn submit(s: &mut State, qid: &str, tx: &mut Tx) {
     let Some(q) = question(s, qid) else { return };
     if s.answering.contains(qid) { return; }
     if !s.is_live() { return read_only(s); }
-    let picks = draft_mut(s, &q).picks.clone();
+    if !s.is_phone() && crate::compose::dictation_pending(s) {
+        if s.send_after_dictation.is_none() {
+            s.send_after_dictation = Some("question-submit".into());
+            if s.voice.recording.is_some() { crate::compose::dictation_stopped(s); }
+        }
+        return;
+    }
+    if !s.is_phone() && crate::compose::dictation_listening(s) { return; }
+    if !s.is_phone() {
+        let at = page_of(s, &q);
+        if at < q.items.len() { add_composer_details(s, &q, at); }
+        else if !s.draft.text.trim().is_empty() { append_review_details(s, &q, q.items.len().saturating_sub(1)); }
+        s.asks.dictation_question = None;
+    }
+    submit_saved(s, qid, tx);
+}
+
+/// Submit answers already transferred to the per-question drafts. `confirm` uses this directly
+/// after saving its current page, avoiding a second (blank) capture that could erase a lone answer.
+fn submit_saved(s: &mut State, qid: &str, tx: &mut Tx) {
+    let Some(q) = question(s, qid) else { return };
+    if s.answering.contains(qid) { return; }
+    if !s.is_live() { return read_only(s); }
+    let mut picks = draft_mut(s, &q).picks.clone();
+    if !s.is_phone() { expand_question_pastes(s, qid, &mut picks); }
     let bad = q.items.iter().enumerate().find_map(|(i, item)| problem(item, &picks[i]).map(|why| (i, why)));
     if let Some((at, why)) = bad {
         if q.items.len() >= 2 { draft_mut(s, &q).page = at; }
+        if !s.is_phone() { s.draft = pick_of(s, &q, at).input; }
         land(s, &q, tx);
         return notify(s, why);
     }
@@ -257,6 +385,7 @@ pub fn submit(s: &mut State, qid: &str, tx: &mut Tx) {
         match r {
             Ok(_) => {
                 s.asks.drafts.remove(&id);
+                s.asks.question_pastes.remove(&id);
                 s.model.questions.remove(&id);
                 s.model.bump();
                 if s.notice.as_deref().is_some_and(|n| n.starts_with("Answer failed:")) { s.notice = None; }
@@ -317,13 +446,19 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 choose(s, &qid, (d as usize + 9) % 10, tx);
                 return true;
             }
-            // Typing starts the answer: the field takes the keys, and the character is its first.
+            // Desktop answers are typed in the normal composer; the phone retains its compact field.
             let Some(item) = q.items.get(at) else { return false };
             if t.chars().any(char::is_control) { return false; }
-            let input = input_mut(s, &qid, at);
-            input.set_caret(input.text.len());
-            input.insert(t);
-            tx.focus(field_key(&qid, item), false);
+            if s.is_phone() {
+                let input = input_mut(s, &qid, at);
+                input.set_caret(input.text.len());
+                input.insert(t);
+                tx.focus(field_key(&qid, item), false);
+            } else {
+                s.draft.set_caret(s.draft.text.len());
+                s.draft.insert(t);
+                tx.focus("composer", false);
+            }
             true
         }
         _ => false,
@@ -341,10 +476,28 @@ pub fn escape(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
+/// Up from the first line or Escape in the desktop composer returns focus to the current options.
+pub fn composer_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.is_phone() || !tx.text_focused() { return false; }
+    let Some(q) = crate::commands::current_question(s) else { return false };
+    if is_review(s, &q) { return false; }
+    let Some(item) = q.items.get(page_of(s, &q)) else { return false };
+    if item.options.is_empty() { return false; }
+    match ev.key {
+        Key::Escape => { tx.focus(options_key(&q.id), false); true }
+        Key::Up if !ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd
+            && tx.input_visual_line("input").is_some_and(|(line, _)| line == 0) => {
+                tx.focus(options_key(&q.id), false); true
+            }
+        _ => false,
+    }
+}
+
 /// The viewed card's context line has the caret and there are options to go back to.
 pub fn field_focused(s: &State) -> bool {
-    s.answer_focused && crate::commands::current_question(s).is_some_and(|q| {
-        !is_review(s, &q) && q.items.get(page_of(s, &q)).is_some_and(|i| !i.options.is_empty())
+    (if s.is_phone() { s.answer_focused } else { s.draft.focused })
+        && crate::commands::current_question(s).is_some_and(|q| {
+        !is_review(s, &q) && q.items.get(page_of(s, &q)).is_some()
     })
 }
 
@@ -353,18 +506,54 @@ pub fn field_focused(s: &State) -> bool {
 pub fn sync(s: &mut State, tx: &mut Tx) {
     let ids: Vec<String> = s.model.questions.keys().cloned().collect();
     s.asks.drafts.retain(|id, _| s.model.questions.contains_key(id) || s.answering.contains(id));
+    s.asks.question_pastes.retain(|id, _| s.model.questions.contains_key(id) || s.answering.contains(id));
     let current = crate::commands::current_question(s);
-    // The composer is not on screen while a question replaces it, and its model must not keep the
-    // focus for when it comes back.
-    if current.is_some() { s.draft.focused = false; }
     // A question takes the keys when it becomes the card in view.
     let shown = current.as_ref().filter(|_| s.centre == crate::app::Centre::Session).map(|q| q.id.clone());
+    if !s.is_phone() && shown.as_ref().is_some_and(|id| Some(id) != s.asks.seen.as_ref())
+        && s.asks.seen.as_ref().is_some_and(|id| s.model.questions.contains_key(id))
+        && (crate::compose::dictation_pending(s) || crate::compose::dictation_listening(s))
+    {
+        return;
+    }
     if shown != s.asks.seen {
-        s.asks.seen = shown;
+        if !s.is_phone() {
+            if let Some(previous) = s.asks.seen.as_deref().filter(|id| shown.as_deref() != Some(*id)) {
+                if let Some(q) = question(s, previous) {
+                    let at = page_of(s, &q);
+                    if at < q.items.len() { add_composer_details(s, &q, at); }
+                } else {
+                    s.draft.clear();
+                }
+            }
+            if shown.is_some() && s.asks.normal_draft.is_none() {
+                let mut draft = std::mem::replace(&mut s.draft, TextEdit::new(""));
+                // A question owns focus; restoring the parked draft must not steal it from another wait.
+                draft.focused = false;
+                s.asks.normal_draft = Some(NormalComposer {
+                    draft,
+                    pastes: std::mem::take(&mut s.pastes),
+                    images: std::mem::take(&mut s.images),
+                });
+            } else if shown.is_none() {
+                if !crate::compose::dictation_pending(s) && !crate::compose::dictation_listening(s) {
+                    restore_normal_composer(s);
+                }
+            }
+        }
+        s.asks.seen = shown.clone();
+        if !crate::compose::dictation_pending(s) && !crate::compose::dictation_listening(s) {
+            s.asks.dictation_question = None;
+        }
         if let Some(q) = current.as_ref().filter(|q| s.asks.seen.as_ref() == Some(&q.id)) {
             draft_mut(s, q);
+            if !s.is_phone() { s.draft = pick_of(s, q, page_of(s, q)).input; }
             land(s, q, tx);
         }
+    }
+    if !s.is_phone() && shown.is_none() && !crate::compose::dictation_pending(s) && !crate::compose::dictation_listening(s) {
+        restore_normal_composer(s);
+        s.asks.dictation_question = None;
     }
     let now = ids.iter().find(|id| tx.focus_within(&format!("question-{id}"))).cloned();
     let answered = s.asks.focused.take().is_some_and(|id| now.is_none() && !s.model.questions.contains_key(&id));
@@ -426,5 +615,101 @@ mod tests {
         assert_eq!(pick_text(&it, &pick_with(&[0, 1], "")).as_deref(), Some("X, Y"));
         assert_eq!(pick_text(&it, &pick_with(&[1], "soon")).as_deref(), Some("Y, \"soon\""));
         assert_eq!(pick_text(&it, &pick_with(&[], "soon")).as_deref(), Some("soon"));
+    }
+
+    #[test]
+    fn composer_dictation_becomes_question_answer_and_survives_back_edit() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.conn = crate::model::Conn::Live;
+        s.draft = TextEdit::new("ordinary [Pasted ~3 tokens] [Image A]");
+        s.pastes.push(crate::compose::Paste { marker: "[Pasted ~3 tokens]".into(), text: "ordinary pasted payload".into() });
+        s.images.push(crate::compose::Image { id: "img1".into(), name: "Image A".into(), data_url: "data:image/png;base64,AA==".into(), preview: None });
+        s.model.view = Some(crate::model::View { session_id: "s".into(), loaded: true, ..Default::default() });
+        s.centre = crate::app::Centre::Session;
+        let q = Question {
+            id: "q".into(), session_id: "s".into(), call_id: String::new(),
+            items: vec![item("choice", false, &["a", "b"]), item("next", false, &["x", "y"])],
+        };
+        s.model.questions.insert(q.id.clone(), q.clone());
+        s.asks.drafts.insert(q.id.clone(), Draft { picks: vec![pick_with(&[1], ""), pick_with(&[0], "")], page: 0 });
+        let mut tx = Tx::default();
+        sync(&mut s, &mut tx);
+        assert_eq!(s.asks.normal_draft.as_ref().unwrap().draft.text, "ordinary [Pasted ~3 tokens] [Image A]");
+        assert_eq!(crate::compose::placeholder(&s, true, false), "Add more details here");
+        assert!(s.pastes.is_empty() && s.images.is_empty(), "ordinary attachments are hidden from the question composer");
+        assert!(s.draft.text.is_empty(), "the question gets its own composer draft");
+        crate::compose::dictation_started(&mut s, 0);
+        crate::compose::apply_test_final(&mut s, "spoken context", &mut tx);
+        confirm(&mut s, "q", false, &mut tx);
+        assert_eq!(page_of(&s, &q), 1);
+        assert_eq!(s.asks.drafts["q"].picks[0].input.text, "spoken context");
+        assert_eq!(s.asks.drafts["q"].picks[0].chosen, [1]);
+        assert!(s.draft.text.is_empty());
+
+        page(&mut s, "q", false, &mut tx);
+        assert_eq!(s.draft.text, "spoken context", "Back restores that question's composer text");
+        s.draft.replace_text("edited context");
+        page(&mut s, "q", true, &mut tx);
+        assert_eq!(s.asks.drafts["q"].picks[0].input.text, "edited context");
+        assert_eq!(s.asks.drafts["q"].picks[0].chosen, [1], "the selected option stays selected");
+        s.model.questions.remove("q");
+        sync(&mut s, &mut tx);
+        assert_eq!(crate::compose::placeholder(&s, true, false), "Type a message…");
+        assert_eq!(s.draft.text, "ordinary [Pasted ~3 tokens] [Image A]", "the normal composer draft is restored after the answer");
+        assert_eq!(s.pastes[0].text, "ordinary pasted payload");
+        assert_eq!(s.images[0].data_url, "data:image/png;base64,AA==");
+    }
+
+    #[test]
+    fn long_question_paste_is_collapsed_in_composer_and_expanded_for_answer() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.conn = crate::model::Conn::Live;
+        s.model.view = Some(crate::model::View { session_id: "s".into(), loaded: true, ..Default::default() });
+        s.centre = crate::app::Centre::Session;
+        let q = Question {
+            id: "paste-q".into(), session_id: "s".into(), call_id: String::new(),
+            items: vec![item("why", false, &[]), item("next", false, &["a", "b"])],
+        };
+        s.model.questions.insert(q.id.clone(), q.clone());
+        let mut tx = Tx::default();
+        sync(&mut s, &mut tx);
+        let pasted = "long question context ".repeat(40);
+        assert!(crate::compose::on_paste(&mut s, &rune::ClipboardContent::new(&pasted), &mut tx));
+        assert!(s.draft.text.starts_with("[Pasted ~"));
+        assert!(s.pastes.is_empty(), "question payloads are not ordinary composer attachments");
+        confirm(&mut s, "paste-q", false, &mut tx);
+        let mut picks = s.asks.drafts["paste-q"].picks.clone();
+        expand_question_pastes(&s, "paste-q", &mut picks);
+        assert_eq!(picks[0].input.text, pasted, "the posted answer expands the full clipboard text");
+    }
+
+    #[test]
+    fn submit_answers_waits_for_dictation_and_submits_its_transcript_not_just_next_page() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.conn = crate::model::Conn::Live;
+        s.model.view = Some(crate::model::View { session_id: "s".into(), loaded: true, ..Default::default() });
+        s.centre = crate::app::Centre::Session;
+        let q = Question {
+            id: "dictation-submit".into(), session_id: "s".into(), call_id: String::new(),
+            items: vec![item("spoken", false, &[]), item("choice", false, &["a", "b"])],
+        };
+        s.model.questions.insert(q.id.clone(), q.clone());
+        s.asks.drafts.insert(q.id.clone(), Draft { picks: vec![pick_with(&[], ""), pick_with(&[1], "")], page: 0 });
+        let mut tx = Tx::default();
+        sync(&mut s, &mut tx);
+        crate::compose::dictation_started(&mut s, 0);
+        s.voice.busy = true;
+        submit(&mut s, &q.id, &mut tx);
+        assert_eq!(s.send_after_dictation.as_deref(), Some("question-submit"));
+        assert!(!s.answering.contains(&q.id), "submit waits for the final transcript");
+
+        crate::compose::apply_test_final(&mut s, "the dictated answer", &mut tx);
+        assert!(s.answering.contains(&q.id), "Cmd+Enter submits the whole request rather than advancing one page");
+        assert_eq!(page_of(&s, &q), q.items.len(), "the request is on its submitted/review state");
+        assert_eq!(s.asks.drafts[&q.id].picks[0].input.text, "the dictated answer");
+        assert_eq!(answers(&q, &s.asks.drafts[&q.id].picks)[0]["text"], "the dictated answer");
     }
 }

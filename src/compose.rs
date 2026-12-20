@@ -185,6 +185,7 @@ pub(crate) fn apply_test_final(s: &mut State, text: &str, tx: &mut Tx) {
 
 /// Recording began at `anchor`: previews and the final transcript land there.
 pub fn dictation_started(s: &mut State, anchor: usize) {
+    s.asks.dictation_question = if !s.is_phone() { commands::current_question(s).map(|q| q.id) } else { None };
     let fx = &mut s.dictation_fx;
     fx.generation = fx.generation.wrapping_add(1);
     fx.anchor = Some(anchor.min(s.draft.text.len()));
@@ -265,8 +266,16 @@ fn send_final(s: &mut State) {
 fn apply_final(s: &mut State, generation: u64, r: Result<Value, String>, tx: &mut Tx) {
     if s.dictation_fx.generation != generation { return; }
     s.voice.busy = false;
+    let orphaned_question = s.asks.dictation_question.as_ref()
+        .is_some_and(|id| !s.model.questions.contains_key(id));
     let mut finished = false;
     match r {
+        _ if orphaned_question => {
+            s.draft.clear();
+            s.asks.dictation_question = None;
+            s.send_after_dictation = None;
+            crate::ask::restore_normal_composer(s);
+        }
         Ok(v) => {
             if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
                 insert_transcript(s, t);
@@ -285,7 +294,15 @@ fn apply_final(s: &mut State, generation: u64, r: Result<Value, String>, tx: &mu
     // A send pressed during the recording waits for this transcript, then goes.
     let pending = s.send_after_dictation.take();
     if finished {
-        if let Some(mode) = pending { send(s, &mode, tx); }
+        if let Some(mode) = pending {
+            if mode == "question-submit" {
+                let qid = s.asks.dictation_question.take()
+                    .or_else(|| commands::current_question(s).map(|q| q.id));
+                if let Some(qid) = qid { crate::ask::submit(s, &qid, tx); }
+            } else {
+                send(s, &mode, tx);
+            }
+        }
     }
     s.model.bump();
     tx.focus("composer", true);
@@ -720,6 +737,10 @@ fn text_without_image(text: &str, old: &[String], at: usize) -> String {
 }
 
 fn add_image(s: &mut State, _name: String, mime: &str, bytes: &[u8]) {
+    if !s.is_phone() && commands::question_locked(s) {
+        s.notice = Some("Images cannot be attached to a question answer. Your existing attachments will be restored afterward.".into());
+        return;
+    }
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES { s.notice = Some("Images must be at most 8 MiB".into()); return; }
     if s.images.len() >= 8 { s.notice = Some("At most eight images per message".into()); return; }
     let id = format!("img{}", s.images.len() + 1 + s.images.iter().map(|i| i.id.len()).sum::<usize>());
@@ -819,6 +840,31 @@ pub fn on_paste(s: &mut State, c: &ClipboardContent, _tx: &mut Tx) -> bool {
         s.notice = Some("The clipboard is empty".into());
         return true;
     }
+    if !s.is_phone() && commands::question_locked(s) {
+        if let Some(img) = c.image() {
+            add_image(s, "pasted image.png".into(), "image/png", img.png());
+            return true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !c.files().is_empty() { drop_files(s, c.files()); return true; }
+        let text = normalise(c.text());
+        if text.is_empty() { return false; }
+        if text.chars().count() < COLLAPSE_CHARS {
+            s.draft.insert(&text);
+        } else if let Some(q) = commands::current_question(s) {
+            let pastes = s.asks.question_pastes.entry(q.id).or_default();
+            let base = paste_label(&text);
+            let mut marker = base.clone();
+            let mut n = 2;
+            while pastes.iter().any(|p| p.marker == marker) || s.draft.text.contains(&marker) {
+                marker = format!("{} #{n}]", &base[..base.len() - 1]);
+                n += 1;
+            }
+            s.draft.insert(&marker);
+            pastes.push(Paste { marker, text });
+        }
+        return true;
+    }
     if let Some(img) = c.image() {
         add_image(s, "pasted image.png".into(), "image/png", img.png());
         return true;
@@ -904,6 +950,11 @@ pub fn has_send_content(s: &State) -> bool {
 
 /// Whether the composer can send right now (connected to Core and not already sending).
 pub fn can_send(s: &State) -> bool {
+    if commands::question_locked(s) && !s.is_phone() {
+        return s.is_live() && (dictation_pending(s) || crate::ask::composer_ready(s))
+            && !s.sending && s.send_after_dictation.is_none()
+            && commands::current_question(s).is_some_and(|q| !s.answering.contains(&q.id));
+    }
     s.is_live() && has_send_content(s) && !s.sending && s.send_after_dictation.is_none() && !commands::question_locked(s)
 }
 
@@ -912,6 +963,7 @@ pub fn placeholder(s: &State, has_session: bool, busy: bool) -> &'static str {
     if let Some((_, msg)) = s.connection_status() {
         return msg;
     }
+    if !s.is_phone() && commands::question_locked(s) { return "Add more details here"; }
     if !has_session { "Message to start a new session" }
     else if busy { "Type a message… Enter steer · Tab queue · Alt+Enter interrupt" }
     else { "Type a message…" }
@@ -947,12 +999,7 @@ fn send_with_resume(s: &mut State, mode: &str, confirmed: Option<&str>, tx: &mut
         s.notice = Some(s.connection_status().map_or("Core is not connected: the view is read-only.", |(_, msg)| msg).into());
         return;
     }
-    // The waiting card's question owns the composer: a prompt cannot be sent until it is answered.
-    if commands::question_locked(s) {
-        s.notice = Some("Answer the question above".into());
-        return;
-    }
-    // Dictation's final transcript commits into the draft before a send: wait for it, as NSH does.
+    // Dictation's final transcript commits into the active draft before either a prompt or an answer.
     if dictation_pending(s) {
         if s.send_after_dictation.is_some() { return; }
         s.send_after_dictation = Some(mode.to_owned());
@@ -960,6 +1007,11 @@ fn send_with_resume(s: &mut State, mode: &str, confirmed: Option<&str>, tx: &mut
         if !dictation_pending(s) {
             if let Some(mode) = s.send_after_dictation.take() { send(s, &mode, tx); }
         }
+        return;
+    }
+    if commands::question_locked(s) {
+        if !s.is_phone() && mode == "send" && crate::ask::composer_send(s, tx) { return; }
+        s.notice = Some("Answer the question above".into());
         return;
     }
     // A marker edited away must not leave an attachment that was never in the draft.
@@ -1065,7 +1117,7 @@ fn post_prompt(s: &mut State, id: String, unarchive: Option<String>, body: Value
 }
 
 /// Recorded audio or a final transcript still on its way into the draft.
-fn dictation_pending(s: &State) -> bool {
+pub(crate) fn dictation_pending(s: &State) -> bool {
     s.voice.recording.is_some() || s.voice.busy || s.dictation_fx.pending_final.is_some() || s.dictation_fx.pacer.in_flight()
 }
 
@@ -1113,6 +1165,7 @@ pub fn recall_step(entries: &[String], current: &str, recall: &mut Option<Recall
 /// interrupts while busy, Shift+Tab cycles the agent; ↑/↓ and Enter drive an open completion list,
 /// the pending stack or prompt history.
 pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::ask::composer_key(s, ev, tx) { return true; }
     if typing_starts_dictation(s, ev) { stop_dictation_for_typing(s); }
     let slash = slash_items(s);
     let slash_accept = !slash.is_empty() && matches!(ev.key, Key::Tab | Key::Enter)
@@ -2576,6 +2629,20 @@ mod tests {
         assert_eq!(s.pastes.len(), 1);
         s.draft.undo();
         assert!(s.draft.text.starts_with(&big), "undo steps back");
+    }
+
+    #[test]
+    fn image_attachment_is_rejected_with_notice_while_a_desktop_question_waits() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.view = Some(crate::model::View { session_id: "s".into(), loaded: true, ..Default::default() });
+        s.model.questions.insert("q".into(), crate::model::Question {
+            id: "q".into(), session_id: "s".into(), call_id: String::new(),
+            items: vec![crate::model::QuestionItem { id: "x".into(), question: "Why?".into(), multiple: false, options: Vec::new() }],
+        });
+        add_image(&mut s, "pasted.png".into(), "image/png", &[1, 2, 3]);
+        assert!(s.images.is_empty());
+        assert!(s.notice.as_deref().is_some_and(|n| n.contains("Images cannot be attached to a question answer")));
     }
 
     #[test]

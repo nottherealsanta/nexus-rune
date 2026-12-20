@@ -848,6 +848,12 @@ impl Model {
         self.approvals.values().any(|a| a.session_id == id) || self.questions.values().any(|q| q.session_id == id)
     }
 
+    /// Sessions with work in flight (including input waits) lead their recency group in the sidebar.
+    fn sidebar_working(&self, id: &str) -> bool {
+        self.sessions.get(id).is_some_and(|s| s.status == "blocked")
+            || matches!(self.work_status(id, false), "Working" | "Waiting for approval" | "Waiting for answer" | "Waiting on child")
+    }
+
     /// Projects in the rail's saved order (hidden ones dropped).
     pub fn ordered_projects(&self) -> Vec<&Project> {
         let mut ps: Vec<&Project> = self.projects.values().filter(|p| p.status != "inactive").collect();
@@ -862,7 +868,9 @@ impl Model {
             .filter(|s| s.kind != "manager" && s.project_id == project && s.parent_id.is_none() && (archived || !s.archived))
             .collect();
         let at = |s: &Session| if s.last_user > 0.0 { s.last_user } else { s.created };
-        ss.sort_by(|a, b| a.archived.cmp(&b.archived).then(at(b).total_cmp(&at(a))).then(a.id.cmp(&b.id)));
+        ss.sort_by(|a, b| a.archived.cmp(&b.archived)
+            .then(self.sidebar_working(&b.id).cmp(&self.sidebar_working(&a.id)))
+            .then(at(b).total_cmp(&at(a))).then(a.id.cmp(&b.id)));
         ss
     }
 
@@ -872,7 +880,9 @@ impl Model {
             .filter(|s| s.kind == "manager" && s.parent_id.is_none() && (archived || !s.archived))
             .collect();
         let at = |s: &Session| if s.last_user > 0.0 { s.last_user.max(s.updated) } else { s.updated.max(s.created) };
-        ss.sort_by(|a, b| a.archived.cmp(&b.archived).then(at(b).total_cmp(&at(a))).then(a.id.cmp(&b.id)));
+        ss.sort_by(|a, b| a.archived.cmp(&b.archived)
+            .then(self.sidebar_working(&b.id).cmp(&self.sidebar_working(&a.id)))
+            .then(at(b).total_cmp(&at(a))).then(a.id.cmp(&b.id)));
         ss
     }
 
@@ -1050,6 +1060,36 @@ mod tests {
         assert!(m.is_manager("m1") && !m.is_manager("p"));
         assert!(m.roots_of("p1", false).iter().all(|s| s.kind != "manager"));
         assert!(m.ordered_projects().is_empty(), "General is never a project");
+    }
+
+    #[test]
+    fn sidebar_order_puts_unfinished_sessions_before_newer_finished_and_keeps_archives_last() {
+        let mut m = Model::default();
+        for v in [
+            json!({"id":"finished_new", "project_id":"p", "status":"idle", "last_user_message_at":30.0}),
+            json!({"id":"waiting_old", "project_id":"p", "status":"idle", "last_user_message_at":10.0}),
+            json!({"id":"blocked_old", "project_id":"p", "status":"blocked", "last_user_message_at":5.0}),
+            json!({"id":"archived_working", "project_id":"p", "status":"busy", "archived":true, "last_user_message_at":100.0}),
+            json!({"id":"manager_finished_new", "kind":"manager", "status":"idle", "last_user_message_at":30.0, "updated":40.0}),
+            json!({"id":"manager_waiting_old", "kind":"manager", "status":"idle", "last_user_message_at":10.0, "updated":15.0}),
+            json!({"id":"manager_working_new", "kind":"manager", "status":"busy", "last_user_message_at":10.0, "updated":20.0}),
+        ] {
+            let session = session_of(&v);
+            m.sessions.insert(session.id.clone(), session);
+        }
+        m.questions.insert("q".into(), Question {
+            id: "q".into(), session_id: "waiting_old".into(), call_id: String::new(), items: vec![],
+        });
+        m.questions.insert("manager_q".into(), Question {
+            id: "manager_q".into(), session_id: "manager_waiting_old".into(), call_id: String::new(), items: vec![],
+        });
+
+        // These are the exact ordered session slices consumed by the sidebar; the timestamps deliberately
+        // span date groups so recency grouping cannot lift a newer finished row above unfinished work.
+        let project_ids: Vec<&str> = m.roots_of("p", true).iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(project_ids, ["waiting_old", "blocked_old", "finished_new", "archived_working"]);
+        let manager_ids: Vec<&str> = m.manager_roots(false).iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(manager_ids, ["manager_working_new", "manager_waiting_old", "manager_finished_new"]);
     }
 
     #[test]

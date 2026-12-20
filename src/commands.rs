@@ -264,7 +264,7 @@ const IMPLEMENTED: &[&str] = &[
     "manager.stop", "manager.context",
     "manager.card_mic", "manager.reopen_card",
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "app.quit", "app.usage", "voice.dictate",
-    "voice.download_stt", "voice.remove_stt", "voice.download_tts", "voice.remove_tts",
+    "voice.download_stt", "voice.remove_stt", "voice.download_tts", "voice.remove_tts", "voice.test_tts",
     "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "git.stage", "git.unstage", "git.open_diff",
@@ -465,6 +465,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "session.interrupt" => app::interrupt(s),
         "session.speak" => if let Some(id) = sel.clone() { crate::voice::speak_answer(s, &id) },
         "session.speak_stop" => crate::voice::stop_speaking(s),
+        "voice.test_tts" => if s.voice.speaking { crate::voice::stop_speaking(s) } else { crate::voice::speak_request(s, json!({"preview": true})) },
         "session.continue" => crate::alerts::continue_session(s),
         "session.handoff" => if let Some(id) = sel {
             net::send(&s.handle, "POST", format!("/api/session/{id}/handoff"), Some(json!({})), |s: &mut State, r, _| match r {
@@ -1177,7 +1178,7 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             body = body.child(text(format!("✕ {e}")).font(BASE).color(t.error).wrap().key("confirm-error"));
         }
         Dialog::new("confirm", c.title.clone()).open(true).width(440.0).fit()
-            .close_button(false).click_outside(false)
+            .close_button(false)
             .on_close(|s: &mut State| { if !s.confirm.as_ref().is_some_and(|c| c.busy) { s.confirm = None; } })
             .child(body).footer(buttons).build(k, layer);
     }

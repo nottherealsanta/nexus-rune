@@ -167,6 +167,7 @@ fn config_path(id: &str) -> Option<&'static str> {
         "manager.effort" => "manager.effort",
         "manager.model" => "manager.model",
         "dictation.wake_acknowledgements" => "wake.acknowledgements",
+        "dictation.tts_voice" => "speech.voice",
         _ => return None,
     })
 }
@@ -1042,7 +1043,7 @@ fn wired(id: &str) -> bool {
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.duplex_url" | "manager.live_warm" | "manager.effort" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
         | "dictation.wake" | "dictation.wake_nexus" | "dictation.wake_hey_nexus" | "dictation.wake_sensitivity" | "dictation.wake_acknowledgements"
-        | "tools.search_status" | "tools.pwa" | "tools.pwa_status" | "dictation.stt_model" | "dictation.tts_model" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
+        | "tools.search_status" | "tools.pwa" | "tools.pwa_status" | "dictation.stt_model" | "dictation.tts_model" | "dictation.tts_voice" | "dictation.tts_test" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
         | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
         | "browser.user_browser" | "browser.user_browser_path" | "browser.user_browser_profile" | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
 }
@@ -1752,6 +1753,14 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
             let mut first = true;
             for r in &rows {
                 let id = r["id"].as_str().unwrap_or_default();
+                if let Some(heading) = r["group"].as_str() {
+                    if !first {
+                        pane = pane.child(card);
+                        card = group(t).key(format!("settings-group-{id}"));
+                        first = true;
+                    }
+                    pane = pane.child(text(heading.to_owned()).font(META).color(t.muted).px(4.0).pt(12.0));
+                }
                 let ok = wired(id);
                 let note = r["note"].as_str().map(|n| if ok { n.to_owned() } else { format!("{n}\nNot editable in the Rune client yet.") });
                 let right = control(s, r, k, t, Some(&mut *popups));
@@ -1879,6 +1888,18 @@ fn close(s: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_settings_have_shared_group_boundaries() {
+        let sections = manifest()["settings"]["section"].as_array().unwrap();
+        let rows = sections.iter().find(|s| s["id"] == "appearance").unwrap()["row"].as_array().unwrap();
+        let groups: Vec<_> = rows.iter().filter_map(|r| Some((r["id"].as_str()?, r["group"].as_str()?))).collect();
+        assert_eq!(groups, [
+            ("appearance.theme", "Display"),
+            ("appearance.sidebar", "Workspace and timeline"),
+            ("appearance.session_scope", "Sessions"),
+        ]);
+    }
 
     #[test]
     fn mcp_limit_validates_rounds_and_bounds() {

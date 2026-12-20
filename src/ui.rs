@@ -620,6 +620,11 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             let msg = if general { "No Manager sessions yet" } else if s.show_archived { "No archived sessions" } else { "No sessions yet" };
             list = list.child(text(msg).font(BASE).color(t.muted).key("empty").padding(16.0));
         }
+        let archive_toggle = |key: String| el().key(key).w(28.0).h(24.0).center().radius(5.0).role("button").label("Show archived").help("Show Archived")
+            .fill(if s.show_archived { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+            .on_press(|s: &mut State| { s.show_archived = !s.show_archived; s.model.bump(); })
+            .child(glyph(&ic::ARCHIVE, 16.0, if s.show_archived { t.violet } else { t.muted }));
+        let mut toggle_placed = false;
         for (pid, name, roots) in scoped {
             if s.phone.all_projects && !general {
                 list = list.child(row().key(format!("h-{pid}")).w_full().px(14.0).pt(10.0).pb(4.0).gap(6.0).center_y()
@@ -638,19 +643,19 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 let at = if ses.last_user > 0.0 { ses.last_user } else { ses.created };
                 let group = session_date_group(at, s.now);
                 if previous_date_group != Some(group) {
-                    list = list.child(text(group).key(format!("date-{pid}-{date_group_index}")).font(META).color(t.muted).pt(10.0).px(14.0).pb(4.0));
+                    let mut header = row().key(format!("date-{pid}-{date_group_index}")).w_full().pt(10.0).px(14.0).pb(4.0).center_y()
+                        .child(text(group).font(META).color(t.muted).grow(1.0));
+                    if !toggle_placed { header = header.child(archive_toggle("show-archived".into())); toggle_placed = true; }
+                    list = list.child(header);
                     previous_date_group = Some(group);
                     date_group_index += 1;
                 }
                 list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), None, k, t));
             }
         }
-        let foot = row().key("foot").w_full().px(m::SPACE_3).py(m::SPACE_2).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
-            .child(row().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).hover_fill(t.hover).role("button").label("Show archived")
-                .fill(if s.show_archived { t.row_selected } else { rune::Color::TRANSPARENT })
-                .child(glyph(&ic::ARCHIVE, 16.0, if s.show_archived { t.violet } else { t.muted }))
-                .child(text("Show archived").font(BASE).color(t.text))
-                .on_press(|s: &mut State| { s.show_archived = !s.show_archived; s.model.bump(); }));
+        if !toggle_placed {
+            list = list.child(row().key("archived-only").w_full().px(14.0).pt(6.0).justify_end().child(archive_toggle("show-archived".into())));
+        }
         col().w_full().grow(1.0).min_h(0.0)
             .child(head)
             .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true).no_focus_ring()
@@ -704,7 +709,6 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                     crate::commands::dispatch_context_key(s, "sidebar.sessions", ev, tx)
                 })
                 .child(list).scroll_bar_styled(crate::theme::scroll_style(t)))
-            .child(foot)
     });
     match subagents_section(s, t) {
         Some(section) => col().w_full().h_full().child(body.grow(1.0).min_h(0.0)).child(section),
@@ -3007,25 +3011,22 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         return c.child(row().key("manager-note").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).center_y().label(crate::compose::ARCHIVED_MANAGER_NOTE)
             .child(text(crate::compose::ARCHIVED_MANAGER_NOTE).font(BASE).color(t.muted)));
     }
-    // A question in view replaces the composer: its "Add context…" line is the input, and the draft is kept.
-    if !crate::commands::question_locked(s) {
-        // Composer popups are out of flow: they hang off a zero-height anchor on the composer's top edge,
-        // so opening, filtering or closing one never moves the conversation. See `completion_overlay`.
-        let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
-        let mut anchor = col().key("composer-anchor").w_full().h(0.0);
-        if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(completion_overlay(p, "picker", 10.0, reduced)); }
-        if let Some(p) = crate::compose::mention_view(s, t) { anchor = anchor.child(completion_overlay(p, "mention-card", 10.0, true)); }
-        if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(completion_overlay(p, "slash", 10.0, true)); }
-        let card = composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1);
-        let panel = crate::composer_usage::quick(s, id.as_deref(), t);
-        let card = Popover::new("context-meter")
-            .trigger(card).open(s.context_popover && s.context_popover_session == id).placement(Placement::TopEnd)
-            .gutter(7.0).padding(12.0).min_width(296.0).max_width(352.0)
-            .label("Context")
-            .on_close(|s: &mut State| { s.context_popover = false; s.model.bump(); })
-            .child(panel).build(k, layer);
-        c = c.child(col().w_full().child(anchor).child(card));
-    }
+    // The question card stays above the ordinary composer, whose draft is isolated while answering.
+    // Composer popups are out of flow: they hang off a zero-height anchor on the composer's top edge.
+    let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
+    let mut anchor = col().key("composer-anchor").w_full().h(0.0);
+    if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(completion_overlay(p, "picker", 10.0, reduced)); }
+    if let Some(p) = crate::compose::mention_view(s, t) { anchor = anchor.child(completion_overlay(p, "mention-card", 10.0, true)); }
+    if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(completion_overlay(p, "slash", 10.0, true)); }
+    let card = composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1);
+    let panel = crate::composer_usage::quick(s, id.as_deref(), t);
+    let card = Popover::new("context-meter")
+        .trigger(card).open(s.context_popover && s.context_popover_session == id).placement(Placement::TopEnd)
+        .gutter(7.0).padding(12.0).min_width(296.0).max_width(352.0)
+        .label("Context")
+        .on_close(|s: &mut State| { s.context_popover = false; s.model.bump(); })
+        .child(panel).build(k, layer);
+    c = c.child(col().w_full().child(anchor).child(card));
     // The dock itself participates in its parent's layout, so snapping only the card is too late.
     col().w_full().items_center().px(32.0).pb(0.0).pt(8.0).instant_changes().child(c)
 }
@@ -3268,10 +3269,18 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }));
     let quiet = t.panel;
     let strong = if dark { t.raised } else { t.row_selected };
+    let question_action = !s.is_phone() && crate::commands::question_locked(s);
     let labeled = !s.is_phone() && !crate::schedule::mode(s) && id.is_some() && !crate::commands::question_locked(s)
         && !id.is_some_and(|id| m.is_manager(id) && busy);
-    let send = if labeled && crate::compose::has_send_content(s) {
-        // Labeled, state-aware actions: Send when idle; Steer, Queue and Interrupt while busy. The keys
+    let send = if question_action {
+        let label = crate::ask::composer_action(s);
+        let can = crate::compose::can_send(s);
+        el().key("send").h(30.0).px(12.0).radius(8.0).center().role("button").label(label)
+            .child(text(label).font(BASE_MED).color(if can { t.text } else { t.muted }))
+            .disabled(!can).fill(if can { strong } else { quiet }).hover_fill(t.hover)
+            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::compose::send(s, "send", tx))
+    } else if labeled && crate::compose::has_send_content(s) {
+        // Labeled, state-aware actions: Send when idle; Interrupt, Queue and Steer while busy. The keys
         // come from the manifest (tooltip); a press runs the same composer send.
         let can = crate::compose::can_send(s);
         let pill = |key: &'static str, label: &'static str, command: &'static str, mode: &'static str| {
@@ -3285,9 +3294,9 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
         };
         if busy {
             row().gap(6.0).center_y().key("send-actions")
-                .child(pill("steer", "Steer", "composer.steer", "send"))
-                .child(pill("queue", "Queue", "composer.queue", "queue"))
                 .child(pill("interrupt", "Interrupt", "composer.interrupt_send", "interrupt"))
+                .child(pill("queue", "Queue", "composer.queue", "queue"))
+                .child(pill("steer", "Steer", "composer.steer", "send"))
         } else {
             row().key("send-actions").child(pill("send", "Send", "session.send", "send"))
         }

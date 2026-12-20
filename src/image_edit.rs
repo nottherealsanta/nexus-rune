@@ -382,7 +382,6 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .open(true)
         .width(ROOM_W + 32.0)
         .fit()
-        .click_outside(false)
         .on_close(close)
         .child(body)
         .footer(footer)
