@@ -86,7 +86,9 @@ fn answer(mut stream: TcpStream, log: Log) {
     let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
     let path_only = path.split('?').next().unwrap_or(&path).to_owned();
     let body = body_of(&request);
-    let logged = if body.is_empty() { format!("{method} {path_only}") } else { format!("{method} {path_only} {body}") };
+    let logged = if path_only.starts_with("/api/skill/") && path_only.ends_with("/reveal") {
+        format!("{method} {path}")
+    } else if body.is_empty() { format!("{method} {path_only}") } else { format!("{method} {path_only} {body}") };
     log.lock().unwrap().push(logged.clone());
     if path_only == "/api/event" {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"stream-skills\"}\n\n");
@@ -124,6 +126,7 @@ fn answer(mut stream: TcpStream, log: Log) {
         ("GET", "/api/mcp/git") => serde_json::to_string(&json!({"server":"git","state":"connected","transport":"http","url":"https://mcp.example.com/git","tools":3})).unwrap(),
         ("GET", "/api/mcp/bad") => serde_json::to_string(&json!({"server":"bad","state":"failed","error":"no such command"})).unwrap(),
         ("GET", "/api/mcp") | ("GET", "/api/project/p1/mcp") => r#"{"servers":[]}"#.into(),
+        ("POST", "/api/skill/pdf/reveal") => r#"{"path":"/tmp/skills-smoke/pdf/SKILL.md"}"#.into(),
         ("POST", "/api/skill/preview") => {
             let v: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
             match v["source"].as_str().unwrap_or_default() {
@@ -222,6 +225,15 @@ fn skills_opens_the_entry_list_with_state_and_loads_the_skill_body() {
     assert!(r.log.iter().any(|l| l == "GET /api/skill/pdf"), "the opened skill is loaded: {:?}", r.log);
     let full = r.texts().join("\n");
     assert!(full.contains("Make PDFs") && (full.contains("SKILL.md") || full.contains("Use the printer")), "skill body missing: {:?}", r.texts());
+}
+
+#[test]
+fn skills_open_location_reveals_the_selected_skill() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.4,"type":"type","text":"/skills"},{"t":1.9,"type":"key","name":"Enter"},{"t":2.5,"type":"tap","key":"entry-pdf"},{"t":3.1,"type":"tap","key":"open-location"}]"#;
+    let r = run_client("skills-open-location", Some("s1"), Some(script), "3.8");
+    let button = value_with_key(&r, "open-location").expect("Open location button");
+    assert_eq!(button["label"].as_str(), Some("Open location"));
+    assert!(r.log.iter().any(|l| l == "POST /api/skill/pdf/reveal?project=p1"), "reveal request missing: {:?}", r.log);
 }
 
 #[test]

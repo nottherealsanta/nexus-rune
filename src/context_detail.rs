@@ -121,7 +121,29 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer: &mut Ve
     }
     let mut right = col().key("context-selected-detail").w_full().gap(10.0);
     if let Some(e) = list.get(selected) {
-        right = right.child(text(e.name.clone()).font(TextStyle::new(18.0, 600.0).lh(24.0)).color(t.text).key("context-selected-name"));
+        let mut header = row().w_full().justify_between().gap(8.0).center_y()
+            .child(text(e.name.clone()).font(TextStyle::new(18.0, 600.0).lh(24.0)).color(t.text).key("context-selected-name"));
+        let local_open = !cfg!(target_arch = "wasm32") && !(s.is_phone() && crate::phone::desktop_only("files.open_location"));
+        if local_open {
+            if let Some(entry_list::EntryLoad::Skill { name, project, .. }) = &e.load {
+                let (name, project) = (name.clone(), project.clone());
+                let open = el().key("open-location").h(24.0).px(8.0).radius(3.0).center().shrink().fill(t.raised).hover_fill(t.hover)
+                    .role("button").label("Open location")
+                    .child(text("Open location").font(META).color(t.info))
+                    .on_press(move |s: &mut State| {
+                        let path = format!("/api/skill/{}/reveal?project={}", crate::panes::encode(&name), crate::panes::encode(&project));
+                        let shown = name.clone();
+                        crate::net::send(&s.handle, "POST", path, None, move |s: &mut State, r, _| {
+                            match r {
+                                Ok(_) => s.notice = Some(format!("Showed {shown} in the file manager")),
+                                Err(e) => s.notice = Some(format!("Could not open the file manager: {e}")),
+                            }
+                        });
+                    });
+                header = header.child(open);
+            }
+        }
+        right = right.child(header);
         if !e.meta.is_empty() { right = right.child(text(e.meta.join(" · ")).font(BASE).color(t.muted).wrap()); }
         let id = format!("{SCOPE}:{}", e.key);
         let details = entry_list::detail(e, s.entry_ui.loaded.get(&id), s.entry_ui.loading.contains(&id));
