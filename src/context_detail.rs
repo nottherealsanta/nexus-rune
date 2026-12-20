@@ -152,7 +152,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer: &mut Ve
             None => right = right.child(text("Loading…").font(BASE).color(t.muted)),
             Some(Err(error)) => right = right.child(text(format!("Could not load this: {error}")).font(BASE).color(t.warning).wrap()),
             Some(Ok(body)) if body.is_empty() => right = right.child(text("Loading…").font(BASE).color(t.muted)),
-            Some(Ok(body)) if e.markdown => right = right.child(Markdown::new(body).style(crate::theme::prose(s.resolved_dark.get()).clone()).selectable(true).wrap_code(true).build(k).w_full()),
+            Some(Ok(body)) if e.markdown => right = right.child(Markdown::new(body).style(crate::theme::prose(s.resolved_dark.get()).clone()).selectable(true).wrap_code(true).wrap_anywhere(true).build(k).w_full()),
             Some(Ok(body)) => right = right.child(text(body).key("context-selected-body").font(MONO).color(t.secondary).wrap().selectable(true)),
         }
     } else { right = right.child(text("No entries found.").font(BASE).color(t.muted)); }

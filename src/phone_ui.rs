@@ -636,6 +636,7 @@ fn phone_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictu
         .selectable(true)
         .scroll_wide(true)
         .wrap_code(true)
+        .wrap_anywhere(true)
         .streaming(live)
         .images(move |src| pictures.get(src).cloned())
         .on_link_tx(|s: &mut State, url, tx: &mut Tx| crate::markdown_links::open_link(s, tx, url))

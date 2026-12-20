@@ -2395,6 +2395,7 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
         .style(prose(dark).clone())
         .selectable(true)
         .wrap_code(true)
+        .wrap_anywhere(true)
         .streaming(live)
         .images(move |src| pictures.get(src).cloned())
         .on_link_tx(|s: &mut State, url, tx: &mut Tx| crate::markdown_links::open_link(s, tx, url))
@@ -3899,7 +3900,7 @@ fn text_detail_dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer:
     // Pasted text reads like the message it came from; other details may be code or JSON, so they stay mono.
     let pasted = cd.title == "Pasted text";
     let body = if cd.markdown {
-        crate::theme::flat_diagrams(rune_kit::Markdown::new(cd.detail.clone()), s.resolved_dark.get()).style(crate::theme::prose(s.resolved_dark.get()).clone()).selectable(true).wrap_code(true).build(k).w_full().key("context-detail-markdown")
+        crate::theme::flat_diagrams(rune_kit::Markdown::new(cd.detail.clone()), s.resolved_dark.get()).style(crate::theme::prose(s.resolved_dark.get()).clone()).selectable(true).wrap_code(true).wrap_anywhere(true).build(k).w_full().key("context-detail-markdown")
     } else if pasted {
         text(cd.detail.clone()).font(PROSE).color(t.text).wrap().selectable(true).max_w(1400.0).key("context-detail-text")
     } else {

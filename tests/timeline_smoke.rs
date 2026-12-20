@@ -13,6 +13,9 @@ const LONG_SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"A deliberate
 const CHILD: &str = r#"{"id":"c1","project_id":"p1","parent_id":"s1","title":"Inspect parser","agent":"build","model":"copilot/gpt-6-luna","effort":"high","status":"idle","revision":1,"created":10.0,"updated":15.2,"archived":false}"#;
 const FORK: &str = r#"{"id":"f1","project_id":"p1","parent_id":"s1","parent_call_id":"call_fork","title":"Fork check","agent":"fork","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":20.0,"updated":22.0,"archived":false}"#;
 
+const LONG_INLINE: &str = "src/{alerts,ask_ui,browser_comment,browser_comment_bar,browser_pane,commands,compose,composer_usage,diagram_view,…}";
+const LONG_URL: &str = "https://example.com/releases/2026/12/20/a-very-long-url-without-any-natural-break-opportunity-0123456789abcdefghijklmnopqrstuvwxyz";
+
 const FORKED: &str = r#"{"id":"fk1","project_id":"p1","title":"Timeline parity","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":30.0,"updated":30.0,"archived":false}"#;
 
 // 1x1 PNG in base64
@@ -118,6 +121,21 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
                 }}]}
             ], "messages_more":false, "turns":[], "starting":null
         }).to_string()),
+        ("inline-code", "/api/session/s1/open") => {
+            let long_path = format!("src/{}", "module".repeat(25));
+            let long_ident = "x".repeat(200);
+            let body = format!(
+                "A long URL: `{LONG_URL}`\n\nA long path: `{long_path}`\n\nA 200-char identifier: `{long_ident}`.\n\nHere is the span `{LONG_INLINE}` in a sentence."
+            );
+            Some(serde_json::json!({
+                "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+                "messages": [
+                    {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "parts": [{"type": "text", "text": "Show the long inline code"}]},
+                    {"id": "a1", "seq": 2, "role": "assistant", "created": 2.0, "parts": [{"type": "text", "text": body}]}
+                ],
+                "messages_more": false, "turns": [], "starting": null
+            }).to_string())
+        }
         ("child-icons" | "child-icons-light", "/api/session/s1/open") => Some(serde_json::json!({
             "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
             "messages": [
@@ -619,5 +637,29 @@ fn fork_control_sits_beside_copy_asks_first_and_opens_the_draft() {
         assert!(r.keyed("timeline-content:fk1"), "the new session is open: {:?}", r.log);
         assert!(r.texts().iter().any(|t| t.contains("Rewrite [Pasted ~4 tokens]")), "draft text is in the composer");
         assert!(r.keyed("thumb-restored-0"), "the image attachment chip is in the composer");
+    }
+}
+
+#[test]
+fn long_inline_code_wraps_inside_the_column_at_both_widths() {
+    let long_path = format!("src/{}", "module".repeat(25));
+    let long_ident = "x".repeat(200);
+    let mut runs = Vec::new();
+    for (size, width, tag) in [("1440x900", 1440.0, "1440"), ("700x900", 700.0, "700")] {
+        let snap = snap_dir().join(format!("inline-code-wrap-{tag}.png"));
+        let r = run_client(&format!("inline-code-{tag}"), "inline-code", size, None, "2.0", Some(&snap));
+        runs.push((tag, width, r));
+    }
+    for (tag, width, r) in runs {
+        for token in [LONG_INLINE, LONG_URL, long_path.as_str(), long_ident.as_str()] {
+            let el = r.elements.iter().find(|e| e["text"].as_str().is_some_and(|t| t.contains(token)))
+                .unwrap_or_else(|| panic!("{tag}: missing long inline code {token:?}: {:?}", r.texts()));
+            let rect = el["rect"].as_array().expect("rect");
+            let size = el["textSize"].as_array().expect("textSize");
+            let (rect_w, text_w, text_h) = (rect[2].as_f64().unwrap(), size[0].as_f64().unwrap(), size[1].as_f64().unwrap());
+            assert!(text_w <= rect_w + 1.0, "{tag}: inline code overflows the {rect_w}px column at {width}px wide: text width {text_w}");
+            assert!(text_h > 24.0, "{tag}: inline code did not wrap onto multiple lines: height {text_h}");
+        }
+        assert!(r.texts().iter().any(|t| t.contains(LONG_INLINE)), "{tag}: the inline code text changed: {:?}", r.texts());
     }
 }

@@ -308,7 +308,7 @@ pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
 }
 
 fn prose(s: &State, md: String, k: &Kit) -> El {
-    Markdown::new(md).style(crate::theme::prose(s.dark.unwrap_or(true)).clone()).selectable(true).wrap_code(true).build(k).w_full()
+    Markdown::new(md).style(crate::theme::prose(s.dark.unwrap_or(true)).clone()).selectable(true).wrap_code(true).wrap_anywhere(true).build(k).w_full()
 }
 
 /// Draw the side-question modal while one is open.

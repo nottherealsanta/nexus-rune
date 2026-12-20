@@ -264,7 +264,7 @@ pub fn view(s: &State, entries: &[Entry], scope: &str, switches: bool, read_only
                 Some(Err(error)) => details = details.child(text(format!("Could not load this: {error}")).font(BASE).color(t.warning).wrap()),
                 Some(Ok(text_body)) if text_body.is_empty() => details = details.child(text("Loading…").font(META).color(t.muted)),
                 Some(Ok(text_body)) if e.markdown && k.is_some() => {
-                    details = details.child(crate::theme::flat_diagrams(Markdown::new(text_body), s.resolved_dark.get()).style(crate::theme::prose(s.resolved_dark.get()).clone()).selectable(true).wrap_code(true).build(k.expect("checked")).w_full());
+                    details = details.child(crate::theme::flat_diagrams(Markdown::new(text_body), s.resolved_dark.get()).style(crate::theme::prose(s.resolved_dark.get()).clone()).selectable(true).wrap_code(true).wrap_anywhere(true).build(k.expect("checked")).w_full());
                 }
                 Some(Ok(text_body)) => details = details.child(text(text_body).font(MONO).color(t.secondary).wrap().selectable(true)),
             }
