@@ -4439,7 +4439,7 @@ fn providers_page_shows_the_model_catalog_and_refreshes_it() {
     assert!(r.keyed("model-catalog-source") && r.keyed("setting-model-refresh"), "{:?}", r.texts());
     assert!(r.keyed("copilot"), "the provider row is missing: {:?}", r.texts());
     assert!(r.texts().contains(&"Model catalog") && r.texts().contains(&"models.dev"), "{:?}", r.texts());
-    assert!(r.texts().iter().any(|x| x.contains("using $GITHUB_TOKEN · 1 model")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.contains("Using $GITHUB_TOKEN · 1 model")), "{:?}", r.texts());
     let calls = r.log.iter().filter(|l| l.starts_with("GET /api/model")).count();
     assert!(calls >= 2, "the refresh did not read /api/model again: {:?}", r.log);
 }
@@ -4572,7 +4572,7 @@ fn provider_rows_show_environment_keys_and_other_connection_details() {
     let r = run_client("settings-provider-status", "1440x900", Some("s1"), Some(script), "3.4");
     assert!(r.keyed("provider-connect"), "the connect provider entry is missing");
     assert!(r.keyed("provider-pick-local"), "the picker does not list the unconnected provider");
-    for expected in ["using $GITHUB_TOKEN · 1 model", "not connected · API key · unverified"] {
+    for expected in ["Using $GITHUB_TOKEN · 1 model", "Not connected · API key · Unverified"] {
         assert!(r.texts().iter().any(|t| *t == expected), "missing {expected:?}: {:?}", r.texts());
     }
 }

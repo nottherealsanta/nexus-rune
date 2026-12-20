@@ -338,7 +338,7 @@ fn mcp_page(s: &State, _k: &Kit, t: &Tokens) -> El {
                 .role("button").label(format!("{name} · {state}")).hover_fill(t.hover)
                 .child(status_dot(Some(tone), 7.0))
                 .child(text(name.to_owned()).font(BASE_MED).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
-                .child(text(state.to_owned()).font(META).color(t.muted))
+                .child(text(display_option(state)).font(META).color(t.muted))
                 .child(icon(&crate::icons::CHEVRON_RIGHT, 14.0).color(t.faint))
                 .on_press(move |s: &mut State| {
                     s.settings_data.insert("mcp_ui", json!({"action":"detail", "scope":row_scope, "name":name_owned}));
@@ -363,7 +363,7 @@ fn mcp_detail(s: &State, server: &Value, scope: &str, k: &Kit, t: &Tokens) -> El
             let state = server["state"].as_str().unwrap_or("unknown");
             let enabled = server["enabled"] != false;
             let mut card = col().w_full().gap(6.0)
-                .child(text(format!("{state} · {}", if scope == "global" { "every project" } else { "this project" })).font(BASE_MED).color(t.text));
+                .child(text(format!("{} · {}", display_option(state), if scope == "global" { "every project" } else { "this project" })).font(BASE_MED).color(t.text));
             if let Some(url) = server["url"].as_str() { card = card.child(text(url.to_owned()).font(META).color(t.muted).wrap()); }
             if let Some(error) = server["error"].as_str() { card = card.child(text(error.to_owned()).font(META).color(t.muted).wrap()); }
             let toggle = base.clone();
@@ -566,11 +566,11 @@ fn provider_status(s: &State, p: &Value) -> String {
     let connected = p["connected"].as_bool().unwrap_or(false);
     let has_key = p["methods"].as_array().is_some_and(|m| m.iter().any(|v| v.as_str() == Some("api_key")));
     let mut parts = vec![if !connected {
-        "not connected".to_owned()
+        "Not connected".to_owned()
     } else if p["key_source"].as_str() == Some("env") {
-        format!("using ${}", p["key_env"].as_str().unwrap_or("KEY"))
+        format!("Using ${}", p["key_env"].as_str().unwrap_or("KEY"))
     } else {
-        "connected".to_owned()
+        "Connected".to_owned()
     }];
     if connected {
         let prefix = format!("{id}/");
@@ -579,7 +579,7 @@ fn provider_status(s: &State, p: &Value) -> String {
     } else if has_key {
         parts.push("API key".to_owned());
     }
-    if p["verified"].as_bool() == Some(false) { parts.push("unverified".to_owned()); }
+    if p["verified"].as_bool() == Some(false) { parts.push("Unverified".to_owned()); }
     parts.join(" · ")
 }
 
@@ -587,8 +587,8 @@ fn provider_status(s: &State, p: &Value) -> String {
 fn provider_row_status(s: &State, p: &Value) -> String {
     let id = p["id"].as_str().unwrap_or_default();
     match s.provider_logins.get(id).and_then(|v| v["status"].as_str()) {
-        Some("pending") => "sign-in pending · open".to_owned(),
-        Some("failed") => "sign-in failed · open".to_owned(),
+        Some("pending") => "Sign-in pending · open".to_owned(),
+        Some("failed") => "Sign-in failed · open".to_owned(),
         _ => provider_status(s, p),
     }
 }
@@ -781,8 +781,8 @@ fn change_builtin_agent(s: &mut State, name: &str, action: &str) {
 }
 
 fn section_head(title: &str, note: Option<&str>, t: &Tokens) -> El {
-    let mut c = col().w_full().gap(3.0).child(text(title.to_owned()).font(META).color(t.muted));
-    if let Some(note) = note { c = c.child(text(note.to_owned()).font(META).color(t.faint).wrap()); }
+    let mut c = col().w_full().gap(4.0).child(text(title.to_owned()).font(SECTION_TITLE).color(t.text));
+    if let Some(note) = note { c = c.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
     c
 }
 
@@ -870,7 +870,7 @@ fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
                     default.strip_prefix("Agent default: ").map(|v| format!("Default ({v})")).unwrap_or_else(|| "Default".into())
                 });
                 let key_n = n.clone(); let key_m = m.clone();
-                let field = row().key(format!("agent-effort-{name}-{model}")).w(120.0).h(30.0).px(8.0).gap(6.0).center_y()
+                let field = row().key(format!("agent-effort-{name}-{model}")).w(120.0).h(28.0).px(8.0).gap(6.0).center_y()
                     .radius(8.0).fill(t.panel).border(1.0, t.border).hover_fill(t.raised)
                     .role("combobox").label("Effort").focusable(true)
                     .child(text(value).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
@@ -1287,15 +1287,15 @@ fn info(s: &State, id: &str) -> String {
     let d = |k: &str| s.settings_data.get(k);
     match id {
         "tools.search_status" => d("services").and_then(|v| v["services"].as_array()?.iter().find(|x| x["id"] == "search").cloned())
-            .map(|x| format!("{}{}", x["state"].as_str().unwrap_or("unknown"), x["detail"].as_str().map(|d| format!(" · {d}")).unwrap_or_default()))
+            .map(|x| format!("{}{}", display_option(x["state"].as_str().unwrap_or("unknown")), x["detail"].as_str().map(|d| format!(" · {d}")).unwrap_or_default()))
             .unwrap_or_else(|| "reading…".into()),
         "dictation.stt_model" | "dictation.tts_model" => {
             let k = if id.ends_with("stt_model") { "stt" } else { "tts" };
-            d("voice").map(|v| format!("{} · {} · {}", v[k]["repo"].as_str().unwrap_or("?"), v[k]["state"].as_str().unwrap_or("?"),
+            d("voice").map(|v| format!("{} · {} · {}", v[k]["repo"].as_str().unwrap_or("?"), display_option(v[k]["state"].as_str().unwrap_or("?")),
                 crate::fmt::count(v[k]["size"].as_u64().unwrap_or(0)) + "B")).unwrap_or_else(|| "reading…".into())
         }
         "browser.chromium" => d("browser").map(|v| browser_chromium_line(&v["install"])).unwrap_or_else(|| "reading…".into()),
-        "browser.status" => d("browser").map(|v| if v["ok"] == true { "ready".to_owned() } else { format!("not ready · {}", v["problems"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" · ")) }).unwrap_or_else(|| "reading…".into()),
+        "browser.status" => d("browser").map(|v| if v["ok"] == true { "Ready".to_owned() } else { format!("Not ready · {}", v["problems"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" · ")) }).unwrap_or_else(|| "reading…".into()),
         "about.versions" => {
             let core = d("info").and_then(|v| v["version"].as_str().map(str::to_owned)).unwrap_or_else(|| "?".into());
             let api = d("info").and_then(|v| v.get("api_version")).filter(|v| !v.is_null())
@@ -1415,7 +1415,7 @@ fn picker(s: &State, id: &str, label: &str, options: &[String], default: Option<
     let choose_pairs = pairs.clone();
     let _ = t;
     Select::new(id, &displays).label(label.to_owned()).current(current_display.as_deref()).open(open)
-        .appearance(SelectAppearance::Field).width(220.0).menu_width(220.0)
+        .appearance(SelectAppearance::Field).width(200.0).menu_width(200.0)
         .on_toggle(move |s: &mut State| s.settings_select = Some(toggle_id.clone()))
         .on_close(|s: &mut State| s.settings_select = None)
         .on_choose(move |s: &mut State, value: &str, _: &mut Tx| {
@@ -1646,7 +1646,7 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                 let id = p["id"].as_str().unwrap_or_default().to_owned();
                 let status = provider_row_status(s, &p);
                 group = group.child(divider(t));
-                group = group.child(row().key(id.clone()).w_full().min_h(60.0).px(16.0).py(10.0).gap(12.0).center_y().role("button").label(format!("{} connection", p["label"].as_str().unwrap_or_default()))
+                group = group.child(row().key(id.clone()).w_full().min_h(52.0).px(16.0).py(12.0).gap(12.0).center_y().role("button").label(format!("{} connection", p["label"].as_str().unwrap_or_default()))
                     .hover_fill(t.hover)
                     .child(status_dot(Some(t.success), 8.0))
                     .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
@@ -1685,7 +1685,7 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     let customized = a["customized"] == true;
                     let builtin = a["builtin"] == true;
                     let n = name.to_owned();
-                    c = c.child(row().key(format!("agent-row-{name}")).w_full().min_h(56.0).px(16.0).py(10.0).gap(12.0).center_y().role("button")
+                    c = c.child(row().key(format!("agent-row-{name}")).w_full().min_h(52.0).px(16.0).py(12.0).gap(12.0).center_y().role("button")
                         .hover_fill(t.hover)
                         .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
                             .child(text(name.to_owned()).font(BASE_MED).color(t.text))
@@ -1929,9 +1929,8 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                 pane = pane.child(page(s, &current_id, k, t).key("page"));
             }
             if current_id == "agents" {
-                pane = pane.child(col().w_full().gap(8.0)
-                    .child(text("Defaults").font(META).color(t.muted).px(4.0).pt(8.0))
-                    .child(text("Defaults for new sessions.").font(META).color(t.faint).px(4.0)));
+                pane = pane.child(col().w_full().gap(8.0).pt(8.0)
+                    .child(section_head("Defaults", Some("Defaults for new sessions."), t)));
             }
             let rows: Vec<&Value> = sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_available(r)).collect();
             let mut card = group(t);
@@ -1944,7 +1943,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                         card = group(t).key(format!("settings-group-{id}"));
                         first = true;
                     }
-                    pane = pane.child(text(heading.to_owned()).font(SECTION_TITLE).color(t.text).pt(24.0));
+                    pane = pane.child(section_head(heading, None, t).pt(24.0));
                 }
                 let ok = wired(id);
                 let note = r["note"].as_str().map(|n| if ok { n.to_owned() } else { format!("{n}\nNot editable in the Rune client yet.") });
@@ -1964,9 +1963,8 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
             if !rows.is_empty() || current_id == "about" { pane = pane.child(card); }
             if current_id == "agents" {
                 pane = pane
-                    .child(col().w_full().gap(8.0).pt(12.0)
-                        .child(text("Agents").font(META).color(t.muted))
-                        .child(text("Models, fallbacks and definitions for each agent.").font(META).color(t.faint).wrap()))
+                    .child(col().w_full().gap(8.0).pt(16.0)
+                        .child(section_head("Agents", Some("Models, fallbacks and definitions for each agent."), t)))
                     .child(group(t).key("agents-card").child(page(s, "agents", k, t).key("page")));
             }
         }
