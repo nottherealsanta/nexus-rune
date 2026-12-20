@@ -85,7 +85,7 @@ pub enum Row<'a> {
     Thought(Thought<'a>),
     Activity { key: String, items: Vec<Item<'a>>, running: bool, waiting: bool, live: bool, summary: String, diff: Option<(usize, usize)>, denied: usize },
     /// A sub agent the turn started or messaged (`session`, `message_session`).
-    Child { key: String, child: Option<String>, agent: String, title: String, state: ChildState, background: bool, stale: bool, meta: String, outcome: String },
+    Child { key: String, child: Option<String>, agent: String, title: String, state: ChildState, background: bool, stale: bool, provider: Option<String>, meta: String, outcome: String },
     /// A continued session's first user message: the handoff summary it starts from.
     Handoff { key: &'a str, from: String, summary: String, time: String, origin: Option<String>, omitted: Option<String> },
     /// A diagnostic: a turn's error, a recovery, a live provider error.
@@ -699,9 +699,10 @@ fn child_row<'a>(
         child.map(|c| c.agent.clone()).or_else(|| a["agent"].as_str().map(str::to_owned)).unwrap_or_else(|| "child".into())
     };
     let mut meta = Vec::new();
-    if follow { meta.push("message".to_owned()); }
+    let mut provider = None;
     if let Some(c) = child {
         if !c.model.is_empty() && c.model != "default" {
+            provider = c.model.split('/').next().filter(|p| !p.is_empty()).map(str::to_owned);
             let mut m = model_name(&c.model);
             if !c.effort.is_empty() && c.effort != "none" && c.effort != "default" {
                 m = format!("{m}/{}", c.effort);
@@ -740,6 +741,7 @@ fn child_row<'a>(
         state,
         background: background && !follow,
         stale,
+        provider,
         meta: meta.join(" · "),
         outcome,
     }
@@ -1261,14 +1263,15 @@ mod subagent_tests {
         let name = |r: &str| r.rsplit('/').next().unwrap_or(r).to_owned();
         let rows = build(&m, v, &name, &HashSet::new(), "24h");
         let children: Vec<_> = rows.iter().filter_map(|r| match r {
-            Row::Child { key, meta, .. } => Some((key.as_str(), meta.as_str())),
+            Row::Child { key, meta, provider, .. } => Some((key.as_str(), meta.as_str(), provider.as_deref())),
             _ => None,
         }).collect();
         assert_eq!(children, [
-            ("child:call_start", "gpt-6.1-terra"),
-            ("child:call_msg1", "message · gpt-6.1-terra"),
-            ("child:call_msg2", "message · gpt-6.1-terra · 30s"),
+            ("child:call_start", "gpt-6.1-terra", Some("codex")),
+            ("child:call_msg1", "gpt-6.1-terra", Some("codex")),
+            ("child:call_msg2", "gpt-6.1-terra · 30s", Some("codex")),
         ]);
+        assert!(children.iter().all(|(_, meta, _)| !meta.contains("message")), "follow-up meta must not say message: {children:?}");
     }
 
     #[test]

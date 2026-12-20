@@ -1889,7 +1889,7 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
         }
         Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
         Row::Activity { key, items, running, waiting, summary, diff, denied, .. } => activity(s, key, items, *running, *waiting, summary, *diff, *denied, window_w, k, t),
-        Row::Child { key, child, agent, title, state, background, stale, meta, outcome } => {
+        Row::Child { key, child, agent, title, state, background, stale, provider, meta, outcome } => {
             // TUI/NSH two-line child card:
             // line 1: glyph (18px) + agent (capitalised, agent colour) + title (secondary) + optional Background pill
             // line 2 (indented 18px): meta (model[/effort] · duration)
@@ -1915,7 +1915,11 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
             }
             let mut inner = col().w_full().gap(2.0).child(line1);
             if !meta.is_empty() {
-                inner = inner.child(el().pl(20.0).child(text(meta.clone()).font(BASE).color(t.muted).truncate()));
+                let mut meta_line = row().gap(4.0).center_y();
+                if let Some(provider) = provider {
+                    meta_line = meta_line.child(icon(crate::icons::provider_mark(provider), 12.0).color(t.muted));
+                }
+                inner = inner.child(el().pl(20.0).child(meta_line.child(text(meta.clone()).font(BASE).color(t.muted).truncate())));
             }
             if !outcome.is_empty() {
                 let outcome_color = if *state == rows::ChildState::Failed { t.error } else { t.muted };
