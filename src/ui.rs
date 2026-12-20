@@ -3015,7 +3015,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(completion_overlay(p, "picker", 10.0, reduced)); }
     if let Some(p) = crate::compose::mention_view(s, t) { anchor = anchor.child(completion_overlay(p, "mention-card", 10.0, true)); }
     if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(completion_overlay(p, "slash", 10.0, true)); }
-    let card = composer(s, id.as_deref(), t, dark).key("composer-card").paint_order(1);
+    let card = composer_in(s, id.as_deref(), t, dark, Some((k, layer))).key("composer-card").paint_order(1);
     let panel = crate::composer_usage::quick(s, id.as_deref(), t);
     let card = Popover::new("context-meter")
         .trigger(card).open(s.context_popover && s.context_popover_session == id).placement(Placement::TopEnd)
@@ -3182,7 +3182,12 @@ fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> 
     crate::ask_ui::card(s, q, viewed, k, t, &look)
 }
 
+#[cfg(test)]
 fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
+    composer_in(s, id, t, dark, None)
+}
+
+fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Option<(&Kit, &mut Vec<El>)>) -> El {
     let m = &s.model;
     let ses = id.and_then(|id| m.sessions.get(id));
     let busy = id.is_some_and(|id| m.busy(id));
@@ -3361,9 +3366,13 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     }
     // Equal grown sides: the path stays left, the timer right, and the resource chips sit on the row's
     // horizontal middle instead of huddling against the timer.
+    let indicators = match overlay {
+        Some((k, layer)) => crate::resources_ui::indicators_with(s, k, t, layer),
+        None => crate::resources_ui::indicators(s, t),
+    };
     let line = row().w_full().h(22.0).pl(content_inset).pr(21.0).center_y()
         .child(place_row)
-        .child(crate::resources_ui::indicators(s, t))
+        .child(indicators)
         .child(status);
     let mut out = col().w_full();
     if id.is_none() { if let Some(strip) = crate::schedule::strip(s, &composer_kit(dark), t) { out = out.child(strip); } }

@@ -70,6 +70,8 @@ pub struct Resources {
     pub error: Option<String>,
     /// The list is open, which section it shows, and the selected entry across kernels, jobs and tabs.
     pub open: bool,
+    /// Opened from a location-line chip: anchored above the chip instead of as the centred dialog.
+    pub anchored: bool,
     pub kind: Kind,
     pub selected: usize,
     pub expanded: Option<usize>,
@@ -252,9 +254,23 @@ fn clamp(s: &mut State) {
     if s.resources.expanded.is_some_and(|i| i >= n) { s.resources.expanded = None; }
 }
 
-/// Open the list at one section (`session.resources` uses `All`).
+/// Open the centred dialog at one section (`session.resources` uses `All`).
 pub fn open(s: &mut State, kind: Kind) {
     s.resources.open = true;
+    s.resources.anchored = false;
+    s.resources.kind = kind;
+    s.resources.selected = 0;
+    s.resources.expanded = None;
+    s.resources.error = None;
+    load(s);
+}
+
+/// A location-line chip: open the anchored popover for its section, or close it when that
+/// chip's popover is already open.
+pub fn toggle_chip(s: &mut State, kind: Kind) {
+    if s.resources.open && s.resources.anchored && s.resources.kind == kind { close(s); return; }
+    s.resources.open = true;
+    s.resources.anchored = true;
     s.resources.kind = kind;
     s.resources.selected = 0;
     s.resources.expanded = None;
@@ -264,6 +280,7 @@ pub fn open(s: &mut State, kind: Kind) {
 
 pub fn close(s: &mut State) {
     s.resources.open = false;
+    s.resources.anchored = false;
     s.resources.expanded = None;
 }
 

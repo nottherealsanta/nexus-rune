@@ -4135,11 +4135,37 @@ fn closing_a_file_with_unsaved_text_asks_first() {
 #[test]
 fn the_location_line_counts_open_the_tree_s_resources() {
     let r = run_client("resource-kernels", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-resources"}]"#), "3.5");
-    assert!(r.keyed("resources-list"), "the resources modal is not open");
+    assert!(r.keyed("resources-popover"), "the kernel popover is not open");
+    assert!(r.keyed("resources-list"), "the resources list is not open");
     assert!(r.keyed("resource-kernel-k1"), "the view's kernel is listed");
-    assert!(r.texts().iter().any(|x| x.starts_with("Kernels (1)")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.starts_with("Kernels · 1")), "{:?}", r.texts());
     assert!(!r.keyed("resource-kernel-k9"), "another tree's kernel leaked");
     assert!(!r.keyed("resource-tab-tab1"), "only the kernels section opened");
+    assert!(!r.keyed("resources-dialog"), "the centred dialog should not open for a chip");
+}
+
+#[test]
+fn the_chip_popover_is_anchored_above_the_chip_and_toggles_closed() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"location-background-shell"},{"t":2.8,"type":"tap","key":"location-background-shell"}]"#;
+    let r = run_client("resource-chip-toggle", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-background-shell"}]"#), "3.5");
+    let pop = rect(&r, "resources-popover");
+    let chip = rect(&r, "location-background-shell");
+    assert!(pop[1] + pop[3] <= chip[1] + 0.5, "the popover is not above the chip: popover {pop:?}, chip {chip:?}");
+    assert!(pop[0] < chip[0] + chip[2] && chip[0] < pop[0] + pop[2], "the popover does not overlap the chip horizontally: {pop:?} vs {chip:?}");
+    assert!((pop[2] - 420.0).abs() < 1.0, "the popover is not 420 px wide: {pop:?}");
+    assert!((chip[1] - (pop[1] + pop[3]) - 8.0).abs() < 1.5, "the popover is not 8 px above the chip: {pop:?} vs {chip:?}");
+    let toggled = run_client("resource-chip-toggle-off", "1200x800", Some("s1"), Some(script), "3.6");
+    assert!(!toggled.keyed("resources-popover"), "the second chip click did not close the popover");
+    assert!(!toggled.keyed("resources-list"), "the resources dialog opened instead of closing");
+}
+
+#[test]
+fn the_resources_command_opens_the_centred_dialog() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/resources"},{"t":2.0,"type":"key","name":"Enter"}]"#;
+    let r = run_client("resource-command", "1200x800", Some("s1"), Some(script), "3.5");
+    assert!(r.keyed("resources-list"), "the resources dialog is not open");
+    assert!(!r.keyed("resources-popover"), "a chip popover opened for the command");
+    assert!(r.keyed("resources-kernels-head") && r.keyed("resources-shells-head") && r.keyed("resources-tabs-head"), "{:?}", r.texts());
 }
 
 #[test]
@@ -4161,7 +4187,8 @@ fn the_shell_count_lists_running_and_finished_shells_and_can_stop_one() {
     assert!(r.keyed("resource-job-j2"), "the kept shell is missing: {:?}", r.texts());
     assert!(!r.keyed("resource-job-j1"), "the stopped shell is still listed");
     assert!(!r.keyed("resource-job-j9"), "another tree's shell leaked");
-    assert!(r.texts().iter().any(|x| x.starts_with("Background shells (0 live, 1 kept)")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.starts_with("Shells · 1")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.starts_with("done ·")), "the kept shell's status is missing: {:?}", r.texts());
 }
 
 #[test]
@@ -4220,6 +4247,22 @@ fn the_activity_modal_snapshots_render_in_dark_and_light() {
     ] {
         let r = run_client(name, "1440x900", Some("s1"), Some(script), "3.5");
         let key = if name.contains("subagents") { "details-subagent-s2" } else { "resources-list" };
+        assert!(r.keyed(key), "{name}: {key} is not open");
+    }
+}
+
+#[test]
+fn the_resource_chip_popovers_snapshot_in_both_themes() {
+    let shells = r#"[{"t":2.0,"type":"tap","key":"location-background-shell"}]"#;
+    let browser = r#"[{"t":2.0,"type":"tap","key":"location-browser-tabs"},{"t":2.8,"type":"key","name":"Enter"}]"#;
+    let all = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/resources"},{"t":2.0,"type":"key","name":"Enter"}]"#;
+    for (name, script, key, at) in [
+        ("resource-popover-shells-dark", shells, "resources-popover", "3.5"),
+        ("resource-popover-shells-light", shells, "resources-popover", "3.5"),
+        ("resource-popover-browser-dark", browser, "resource-tab-preview-tab1", "6.5"),
+        ("resource-dialog-dark", all, "resources-shells-head", "3.5"),
+    ] {
+        let r = run_client(name, "1200x800", Some("s1"), Some(script), at);
         assert!(r.keyed(key), "{name}: {key} is not open");
     }
 }
