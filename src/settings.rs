@@ -15,12 +15,13 @@ use crate::theme::{Tokens, settings_kit};
 use crate::ui::{BASE, BASE_MED, META};
 
 /// A Settings page's heading: the section title, not a dialog title bar.
-const PAGE_TITLE: rune::TextStyle = rune::TextStyle::new(20.0, 500.0).lh(26.0);
+const PAGE_TITLE: rune::TextStyle = rune::TextStyle::new(24.0, 400.0).lh(32.0);
+const SECTION_TITLE: rune::TextStyle = rune::TextStyle::new(15.0, 500.0).lh(22.0);
 /// The content column: centred, with room for a label and its control beside it.
 const PAGE_W: f32 = 720.0;
 const RAIL_W: f32 = 272.0;
 const ROW_MIN_H: f32 = 52.0;
-const GROUP_RADIUS: f32 = 10.0;
+const GROUP_RADIUS: f32 = 12.0;
 const CONTROL_H: f32 = 32.0;
 /// The API version this client understands, shown in About (NSH reports its own the same way).
 const CLIENT_API: (u32, u32) = (1, 8);
@@ -1048,15 +1049,19 @@ fn wired(id: &str) -> bool {
         | "browser.user_browser" | "browser.user_browser_path" | "browser.user_browser_profile" | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove")
 }
 
-/// On/off as a real switch: compact, flat track, accent when on (the kit's switch).
+/// On/off as a compact, neutral switch.
 fn switch_control(s: &State, id: &str, label: &str, default: Option<bool>, k: &Kit) -> El {
     let on = current(s, id, &["off".into(), "on".into()])
         .or_else(|| default.map(on_off))
         .as_deref() == Some("on");
     let rid = id.to_owned();
+    let mut neutral = k.clone();
+    let t = crate::theme::tokens(s.resolved_dark.get());
+    neutral.c.bg_accent = t.text;
+    neutral.c.knob_on = t.canvas;
     Switch::new(on).flat().label(label).hide_label()
         .on_toggle(move |s: &mut State| set(s, &rid, if on { "off" } else { "on" }))
-        .build(k).key(format!("{id}-switch"))
+        .build(&neutral).key(format!("{id}-switch"))
 }
 
 /// Two or three options as one segmented field: a bordered panel with a raised selected segment.
@@ -1070,9 +1075,9 @@ fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
         let on = cur.as_deref() == Some(o.as_str());
         let (rid, val) = (id.to_owned(), o.clone());
         let label = display_option(o);
-        r = r.child(el().key(o.clone()).h(inner).px(metrics::SPACE_2).center().radius(6.0).role("radio").checked(on).label(label.clone())
+        r = r.child(el().key(o.clone()).h(inner).px(12.0).center().radius(6.0).role("radio").checked(on).label(label.clone())
             .fill(if on { t.raised } else { rune::Color::TRANSPARENT }).hover_fill(if on { t.raised } else { t.hover })
-            .child(text(label).font(if on { BASE_MED } else { BASE }).color(if on { t.text } else { t.muted }))
+            .child(text(label).font(if on { BASE_MED } else { BASE }).color(if on { t.text } else { t.secondary }))
             .on_press(move |s: &mut State| set(s, &rid, &val)));
     }
     r
@@ -1286,7 +1291,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
     let mut options: Vec<String> = r["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     match (id, kind) {
         ("mcp.max_listed_tools", _) => {
-            let Some(edit) = s.settings_text.get(id) else { return text("Reading…").font(BASE).color(t.muted) };
+            let Some(edit) = s.settings_text.get(id) else { return status_line("Reading…".into(), Some(t.muted), t) };
             row().gap(8.0).center_y()
                 .child(TextInput::new(edit).label("Tools listed by name (limit)").placeholder("1–1000").text_style(BASE).height(CONTROL_H)
                     .on_edit(|s: &mut State| s.settings_text.get_mut("mcp.max_listed_tools").expect("MCP limit initialized"))
@@ -1328,7 +1333,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
         }
         (_, "number") => stepper(s, id, t),
         (_, "text") if matches!(id, "context.title_models" | "dictation.wake_acknowledgements" | "manager.model" | "manager.duplex_url" | "browser.user_browser_path" | "browser.user_browser_profile") => {
-            let Some(edit) = s.settings_text.get(id) else { return text("Reading…").font(BASE).color(t.muted) };
+            let Some(edit) = s.settings_text.get(id) else { return status_line("Reading…".into(), Some(t.muted), t) };
             let edit_id = id.to_owned();
             let submit_id = edit_id.clone();
             let button_id = edit_id.clone();
@@ -1437,6 +1442,11 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     let mut c = col().w_full().gap(16.0);
     match id {
         "providers" => {
+            if matches!(s.connection_status(), Some(("offline", _))) && !s.settings_data.contains_key("provider") {
+                c = c.child(group(t).key("providers-offline").child(col().w_full().px(20.0).py(20.0).gap(6.0)
+                    .child(text("Core is offline").font(BASE_MED).color(t.text))
+                    .child(text("Core is offline: read-only").font(META).color(t.muted).wrap())));
+            }
             let source = if s.catalog_source.is_empty() { "models.dev".to_owned() } else { s.catalog_source.clone() };
             let mut group = self::group(t);
             group = group.child(row().key("model-catalog").w_full().min_h(52.0).px(16.0).py(8.0).gap(12.0).center_y()
@@ -1597,15 +1607,15 @@ fn settings_row(key: &str, title: String, note: Option<String>, right: El, wide:
             .child(label.grow(1.0).shrink().min_w(0.0))
             .child(right)
     } else {
-        row().key(key.to_owned()).w_full().min_h(ROW_MIN_H).px(16.0).py(6.0).gap(24.0).center_y()
+        row().key(key.to_owned()).w_full().min_h(ROW_MIN_H).px(16.0).py(14.0).gap(24.0).center_y()
             .child(label.grow(1.0).shrink().min_w(0.0))
             .child(col().shrink().min_w(0.0).items_end().child(right))
     }
 }
 
-/// One subtle group: a hairline border on the canvas, never a grey card on a grey rail.
+/// A subtly raised settings card with a hairline border.
 fn group(t: &Tokens) -> El {
-    col().key("settings-card").w_full().radius(GROUP_RADIUS).border(1.0, t.border).clip_rounded(GROUP_RADIUS)
+    col().key("settings-card").w_full().radius(GROUP_RADIUS).fill(t.settings_card).border(1.0, t.border).clip_rounded(GROUP_RADIUS)
 }
 
 fn divider(t: &Tokens) -> El {
@@ -1657,7 +1667,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
     let filtering = !query.is_empty() && !results.is_empty();
 
     let field = settings_kit(s.resolved_dark.get());
-    let mut rail = col().w(RAIL_W).h_full().py(14.0).px(12.0).gap(4.0).border_sides([0.0, 1.0, 0.0, 0.0], t.border);
+    let mut rail = col().w(RAIL_W).h_full().py(14.0).px(12.0).gap(4.0);
     rail = rail.child(el().key("settings-back").w_full().h(32.0).px(8.0).gap(8.0).center_y().radius(8.0)
         .role("button").label("Back to app").hover_fill(t.hover)
         .child(icon(&crate::icons::CHEVRON_LEFT, 16.0).color(t.muted))
@@ -1678,7 +1688,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
             any = true;
             let on = sid == current_id && query.is_empty();
             let id = sid.to_owned();
-            let r = row().key(sid.to_owned()).w_full().h(36.0).px(8.0).gap(10.0).center_y().radius(7.0)
+            let r = row().key(sid.to_owned()).w_full().h(32.0).px(8.0).gap(10.0).center_y().radius(7.0)
                 .role("tab").focusable(true).label(sec["label"].as_str().unwrap_or_default().to_owned())
                 .child(icon(section_icon(sid), 16.0).color(if on { t.text } else { t.muted }))
                 .child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(if on { BASE_MED } else { BASE })
@@ -1759,7 +1769,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                         card = group(t).key(format!("settings-group-{id}"));
                         first = true;
                     }
-                    pane = pane.child(text(heading.to_owned()).font(META).color(t.muted).px(4.0).pt(12.0));
+                    pane = pane.child(text(heading.to_owned()).font(SECTION_TITLE).color(t.text).pt(24.0));
                 }
                 let ok = wired(id);
                 let note = r["note"].as_str().map(|n| if ok { n.to_owned() } else { format!("{n}\nNot editable in the Rune client yet.") });
@@ -1797,8 +1807,10 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
 fn page_body(rail: El, pane: El, t: &Tokens) -> El {
     row().key("settings-body").w_full().grow(1.0).min_w(0.0).min_h(0.0)
         .child(rail.key("rail"))
-        .child(col().key("settings-pane").focusable(true).grow(1.0).min_w(0.0).h_full().items_center().scroll(ScrollSpec::default())
-            .child(pane).scroll_bar_styled(crate::theme::scroll_style(t)))
+        .child(col().grow(1.0).min_w(0.0).h_full().py(8.0).pr(8.0)
+            .child(col().key("settings-pane").focusable(true).grow(1.0).min_w(0.0).w_full().radius(12.0)
+                .fill(t.settings_panel).border(1.0, t.border).clip_rounded(12.0).items_center().scroll(ScrollSpec::default())
+                .child(pane).scroll_bar_styled(crate::theme::scroll_style(t))))
 }
 
 /// Settings as the window's page (not a dialog): the rail sits where the sessions sidebar does,
