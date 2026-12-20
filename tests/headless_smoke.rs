@@ -4512,15 +4512,15 @@ fn agent_effort_right_key_steps_the_focused_model() {
 
 #[test]
 fn agent_builtin_customize_calls_core() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":3.2,"type":"tap","key":"agent-customize-scout"}]"#;
-    let r = run_client("agents-builtin", "1440x900", Some("s1"), Some(script), "4.2");
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":2.9,"type":"tap","key":"agent-row-scout"},{"t":3.5,"type":"tap","key":"agent-customize-scout"}]"#;
+    let r = run_client("agents-builtin", "1440x900", Some("s1"), Some(script), "4.4");
     assert!(r.log.iter().any(|l| l == "POST /api/agent/scout/customize"), "{:?}", r.log);
 }
 
 #[test]
 fn agent_builtin_reset_calls_core() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":3.2,"type":"tap","key":"agent-reset-scout"}]"#;
-    let r = run_client("reset-builtin", "1440x900", Some("s1"), Some(script), "4.2");
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"agents"},{"t":2.9,"type":"tap","key":"agent-row-scout"},{"t":3.5,"type":"tap","key":"agent-reset-scout"}]"#;
+    let r = run_client("reset-builtin", "1440x900", Some("s1"), Some(script), "4.4");
     assert!(r.log.iter().any(|l| l == "POST /api/agent/scout/reset"), "{:?}", r.log);
 }
 
@@ -4556,7 +4556,7 @@ fn agent_detail_shows_connected_odds_and_skipped_models() {
     let script = r#"[{"t":1.2,"type":"tap","key":"Settings"},{"t":1.9,"type":"tap","key":"agents"},{"t":2.4,"type":"tap","key":"agent-row-scout"}]"#;
     let r = run_client("agents-odds", "1440x900", Some("s1"), Some(script), "4.0");
     assert!(r.texts().contains(&"100%"), "{:?}", r.texts());
-    assert!(r.texts().contains(&"Not connected"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"ghost") && r.texts().contains(&"model"), "{:?}", r.texts());
 }
 
 #[test]
