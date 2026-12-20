@@ -1994,12 +1994,12 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                 })))
                 .child(text(p["label"].as_str().unwrap_or(&id).to_owned()).font(PAGE_TITLE).color(t.text).key("title"))
                 .child(group(t).child(provider_detail(s, p, k, t)));
-            let pane = col().key("settings-content").w_full().max_w(PAGE_W).px(32.0).py(32.0).gap(12.0).child(detail);
+            let pane = col().key("settings-content").w_full().max_w(PAGE_W).px(32.0).pt(32.0).pb(48.0).gap(12.0).child(detail);
             return page_body(rail, pane, t);
         }
     }
 
-    let mut pane = col().key("settings-content").w_full().max_w(PAGE_W).px(32.0).py(32.0).gap(8.0);
+    let mut pane = col().key("settings-content").w_full().max_w(PAGE_W).px(32.0).pt(32.0).pb(48.0).gap(8.0);
 
     if !query.is_empty() {
         let subtitle = if results.is_empty() { "No settings match.".to_owned() }
