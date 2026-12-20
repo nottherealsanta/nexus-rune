@@ -185,7 +185,7 @@ pub(crate) fn apply_test_final(s: &mut State, text: &str, tx: &mut Tx) {
 
 /// Recording began at `anchor`: previews and the final transcript land there.
 pub fn dictation_started(s: &mut State, anchor: usize) {
-    s.asks.dictation_question = if !s.is_phone() { commands::current_question(s).map(|q| q.id) } else { None };
+    s.asks.dictation_question = commands::current_question(s).map(|q| q.id);
     let fx = &mut s.dictation_fx;
     fx.generation = fx.generation.wrapping_add(1);
     fx.anchor = Some(anchor.min(s.draft.text.len()));
@@ -761,7 +761,7 @@ fn text_without_image(text: &str, old: &[String], at: usize) -> String {
 }
 
 fn add_image(s: &mut State, _name: String, mime: &str, bytes: &[u8]) {
-    if !s.is_phone() && commands::question_locked(s) {
+    if commands::question_locked(s) {
         s.notice = Some("Images cannot be attached to a question answer. Your existing attachments will be restored afterward.".into());
         return;
     }
@@ -864,7 +864,7 @@ pub fn on_paste(s: &mut State, c: &ClipboardContent, _tx: &mut Tx) -> bool {
         s.notice = Some("The clipboard is empty".into());
         return true;
     }
-    if !s.is_phone() && commands::question_locked(s) {
+    if commands::question_locked(s) {
         if let Some(img) = c.image() {
             add_image(s, "pasted image.png".into(), "image/png", img.png());
             return true;
@@ -974,7 +974,7 @@ pub fn has_send_content(s: &State) -> bool {
 
 /// Whether the composer can send right now (connected to Core and not already sending).
 pub fn can_send(s: &State) -> bool {
-    if commands::question_locked(s) && !s.is_phone() {
+    if commands::question_locked(s) {
         return s.is_live() && (dictation_pending(s) || crate::ask::composer_ready(s))
             && !s.sending && s.send_after_dictation.is_none()
             && commands::current_question(s).is_some_and(|q| !s.answering.contains(&q.id));
@@ -987,7 +987,7 @@ pub fn placeholder(s: &State, has_session: bool, busy: bool) -> &'static str {
     if let Some((_, msg)) = s.connection_status() {
         return msg;
     }
-    if !s.is_phone() && commands::question_locked(s) { return "Add more details here"; }
+    if commands::question_locked(s) { return "Add more details here"; }
     if !has_session { "Message to start a new session" }
     else if busy { "Type a message… Enter steer · Tab queue · Alt+Enter interrupt" }
     else { "Type a message…" }
@@ -1034,7 +1034,7 @@ fn send_with_resume(s: &mut State, mode: &str, confirmed: Option<&str>, tx: &mut
         return;
     }
     if commands::question_locked(s) {
-        if !s.is_phone() && mode == "send" && crate::ask::composer_send(s, tx) { return; }
+        if mode == "send" && crate::ask::composer_send(s, tx) { return; }
         s.notice = Some("Answer the question above".into());
         return;
     }

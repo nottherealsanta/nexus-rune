@@ -132,19 +132,9 @@ fn draft_mut<'a>(s: &'a mut State, q: &Question) -> &'a mut Draft {
     d
 }
 
-/// The answer field of question `page`, for the text area's edit accessor.
-pub fn input_mut<'a>(s: &'a mut State, qid: &str, page: usize) -> &'a mut TextEdit {
-    let total = s.model.questions.get(qid).map_or(0, |q| q.items.len()).max(page + 1);
-    let d = s.asks.drafts.entry(qid.to_owned()).or_default();
-    if d.picks.len() < total { d.picks.resize_with(total, Pick::default); }
-    &mut d.picks[page].input
-}
-
 fn question(s: &State, qid: &str) -> Option<Question> {
     s.model.questions.get(qid).cloned()
 }
-
-pub fn field_key(qid: &str, item: &QuestionItem) -> String { format!("answer-{qid}-{}", item.id) }
 
 pub fn options_key(qid: &str) -> String { format!("question-scroll-{qid}") }
 
@@ -152,9 +142,7 @@ pub fn options_key(qid: &str) -> String { format!("question-scroll-{qid}") }
 /// no options, else the option list (or the review).
 pub fn focus_key(s: &State, q: &Question) -> String {
     match q.items.get(page_of(s, q)) {
-        Some(item) if item.options.is_empty() && !is_review(s, q) => {
-            if s.is_phone() { field_key(&q.id, item) } else { "composer".into() }
-        }
+        Some(item) if item.options.is_empty() && !is_review(s, q) => "composer".into(),
         _ => options_key(&q.id),
     }
 }
@@ -215,7 +203,7 @@ fn move_cursor(s: &mut State, qid: &str, down: bool, enter_field: bool, tx: &mut
     let Some(item) = q.items.get(page) else { return };
     let last = item.options.len().saturating_sub(1);
     let multiple = item.multiple;
-    let field = field_key(qid, item);
+    let field = "composer".to_owned();
     let p = &mut draft_mut(s, &q).picks[page];
     if down && enter_field && p.cursor >= last {
         tx.focus(field, false);
@@ -231,15 +219,13 @@ pub fn page(s: &mut State, qid: &str, forward: bool, tx: &mut Tx) {
     let Some(q) = question(s, qid) else { return };
     let total = q.items.len();
     if s.answering.contains(qid) || total < 2 { return; }
-    if !s.is_phone() && (crate::compose::dictation_pending(s) || crate::compose::dictation_listening(s)) { return; }
+    if crate::compose::dictation_pending(s) || crate::compose::dictation_listening(s) { return; }
     let at = page_of(s, &q);
     let target = if forward { (at + 1).min(total) } else { at.saturating_sub(1) };
     if target == at { return; }
-    if !s.is_phone() && at < total { add_composer_details(s, &q, at); }
+    if at < total { add_composer_details(s, &q, at); }
     draft_mut(s, &q).page = target;
-    if !s.is_phone() {
-        s.draft = if target < total { pick_of(s, &q, target).input } else { TextEdit::new("") };
-    }
+    s.draft = if target < total { pick_of(s, &q, target).input } else { TextEdit::new("") };
     land(s, &q, tx);
 }
 
@@ -252,15 +238,15 @@ pub fn confirm(s: &mut State, qid: &str, from_key: bool, tx: &mut Tx) {
     if !s.is_live() { return read_only(s); }
     let total = q.items.len();
     let at = page_of(s, &q);
-    if !s.is_phone() && crate::compose::dictation_pending(s) {
+    if crate::compose::dictation_pending(s) {
         crate::compose::send(s, "send", tx); return;
     }
-    if !s.is_phone() && crate::compose::dictation_listening(s) { return; }
+    if crate::compose::dictation_listening(s) { return; }
     if total >= 2 && at >= total {
-        if !s.is_phone() && !s.draft.text.trim().is_empty() { append_review_details(s, &q, total - 1); }
+        if !s.draft.text.trim().is_empty() { append_review_details(s, &q, total - 1); }
         return submit_saved(s, qid, tx);
     }
-    if !s.is_phone() { add_composer_details(s, &q, at); }
+    add_composer_details(s, &q, at);
     let Some(item) = q.items.get(at) else { return };
     let mut p = pick_of(s, &q, at);
     let n = item.options.len();
@@ -273,14 +259,12 @@ pub fn confirm(s: &mut State, qid: &str, from_key: bool, tx: &mut Tx) {
     draft_mut(s, &q).picks[at] = p;
     if total == 1 { return submit_saved(s, qid, tx); }
     draft_mut(s, &q).page = at + 1;
-    if !s.is_phone() {
-        let next = at + 1;
-        s.draft = if next < total { pick_of(s, &q, next).input } else { TextEdit::new("") };
-    }
+    let next = at + 1;
+    s.draft = if next < total { pick_of(s, &q, next).input } else { TextEdit::new("") };
     land(s, &q, tx);
 }
 
-/// Move text typed or dictated in the desktop composer into this page's answer draft.
+/// Move text typed or dictated in the composer into this page's answer draft.
 fn add_composer_details(s: &mut State, q: &Question, at: usize) {
     let details = s.draft.text.trim().to_owned();
     let picks = &mut draft_mut(s, q).picks;
@@ -300,9 +284,8 @@ fn append_review_details(s: &mut State, q: &Question, at: usize) {
     s.draft.clear();
 }
 
-/// The desktop composer's send action continues the current question rather than sending a prompt.
+/// The composer's send action continues the current question rather than sending a prompt.
 pub fn composer_send(s: &mut State, tx: &mut Tx) -> bool {
-    if s.is_phone() { return false; }
     let q = s.asks.dictation_question.as_deref().and_then(|id| question(s, id))
         .or_else(|| crate::commands::current_question(s));
     let Some(q) = q else { return false };
@@ -342,20 +325,18 @@ pub fn submit(s: &mut State, qid: &str, tx: &mut Tx) {
     let Some(q) = question(s, qid) else { return };
     if s.answering.contains(qid) { return; }
     if !s.is_live() { return read_only(s); }
-    if !s.is_phone() && crate::compose::dictation_pending(s) {
+    if crate::compose::dictation_pending(s) {
         if s.send_after_dictation.is_none() {
             s.send_after_dictation = Some("question-submit".into());
             if s.voice.recording.is_some() { crate::compose::dictation_stopped(s); }
         }
         return;
     }
-    if !s.is_phone() && crate::compose::dictation_listening(s) { return; }
-    if !s.is_phone() {
-        let at = page_of(s, &q);
-        if at < q.items.len() { add_composer_details(s, &q, at); }
-        else if !s.draft.text.trim().is_empty() { append_review_details(s, &q, q.items.len().saturating_sub(1)); }
-        s.asks.dictation_question = None;
-    }
+    if crate::compose::dictation_listening(s) { return; }
+    let at = page_of(s, &q);
+    if at < q.items.len() { add_composer_details(s, &q, at); }
+    else if !s.draft.text.trim().is_empty() { append_review_details(s, &q, q.items.len().saturating_sub(1)); }
+    s.asks.dictation_question = None;
     submit_saved(s, qid, tx);
 }
 
@@ -366,11 +347,11 @@ fn submit_saved(s: &mut State, qid: &str, tx: &mut Tx) {
     if s.answering.contains(qid) { return; }
     if !s.is_live() { return read_only(s); }
     let mut picks = draft_mut(s, &q).picks.clone();
-    if !s.is_phone() { expand_question_pastes(s, qid, &mut picks); }
+    expand_question_pastes(s, qid, &mut picks);
     let bad = q.items.iter().enumerate().find_map(|(i, item)| problem(item, &picks[i]).map(|why| (i, why)));
     if let Some((at, why)) = bad {
         if q.items.len() >= 2 { draft_mut(s, &q).page = at; }
-        if !s.is_phone() { s.draft = pick_of(s, &q, at).input; }
+        s.draft = pick_of(s, &q, at).input;
         land(s, &q, tx);
         return notify(s, why);
     }
@@ -446,19 +427,12 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 choose(s, &qid, (d as usize + 9) % 10, tx);
                 return true;
             }
-            // Desktop answers are typed in the normal composer; the phone retains its compact field.
-            let Some(item) = q.items.get(at) else { return false };
+            // Answers are typed in the normal composer.
+            if q.items.get(at).is_none() { return false; }
             if t.chars().any(char::is_control) { return false; }
-            if s.is_phone() {
-                let input = input_mut(s, &qid, at);
-                input.set_caret(input.text.len());
-                input.insert(t);
-                tx.focus(field_key(&qid, item), false);
-            } else {
-                s.draft.set_caret(s.draft.text.len());
-                s.draft.insert(t);
-                tx.focus("composer", false);
-            }
+            s.draft.set_caret(s.draft.text.len());
+            s.draft.insert(t);
+            tx.focus("composer", false);
             true
         }
         _ => false,
@@ -476,9 +450,9 @@ pub fn escape(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
-/// Up from the first line or Escape in the desktop composer returns focus to the current options.
+/// Up from the first line or Escape in the composer returns focus to the current options.
 pub fn composer_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.is_phone() || !tx.text_focused() { return false; }
+    if !tx.text_focused() { return false; }
     let Some(q) = crate::commands::current_question(s) else { return false };
     if is_review(s, &q) { return false; }
     let Some(item) = q.items.get(page_of(s, &q)) else { return false };
@@ -495,8 +469,7 @@ pub fn composer_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The viewed card's context line has the caret and there are options to go back to.
 pub fn field_focused(s: &State) -> bool {
-    (if s.is_phone() { s.answer_focused } else { s.draft.focused })
-        && crate::commands::current_question(s).is_some_and(|q| {
+    s.draft.focused && crate::commands::current_question(s).is_some_and(|q| {
         !is_review(s, &q) && q.items.get(page_of(s, &q)).is_some()
     })
 }
@@ -510,35 +483,33 @@ pub fn sync(s: &mut State, tx: &mut Tx) {
     let current = crate::commands::current_question(s);
     // A question takes the keys when it becomes the card in view.
     let shown = current.as_ref().filter(|_| s.centre == crate::app::Centre::Session).map(|q| q.id.clone());
-    if !s.is_phone() && shown.as_ref().is_some_and(|id| Some(id) != s.asks.seen.as_ref())
+    if shown.as_ref().is_some_and(|id| Some(id) != s.asks.seen.as_ref())
         && s.asks.seen.as_ref().is_some_and(|id| s.model.questions.contains_key(id))
         && (crate::compose::dictation_pending(s) || crate::compose::dictation_listening(s))
     {
         return;
     }
     if shown != s.asks.seen {
-        if !s.is_phone() {
-            if let Some(previous) = s.asks.seen.as_deref().filter(|id| shown.as_deref() != Some(*id)) {
-                if let Some(q) = question(s, previous) {
-                    let at = page_of(s, &q);
-                    if at < q.items.len() { add_composer_details(s, &q, at); }
-                } else {
-                    s.draft.clear();
-                }
+        if let Some(previous) = s.asks.seen.as_deref().filter(|id| shown.as_deref() != Some(*id)) {
+            if let Some(q) = question(s, previous) {
+                let at = page_of(s, &q);
+                if at < q.items.len() { add_composer_details(s, &q, at); }
+            } else {
+                s.draft.clear();
             }
-            if shown.is_some() && s.asks.normal_draft.is_none() {
-                let mut draft = std::mem::replace(&mut s.draft, TextEdit::new(""));
-                // A question owns focus; restoring the parked draft must not steal it from another wait.
-                draft.focused = false;
-                s.asks.normal_draft = Some(NormalComposer {
-                    draft,
-                    pastes: std::mem::take(&mut s.pastes),
-                    images: std::mem::take(&mut s.images),
-                });
-            } else if shown.is_none() {
-                if !crate::compose::dictation_pending(s) && !crate::compose::dictation_listening(s) {
-                    restore_normal_composer(s);
-                }
+        }
+        if shown.is_some() && s.asks.normal_draft.is_none() {
+            let mut draft = std::mem::replace(&mut s.draft, TextEdit::new(""));
+            // A question owns focus; restoring the parked draft must not steal it from another wait.
+            draft.focused = false;
+            s.asks.normal_draft = Some(NormalComposer {
+                draft,
+                pastes: std::mem::take(&mut s.pastes),
+                images: std::mem::take(&mut s.images),
+            });
+        } else if shown.is_none() {
+            if !crate::compose::dictation_pending(s) && !crate::compose::dictation_listening(s) {
+                restore_normal_composer(s);
             }
         }
         s.asks.seen = shown.clone();
@@ -547,11 +518,11 @@ pub fn sync(s: &mut State, tx: &mut Tx) {
         }
         if let Some(q) = current.as_ref().filter(|q| s.asks.seen.as_ref() == Some(&q.id)) {
             draft_mut(s, q);
-            if !s.is_phone() { s.draft = pick_of(s, q, page_of(s, q)).input; }
+            s.draft = pick_of(s, q, page_of(s, q)).input;
             land(s, q, tx);
         }
     }
-    if !s.is_phone() && shown.is_none() && !crate::compose::dictation_pending(s) && !crate::compose::dictation_listening(s) {
+    if shown.is_none() && !crate::compose::dictation_pending(s) && !crate::compose::dictation_listening(s) {
         restore_normal_composer(s);
         s.asks.dictation_question = None;
     }

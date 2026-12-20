@@ -1,9 +1,9 @@
-//! The question card (`ask`): one question per page with its options, the "Add context…" line, the
-//! key hints and one action. The desktop dock and the phone share it; `Look` carries the difference.
+//! The question card (`ask`): one question per page with its options and key hints. The desktop
+//! dock and the phone share it; the composer is the single answer input and submit control.
 //! State and keys live in `ask`; the TUI's card is the model for both.
 
-use rune::{El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Kit, TextArea};
+use rune::{El, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune_kit::Kit;
 
 use crate::app::{self, State};
 use crate::ask;
@@ -63,7 +63,6 @@ fn option_row(s: &State, q: &Question, item: &QuestionItem, at: usize, i: usize,
     let on = p.chosen.contains(&i);
     let cursor = i == p.cursor && !look.phone;
     let sent = s.answering.contains(&q.id);
-    let mark = match (item.multiple, on) { (true, true) => "[x]", (false, true) => "[•]", _ => "[ ]" };
     let tint = if on { if item.multiple { t.violet } else { t.text } } else { t.faint };
     let ink = if on || cursor { t.text } else { t.secondary };
     let mut label = col().grow(1.0).shrink().min_w(0.0).gap(2.0)
@@ -72,13 +71,20 @@ fn option_row(s: &State, q: &Question, item: &QuestionItem, at: usize, i: usize,
         label = label.child(text(preview.clone()).font(look.note).color(t.muted).wrap());
     }
     let qid = q.id.clone();
-    let number = if i < 10 && !look.phone { ((i + 1) % 10).to_string() } else { String::new() };
-    let mut r = row().key(format!("opt-{}-{}-{}", q.id, item.id, o.id)).w_full().min_h(look.row_h).gap(8.0).items_start()
+    let number = if i < 10 { ((i + 1) % 10).to_string() } else { String::new() };
+    let marker = if item.multiple {
+        let boxed = el().size(16.0, 16.0).radius(3.0).border(1.5, tint).center();
+        if on { boxed.fill(t.violet).child(el().size(6.0, 6.0).radius(1.0).fill(t.canvas)) } else { boxed }
+    } else {
+        let ring = el().size(16.0, 16.0).radius(8.0).border(1.5, tint).center();
+        if on { ring.child(el().size(8.0, 8.0).radius(4.0).fill(tint)) } else { ring }
+    };
+    let r = row().key(format!("opt-{}-{}-{}", q.id, item.id, o.id)).w_full().min_h(look.row_h).gap(8.0).items_start()
         .px(10.0).py(4.0).radius(3.0)
         .fill(if cursor { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
         .role(if item.multiple { "checkbox" } else { "radio" }).checked(on).disabled(sent)
-        .child(text(mark).font(look.mono).color(tint).h(20.0));
-    if !look.phone { r = r.child(text(number).font(look.mono).color(t.muted).w(10.0)); }
+        .child(el().h(20.0).center().child(marker))
+        .child(text(number).font(look.mono).color(t.muted).w(10.0));
     r.child(label)
         .on_press_tx(move |s: &mut State, tx: &mut Tx| ask::choose(s, &qid, i, tx))
 }
@@ -95,7 +101,7 @@ fn review_page(s: &State, q: &Question, look: &Look, t: &Tokens) -> El {
     c
 }
 
-pub fn card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens, look: &Look) -> El {
+pub fn card(s: &State, q: &Question, viewed: &str, _k: &Kit, t: &Tokens, look: &Look) -> El {
     let total = q.items.len();
     let at = ask::page_of(s, q);
     let review = ask::is_review(s, q);
@@ -142,50 +148,26 @@ pub fn card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens, look: &L
     card = card.child(col().key(ask::options_key(&q.id)).w_full().max_h(320.0).scroll(ScrollSpec::default())
         .focusable(true).no_focus_ring().child(body));
 
-    let mut field_on = false;
-    if look.phone {
-      if let Some(item) = item {
-        field_on = s.answer_focused;
-        let empty = TextEdit::new("");
-        let pick = s.asks.drafts.get(&q.id).and_then(|d| d.picks.get(at));
-        let draft = pick.map_or(&empty, |p| &p.input);
-        let qid = q.id.clone();
-        let placeholder = if item.options.is_empty() { "Type your answer…" } else { "Add context…" };
-        let area = TextArea::new(draft).label(format!("{} Free-text answer", item.question)).placeholder(placeholder)
-            .auto_grow(1, 4).read_only(sent).reveal_caret_on_focus(true)
-            .on_edit(move |s: &mut State| ask::input_mut(s, &qid, at))
-            .build(k).key(ask::field_key(&q.id, item)).grow(1.0).min_w(0.0)
-            .on_focus_within_change(|s: &mut State, on, _| s.answer_focused = on);
-        card = card.child(row().w_full().gap(8.0).items_start()
-            .child(text("▸").font(look.body).color(if field_on { rail } else { t.faint }).h(24.0))
-            .child(area));
-      }
-    }
-
-    let label = if sent { "Sending…" } else if review { "Submit" } else if total == 1 { "Send" }
-        else if at + 1 < total { "Next" } else { "Review" };
+    let field_on = s.draft.focused;
     let mut actions = row().gap(8.0).center_y();
     if total > 1 && at > 0 && !sent {
         let qid = q.id.clone();
         actions = actions.child(button(format!("prev-{}", q.id), "Back", false, false, look, t)
             .on_press_tx(move |s: &mut State, tx: &mut Tx| ask::page(s, &qid, false, tx)));
     }
-    let qid = q.id.clone();
-    actions = actions.child(button(format!("submit-{}", q.id), label, true, sent, look, t)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| ask::confirm(s, &qid, false, tx)));
     let mut foot = row().w_full().gap(12.0).center_y();
     if look.phone {
-        foot = foot.justify_end();
-    } else {
-        let mut keys = row().grow(1.0).shrink().min_w(0.0).gap(12.0).flex_wrap().center_y();
-        for (key, label) in hints(s, q, field_on) {
-            let mut h = row().gap(6.0).center_y();
-            if !key.is_empty() {
-                h = h.child(el().px(5.0).radius(3.0).fill(t.panel).child(text(key).font(look.mono).color(t.text)));
-            }
-            keys = keys.child(h.child(text(label).font(look.note).color(t.muted)));
-        }
-        foot = foot.child(keys);
+        if total > 1 && at > 0 && !sent { card = card.child(foot.justify_end().child(actions)); }
+        return card;
     }
+    let mut keys = row().grow(1.0).shrink().min_w(0.0).gap(12.0).flex_wrap().center_y();
+    for (key, label) in hints(s, q, field_on) {
+        let mut h = row().gap(6.0).center_y();
+        if !key.is_empty() {
+            h = h.child(el().px(5.0).radius(3.0).fill(t.panel).child(text(key).font(look.mono).color(t.text)));
+        }
+        keys = keys.child(h.child(text(label).font(look.note).color(t.muted)));
+    }
+    foot = foot.child(keys);
     card.child(foot.child(actions))
 }

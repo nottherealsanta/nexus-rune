@@ -637,6 +637,7 @@ pub fn switch_to_session_project(s: &mut State, id: &str) {
 pub fn open(s: &mut State, tab: Tab) {
     if let Tab::Session(id) = &tab { switch_to_session_project(s, id); }
     s.centre = app::Centre::Session;
+    let gid = s.layout.focus_id();
     let g = s.layout.focused_mut();
     let at = match g.tabs.iter().position(|t| *t == tab) {
         Some(i) => i,
@@ -647,6 +648,7 @@ pub fn open(s: &mut State, tab: Tab) {
         }
     };
     g.active = Some(at);
+    s.tab_reveal = Some((gid, at));
     follow(s);
 }
 
@@ -673,7 +675,10 @@ pub fn drop_tab(s: &mut State, drag: &TabDrag, to: u32, at: Result<usize, Zone>,
 /// Focus a group and one of its tabs.
 pub fn activate(s: &mut State, group: u32, tab: usize) {
     let Some(g) = s.layout.group_mut(group) else { return };
-    if tab < g.tabs.len() { g.active = Some(tab); }
+    if tab < g.tabs.len() {
+        if g.active != Some(tab) { s.tab_reveal = Some((group, tab)); }
+        g.active = Some(tab);
+    }
     s.layout.focus(group);
     s.centre = app::Centre::Session;
     follow(s);
@@ -775,6 +780,7 @@ fn close_tab(s: &mut State, group: u32, tab: usize) {
     let removed = g.tabs.remove(tab);
     if let Tab::Session(root) = removed { g.tab_views.remove(&root); }
     g.active = group_active(g, tab);
+    if let Some(at) = g.active { s.tab_reveal = Some((group, at)); }
     if g.tabs.is_empty() && s.layout.groups.len() > 1 {
         s.layout.remove_group(group);
     }
