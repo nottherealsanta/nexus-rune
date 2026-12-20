@@ -1963,6 +1963,12 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
             let _ = stream.flush();
             thread::sleep(std::time::Duration::from_millis(1500));
         }
+        if script.is_none() {
+            // Hold the stream open: reconnecting every 300 ms reloads per-project state mid-test.
+            while stream.write_all(b": keepalive\n\n").is_ok() {
+                thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
         return;
     }
     if path.split('?').next() == Some("/api/project/p1/git") && serve("/api/project/p1/git", &deleted).is_none() {
