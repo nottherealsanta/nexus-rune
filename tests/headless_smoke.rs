@@ -6151,31 +6151,37 @@ fn rail_hover_body(path: &str, d: &Deleted) -> Option<String> {
 
 #[test]
 fn browser_chip_renders_full_and_compact_and_drives_core_actions() {
-    // Full width (>= 1100): "Nexus browser", "Show browser", "Hide", "Your Chrome", "Bring to front", "Revoke".
+    // Full width (>= 1100): "Open tab", "Your Chrome", "Bring to front", "Revoke"; no Nexus browser label, Show or Hide.
     let full = run_client("browser-chip-full", "1280x800", Some("s1"), None, "2.0");
     assert!(full.keyed("browser-chip"), "browser chip missing: {:?}", full.texts());
-    for expected in ["Nexus browser", "Show browser", "Hide", "Your Chrome", "Bring to front", "Revoke"] {
+    for expected in ["Open tab", "Your Chrome", "Bring to front", "Revoke"] {
         assert!(full.texts().contains(&expected), "missing {expected:?} in {:?}", full.texts());
     }
+    for absent in ["Nexus browser", "Show browser", "Hide"] {
+        assert!(!full.texts().contains(&absent), "unexpected {absent:?} in {:?}", full.texts());
+    }
+    assert!(!full.keyed("browser-chip-nexus") && !full.keyed("browser-chip-show") && !full.keyed("browser-chip-hide"));
+    assert!(full.keyed("browser-chip-open"));
     assert!(!full.keyed("browser-chip-take") && !full.keyed("browser-chip-handback"));
 
-    // Compact width (< 1100): "Nexus", "Show", "Hide", "Chrome", "Front", "Revoke".
+    // Compact width (< 1100): "Tab", "Chrome", "Front", "Revoke"; no Nexus label, Show or Hide.
     let compact = run_client("browser-chip-compact", "1024x800", Some("s1"), None, "2.0");
-    for expected in ["Nexus", "Show", "Hide", "Chrome", "Front", "Revoke"] {
+    for expected in ["Tab", "Chrome", "Front", "Revoke"] {
         assert!(compact.texts().contains(&expected), "missing compact {expected:?} in {:?}", compact.texts());
     }
+    for absent in ["Show", "Hide"] {
+        assert!(!compact.texts().contains(&absent), "unexpected compact {absent:?} in {:?}", compact.texts());
+    }
+    assert!(!compact.keyed("browser-chip-nexus") && !compact.keyed("browser-chip-show") && !compact.keyed("browser-chip-hide"));
+    assert!(compact.keyed("browser-chip-open"));
 
-    // Actions: Show browser -> POST /api/browser/show {"tab":"tab1"}, Hide -> POST /api/browser/hide {},
-    // Bring to front -> POST /api/browser/tabs/tab2/front, Revoke -> DELETE /api/session/s1/browser/chrome.
+    // Actions: Bring to front -> POST /api/browser/tabs/tab2/front,
+    // Revoke -> DELETE /api/session/s1/browser/chrome.
     let script = r#"[
-        {"t":1.5,"type":"tap","key":"browser-chip-show"},
-        {"t":2.0,"type":"tap","key":"browser-chip-hide"},
-        {"t":2.5,"type":"tap","key":"browser-chip-front"},
-        {"t":3.0,"type":"tap","key":"browser-revoke"}
+        {"t":1.5,"type":"tap","key":"browser-chip-front"},
+        {"t":2.0,"type":"tap","key":"browser-revoke"}
     ]"#;
-    let acted = run_client("browser-chip-actions", "1280x800", Some("s1"), Some(script), "3.6");
-    assert!(acted.log.iter().any(|l| l == "BROWSER_BODY /api/browser/show {\"tab\":\"tab1\"}"), "show: {:?}", acted.log);
-    assert!(acted.log.iter().any(|l| l == "BROWSER_BODY /api/browser/hide {}"), "hide: {:?}", acted.log);
+    let acted = run_client("browser-chip-actions", "1280x800", Some("s1"), Some(script), "2.6");
     assert!(acted.log.iter().any(|l| l == "POST /api/browser/tabs/tab2/front"), "front: {:?}", acted.log);
     assert!(acted.log.iter().any(|l| l == "DELETE /api/session/s1/browser/chrome"), "revoke: {:?}", acted.log);
     assert!(!acted.keyed("browser-revoke"), "Revoke button should disappear once revoked");
@@ -6184,10 +6190,10 @@ fn browser_chip_renders_full_and_compact_and_drives_core_actions() {
 
 #[test]
 fn browser_chip_handles_headless_and_stopped_states() {
-    // Headless and stopped reasons disable Show browser with NSH's exact tooltip.
-    for (label, serve, expected_reason) in [
-        ("headless", browser_chip_headless_body as Body, "The browser runs headless on Core's machine"),
-        ("stopped", browser_chip_stopped_body as Body, "The Nexus browser is not running"),
+    // Headless and stopped keep Open tab and omit the Nexus browser label, Show and Hide.
+    for (label, serve) in [
+        ("headless", browser_chip_headless_body as Body),
+        ("stopped", browser_chip_stopped_body as Body),
     ] {
         let (url, _) = fake_core(serve);
         let dir = std::env::temp_dir().join(format!("nexus-rune-browser-{label}-{}", std::process::id()));
@@ -6200,11 +6206,14 @@ fn browser_chip_handles_headless_and_stopped_states() {
             .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1")
             .output().unwrap();
         assert!(out.status.success());
-        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).unwrap()).unwrap();
+        let raw = std::fs::read_to_string(&tree).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
         let els = v["elements"].as_array().unwrap();
-        let show = els.iter().find(|e| e["key"] == "browser-chip-show").expect("show button");
-        assert_eq!(show["help"].as_str(), Some(expected_reason));
-        assert!(show["opacity"].as_f64().is_some_and(|o| (o - 0.5).abs() < 0.01), "{label}: show opacity={:?}", show["opacity"]);
+        assert!(els.iter().any(|e| e["key"] == "browser-chip-open"), "{label}: open control missing");
+        assert!(els.iter().all(|e| e["key"] != "browser-chip-nexus" && e["key"] != "browser-chip-show" && e["key"] != "browser-chip-hide"));
+        for absent in ["Nexus browser", "Show browser"] {
+            assert!(!raw.contains(absent), "{label}: unexpected {absent:?}");
+        }
         assert!(els.iter().all(|e| e["key"] != "browser-chip-take" && e["key"] != "browser-chip-handback"));
         let _ = std::fs::remove_dir_all(&dir);
     }

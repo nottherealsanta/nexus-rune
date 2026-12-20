@@ -273,59 +273,12 @@ pub fn chip(s: &State, t: &Tokens, window_w: f32) -> Option<El> {
         .map(|h| format!(" It opens on Core's machine ({h})."))
         .unwrap_or_default();
 
-    let nexus_reason = match s.browser.window {
-        Some(BrowserWindowState::Headless) => Some("The browser runs headless on Core's machine"),
-        Some(BrowserWindowState::Stopped) => Some("The Nexus browser is not running"),
-        _ => None,
-    };
     let chrome_reason = if chrome_tab.is_some() { None } else { Some("No Chrome tab is open for this session") };
     let busy = s.browser.busy;
 
     let mut r = row().key("browser-chip").center_y().gap(4.0).pr(4.0);
 
     if uses_nexus {
-        r = r.child(text(if compact { "Nexus" } else { "Nexus browser" }).font(BASE).color(t.muted)
-            .key("browser-chip-nexus"));
-        {
-            let show_label = if busy == Some(BusyAction::Show) {
-                "Showing…"
-            } else if compact {
-                "Show"
-            } else {
-                "Show browser"
-            };
-            let show_a11y = match nexus_reason {
-                Some(why) => format!("Show browser: {why}"),
-                None => "Show browser".into(),
-            };
-            let show_tip = format!("{}{remote_note}", nexus_reason.unwrap_or("Show browser"));
-            let show_tid = nexus_tab.map(|tab| tab.id.clone());
-            r = r.child(chip_button(
-                "browser-chip-show",
-                show_label.into(),
-                show_a11y,
-                show_tip,
-                t.muted,
-                nexus_reason.is_some() || busy.is_some(),
-                t,
-                move |s, _| show_window(s, show_tid.clone()),
-            ));
-
-            if s.browser.window == Some(BrowserWindowState::Normal) {
-                let hide_label = if busy == Some(BusyAction::Hide) { "Hiding…" } else { "Hide" };
-                r = r.child(chip_button(
-                    "browser-chip-hide",
-                    hide_label.into(),
-                    "Hide the Nexus browser".into(),
-                    format!("Hide{remote_note}"),
-                    t.muted,
-                    busy.is_some(),
-                    t,
-                    |s, _| hide_window(s),
-                ));
-            }
-
-        }
         // Rune's tab pane: NSH reserves the browser tab kind but has no pane to open; this is the way in.
         if let Some(tab) = nexus_tab {
             let tid = tab.id.clone();
