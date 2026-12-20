@@ -67,6 +67,11 @@ impl Memory {
         self.manual.retain(|scope| visible.contains_key(scope));
     }
 
+    /// A prompt anchor owns the viewport's position instead of the saved scroll restore.
+    pub fn forget_restoring(&mut self, scope: &str) {
+        if let Some(viewport) = self.viewports.get_mut(scope) { viewport.restoring = None; }
+    }
+
     /// Called once a session's actual history has been laid out, not for its loading spinner.
     pub fn show(&mut self, scope: &str, session: &str) -> Option<SavedScroll> {
         if self

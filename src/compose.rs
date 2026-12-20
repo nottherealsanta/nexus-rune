@@ -557,8 +557,24 @@ pub fn settle_pending_row(s: &mut State, ty: &str, owner: Option<&str>, data: &V
     };
     let Some(list) = s.pending_rows.get_mut(id) else { return };
     let Some(at) = list.iter().position(|p| p.kind == kind) else { return };
-    list.remove(at);
+    let removed = list.remove(at).key;
     if list.is_empty() { s.pending_rows.remove(id); }
+    if s.prompt_anchors.get(id).is_some_and(|a| a.key == removed) {
+        let confirmed = (ty == "message.added").then(|| data.get("id").and_then(Value::as_str)).flatten();
+        if let Some(key) = confirmed {
+            if let Some(a) = s.prompt_anchors.get_mut(id) { a.key = key.to_owned(); }
+        } else {
+            s.first_prompt_sessions.remove(id);
+            s.prompt_anchors.remove(id);
+            if let Some(m) = s.rail.get_mut("timeline") {
+                if m.first_hold.as_ref().is_some_and(|(sid, _)| sid == id) { m.first_hold = None; }
+                if m.first_animation.as_ref().is_some_and(|(sid, _)| sid == id) {
+                    m.first_animation = None;
+                    m.first_motion = None;
+                }
+            }
+        }
+    }
     s.model.bump();
 }
 
@@ -566,6 +582,14 @@ pub fn settle_pending_row(s: &mut State, ty: &str, owner: Option<&str>, data: &V
 pub fn clear_pending_rows(s: &mut State) {
     if s.pending_rows.is_empty() { return; }
     s.pending_rows.clear();
+    let pending_anchors: Vec<String> = s.prompt_anchors.iter()
+        .filter(|(_, a)| a.key.starts_with("pending:"))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in pending_anchors {
+        s.first_prompt_sessions.remove(&id);
+        s.prompt_anchors.remove(&id);
+    }
     s.model.bump();
 }
 
@@ -1038,7 +1062,24 @@ fn send_with_resume(s: &mut State, mode: &str, confirmed: Option<&str>, tx: &mut
         return;
     }
     let unarchive = archived.then(|| root.to_owned());
+    // A prompt sent while the timeline is following (or within END_SLOP of the end) is pinned to
+    // the top once it is sent; a reader who scrolled up keeps their place.
+    let near_bottom = s.anchor_prompt_on && {
+        let following = s.timeline_scrolls.borrow().sessions.get(&id).is_none_or(|p| p.follow);
+        let gap = s.rail.get("timeline").map_or(0.0, |m| {
+            crate::scroll_follow::timeline_end_gap(m.content_h, m.offset(), m.view_h, m.first_spacer)
+        });
+        following || gap <= crate::scroll_follow::END_SLOP
+    };
     s.first_prompt_sessions.remove(&id);
+    s.prompt_anchors.remove(&id);
+    if let Some(m) = s.rail.get_mut("timeline") {
+        if m.first_hold.as_ref().is_some_and(|(sid, _)| sid == &id) { m.first_hold = None; }
+        if m.first_animation.as_ref().is_some_and(|(sid, _)| sid == &id) {
+            m.first_animation = None;
+            m.first_motion = None;
+        }
+    }
     let busy = s.model.busy(&id);
     let mode = match mode { "send" if busy => "steer", "queue" | "interrupt" if !busy => "send", m => m }.to_owned();
     // A send that starts a turn gets the same pending row as /continue, until Core's events show it.
@@ -1055,6 +1096,11 @@ fn send_with_resume(s: &mut State, mode: &str, confirmed: Option<&str>, tx: &mut
     let kept: Vec<Paste> = s.pastes.iter().filter(|p| raw.contains(&p.marker)).cloned().collect();
     let row_images = s.images.clone();
     let pending_key = push_pending(s, &id, &mode, &raw, &kept, &row_images);
+    if near_bottom {
+        s.prompt_anchors.insert(id.clone(), crate::app::PromptAnchor::new(pending_key.clone()));
+        s.first_prompt_sessions.insert(id.clone());
+        s.first_prompt_animated.remove(&id);
+    }
     let (draft, kept_pastes, kept_images) = (s.draft.text.clone(), std::mem::take(&mut s.pastes), std::mem::take(&mut s.images));
     s.sending = true;
     s.notice = None;
@@ -1091,6 +1137,14 @@ fn restore_failed_send(s: &mut State, id: &str, pending_key: &str, draft: String
     remove_pending_key(s, pending_key);
     s.pending.remove(id);
     s.first_prompt_sessions.remove(id);
+    s.prompt_anchors.remove(id);
+    if let Some(m) = s.rail.get_mut("timeline") {
+        if m.first_hold.as_ref().is_some_and(|(sid, _)| sid == id) { m.first_hold = None; }
+        if m.first_animation.as_ref().is_some_and(|(sid, _)| sid == id) {
+            m.first_animation = None;
+            m.first_motion = None;
+        }
+    }
     s.notice = Some(if error.starts_with("Not sent:") { error.to_owned() } else { format!("Not sent: {error}") });
     if s.draft.text.is_empty() { s.draft = TextEdit::new(draft); s.pastes = kept_pastes; s.images = kept_images; }
     s.model.bump();
@@ -2836,6 +2890,21 @@ mod tests {
         assert_eq!(s.pending_rows[session][0].kind, PendingKind::Input);
         crate::app::on_sync(&mut s, net::SyncMsg::Event(scenario["queue"]["confirmation"].clone()), &mut tx);
         assert!(!s.pending_rows.contains_key(session), "the queued input's event replaces its row");
+    }
+
+    #[test]
+    fn a_confirmed_send_moves_the_prompt_anchor_to_the_message_id() {
+        let scenario = optimistic();
+        let session = scenario["session"].as_str().unwrap();
+        let (mut s, mut tx) = live_state(session);
+        s.draft = TextEdit::new(scenario["send"]["text"].as_str().unwrap());
+        s.images = scenario_images(&scenario["send"]);
+        send(&mut s, "send", &mut tx);
+        assert!(s.prompt_anchors[session].key.starts_with("pending:"), "anchors the local row");
+        let confirmation = scenario["send"]["confirmation"].clone();
+        let id = confirmation["data"]["id"].as_str().expect("confirmation id").to_owned();
+        crate::app::on_sync(&mut s, net::SyncMsg::Event(confirmation), &mut tx);
+        assert_eq!(s.prompt_anchors[session].key, id, "the anchor follows the confirmed message");
     }
 
     #[test]

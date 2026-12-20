@@ -1375,13 +1375,19 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             let rows = rows::build(m, v, &name, &s.folded, s.time_format());
             let first_key = rows.iter().find_map(|r| match r { Row::User { key, .. } => Some(*key), _ => None });
             let first_prompt = s.first_prompt_sessions.contains(&v.session_id);
+            let anchor_key: Option<String> = first_prompt.then(|| {
+                match s.prompt_anchors.get(&v.session_id).map(|a| a.key.as_str()) {
+                    Some(k) if !k.is_empty() => Some(k.to_owned()),
+                    _ => first_key.map(str::to_owned),
+                }
+            }).flatten();
             // After the eased opening, trailing room keeps the anchor's offset valid while tool
             // rows grow and shrink; it sits below the viewport, so it never moves the reply.
             let holding = first_prompt && s.rail.get(&scroll_key).is_some_and(|m| {
                 m.first_hold.as_ref().is_some_and(|(id, _)| id == &v.session_id)
             });
             if first_prompt {
-                first_spacer = s.rail.get(&scroll_key).and_then(|m| first_key.and_then(|key| m.users.get(key).map(|&(y, _)| {
+                first_spacer = s.rail.get(&scroll_key).and_then(|m| anchor_key.as_deref().and_then(|key| m.users.get(key).map(|&(y, _)| {
                     (m.view_h - FIRST_MESSAGE_GAP - (m.content_y + m.content_h - m.first_spacer - y)).max(0.0)
                 }))).unwrap_or(0.0);
                 if holding { first_spacer += s.rail.get(&scroll_key).map_or(0.0, |m| m.view_h); }
@@ -1415,21 +1421,24 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 let mut element = memo(format!("{scope}row:{}", r.key()), (base, live, first, group), || row_view(s, r, &v.session_id, first, k, t, dark, window_w, group)).key(r.key().to_owned());
                 if let Row::User { key, .. } = r {
                     let (rail_scope, user_key) = (scroll_key.clone(), (*key).to_owned());
-                    let first = first_prompt && Some(*key) == first_key;
+                    let first = anchor_key.as_deref() == Some(*key);
                     let session_id = v.session_id.clone();
                     element = element.on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
                         let m = s.rail.entry(rail_scope.clone()).or_default();
                         if first
                             && rail_scope == "timeline"
-                            && s.first_prompt_animated.insert(session_id.clone())
+                            && s.prompt_anchors.get(&session_id).is_none_or(|a| !a.eased)
+                            && m.first_animation.is_none()
+                            && m.first_hold.is_none()
                         {
+                            s.first_prompt_animated.insert(session_id.clone());
                             m.first_animation = Some((session_id.clone(), false));
                             m.first_motion = None;
                             tx.release_stick_bottom(rail_scope.clone());
                         }
                         if m.users.get(&user_key).is_some_and(|&(py, ph)| (py - y).abs() < 0.5 && (ph - h).abs() < 0.5) { tx.live_only(); return; }
                         m.users.insert(user_key.clone(), (y, h));
-                        // The first row also determines the spacer; other rows need only live rail updates.
+                        // The anchored row also determines the spacer; other rows need only live rail updates.
                         if !first { tx.live_only(); }
                     });
                 }
@@ -1478,7 +1487,28 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             for (n, pending) in s.pending_rows.get(&v.session_id).into_iter().flatten().enumerate() {
                 let row = rows::pending_row(pending);
                 let first = rows.is_empty() && n == 0;
-                c = c.child(memo(format!("{scope}row:{}", pending.key), (base, 0u64, first, group), || row_view(s, &row, &v.session_id, first, k, t, dark, window_w, group)).key(pending.key.clone()));
+                let (rail_scope, user_key) = (scroll_key.clone(), pending.key.clone());
+                let anchor = anchor_key.as_deref() == Some(pending.key.as_str());
+                let session_id = v.session_id.clone();
+                let mut pending_el = memo(format!("{scope}row:{}", pending.key), (base, 0u64, first, group), || row_view(s, &row, &v.session_id, first, k, t, dark, window_w, group)).key(pending.key.clone());
+                pending_el = pending_el.on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
+                    let m = s.rail.entry(rail_scope.clone()).or_default();
+                    if anchor
+                        && rail_scope == "timeline"
+                        && s.prompt_anchors.get(&session_id).is_none_or(|a| !a.eased)
+                        && m.first_animation.is_none()
+                        && m.first_hold.is_none()
+                    {
+                        s.first_prompt_animated.insert(session_id.clone());
+                        m.first_animation = Some((session_id.clone(), false));
+                        m.first_motion = None;
+                        tx.release_stick_bottom(rail_scope.clone());
+                    }
+                    if m.users.get(&user_key).is_some_and(|&(py, ph)| (py - y).abs() < 0.5 && (ph - h).abs() < 0.5) { tx.live_only(); return; }
+                    m.users.insert(user_key.clone(), (y, h));
+                    if !anchor { tx.live_only(); }
+                });
+                c = c.child(pending_el);
             }
             if first_prompt { c = c.child(el().key("first-message-spacer").w_full().h(first_spacer)); }
             c
@@ -1550,17 +1580,21 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 if let Some(id) = &layout_session {
                     let saved = s.timeline_scrolls.borrow_mut().show(&scope, id);
                     if let Some(saved) = saved {
-                        let view_h = s.rail.get(&scope).map_or(0.0, |m| m.view_h);
-                        tx.scroll_to_y(
-                            scope.clone(),
-                            if saved.follow {
-                                (h - view_h).max(0.0)
-                            } else {
-                                saved.offset
-                            },
-                        );
-                        if !saved.follow {
-                            tx.release_stick_bottom(scope.clone());
+                        if s.first_prompt_sessions.contains(id) {
+                            s.timeline_scrolls.borrow_mut().forget_restoring(&scope);
+                        } else {
+                            let view_h = s.rail.get(&scope).map_or(0.0, |m| m.view_h);
+                            tx.scroll_to_y(
+                                scope.clone(),
+                                if saved.follow {
+                                    (h - view_h).max(0.0)
+                                } else {
+                                    saved.offset
+                                },
+                            );
+                            if !saved.follow {
+                                tx.release_stick_bottom(scope.clone());
+                            }
                         }
                     }
                 }
@@ -1579,12 +1613,25 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 let mut released = false;
                 if let Some(sid) = &hold_session {
                     let manual = s.timeline_scrolls.borrow_mut().take_manual(&scope);
-                    if let Some((_, anchor)) = m.first_hold.clone().filter(|(id, _)| id == sid) {
+                    let holding = m.first_hold.as_ref().is_some_and(|(id, _)| id == sid);
+                    if !holding
+                        && s.first_prompt_sessions.contains(sid)
+                        && s.prompt_anchors.get(sid).is_some_and(|a| a.eased)
+                        && first_spacer > 0.0
+                    {
+                        // Returning to an anchored session: restore its held offset from this
+                        // session's own layout.
+                        let anchor = (h - m.view_h).max(0.0);
+                        m.first_hold = Some((sid.clone(), anchor));
+                        if let Some(a) = s.prompt_anchors.get_mut(sid) { a.hold = Some(anchor); }
+                        tx.scroll_to_y(scope.clone(), anchor);
+                    } else if let Some((_, anchor)) = m.first_hold.clone().filter(|(id, _)| id == sid) {
                         // The reply reaching the viewport's bottom ends the hold; the spacer goes
                         // with it and normal bottom following takes over.
                         let natural = h - first_spacer;
                         if manual || natural > anchor + m.view_h + 0.5 {
                             s.first_prompt_sessions.remove(sid);
+                            s.prompt_anchors.remove(sid);
                             m.first_hold = None;
                             m.first_animation = None;
                             m.first_motion = None;
@@ -1594,6 +1641,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                     } else if manual && s.first_prompt_sessions.contains(sid) {
                         // A hand scroll during the eased opening wins: release the anchor now.
                         s.first_prompt_sessions.remove(sid);
+                        s.prompt_anchors.remove(sid);
                         m.first_animation = None;
                         m.first_motion = None;
                         released = true;
@@ -4706,12 +4754,7 @@ mod popup_overlay_tests {
             "the first animation completes: {:?}",
             rt.state.rail["timeline"]
         );
-        rt.update(|_, tx| {
-            tx.scroll_to_y("timeline", 0.0);
-            tx.release_stick_bottom("timeline");
-        });
-        rt.frame(0.1);
-        let saved = rt.state.timeline_scrolls.borrow().sessions["s"];
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
         rt.update(|s, _| {
             app::select_session(s, "other".into());
             s.model
@@ -4724,7 +4767,7 @@ mod popup_overlay_tests {
             s.model.apply_history("s", &json!({"starting": {}, "messages": [{"id": "m0", "seq": 1, "role": "user", "parts": [{"type": "text", "text": "first"}]}], "turns": []}));
             s.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
         });
-        rt.frame(0.1);
+        for _ in 0..4 { rt.frame(0.1); }
         assert!(
             rt.state
                 .rail
@@ -4734,16 +4777,18 @@ mod popup_overlay_tests {
             "a revisit must not schedule the first-prompt animation"
         );
         assert!(
-            !rt.state.first_prompt_sessions.contains("s"),
-            "leaving ends the anchor, so a revisit has no blank spacer and follows normally"
+            rt.state.first_prompt_sessions.contains("s"),
+            "the anchor survives leaving and returning while active"
         );
         assert!(
-            (rt.state.timeline_scrolls.borrow().sessions["s"].offset - saved.offset).abs() < 1.0
+            info(&rt, "first-message-spacer").visible[3] > 0.0,
+            "the trailing spacer is restored from this session's layout"
         );
-        assert!(
-            info(&rt, "starting").visible[3] > 0.0,
-            "the starting context remains visible"
-        );
+        let m = &rt.state.rail["timeline"];
+        assert!((m.offset() - held).abs() < 1.5, "anchored offset restored: {} vs {held}", m.offset());
+        let view = info(&rt, "timeline").rect;
+        let row = info(&rt, "m0").rect;
+        assert!((row[1] - (view[1] + FIRST_MESSAGE_GAP)).abs() < 1.5, "row {row:?}, view {view:?}");
         let before = timeline(&rt);
         rt.update(|s, tx| {
             app::poll(s, 10.0, tx);
@@ -4889,6 +4934,99 @@ mod first_prompt_scroll_tests {
         let m = &rt.state.rail["timeline"];
         assert!(m.offset() < held - 1.0, "the reader's scroll stands: {m:?}");
         assert!(m.first_hold.is_none());
+    }
+
+    fn state_existing(long: bool) -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 800.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({"sessions": [{"id": "s"}]}));
+        state.model.select(Some("s".into()));
+        let mut messages = vec![
+            json!({"id": "u1", "seq": 1, "role": "user", "parts": [{"type": "text", "text": "first message"}]}),
+            json!({"id": "a1", "seq": 2, "role": "assistant", "parts": [{"type": "text", "text": if long { "answer\n".repeat(200) } else { "Short answer.".to_owned() }}]}),
+        ];
+        if long {
+            messages.push(json!({"id": "u2", "seq": 3, "role": "user", "parts": [{"type": "text", "text": "second message"}]}));
+            messages.push(json!({"id": "a2", "seq": 4, "role": "assistant", "parts": [{"type": "text", "text": "answer\n".repeat(200)}]}));
+        }
+        state.model.apply_history("s", &json!({"messages": messages, "turns": []}));
+        state.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+        state.layout.focused_mut().active = Some(0);
+        state.conn = Conn::Live;
+        state
+    }
+
+    fn start_existing(long: bool) -> rune::Runtime<State> {
+        let mut rt = rune::Runtime::new(state_existing(long), view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.1);
+        rt
+    }
+
+    fn send_second(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, tx| {
+            s.draft = rune::TextEdit::new("second message");
+            crate::compose::send(s, "send", tx);
+        });
+    }
+
+    fn settle_anchor(rt: &mut rune::Runtime<State>) {
+        for i in 0..16 {
+            rt.update(|s, tx| { app::poll(s, 1.0 + i as f64 * 0.2, tx); });
+            rt.frame(0.05);
+        }
+        for _ in 0..4 { rt.frame(0.05); }
+    }
+
+    #[test]
+    fn later_send_at_the_bottom_anchors_that_message_at_the_top() {
+        let mut rt = start_existing(false);
+        send_second(&mut rt);
+        assert!(rt.state.first_prompt_sessions.contains("s"), "a later send at the bottom anchors");
+        let key = rt.state.prompt_anchors["s"].key.clone();
+        assert!(key.starts_with("pending:"), "anchors the new local row: {key}");
+        settle_anchor(&mut rt);
+        assert!(spacer(&rt).is_some(), "the anchor has its trailing spacer");
+        let view = timeline_e(&rt).rect;
+        let m = &rt.state.rail["timeline"];
+        let (y, h) = m.users[&key];
+        assert!(h > 0.0);
+        assert!((y - (view[1] + FIRST_MESSAGE_GAP)).abs() < 1.5, "row {y}, view {view:?}: {m:?}");
+        assert!(rt.state.rail["timeline"].first_hold.is_some());
+    }
+
+    #[test]
+    fn later_send_while_scrolled_up_does_not_anchor() {
+        let mut rt = start_existing(true);
+        for _ in 0..4 { rt.frame(0.05); }
+        rt.update(|s, tx| {
+            tx.scroll_to_y("timeline", 0.0);
+            tx.release_stick_bottom("timeline");
+            s.timeline_scrolls.borrow_mut().sessions.get_mut("s").unwrap().follow = false;
+            s.timeline_scrolls.borrow_mut().note_manual("timeline");
+        });
+        for _ in 0..4 { rt.frame(0.05); }
+        let pos = rt.state.timeline_scrolls.borrow().sessions["s"];
+        assert!(!pos.follow, "reader is detached: {pos:?}");
+        send_second(&mut rt);
+        for _ in 0..4 { rt.frame(0.05); }
+        assert!(!rt.state.first_prompt_sessions.contains("s"), "detached send is not anchored");
+        assert!(!rt.state.prompt_anchors.contains_key("s"));
+        assert!(spacer(&rt).is_none(), "no spacer when detached");
+    }
+
+    #[test]
+    fn anchor_prompt_off_disables_later_anchoring() {
+        let mut state = state_existing(false);
+        state.anchor_prompt_on = false;
+        let mut rt = rune::Runtime::new(state, view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.1);
+        send_second(&mut rt);
+        for _ in 0..4 { rt.frame(0.05); }
+        assert!(!rt.state.first_prompt_sessions.contains("s"), "setting off: no anchoring");
+        assert!(!rt.state.prompt_anchors.contains_key("s"));
+        assert!(spacer(&rt).is_none());
     }
 
     #[test]

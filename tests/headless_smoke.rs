@@ -2486,6 +2486,10 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
         std::fs::write(dir.join("rune-prefs.json"), r#"{"turn_rail":false,"scrollbar":true}"#).unwrap();
         cmd.env("NEXUS10_HOME", &dir);
     }
+    if name.starts_with("first-prompt-anchor-off") {
+        std::fs::write(dir.join("rune-prefs.json"), r#"{"anchor_prompt":false}"#).unwrap();
+        cmd.env("NEXUS10_HOME", &dir);
+    }
     if name.starts_with("resume-archived-") {
         std::fs::write(dir.join("rune-prefs.json"), r#"{"show_archived":true}"#).unwrap();
     }
@@ -2722,7 +2726,16 @@ fn first_prompt_scroll_tracks_short_and_long_replies() {
     assert!(user[1] > view[1] + 10.0, "header must remain reachable: view {view:?}, user {user:?}");
     let later_script = r#"[{"t":1.2,"type":"key","name":"n","cmd":true},{"t":2.2,"type":"tap","key":"composer"},{"t":2.5,"type":"type","text":"first message"},{"t":3.0,"type":"tap","key":"send"},{"t":4.0,"type":"tap","key":"composer"},{"t":4.2,"type":"type","text":"another message"},{"t":4.5,"type":"tap","key":"send"}]"#;
     let later = run_client("first-prompt-later", "1440x900", None, Some(later_script), "5.5");
-    assert!(!later.keyed("first-message-spacer"), "later sends use normal scrolling");
+    assert!(later.keyed("first-message-spacer"), "a later send at the bottom anchors too");
+    let (view, pending) = (rect(&later, "timeline"), later.elements.iter()
+        .filter(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("pending:")))
+        .last()
+        .and_then(|e| e.get("rect")).and_then(|v| v.as_array())
+        .map(|v| v.iter().filter_map(|n| n.as_f64()).collect::<Vec<_>>())
+        .unwrap_or_else(|| panic!("missing pending row: {:?}", later.texts())));
+    assert!((view[1] + 28.0 - pending[1]).abs() < 2.0, "later send pinned: view {view:?}, pending {pending:?}");
+    let off = run_client("first-prompt-anchor-off", "1440x900", None, Some(later_script), "5.5");
+    assert!(!off.keyed("first-message-spacer"), "anchor_prompt off disables anchoring");
     let long = run_client("first-prompt-long", "1440x900", None, Some(script), "6.5");
     let (view, user) = (rect(&long, "timeline"), rect(&long, "u1"));
     assert!(user[1] < view[1], "view {view:?}, user {user:?}");

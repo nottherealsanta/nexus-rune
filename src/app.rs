@@ -78,6 +78,21 @@ pub struct CatalogModel {
     pub tiers: Vec<u64>,
 }
 
+/// A prompt pinned to the top of its session's timeline, with room below for the reply.
+#[derive(Clone, Debug, Default)]
+pub struct PromptAnchor {
+    /// The user row key anchored at the top; empty means the session's first user row.
+    pub key: String,
+    /// Whether the eased opening has finished and the viewport is holding its offset.
+    pub eased: bool,
+    /// The offset held once eased, recomputed from the session's layout.
+    pub hold: Option<f32>,
+}
+
+impl PromptAnchor {
+    pub fn new(key: impl Into<String>) -> Self { Self { key: key.into(), eased: false, hold: None } }
+}
+
 pub struct State {
     pub model: Model,
     pub conn: Conn,
@@ -324,8 +339,10 @@ pub struct State {
     /// Each timeline's measured layout for the message rail and scroll bar, by scroll key.
     pub rail: HashMap<String, crate::timeline_rail::Measure>,
     pub timeline_scrolls: std::rc::Rc<std::cell::RefCell<crate::scroll_follow::Memory>>,
-    /// Sessions whose first prompt was sent from this client, rather than opened from history.
+    /// Sessions whose timeline is anchored on a sent prompt (first or later) until released.
     pub first_prompt_sessions: HashSet<String>,
+    /// The anchored user message and easing/hold state for each anchored session.
+    pub prompt_anchors: HashMap<String, PromptAnchor>,
     pub first_prompt_animated: HashSet<String>,
     /// The message whose sticky header is currently held, by timeline and message key.
     pub sticky_pinned: HashSet<String>,
@@ -335,8 +352,9 @@ pub struct State {
     pub scroll_settle: HashMap<String, f64>,
     /// After a scroll, when the quiet scroll bar starts fading and when it goes, by scroll key.
     pub scroll_fade: HashMap<String, [f64; 2]>,
-    /// `appearance.turn_rail` and `appearance.scrollbar` (client preferences, on by default).
+    /// `appearance.turn_rail`, `appearance.scrollbar` and `appearance.anchor_prompt` (client preferences, on by default).
     pub rail_on: bool,
+    pub anchor_prompt_on: bool,
     /// The sidebar row menu (right-click), while open.
     pub row_menu: Option<crate::row_menu::RowMenu>,
     /// The timeline row menu (right-click) and the last focused row's copy actions.
@@ -556,12 +574,14 @@ impl State {
             rail: HashMap::new(),
             timeline_scrolls: Default::default(),
             first_prompt_sessions: HashSet::new(),
+            prompt_anchors: HashMap::new(),
             first_prompt_animated: HashSet::new(),
             sticky_pinned: HashSet::new(),
             scroll_active: HashSet::new(),
             scroll_settle: HashMap::new(),
             scroll_fade: HashMap::new(),
             rail_on: true,
+            anchor_prompt_on: true,
             row_menu: None,
             timeline_menu: None,
             row_focus: None,
@@ -683,7 +703,10 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         let m = s.rail.get_mut("timeline").expect("checked above");
         if manual_scroll {
             // A hand scroll during the eased opening wins: it releases the anchor at once.
-            if let Some((id, _)) = &m.first_animation { s.first_prompt_sessions.remove(id); }
+            if let Some((id, _)) = &m.first_animation {
+                s.first_prompt_sessions.remove(id);
+                s.prompt_anchors.remove(id);
+            }
             m.first_animation = None;
             m.first_motion = None;
             m.first_hold = None;
@@ -698,10 +721,16 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 // Longer already: the first message cannot stay at the top, so follow normally.
                 if m.first_spacer > 0.5 {
                     let anchor = (m.content_h - m.view_h).max(0.0);
-                    if let Some((id, _)) = &m.first_animation { m.first_hold = Some((id.clone(), anchor)); }
+                    if let Some((id, _)) = &m.first_animation {
+                        m.first_hold = Some((id.clone(), anchor));
+                        let a = s.prompt_anchors.entry(id.clone()).or_default();
+                        a.eased = true;
+                        a.hold = Some(anchor);
+                    }
                     tx.scroll_to_y("timeline", anchor);
                 } else if let Some((id, _)) = &m.first_animation {
                     s.first_prompt_sessions.remove(id);
+                    s.prompt_anchors.remove(id);
                     tx.scroll_to_bottom_instant("timeline");
                 }
             } else {
@@ -1297,7 +1326,8 @@ pub fn tab_session(s: &State, group: u32, root: &str) -> String {
         .unwrap_or_else(|| root.to_owned())
 }
 
-/// Stop a first-prompt animation and detach the focused viewport from its session.
+/// Detach the focused viewport from its session; a live prompt anchor stays with its session
+/// and is re-measured on return.
 pub(crate) fn leave_timeline(s: &mut State) {
     if let Some(old) = s
         .model
@@ -1305,15 +1335,16 @@ pub(crate) fn leave_timeline(s: &mut State) {
         .filter(|id| s.first_prompt_sessions.contains(*id))
     {
         s.first_prompt_animated.insert(old.to_owned());
-        // The anchor ends with the visit: a session left in the set would come back with its trailing
-        // spacer (sized from the other session's layout) and bottom following off, and open blank.
-        s.first_prompt_sessions.remove(old);
     }
     if let Some(m) = s.rail.get_mut("timeline") {
         m.first_animation = None;
         m.first_hold = None;
         m.first_motion = None;
         m.first_follow = false;
+        m.users.clear();
+        m.first_spacer = 0.0;
+        m.content_y = 0.0;
+        m.content_h = 0.0;
     }
     s.timeline_scrolls.borrow_mut().leave("timeline");
 }
@@ -1577,7 +1608,10 @@ pub fn new_session(s: &mut State, project: String, first: Option<String>) {
             if let Some(draft) = first_draft {
                 restore_first(s, draft);
                 send_prompt(s, tx);
-                s.first_prompt_sessions.insert(id);
+                if s.anchor_prompt_on {
+                    s.prompt_anchors.insert(id.clone(), PromptAnchor::default());
+                    s.first_prompt_sessions.insert(id);
+                }
             }
         }
         Err(e) => {
