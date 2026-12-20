@@ -97,7 +97,7 @@ fn run(name: &str, script: &str, session: bool) -> (Vec<String>, Vec<String>) {
         let gap = card[1] - panel[1] - panel[3];
         assert!((6.0..=8.0).contains(&gap), "gap {gap}: card {card:?}, panel {panel:?}");
         assert!(((card[0] + card[2]) - (panel[0] + panel[2])).abs() < 1.0, "card {card:?}, panel {panel:?}");
-        assert!(panel[3] < 310.0, "quick popover is too tall: {panel:?}");
+        assert!(panel[3] < 300.0, "quick popover is too tall: {panel:?}");
     }
     if name == "details" {
         let copy = tree["elements"].as_array().unwrap().iter().find(|e| e["key"] == "copy-session-id").expect("session ID copy icon");

@@ -3264,9 +3264,10 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let panel = crate::composer_usage::quick(s, id.as_deref(), t);
     let card = Popover::new("context-meter")
         .trigger(card).open(s.context_popover && s.context_popover_session == id).placement(Placement::TopEnd)
-        .gutter(7.0).padding(12.0).min_width(296.0).max_width(352.0)
+        .gutter(7.0).padding(12.0).width(336.0)
         .label("Context")
         .on_close(|s: &mut State| { s.context_popover = false; s.model.bump(); })
+        // Rune ef4ab7b adds ~64 px to an anchored Popover surface with min/max width; workaround until upstream fixes it.
         .child(panel).build(k, layer);
     c = c.child(col().w_full().child(anchor).child(card));
     // The dock itself participates in its parent's layout, so snapping only the card is too late.
