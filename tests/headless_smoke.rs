@@ -6819,7 +6819,8 @@ fn rail_usage_button_previews_cached_usage_on_hover() {
     assert!(r.keyed("rail-usage-popup"), "usage hover popup missing: {:?}", r.texts());
     assert!(r.log.iter().any(|l| l == "GET /api/usage"), "should GET /api/usage on hover: {:?}", r.log);
     assert!(!r.log.iter().any(|l| l == "POST /api/usage"), "hover must never POST /api/usage");
-    assert!(r.texts().iter().any(|t| t.contains("5h 0% · wk 76%")), "expected 5h 0% · wk 76% in {:?}", r.texts());
+    let texts = r.texts();
+    assert!(texts.contains(&"5h 0%") && texts.contains(&"wk 76%"), "expected 5h 0% and wk 76% in {texts:?}");
 }
 
 #[test]

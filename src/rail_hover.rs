@@ -286,20 +286,26 @@ pub fn wrap_usage(
         let msg = if s.usage.is_some() { "No usage reported" } else { "Reading provider usage…" };
         body = body.child(text(msg).font(BASE).color(t.muted));
     } else {
+        let cell = |s: String, color: rune::Color| -> El {
+            row().w(54.0).justify_end().child(text(s).font(BASE).color(color))
+        };
         for p in previews {
+            let color = if p.error { t.muted } else { t.text };
             let mut line = row()
                 .key(format!("rail-usage-{}", p.id))
-                .gap(12.0)
-                .child(text(p.label).font(BASE).color(t.text));
-            let mut vals = row();
-            vals = vals.child(text(p.before).font(BASE).color(if p.error { t.muted } else { t.text }));
-            if let Some((rtext, level)) = p.reserve {
-                vals = vals.child(text(rtext).font(BASE).color(crate::usage_ui::reserve_color(t, level)));
+                .gap(8.0)
+                .center_y()
+                .child(row().w(150.0).child(text(p.label).font(BASE).color(t.text).truncate()))
+                .child(cell(p.five_hour, color))
+                .child(cell(p.weekly, color))
+                .child(row().w(42.0).justify_end().child(match p.weekly_reserve {
+                    Some((rtext, level)) => text(rtext).font(BASE).color(crate::usage_ui::reserve_color(t, level)),
+                    None => text(String::new()).font(BASE),
+                }))
+                .child(cell(p.monthly, color));
+            if !p.tail.is_empty() {
+                line = line.child(text(p.tail).font(BASE).color(if p.error { t.muted } else { t.secondary }));
             }
-            if !p.after.is_empty() {
-                vals = vals.child(text(p.after).font(BASE).color(t.text));
-            }
-            line = line.child(vals);
             body = body.child(line);
         }
     }
@@ -309,7 +315,7 @@ pub fn wrap_usage(
         .placement(Placement::Right)
         .gutter(8.0)
         .min_width(180.0)
-        .max_width(360.0)
+        .max_width(520.0)
         .label("Provider usage preview")
         .child(body)
         .build(k, layer)

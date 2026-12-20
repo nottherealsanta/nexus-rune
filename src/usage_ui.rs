@@ -267,13 +267,16 @@ pub fn rows(usage: &Value, now: f64) -> Vec<Row> {
 pub struct PreviewLine {
     pub id: String,
     pub label: String,
-    pub before: String,
-    pub reserve: Option<(String, Level)>,
-    pub after: String,
+    pub five_hour: String,
+    pub weekly: String,
+    pub weekly_reserve: Option<(String, Level)>,
+    pub monthly: String,
+    /// Reset credits or an error, shown after the window columns.
+    pub tail: String,
     pub error: bool,
 }
 
-/// One compact line per provider for the rail's Usage preview (`usagePreview` in NSH's `usage-format.ts`).
+/// One table row per provider for the rail's Usage preview: fixed window columns.
 pub fn preview(usage: &Value, now: f64) -> Vec<PreviewLine> {
     let mut out = Vec::new();
     for p in usage["providers"].as_array().into_iter().flatten() {
@@ -281,35 +284,34 @@ pub fn preview(usage: &Value, now: f64) -> Vec<PreviewLine> {
         let label = p["label"].as_str().or(p["id"].as_str()).unwrap_or("provider").to_owned();
         if let Some(error) = p["error"].as_str().filter(|s| !s.is_empty()) {
             let clipped: String = error.chars().take(40).collect();
-            out.push(PreviewLine { id, label, before: clipped, reserve: None, after: String::new(), error: true });
+            out.push(PreviewLine {
+                id,
+                label,
+                five_hour: "—".into(),
+                weekly: String::new(),
+                weekly_reserve: None,
+                monthly: String::new(),
+                tail: clipped,
+                error: true,
+            });
             continue;
         }
         let windows: Vec<&Value> = p["windows"].as_array().into_iter().flatten().collect();
-        let mut parts: Vec<String> = Vec::new();
-        let mut weekly: Option<usize> = None;
-        let mut res: Option<(String, Level)> = None;
-        for (kind, tag) in [("five_hour", "5h"), ("weekly", "wk"), ("monthly", "mo")] {
-            let Some(w) = windows.iter().copied().find(|x| !hidden_window(x) && x["kind"].as_str() == Some(kind) && x["used_percent"].as_f64().is_some()) else { continue };
+        let cell = |kind: &str, tag: &str| -> String {
+            let Some(w) = windows.iter().copied().find(|x| !hidden_window(x) && x["kind"].as_str() == Some(kind) && x["used_percent"].as_f64().is_some()) else { return String::new() };
             let used = w["used_percent"].as_f64();
-            parts.push(format!("{tag} {}", percent_left(used)));
-            if kind == "weekly" {
-                if let Some(v) = reserve(used, w["resets_at"].as_f64(), w["period_seconds"].as_f64(), now) {
-                    weekly = Some(parts.len());
-                    res = Some((format!(" {}", reserve_text(Some(v))), reserve_level(Some(v))));
-                }
-            }
-        }
+            format!("{tag} {}", percent_left(used))
+        };
+        let mut five_hour = cell("five_hour", "5h");
+        let weekly = cell("weekly", "wk");
+        let monthly = cell("monthly", "mo");
+        let weekly_reserve = windows.iter().copied().find(|x| !hidden_window(x) && x["kind"].as_str() == Some("weekly") && x["used_percent"].as_f64().is_some())
+            .and_then(|w| reserve(w["used_percent"].as_f64(), w["resets_at"].as_f64(), w["period_seconds"].as_f64(), now))
+            .map(|v| (reserve_text(Some(v)), reserve_level(Some(v))));
         let resets = p["reset_credits"]["available"].as_u64().unwrap_or(0);
-        if resets > 0 {
-            parts.push(format!("{resets} resets"));
-        }
-        if parts.is_empty() {
-            continue;
-        }
-        let split = weekly.unwrap_or(parts.len());
-        let before = parts[..split].join(" · ");
-        let after = if split < parts.len() { format!(" · {}", parts[split..].join(" · ")) } else { String::new() };
-        out.push(PreviewLine { id, label, before, reserve: res, after, error: false });
+        let tail = if resets > 0 { format!("{resets} resets") } else { String::new() };
+        if five_hour.is_empty() && weekly.is_empty() && monthly.is_empty() { five_hour = "—".into(); }
+        out.push(PreviewLine { id, label, five_hour, weekly, weekly_reserve, monthly, tail, error: false });
     }
     out
 }
@@ -348,9 +350,9 @@ fn column(label: &str, width: f32, t: &Tokens) -> El {
 }
 
 /// The popup itself, as a rune-kit dialog below the shell.
-pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+pub fn dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
     if !s.usage_open { return; }
-    let mut c = col().w_full().gap(2.0);
+    let mut c = col().w_full();
     if s.usage_loading {
         c = c.child(text("Reading provider usage…").font(BASE).color(t.muted).key("usage-loading"));
     } else if let Some(v) = &s.usage {
@@ -360,7 +362,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         let rows = rows(v, s.now);
         for (i, r) in rows.iter().enumerate() {
             match r {
-                Row::Gap => c = c.child(el().h(14.0)),
+                Row::Gap => c = c.child(el().h(6.0)),
                 Row::Header => {
                     c = c.child(row().w_full().gap(12.0).center_y().pb(8.0).key("usage-header")
                         .child(row().grow(1.0).shrink().min_w(0.0)
@@ -373,7 +375,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
                         .child(el().w_full().h(1.0).fill(t.border).mb(6.0));
                 }
                 Row::Provider { id, name, plan, url } => {
-                    let mut line = row().w_full().gap(8.0).center_y().min_h(28.0).key(format!("usage-provider-{id}"))
+                    let mut line = row().w_full().gap(8.0).center_y().min_h(20.0).key(format!("usage-provider-{id}"))
                         .child(text(name.clone()).font(BASE_MED).color(t.text));
                     if !plan.is_empty() {
                         line = line.child(el().px(7.0).h(20.0).radius(10.0).center().fill(t.border.alpha(0.55))
@@ -392,7 +394,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
                 Row::Window { label, used, kind, left, reserve, level, runs_out, expires } => {
                     let frac = (*used).filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 100.0) as f32 / 100.0;
                     let bar_key = format!("usage-bar-{i}-{kind}");
-                    c = c.child(row().w_full().gap(12.0).center_y().min_h(28.0).key(format!("usage-window-{i}"))
+                    c = c.child(row().w_full().gap(12.0).center_y().min_h(20.0).key(format!("usage-window-{i}"))
                         // The window label and its leader share the row's variable width, so every bar
                         // starts at the same x and the columns on the right meet the content edge.
                         .child(row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y()
@@ -447,9 +449,10 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .on_press(|s: &mut State| app::refresh_usage(s))
             .build(k).key("usage-refresh"),
     ]);
+    let body_h = (window.1 - 110.0).max(120.0);
     Dialog::new("usage", "Provider usage").open(true).width(720.0).fit()
         .on_close(|s: &mut State| s.usage_open = false)
-        .child(col().w_full().px(16.0).pb(16.0).max_h(540.0).scroll(ScrollSpec::default())
+        .child(col().w_full().px(16.0).pb(16.0).max_h(body_h).scroll(ScrollSpec::default())
             .child(c).scroll_bar_styled(crate::theme::scroll_style(t)))
         .footer(footer).build(k, layer);
 }
@@ -536,7 +539,7 @@ mod tests {
         assert!(debug.contains("expires: \"3d 12h\""));
         assert!(debug.contains("Updated 0s ago") || debug.contains("Updated 1s ago"));
         let providers = rows.iter().filter(|r| matches!(r, Row::Provider { .. })).count();
-        assert_eq!(providers, 8);
+        assert_eq!(providers, 11);
     }
 
     #[test]

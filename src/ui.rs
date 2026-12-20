@@ -143,7 +143,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::retry_notices::dialog(s, k, t, &mut layer);
     crate::alerts::blocking(s, k, t, &mut layer);
     if let Some(stage) = crate::connect_ui::stage(s, t, w, h) { layer.push(stage); }
-    crate::usage_ui::dialog(s, k, t, &mut layer);
+    crate::usage_ui::dialog(s, k, t, (w, h), &mut layer);
     crate::btw::dialog(s, k, t, &mut layer);
     crate::automations::dialog(s, k, t, &mut layer);
     crate::scheduled::dialog(s, k, t, &mut layer);
