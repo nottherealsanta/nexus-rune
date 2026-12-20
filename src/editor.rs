@@ -600,7 +600,7 @@ fn info_view(file: &FileRef, info: &FileInfo, t: &Tokens) -> El {
         .child(row().w_full().justify_center().child(el().h(24.0).px(10.0).center().radius(4.0).fill(t.panel).border(1.0, t.border)
             .hover_fill(t.hover).role("button").label("Open in default app").key("open-default-app")
             .child(text("Open in default app").font(META).color(t.text))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| match tx.open_path(&path) {
+            .on_press(move |s: &mut State, tx: &mut Tx| match tx.open_path(&path) {
                 Ok(()) => s.notice = Some(format!("Opened {name} in the default app")),
                 Err(e) => s.notice = Some(format!("Could not open the file: {e}")),
             })));
@@ -662,13 +662,13 @@ fn video_view(file: &FileRef, doc: &VideoDoc, k: &Kit, t: &Tokens) -> El {
     col().key("video-view").w_full().grow(1.0).min_h(0.0)
         .child(head)
         .child(row().key("video-stage").grow(1.0).w_full().min_h(0.0).fill(t.canvas).items_center().justify_center().focusable(true).label("Video player")
-            .on_press_tx(|_: &mut State, tx: &mut Tx| tx.focus("video-stage", true))
+            .on_press(|_: &mut State, tx: &mut Tx| tx.focus("video-stage", true))
             .on_key(|s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| {
                 let space = matches!(&ev.key, rune::Key::Text(t) if t == " ") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift;
                 space && toggle_active_video(s)
             })
             .child(el().key("video-surface").w_full().h_full().video(&doc.player, rune::SurfaceFit::Fit)
-                .on_press_tx(|_: &mut State, tx: &mut Tx| tx.focus("video-stage", true))))
+                .on_press(|_: &mut State, tx: &mut Tx| tx.focus("video-stage", true))))
         .child(controls)
 }
 

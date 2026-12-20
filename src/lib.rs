@@ -109,15 +109,15 @@ use rune::{App, AppSpec, Chrome};
 /// real output device; production behavior is unchanged.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
 pub(crate) fn open_audio_output(
-    spec: rune_media::AudioOutputSpec,
-) -> Result<rune_media::AudioOutput, rune_media::AudioOutputError> {
+    spec: rune_media_av::AudioOutputSpec,
+) -> Result<rune_media_av::AudioOutput, rune_media_av::AudioOutputError> {
     #[cfg(test)]
     {
-        rune_media::AudioOutput::open_silent(spec)
+        rune_media_av::AudioOutput::open_silent(spec)
     }
     #[cfg(not(test))]
     {
-        rune_media::AudioOutput::open(spec)
+        rune_media_av::AudioOutput::open(spec)
     }
 }
 

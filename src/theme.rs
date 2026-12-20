@@ -222,7 +222,7 @@ pub fn flat_diagrams(md: Markdown, dark: bool) -> Markdown {
             .role("button").label("Copy source")
             .child(rune::icon(&crate::icons::COPY, 12.0).color(t.muted))
             .child(rune::text("Copy source").font(crate::ui::META).color(t.secondary))
-            .on_press_tx(move |_: &mut crate::app::State, tx: &mut rune::Tx| tx.copy(copy.clone())));
+            .on_press(move |_: &mut crate::app::State, tx: &mut rune::Tx| tx.copy(copy.clone())));
         if !d.open {
             head = head.child(rune::el().key("diagram-full-screen").h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover)
                 .role("button").label("Full screen")

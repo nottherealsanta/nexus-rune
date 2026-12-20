@@ -86,7 +86,7 @@ pub fn quick(s: &State, id: Option<&str>, t: &Tokens) -> El {
     let more = el().key("context-more").px(12.0).h(30.0).center().radius(6.0)
         .fill(t.panel).border(1.0, t.border_strong).hover_fill(t.hover)
         .role("button").label("More").focusable(true).child(text("More").font(BASE_MED).color(t.text))
-        .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
             crate::app::open_details(s, false);
             tx.focus("details-tab-context", false);
         });
@@ -275,7 +275,7 @@ pub fn details(s: &State, t: &Tokens) -> El {
             let copy = el().key("copy-session-id").size(26.0, 26.0).center().radius(4.0).hover_fill(t.hover)
                 .role("button").label("Copy session id").help("Copy session id").focusable(true)
                 .child(icon(&crate::icons::COPY, 14.0).color(t.secondary))
-                .on_press_tx(|s: &mut State, tx: &mut rune::Tx| crate::commands::run(s, "session.copy_id", tx));
+                .on_press(|s: &mut State, tx: &mut rune::Tx| crate::commands::run(s, "session.copy_id", tx));
             session = session.child(row().center_y().gap(6.0).child(field("Id", id, t).grow(1.0).min_w(0.0)).child(copy))
                 .child(field("Directory", crate::fmt::home_path(&x.directory, &s.home), t));
         }

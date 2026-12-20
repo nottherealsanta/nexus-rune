@@ -117,7 +117,7 @@ pub(crate) fn popup(s: &State, t: &Tokens, window: (f32, f32), layers: &mut Vec<
         list = list.child(row().w_full().h(30.0).center_y().gap(6.0)
             .child(row().key(format!("browser-comment-list-open-{id}-{n}")).grow(1.0).shrink().min_w(0.0).h(30.0).gap(8.0).center_y()
                 .role("button").label(format!("Edit comment {n}")).hover_fill(t.hover)
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.browser_comment.popup = None;
                     if s.browser_comment.tab_mut(&edit_id).mode == Mode::Off {
                         let pins = std::mem::take(&mut s.browser_comment.tab_mut(&edit_id).pins);

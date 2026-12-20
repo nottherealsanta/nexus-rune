@@ -5,7 +5,7 @@
 //! each frame, so it should redraw while [`needs_animation`](RecorderPlayer::needs_animation) is true (a
 //! poll can simply `tx.wake_after(16ms)`).
 //!
-//! * Native (macOS): `rune_media::AudioOutput` push mode at the WAV's own rate (the OS resamples). Position
+//! * Native (macOS): `rune_media_av::AudioOutput` push mode at the WAV's own rate (the OS resamples). Position
 //!   comes from the output clock (`heard_frames`). `AudioOutput` has no seek, so a seek restarts the output
 //!   from the new offset.
 //! * Web: `AudioContext.decodeAudioData` and an `AudioBufferSourceNode` started at the seek offset; position
@@ -96,7 +96,7 @@ struct Inner {
     ended: bool,
     generation: u64,
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
-    output: Option<Arc<rune_media::AudioOutput>>,
+    output: Option<Arc<rune_media_av::AudioOutput>>,
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
     cancel: Option<Arc<AtomicBool>>,
 }
@@ -314,7 +314,7 @@ impl RecorderPlayer {
         let rate = inner.rate;
         #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
         {
-            let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, rate.max(MIN_RATE), 1)
+            let spec = rune_media_av::AudioOutputSpec::new(rune_media_av::SampleFormat::F32, rate.max(MIN_RATE), 1)
                 .buffer_duration(std::time::Duration::from_millis(500))
                 .stream_name("Nexus recording");
             let opened = crate::open_audio_output(spec);

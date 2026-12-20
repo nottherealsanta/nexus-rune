@@ -16,7 +16,7 @@ const COLUMN: f32 = 560.0;
 
 fn button(label: impl Into<String>, key: impl Into<String>, primary: bool, enabled: bool, t: &Tokens) -> El {
     let label = label.into();
-    let mut b = el().key(key).h(m::HEIGHT_COMPACT).px(m::SPACE_3).center().radius(m::RADIUS_CONTROL).role("button").label(label.clone())
+    let mut b = el().key(key.into()).h(m::HEIGHT_COMPACT).px(m::SPACE_3).center().radius(m::RADIUS_CONTROL).role("button").label(label.clone())
         .fill(if primary { t.accent } else { t.raised }).opacity(if enabled { 1.0 } else { 0.45 });
     if primary { b = b.hover_fill(t.accent); } else { b = b.hover_fill(t.hover).border(1.0, t.border); }
     b
@@ -61,7 +61,7 @@ fn header(s: &State, t: &Tokens) -> El {
         .child(dots(&s.onboarding, t))
         .child(el().grow(1.0))
         .child(text(format!("{} / {}", s.onboarding.step + 1, ob::steps().len())).font(META).color(t.muted).key("onboarding-count"));
-    h = h.child(button("Skip", "onboarding-skip", false, true, t).on_press_tx(|s: &mut State, tx: &mut Tx| ob::finish(s, false, tx)));
+    h = h.child(button("Skip", "onboarding-skip", false, true, t).on_press(|s: &mut State, tx: &mut Tx| ob::finish(s, false, tx)));
     h
 }
 
@@ -204,7 +204,7 @@ fn footer(s: &State, t: &Tokens) -> El {
     if s.onboarding.step > 0 { back = back.on_press(|s: &mut State| ob::back(s)); }
     let mut next = button(if last { "Finish" } else { "Next" }, if last { "onboarding-finish" } else { "onboarding-next" }, true, true, t);
     next = if last {
-        next.on_press_tx(|s: &mut State, tx: &mut Tx| ob::finish(s, true, tx))
+        next.on_press(|s: &mut State, tx: &mut Tx| ob::finish(s, true, tx))
     } else {
         next.on_press(|s: &mut State| ob::next(s))
     };

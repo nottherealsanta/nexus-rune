@@ -607,12 +607,12 @@ pub fn files_pane(s: &State, t: &Tokens) -> El {
             .label(if s.files.project_root { "Project checkout" } else { "Session worktree" })
             .help("Switch Files between the project checkout and the session worktree (files.root_toggle)")
             .child(text(branch.map(|b| format!("⌥ {b}")).unwrap_or_else(|| if s.files.project_root { "checkout" } else { "worktree" }.into())).font(META).color(t.muted))
-            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "files.root_toggle", tx)))
+            .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "files.root_toggle", tx)))
         .child(el().key("files-toggle-ignored").h(22.0).px(6.0).center().radius(3.0).hover_fill(t.hover).role("button")
             .label(if s.files.hide_ignored { "Show ignored files" } else { "Hide ignored files" })
             .help("Show or hide ignored files (files.toggle_ignored)")
             .child(text(if s.files.hide_ignored { "ignored hidden" } else { "ignored" }).font(META).color(if s.files.hide_ignored { t.faint } else { t.muted }))
-            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "files.toggle_ignored", tx)));
+            .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "files.toggle_ignored", tx)));
     let mut list = col().w_full().padding(8.0).child(head.key("files-header"));
     if s.files.watch.status == "polling" {
         list = list.child(text("Polling every 3 seconds").font(META).color(t.muted).px(8.0).key("files-watch-status"));
@@ -722,7 +722,7 @@ pub fn file_menu_view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec
             .opacity(if ok { 1.0 } else { 0.45 })
             .child(text(c.title.clone()).font(BASE).color(if danger { t.error } else { t.text }));
         if ok { item = item.hover_fill(t.hover); } else if let Err(why) = avail { item = item.help(why.clone()); }
-        list = list.child(item.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        list = list.child(item.on_press(move |s: &mut State, tx: &mut Tx| {
             s.files.menu = None;
             if ok { crate::commands::run(s, &id, tx); }
         }));
@@ -1103,7 +1103,7 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
             let folder = worktree.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
             let act = |label: &'static str, id: &'static str| el().key(id).h(24.0).px(8.0).radius(3.0).center().hover_fill(t.hover).role("button").label(label).help(label)
                 .child(text(label).font(META).color(t.secondary))
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, id, tx));
+                .on_press(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, id, tx));
             if !s.git.worktrees.is_empty() {
                 c = c.child(row().key("worktree-selector").w_full().h(26.0).px(8.0).center_y().hover_fill(t.hover).role("button").label("Select worktree")
                     .child(text(format!("Worktree: {folder} ▾")).font(BASE).color(t.secondary))
@@ -1120,7 +1120,7 @@ pub fn git_pane(s: &State, t: &Tokens) -> El {
             c = c.child(row().key("branch").w_full().px(8.0).pb(4.0).gap(6.0).center_y()
                     .child(row().key("branch-name").grow(1.0).shrink().min_w(0.0).h(24.0).center_y().radius(3.0).hover_fill(t.hover).role("button").label("Switch branch")
                         .child(text(format!("{folder} · {branch}")).font(BASE).color(t.text).truncate())
-                        .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx))))
+                        .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx))))
                 .child(row().key("git-actions").w_full().px(8.0).pb(8.0).gap(2.0).flex_wrap()
                     .child(act("Commit", "git.commit")).child(act("New branch", "git.branch_create"))
                     .child(act("Fetch", "git.fetch")).child(act("Pull", "git.pull")).child(act("Push", "git.push"))

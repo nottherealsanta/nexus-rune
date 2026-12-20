@@ -700,7 +700,7 @@ fn start_capture(s: &mut State) {
             };
             let handle2 = handle.clone();
             let stop2 = stop.clone();
-            let config = rune_media::AudioInputConfig::new(48_000, 1)
+            let config = rune_media_av::AudioInputConfig::new(48_000, 1)
                 .buffer_duration(std::time::Duration::from_millis(500))
                 .on_samples(move |chunk: &[f32]| {
                     if stop2.load(Ordering::SeqCst) { return; }
@@ -710,7 +710,7 @@ fn start_capture(s: &mut State) {
                         h.update(move |s: &mut State, _| capture_samples(s, pushed.clone()));
                     }
                 });
-            let Ok(stream) = rune_media::AudioInputStream::open(config) else {
+            let Ok(stream) = rune_media_av::AudioInputStream::open(config) else {
                 handle.update(|s: &mut State, _| {
                     s.recorder.error = Some("The microphone could not be opened".into());
                     interrupt(s);

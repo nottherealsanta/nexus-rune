@@ -324,7 +324,7 @@ pub fn view(s: &State, t: &Tokens, top: f32, bottom: f32) -> El {
         .child(step(3, "Copy the link it prints", None, t)));
 
     let paste = primary("Paste pairing link", "connect-paste", !c.busy, t)
-        .on_press_tx(|s: &mut State, tx: &mut rune::Tx| paste(s, tx));
+        .on_press(|s: &mut State, tx: &mut rune::Tx| paste(s, tx));
     let link_input = TextInput::new(&c.link).plain().placeholder("nexus://pair?url=…").label("Pairing link")
         .text_style(BODY).on_edit(|s: &mut State| &mut s.phone.connect.link)
         .on_submit(|s: &mut State, _| { let raw = s.phone.connect.link.text.clone(); submit(s, &raw); })

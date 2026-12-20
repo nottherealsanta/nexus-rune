@@ -358,7 +358,7 @@ pub fn row_view(s: &State, t: &Tokens, r: &Value, index: usize, selected: usize,
         let copy = full_text(r);
         line = line.child(el().key(format!("{prefix}-copy-{id}")).h(22.0).px(8.0).radius(3.0).center().role("button")
             .label("Copy text").hover_fill(t.hover)
-            .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.copy(copy.clone()))
+            .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(copy.clone()))
             .child(text("Copy text").font(META).color(t.secondary)));
     }
     let index_press = index;

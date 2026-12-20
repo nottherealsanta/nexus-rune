@@ -340,7 +340,7 @@ fn link(id: &str, url: &str, t: &Tokens) -> El {
     el().key(format!("usage-link-{id}")).h(20.0).px(6.0).radius(3.0).center().hover_fill(t.hover)
         .role("button").label("Open usage page").help("Open usage page")
         .child(text("↗").font(BASE).color(t.accent))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             if let Err(e) = tx.open_url(&url) { s.notice = Some(e.to_string()); }
         })
 }
@@ -426,7 +426,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer: &mut Ve
                             row().key("usage-open-settings-row").pt(4.0).child(
                                 Button::new("Open Settings")
                                     .variant(ButtonVariant::Contrast)
-                                    .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                                    .on_press(|s: &mut State, tx: &mut Tx| {
                                         s.usage_open = false;
                                         tx.instant();
                                         app::toggle_settings(s, Some("providers"));

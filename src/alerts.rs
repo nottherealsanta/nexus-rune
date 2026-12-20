@@ -344,7 +344,7 @@ pub fn banner_view(s: &State, t: &Tokens) -> Option<El> {
         let label = *label;
         right = right.child(el().key(*key).h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label)
             .child(text(label).font(BASE_MED).color(t.secondary))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx)));
+            .on_press(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx)));
     }
     if b.dismissible {
         let key = b.key.clone();
@@ -446,7 +446,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let body_text = a.text.clone();
     let go_id = session.clone();
     let copy = crate::dialog_footer::button("Copy", ButtonVariant::Ghost)
-        .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.copy(body_text.clone()))
+        .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(body_text.clone()))
         .build(k).key("alert-detail-copy");
     let mut actions = Vec::new();
     if let Some(id) = go_id {
@@ -515,7 +515,7 @@ pub fn session_status(s: &State, t: &Tokens) -> Option<El> {
         .child(text("! No answer from Core yet").font(BASE).color(t.warning).truncate().grow(1.0).shrink().min_w(0.0))
         .child(el().key("pending-retry").h(24.0).px(8.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Retry")
             .child(text("Retry").font(BASE).color(t.warning))
-            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.continue", tx))))
+            .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.continue", tx))))
 }
 
 /// Move a pending start along from a real event (NSH's `settlePending`).

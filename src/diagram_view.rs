@@ -69,7 +69,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer: &mut Ve
     };
     let button = |label: &str, key: &str, f: fn(&mut ZoomPan, &mut Tx)| {
         crate::dialog_footer::button(label, ButtonVariant::Ghost)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| f(&mut s.diagram_view.zoom, tx))
+            .on_press(move |s: &mut State, tx: &mut Tx| f(&mut s.diagram_view.zoom, tx))
             .build(k)
             .key(key.to_owned())
     };

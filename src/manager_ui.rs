@@ -987,9 +987,9 @@ pub fn menu(s: &State, t: &Tokens, win: (f32, f32), layer: &mut Vec<El>) {
             .on_press(|s: &mut State| { manager::close_menu(s); manager::reopen_last_card(s); }));
     }
     list = list.child(item("manager-menu-open-session", "Open Manager session".to_owned())
-            .on_press_tx(|s: &mut State, tx: &mut Tx| { manager::close_menu(s); manager::command(s, "manager.open_session", tx); }))
+            .on_press(|s: &mut State, tx: &mut Tx| { manager::close_menu(s); manager::command(s, "manager.open_session", tx); }))
         .child(item("manager-menu-all-sessions", "View all sessions".to_owned())
-            .on_press_tx(|s: &mut State, tx: &mut Tx| { manager::close_menu(s); manager::command(s, "manager.all_sessions", tx); }));
+            .on_press(|s: &mut State, tx: &mut Tx| { manager::close_menu(s); manager::command(s, "manager.all_sessions", tx); }));
     layer.push(el().key("manager-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .on_press(|s: &mut State| manager::close_menu(s))
         .on_secondary_press(|s: &mut State, _, _| manager::close_menu(s))

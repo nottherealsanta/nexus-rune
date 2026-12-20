@@ -135,7 +135,7 @@ fn icon_button(glyph: &'static Icon, key: String, label: &'static str, help: &st
     let mut b = el().key(key).w(28.0).h(24.0).center().radius(5.0).role("button").label(label).help(help.to_owned())
         .opacity(if enabled { 1.0 } else { 0.5 });
     if active { b = b.fill(t.hover); }
-    if enabled { b = b.hover_fill(t.hover).on_press_tx(move |s: &mut State, tx: &mut rune::Tx| run(s, tx)); }
+    if enabled { b = b.hover_fill(t.hover).on_press(move |s: &mut State, tx: &mut rune::Tx| run(s, tx)); }
     b.child(icon(glyph, 14.0).color(if active { t.accent } else { t.secondary }))
 }
 
@@ -266,7 +266,7 @@ pub(crate) fn more_popup(s: &State, t: &Tokens, window: (f32, f32), layers: &mut
             .opacity(if enabled { 1.0 } else { 0.45 })
             .child(text(action.label).font(BASE).color(t.text));
         if enabled { item = item.hover_fill(t.hover); }
-        list = list.child(item.on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+        list = list.child(item.on_press(move |s: &mut State, tx: &mut rune::Tx| {
             s.browser_comment.more = None;
             s.model.bump();
             if enabled { run(s, tx); }

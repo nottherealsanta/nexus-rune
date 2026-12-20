@@ -427,7 +427,7 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
                 None => label.to_owned(),
             };
             icon_button(i, label, 32.0, s.left_tab == which, t).key(label.to_owned()).help(tip)
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::show_left(s, which); tx.instant(); })
+                .on_press(move |s: &mut State, tx: &mut Tx| { app::show_left(s, which); tx.instant(); })
         };
         left = left.w(LEFT_W + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).child(
             row().gap(2.0).padding(2.0).radius(3.0).fill(t.raised)
@@ -468,7 +468,7 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
     let text_button = |key: &'static str, label: String, color: rune::Color, cmd: &'static str| {
         el().key(key).h(28.0).px(8.0).radius(3.0).center().hover_fill(t.hover).role("button").label(label.clone())
             .child(text(label).font(BASE).color(color))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx))
+            .on_press(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx))
     };
     let unread = s.alerts.unread();
     if unread > 0 { right = right.child(text_button("notifications", format!("● {unread}"), t.info, "notifications.open")); }
@@ -572,7 +572,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                         if s.focused_rail_project.as_deref() == Some(&focus_pid) { s.focused_rail_project = None; }
                     }
                 })
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.rail_hover.dismiss(); app::press_project(s, pid.clone()); if s.model.selected().is_none() { tx.focus("composer", false); } tx.instant(); })
+                .on_press(move |s: &mut State, tx: &mut Tx| { s.rail_hover.dismiss(); app::press_project(s, pid.clone()); if s.model.selected().is_none() { tx.focus("composer", false); } tx.instant(); })
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| { s.rail_hover.dismiss(); crate::row_menu::open_project(s, menu_pid.clone(), (p.x, p.y)); })
                 .drag_payload(crate::row_menu::ProjectDrag(p.id.clone()))
                 .on_payload_drop_as({
@@ -595,7 +595,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                 .press_scale(0.97)
                 .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
                 .child(glyph(i, 16.0, if on { t.text } else { t.muted }))
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx));
+                .on_press(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx));
             if with_help { b = b.help(label.to_owned()); }
             b
         };
@@ -707,13 +707,13 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             .role("button").label("New session")
             .child(glyph(&ic::PLUS, 16.0, t.muted))
             .child(text("New session").font(BASE).color(t.muted))
-            .on_press_tx(|s: &mut State, tx: &mut Tx| app::start_new(s, tx));
+            .on_press(|s: &mut State, tx: &mut Tx| app::start_new(s, tx));
         let search = row().key("search").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL)
             .fill(t.panel).border(1.0, t.border.alpha(0.6)).hover_fill(t.hover).role("button").label("Search sessions")
             .child(glyph(&ic::SEARCH, 14.0, t.muted))
             .child(text("Search sessions").font(BASE).color(t.muted).grow(1.0).truncate())
             .child(text("⌘K").font(META).color(t.muted))
-            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::open_switcher(s, tx));
+            .on_press(|s: &mut State, tx: &mut Tx| crate::panes::open_switcher(s, tx));
         let head = col().key("head").w_full().px(m::SPACE_3).py(m::SPACE_2).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .child(if general {
                 row().key("general-head").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().label("General")
@@ -865,7 +865,7 @@ fn subagents_section(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
             if on { s.focused_session_row = Some("subagents-parent".into()); }
             else if s.focused_session_row.as_deref() == Some("subagents-parent") { s.focused_session_row = None; }
         })
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::open_session(s, parent_id.clone()); tx.focus_when_shown("composer", true); }));
+        .on_press(move |s: &mut State, tx: &mut Tx| { app::open_session(s, parent_id.clone()); tx.focus_when_shown("composer", true); }));
     for r in rows {
         let id = r.id.clone();
         let id_for_focus = id.clone();
@@ -895,7 +895,7 @@ fn subagents_section(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
                 .child(row().gap(4.0)
                     .child(text(r.status).font(META).color(tone))
                     .child(text(if elapsed.is_empty() { String::new() } else { format!("· {elapsed}") }).font(META).color(t.muted))))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| { app::open_session(s, id.clone()); tx.focus_when_shown("composer", true); }));
+            .on_press(move |s: &mut State, tx: &mut Tx| { app::open_session(s, id.clone()); tx.focus_when_shown("composer", true); }));
     }
     Some(col().key("subagents").w_full().border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(row().key("subagents-head").w_full().px(14.0).pt(8.0).pb(4.0).gap(6.0).center_y()
@@ -999,14 +999,14 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     let archive = el().key(format!("row-archive-{}", ses.id)).size(20.0, 20.0).radius(3.0).center().hover_fill(t.hover)
         .role("button").label(format!("Archive {title}"))
         .child(glyph(&ic::ARCHIVE, 13.0, t.secondary))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             app::open_session(s, archive_id.clone());
             crate::commands::run(s, "session.archive", tx);
         });
     let actions = el().key(format!("row-menu-{}", ses.id)).size(20.0, 20.0).radius(3.0).center().hover_fill(t.hover)
         .role("button").label(format!("Actions for {title}"))
         .child(text("⋯").font(BASE).color(t.secondary))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             let at = tx.press_point().map_or((0.0, 0.0), |p| (p.window_x, p.window_y));
             crate::row_menu::open_session(s, actions_id.clone(), at);
         });
@@ -1024,7 +1024,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             if on { s.focused_session_row = Some(focus_id.clone()); }
             else if s.focused_session_row.as_deref() == Some(&focus_id) { s.focused_session_row = None; }
         })
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             let mods = tx.mods();
             if mods.cmd || mods.ctrl { crate::layout::open_session_to_side(s, id.clone()); }
             else { app::open_session(s, id.clone()); tx.focus_when_shown("composer", true); }
@@ -1280,7 +1280,7 @@ fn peer_dock(s: &State, gid: u32, id: &str, t: &Tokens) -> El {
     let dir = ses.filter(|x| x.kind != "manager").map(|x| x.directory.clone()).unwrap_or_default();
     let place = fmt::home_path(&dir, &s.home);
     let mut c = col().key(format!("peer-dock-{gid}")).w_full().items_center().px(32.0).pb(10.0).pt(4.0)
-        .child(card.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .child(card.on_press(move |s: &mut State, tx: &mut Tx| {
             if let Some(g) = s.layout.group(gid) {
                 if let Some(ti) = g.tabs.iter().position(|t| *t == Tab::Session(sid.clone())) {
                     crate::layout::activate(s, gid, ti);
@@ -1322,7 +1322,7 @@ fn group_menu_body(s: &State, t: &Tokens) -> El {
         let ok = crate::commands::by_id(cmd).map(|c| crate::commands::availability(s, c).is_ok()).unwrap_or(false);
         el().key(cmd).w_full().h(28.0).px(8.0).center_y().radius(3.0).hover_fill(t.hover).role("button").label(label).opacity(if ok { 1.0 } else { 0.45 })
             .child(text(label).font(BASE).color(t.text))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.group_menu = None; crate::commands::run(s, cmd, tx); })
+            .on_press(move |s: &mut State, tx: &mut Tx| { s.group_menu = None; crate::commands::run(s, cmd, tx); })
     };
     let mut menu = col().w_full().gap(1.0)
         .child(item("Split right", "layout.split_right")).child(item("Split down", "layout.split_down"));
@@ -1332,7 +1332,7 @@ fn group_menu_body(s: &State, t: &Tokens) -> El {
     menu = menu.child(el().key("layout.terminal.split").w_full().h(28.0).px(8.0).center_y().radius(3.0).hover_fill(t.hover)
         .role("button").label("New terminal")
         .child(text("New terminal").font(BASE).color(t.text))
-        .on_press_tx(|s: &mut State, tx: &mut Tx| { s.group_menu = None; crate::terminal::new_tab(s, tx); }));
+        .on_press(|s: &mut State, tx: &mut Tx| { s.group_menu = None; crate::terminal::new_tab(s, tx); }));
     menu.child(item("Close tab", "layout.tab_close"))
         .child(item("Close group", "layout.group_close"))
 }
@@ -1416,7 +1416,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
             .child(row().shrink().min_w(0.0).h_full().pl(12.0).pr(28.0).gap(8.0).center_y().role("tab").label(title.clone()).focus_selected(active)
                 .child(el().w(14.0).center().child(status))
                 .child(col().grow(1.0).shrink().min_w(0.0).h(24.0).child(title_view.w_full()))
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     if rename_on_press { crate::commands::run(s, "session.rename", tx); return; }
                     crate::layout::activate(s, gid, ti);
                     if let Some(k) = &focus_terminal { tx.focus(k.clone(), false); }
@@ -1459,7 +1459,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     }
     tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("New session")
         .child(glyph(&ic::PLUS, 14.0, t.muted))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.layout.focus(gid); app::start_new(s, tx); }));
+        .on_press(move |s: &mut State, tx: &mut Tx| { s.layout.focus(gid); app::start_new(s, tx); }));
     if s.hidden_groups.get() > 0 && focused {
         let n = s.hidden_groups.get();
         let label = if n == 1 {
@@ -1612,7 +1612,8 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                             .live_opacity(&opacity)
                             .on_layout_tx(move |s: &mut State, [_, y, _, _], tx: &mut Tx| {
                                 let top = s.rail.get(&top_scope).map_or(0.0, |m| m.view_y);
-                                let pinned = y < top - 0.5;
+                                // Since Rune #9655 the laid-out y includes the sticky offset, so a pinned row sits at `top`.
+                                let pinned = y <= top + 0.5;
                                 opacity.set(if pinned { 1.0 } else { 0.0 });
                                 if pinned { s.sticky_pinned.insert(layout_key.clone()); } else { s.sticky_pinned.remove(&layout_key); }
                                 // The accessible label waits for the settle rebuild; keep this frame live.
@@ -1624,7 +1625,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                             let viewport = if peer.is_some() { scroll_key.clone() } else { "timeline-box".to_owned() };
                             sentinel = sentinel.role("button").label(format!("Scroll to message: {label}"))
                                 .hover_fill(t.hover)
-                                .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone()));
+                                .on_press(move |_: &mut State, tx: &mut Tx| tx.scroll_into_view_in(viewport.clone(), target.clone()));
                         }
                         *current = std::mem::replace(current, col()).child(sentinel);
                     }
@@ -1682,7 +1683,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 .role("button").label("Jump to latest")
                 .child(text("↓").font(META).color(t.accent))
                 .child(text("Jump to latest").font(META).color(t.text))
-                .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                .on_press(|s: &mut State, tx: &mut Tx| {
                     s.timeline_scrolls.borrow_mut().attach("timeline");
                     crate::commands::run(s, "session.jump_latest", tx);
                 }))
@@ -1713,7 +1714,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
         // A primary click that no control, link, fold toggle, card header or selectable-text row inside
         // the timeline claims (each has its own press handler or focus target) lands here and gives the
         // composer the keys. Presses on those children never reach this handler.
-        .on_press_tx(move |_: &mut State, tx: &mut Tx| { if claims_blank_clicks { tx.focus("composer", false); } })
+        .on_press(move |_: &mut State, tx: &mut Tx| { if claims_blank_clicks { tx.focus("composer", false); } })
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "timeline", ev, tx))
         .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
             let m = s.rail.entry(viewport_key.clone()).or_default();
@@ -1892,14 +1893,14 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                 el().key(format!("user-copy:{copy_key}")).size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover)
                     .role("button").label(if copied { "Copied" } else { "Copy message" }).help(if copied { "Copied" } else { "Copy message" }).focusable(true)
                     .child(if copied { checkmark(t.faint) } else { glyph(&ic::COPY, 12.0, t.faint) })
-                    .on_press_tx(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), copy_body.clone()))
+                    .on_press(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), copy_body.clone()))
             };
             let fork_button = {
                 let (fork_session, fork_message, preview) = (session.to_owned(), (*key).to_owned(), fork_preview.clone());
                 el().key(format!("user-fork:{copy_key}")).size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover)
                     .role("button").label("Fork from this message").help("Fork from this message").focusable(true).group_opacity(0.0, 1.0)
                     .child(glyph(&ic::BRANCH, 12.0, t.faint))
-                    .on_press_tx(move |s: &mut State, _: &mut Tx| crate::commands::ask_fork_message(s, fork_session.clone(), fork_message.clone(), preview.clone()))
+                    .on_press(move |s: &mut State, _: &mut Tx| crate::commands::ask_fork_message(s, fork_session.clone(), fork_message.clone(), preview.clone()))
             };
             let menu_items = vec![
                 crate::timeline_menu::Item::new("Copy message", crate::timeline_menu::Action::Copy(copy_text.clone())),
@@ -2158,7 +2159,7 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
             if origin.is_some() {
                 actions = actions.child(el().key("handoff-open-original").role("button").label("Open the original session")
                     .child(text("Open the original session").font(META).color(t.secondary))
-                    .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.open_origin", tx)));
+                    .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.open_origin", tx)));
             }
             let card = card.child(actions);
             if let Some(note) = omitted {
@@ -2200,7 +2201,7 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                     .focusable(true).group_opacity(if copied { 1.0 } else { 0.0 }, 1.0)
                     .child(text(display).font(META).color(t.secondary));
                 if label == "Copy" { b = b.w(44.0); } else { b = b.w(58.0); }
-                if enabled { b = b.hover_fill(t.hover).on_press_tx(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), copy.clone())); }
+                if enabled { b = b.hover_fill(t.hover).on_press(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), copy.clone())); }
                 b
             };
             let menu = vec![
@@ -2268,7 +2269,7 @@ pub(crate) fn assistant_markdown(s: &State, scope: &str, body: &str, live: bool,
                 .role("button").label(if copied { "Copied" } else { "Copy table" })
                 .child(if copied { checkmark(t.muted) } else { glyph(&ic::COPY, 12.0, t.muted) })
                 .child(text("Copy").font(META).color(t.secondary))
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key_for_action.clone(), source.clone())));
+                .on_press(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key_for_action.clone(), source.clone())));
         result = result.child(col().w_full().mb(if body[table.range.end..].trim().is_empty() { 0.0 } else { 12.0 }).hover_group().child(action)
             .child(assistant_markdown_segment(s, scope, table.range.start, &body[table.range.clone()], live && table.range.end == body.len(), dark, k, t, pictures).selection_group(false)));
         at = table.range.end;
@@ -2312,7 +2313,7 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
                         .role("button").label(if copied { "Copied" } else { "Copy code" })
                         .child(if copied { checkmark(tt.muted) } else { glyph(&ic::COPY, 12.0, tt.muted) })
                         .child(text("Copy").font(META).color(tt.secondary))
-                        .on_press_tx(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), source.clone()))))
+                        .on_press(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), source.clone()))))
                 .child(card)
         })
         .code_frame_key((dark, live, s.copy_feedback_seq, s.copy_feedback.len()))
@@ -3459,7 +3460,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let pick = |kind: pickers::Kind, label: &str, body: El| row().h(crate::metrics::HEIGHT_COMPACT).px(picker_pad).gap(crate::metrics::SPACE_1).center_y().shrink().min_w(0.0).radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
         .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT })
         .hover_fill(t.hover).child(body).child(text("⌄").font(META).color(t.muted))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
+        .on_press(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
     let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y().gap(crate::metrics::SPACE_1)
         .child(pick(pickers::Kind::Agent, "Change agent",
             text(rows::capitalise(&agent)).font(BASE).color(agent_color(t, &agent)).truncate().shrink().min_w(0.0)).key("agent"));
@@ -3511,7 +3512,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         .fill(if recording { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
         .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
         .child(glyph(&ic::MIC, 17.0, mic_color))
-        .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }));
+        .on_press(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }));
     let quiet = t.panel;
     let strong = if dark { t.raised } else { t.row_selected };
     let question_action = !s.is_phone() && crate::commands::question_locked(s);
@@ -3523,7 +3524,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         el().key("send").h(30.0).px(12.0).radius(8.0).center().role("button").label(label)
             .child(text(label).font(BASE_MED).color(if can { t.text } else { t.muted }))
             .disabled(!can).fill(if can { strong } else { quiet }).hover_fill(t.hover)
-            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::compose::send(s, "send", tx))
+            .on_press(|s: &mut State, tx: &mut Tx| crate::compose::send(s, "send", tx))
     } else if labeled && crate::compose::has_send_content(s) {
         // Labeled, state-aware actions: Send when idle; Interrupt, Queue and Steer while busy. The keys
         // come from the manifest (tooltip); a press runs the same composer send.
@@ -3535,7 +3536,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
                 .child(text(label).font(BASE_MED).color(if can { t.text } else { t.muted }))
                 .disabled(!can).fill(if can { strong } else { quiet }).hover_fill(t.hover)
                 .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::compose::send(s, mode, tx))
+                .on_press(move |s: &mut State, tx: &mut Tx| crate::compose::send(s, mode, tx))
         };
         if busy {
             row().gap(6.0).center_y().key("send-actions")
@@ -3562,7 +3563,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         };
         button.disabled(!can).fill(if can { strong } else { quiet })
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-            .on_press_tx(app::send_prompt)
+            .on_press(app::send_prompt)
     };
     controls = controls.child(send);
 
@@ -3606,7 +3607,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         place_row = place_row.child(el().key("place-worktree").size(22.0, 22.0).center().radius(3.0)
             .hover_fill(t.hover).role("button").label("Worktree details").help("Worktree details")
             .child(icon(&ic::BRANCH, 13.0).color(t.secondary))
-            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.worktree_info", tx)));
+            .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.worktree_info", tx)));
     }
     // Equal grown sides: the path stays left, the timer right, and the resource chips sit on the row's
     // horizontal middle instead of huddling against the timer.
@@ -3686,7 +3687,7 @@ fn inspector_panel(s: &State, t: &Tokens) -> El {
             let (session, key) = (sid.to_owned(), format!("inspector-step-{row_id}"));
             body = body.child(row().key(key).w_full().min_h(28.0).px(8.0).py(4.0).radius(6.0).hover_fill(t.hover).role("button").label(format!("Open in inspector: {label}")).focusable(true)
                 .child(text(label).font(META).color(t.text).wrap().grow(1.0).shrink().min_w(0.0))
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::inspector::open_at(s, session.clone(), row_id.clone(), tx)));
+                .on_press(move |s: &mut State, tx: &mut Tx| crate::inspector::open_at(s, session.clone(), row_id.clone(), tx)));
         }
     } else {
         body = body.child(stats).child(text("Loading…").font(META).color(t.muted));
@@ -3756,7 +3757,7 @@ fn notifications(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let footer = row().w_full().px(16.0).py(10.0).justify_end()
         .child(el().h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Mark all read")
             .child(text("Mark all read").font(BASE).color(t.secondary))
-            .on_press_tx(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "notifications.mark_all_read", tx)));
+            .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "notifications.mark_all_read", tx)));
     rune_kit::Dialog::new("notifications", "Notifications").open(true).width(460.0).fit()
         .on_close(|s: &mut State| s.notifications_open = false)
         .child(col().w_full().px(12.0).max_h(420.0).scroll(ScrollSpec::default()).child(list))
@@ -3770,7 +3771,7 @@ fn text_detail_dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer:
     let footer = row().w_full().gap(12.0).center_y()
         .child(text("esc close").font(META).color(t.muted).grow(1.0))
         .child(Button::new("Copy").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
-            .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(detail_copy.clone())).build(k).key("context-detail-copy"))
+            .on_press(move |_s: &mut State, tx: &mut Tx| tx.copy(detail_copy.clone())).build(k).key("context-detail-copy"))
         .child(Button::new("Close").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
             .on_press(|s: &mut State| s.text_detail = None).build(k).key("context-detail-close"));
     let (w, h) = window;

@@ -103,7 +103,7 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
         list = list.child(el().key(format!("timeline-menu-{i}")).w_full().h(ITEM_H).px(10.0).center_y().radius(3.0)
             .role("button").label(item.label.clone()).hover_fill(t.hover)
             .child(text(item.label.clone()).font(BASE).color(t.text))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.timeline_menu = None;
                 match &item.action {
                     Action::Copy(text) | Action::CopyAll(text) => tx.copy(text.clone()),

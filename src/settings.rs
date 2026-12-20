@@ -457,7 +457,7 @@ fn mcp_detail(s: &State, server: &Value, scope: &str, k: &Kit, t: &Tokens) -> El
                     if let Some(url) = login["verification_uri"].as_str() {
                         let url = url.to_owned();
                         card = card.child(el().role("button").label("Open sign-in link").child(text(url.clone()).font(BASE).color(t.text).wrap())
-                            .on_press_tx(move |s: &mut State, tx: &mut Tx| { if let Err(e) = tx.open_url(&url) { s.notice = Some(e.to_string()); } }));
+                            .on_press(move |s: &mut State, tx: &mut Tx| { if let Err(e) = tx.open_url(&url) { s.notice = Some(e.to_string()); } }));
                     }
                     if let Some(msg) = login["message"].as_str() { card = card.child(text(msg.to_owned()).font(META).color(t.muted).wrap()); }
                     let path = format!("{base}/login");
@@ -583,14 +583,14 @@ fn primary_button_state(label: String, key: String, t: &Tokens, enabled: bool, o
 fn secondary_button_tx(label: String, key: String, t: &Tokens, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0).gap(6.0)
         .fill(t.panel).border(1.0, t.border).hover_fill(t.raised).role("button").label(label.clone())
-        .child(text(label).font(BASE).color(t.text)).on_press_tx(on)
+        .child(text(label).font(BASE).color(t.text)).on_press(on)
 }
 
 fn secondary_action(label: String, key: String, t: &Tokens, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     let b = el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0).gap(6.0)
         .fill(t.panel).border(1.0, t.border).hover_fill(t.raised).role("button").label(label.clone())
         .child(text(label).font(BASE).color(t.text));
-    if enabled { b.on_press_tx(on) } else { b.disabled(true).opacity(0.45) }
+    if enabled { b.on_press(on) } else { b.disabled(true).opacity(0.45) }
 }
 
 /// A quiet text link, as the settings design uses for back and close controls.
@@ -673,7 +673,7 @@ fn provider_detail(s: &State, p: &Value, _k: &Kit, t: &Tokens) -> El {
         let url = url.to_owned();
         let open = url.clone();
         c = c.child(el().key("provider-open-url").role("button").label("Open sign-in link").child(text(url).font(BASE).color(t.text).wrap())
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| { if let Err(e) = tx.open_url(&open) { s.notice = Some(e.to_string()); } }));
+            .on_press(move |s: &mut State, tx: &mut Tx| { if let Err(e) = tx.open_url(&open) { s.notice = Some(e.to_string()); } }));
     }
     if let Some(code) = login.filter(|_| pending).and_then(|v| v["user_code"].as_str()) {
         let code = code.to_owned();
@@ -1819,7 +1819,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
                     .child(el().pt(6.0).child(status_dot(Some(tone), 7.0)))
                     .child(el().key("tools.pwa_status-url").role("button").label(url.clone())
                         .child(text(url).font(BASE).color(t.secondary).wrap()).grow(1.0).shrink().min_w(0.0)
-                        .on_press_tx(move |s: &mut State, tx: &mut Tx| { if let Err(e) = tx.open_url(&open) { s.notice = Some(e.to_string()); } })));
+                        .on_press(move |s: &mut State, tx: &mut Tx| { if let Err(e) = tx.open_url(&open) { s.notice = Some(e.to_string()); } })));
             } else {
                 c = c.child(status_line(status.text, Some(tone), t));
             }

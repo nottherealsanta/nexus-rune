@@ -732,15 +732,15 @@ impl DetectorBackend for CoreMlDetector {
 struct MediaSource;
 
 struct MediaStream {
-    stream: rune_media::AudioInputStream,
+    stream: rune_media_av::AudioInputStream,
 }
 
 impl SourceBackend for MediaSource {
     fn open(&self, on_samples: SampleSink) -> Result<Box<dyn SourceStream>, String> {
-        let config = rune_media::AudioInputConfig::new(48_000, 1)
+        let config = rune_media_av::AudioInputConfig::new(48_000, 1)
             .buffer_duration(Duration::from_millis(500))
             .on_samples(move |chunk: &[f32]| on_samples(chunk));
-        let stream = rune_media::AudioInputStream::open(config).map_err(|e| e.to_string())?;
+        let stream = rune_media_av::AudioInputStream::open(config).map_err(|e| e.to_string())?;
         Ok(Box::new(MediaStream { stream }))
     }
 }

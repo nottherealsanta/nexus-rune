@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use std::thread::{self, JoinHandle};
-use rune_media::{NativeSurface, native_surface::{ColorInfo, macos::PixelBuffer}};
+use rune_media_av::{NativeSurface, native_surface::{ColorInfo, macos::PixelBuffer}};
 
 type Port = u32;
 const RECEIVE: u32 = 1;

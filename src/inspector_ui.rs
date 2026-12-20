@@ -13,10 +13,10 @@ use crate::ui::{BASE, META, MONO};
 
 fn cmd(label: impl Into<String>, key: impl Into<String>, active: bool, cmd: &'static str, t: &Tokens) -> El {
     let label = label.into();
-    el().key(key).h(24.0).px(8.0).center().radius(3.0).role("button").label(label.clone())
+    el().key(key.into()).h(24.0).px(8.0).center().radius(3.0).role("button").label(label.clone())
         .fill(if active { t.row_selected } else { t.raised }).hover_fill(t.hover)
         .child(text(label).font(META).color(if active { t.text } else { t.secondary }))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| { crate::inspector::command(s, cmd, tx); })
+        .on_press(move |s: &mut State, tx: &mut Tx| { crate::inspector::command(s, cmd, tx); })
 }
 
 fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {

@@ -78,7 +78,7 @@ pub struct Voice {
     pub playback_gen: u64,
     pub playback_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
-    pub playback: Option<std::sync::Arc<rune_media::AudioOutput>>,
+    pub playback: Option<std::sync::Arc<rune_media_av::AudioOutput>>,
 }
 
 impl Voice {
@@ -314,7 +314,7 @@ pub fn remove_model(s: &mut crate::app::State, target: &str, token: Option<u64>)
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub fn play_cue(cue: Cue) {
     std::thread::spawn(move || {
-        let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, 48_000, 1)
+        let spec = rune_media_av::AudioOutputSpec::new(rune_media_av::SampleFormat::F32, 48_000, 1)
             .buffer_duration(std::time::Duration::from_millis(500));
         let Ok(output) = crate::open_audio_output(spec) else { return };
         let mut samples = Vec::new();
@@ -518,7 +518,7 @@ pub fn stop_speaking(s: &mut crate::app::State) {
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 fn play_samples(s: &mut crate::app::State, rate: u32, channels: u16, samples: Vec<f32>, _wav: &[u8], token: u64) {
-    let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, rate.max(8_000), channels.max(1))
+    let spec = rune_media_av::AudioOutputSpec::new(rune_media_av::SampleFormat::F32, rate.max(8_000), channels.max(1))
         .buffer_duration(std::time::Duration::from_millis(500));
     let Ok(out) = crate::open_audio_output(spec) else { set_speaking(s, false); s.notice = Some("No audio output".into()); return };
     let out = std::sync::Arc::new(out);
@@ -569,7 +569,7 @@ pub(crate) fn play_wake_chime(s: &mut crate::app::State, detected_at: f64) {
     };
     std::thread::spawn(move || {
         use std::time::{Duration, Instant};
-        let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, WAKE_CHIME_RATE, 1)
+        let spec = rune_media_av::AudioOutputSpec::new(rune_media_av::SampleFormat::F32, WAKE_CHIME_RATE, 1)
             .buffer_duration(Duration::from_millis(200));
         let out = match crate::open_audio_output(spec) {
             Ok(out) => out,
@@ -867,7 +867,7 @@ pub struct Recorder {
     /// Process-wide microphone ownership held for the capture's lifetime.
     _mic: Option<crate::mic::MicGuard>,
     /// The open device; `None` is the headless capture seam (a fixed synthetic recording).
-    _stream: Option<rune_media::AudioInputStream>,
+    _stream: Option<rune_media_av::AudioInputStream>,
     samples: std::sync::Arc<std::sync::Mutex<CaptureSamples>>,
     pub started: f64,
 }
@@ -928,10 +928,10 @@ fn start_with_limit(limit: Option<usize>) -> Result<Recorder, String> {
     if std::env::var_os("NEXUS_RUNE_DICTATION_TEST").is_some() { return Err("test microphone unavailable".into()); }
     let mic = crate::mic::acquire(crate::mic::MicOwner::Dictation)?;
     let samples = Arc::new(Mutex::new(CaptureSamples::new(48_000, limit)));
-    let config = rune_media::AudioInputConfig::new(48_000, 1)
+    let config = rune_media_av::AudioInputConfig::new(48_000, 1)
         .buffer_duration(std::time::Duration::from_millis(500))
         .on_samples(capture_sink(&samples));
-    let stream = rune_media::AudioInputStream::open(config).map_err(|e| e.to_string())?;
+    let stream = rune_media_av::AudioInputStream::open(config).map_err(|e| e.to_string())?;
     Ok(Recorder { _mic: Some(mic), _stream: Some(stream), samples, started: crate::fmt::now() })
 }
 
@@ -1121,8 +1121,8 @@ mod tests {
         use std::sync::{Arc, Mutex};
         let samples = Arc::new(Mutex::new(CaptureSamples::new(48_000, None)));
         let weak = Arc::downgrade(&samples);
-        let config = rune_media::AudioInputConfig::new(48_000, 1).on_samples(capture_sink(&samples));
-        let (stream, feeder) = rune_media::AudioInputStream::open_synthetic(config).unwrap();
+        let config = rune_media_av::AudioInputConfig::new(48_000, 1).on_samples(capture_sink(&samples));
+        let (stream, feeder) = rune_media_av::AudioInputStream::open_synthetic(config).unwrap();
         let keep = stream.clone();
         let rec = Recorder { _mic: None, _stream: Some(stream), samples, started: 0.0 };
         feeder.push_sine(440.0, 0.5, 4_800);

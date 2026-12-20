@@ -86,7 +86,7 @@ fn option_row(s: &State, q: &Question, item: &QuestionItem, at: usize, i: usize,
         .child(el().h(20.0).center().child(marker))
         .child(text(number).font(look.mono).color(t.muted).w(10.0));
     r.child(label)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| ask::choose(s, &qid, i, tx))
+        .on_press(move |s: &mut State, tx: &mut Tx| ask::choose(s, &qid, i, tx))
 }
 
 fn review_page(s: &State, q: &Question, look: &Look, t: &Tokens) -> El {
@@ -153,7 +153,7 @@ pub fn card(s: &State, q: &Question, viewed: &str, _k: &Kit, t: &Tokens, look: &
     if total > 1 && at > 0 && !sent {
         let qid = q.id.clone();
         actions = actions.child(button(format!("prev-{}", q.id), "Back", false, false, look, t)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| ask::page(s, &qid, false, tx)));
+            .on_press(move |s: &mut State, tx: &mut Tx| ask::page(s, &qid, false, tx)));
     }
     let mut foot = row().w_full().gap(12.0).center_y();
     if look.phone {

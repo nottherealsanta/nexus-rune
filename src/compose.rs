@@ -1719,7 +1719,7 @@ pub fn slash_view(s: &State, t: &Tokens) -> Option<El> {
         let line = row().key(name.clone()).w_full().h(if s.is_phone() { 44.0 } else { 28.0 }).px(10.0).gap(10.0).center_y().radius(3.0).role("button").label(format!("/{name}"))
             .child(text(format!("/{name}")).font(MONO).color(t.text).w(140.0))
             .child(text((*title).to_owned()).font(BASE).color(if matches!(avail, Some(Ok(()))) { t.secondary } else { t.faint }).truncate().grow(1.0).shrink().min_w(0.0))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.draft = TextEdit::new(format!("/{n}")); send(s, "send", tx); });
+            .on_press(move |s: &mut State, tx: &mut Tx| { s.draft = TextEdit::new(format!("/{n}")); send(s, "send", tx); });
         list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
     Some(list)

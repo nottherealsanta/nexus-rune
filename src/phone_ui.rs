@@ -150,7 +150,7 @@ fn title_row(title: &str, top: f32, t: &Tokens, trailing: Option<El>) -> El {
 
 fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     let m = &s.model;
-    let add = icon_target(&ic::PLUS, "New session", 22.0, t).key("phone-new").on_press_tx(|s: &mut State, tx: &mut Tx| phone::new_session(s, tx));
+    let add = icon_target(&ic::PLUS, "New session", 22.0, t).key("phone-new").on_press(|s: &mut State, tx: &mut Tx| phone::new_session(s, tx));
     let proj_name = if s.general { "General".to_owned() } else if s.phone.all_projects { "All projects".to_owned() } else {
         s.project.as_ref().and_then(|p| m.projects.get(p)).map_or("Projects".to_owned(), |p| p.name.clone())
     };
@@ -648,7 +648,7 @@ fn phone_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictu
                         .role("button").label("Copy code")
                         .child(glyph(&ic::COPY, 12.0, tt.muted))
                         .child(text("Copy").font(META).color(tt.secondary))
-                        .on_press_tx(move |_s: &mut State, tx: &mut Tx| tx.copy(source.clone()))))
+                        .on_press(move |_s: &mut State, tx: &mut Tx| tx.copy(source.clone()))))
                 .child(card)
         })
         .code_frame_key((dark, live))
@@ -882,8 +882,8 @@ fn send_choice(t: &Tokens) -> El {
     col().key("send-choice").w_full().gap(8.0).padding(12.0).radius(12.0).fill(t.raised).border(1.0, t.border)
         .child(text("The agent is working. Send this message:").font(s_secondary()).color(t.secondary).wrap())
         .child(row().w_full().gap(8.0)
-            .child(pill("queue", "Queue", t.panel, t.text, 500.0).on_press_tx(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "queue", tx); }))
-            .child(pill("interrupt", "Interrupt and send", t.text, t.canvas, 500.0).on_press_tx(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "interrupt", tx); })))
+            .child(pill("queue", "Queue", t.panel, t.text, 500.0).on_press(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "queue", tx); }))
+            .child(pill("interrupt", "Interrupt and send", t.text, t.canvas, 500.0).on_press(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "interrupt", tx); })))
         .child(pill("cancel", "Cancel", t.panel, t.secondary, 500.0).on_press(|s: &mut State| s.phone.send_choice = false))
 }
 
@@ -914,7 +914,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     let (agent, model_ref, effort) = crate::pickers::current(s);
     let pick = |kind: crate::pickers::Kind, label: &str, body: El| row().min_h(TARGET).px(4.0).gap(1.0).center_y().shrink().min_w(0.0).radius(8.0).role("button").label(label.to_owned())
         .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover).child(body).child(text("⌄").font(META).color(t.muted))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::pickers::open(s, kind, tx));
+        .on_press(move |s: &mut State, tx: &mut Tx| crate::pickers::open(s, kind, tx));
     let model_name = if model_ref.is_empty() { "Choose model".to_owned() } else { s.model_name(&model_ref) };
     let provider = s.catalog.get(&model_ref).map(|c| c.provider.clone())
         .unwrap_or_else(|| model_ref.split('/').next().unwrap_or_default().to_owned());
@@ -962,7 +962,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
         el().key("send").min_h(TARGET).px(12.0).radius(8.0).center().role("button").label(label)
             .child(text(label).font(s_body()).color(if can { t.text } else { t.muted }))
             .disabled(!can).fill(if can { strong } else { t.panel }).hover_fill(t.hover)
-            .on_press_tx(app::send_prompt)
+            .on_press(app::send_prompt)
     } else if busy && !crate::compose::has_send_content(s) {
         el().key("stop").size(TARGET, TARGET).center().role("button").label("Interrupt")
             .child(el().size(32.0, 32.0).radius(8.0).center().fill(strong).child(el().size(9.0, 9.0).radius(2.0).fill(t.text)))
@@ -972,7 +972,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
         let b = el().key("send").size(TARGET, TARGET).center().role("button").label("Send message").disabled(!can)
             .child(el().size(32.0, 32.0).radius(8.0).center().fill(if can { strong } else { t.panel })
                 .child(glyph(&ic::ARROW_UP, 16.0, if can { t.text } else { t.muted })))
-            .on_press_tx(app::send_prompt);
+            .on_press(app::send_prompt);
         // A long press while the agent works offers Queue / Interrupt and send.
         if busy && can { b.on_secondary_press(|s: &mut State, _, _| s.phone.send_choice = true) } else { b }
     };
@@ -1064,7 +1064,7 @@ fn file_viewer(s: &State, sid: &str, path: &str, t: &Tokens, top: f32, bottom: f
         Some(Ok(text_)) => {
             let (p, c) = (path.to_owned(), text_.clone());
             Some(el().key("share").h(TARGET).px(12.0).center().radius(10.0).role("button").label("Share").hover_fill(t.hover)
-                .child(text("Share").font(s_label()).color(t.info)).on_press_tx(move |s: &mut State, tx: &mut Tx| phone::share_file(s, tx, &p, &c)))
+                .child(text("Share").font(s_label()).color(t.info)).on_press(move |s: &mut State, tx: &mut Tx| phone::share_file(s, tx, &p, &c)))
         }
         _ => None,
     };

@@ -753,7 +753,7 @@ pub(crate) fn small_button(label: impl Into<String>, key: String, enabled: bool,
     let color = if enabled { t.secondary } else { t.faint };
     let mut b = el().key(key).h(24.0).px(8.0).center().radius(5.0).role("button").label(label.clone())
         .opacity(if enabled { 1.0 } else { 0.5 });
-    if enabled { b = b.hover_fill(t.hover).on_press_tx(move |s: &mut State, tx: &mut Tx| run(s, tx)); }
+    if enabled { b = b.hover_fill(t.hover).on_press(move |s: &mut State, tx: &mut Tx| run(s, tx)); }
     b.child(text(label).font(META).color(color))
 }
 
@@ -770,7 +770,7 @@ fn pin_box(id: &str, pin: &Pin, _active: bool, surface: (f32, f32), t: &Tokens) 
         .child(el().key(format!("browser-comment-badge-{}", pin.n)).absolute(-12.0, -12.0).w(24.0).h(24.0)
             .center().radius(12.0).fill(t.info)
             .role("button").label(format!("Edit pin {n}'s comment"))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 let key = open_pin(s, &open_id, n);
                 tx.focus(&key, false);
             }).child(text(n.to_string()).font(META).color(t.canvas)))

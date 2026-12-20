@@ -763,9 +763,9 @@ mod platform {
         std::thread::spawn(move || run(handle, url, slot));
     }
 
-    fn open_call_output() -> Result<rune_media::AudioOutput, rune_media::AudioOutputError> {
+    fn open_call_output() -> Result<rune_media_av::AudioOutput, rune_media_av::AudioOutputError> {
         crate::open_audio_output(
-            rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, RATE, 1)
+            rune_media_av::AudioOutputSpec::new(rune_media_av::SampleFormat::F32, RATE, 1)
                 .buffer_duration(Duration::from_millis(500)),
         )
     }
@@ -930,9 +930,9 @@ mod platform {
         }
 
         /// `AudioOutput::flush` returns no error; a flush that leaves the device lost is an error.
-        fn flush(&mut self, out: &rune_media::AudioOutput, log: &mut AudioLog) {
+        fn flush(&mut self, out: &rune_media_av::AudioOutput, log: &mut AudioLog) {
             out.flush();
-            if let rune_media::AudioOutputState::DeviceLost(why) = out.state() {
+            if let rune_media_av::AudioOutputState::DeviceLost(why) = out.state() {
                 self.flush_errors += 1;
                 self.last_error = Some(format!("flush: {why}"));
                 emit(log, &format!("[manager-audio] flush failed: state DeviceLost: {why}"), false);
@@ -942,10 +942,10 @@ mod platform {
 
     /// Calls `play()` and reports the resulting state.
     fn play_output(
-        out: &rune_media::AudioOutput,
+        out: &rune_media_av::AudioOutput,
         log: &mut AudioLog,
-        last_state: &mut Option<rune_media::AudioOutputState>,
-    ) -> rune_media::AudioOutputState {
+        last_state: &mut Option<rune_media_av::AudioOutputState>,
+    ) -> rune_media_av::AudioOutputState {
         out.play();
         let state = out.state();
         if last_state.as_ref() != Some(&state) {
@@ -975,7 +975,7 @@ mod platform {
         );
     }
 
-    fn log_output_device(log: &mut AudioLog, _out: &rune_media::AudioOutput) {
+    fn log_output_device(log: &mut AudioLog, _out: &rune_media_av::AudioOutput) {
         emit(log, "[manager-audio] output device: unknown", true);
     }
 
@@ -1052,8 +1052,8 @@ mod platform {
         emit(&mut log, &format!("[manager-audio] audio path: {}", path.label()), true);
         wake_ack_abort("no_vpio_engine");
         let (mic_tx, mic_rx) = std::sync::mpsc::channel::<Vec<f32>>();
-        let input = rune_media::AudioInputStream::open(
-            rune_media::AudioInputConfig::new(48_000, 1)
+        let input = rune_media_av::AudioInputStream::open(
+            rune_media_av::AudioInputConfig::new(48_000, 1)
                 .buffer_duration(Duration::from_millis(500))
                 .on_samples(move |chunk: &[f32]| { let _ = mic_tx.send(chunk.to_vec()); }),
         );
@@ -1082,7 +1082,7 @@ mod platform {
         let mut jitter = Jitter::new(started);
         let mut echo = EchoGate::with_thresholds(path.barge_rms(), path.hold_rms());
         let mut duck_gain = 1.0f32;
-        let mut last_play_state: Option<rune_media::AudioOutputState> = None;
+        let mut last_play_state: Option<rune_media_av::AudioOutputState> = None;
         while !shared.stop.load(Ordering::SeqCst) {
             let muted = shared.muted.load(Ordering::SeqCst);
             if muted != was_muted {
@@ -1177,22 +1177,22 @@ mod platform {
             let mut recovery: Option<String> = None;
             for event in out.take_events() {
                 emit(&mut log, &format!("[manager-audio] event {event:?}"), true);
-                if matches!(event, rune_media::AudioEvent::Underrun) {
+                if matches!(event, rune_media_av::AudioEvent::Underrun) {
                     jitter.reset();
                 }
-                if let rune_media::AudioEvent::DeviceLost(why) = event {
+                if let rune_media_av::AudioEvent::DeviceLost(why) = event {
                     recovery.get_or_insert_with(|| format!("output event DeviceLost: {why}"));
                 }
             }
             if recovery.is_none() {
                 match out.state() {
-                    rune_media::AudioOutputState::DeviceLost(why) => {
+                    rune_media_av::AudioOutputState::DeviceLost(why) => {
                         recovery = Some(format!("output state DeviceLost: {why}"));
                     }
-                    rune_media::AudioOutputState::Ended | rune_media::AudioOutputState::Draining if !speech.is_empty() => {
+                    rune_media_av::AudioOutputState::Ended | rune_media_av::AudioOutputState::Draining if !speech.is_empty() => {
                         recovery = Some(format!("output state {:?} with speech queued", out.state()));
                     }
-                    rune_media::AudioOutputState::Paused if !speech.is_empty() => {
+                    rune_media_av::AudioOutputState::Paused if !speech.is_empty() => {
                         play_output(&out, &mut log, &mut last_play_state);
                     }
                     _ => {}
@@ -1238,7 +1238,7 @@ mod platform {
                             stats.accepted_frames += accepted as u64;
                             stats.pushes += 1;
                             watch.accepted(accepted as u64, Instant::now());
-                            if let rune_media::AudioOutputState::DeviceLost(why) =
+                            if let rune_media_av::AudioOutputState::DeviceLost(why) =
                                 play_output(&out, &mut log, &mut last_play_state)
                             {
                                 recovery = Some(format!("output state DeviceLost after push: {why}"));

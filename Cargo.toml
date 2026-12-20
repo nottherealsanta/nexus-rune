@@ -17,9 +17,9 @@ path = "src/main.rs"
 hot = ["rune/hot"]
 
 [dependencies]
-# Pinned with the [patch.crates-io] list below; bump them together (Rune's README, "Bumping Rune").
-rune = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", default-features = true }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", features = ["markdown", "mermaid"] }
+# Rune ships zero vendored crates and needs no [patch.crates-io] entries (Rune's README, "Bumping Rune").
+rune = { git = "https://github.com/anomalyco/rune", rev = "ef4ab7b7b8bfff0fd99704362dd12ccc052dcf16", default-features = true }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ef4ab7b7b8bfff0fd99704362dd12ccc052dcf16", features = ["markdown", "mermaid"] }
 serde = { version = "1", features = ["derive"] }
 nexus-recorder-spool = { git = "https://github.com/nottherealsanta/nexus-recorder-spool", rev = "17c5dd6d90dd60fadf310e288049ea895b4172db" }
 serde_json = "1"
@@ -34,7 +34,7 @@ pulldown-cmark = { version = "=0.13.4", default-features = false }
 ureq = { version = "2", default-features = false, features = ["json"] }
 # OS notifications (the same Rune checkout's system-notification crate): permission, posting,
 # clicks and the frontmost test.
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "ef4ab7b7b8bfff0fd99704362dd12ccc052dcf16" }
 libc = "0.2"
 # The recorder's client recovery capability: 32 OS-CSPRNG bytes (plan 54).
 getrandom = "0.3"
@@ -43,7 +43,7 @@ tungstenite = { version = "=0.28.0", features = ["native-tls"] }
 # Microphone capture for dictation, native desktop only: Rune keeps its audio input private, and its iOS
 # audio input is not wired (dictation reports unavailable there).
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))'.dependencies]
-rune-media = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19", default-features = false }
+rune-media-av = { git = "https://github.com/anomalyco/rune", rev = "ef4ab7b7b8bfff0fd99704362dd12ccc052dcf16", default-features = false }
 
 # Offline wake word (plan 83), native macOS only: Core ML detector and models compiled into the crate.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -61,17 +61,6 @@ js-sys = "=0.3.106"
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "=0.4.79"
 web-sys = { version = "=0.3.106", features = ["Headers", "RequestInit", "Response", "Window", "ReadableStream", "ReadableStreamDefaultReader", "AbortController", "AbortSignal", "Location", "TextDecoder", "AudioContext", "AudioNode", "AudioParam", "OscillatorNode", "GainNode", "AudioDestinationNode", "AudioBuffer", "AudioBufferSourceNode", "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamAudioSourceNode", "MediaStreamTrack", "ScriptProcessorNode", "AudioProcessingEvent", "WebSocket", "BinaryType", "MessageEvent", "CloseEvent", "Event", "EventTarget", "Crypto", "Blob", "Document", "Element", "HtmlAnchorElement", "HtmlElement", "Node", "Url"] }
-
-[patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "e071ec4728a010273abf2df91dfb159c34649d19" }
 
 [profile.dev.package."*"]
 opt-level = 2

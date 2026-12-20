@@ -559,7 +559,8 @@ fn pasted_text_modal_is_large_prose_and_scrolls() {
 #[test]
 fn read_preview_wrapped_line_hangs_under_its_indent() {
     let snap = snap_dir().join("read-wrap-hang-light.png");
-    let r = run_client("read-wrap", "read-wrap-light", "700x700", Some(r#"[{"t":1.5,"type":"tap","key":"tool:call_r:toggle"}]"#), "2.2", Some(&snap));
+    // The tool is open by default at high detail; tapping it would close it.
+    let r = run_client("read-wrap", "read-wrap-light", "700x700", None, "2.2", Some(&snap));
     let line = r.elements.iter().find(|e| e["text"].as_str().is_some_and(|t| t.starts_with("let message"))).expect("indented read line");
     assert!(line["rect"][3].as_f64().unwrap_or(0.0) > 30.0, "wraps: {line}");
     let pad = line["rect"][2].as_f64().unwrap() - line["textSize"][0].as_f64().unwrap();

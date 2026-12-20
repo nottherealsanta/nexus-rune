@@ -1256,7 +1256,7 @@ fn action_button(button: &RecorderButton, first: bool, k: &Kit) -> El {
         .disabled(!button.enabled);
     if let Some(reason) = &button.reason { b = b.help(reason.clone()); }
     let id = button.id;
-    b.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+    b.on_press(move |s: &mut State, tx: &mut Tx| {
         crate::commands::run(s, id, tx);
         focus_default(s, tx);
     }).build(k)
@@ -1307,7 +1307,7 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
         let fraction = if duration > 0 { pos as f64 / duration as f64 } else { 0.0 };
         let active = active_segment(&s.recorder.detail_transcript, pos);
         page = page.child(row().gap(12.0).center_y()
-            .child(el().key("recorder-back").role("button").label(txt("recorder.library.back")).on_press_tx(|s: &mut State, tx: &mut Tx| {
+            .child(el().key("recorder-back").role("button").label(txt("recorder.library.back")).on_press(|s: &mut State, tx: &mut Tx| {
                 recorder::command(s, "recorder.back", tx); s.model.bump();
             }).child(text("←").font(BASE).color(t.text)))
             .child(text(name).font(k.ty.ui_medium.lh(16.0)).color(t.text)));
@@ -1337,7 +1337,7 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
             transcript = transcript.child(col().key(format!("recorder-detail-segment-{i}")).w_full().padding(8.0).radius(4.0)
                 .fill(if selected { t.accent.alpha(0.25) } else { t.raised })
                 .border_sides([0.0, 0.0, 0.0, if selected { 3.0 } else { 0.0 }], t.accent).role("button").label(content.clone())
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| detail_seek(s, sample, tx))
+                .on_press(move |s: &mut State, tx: &mut Tx| detail_seek(s, sample, tx))
                 .child(text(playback_time(sample / u64::from(player.sample_rate()).max(1))).font(META).color(t.muted))
                 .child(text(content).font(BASE).color(if selected { t.text } else { t.secondary }).wrap()));
         }
@@ -1352,7 +1352,7 @@ fn recent_page(s: &State, v: &View, focus: &str, t: &Tokens, k: &Kit) -> El {
     }
     if s.recorder.recoverable {
         page = page.child(crate::dialog_footer::button(txt("recorder.action.recover"), ButtonVariant::Neutral)
-            .on_press_tx(|s: &mut State, tx: &mut Tx| { recorder::command(s, "recorder.recover", tx); })
+            .on_press(|s: &mut State, tx: &mut Tx| { recorder::command(s, "recorder.recover", tx); })
             .build(k).key("recorder-recover"));
     }
     let mut list = col().w_full().gap(2.0);
@@ -1436,7 +1436,7 @@ fn menu_popup(s: &State, v: &View, t: &Tokens, width: f32, layer: &mut Vec<El>) 
                 let id = id.to_owned();
                 let title = label.clone();
                 menu = menu.child(el().key(format!("recorder-menu-{action}-{i}")).w_full().h(30.0).px(10.0).center_y().role("button").label(caption.clone())
-                    .hover_fill(t.hover).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    .hover_fill(t.hover).on_press(move |s: &mut State, tx: &mut Tx| {
                         s.recorder.ui.menu = None;
                         match action {
                             "copy" => recorder::copy_recording_transcript(s, id.clone()),
@@ -1513,7 +1513,7 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
     }
     if v.jump_live {
         actions.push(crate::dialog_footer::button(txt("recorder.jump_live"), ButtonVariant::Neutral)
-            .on_press_tx(|s: &mut State, tx: &mut Tx| jump_live(s, tx)).build(k)
+            .on_press(|s: &mut State, tx: &mut Tx| jump_live(s, tx)).build(k)
             .key("jump-live").press_on_return().tab_always(true)
             .on_focus_change(|s: &mut State, focused, _: &mut Tx| {
                 if focused { s.recorder.ui.focus = "jump_live".into(); }
@@ -1522,14 +1522,14 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
     let footer = if v.state.page == Page::Recent {
         if let Some(id) = s.recorder.ui.selected_detail.clone() {
             crate::dialog_footer::actions(t, vec![crate::dialog_footer::button(txt("recorder.action.copy_transcript"), ButtonVariant::Neutral)
-                .on_press_tx(move |s: &mut State, _| recorder::copy_recording_transcript(s, id.clone()))
+                .on_press(move |s: &mut State, _: &mut Tx| recorder::copy_recording_transcript(s, id.clone()))
                 .build(k).key("recorder-detail-copy").press_on_return().tab_always(true)])
         } else {
             col().w_full().center().gap(6.0).pb(16.0)
                 .child(el().key("recorder-start").w(64.0).h(64.0).radius(32.0).fill(crate::theme::tokens(false).error).border(2.0, crate::theme::tokens(false).error).center()
                     .hover_fill(crate::theme::tokens(false).error)
                     .role("button").label(txt("recorder.library.new")).focusable(true).press_on_return().tab_always(true)
-                    .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "recorder.start", tx); })
+                    .on_press(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "recorder.start", tx); })
                     .child(el().w(26.0).h(26.0).radius(13.0).fill(rune::Color::WHITE)))
                 .child(text(txt("recorder.library.new")).font(META).color(t.text))
         }
@@ -1552,10 +1552,10 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
     if s.recorder.confirm_delete.is_some() {
         let footer = crate::dialog_footer::actions(t, vec![
             crate::dialog_footer::button(txt("recorder.delete.cancel"), ButtonVariant::Ghost)
-                .on_press_tx(|s: &mut State, tx: &mut Tx| { recorder::cancel_delete(s); focus_default(s, tx); })
+                .on_press(|s: &mut State, tx: &mut Tx| { recorder::cancel_delete(s); focus_default(s, tx); })
                 .build(k).key("recorder-delete-cancel").press_on_return().tab_always(true),
             crate::dialog_footer::button(txt("recorder.delete.confirm"), ButtonVariant::Danger)
-                .on_press_tx(|s: &mut State, tx: &mut Tx| { recorder::confirm_delete(s); focus_default(s, tx); })
+                .on_press(|s: &mut State, tx: &mut Tx| { recorder::confirm_delete(s); focus_default(s, tx); })
                 .build(k).key("recorder-delete-confirm").press_on_return().tab_always(true),
         ]);
         Dialog::new("recorder-delete-modal", txt("recorder.delete.title")).open(true).width(460.0).fit()
@@ -1569,10 +1569,10 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) {
     if s.recorder.ui.quit_prompt {
         let footer = crate::dialog_footer::actions(t, vec![
             crate::dialog_footer::button(txt("recorder.quit.cancel"), ButtonVariant::Ghost)
-                .on_press_tx(|s: &mut State, tx: &mut Tx| cancel_quit(s, tx))
+                .on_press(|s: &mut State, tx: &mut Tx| cancel_quit(s, tx))
                 .build(k).key("recorder-quit-keep").press_on_return().tab_always(true),
             crate::dialog_footer::button(txt("recorder.quit.confirm"), ButtonVariant::Danger)
-                .on_press_tx(|s: &mut State, tx: &mut Tx| confirm_quit(s, tx))
+                .on_press(|s: &mut State, tx: &mut Tx| confirm_quit(s, tx))
                 .build(k).key("recorder-quit-exit").press_on_return().tab_always(true),
         ]);
         Dialog::new("recorder-quit", txt("recorder.quit.title")).open(true).width(460.0).fit()

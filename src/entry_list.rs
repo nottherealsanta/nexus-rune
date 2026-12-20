@@ -209,7 +209,7 @@ fn action_button(a: &RowAction, primary: bool, t: &Tokens) -> El {
     el().key(a.key.clone()).h(24.0).px(8.0).radius(3.0).center().shrink().fill(t.raised).hover_fill(t.hover)
         .role("button").label(a.label.clone())
         .child(text(a.label.clone()).font(META).color(if primary { t.warning } else { t.info }))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| run_action(s, tx, &run))
+        .on_press(move |s: &mut State, tx: &mut Tx| run_action(s, tx, &run))
 }
 
 /// The list's rows. `scope` keeps each list's open entries apart; `switches` draws the marker column.
@@ -253,7 +253,7 @@ pub fn view(s: &State, entries: &[Entry], scope: &str, switches: bool, read_only
         if let Some(a) = &e.extra { line = line.child(action_button(a, false, t)); }
         if let Some(a) = &e.action { line = line.child(action_button(a, true, t)); }
         let (scope2, entry) = (scope.to_owned(), e.clone());
-        line = line.on_press_tx(move |s: &mut State, _: &mut Tx| toggle_open(s, &scope2, &entry));
+        line = line.on_press(move |s: &mut State, _: &mut Tx| toggle_open(s, &scope2, &entry));
         line = if selected == Some(i) { line.fill(t.row_selected) } else { line.hover_fill(t.hover) };
         list = list.child(line);
         if open {

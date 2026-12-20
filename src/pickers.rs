@@ -365,7 +365,7 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
         if !provider_row && !it.hint.is_empty() {
             line = line.child(text(it.hint.clone()).font(META).color(t.muted).truncate().shrink().min_w(0.0));
         }
-        let line = line.on_press_tx(move |s: &mut State, tx: &mut Tx| choose(s, tx, Some(id.clone())));
+        let line = line.on_press(move |s: &mut State, tx: &mut Tx| choose(s, tx, Some(id.clone())));
         list = list.child(if on { line.fill(t.row_selected) } else if it.current { line.fill(t.panel).hover_fill(t.hover) } else { line.hover_fill(t.hover) });
     }
     let matches = format!("{total} {}", if total == 1 { "match" } else { "matches" });

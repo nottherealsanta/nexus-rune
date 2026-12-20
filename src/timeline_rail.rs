@@ -184,7 +184,7 @@ pub fn dot_list_dialog(s: &State, k: &rune_kit::Kit, t: &Tokens, layer: &mut Vec
         let line = row().key(format!("dot-choice:{key}")).w_full().min_h(32.0).px(12.0).gap(8.0).center_y().radius(3.0)
             .role("button").label(label.clone())
             .child(text(label.clone()).font(crate::ui::BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| { s.dot_list = None; tx.instant(); jump_to(s, &scope, &target, tx); });
+            .on_press(move |s: &mut State, tx: &mut Tx| { s.dot_list = None; tx.instant(); jump_to(s, &scope, &target, tx); });
         list = list.child(if i == l.idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
     let count = l.members.len();
@@ -462,13 +462,13 @@ pub fn bar_el(m: &Measure, scope: &str, t: &Tokens, now: f64, reduced: bool) -> 
         mo.thumb_fill.clone(), reduced,
     );
     thumb = live_rect(thumb, mo.thumb.clone(), reduced);
-    thumb = thumb.on_press_tx_any(|_| {}).on_drag_any(thumb_drag(mo.clone(), scope.to_owned(), *t, offset, max, travel, len));
+    thumb = thumb.on_press(rune::TxHandler::any(|_| {})).on_drag_any(thumb_drag(mo.clone(), scope.to_owned(), *t, offset, max, travel, len));
 
     let press = page_press(scope.to_owned(), offset, top, len, total, view);
     Some(el().key("timeline-scrollbar").w(RAIL_W).pin(None, Some(0.0), Some(RAIL_INSET), Some(0.0)).opacity(opacity)
         .role("button").label("Scroll bar")
         .on_hover_change_any(hover_handler(mo.clone(), *t))
-        .on_press_tx_any(press)
+        .on_press(rune::TxHandler::any(press))
         .on_drag_any(track_drag(mo, scope.to_owned(), *t, offset, max, travel, len, false))
         .child(track)
         .child(thumb))
@@ -504,7 +504,7 @@ pub fn rail_el(m: &Measure, rows: &[UserRow], scope: &str, t: &Tokens, reduced: 
     let mut rail = el().key("turn-rail").w(RAIL_W).pin(None, Some(0.0), Some(RAIL_INSET), Some(0.0))
         .role("button").label("Message rail")
         .on_hover_change_any(hover_handler(mo.clone(), *t))
-        .on_press_tx_any(page_press(scope.to_owned(), offset, rl.band_top, rl.band_h, total, view))
+        .on_press(rune::TxHandler::any(page_press(scope.to_owned(), offset, rl.band_top, rl.band_h, total, view)))
         .on_drag_any(track_drag(mo, scope.to_owned(), *t, offset, max, travel, rl.band_h, true))
         .child(track)
         .child(band_el);
@@ -542,7 +542,7 @@ pub fn rail_el(m: &Measure, rows: &[UserRow], scope: &str, t: &Tokens, reduced: 
         }
         stack = stack.child(dot);
         rail = rail.child(hit.child(stack)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| activate(s, &viewport, tip.clone(), members.clone(), tx)));
+            .on_press(move |s: &mut State, tx: &mut Tx| activate(s, &viewport, tip.clone(), members.clone(), tx)));
     }
     Some(rail)
 }
@@ -705,10 +705,10 @@ mod tests {
         let tree = rt.accessibility_tree();
         let node = |key: &str| tree.nodes.iter().find(|(_, n)| n.author_id() == Some(key)).map(|(_, n)| n).expect(key);
         let grouped = node("rail-mark:u0");
-        assert_eq!(grouped.role(), rune::accesskit::Role::Button);
+        assert_eq!(grouped.role(), rune::rune_a11y::Role::Button);
         assert_eq!(grouped.label().as_deref(), Some("2 messages · #1–#2. Opens a list of 2 destinations"));
         let single = node("rail-mark:u2");
-        assert_eq!(single.role(), rune::accesskit::Role::Button);
+        assert_eq!(single.role(), rune::rune_a11y::Role::Button);
         assert_eq!(single.label().as_deref(), Some("#3 · third question"));
     }
 

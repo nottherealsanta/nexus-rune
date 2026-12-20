@@ -83,7 +83,7 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
             .opacity(if ok { 1.0 } else { 0.45 })
             .child(text(c.title.clone()).font(BASE).color(if c.id.ends_with("delete") || c.id.ends_with("remove") { t.error } else { t.text }));
         if ok { item = item.hover_fill(t.hover); } else if let Err(why) = avail { item = item.help(why.clone()); }
-        list = list.child(item.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        list = list.child(item.on_press(move |s: &mut State, tx: &mut Tx| {
             s.row_menu = None;
             if ok { commands::run(s, &id, tx); }
         }));

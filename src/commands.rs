@@ -946,7 +946,7 @@ pub fn turn_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .role("button").label(r.label.clone())
             .child(text(r.label.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
             .child(text(r.hint.clone()).font(META).color(t.muted).truncate().max_w(200.0))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| choose_turn(s, Some(key.clone()), tx));
+            .on_press(move |s: &mut State, tx: &mut Tx| choose_turn(s, Some(key.clone()), tx));
         list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
     let count = rows.len();
@@ -1110,7 +1110,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             Ok(()) => if let Some(kl) = &c.key { line = line.child(text(key_label(kl)).font(META).color(t.muted)); },
             Err(why) => line = line.child(text(why.clone()).font(META).color(t.faint).truncate().max_w(260.0)),
         }
-        if avail.is_ok() { line = line.on_press_tx(move |s: &mut State, tx: &mut Tx| { s.palette = None; tx.instant(); run(s, &id, tx); }); }
+        if avail.is_ok() { line = line.on_press(move |s: &mut State, tx: &mut Tx| { s.palette = None; tx.instant(); run(s, &id, tx); }); }
         list = list.child(if i == idx { line.fill(t.row_selected) } else { line.hover_fill(t.hover) });
     }
     let count = rows.len();
@@ -1270,7 +1270,7 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         if busy {
             ok = ok.leading(rune_kit::Spinner::new().size(14.0).color(t.text).build(k));
         } else {
-            ok = ok.on_press_tx(|s: &mut State, tx| commit_confirm(s, tx));
+            ok = ok.on_press(|s: &mut State, tx: &mut Tx| commit_confirm(s, tx));
         }
         let cancel = if busy {
             el().h(28.0).px(10.0).center().child(text(c.run.cancel_label()).font(BASE).color(t.muted)).key(cancel_key)
@@ -1299,7 +1299,7 @@ pub fn dialogs(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
                     .child(text(if value.is_empty() { "unavailable".to_owned() } else { value.clone() })
                         .font(MONO).color(if value.is_empty() { t.muted } else { t.text }).wrap().selectable(true))
                     .child(rune_kit::Button::new("Copy").variant(rune_kit::ButtonVariant::Ghost)
-                        .on_press_tx(move |_: &mut State, tx: &mut Tx| { if !copy.is_empty() { tx.copy(copy.clone()); } })
+                        .on_press(move |_: &mut State, tx: &mut Tx| { if !copy.is_empty() { tx.copy(copy.clone()); } })
                         .build(k).key(format!("{key}-copy"))))
         };
         let body = col().w_full().px(16.0).pb(12.0).gap(12.0)

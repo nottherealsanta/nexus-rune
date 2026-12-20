@@ -123,7 +123,7 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     // NSH shows a notice and an error together; both stay on the toolbar line so the PTY's size is unchanged.
     for banner in banners(term, t) { bar = bar.child(banner); }
     let (rid, cid, yid) = (id.to_owned(), id.to_owned(), id.to_owned());
-    bar = bar.child(icon_button(&ic::EDIT, "Rename terminal", t).key("rename").on_press_tx(move |s: &mut State, tx: &mut Tx| terminal::begin_rename(s, &rid, tx)));
+    bar = bar.child(icon_button(&ic::EDIT, "Rename terminal", t).key("rename").on_press(move |s: &mut State, tx: &mut Tx| terminal::begin_rename(s, &rid, tx)));
     if term.running() {
         // NSH's lock icon: locked while this client controls the terminal, unlocked while read-only.
         let (icon, label) = if term.controlled { (&ic::LOCK, "Release control") } else { (&ic::UNLOCK, "Take control") };
@@ -133,10 +133,10 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
     let aid = id.to_owned();
     bar = bar.child(button("Attach", t).key("attach").on_press(move |s: &mut State| terminal::attach_selection(s, &aid)));
     bar = bar
-        .child(icon_button(&ic::COPY, "Copy output", t).key("copy").on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .child(icon_button(&ic::COPY, "Copy output", t).key("copy").on_press(move |s: &mut State, tx: &mut Tx| {
             if let Some(x) = s.terms.items.get(&yid) { tx.copy(terminal::plain(&x.screen)); }
         }))
-        .child(icon_button(&ic::PLUS, "New terminal", t).key("new").on_press_tx(|s: &mut State, tx: &mut Tx| terminal::new_tab(s, tx)));
+        .child(icon_button(&ic::PLUS, "New terminal", t).key("new").on_press(|s: &mut State, tx: &mut Tx| terminal::new_tab(s, tx)));
 
     let screen = col().key("screen").w_full().grow(1.0).min_h(0.0).px(PAD).py(PAD / 2.0)
         .child(crate::terminal_grid::screen(s, id, t, focused, dark, CELL_H));
