@@ -447,7 +447,7 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
         actions.push(action("Close", t, index == selected).key(format!("resource-tab-close-{cid}")).on_press(move |s: &mut State| resources::close_tab(s, &cid)));
         if compact {
             r = r.child(text(tab.label()).font(if live { BASE_MED } else { BASE }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
-                .child(text(tab.browser_label()).font(META).color(t.muted).truncate().shrink())
+                .child(row().w(92.0).justify_end().child(text(tab.browser_label()).font(META).color(t.muted).truncate().shrink().min_w(0.0)))
                 .child(row().w(150.0).justify_end().children(actions));
         } else {
             r = r.child(text(tab.label()).font(if live { BASE_MED } else { BASE }).color(if live { t.text } else { t.faint }).truncate().shrink().min_w(0.0).grow(1.0))
