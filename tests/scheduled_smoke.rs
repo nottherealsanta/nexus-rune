@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 const SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"Smoke session","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":1.0,"archived":false}"#;
@@ -19,8 +19,14 @@ const SENT: &str = r#"{"id":"ss_5","project":"p1","project_name":"smoke","text":
 #[derive(Clone, Copy)]
 struct Core {
     empty: bool,
-    /// Push ss_1 failed, then ss_2 dismissed, after this long.
-    event_after_ms: Option<u64>,
+    /// Push ss_1 failed, then ss_2 dismissed, once the dialog has loaded its list.
+    events_after_dialog: bool,
+}
+
+#[derive(Default)]
+struct Gate {
+    listed_gets: usize,
+    dialog_loaded: bool,
 }
 
 fn serve(core: Core, method: &str, path: &str) -> Option<String> {
@@ -68,8 +74,9 @@ fn serve(core: Core, method: &str, path: &str) -> Option<String> {
 }
 
 type Log = Arc<Mutex<Vec<String>>>;
+type Signal = Arc<(Mutex<Gate>, Condvar)>;
 
-fn answer(core: Core, mut stream: TcpStream, log: Log) {
+fn answer(core: Core, mut stream: TcpStream, log: Log, signal: Signal) {
     let mut buf = [0u8; 8192];
     let mut data = Vec::new();
     loop {
@@ -90,19 +97,31 @@ fn answer(core: Core, mut stream: TcpStream, log: Log) {
     log.lock().unwrap().push(format!("{method} {path}"));
     if path.starts_with("/api/event") {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"stream-scheduled\"}\n\n");
-        if let Some(ms) = core.event_after_ms {
-            thread::sleep(std::time::Duration::from_millis(ms));
-            let failed = PENDING.replace(r#""state":"pending""#, r#""state":"failed""#)
-                .replace(r#""error":null"#, r#""error":"budget exhausted""#);
-            let dismissed = FAILED.replace(r#""dismissed":false"#, r#""dismissed":true"#);
-            for (id, record) in [(2, failed), (3, dismissed)] {
-                let event = format!(r#"{{"id":{id},"cursor":"log_smoke:{id}","type":"scheduled_send.updated","data":{{"scheduled_send":{record}}}}}"#);
-                let _ = write!(stream, "event: scheduled_send.updated\ndata: {event}\n\n");
+        if core.events_after_dialog {
+            let (lock, cv) = &*signal;
+            let gate = lock.lock().unwrap();
+            let (gate, _) = cv.wait_timeout_while(gate, std::time::Duration::from_secs(10), |g| !g.dialog_loaded).unwrap();
+            let loaded = gate.dialog_loaded;
+            drop(gate);
+            if loaded {
+                let failed = PENDING.replace(r#""state":"pending""#, r#""state":"failed""#)
+                    .replace(r#""error":null"#, r#""error":"budget exhausted""#);
+                let dismissed = FAILED.replace(r#""dismissed":false"#, r#""dismissed":true"#);
+                // The dialog load and this stream can be applied in either order; keep announcing the
+                // final state so a late list response cannot overwrite it.
+                for _ in 0..40 {
+                    for (id, record) in [(2, &failed), (3, &dismissed)] {
+                        let event = format!(r#"{{"id":{id},"cursor":"log_smoke:{id}","type":"scheduled_send.updated","data":{{"scheduled_send":{record}}}}}"#);
+                        let _ = write!(stream, "event: scheduled_send.updated\ndata: {event}\n\n");
+                    }
+                    thread::sleep(std::time::Duration::from_millis(100));
+                    if stream.write_all(b": keepalive\n\n").is_err() { break; }
+                }
             }
-            for _ in 0..40 { thread::sleep(std::time::Duration::from_millis(100)); if stream.write_all(b": keepalive\n\n").is_err() { break; } }
         }
         return;
     }
+    let listed = method == "GET" && path == "/api/scheduled-sends";
     match serve(core, &method, &path) {
         Some(json) => {
             let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", json.len(), json);
@@ -111,6 +130,17 @@ fn answer(core: Core, mut stream: TcpStream, log: Log) {
             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
         }
     }
+    if listed {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        let (lock, cv) = &*signal;
+        let mut gate = lock.lock().unwrap();
+        gate.listed_gets += 1;
+        // Rail and sidebar load at startup; the dialog's list is the third GET.
+        if gate.listed_gets >= 3 {
+            gate.dialog_loaded = true;
+        }
+        cv.notify_all();
+    }
 }
 
 fn fake_core(core: Core) -> (String, Log) {
@@ -118,10 +148,12 @@ fn fake_core(core: Core) -> (String, Log) {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let log: Log = Arc::default();
     let seen = log.clone();
+    let signal: Signal = Arc::default();
     thread::spawn(move || {
         for conn in listener.incoming().flatten() {
             let seen = seen.clone();
-            thread::spawn(move || answer(core, conn, seen));
+            let signal = signal.clone();
+            thread::spawn(move || answer(core, conn, seen, signal));
         }
     });
     (url, log)
@@ -173,7 +205,7 @@ fn run_client(name: &str, core: Core, script: &str, at: &str) -> Run {
     Run { elements, log }
 }
 
-const CORE: Core = Core { empty: false, event_after_ms: None };
+const CORE: Core = Core { empty: false, events_after_dialog: false };
 const OPEN: &str = r#"{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/scheduled"},{"t":2.2,"type":"tap","key":"send"}"#;
 
 #[test]
@@ -241,7 +273,7 @@ fn failed_rows_copy_and_dismiss_without_asking() {
 
 #[test]
 fn the_event_stream_keeps_a_newly_failed_send_and_drops_a_dismissed_one() {
-    let r = run_client("scheduled-event", Core { event_after_ms: Some(3000), ..CORE }, &format!("[{OPEN}]"), "6.0");
+    let r = run_client("scheduled-event", Core { events_after_dialog: true, ..CORE }, &format!("[{OPEN}]"), "6.0");
     let texts = r.texts();
     assert!(texts.contains(&"Run the nightly report"), "a pending send that failed left the list: {texts:?}");
     assert!(texts.iter().any(|t| t.trim() == "budget exhausted"), "the failure reason is missing: {texts:?}");
