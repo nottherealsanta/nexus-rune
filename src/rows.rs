@@ -90,7 +90,7 @@ pub enum Row<'a> {
     Handoff { key: &'a str, from: String, summary: String, time: String, origin: Option<String>, omitted: Option<String> },
     /// A diagnostic: a turn's error, a recovery, a live provider error.
     Diag { key: String, text: String, tone: Tone },
-    Footer { key: String, text: String, copy: String, copy_all: String },
+    Footer { key: String, text: String, details: Vec<String>, copy: String, copy_all: String },
     /// A handoff summary is being written; a new session opens soon.
     Compacting { key: String, text: String },
     /// Older messages exist before the first loaded one.
@@ -330,6 +330,9 @@ struct TurnMeta {
     duration: f64,
     finished: Option<f64>,
     running: bool,
+    effort: Option<String>,
+    /// Aggregate output tokens per second over the turn's requests.
+    speed: Option<f64>,
     /// The closed turns' errors and recoveries, from their summaries.
     diags: Vec<(String, String, Tone, Option<i64>)>,
     /// The status glyph a folded band shows.
@@ -349,6 +352,8 @@ fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy:
     let group = &turns[lo..hi];
     let mut models = Vec::new();
     let (mut input, mut cached, mut output, mut reasoning, mut known, mut unknown) = (0, 0, 0, 0, 0, false);
+    let mut effort = None;
+    let (mut speed_tokens, mut speed_time) = (0u64, 0.0f64);
     let window = &msgs[start..end];
     let mut end_time = window.last().map_or(msgs[start].created, |m| m.created);
     for t in group {
@@ -358,8 +363,15 @@ fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy:
                 let m = name(&r.model);
                 if !models.contains(&m) { models.push(m); }
             }
+            if r.effort.is_some() { effort.clone_from(&r.effort); }
             match r.usage {
-                Some(u) => { known += 1; input += u.input; cached += u.cached; output += u.output; reasoning += u.reasoning; }
+                Some(u) => {
+                    known += 1; input += u.input; cached += u.cached; output += u.output; reasoning += u.reasoning;
+                    if let Some(tps) = r.output_tps.filter(|t| *t > 0.0).filter(|_| u.output > 0) {
+                        speed_tokens += u.output;
+                        speed_time += u.output as f64 / tps;
+                    }
+                }
                 None if !r.running => unknown = true,
                 None => {}
             }
@@ -378,6 +390,8 @@ fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy:
         duration: end_time - msgs[start].created,
         finished: group.last().and_then(|t| t.finished),
         running: busy && last,
+        effort,
+        speed: (speed_time > 0.0).then(|| speed_tokens as f64 / speed_time),
         diags: group.iter().filter(|t| t.status != "running").flat_map(|t| {
             let mut d = Vec::new();
             // The diagnostic sits before the next turn's first message, not at the end of the window.
@@ -398,6 +412,30 @@ fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy:
             }
         },
     }
+}
+
+fn turn_details(m: &TurnMeta) -> Vec<String> {
+    let mut details = vec!["Turn details".to_owned()];
+    if let Some(effort) = m.effort.as_deref().filter(|e| !e.is_empty() && *e != "none" && *e != "default") {
+        details.push(format!("Effort: {effort}"));
+    }
+    if let Some((input, cached, _, reasoning)) = m.usage {
+        details.push(format!("Reasoning: {} tokens", fmt::count(reasoning)));
+        if input > 0 {
+            details.push(format!(
+                "Cached input: {} tokens ({:.0}%)",
+                fmt::count(cached),
+                100.0 * cached as f64 / input as f64
+            ));
+        }
+    }
+    if m.unknown {
+        details.push(if m.usage.is_some() { "Some usage unknown" } else { "Usage unknown" }.to_owned());
+    }
+    if let Some(speed) = m.speed {
+        details.push(format!("Speed: {:.0} tok/s", speed));
+    }
+    details
 }
 
 fn footer_text(m: &TurnMeta, fallback_model: &str, time_format: &str) -> String {
@@ -612,7 +650,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
             }
             if !meta.running {
                 let (copy, copy_all) = copy_turn(&msgs[turn_start..=mi]);
-                flat.push(Row::Footer { key: format!("footer:{sid}:{turn_at}"), text: footer_text(meta, &fallback, time_format), copy, copy_all });
+                flat.push(Row::Footer { key: format!("footer:{sid}:{turn_at}"), text: footer_text(meta, &fallback, time_format), details: turn_details(meta), copy, copy_all });
             }
         }
     }
@@ -1027,7 +1065,7 @@ mod tests {
             {"id": "a2", "seq": 4, "role": "assistant", "created": 110.0, "parts": [{"type": "text", "text": "Done."}]},
         ]), false);
         m.view.as_mut().unwrap().turns = vec![Turn { id: "t".into(), status: "completed".into(), started: 100.0, finished: Some(112.0), start_seq: 0,
-            requests: vec![Request { model: "x/m".into(), usage: Some(Usage { input: 2000, cached: 1000, output: 50, reasoning: 0 }), running: false, time: 112.0, status: "completed".into(), attempts: Vec::new() }],
+            requests: vec![Request { model: "x/m".into(), usage: Some(Usage { input: 2000, cached: 1000, output: 50, reasoning: 0 }), running: false, time: 112.0, status: "completed".into(), attempts: Vec::new(), ..Request::default() }],
             ..Turn::default() }];
         let v = m.view.as_ref().unwrap();
         let name = |r: &str| r.rsplit('/').next().unwrap().to_uppercase();
@@ -1054,6 +1092,44 @@ mod tests {
         assert!(meta.starts_with("#1"));
         let Row::Footer { text, .. } = &rows[3] else { panic!() };
         assert!(text.starts_with("M · 3 tools · 2.0Ki · 50o · 0r · 50%c · 12s"), "{text}");
+    }
+
+    #[test]
+    fn turn_details_aggregate_speed_and_keep_the_compact_footer_unchanged() {
+        let mut m = model_with(json!([
+            {"id": "u1", "seq": 1, "role": "user", "created": 100.0, "parts": [{"type": "text", "text": "hi"}]},
+            {"id": "a1", "seq": 2, "role": "assistant", "created": 101.0, "parts": [{"type": "text", "text": "Done."}]}
+        ]), false);
+        m.view.as_mut().unwrap().turns = vec![Turn {
+            id: "t".into(), status: "completed".into(), started: 100.0, finished: Some(112.0), start_seq: 0,
+            requests: vec![
+                Request { model: "x/m".into(), effort: Some("high".into()), usage: Some(Usage { input: 2000, cached: 1000, output: 100, reasoning: 10 }),
+                    output_tps: Some(10.0), first_output_at: Some(101.0), running: false, time: 112.0, status: "completed".into(), attempts: Vec::new() },
+                Request { model: "x/m".into(), usage: Some(Usage { input: 1000, cached: 500, output: 200, reasoning: 20 }),
+                    output_tps: Some(20.0), running: false, time: 112.0, status: "completed".into(), attempts: Vec::new(), ..Request::default() },
+                Request { model: "x/m".into(), usage: Some(Usage { input: 100, cached: 0, output: 500, reasoning: 0 }),
+                    output_tps: None, running: false, time: 112.0, status: "completed".into(), attempts: Vec::new(), ..Request::default() },
+            ],
+            ..Turn::default()
+        }];
+        let v = m.view.as_ref().unwrap();
+        let rows = build(&m, v, &|r: &str| r.to_owned(), &HashSet::new(), "24h");
+        let Row::Footer { text, details, .. } = rows.iter().find(|r| matches!(r, Row::Footer { .. })).unwrap() else { panic!() };
+        assert!(!text.contains("tok/s"), "the compact footer stays unchanged: {text}");
+        assert_eq!(details, &[
+            "Turn details".to_owned(),
+            "Effort: high".to_owned(),
+            "Reasoning: 30 tokens".to_owned(),
+            "Cached input: 1.5K tokens (48%)".to_owned(),
+            "Speed: 15 tok/s".to_owned(),
+        ]);
+
+        // With no request speed the Speed row is omitted.
+        m.view.as_mut().unwrap().turns[0].requests.iter_mut().for_each(|r| r.output_tps = None);
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r: &str| r.to_owned(), &HashSet::new(), "24h");
+        let Row::Footer { details, .. } = rows.iter().find(|r| matches!(r, Row::Footer { .. })).unwrap() else { panic!() };
+        assert!(!details.iter().any(|d| d.starts_with("Speed")), "{details:?}");
+
     }
 
     #[test]

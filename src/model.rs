@@ -156,6 +156,9 @@ pub struct Streaming {
     pub reasoning: String,
     /// Tool calls started in the running request, by call id, with their argument text so far.
     pub tools: Vec<(String, String, String)>,
+    /// The latest `request_speed` value for the running request, and which request it describes.
+    pub speed: Option<f64>,
+    pub speed_request: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -232,7 +235,10 @@ pub struct Usage {
 #[derive(Clone, Debug, Default)]
 pub struct Request {
     pub model: String,
+    pub effort: Option<String>,
     pub usage: Option<Usage>,
+    pub output_tps: Option<f64>,
+    pub first_output_at: Option<f64>,
     pub running: bool,
     pub time: f64,
     pub status: String,
@@ -291,7 +297,10 @@ pub fn turn_of(v: &Value) -> Turn {
         recovered: v.get("recovery").and_then(Value::as_str) == Some("done"),
         requests: v["requests"].as_array().into_iter().flatten().map(|r| Request {
             model: s(r, "model"),
+            effort: opt(r, "effort"),
             usage: usage_of(&r["usage"]),
+            output_tps: r.get("output_tps").and_then(Value::as_f64),
+            first_output_at: r.get("first_output_at").and_then(Value::as_f64),
             running: r.get("status").and_then(Value::as_str) == Some("running"),
             time: r.get("finished").and_then(Value::as_f64).or_else(|| r.get("started").and_then(Value::as_f64)).unwrap_or(started),
             status: s(r, "status"),
@@ -725,6 +734,15 @@ impl Model {
                 if let Some(v) = self.view.as_mut().filter(|v| v.session_id == owner) { v.insert(m); }
             }
             "step_start" => if let Some(sid) = &sid { self.streaming.remove(sid); },
+            "request_speed" => if let Some(sid) = &sid {
+                let st = self.streaming.entry(sid.clone()).or_default();
+                let rid = s(&d, "request_id");
+                if st.speed_request.as_deref() != Some(rid.as_str()) {
+                    st.speed_request = Some(rid);
+                    st.speed = None;
+                }
+                st.speed = d.get("tokens_per_sec").and_then(Value::as_f64);
+            },
             "text_delta" | "reasoning_delta" => {
                 if let (Some(sid), Some(t)) = (&sid, d.get("text").and_then(Value::as_str)) {
                     let st = self.streaming.entry(sid.clone()).or_default();
@@ -790,6 +808,9 @@ impl Model {
                 let Some(v) = self.view.as_mut().filter(|v| v.session_id == owner && !t.id.is_empty()) else { return Applied::Applied };
                 v.live_error = None;
                 v.live_tools.clear();
+                if t.status != "running" {
+                    if let Some(st) = self.streaming.get_mut(&owner) { st.speed = None; }
+                }
                 match v.turns.iter_mut().find(|x| x.id == t.id) {
                     Some(x) => *x = t,
                     None => { v.turns.push(t); v.turns.sort_by_key(|t| t.start_seq); }
@@ -1150,6 +1171,25 @@ mod tests {
         m.apply(&json!({"id":11, "cursor":"log_a:11", "type":"question.replied", "session_id":"grandchild", "data":{"id":"q"}}));
         assert!(!m.attention("s1"));
         assert!(!m.waiting("grandchild"));
+    }
+
+    #[test]
+    fn request_speed_tracks_the_latest_live_value_and_resets_for_a_new_request() {
+        let mut m = Model::default();
+        m.apply_snapshot(&snap());
+        m.select(Some("s1".into()));
+        let ev = |request_id: &str, tps: Option<f64>| json!({"id": null, "type": "request_speed", "session_id": "s1",
+            "data": {"request_id": request_id, "tokens_per_sec": tps, "estimated": true}});
+        m.apply(&ev("req_1", Some(84.4)));
+        assert_eq!(m.streaming["s1"].speed, Some(84.4));
+        m.apply(&ev("req_1", None));
+        assert_eq!(m.streaming["s1"].speed, None);
+        m.apply(&ev("req_1", Some(12.0)));
+        assert_eq!(m.streaming["s1"].speed, Some(12.0));
+        m.apply(&ev("req_2", Some(5.0)));
+        assert_eq!(m.streaming["s1"].speed, Some(5.0));
+        m.apply(&json!({"id": null, "type": "step_start", "session_id": "s1", "data": {}}));
+        assert!(!m.streaming.contains_key("s1"));
     }
 
     #[test]

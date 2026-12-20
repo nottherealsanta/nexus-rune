@@ -1993,7 +1993,7 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                     .child(text("Load older messages").font(BASE).color(t.secondary))
                     .on_press(|s: &mut State| app::load_older(s))
             }),
-        Row::Footer { key: footer_key, text: f, copy, copy_all } => {
+        Row::Footer { key: footer_key, text: f, details, copy, copy_all } => {
             let (turn_copy, all_copy) = (copy.clone(), copy_all.clone());
             let enabled = !copy.is_empty();
             let button = |label: &str, key: &str, feedback_key: String, copy: String, enabled: bool| {
@@ -2011,14 +2011,32 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                 crate::timeline_menu::Item::new("Copy turn reply", crate::timeline_menu::Action::Copy(turn_copy)),
                 crate::timeline_menu::Item::new("Copy all turn", crate::timeline_menu::Action::CopyAll(all_copy)),
             ];
-            row().w_full().px(16.0).pt(4.0).pb(8.0).gap(8.0).center_y().hover_group()
+            let details_key = format!("footer-details:{footer_key}");
+            let open = s.toggled.contains(&details_key);
+            let toggle = details_key.clone();
+            let footer = row().key(format!("{footer_key}:row")).w_full().px(16.0).pt(4.0).pb(8.0).gap(8.0).center_y().hover_group()
                 .child(button("Copy", "turn-copy", format!("turn-reply:{footer_key}"), copy.clone(), enabled))
                 .child(button("Copy all", "turn-copy-all", format!("turn-all:{footer_key}"), copy_all.clone(), !copy_all.is_empty()))
                 .child(el().grow(1.0))
                 .child(text(footer_shown(f)).font(META).color(t.secondary).truncate())
+                .on_press(move |s: &mut State| s.toggle(&toggle))
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                     crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
-                })
+                });
+            let mut block = col().w_full();
+            if !details.is_empty() {
+                block = block.child(footer);
+                if open {
+                    let mut lines = col().w_full().key(format!("{footer_key}:details")).px(16.0).pb(8.0).gap(2.0);
+                    for (i, line) in details.iter().enumerate() {
+                        lines = lines.child(text(line.clone()).font(META).color(t.muted).key(format!("{footer_key}:detail:{i}")));
+                    }
+                    block = block.child(lines);
+                }
+            } else {
+                block = block.child(footer);
+            }
+            block
         }
     }
 }
@@ -2219,6 +2237,14 @@ fn read_numbered_line(line: &str) -> Option<(&str, &str)> {
 /// a soft bright copy that sweeps across it once every 1.5 s (12 frames × 125 ms), from
 /// `secondary` up to `text.highlight`. Rune's text shimmer: the window slides one way and the
 /// bright copy inside it slides back, so the highlight passes over the glyphs rather than the word.
+/// The status line below the composer while a turn runs.
+fn working_status(since: Option<f64>, speed: Option<f64>, now: f64) -> String {
+    let mut parts = vec!["Working".to_owned()];
+    if let Some(at) = since { parts.push(fmt::duration((now - at).max(0.0))); }
+    if let Some(tps) = speed { parts.push(format!("{tps:.0} tok/s")); }
+    parts.join(" · ")
+}
+
 fn working_label(word: &str, animate: bool, t: &Tokens) -> El {
     if !animate {
         return text(word.to_owned()).font(BASE).color(t.text).key("working-label");
@@ -3357,7 +3383,8 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
             v.turns.iter().rev().find(|x| x.status == "running").map(|x| x.started)
                 .or_else(|| v.messages.iter().rev().find(|x| x.role == "user").map(|x| x.created))
         });
-        let word = since.map_or("Working".to_owned(), |at| format!("Working · {}", fmt::duration((s.now - at).max(0.0))));
+        let speed = m.view.as_ref().and_then(|v| m.streaming.get(&v.session_id)).and_then(|st| st.speed);
+        let word = working_status(since, speed, s.now);
         status = status.child(text(word).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key("working"));
     }
     let mut place_row = row().grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().key("place-row")
@@ -4890,5 +4917,49 @@ mod first_prompt_scroll_tests {
             ("Notify".to_owned(), "off".to_owned()),
         ]);
         assert_eq!(every.prompt.as_deref(), Some("Check it."));
+    }
+}
+
+
+#[cfg(test)]
+mod footer_details_tests {
+    use super::*;
+    use crate::rows::Row;
+
+    #[test]
+    fn clicking_the_turn_footer_toggles_its_details_block() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (900.0, 400.0), || unreachable!(), |_, _| rune::el()));
+        let state = State::new(app.handle());
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            let k = crate::theme::kit(false);
+            let t = crate::theme::tokens(false);
+            let r = Row::Footer {
+                key: "footer:s:1".into(), text: "M · 1 tool · 2s".into(),
+                details: vec!["Turn details".into(), "Speed: 84 tok/s".into()],
+                copy: String::new(), copy_all: String::new(),
+            };
+            row_view(s, &r, "s", true, k, &t, false, 900.0, 0)
+        };
+        let mut rt = rune::Runtime::new(state, render, (900.0, 400.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("footer:s:1:detail:1")));
+        rt.update(|s, tx| { s.toggle("footer-details:footer:s:1"); s.ui_version += 1; tx.animated(); });
+        rt.frame(0.1);
+        let details = rt.elements();
+        let speed = details.iter().find(|e| e.key.as_deref() == Some("footer:s:1:detail:1")).expect("details shown");
+        assert_eq!(speed.text.as_deref(), Some("Speed: 84 tok/s"));
+        rt.update(|s, tx| { s.toggle("footer-details:footer:s:1"); s.ui_version += 1; tx.animated(); });
+        rt.frame(0.2);
+        rt.frame(0.3);
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("footer:s:1:detail:1")));
+    }
+
+    #[test]
+    fn working_status_shows_the_elapsed_time_and_speed_only_when_present() {
+        assert_eq!(working_status(Some(100.0), None, 125.0), "Working · 25s");
+        assert_eq!(working_status(Some(100.0), Some(609.6), 125.0), "Working · 25s · 610 tok/s");
+        assert_eq!(working_status(Some(100.0), Some(0.4), 125.0), "Working · 25s · 0 tok/s");
+        assert_eq!(working_status(None, Some(84.0), 125.0), "Working · 84 tok/s");
+        assert_eq!(working_status(None, None, 125.0), "Working");
     }
 }
