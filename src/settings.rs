@@ -1768,7 +1768,28 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
         }
         "agents" => {
             let selected = s.settings_data.get("agent_detail").and_then(Value::as_str);
-            for (i, a) in agent_list(s).into_iter().enumerate() {
+            if selected.is_none() {
+                let mut list = col().w_full();
+                for (i, a) in agent_list(s).into_iter().enumerate() {
+                    if i > 0 { list = list.child(divider(t)); }
+                    let name = a["name"].as_str().unwrap_or_default();
+                    let summary = agent_summary(s, name);
+                    let customized = a["customized"] == true;
+                    let builtin = a["builtin"] == true;
+                    let n = name.to_owned();
+                    list = list.child(row().key(format!("agent-row-{name}")).w_full().min_h(83.0).px(16.0).py(14.0).gap(12.0).center_y().role("button")
+                        .hover_fill(t.hover)
+                        .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
+                            .child(text(name.to_owned()).font(BASE_MED).color(t.text))
+                            .child(row().h(16.0).gap(8.0).center_y()
+                                .child(text(summary).font(META).color(t.muted).truncate().shrink().min_w(0.0))
+                                .child(agent_badge(customized, builtin, t))))
+                        .child(icon(&crate::icons::CHEVRON_RIGHT, 14.0).color(t.faint))
+                        .on_press(move |s: &mut State| { s.settings_data.insert("agent_detail", json!(n)); }));
+                }
+                return list;
+            }
+            for a in agent_list(s) {
                 let name = a["name"].as_str().unwrap_or_default();
                 if selected == Some(name) {
                     c = c.child(row().key("agent-back").w_fit().h(32.0).pr(10.0).gap(6.0).center_y().radius(8.0)
@@ -1785,21 +1806,6 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                         .child(agent_pool(s, name, "models", t))
                         .child(agent_pool(s, name, "fallbacks", t));
                     if let Some(def) = agent_definition(&a, name, t) { c = c.child(def); }
-                } else if selected.is_none() {
-                    if i > 0 { c = c.child(divider(t)); }
-                    let summary = agent_summary(s, name);
-                    let customized = a["customized"] == true;
-                    let builtin = a["builtin"] == true;
-                    let n = name.to_owned();
-                    c = c.child(row().key(format!("agent-row-{name}")).w_full().min_h(52.0).px(16.0).py(12.0).gap(12.0).center_y().role("button")
-                        .hover_fill(t.hover)
-                        .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
-                            .child(text(name.to_owned()).font(BASE_MED).color(t.text))
-                            .child(row().h(16.0).gap(8.0).center_y()
-                                .child(text(summary).font(META).color(t.muted).truncate().shrink().min_w(0.0))
-                                .child(agent_badge(customized, builtin, t))))
-                        .child(icon(&crate::icons::CHEVRON_RIGHT, 14.0).color(t.faint))
-                        .on_press(move |s: &mut State| { s.settings_data.insert("agent_detail", json!(n)); }));
                 }
             }
         }
