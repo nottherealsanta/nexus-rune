@@ -1534,8 +1534,7 @@ fn mention_key(s: &mut State, ev: &KeyEvent) -> bool {
 
 pub fn mention_view(s: &State, t: &Tokens) -> Option<El> {
     let m = s.mention.as_ref()?;
-    // Mount the menu only once it has rows: a header-only list would slide in at 32 px and then
-    // grow, so the full menu would pop into place instead of sliding up from behind the composer.
+    // Mount the menu only once it has rows: the header alone is not a suggestion list.
     if m.rows.is_empty() { return None; }
     let idx = m.idx.min(m.rows.len().saturating_sub(1));
     let first = idx.saturating_sub(7);

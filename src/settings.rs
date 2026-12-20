@@ -94,7 +94,6 @@ pub fn restore_prefs(s: &mut State) {
         s.right_open = p.right_open.unwrap_or(s.right_open);
         match p.right_section.as_deref() {
             Some("inspector") => s.right_inspector = true,
-            Some("subagents") => s.right_subagents = true,
             _ => {}
         }
         s.show_archived = p.show_archived.unwrap_or(s.show_archived);
@@ -117,7 +116,7 @@ pub fn restore_prefs(s: &mut State) {
 fn prefs_json(s: &State) -> String {
     let p = ClientPrefs {
         dark: s.dark, left_open: Some(s.left_open), right_open: Some(s.right_open),
-        right_section: Some(if s.right_inspector { "inspector" } else if s.right_subagents { "subagents" } else { "context" }.into()),
+        right_section: Some(if s.right_inspector { "inspector" } else { "context" }.into()),
         show_archived: Some(s.show_archived), show_automation_runs: Some(s.show_automation_runs),
         all_projects: Some(s.phone.all_projects), option_key: s.voice.option_key,
         notification_sounds: s.voice.notification_sounds, wake: s.wake.settings.enabled,

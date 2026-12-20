@@ -2690,7 +2690,7 @@ fn resume_body(path: &str, d: &Deleted) -> Option<String> {
 fn run_resume(name: &str, session: &str, script: &str, at: &str, serve: Body) -> Run {
     // Open archived history from the sidebar after the initial layout has loaded.
     let child = if session == "s2" {
-        r#",{"t":1.9,"type":"tap","key":"location-subagents"},{"t":2.3,"type":"tap","key":"details-subagent-s2"}"#
+        r#",{"t":1.9,"type":"tap","key":"location-subagents"},{"t":2.3,"type":"tap","key":"resource-subagent-s2"}"#
     } else { "" };
     let mut steps: Vec<serde_json::Value> = serde_json::from_str(&format!(r#"[{{"t":1.4,"type":"tap","key":"s1"}}{child}]"#)).unwrap();
     let mut actions: Vec<serde_json::Value> = serde_json::from_str(script).unwrap();
@@ -4369,7 +4369,7 @@ fn the_chip_popover_is_anchored_above_the_chip_and_toggles_closed() {
     let chip = rect(&r, "location-background-shell");
     assert!(pop[1] + pop[3] <= chip[1] + 0.5, "the popover is not above the chip: popover {pop:?}, chip {chip:?}");
     assert!(pop[0] < chip[0] + chip[2] && chip[0] < pop[0] + pop[2], "the popover does not overlap the chip horizontally: {pop:?} vs {chip:?}");
-    assert!((pop[2] - 420.0).abs() < 1.0, "the popover is not 420 px wide: {pop:?}");
+    assert!((pop[2] - 560.0).abs() < 1.0, "the popover is not 560 px wide: {pop:?}");
     assert!((chip[1] - (pop[1] + pop[3]) - 8.0).abs() < 1.5, "the popover is not 8 px above the chip: {pop:?} vs {chip:?}");
     let toggled = run_client("resource-chip-toggle-off", "1200x800", Some("s1"), Some(script), "3.6");
     assert!(!toggled.keyed("resources-popover"), "the second chip click did not close the popover");
@@ -4420,7 +4420,7 @@ fn the_shell_count_lists_running_and_finished_shells_and_can_stop_one() {
     assert!(!r.keyed("resource-job-j9"), "another tree's shell leaked");
     assert!(r.texts().iter().any(|x| x.starts_with("Shells · 0")), "{:?}", r.texts());
     assert!(r.texts().iter().any(|x| x.contains("1 done")), "the finished-shell suffix is missing: {:?}", r.texts());
-    assert!(r.texts().iter().any(|x| x.starts_with("done ·")), "the kept shell's status is missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|x| *x == "done"), "the kept shell's status is missing: {:?}", r.texts());
 }
 
 #[test]
@@ -4463,8 +4463,8 @@ fn subagent_rows_name_the_working_agent_first() {
     let t = r.texts();
     assert!(t.contains(&"working"), "{t:?}");
     assert!(t.contains(&"idle"), "{t:?}");
-    assert!(t.iter().any(|s| s.starts_with("scout ·")) && t.iter().any(|s| s.starts_with("quick ·")), "{t:?}");
-    assert!(rect(&r, "details-subagent-s2")[1] < rect(&r, "details-subagent-s4")[1], "the idle subagent is above the working one");
+    assert!(t.iter().any(|s| s.contains("scout")) && t.iter().any(|s| s.contains("quick")), "{t:?}");
+    assert!(rect(&r, "resource-subagent-s2")[1] < rect(&r, "resource-subagent-s4")[1], "the idle subagent is above the working one");
 }
 
 #[test]
@@ -4478,7 +4478,7 @@ fn the_activity_modal_snapshots_render_in_dark_and_light() {
         ("resource-activity-subagents-dark-light", subagents),
     ] {
         let r = run_client(name, "1440x900", Some("s1"), Some(script), "3.5");
-        let key = if name.contains("subagents") { "details-subagent-s2" } else { "resources-list" };
+        let key = if name.contains("subagents") { "resource-subagent-s2" } else { "resources-list" };
         assert!(r.keyed(key), "{name}: {key} is not open");
     }
 }
@@ -4502,10 +4502,10 @@ fn the_resource_chip_popovers_snapshot_in_both_themes() {
 
 #[test]
 fn clicking_a_subagent_row_opens_its_session() {
-    let script = r#"[{"t":2.0,"type":"tap","key":"location-subagents"},{"t":2.6,"type":"tap","key":"details-subagent-s2"}]"#;
+    let script = r#"[{"t":2.0,"type":"tap","key":"location-subagents"},{"t":2.6,"type":"tap","key":"resource-subagent-s2"}]"#;
     let r = run_client("resource-activity-subagent-open", "1200x800", Some("s1"), Some(script), "4");
-    assert!(!r.keyed("details-subagent-s2"), "the parent roster stayed open");
-    assert!(r.keyed("details-tab-subagents"), "opening a child should keep the tab available");
+    assert!(!r.keyed("resources-popover") && !r.keyed("resource-subagent-s2"), "the subagents popover stayed open");
+    assert!(!r.keyed("details-tab-subagents"), "the right sidebar still has a Subagents tab");
     assert!(r.texts().contains(&"Audit the migration"), "the child session is not shown: {:?}", r.texts());
 }
 
@@ -4542,7 +4542,7 @@ fn an_expanded_browser_tab_shows_a_refreshing_screenshot() {
     let r = run_client("resource-preview", "1200x800", Some("s1"), Some(script), "6.5");
     assert!(r.keyed("resource-tab-preview-tab1"), "the preview area is missing");
     assert!(r.keyed("resource-tab-shot"), "the screenshot is not drawn");
-    assert!(r.texts().iter().any(|x| x.starts_with("URL: https://example.com/")), "{:?}", r.texts());
+    assert!(r.keyed("resource-details") && r.texts().contains(&"https://example.com/"), "{:?}", r.texts());
     let shots = r.log.iter().filter(|l| l.starts_with("GET /api/browser/tabs/tab1/screenshot")).count();
     assert!(shots >= 2, "the screenshot did not refresh: {shots} requests, {:?}", r.log);
 }
@@ -6067,7 +6067,7 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
     for width in [1000.0, 1440.0] {
         let name = format!("location-long-{}", width as u32);
         let r = run_client(&name, &format!("{}x900", width as u32), Some("s1"), None, "3.2");
-        assert!(r.texts().iter().any(|t| *t == "2/21 subagents"), "{name}: no 2/21-subagent chip: {:?}", r.texts());
+        assert!(r.texts().iter().any(|t| *t == "21 subagents"), "{name}: no 2/21-subagent chip: {:?}", r.texts());
         assert!(r.texts().iter().any(|t| t.starts_with("Working · 2m ")), "{name}: no long working timer: {:?}", r.texts());
         let place = rect(&r, "place");
         let place_mid = place[1] + place[3] / 2.0;
@@ -6100,12 +6100,12 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
 #[test]
 fn the_subagents_chip_counts_children_and_opens_the_list() {
     let r = run_client("resource-subagents", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"}]"#), "3.5");
-    assert!(r.texts().iter().any(|x| *x == "0/2 subagents"), "{:?}", r.texts());
-    assert!(r.keyed("details-subagent-s2") && r.keyed("details-subagent-s4"), "a child is not listed");
+    assert!(r.texts().iter().any(|x| *x == "2 subagents"), "{:?}", r.texts());
+    assert!(r.keyed("resource-subagents-parent"), "the popover's parent/back row is missing: {:?}", r.texts());
+    assert!(r.keyed("resource-subagent-s2") && r.keyed("resource-subagent-s4"), "a child is not listed");
     assert!(r.texts().iter().any(|x| x.contains("Done child")), "{:?}", r.texts());
-    assert!(r.texts().iter().any(|x| x.starts_with("2 total")));
-    let r = run_client("resource-subagents-open", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"},{"t":2.6,"type":"tap","key":"details-subagent-s2"}]"#), "4");
-    assert!(r.keyed("details-tab-subagents") && !r.keyed("details-subagent-s2"), "the parent roster stayed open");
+    let r = run_client("resource-subagents-open", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"},{"t":2.6,"type":"tap","key":"resource-subagent-s2"}]"#), "4");
+    assert!(!r.keyed("resources-popover") && !r.keyed("resource-subagent-s2"), "the subagents popover stayed open");
     assert!(r.texts().iter().any(|x| *x == "Scout child"), "the child did not open: {:?}", r.texts());
 }
 
@@ -6133,13 +6133,15 @@ fn the_sidebar_subagents_section_opens_a_child_in_one_tap_and_returns_to_the_par
     assert!(t.contains(&"3 active"), "working, waiting and nested children count as active: {t:?}");
     assert!(t.contains(&"Waiting for approval") && t.contains(&"Finished") && t.contains(&"Working"), "{t:?}");
     assert!(r.keyed("subagent-c_nested"), "grandchildren are listed nested under their parent");
+    assert!(!r.keyed("subagents-parent"), "the root-agent row is gone from the section");
 
     let script = r#"[{"t":2.0,"type":"tap","key":"subagent-c_done"}]"#;
     let r = run_client("subagentsec-open", "1200x800", Some("s1"), Some(script), "4");
     assert!(r.texts().contains(&"Done task"), "one tap opened the child: {:?}", r.texts());
-    assert!(r.keyed("subagents-parent"), "the parent row stays as the way back");
+    assert!(!r.keyed("subagents-parent"), "the root-agent row stayed in the section");
 
-    let script = r#"[{"t":2.0,"type":"tap","key":"subagent-c_done"},{"t":3.0,"type":"tap","key":"subagents-parent"}]"#;
+    // The root session's own row in the session list returns to its timeline.
+    let script = r#"[{"t":2.0,"type":"tap","key":"subagent-c_done"},{"t":3.0,"type":"tap","key":"s1"}]"#;
     let r = run_client("subagentsec-back", "1200x800", Some("s1"), Some(script), "5");
     assert!(r.texts().contains(&"Run subagents"), "the parent timeline is back: {:?}", r.texts());
 }
@@ -6162,19 +6164,16 @@ fn the_sidebar_subagents_section_renders_in_both_themes_wide_and_narrow() {
 fn sidebar_subagents_keyboard_arrows_open_a_child_and_return_to_the_parent() {
     let script = r#"[
         {"t":1.4,"type":"key","name":"Left"},
-        {"t":1.7,"type":"key","name":"Up"},
-        {"t":2.0,"type":"key","name":"Down"},
-        {"t":2.2,"type":"key","name":"Down"},
-        {"t":2.5,"type":"key","name":"Enter"},
-        {"t":3.2,"type":"key","name":"Left"},
-        {"t":3.5,"type":"key","name":"Up"},
-        {"t":3.8,"type":"key","name":"Up"},
-        {"t":4.1,"type":"key","name":"Enter"}
+        {"t":1.7,"type":"key","name":"Down"},
+        {"t":2.0,"type":"key","name":"Enter"},
+        {"t":2.7,"type":"key","name":"Left"},
+        {"t":3.0,"type":"key","name":"Up"},
+        {"t":3.3,"type":"key","name":"Enter"}
     ]"#;
     let r = run_client("subagentsec-keys", "1200x800", Some("s1"), Some(script), "5");
     let opens: Vec<&String> = r.log.iter().filter(|l| l.contains("/api/session/") && l.contains("/open")).collect();
     assert!(opens.iter().any(|l| l.contains("/api/session/c_bg/open")), "arrows reached and Enter opened the first child: {opens:?}");
-    assert!(opens.iter().filter(|l| l.contains("/api/session/s1/open")).count() >= 2, "Up to the parent row and Enter returned: {opens:?}");
+    assert!(opens.iter().filter(|l| l.contains("/api/session/s1/open")).count() >= 2, "Up to the root session row and Enter returned: {opens:?}");
 }
 
 #[test]
@@ -6295,7 +6294,7 @@ fn opening_a_handed_off_child_opens_the_continuation_with_its_handoff_card() {
     // The continuation's subagents list includes the carried grandchild, marked carried.
     let open_subagents = r#"[{"t":1.2,"type":"tap","key":"child:call_build:open"},{"t":2.0,"type":"tap","key":"location-subagents"}]"#;
     let rc = run_client("handoffnav-continuation-subagents", "1200x800", Some(id("root")), Some(open_subagents), "3.0");
-    assert!(rc.keyed("details-subagent-ses_grand"), "carried grandchild missing from subagents: {:?}", rc.texts());
+    assert!(rc.keyed("resource-subagent-ses_grand"), "carried grandchild missing from subagents: {:?}", rc.texts());
     assert!(rc.texts().iter().any(|t| t.contains("carried")), "carried marker missing: {:?}", rc.texts());
 
     // Back from the continuation (the back rail) returns to its parent, the root.
@@ -7195,9 +7194,10 @@ fn sidebar_marks_a_failed_session_and_keeps_the_dot_until_it_runs_again() {
 fn opening_the_right_sidebar_shows_context_totals() {
     let script = r#"[{"t":1.5,"type":"tap","key":"right"}]"#;
     let r = run_client("right-info-open", "1400x900", Some("s1"), Some(script), "2.8");
-    for key in ["copy-session-id", "context-window", "context-breakdown", "context-usage", "details-tab-subagents"] {
+    for key in ["copy-session-id", "context-window", "context-breakdown", "context-usage"] {
         assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
     }
+    assert!(!r.keyed("details-tab-subagents"), "the right sidebar still has a Subagents section: {:?}", r.texts());
     let texts = r.texts();
     for expected in ["of 200K tokens · 50% used", "copilot/gpt-6-luna", "$0.28"] {
         assert!(texts.contains(&expected), "missing {expected:?} in {texts:?}");

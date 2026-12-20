@@ -902,14 +902,11 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                                 let mut ids: Vec<String> = if s.general { s.model.manager_roots(s.show_archived) } else { projects.iter().flat_map(|p| s.model.roots_of(p, s.show_archived)).collect() }.into_iter()
                                     .filter(|session| s.model.automation_run_listed(session, s.show_automation_runs))
                                     .map(|session| session.id.clone()).collect();
-                                // The Subagents section follows the session rows: its parent row then each child.
+                                // The Subagents section follows the session rows with each child.
                                 if let Some(viewed) = s.model.selected() {
                                     let root = s.model.root_of(viewed).to_owned();
                                     let rows = s.model.subagent_rows(&root, !s.is_live());
-                                    if !rows.is_empty() {
-                                        ids.push("subagents-parent".to_owned());
-                                        ids.extend(rows.into_iter().map(|r| r.id));
-                                    }
+                                    if !rows.is_empty() { ids.extend(rows.into_iter().map(|r| r.id)); }
                                 }
                                 if !ids.is_empty() {
                                     let current = s.focused_session_row.as_deref().or_else(|| s.model.selected());
@@ -922,10 +919,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                             }
                             rune::Key::Enter => {
                                 if let Some(id) = s.focused_session_row.clone().or_else(|| s.model.selected().map(str::to_owned)) {
-                                    let target = if id == "subagents-parent" {
-                                        s.model.selected().map(|v| s.model.root_of(v).to_owned()).unwrap_or(id)
-                                    } else { id };
-                                    app::open_session(s, target);
+                                    app::open_session(s, id);
                                     tx.focus_when_shown("composer", true);
                                 }
                                 return true;
@@ -944,7 +938,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
 }
 
 /// The Subagents section below the session list: the viewed session tree's direct children, their own children
-/// nested below, one press to open, and the parent as the first row to return to.
+/// nested below, one press to open.
 fn subagents_section(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     let m = &s.model;
     let viewed = m.selected()?;
@@ -955,19 +949,6 @@ fn subagents_section(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     let active = rows.iter().filter(|r| r.active()).count();
     let title_of = |id: &str| m.sessions.get(id).map(|c| if c.title.trim().is_empty() { "Untitled".to_owned() } else { c.title.clone() }).unwrap_or_default();
     let mut list = col().w_full().pb(6.0);
-    let parent_id = root.clone();
-    let on_parent = viewed == root;
-    let parent_focus = s.session_list_focused && s.focused_session_row.as_deref() == Some("subagents-parent");
-    list = list.child(row().key("subagents-parent").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y()
-        .fill(if on_parent { t.sidebar_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
-        .role("button").label(format!("Back to parent, {}", title_of(&root))).focusable(true).no_focus_ring().focus_selected(on_parent)
-        .child(text("↑").font(BASE).color(t.muted))
-        .child(text(title_of(&root)).font(if on_parent { BASE_MED } else { BASE }).color(if parent_focus { t.accent } else { t.text }).truncate().grow(1.0).shrink().min_w(0.0))
-        .on_focus_change(|s: &mut State, on, _| {
-            if on { s.focused_session_row = Some("subagents-parent".into()); }
-            else if s.focused_session_row.as_deref() == Some("subagents-parent") { s.focused_session_row = None; }
-        })
-        .on_press(move |s: &mut State, tx: &mut Tx| { app::open_session(s, parent_id.clone()); tx.focus_when_shown("composer", true); }));
     for r in rows {
         let id = r.id.clone();
         let id_for_focus = id.clone();
@@ -3278,20 +3259,20 @@ diff --git a/gone.txt b/gone.txt
 mod completion_motion_tests {
     use super::*;
 
-    struct S { show: bool, reduced: bool }
+    #[derive(Default)]
+    struct S { show: bool, rows: bool }
 
-    fn runtime(reduced: bool) -> rune::Runtime<S> {
-        let state = S { show: false, reduced };
+    fn runtime() -> rune::Runtime<S> {
         let render = |s: &S, _: &mut rune::Cx<S>| {
             let mut c = col().w(400.0).gap(10.0);
             if s.show {
                 c = c.child(completion_popup(
-                    col().key("popup").w_full().h(120.0).fill(rune::Color::BLACK),
-                    "popup-band", 10.0, s.reduced));
+                    col().key("popup").w_full().h(if s.rows { 60.0 } else { 120.0 }).fill(rune::Color::BLACK),
+                    "popup-band", 10.0, false));
             }
             c.child(el().key("composer-card").w_full().h(80.0).fill(rune::Color::WHITE).paint_order(1))
         };
-        rune::Runtime::new(state, render, (400.0, 400.0), rune::Env::new(false, 1.0))
+        rune::Runtime::new(S::default(), render, (400.0, 400.0), rune::Env::new(false, 1.0))
     }
 
     fn rect(rt: &rune::Runtime<S>, key: &str) -> [f32; 4] {
@@ -3299,41 +3280,30 @@ mod completion_motion_tests {
     }
 
     #[test]
-    fn it_slides_up_from_the_band_and_lands_within_120ms() {
-        let mut rt = runtime(false);
-        rt.frame(0.0);
-        rt.update(|s, tx| { s.show = true; tx.animated(); });
-        rt.frame(0.0);
-        let band = rect(&rt, "popup-band");
-        let start = rect(&rt, "popup");
-        assert!(start[1] >= band[1] + band[3] - 0.5, "starts below the band: {start:?} vs {band:?}");
-        let mut seen_mid = false;
-        let mut t = 0.0;
-        while t < 0.11 {
-            rt.frame(0.016);
-            t += 0.016;
-            let p = rect(&rt, "popup");
-            if p[1] < band[1] + band[3] - 1.0 && p[1] > band[1] + 1.0 { seen_mid = true; }
-            assert!(p[1] >= band[1] - 0.5, "the list never rises above its band: {p:?} vs {band:?}");
-        }
-        assert!(seen_mid, "no frame showed the list emerging through the band");
-        let end = rect(&rt, "popup");
-        assert!((end[1] - band[1]).abs() < 1.0, "the list did not land at the band top: {end:?} vs {band:?}");
-        // The composer's own layout spring settles later than the list's slide; at rest they clear.
-        rt.frame(0.4);
-        let composer = rect(&rt, "composer-card");
-        assert!(end[1] + end[3] <= composer[1] + 0.5, "the list overlaps the composer: {end:?} vs {composer:?}");
-    }
-
-    #[test]
-    fn reduced_motion_shows_it_at_rest_without_a_slide() {
-        let mut rt = runtime(true);
+    fn it_appears_at_rest_without_a_slide() {
+        let mut rt = runtime();
         rt.frame(0.0);
         rt.update(|s, tx| { s.show = true; tx.animated(); });
         rt.frame(0.0);
         let band = rect(&rt, "popup-band");
         let popup = rect(&rt, "popup");
-        assert!((popup[1] - band[1]).abs() < 0.5, "reduced motion slid the list: {popup:?} vs {band:?}");
+        assert!((popup[1] - band[1]).abs() < 0.5, "the list was animated instead of appearing at rest: {popup:?} vs {band:?}");
+        rt.frame(0.4);
+        let composer = rect(&rt, "composer-card");
+        assert!(popup[1] + popup[3] <= composer[1] + 0.5, "the list overlaps the composer: {popup:?} vs {composer:?}");
+    }
+
+    #[test]
+    fn filtering_swaps_the_list_instantaneously() {
+        let mut rt = runtime();
+        rt.frame(0.0);
+        rt.update(|s, tx| { s.show = true; tx.animated(); });
+        rt.frame(0.0);
+        assert!((rect(&rt, "popup")[3] - 120.0).abs() < 0.5);
+        rt.update(|s, tx| { s.rows = true; tx.animated(); });
+        rt.frame(0.0);
+        let popped = rect(&rt, "popup");
+        assert!((popped[3] - 60.0).abs() < 0.5, "the filtered list animated its size: {popped:?}");
     }
 }
 
@@ -3381,18 +3351,13 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
 }
 
 /// A completion popup's clipped band: it keeps the list's gap below it, so the mask edge sits on
-/// the composer's top edge. The list starts one gap lower than its own height and slides up
-/// through the band in 100 ms; the composer paints over anything still below the edge. Closing
-/// removes the band immediately, and Reduce Motion shows and hides the list without the slide.
-pub(crate) fn completion_popup(p: El, key: &str, gap: f32, reduced: bool) -> El {
+/// the composer's top edge. Appearing, filtering and closing are instant: the list mounts and
+/// unmounts at once, rows swap without transition, and nothing slides or animates (the Reduce Motion
+/// path for every user). The composer paints over anything below the edge.
+pub(crate) fn completion_popup(p: El, key: &str, gap: f32, _reduced: bool) -> El {
     let wrap = col().key(key).w_full().pb(gap).mb(-gap).clip_rounded(0.0)
         .instant_changes().transition(Transition::none());
-    let p = p.animated_changes().paint_order(-1);
-    if reduced { return wrap.child(p.transition(Transition::none())); }
-    let ease = Easing::cubic(0.23, 1.0, 0.32, 1.0);
-    let slide = Transition::move_edge(rune::Edge::Bottom).combined(Transition::offset(0.0, gap));
-    wrap.child(p.transition(slide)
-        .transition_motion(Curve::tween(0.10, ease), Curve::tween(0.09, ease)))
+    wrap.child(p.instant_changes().paint_order(-1).transition(Transition::none()))
 }
 
 /// [`completion_popup`] taken out of layout: pinned to the bottom of the zero-height anchor sitting on the
@@ -3749,22 +3714,21 @@ fn right_sidebar(s: &State, t: &Tokens, window_w: f32) -> El {
     let mut tabs = row().w_full().gap(4.0).padding(4.0).radius(8.0).fill(t.panel);
     if let Some(sections) = crate::commands::manifest()["navigation"]["right_sidebar"]["section"].as_array() {
         for section in sections {
-            let Some(id @ ("context" | "subagents" | "inspector")) = section["id"].as_str() else { continue; };
+            let Some(id @ ("context" | "inspector")) = section["id"].as_str() else { continue; };
             let label = section["label"].as_str().unwrap_or(id);
-            let subagents = id == "subagents";
             let inspector = id == "inspector";
-            let selected = if inspector { s.right_inspector } else { !s.right_inspector && subagents == s.right_subagents };
+            let selected = inspector == s.right_inspector;
             tabs = tabs.child(el().key(format!("details-tab-{id}")).grow(1.0).h(29.0).radius(5.0).center()
                 .fill(if selected { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
                 .role("tab").label(label).focusable(true).focus_selected(selected)
                 .child(text(label).font(META).color(if selected { t.text } else { t.secondary }))
-                .on_press(move |s: &mut State| if inspector { s.right_inspector = true; app::set_details_open(s, true); } else { app::open_details(s, subagents) }));
+                .on_press(move |s: &mut State| if inspector { s.right_inspector = true; app::set_details_open(s, true); } else { app::open_details(s) }));
         }
     }
-    let content = if s.right_inspector { inspector_panel(s, t) } else if s.right_subagents { subagent_details(s, t) } else { crate::composer_usage::details(s, t) };
+    let content = if s.right_inspector { inspector_panel(s, t) } else { crate::composer_usage::details(s, t) };
     col().w(s.right_w).h_full().fill(t.sidebar).border_sides([0.0, 0.0, 0.0, 1.0], t.border)
         .child(col().padding(12.0).child(tabs))
-        .child(col().key(format!("details-scroll-{}-{}-{}", s.model.selected().unwrap_or("draft"), s.right_subagents, s.right_inspector))
+        .child(col().key(format!("details-scroll-{}-{}", s.model.selected().unwrap_or("draft"), s.right_inspector))
             .w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
             .child(col().w_full().px(12.0).pb(12.0).child(content))
             .scroll_bar_styled(crate::theme::scroll_style(t)))
@@ -3814,51 +3778,6 @@ fn inspector_panel(s: &State, t: &Tokens) -> El {
     }
     body
 }
-
-fn subagent_details(s: &State, t: &Tokens) -> El {
-    let root = s.model.selected();
-    let mut children = s.model.sessions.values().filter(|c| root.is_some_and(|id| c.id != id && (s.model.in_tree(&c.id, id) || c.carried_to.as_deref() == Some(id)))).collect::<Vec<_>>();
-    let status = |c: &crate::model::Session| if s.model.waiting(&c.id) { "waiting" } else if s.model.busy(&c.id) { "working" }
-        else if s.model.failed.contains(&c.id) || matches!(c.status.as_str(), "error" | "failed") { "failed" }
-        else if c.archived { "archived" } else { "idle" };
-    let live = |c: &crate::model::Session| matches!(status(c), "waiting" | "working");
-    children.sort_by(|a, b| (!live(a), &a.id).cmp(&(!live(b), &b.id)));
-    let active = children.iter().filter(|c| live(c)).count();
-    let mut body = col().w_full().gap(8.0)
-        .child(text(format!("{} total · {active} active", children.len())).font(META).color(t.secondary));
-    if children.is_empty() { return body.child(text("No subagents.").font(BASE).color(t.muted)); }
-    for child in children {
-        let id = child.id.clone();
-        let title = if child.title.trim().is_empty() { child.id.clone() } else { child.title.clone() };
-        let status = status(child);
-        let tone = match status { "working" => t.accent, "waiting" => t.warning, "failed" => t.error, _ => t.muted };
-        let mut model_parts = Vec::new();
-        if child.carried_to.as_deref() == root {
-            model_parts.push(crate::commands::ui_text("subagent.carried", &[]));
-        }
-        model_parts.push(if child.model.is_empty() { child.agent.clone() } else { format!("{} · {}", child.agent, child.model) });
-        let model = model_parts.join(" · ");
-        let usage = &s.subagent_usage[&id];
-        let context = usage["used"].as_u64().map_or_else(|| "Not reported".into(), |used|
-            crate::composer_usage::budget(used, usage["window"].as_u64().unwrap_or(0), true));
-        let calls = usage["tool_calls"].as_u64().map_or_else(|| "Not reported".into(), |n| n.to_string());
-        let cost = usage["cost"].as_f64().map_or_else(|| "Not reported".into(), crate::composer_usage::money);
-        body = body.child(col().key(format!("details-subagent-{id}")).w_full().padding(10.0).gap(5.0)
-            .radius(8.0).fill(t.panel).border(1.0, t.border).hover_fill(t.hover)
-            .role("button").label(format!("Open {title}")).focusable(true)
-            .child(row().w_full().gap(7.0).center_y()
-                .child(el().size(6.0, 6.0).radius(3.0).fill(tone))
-                .child(text(title).font(BASE_MED).color(t.text).wrap().grow(1.0).shrink().min_w(0.0))
-                .child(text(status).font(META).color(tone)))
-            .child(text(model).font(META).color(t.muted).wrap())
-            .child(crate::composer_usage::field("Last context", context, t))
-            .child(crate::composer_usage::field("Tool calls", calls, t))
-            .child(crate::composer_usage::field("Est. cost", cost, t))
-            .on_press(move |s: &mut State| app::open_session(s, id.clone())));
-    }
-    body
-}
-
 /// The notifications drawer (`notifications.open`): toasts and alerts, newest first (NSH's list).
 fn notifications(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if !s.notifications_open { return; }

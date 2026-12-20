@@ -137,16 +137,12 @@ fn quick_context_only_loads_details_on_more() {
 }
 
 #[test]
-fn subagents_tab_lists_the_viewed_sessions_children() {
-    let (texts, log) = run("subagents", &format!(r#"[{METER},{MORE},{{"t":2.5,"type":"tap","key":"details-tab-subagents"}}]"#), true);
-    assert!(log.iter().any(|p| p == "/api/session/s1/subagent-usage"), "{log:?}");
-    for expected in ["2 total", "Background research", "Review findings", "scout · mock/fast"] {
-        assert!(texts.iter().any(|t| t.starts_with(expected)), "missing {expected}: {texts:?}");
+fn subagents_popover_lists_the_viewed_sessions_children() {
+    let (texts, log) = run("subagents", r#"[{"t":1.5,"type":"tap","key":"location-subagents","wait_s":5}]"#, true);
+    for expected in ["Subagents (2)", "Background research", "Review findings", "scout"] {
+        assert!(texts.iter().any(|t| t.contains(expected)), "missing {expected}: {texts:?}");
     }
-    for expected in ["Last context", "34.4K / 200K · 17%", "Tool calls", "15", "0", "Est. cost", "$0.0042", "Not reported"] {
-        assert!(texts.iter().any(|t| t == expected), "missing {expected}: {texts:?}");
-    }
-    assert!(!texts.iter().any(|t| t == "Breakdown"));
+    assert!(!log.iter().any(|p| p.contains("subagent-usage")), "the removed right-sidebar fetch ran: {log:?}");
 }
 
 #[test]

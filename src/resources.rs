@@ -192,6 +192,46 @@ fn tab_rank(s: &State, tab: &BrowserTab) -> u8 {
     }
 }
 
+/// One row of the Subagents popover's tree, nested under the viewed session's root.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubagentEntry {
+    pub id: String,
+    pub depth: usize,
+    pub status: &'static str,
+    pub carried: bool,
+}
+
+/// The viewed session tree's subagents (its root's descendants nested below): live children before idle ones,
+/// each level in its sidebar order.
+pub fn view_subagents(s: &State) -> Vec<SubagentEntry> {
+    fn walk(s: &State, id: &str, depth: usize, offline: bool, out: &mut Vec<SubagentEntry>) {
+        if depth > 6 { return; }
+        let live = |c: &crate::model::Session| matches!(s.model.work_status(&c.id, offline), "Working" | "Waiting on child" | "Waiting for approval" | "Waiting for answer");
+        let mut children = s.model.children_of(id);
+        children.sort_by_key(|c| !live(c));
+        for c in children {
+            out.push(SubagentEntry {
+                id: c.id.clone(),
+                depth,
+                status: s.model.work_status(&c.id, offline),
+                carried: c.carried_to.as_deref() == s.model.selected(),
+            });
+            walk(s, &c.id, depth + 1, offline, out);
+        }
+    }
+    let Some(selected) = s.model.selected() else { return Vec::new() };
+    let root = s.model.root_of(selected).to_owned();
+    let mut out = Vec::new();
+    walk(s, &root, 0, !s.is_live(), &mut out);
+    out
+}
+
+/// The parent/back row of the Subagents popover: the viewed root when its tree has subagents.
+pub fn subagent_parent(s: &State) -> Option<String> {
+    if view_subagents(s).is_empty() { return None; }
+    s.model.selected().map(|id| s.model.root_of(id).to_owned())
+}
+
 /// `(active, total)` child sessions for the subagents chip. Active means the child's turn is
 /// running (`Model::busy`: the running set or status `busy`); idle and failed children are not.
 pub fn child_counts(s: &State) -> (usize, usize) {
@@ -215,7 +255,10 @@ pub fn lenses(s: &State) -> (usize, usize, usize) {
 }
 
 pub fn total(s: &State) -> usize {
-    if s.resources.kind.subagents() { return view_children(s).len(); }
+    if s.resources.kind.subagents() {
+        let n = view_subagents(s).len();
+        return if n == 0 { 0 } else { n + 1 };
+    }
     let (k, j, t) = lenses(s);
     k + j + t
 }

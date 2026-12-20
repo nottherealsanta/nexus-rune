@@ -365,10 +365,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "session.new" => app::start_new(s, tx),
         "session.switch" | "session.search" => crate::panes::open_switcher(s, tx),
         "session.open" => if let Some(id) = s.focused_session_row.clone().or_else(|| s.model.selected().map(str::to_owned)) {
-            let target = if id == "subagents-parent" {
-                s.model.selected().map(|v| s.model.root_of(v).to_owned()).unwrap_or(id)
-            } else { id };
-            app::open_session(s, target);
+            app::open_session(s, id);
         },
         "project.open" => if let Some(id) = s.focused_rail_project.clone().or_else(|| if s.general { None } else { s.project.clone() }) {
             app::press_project(s, id);
@@ -479,7 +476,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "session.subagents" => if s.phone_layout.get() {
             crate::resources::open(s, crate::resources::Kind::Subagents);
         } else {
-            app::open_details(s, true);
+            crate::resources::open_chip(s, crate::resources::Kind::Subagents);
         },
         "session.btw" => s.notice = Some("Usage: /btw your question".into()),
         "automations.open" => crate::automations::open(s),

@@ -87,7 +87,7 @@ pub fn quick(s: &State, id: Option<&str>, t: &Tokens) -> El {
         .fill(t.panel).border(1.0, t.border_strong).hover_fill(t.hover)
         .role("button").label("More").focusable(true).child(text("More").font(BASE_MED).color(t.text))
         .on_press(|s: &mut State, tx: &mut rune::Tx| {
-            crate::app::open_details(s, false);
+            crate::app::open_details(s);
             tx.focus("details-tab-context", false);
         });
     let mut summary = col().gap(2.0).grow(1.0).min_w(0.0).child(text("Context").font(BASE_MED).color(t.text));

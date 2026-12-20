@@ -1207,44 +1207,36 @@ mod phone_popup_overlay_tests {
     }
 
     #[test]
-    fn phone_model_picker_slides_up_through_the_composer_edge() {
+    fn phone_model_picker_appears_without_sliding() {
         let mut rt = runtime(false);
         rt.update(|s, tx| { crate::pickers::open(s, crate::pickers::Kind::Model, tx); tx.animated(); });
         rt.frame(0.0);
         let list = |rt: &rune::Runtime<State>| {
             rt.elements().into_iter().find(|e| e.path.ends_with("/picker/#0")).expect("picker list")
         };
-        let start_y = list(&rt).rect[1];
-        let end_y = {
-            let mut t = 0.0;
-            while t < 0.12 { rt.frame(0.016); t += 0.016; }
-            list(&rt).rect[1]
-        };
-        assert!(end_y < start_y - 1.0, "the phone model picker did not slide: start {start_y}, end {end_y}");
+        let first = list(&rt).rect[1];
+        let mut t = 0.0;
+        while t < 0.12 { rt.frame(0.016); t += 0.016; }
+        let settled = list(&rt).rect[1];
+        assert!((first - settled).abs() < 0.5, "the phone model picker animated: first {first}, settled {settled}");
         let l = list(&rt);
         assert!(l.visible[1] + l.visible[3] <= info(&rt, "composer-card").rect[1] + 0.5, "the picker does not land inside the composer edge: {:?}", l.visible);
     }
 
     #[test]
-    fn phone_slash_popup_slides_up_through_the_composer_edge() {
+    fn phone_slash_popup_appears_without_sliding() {
         let mut rt = runtime(false);
         rt.update(|s, tx| { s.draft = rune::TextEdit::new("/"); tx.animated(); });
         rt.frame(0.0);
         let list = |rt: &rune::Runtime<State>| {
             rt.elements().into_iter().find(|e| e.path.ends_with("/slash/#0")).expect("slash list")
         };
-        let start_y = list(&rt).rect[1];
+        let first = list(&rt).rect[1];
         let top = info(&rt, "composer-card").rect[1];
-        let mut seen_mid = false;
-        for _ in 0..10 {
-            rt.frame(0.016);
-            let l = list(&rt);
-            let v = l.visible;
-            if v[3] > 1.0 && v[1] + v[3] <= top + 0.5 && l.rect[1] < start_y - 1.0 {
-                seen_mid = true;
-            }
-        }
-        assert!(seen_mid, "no frame showed the phone popup mid-slide inside the composer edge; start {start_y}, end {:?}", list(&rt).rect);
+        for _ in 0..10 { rt.frame(0.016); }
+        let l = list(&rt);
+        assert!((l.rect[1] - first).abs() < 0.5, "the slash popup animated: first {first}, settled {:?}", l.rect);
+        assert!(l.visible[1] + l.visible[3] <= top + 0.5, "the popup does not land inside the composer edge: {:?}", l.visible);
     }
 }
 
