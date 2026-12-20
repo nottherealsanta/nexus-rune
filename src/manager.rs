@@ -939,8 +939,16 @@ pub fn command(s: &mut State, id: &str, _tx: &mut Tx) -> bool {
         "manager.card_dismiss" => { dismiss_card(s); true }
         "manager.reopen_card" => { reopen_last_card(s); true }
         "manager.open_session" => {
-            let mid = s.manager.as_ref().and_then(|m| m.get("session_id").or_else(|| m.pointer("/call/session_id")).and_then(Value::as_str).map(str::to_owned));
-            match mid { Some(m) => app::open_session(s, m), None => s.notice = Some("The Manager has no session yet.".into()) }
+            // Like the TUI: ask Core to ensure the current episode (POST creates it if missing; no audio
+            // or model request), then open it. `GET /api/manager` carries no session id.
+            if s.conn != crate::model::Conn::Live { s.notice = Some("Core is not connected: the Manager is unavailable.".into()); return true; }
+            net::send(&s.handle, "POST", "/api/manager/session", None, |s: &mut State, r, _| match r {
+                Ok(v) => match v["id"].as_str() {
+                    Some(id) => app::open_session(s, id.to_owned()),
+                    None => s.notice = Some("The Manager has no session yet.".into()),
+                },
+                Err(e) => s.notice = Some(format!("Could not open the Manager session: {e}")),
+            });
             true
         }
         _ => false,

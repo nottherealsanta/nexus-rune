@@ -1767,6 +1767,11 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
             let _ = write!(stream, "HTTP/1.1 409 Conflict\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", err.len(), err);
             return;
         }
+        if path == "/api/manager/session" {
+            let body = r#"{"id":"mgr1"}"#;
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+            return;
+        }
         let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
         return;
     }
@@ -4911,7 +4916,9 @@ fn the_manager_header_control_right_click_menu_has_the_new_items() {
     let script = r#"[{"t":2.0,"type":"secondary-click","key":"manager"},{"t":2.4,"type":"tap","key":"manager-menu-open-session"}]"#;
     let r = run_client("manager-menu-open", "1440x900", Some("s1"), Some(script), "3.4");
     assert!(!r.keyed("manager-menu"), "choosing an item closes the menu");
+    assert!(r.log.iter().any(|l| l == "POST /api/manager/session"), "Open Manager session asks Core to ensure the episode: {:?}", r.log);
     assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/mgr1/open")), "{:?}", r.log);
+    assert!(!r.texts().iter().any(|t| t.contains("no session yet")), "{:?}", r.texts());
 }
 
 #[test]
