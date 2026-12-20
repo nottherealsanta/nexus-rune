@@ -244,6 +244,7 @@ const IMPLEMENTED: &[&str] = &[
     "app.sign_in", "app.sign_out",
     "sidebar.left.toggle", "sidebar.step_back", "sidebar.tab.sessions", "sidebar.tab.files", "sidebar.tab.git", "composer.focus",
     "composer.history_search",
+    "composer.undo", "composer.redo",
     "session.new", "session.switch", "session.search", "session.tab_close", "layout.tab_close", "session.tab_next",
     "session.tab_prev", "session.rename", "session.archive", "session.unarchive", "session.delete", "session.copy_id",
     "session.interrupt", "session.continue", "session.handoff", "session.open_origin", "session.export",
@@ -264,12 +265,12 @@ const IMPLEMENTED: &[&str] = &[
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
     "notifications.mark_all_read", "app.start_daemon", "app.restart_core", "alert.dismiss", "alert.confirm", "alert.cancel", "manager.header", "manager.open_session", "manager.all_sessions", "manager.card_dismiss",
-    "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.speech_stop", "manager.turn_cancel",
+    "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.start", "manager.speech_stop", "manager.turn_cancel",
     "manager.stop", "manager.context",
     "manager.card_mic", "manager.reopen_card",
-    "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "app.quit", "app.usage", "voice.dictate",
+    "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.back", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "recorder.seek_back", "recorder.seek_forward", "recorder.toggle_playback", "app.quit", "app.usage", "voice.dictate",
     "voice.download_stt", "voice.remove_stt", "voice.download_tts", "voice.remove_tts", "voice.test_tts",
-    "project.add", "project.remove", "project.overview", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
+    "project.add", "project.remove", "project.overview", "project.open", "session.open", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "git.stage", "git.unstage", "git.open_diff",
     "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
@@ -359,8 +360,19 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "sidebar.tab.git" => app::show_left(s, LeftTab::Git),
         "composer.focus" => tx.focus("composer", true),
         "composer.history_search" => crate::compose::open_history(s, tx),
+        "composer.undo" => { s.draft.undo(); s.model.bump(); }
+        "composer.redo" => { s.draft.redo(); s.model.bump(); }
         "session.new" => app::start_new(s, tx),
         "session.switch" | "session.search" => crate::panes::open_switcher(s, tx),
+        "session.open" => if let Some(id) = s.focused_session_row.clone().or_else(|| s.model.selected().map(str::to_owned)) {
+            let target = if id == "subagents-parent" {
+                s.model.selected().map(|v| s.model.root_of(v).to_owned()).unwrap_or(id)
+            } else { id };
+            app::open_session(s, target);
+        },
+        "project.open" => if let Some(id) = s.focused_rail_project.clone().or_else(|| if s.general { None } else { s.project.clone() }) {
+            app::press_project(s, id);
+        },
         "session.tab_close" | "layout.tab_close" => {
             let g = s.layout.focus_id();
             if let Some(t) = s.layout.focused().active { crate::layout::close(s, g, t); }
@@ -439,10 +451,11 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "manager.audio_toggle" => crate::manager::toggle_audio(s),
         "manager.mute_toggle" => crate::manager::toggle_mute(s),
         "manager.talk" => crate::manager::talk(s),
+        "manager.start" => crate::manager::start(s),
         "manager.stop" => crate::manager::stop_call(s),
         "manager.speech_stop" => crate::manager::stop_speech(s),
         "manager.turn_cancel" => crate::manager::cancel_turn(s),
-        "recorder.open" | "recorder.start" | "recorder.stop" | "recorder.minimize" | "recorder.copy_transcript" | "recorder.recent" | "recorder.recover" | "recorder.retry" | "recorder.delete" => { crate::recorder::command(s, id, tx); }
+        "recorder.open" | "recorder.start" | "recorder.stop" | "recorder.minimize" | "recorder.copy_transcript" | "recorder.back" | "recorder.recent" | "recorder.recover" | "recorder.retry" | "recorder.delete" | "recorder.seek_back" | "recorder.seek_forward" | "recorder.toggle_playback" => { crate::recorder::command(s, id, tx); }
         "app.quit" => crate::recorder_ui::quit(s, tx),
         "session.rename" => if let Some(id) = sel {
             let title = s.model.sessions.get(&id).map(|x| x.title.clone()).unwrap_or_default();
@@ -1432,7 +1445,11 @@ mod tests {
         let mut s = fork_state();
         s.palette = Some(Palette { query: TextEdit::new(""), idx: 0 });
         let rows = palette_rows(&s);
-        assert_eq!(rows.len(), 224);
+        // 233 = 236 manifest commands this client can run, minus the 3 Rune
+        // does not implement: session.change_directory, session.child.open,
+        // sidebar.row_menu (the TUI has those). Rune-only:
+        // app.start_daemon, copy.tool_input, file.open_editor.
+        assert_eq!(rows.len(), 233);
         assert_eq!(rows.first().map(|(c, _)| palette_group(&c.category)), Some("Session".to_owned()));
         assert!(rows.iter().any(|(c, _)| c.id == "session.new"));
         let ranks: Vec<usize> = rows.iter().map(|(c, _)| palette_group_rank(&c.category)).collect();

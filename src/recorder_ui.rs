@@ -1285,7 +1285,7 @@ fn playback_time(seconds: u64) -> String {
     else { format!("{}:{:02}", seconds / 60, seconds % 60) }
 }
 
-fn detail_seek(s: &mut State, sample: u64, tx: &mut Tx) {
+pub(crate) fn detail_seek(s: &mut State, sample: u64, tx: &mut Tx) {
     s.recorder.player.seek(sample);
     if s.now >= s.recorder.ui.detail_scroll_until {
         if let Some(index) = active_segment(&s.recorder.detail_transcript, s.recorder.player.position_samples()) {

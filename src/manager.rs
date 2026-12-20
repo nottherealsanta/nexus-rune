@@ -214,6 +214,15 @@ pub fn start_voice_call(s: &mut State) {
     ensure_wave_tick(s);
 }
 
+/// `manager.start`: start the call without opening a panel or the microphone.
+pub fn start(s: &mut State) {
+    if let Some(why) = blocker(s) { s.notice = Some(why.into()); return; }
+    s.manager_ui.audio_requested = false;
+    app::load_manager(s);
+    start_call(s, false);
+    ensure_wave_tick(s);
+}
+
 /// Open the header control's small menu (right click, or the `manager.header` command).
 pub fn open_menu(s: &mut State, at: Option<(f32, f32)>) {
     s.manager_ui.menu_open = true;

@@ -2405,6 +2405,16 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
         }
         c = c.child(list);
     }
+    if !open && shape == crate::group_motion::Shape::Rest {
+        let media: Vec<crate::model::ImagePart> = items.iter()
+            .filter_map(|item| match item { Item::Tool(tool) => Some(tool.media.iter().cloned()), Item::Thought(_) => None })
+            .flatten()
+            .collect();
+        if !media.is_empty() {
+            c = c.child(col().key("group-media").w_full().ml(7.0).pl(14.0).mt(2.0)
+                .child(crate::timeline_images::thumbnails(s, &media, t)));
+        }
+    }
     c
 }
 

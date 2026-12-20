@@ -72,7 +72,7 @@ pub fn tokens(dark: bool) -> &'static Tokens {
             canvas: c("#FCFCFC"), panel: c("#efefef"), settings_panel: c("#f5f5f3"), settings_card: c("#ffffff"), composer_unfocused: c("#f6f6f6"), raised: c("#ffffff"), sidebar: c("#f6f6f6"),
             text: c("#0D0D0D"), secondary: c("#4f555b"), muted: c("#5c636a"), faint: c("#7f868d"),
             border: c("#d4d5d2"), border_strong: c("#c2c3c0"),
-            accent: c("#a84e16"), on_accent: c("#ffffff"), row_selected: c("#e8e8e5"), hover: c("#e9e9e6"),
+            accent: c("#a84e16"), on_accent: c("#ffffff"), row_selected: c("#deded9"), hover: c("#e9e9e6"),
             active: c("#ffffff"), selection: c("#e8d0b9"),
             success: c("#2f7a1f"), warning: c("#8a5d00"), error: c("#c0283f"), info: c("#2a5fc4"),
             add_bg: c("#e1f0dc"), del_bg: c("#f8e1e4"), violet: c("#6743ae"),

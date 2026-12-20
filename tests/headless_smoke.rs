@@ -2779,7 +2779,7 @@ fn model_picker_puts_the_provider_mark_before_the_name_and_the_provider_right_af
 fn the_current_picker_row_is_a_fill_not_a_tick() {
     let script = r#"[{"t":1.5,"type":"tap","key":"model"},{"t":2.0,"type":"key","name":"Down"}]"#;
     for (name, current_fill, cursor_fill) in [
-        ("model-picker-current-light", "#efefefff", "#e8e8e5ff"),
+        ("model-picker-current-light", "#efefefff", "#deded9ff"),
         ("model-picker-current-dark", "#1e1e1eff", "#363636ff"),
     ] {
         let r = run_client(name, "1440x900", Some("s1"), Some(script), "3.5");
@@ -3047,6 +3047,13 @@ fn tool_result_images_are_shown_when_the_tool_is_open() {
     let script = r#"[{"t":1.2,"type":"tap","key":"group:tool:call1:toggle"},{"t":1.8,"type":"tap","key":"tool:call1:toggle"}]"#;
     let r = run_client("image-tool", "1200x800", Some("s1"), Some(script), "3.0");
     assert!(r.texts().contains(&"tool.png"), "tool image missing: {:?}", r.texts());
+    assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Open tool.png")));
+}
+
+#[test]
+fn tool_result_images_are_shown_when_the_group_is_collapsed() {
+    let r = run_client("image-collapsed", "1200x800", Some("s1"), None, "3.0");
+    assert!(r.texts().contains(&"tool.png"), "collapsed group thumbnail missing: {:?}", r.texts());
     assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Open tool.png")));
 }
 
@@ -3627,10 +3634,10 @@ fn sidebar_focus_visuals() {
     assert_eq!(element(&r, "composer-surface")["borderColor"], "#2a2a2aff");
     for (name, script, row, fill) in [
         ("focus-light-other-row-light", r#"[{"t":1.4,"type":"key","name":"Left"},{"t":1.8,"type":"key","name":"Up"}]"#, "Still running", "#00000000"),
-        ("focus-light-viewed-row-light", r#"[{"t":1.4,"type":"key","name":"Left"}]"#, "Phone session", "#e8e8e5ff"),
+        ("focus-light-viewed-row-light", r#"[{"t":1.4,"type":"key","name":"Left"}]"#, "Phone session", "#deded9ff"),
     ] {
         let r = run_client(name, "1440x900", Some("s1"), Some(script), "3");
-        assert_eq!(element(&r, "s1")["fill"], "#e8e8e5ff", "{name}: the viewed row keeps its gray fill");
+        assert_eq!(element(&r, "s1")["fill"], "#deded9ff", "{name}: the viewed row keeps its gray fill");
         assert!(r.elements.iter().any(|e| e["text"] == row && e["color"] == "#a84e16ff"), "{name}: {row} is focus-coloured");
         assert_eq!(element(&r, "focus-line")["fill"], "#a84e16ff", "{name}");
         let _ = fill;

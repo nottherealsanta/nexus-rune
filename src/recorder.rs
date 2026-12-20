@@ -2035,6 +2035,14 @@ pub fn command(s: &mut State, id: &str, tx: &mut rune::Tx) -> bool {
             true
         }
         "recorder.back" => { s.recorder.player.stop(); s.recorder.ui.selected_detail = None; crate::recorder_ui::focus_default(s, tx); true }
+        "recorder.toggle_playback" => { s.recorder.player.toggle(); s.model.bump(); true }
+        "recorder.seek_back" | "recorder.seek_forward" => {
+            let step = u64::from(s.recorder.player.sample_rate()) * 5;
+            let pos = s.recorder.player.position_samples();
+            let sample = if id == "recorder.seek_back" { pos.saturating_sub(step) } else { pos.saturating_add(step) };
+            crate::recorder_ui::detail_seek(s, sample, tx);
+            true
+        }
         "recorder.recent" => { show_recent(s); crate::recorder_ui::focus_default(s, tx); true }
         "recorder.recover" => { recover(s); crate::recorder_ui::focus_default(s, tx); true }
         "recorder.retry" => { retry_transcript(s); true }
