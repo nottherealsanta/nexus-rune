@@ -843,15 +843,17 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 .filter(|session| m.automation_run_listed(session, s.show_automation_runs)).collect();
             if roots.is_empty() { Vec::new() } else { vec![(s.project.as_deref().unwrap_or_default(), String::new(), roots)] }
         };
-        if scoped.is_empty() {
-            let msg = if general { "No Manager sessions yet" } else if s.show_archived { "No archived sessions" } else { "No sessions yet" };
-            list = list.child(text(msg).font(BASE).color(t.muted).key("empty").padding(16.0));
-        }
+        let empty = scoped.is_empty();
         let archive_toggle = |key: String| el().key(key).w(28.0).h(24.0).center().radius(5.0).role("button").label("Show archived").help("Show Archived")
             .fill(if s.show_archived { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
             .on_press(|s: &mut State| { s.show_archived = !s.show_archived; s.model.bump(); })
             .child(glyph(&ic::ARCHIVE, 16.0, if s.show_archived { t.violet } else { t.muted }));
         let mut toggle_placed = false;
+        if empty {
+            list = list.child(row().key("archived-only").w_full().pt(10.0).px(14.0).pb(4.0).center_y().justify_end()
+                .child(archive_toggle("show-archived".into())));
+            toggle_placed = true;
+        }
         for (pid, name, roots) in scoped {
             if s.phone.all_projects && !general {
                 list = list.child(row().key(format!("h-{pid}")).w_full().px(14.0).pt(10.0).pb(4.0).gap(6.0).center_y()
@@ -881,7 +883,12 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             }
         }
         if !toggle_placed {
-            list = list.child(row().key("archived-only").w_full().px(14.0).pt(6.0).justify_end().child(archive_toggle("show-archived".into())));
+            list = list.child(row().key("archived-only").w_full().pt(10.0).px(14.0).pb(4.0).center_y().justify_end()
+                .child(archive_toggle("show-archived".into())));
+        }
+        if empty {
+            let msg = if general { "No Manager sessions yet" } else if s.show_archived { "No archived sessions" } else { "No sessions yet" };
+            list = list.child(text(msg).font(BASE).color(t.muted).key("empty").padding(16.0));
         }
         col().w_full().grow(1.0).min_h(0.0)
             .child(head)
@@ -1250,6 +1257,12 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
         None | Some(Tab::NewSession) if focused => {
             let mut c = col().grow(1.0).min_h(0.0).w_full();
             if let Some(banner) = crate::alerts::banner_view(s, t) { c = c.child(banner); }
+            if s.new_draft_lost > 0 {
+                let n = s.new_draft_lost;
+                let line = if n == 1 { "1 attached image was not kept across the restart.".to_owned() } else { format!("{n} attached images were not kept across the restart.") };
+                c = c.child(row().key("draft-images-lost").w_full().px(14.0).py(6.0).fill(t.canvas)
+                    .child(text(line).font(META).color(t.muted)));
+            }
             c.child(timeline(s, k, t, dark, window_w, None, gid).key("timeline-box")).child(dock(s, k, t, dark, layer).key("dock"))
         }
         Some(Tab::NewSession) => col().grow(1.0).w_full().items_center().justify_center().child(text("New session").font(META).color(t.muted)),
@@ -1446,6 +1459,10 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     let marker = |gid: u32, at: usize, t: &Tokens| {
         if s.strip_hint == Some((gid, at)) { el().key("drop-marker").w(2.0).h(24.0).radius(1.0).fill(t.accent) } else { el().w(0.0).h(0.0) }
     };
+    if g.tabs.is_empty() || (focused && m.selected().is_none() && g.active.is_none()) {
+        list = list.child(row().key("new-tab").w(220.0).h(STRIP_H).px(10.0).center_y().fill(t.canvas)
+            .child(text("New session").font(BASE_MED).color(t.text)));
+    }
     for (ti, tab) in g.tabs.iter().enumerate() {
         list = list.child(marker(gid, ti, t));
         if ti > 0 {
@@ -1536,10 +1553,6 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     let viewport = row().key(scope.clone()).grow(1.0).shrink().min_w(0.0).h(STRIP_H).scroll_x()
         .scroll_edge_fade(16.0).child(list);
     let mut tabs = row().gap(0.0).center_y().grow(1.0).shrink().min_w(0.0).child(viewport);
-    if g.tabs.is_empty() || (focused && m.selected().is_none() && g.active.is_none()) {
-        tabs = tabs.child(row().key("new-tab").w(220.0).h(STRIP_H).px(10.0).center_y().fill(t.canvas)
-            .child(text("New session").font(BASE_MED).color(t.text)));
-    }
     tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("New session")
         .child(glyph(&ic::PLUS, 14.0, t.muted))
         .on_press(move |s: &mut State, tx: &mut Tx| { s.layout.focus(gid); app::start_new(s, tx); }));

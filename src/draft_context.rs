@@ -20,7 +20,7 @@ pub struct DraftCtx {
     /// Core's last answer (kept while a changed draft is asked again, so rows do not blink).
     pub answer: Option<Value>,
     pub error: Option<String>,
-    asked: Option<String>,
+    pub(crate) asked: Option<String>,
     seq: u64,
 }
 
@@ -39,7 +39,7 @@ pub fn body(s: &State) -> Option<Value> {
 /// Whether the new-session view is what the user is looking at.
 fn showing(s: &State) -> bool {
     s.model.selected().is_none() && s.project.is_some() && s.centre == crate::app::Centre::Session && s.conn == Conn::Live
-        && s.layout.focused().active_tab().is_none() && !s.is_phone()
+        && matches!(s.layout.focused().active_tab(), None | Some(crate::layout::Tab::NewSession)) && !s.is_phone()
 }
 
 /// Ask Core for the draft's context when the view shows and the draft differs from what was last asked.

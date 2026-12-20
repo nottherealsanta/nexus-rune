@@ -142,7 +142,10 @@ fn entries() -> HashMap<String, String> {
 pub fn save(s: &mut State) {
     if s.is_phone() { return; }
     let Some(key) = s.layout_store.key.clone() else { return };
-    let Ok(value) = serde_json::to_string(&s.layout.without_draft()) else { return };
+    let scope = scope(s);
+    let mut layout = s.layout.clone();
+    layout.new_draft = s.new_drafts.get(&scope).cloned();
+    let Ok(value) = serde_json::to_string(&layout) else { return };
     if value == s.layout_store.saved { return; }
     let mut all = entries();
     all.insert(key, value.clone());
@@ -181,6 +184,8 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     };
     let next_key = key(project, &tree);
     if s.layout_store.key.as_ref() == Some(&next_key) { return false; }
+    let old_key = s.layout_store.key.clone();
+    let old_scope = scope(s);
     crate::new_draft::leaving(s);
     save(s);
     let saved = entries().get(&next_key).and_then(|v| Layout::from_saved(v));
@@ -205,6 +210,13 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     s.docs.files.clear();
     s.docs.diffs.clear();
     s.layout = saved.unwrap_or_default();
+    if let Some(d) = s.layout.new_draft.take() { s.new_drafts.insert(next_key.clone(), d); }
+    // The first entry before worktrees arrive uses a temporary project scope; carry its draft into the real layout.
+    if old_key.is_none() && old_scope != next_key {
+        if let Some(d) = s.new_drafts.remove(&old_scope) { s.new_drafts.entry(next_key.clone()).or_insert(d); }
+        if s.draft_tabs.remove(&old_scope) { s.draft_tabs.insert(next_key.clone()); }
+        if s.draft_active.remove(&old_scope) { s.draft_active.insert(next_key.clone()); }
+    }
     // Layouts saved before file tabs carried their root get this layout's project and workspace.
     for g in &mut s.layout.groups {
         for t in &mut g.tabs {

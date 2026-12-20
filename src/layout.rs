@@ -102,10 +102,13 @@ pub struct Layout {
     focus: u32,
     root: Node,
     next_id: u32,
+    /// The new-session draft this layout holds, saved with its tab (see `new_draft.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_draft: Option<crate::new_draft::SavedDraft>,
 }
 
 impl Default for Layout {
-    fn default() -> Self { Layout { groups: vec![Group { id: 1, ..Group::default() }], focus: 1, root: Node::Group(1), next_id: 2 } }
+    fn default() -> Self { Layout { groups: vec![Group { id: 1, ..Group::default() }], focus: 1, root: Node::Group(1), next_id: 2, new_draft: None } }
 }
 
 impl Layout {
@@ -152,13 +155,6 @@ impl Layout {
     }
 
     pub fn has_draft(&self) -> bool { self.groups.iter().any(|g| g.tabs.contains(&Tab::NewSession)) }
-
-    /// This layout as it is saved: the in-memory new-session draft tab is left out.
-    pub fn without_draft(&self) -> Layout {
-        let mut saved = self.clone();
-        if saved.has_draft() { saved.retain_tabs(|t| *t != Tab::NewSession); }
-        saved
-    }
 
     /// Insert the draft tab after the active tab of the focused group.
     pub fn add_draft(&mut self, active: bool) {

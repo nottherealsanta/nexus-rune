@@ -203,12 +203,14 @@ pub struct State {
     pub drafts: HashMap<String, TextEdit>,
     /// New-session composer text per layout scope, the scopes whose draft tab exists, and the one whose
     /// text the live composer holds (see `new_draft.rs`).
-    pub new_drafts: HashMap<String, TextEdit>,
+    pub new_drafts: HashMap<String, crate::new_draft::SavedDraft>,
     /// The collapsed pastes and images that belong with each saved draft: a session id, or `new:<scope>`.
     pub draft_attach: HashMap<String, (Vec<crate::compose::Paste>, Vec<crate::compose::Image>)>,
     pub draft_tabs: std::collections::HashSet<String>,
     pub draft_active: std::collections::HashSet<String>,
     pub new_draft_scope: Option<String>,
+    /// Images of a restored draft that were not kept across a restart.
+    pub new_draft_lost: usize,
     /// The measured width of each group's peer composer (the provider joins the row at 560 px).
     pub peer_widths: HashMap<u32, f32>,
     pub sending: bool,
@@ -491,6 +493,7 @@ impl State {
             draft_tabs: Default::default(),
             draft_active: Default::default(),
             new_draft_scope: None,
+            new_draft_lost: 0,
             peer_widths: HashMap::new(),
             sending: false,
             send_after_dictation: None,
@@ -1644,12 +1647,18 @@ pub fn start_new(s: &mut State, tx: &mut Tx) {
 fn show_new(s: &mut State) {
     leave_timeline(s);
     s.centre = Centre::Session;
-    if s.draft_tabs.contains(&crate::layout_store::scope(s)) && s.layout.has_draft() {
+    let scope = crate::layout_store::scope(s);
+    if s.layout.has_draft() {
+        s.draft_tabs.insert(scope);
         crate::layout::show_tab(s, &crate::layout::Tab::NewSession);
     } else {
-        s.layout.clear_active();
         crate::new_draft::enter(s, true, true);
+        s.layout.add_draft(true);
+        s.draft_tabs.insert(scope);
         s.model.select(None);
+        crate::pickers::reset_draft(s);
+        crate::draft_context::reset(s);
+        crate::draft_context::ensure(s);
     }
     s.notice = None;
     s.picker = None;
@@ -1661,9 +1670,6 @@ fn show_new(s: &mut State) {
     s.worktree_info = None;
     s.text_detail = None;
     s.subagent_done = None;
-    crate::pickers::reset_draft(s);
-    crate::draft_context::reset(s);
-    crate::draft_context::ensure(s);
 }
 
 fn approval_body(reply: &str, scope: Option<&str>) -> Value {
@@ -1975,7 +1981,7 @@ mod tests {
         assert_eq!(s.project.as_deref(), Some("b"));
         assert_eq!(s.model.selected(), None);
         assert!(matches!(s.centre, Centre::Session));
-        assert_eq!(s.layout.focused().active_tab(), None);
+        assert_eq!(s.layout.focused().active_tab(), Some(&crate::layout::Tab::NewSession));
         assert!(!s.sending);
     }
 
