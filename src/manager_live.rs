@@ -764,7 +764,7 @@ mod platform {
     }
 
     fn open_call_output() -> Result<rune_media::AudioOutput, rune_media::AudioOutputError> {
-        rune_media::AudioOutput::open(
+        crate::open_audio_output(
             rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, RATE, 1)
                 .buffer_duration(Duration::from_millis(500)),
         )

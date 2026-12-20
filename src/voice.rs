@@ -316,7 +316,7 @@ pub fn play_cue(cue: Cue) {
     std::thread::spawn(move || {
         let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, 48_000, 1)
             .buffer_duration(std::time::Duration::from_millis(500));
-        let Ok(output) = rune_media::AudioOutput::open(spec) else { return };
+        let Ok(output) = crate::open_audio_output(spec) else { return };
         let mut samples = Vec::new();
         for &hz in frequencies(cue) {
             for i in 0..4800 {
@@ -520,7 +520,7 @@ pub fn stop_speaking(s: &mut crate::app::State) {
 fn play_samples(s: &mut crate::app::State, rate: u32, channels: u16, samples: Vec<f32>, _wav: &[u8], token: u64) {
     let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, rate.max(8_000), channels.max(1))
         .buffer_duration(std::time::Duration::from_millis(500));
-    let Ok(out) = rune_media::AudioOutput::open(spec) else { set_speaking(s, false); s.notice = Some("No audio output".into()); return };
+    let Ok(out) = crate::open_audio_output(spec) else { set_speaking(s, false); s.notice = Some("No audio output".into()); return };
     let out = std::sync::Arc::new(out);
     let cancel = s.voice.playback_cancel.clone();
     s.voice.playback = Some(out.clone());
@@ -571,7 +571,7 @@ pub(crate) fn play_wake_chime(s: &mut crate::app::State, detected_at: f64) {
         use std::time::{Duration, Instant};
         let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, WAKE_CHIME_RATE, 1)
             .buffer_duration(Duration::from_millis(200));
-        let out = match rune_media::AudioOutput::open(spec) {
+        let out = match crate::open_audio_output(spec) {
             Ok(out) => out,
             Err(e) => {
                 crate::wake::wake_log(format!("chime output failed: {e}"));

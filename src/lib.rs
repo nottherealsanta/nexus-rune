@@ -104,6 +104,23 @@ pub mod zoom;
 
 use rune::{App, AppSpec, Chrome};
 
+/// Opens the native audio output used by voice cues, speech, wake chime, Manager live audio and
+/// the recorder player. Tests use Rune's device-less silent clock so `cargo test` never opens a
+/// real output device; production behavior is unchanged.
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+pub(crate) fn open_audio_output(
+    spec: rune_media::AudioOutputSpec,
+) -> Result<rune_media::AudioOutput, rune_media::AudioOutputError> {
+    #[cfg(test)]
+    {
+        rune_media::AudioOutput::open_silent(spec)
+    }
+    #[cfg(not(test))]
+    {
+        rune_media::AudioOutput::open(spec)
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
     // `--browser-window` is Core's browser-only window (plan 67 §4.4), not Rune's full app.

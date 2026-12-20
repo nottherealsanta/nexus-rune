@@ -20,9 +20,6 @@ use rune::{AppHandle, Tx};
 
 const MIN_RATE: u32 = 8_000;
 
-#[cfg(all(test, not(target_arch = "wasm32"), not(target_os = "ios")))]
-static TEST_SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// One WAV decoded to mono f32 samples.
 #[derive(Debug)]
 pub struct Wav {
@@ -320,14 +317,7 @@ impl RecorderPlayer {
             let spec = rune_media::AudioOutputSpec::new(rune_media::SampleFormat::F32, rate.max(MIN_RATE), 1)
                 .buffer_duration(std::time::Duration::from_millis(500))
                 .stream_name("Nexus recording");
-            #[cfg(test)]
-            let opened = if TEST_SILENT.load(Ordering::SeqCst) {
-                rune_media::AudioOutput::open_silent(spec)
-            } else {
-                rune_media::AudioOutput::open(spec)
-            };
-            #[cfg(not(test))]
-            let opened = rune_media::AudioOutput::open(spec);
+            let opened = crate::open_audio_output(spec);
             let out = Arc::new(opened.map_err(|e| format!("No audio output: {e}"))?);
             let cancel = Arc::new(AtomicBool::new(false));
             inner.base = from;
@@ -649,7 +639,6 @@ mod tests {
     #[test]
     #[ignore = "opens an audio output (silent here); run manually"]
     fn native_playback_advances_seeks_and_ends() {
-        TEST_SILENT.store(true, Ordering::SeqCst);
         let player = RecorderPlayer::new();
         let samples: Vec<i16> = (0..16_000).map(|i| ((i as f64 * 0.05).sin() * 8000.0) as i16).collect();
         accept_loaded(&player.inner, 0, wav_bytes(16_000, 1, &samples));
