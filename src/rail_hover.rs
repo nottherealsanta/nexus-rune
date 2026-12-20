@@ -268,6 +268,14 @@ pub fn load_usage_snapshot(s: &mut State) {
     });
 }
 
+/// The shared card body for anchored hover popovers (Provider usage and turn details): a bold
+/// title followed by one base-text row per line.
+pub fn popover_card(title: &str, rows: Vec<El>, t: &Tokens) -> El {
+    col().px(8.0).py(4.0).gap(4.0)
+        .child(text(title.to_owned()).font(BASE_MED).color(t.text))
+        .children(rows)
+}
+
 pub fn wrap_usage(
     s: &State,
     button: El,
@@ -276,15 +284,10 @@ pub fn wrap_usage(
     layer: &mut Vec<El>,
 ) -> El {
     let previews = s.usage.as_ref().map(|u| crate::usage_ui::preview(u, s.now)).unwrap_or_default();
-    let mut body = col()
-        .key("rail-usage-popup")
-        .px(8.0)
-        .py(4.0)
-        .gap(4.0)
-        .child(text("Provider usage").font(BASE_MED).color(t.text));
+    let mut rows = Vec::new();
     if previews.is_empty() {
         let msg = if s.usage.is_some() { "No usage reported" } else { "Reading provider usage…" };
-        body = body.child(text(msg).font(BASE).color(t.muted));
+        rows.push(text(msg).font(BASE).color(t.muted));
     } else {
         let cell = |s: String, color: rune::Color| -> El {
             row().w(54.0).justify_end().child(text(s).font(BASE).color(color))
@@ -306,9 +309,10 @@ pub fn wrap_usage(
             if !p.tail.is_empty() {
                 line = line.child(text(p.tail).font(BASE).color(if p.error { t.muted } else { t.secondary }));
             }
-            body = body.child(line);
+            rows.push(line);
         }
     }
+    let body = popover_card("Provider usage", rows, t).key("rail-usage-popup");
     HoverCard::new("rail-usage-popup")
         .trigger(button)
         .open(s.usage_hover.open)

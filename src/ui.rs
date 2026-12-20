@@ -157,18 +157,14 @@ fn turn_details_body(open: &OpenDetails, t: &Tokens) -> El {
     let footer_key = open.footer_key.clone();
     let trigger_key = details_trigger_key(&footer_key);
     let card_key = details_card_key(&footer_key);
-    let mut body = col().key("turn-details-body").px(8.0).py(4.0).gap(4.0)
+    let mut rows = Vec::new();
+    for (i, line) in open.details.iter().enumerate().skip(1) {
+        rows.push(text(line.clone()).font(BASE).color(t.text).key(format!("turn-details-row:{i}")));
+    }
+    let body = crate::rail_hover::popover_card("Turn details", rows, t).key("turn-details-body")
         .on_escape(|s: &mut State, _: &mut Tx| {
             if s.turn_details.close() { s.ui_version += 1; }
         });
-    for (i, line) in open.details.iter().enumerate() {
-        let row = if i == 0 {
-            text(line.clone()).font(BASE_MED).color(t.text).key("turn-details-title")
-        } else {
-            text(line.clone()).font(BASE).color(t.text).key(format!("turn-details-row:{i}"))
-        };
-        body = body.child(row);
-    }
     body.on_any_press(move |_s: &mut State, _btn: rune::PointerButton, p: rune::PointerEvent, tx: &mut Tx| {
         let (px, py) = (p.window().x, p.window().y);
         let trigger_key = trigger_key.clone();
@@ -193,7 +189,7 @@ fn turn_details_layer(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .placement(Placement::BottomEnd)
         .gutter(8.0)
         .min_width(180.0)
-        .max_width(360.0)
+        .max_width(520.0)
         .label("Turn details")
         .on_hover_tx(|s: &mut State, inside, tx| s.turn_details.card_hover(inside, tx))
         .child(body)
