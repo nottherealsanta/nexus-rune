@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use rune::color::hex;
 use rune::{Color, TextStyle};
-use rune_kit::{Kit, Markdown, MarkdownStyle, ScrollBarStyle, TextAreaMetrics};
+use rune_kit::{Kit, Markdown, MarkdownStyle, ScrollBarStyle, SwitchLook, TextAreaMetrics};
 
 #[derive(Clone, Copy)]
 pub struct Tokens {
@@ -161,6 +161,11 @@ pub fn settings_kit(dark: bool) -> &'static Kit {
         k.c.bg_base = t.panel;
         k.c.hover = t.raised;
         k.radius.md = 8.0;
+        let mut switch_look = SwitchLook::flat(&k);
+        switch_look.track_border = 1.0;
+        switch_look.track_border_on = t.text;
+        switch_look.track_border_off = t.border_strong;
+        k.metrics.switch_look = Some(switch_look);
         let edge = rune::Shadow { spread: 1.0, color: t.border_strong.alpha(0.55), ..Default::default() };
         k.elevation = k.elevation.with_input(vec![edge]);
         k

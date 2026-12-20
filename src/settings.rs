@@ -1059,6 +1059,8 @@ fn switch_control(s: &State, id: &str, label: &str, default: Option<bool>, k: &K
     let t = crate::theme::tokens(s.resolved_dark.get());
     neutral.c.bg_accent = t.text;
     neutral.c.knob_on = t.canvas;
+    if !s.resolved_dark.get() { neutral.c.layer_04 = t.border_strong; }
+    neutral.metrics.switch_look = settings_kit(s.resolved_dark.get()).metrics.switch_look.clone();
     Switch::new(on).flat().label(label).hide_label()
         .on_toggle(move |s: &mut State| set(s, &rid, if on { "off" } else { "on" }))
         .build(&neutral).key(format!("{id}-switch"))
@@ -1092,7 +1094,16 @@ fn status_dot(tone: Option<rune::Color>, size: f32) -> El {
 fn status_line(value: String, tone: Option<rune::Color>, t: &Tokens) -> El {
     row().w_full().gap(8.0).center_y().items_start()
         .child(el().pt(6.0).child(status_dot(tone, 7.0)))
-        .child(text(value).font(BASE).color(t.muted).wrap().grow(1.0).shrink().min_w(0.0))
+        .child(text(value).font(BASE).color(t.secondary).wrap().grow(1.0).shrink().min_w(0.0))
+}
+
+fn loading_status(s: &State, t: &Tokens) -> El {
+    let value = if matches!(s.connection_status(), Some(("offline", _))) {
+        "Unavailable while Core is offline"
+    } else {
+        "Loading…"
+    };
+    status_line(value.into(), Some(t.muted), t)
 }
 
 /// The dot for a manifest `info` value: green only for a healthy state, muted for absent/off/unknown.
@@ -1109,13 +1120,13 @@ fn info_tone(id: &str, value: &str, s: &State) -> Option<rune::Color> {
     }
 }
 
-/// A chip that carries its own on/off state: a success dot and white label when on, muted when off.
+/// A chip that carries its own on/off state.
 fn toggle_chip(name: &str, on: bool, t: &Tokens) -> El {
     let n = name.to_owned();
-    el().key(n.clone()).h(30.0).px(10.0).gap(6.0).center().radius(7.0).role("switch").checked(on).label(n.clone())
+    el().key(n.clone()).h(30.0).px(10.0).gap(6.0).center().radius(15.0).role("switch").checked(on).label(n.clone())
         .fill(t.panel).border(1.0, t.border).hover_fill(t.raised)
-        .child(status_dot(Some(if on { t.success } else { t.muted }), 6.0))
-        .child(text(n).font(BASE).color(if on { t.text } else { t.muted }))
+        .child(status_dot(Some(if on { t.text } else { t.muted }), 6.0))
+        .child(text(n).font(BASE).color(if on { t.text } else { t.secondary }))
 }
 
 fn stepper(s: &State, id: &str, t: &Tokens) -> El {
@@ -1291,7 +1302,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
     let mut options: Vec<String> = r["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     match (id, kind) {
         ("mcp.max_listed_tools", _) => {
-            let Some(edit) = s.settings_text.get(id) else { return status_line("Reading…".into(), Some(t.muted), t) };
+            let Some(edit) = s.settings_text.get(id) else { return loading_status(s, t) };
             row().gap(8.0).center_y()
                 .child(TextInput::new(edit).label("Tools listed by name (limit)").placeholder("1–1000").text_style(BASE).height(CONTROL_H)
                     .on_edit(|s: &mut State| s.settings_text.get_mut("mcp.max_listed_tools").expect("MCP limit initialized"))
@@ -1333,7 +1344,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
         }
         (_, "number") => stepper(s, id, t),
         (_, "text") if matches!(id, "context.title_models" | "dictation.wake_acknowledgements" | "manager.model" | "manager.duplex_url" | "browser.user_browser_path" | "browser.user_browser_profile") => {
-            let Some(edit) = s.settings_text.get(id) else { return status_line("Reading…".into(), Some(t.muted), t) };
+            let Some(edit) = s.settings_text.get(id) else { return loading_status(s, t) };
             let edit_id = id.to_owned();
             let submit_id = edit_id.clone();
             let button_id = edit_id.clone();
@@ -1344,7 +1355,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
                 .child(secondary_button("Save".into(), format!("{id}-save"), t, move |s: &mut State| save_text(s, &button_id)))
         }
         ("tools.pwa_status", _) => {
-            let Some(services) = s.settings_data.get("services") else { return status_line("Reading…".into(), Some(t.muted), t) };
+            let Some(services) = s.settings_data.get("services") else { return loading_status(s, t) };
             let pwa_row = services["services"].as_array().and_then(|rows| rows.iter().find(|x| x["id"] == "pwa"));
             let status = pwa_status(pwa_row);
             let tone = if status.failed { t.error } else if status.text == "Off" { t.muted } else { t.success };
@@ -1364,7 +1375,8 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
         }
         (_, "info" | "text") => {
             let value = info(s, id);
-            if let Some(tone) = info_tone(id, &value, s) { status_line(value, Some(tone), t) }
+            if value.eq_ignore_ascii_case("reading…") { loading_status(s, t) }
+            else if let Some(tone) = info_tone(id, &value, s) { status_line(value, Some(tone), t) }
             else { text(value).font(BASE).color(t.muted).wrap() }
         }
         (_, "toggle") => switch_control(s, id, r["label"].as_str().unwrap_or_default(), r["default"].as_bool(), k),
@@ -1444,13 +1456,15 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
         "providers" => {
             if matches!(s.connection_status(), Some(("offline", _))) && !s.settings_data.contains_key("provider") {
                 c = c.child(group(t).key("providers-offline").child(col().w_full().px(20.0).py(20.0).gap(6.0)
-                    .child(text("Core is offline").font(BASE_MED).color(t.text))
-                    .child(text("Core is offline: read-only").font(META).color(t.muted).wrap())));
+                    .child(text("Core isn't running").font(BASE_MED).color(t.text))
+                    .child(text("Start Core to see providers and connect accounts.").font(META).color(t.muted).wrap())));
             }
             let source = if s.catalog_source.is_empty() { "models.dev".to_owned() } else { s.catalog_source.clone() };
             let mut group = self::group(t);
-            group = group.child(row().key("model-catalog").w_full().min_h(52.0).px(16.0).py(8.0).gap(12.0).center_y()
-                .child(text(format!("Model catalog: {source}")).font(BASE).color(t.muted).grow(1.0).key("model-catalog-source"))
+            group = group.child(row().key("model-catalog").w_full().min_h(52.0).px(16.0).py(14.0).gap(12.0).center_y()
+                .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
+                    .child(text("Model catalog").font(BASE_MED).color(t.text))
+                    .child(text(source).font(META).color(t.muted).key("model-catalog-source")))
                 .child(secondary_button("Refresh models".into(), "setting-model-refresh".into(), t, crate::app::refresh_catalog)));
             for p in s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().filter(|p| p["id"] != "mock") {
                 let on = p["connected"].as_bool().unwrap_or(false);
