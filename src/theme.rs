@@ -217,6 +217,12 @@ pub fn flat_diagrams(md: Markdown, dark: bool) -> Markdown {
         let card = card.border(0.0, rune::Color::TRANSPARENT);
         let mut head = rune::row().w_full().h(24.0).gap(6.0).center_y()
             .child(rune::text("mermaid").font(crate::ui::META).color(t.muted).grow(1.0));
+        let copy = source.clone();
+        head = head.child(rune::el().key("diagram-copy-source").h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover)
+            .role("button").label("Copy source")
+            .child(rune::icon(&crate::icons::COPY, 12.0).color(t.muted))
+            .child(rune::text("Copy source").font(crate::ui::META).color(t.secondary))
+            .on_press_tx(move |_: &mut crate::app::State, tx: &mut rune::Tx| tx.copy(copy.clone())));
         if !d.open {
             head = head.child(rune::el().key("diagram-full-screen").h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover)
                 .role("button").label("Full screen")
