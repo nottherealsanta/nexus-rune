@@ -1003,6 +1003,11 @@ mod platform {
             started.elapsed().as_secs_f32(), connect_at.elapsed().as_secs_f64() * 1000.0), true);
         nonblocking(&mut ws);
         let mic_at = Instant::now();
+        if shared.stop.load(Ordering::SeqCst) {
+            let _ = ws.close(None);
+            log_call_end(&mut log, &stats, started);
+            return finish(None);
+        }
         let mic = match crate::mic::acquire(crate::mic::MicOwner::ManagerLive) {
             Ok(guard) => guard,
             Err(e) => {
@@ -1010,6 +1015,12 @@ mod platform {
                 return finish(Some(format!("No microphone: {e}")));
             }
         };
+        if shared.stop.load(Ordering::SeqCst) {
+            drop(mic);
+            let _ = ws.close(None);
+            log_call_end(&mut log, &stats, started);
+            return finish(None);
+        }
         emit(&mut log, &format!(
             "[manager-audio] mic acquired t={:.3}s acquire_ms={:.1}",
             started.elapsed().as_secs_f32(), mic_at.elapsed().as_secs_f64() * 1000.0), true);

@@ -1473,6 +1473,7 @@ fn usage_result(s: &mut State, r: Result<Value, String>, _: &mut Tx) {
 /// `voice.dictate`: the first press records, the next stops and transcribes into the composer.
 pub fn dictate(s: &mut State) {
     if s.voice.recording.is_some() { crate::compose::dictation_stopped(s); return; }
+    if crate::manager::call_active(s) { crate::manager::stop_call(s); }
     crate::voice::begin_dictation(s);
 }
 

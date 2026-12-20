@@ -15,6 +15,7 @@ pub struct ManagerUi {
     pub context: Option<ManagerContext>,
     pub card_scroll: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     pub busy: bool,
+    pub start_epoch: u64,
     pub call: Option<String>,
     pub phase: String,
     /// Manager work in flight (Core `working`, independent of whether the voice is speaking).
@@ -57,7 +58,7 @@ pub struct ManagerUi {
 impl Default for ManagerUi {
     fn default() -> Self {
         ManagerUi {
-            context: None, card_scroll: Default::default(), busy: false, call: None, phase: String::new(), working: false,
+            context: None, card_scroll: Default::default(), busy: false, start_epoch: 0, call: None, phase: String::new(), working: false,
             error: None, card: None, last_card: None, card_notice: None, closed_by_client: None, card_choice: 0, user_talking: false, consent: None,
             client: String::new(), voice_enabled: true,
             audio_requested: false, live: false, voice_connecting: false, muted: false, listening: false,
@@ -191,7 +192,7 @@ pub fn sync_status(s: &mut State) {
 
 /// One call is on this client (or opening on it).
 pub fn call_active(s: &State) -> bool {
-    s.manager_ui.call.is_some() || voice_live(s) || s.manager_ui.voice_connecting
+    s.manager_ui.call.is_some() || voice_live(s) || s.manager_ui.voice_connecting || s.manager_ui.busy
 }
 
 /// The header Manager control's left click: start a voice call when none is running, end it otherwise.
@@ -391,6 +392,8 @@ fn start_call_via(s: &mut State, audio: bool, path: &'static str) {
         return;
     }
     s.manager_ui.busy = true;
+    s.manager_ui.start_epoch = s.manager_ui.start_epoch.wrapping_add(1);
+    let epoch = s.manager_ui.start_epoch;
     if audio { s.manager_ui.voice_connecting = true; }
     let body = json!({"stream_id": stream, "client_id": client_id(s), "audio": audio});
     if cfg!(test) { POSTS.with(|p| p.borrow_mut().push(path.to_owned())); return; }
@@ -403,36 +406,51 @@ fn start_call_via(s: &mut State, audio: bool, path: &'static str) {
     }
     let sent_at = std::time::Instant::now();
     net::send(&s.handle, "POST", path, Some(body), move |s: &mut State, r, _| {
-        s.manager_ui.busy = false;
-        match r {
-            Ok(v) => {
-                if wake {
-                    crate::wake::wake_log(format!(
-                        "POST /api/manager/wake ok call_id={} mode={} enabled_now={} roundtrip_ms={:.1}",
-                        v.get("call_id").and_then(Value::as_str).unwrap_or("?"),
-                        v.get("mode").and_then(Value::as_str).unwrap_or("?"),
-                        v.get("enabled_now").and_then(Value::as_bool).unwrap_or(false),
-                        sent_at.elapsed().as_secs_f64() * 1000.0,
-                    ));
-                }
-                call_started(s, &v, audio);
-                if path == "/api/manager/wake" { app::load_manager(s); }
-            }
-            Err(e) => {
-                if wake {
-                    crate::wake::wake_log(format!(
-                        "POST /api/manager/wake failed roundtrip_ms={:.1} error={e}",
-                        sent_at.elapsed().as_secs_f64() * 1000.0,
-                    ));
-                }
-                s.manager_ui.voice_connecting = false;
-                s.manager_ui.error = Some(e);
-                if audio { s.manager_ui.voice_enabled = false; }
+        start_reply(s, r, audio, path, sent_at, epoch);
+    });
+}
+
+/// The answer to `start_call_via`: ignore a reply whose call was stopped meanwhile, ending a late call in Core.
+fn start_reply(s: &mut State, r: Result<Value, String>, audio: bool, path: &'static str, sent_at: std::time::Instant, epoch: u64) {
+    let wake = path == "/api/manager/wake";
+    if epoch != s.manager_ui.start_epoch {
+        if let Ok(v) = r {
+            if let (Some(stream), Some(call_id)) = (s.stream_id.clone(), v.get("call_id").and_then(Value::as_str)) {
+                core_post(s, "/api/manager/stop", stop_body(stream, Some(call_id.to_owned())));
+                s.model.bump();
             }
         }
-        if wake { crate::wake::sync_runtime(s); }
-        s.model.bump();
-    });
+        return;
+    }
+    s.manager_ui.busy = false;
+    match r {
+        Ok(v) => {
+            if wake {
+                crate::wake::wake_log(format!(
+                    "POST /api/manager/wake ok call_id={} mode={} enabled_now={} roundtrip_ms={:.1}",
+                    v.get("call_id").and_then(Value::as_str).unwrap_or("?"),
+                    v.get("mode").and_then(Value::as_str).unwrap_or("?"),
+                    v.get("enabled_now").and_then(Value::as_bool).unwrap_or(false),
+                    sent_at.elapsed().as_secs_f64() * 1000.0,
+                ));
+            }
+            call_started(s, &v, audio);
+            if wake { app::load_manager(s); }
+        }
+        Err(e) => {
+            if wake {
+                crate::wake::wake_log(format!(
+                    "POST /api/manager/wake failed roundtrip_ms={:.1} error={e}",
+                    sent_at.elapsed().as_secs_f64() * 1000.0,
+                ));
+            }
+            s.manager_ui.voice_connecting = false;
+            s.manager_ui.error = Some(e);
+            if audio { s.manager_ui.voice_enabled = false; }
+        }
+    }
+    if wake { crate::wake::sync_runtime(s); }
+    s.model.bump();
 }
 
 /// Core answered `start` (or `wake`): hold the call and open the voice its mode names.
@@ -499,6 +517,8 @@ fn start_live(s: &mut State) {
 /// End the control call (the spoken End, `/manager stop`), locally and in Core.
 pub fn stop_call(s: &mut State) {
     let stream = s.stream_id.clone();
+    s.manager_ui.busy = false;
+    s.manager_ui.start_epoch = s.manager_ui.start_epoch.wrapping_add(1);
     s.manager_ui.speaking = false;
     s.manager_ui.audio_requested = false;
     s.manager_ui.live = false;
@@ -1223,5 +1243,44 @@ mod tests {
         assert_eq!(open_url_event(&mut s, &json!({"url": "https://nexus.dev"})).as_deref(), Some("https://nexus.dev"));
         assert_eq!(open_url_event(&mut s, &json!({"url": "file:///x"})), None);
         assert_eq!(open_url_event(&mut s, &json!({})), None);
+    }
+
+    #[test]
+    fn dictation_start_ends_an_active_manager_call() {
+        let mut s = state();
+        call_started(&mut s, &json!({"call_id": "c1", "mode": "duplex"}), true);
+        assert!(call_active(&s));
+        crate::app::dictate(&mut s);
+        assert_eq!(posts(), ["/api/manager/live/start", "/api/manager/stop"]);
+        assert!(!call_active(&s));
+        assert_eq!(s.voice.dictation, crate::voice::DictationPhase::Checking);
+    }
+
+    #[test]
+    fn dictation_start_ends_a_pending_manager_start_and_ignores_its_late_reply() {
+        let mut s = state();
+        s.manager_ui.busy = true;
+        s.manager_ui.start_epoch = 1;
+        assert!(call_active(&s));
+        crate::app::dictate(&mut s);
+        assert!(posts().contains(&"/api/manager/stop".to_owned()));
+        assert!(!call_active(&s));
+        let before = posts().len();
+        start_reply(&mut s, Ok(json!({"call_id": "late", "mode": "duplex"})), true, "/api/manager/start", std::time::Instant::now(), 1);
+        let after = posts();
+        assert_eq!(after.len(), before + 1, "the late call is ended in Core: {after:?}");
+        assert_eq!(after.last().map(String::as_str), Some("/api/manager/stop"));
+        assert!(s.manager_ui.call.is_none() && !s.manager_ui.live && !s.manager_ui.voice_connecting);
+    }
+
+    #[test]
+    fn dictation_stop_does_not_end_the_manager_call() {
+        let mut s = state();
+        call_started(&mut s, &json!({"call_id": "c1", "mode": "duplex"}), true);
+        s.voice.recording = Some(crate::voice::Recorder::test_capture(&[0.5; 16], 16_000));
+        POSTS.with(|p| p.borrow_mut().clear());
+        crate::app::dictate(&mut s);
+        assert_eq!(s.manager_ui.call.as_deref(), Some("c1"));
+        assert!(!posts().iter().any(|p| p == "/api/manager/stop"));
     }
 }
