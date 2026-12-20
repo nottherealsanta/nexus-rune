@@ -684,7 +684,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                     }
                 });
             if counts.iter().all(|n| *n == 0) { tile = tile.child(el().w(12.0).h(1.0).fill(t.border.alpha(0.5))); }
-            tile = if current { tile.fill(t.row_selected) } else if keyed { tile.fill(t.active) } else { tile.hover_fill(t.hover) };
+            tile = if current { tile.fill(t.sidebar_selected) } else if keyed { tile.fill(t.active) } else { tile.hover_fill(t.hover) };
             let mut tile_layer = Vec::new();
             tile = crate::rail_hover::wrap_tile(s, &p.id, &p.name, &p.path, counts, tile, k, t, &mut tile_layer);
             tiles = tiles.child(tile);
@@ -959,7 +959,7 @@ fn subagents_section(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     let on_parent = viewed == root;
     let parent_focus = s.session_list_focused && s.focused_session_row.as_deref() == Some("subagents-parent");
     list = list.child(row().key("subagents-parent").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y()
-        .fill(if on_parent { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+        .fill(if on_parent { t.sidebar_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
         .role("button").label(format!("Back to parent, {}", title_of(&root))).focusable(true).no_focus_ring().focus_selected(on_parent)
         .child(text("↑").font(BASE).color(t.muted))
         .child(text(title_of(&root)).font(if on_parent { BASE_MED } else { BASE }).color(if parent_focus { t.accent } else { t.text }).truncate().grow(1.0).shrink().min_w(0.0))
@@ -985,7 +985,7 @@ fn subagents_section(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
         };
         let elapsed = m.sessions.get(&r.id).map(|c| fmt::rel_time(c.updated, s.now)).unwrap_or_default();
         list = list.child(row().key(format!("subagent-{}", r.id)).w_full().min_h(m::HEIGHT_COMPACT).pl(m::SPACE_3 + 14.0 * r.depth as f32).pr(m::SPACE_3).py(1.0).gap(m::SPACE_2).center_y()
-            .fill(if selected { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+            .fill(if selected { t.sidebar_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
             .role("button").label(format!("{title}, {}", r.status)).focusable(true).no_focus_ring().focus_selected(selected)
             .on_focus_change(move |s: &mut State, on, _| {
                 if on { s.focused_session_row = Some(id_for_focus.clone()); }
@@ -1118,10 +1118,10 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if focused { t.accent } else if selected { t.highlight } else { t.text })
                 .truncate().grow(1.0).shrink().min_w(0.0))
             .child(row().pin(None, Some(0.0), Some(0.0), Some(0.0)).h(20.0).gap(2.0).pl(6.0).center_y()
-                .fill(if selected { t.row_selected } else { t.hover }).group_opacity(0.0, 1.0)
+                .fill(if selected { t.sidebar_selected } else { t.hover }).group_opacity(0.0, 1.0)
                 .child(archive).child(actions)))
         .child(line2)
-        .press_fill(if selected { t.row_selected } else { t.active })
+        .press_fill(if selected { t.sidebar_selected } else { t.active })
         .on_focus_change(move |s: &mut State, on, _| {
             if on { s.focused_session_row = Some(focus_id.clone()); }
             else if s.focused_session_row.as_deref() == Some(&focus_id) { s.focused_session_row = None; }
@@ -1133,7 +1133,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             tx.instant();
         })
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
-    if selected { r = r.fill(t.row_selected).radius(0.0); } else { r = r.hover_fill(t.hover); }
+    if selected { r = r.fill(t.sidebar_selected).radius(0.0); } else { r = r.hover_fill(t.hover); }
     r
 }
 

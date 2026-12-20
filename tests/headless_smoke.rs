@@ -3602,7 +3602,7 @@ fn sidebar_focus_visuals() {
     let order = |k: &str| r.elements.iter().position(|e| e["key"] == k).unwrap();
     assert!(order("focus-line") > order("s1"), "the edge paints after the row fills");
     // The viewed row keeps its gray fill when the cursor is on it, with focus-coloured text.
-    assert_eq!(element(&r, "s1")["fill"], "#363636ff");
+    assert_eq!(element(&r, "s1")["fill"], "#222222ff");
     assert!(r.elements.iter().any(|e| e["text"] == "Phone session" && e["color"] == "#e8a46eff"));
     assert_eq!(element(&r, "composer-surface")["borderColor"], "#00000000");
     let script = r#"[{"t":1.2,"type":"type","text":"A draft"},{"t":1.8,"type":"key","name":"0","cmd":true,"shift":true},{"t":2.2,"type":"key","name":"Up"}]"#;
@@ -3615,7 +3615,7 @@ fn sidebar_focus_visuals() {
     let script = r#"[{"t":1.4,"type":"key","name":"Left"},{"t":1.8,"type":"key","name":"Up"}]"#;
     let r = run_client("focus-list-down", "1200x800", Some("s1"), Some(script), "2.5");
     assert_eq!(focused_key(&r), Some("list"));
-    assert_eq!(element(&r, "s1")["fill"], "#363636ff");
+    assert_eq!(element(&r, "s1")["fill"], "#222222ff");
     assert!(r.elements.iter().any(|e| e["text"] == "Still running" && e["color"] == "#e8a46eff"));
 
     // Unfocused: the card uses its quiet surface; foregrounds keep their normal colours; focused: the normal surface.
@@ -3640,10 +3640,10 @@ fn sidebar_focus_visuals() {
     assert_eq!(element(&r, "composer-surface")["borderColor"], "#2a2a2aff");
     for (name, script, row, fill) in [
         ("focus-light-other-row-light", r#"[{"t":1.4,"type":"key","name":"Left"},{"t":1.8,"type":"key","name":"Up"}]"#, "Still running", "#00000000"),
-        ("focus-light-viewed-row-light", r#"[{"t":1.4,"type":"key","name":"Left"}]"#, "Phone session", "#deded9ff"),
+        ("focus-light-viewed-row-light", r#"[{"t":1.4,"type":"key","name":"Left"}]"#, "Phone session", "#e5e5e0ff"),
     ] {
         let r = run_client(name, "1440x900", Some("s1"), Some(script), "3");
-        assert_eq!(element(&r, "s1")["fill"], "#deded9ff", "{name}: the viewed row keeps its gray fill");
+        assert_eq!(element(&r, "s1")["fill"], "#e5e5e0ff", "{name}: the viewed row keeps its gray fill");
         assert!(r.elements.iter().any(|e| e["text"] == row && e["color"] == "#a84e16ff"), "{name}: {row} is focus-coloured");
         assert_eq!(element(&r, "focus-line")["fill"], "#a84e16ff", "{name}");
         let _ = fill;
