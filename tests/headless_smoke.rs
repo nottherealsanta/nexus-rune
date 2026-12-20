@@ -4361,7 +4361,7 @@ fn providers_page_shows_the_model_catalog_and_refreshes_it() {
     let r = run_client("settings-providers", "1440x900", Some("s1"), Some(script), "4.2");
     assert!(r.keyed("model-catalog-source") && r.keyed("setting-model-refresh"), "{:?}", r.texts());
     assert!(r.keyed("copilot"), "the provider row is missing: {:?}", r.texts());
-    assert!(r.texts().iter().any(|x| *x == "Model catalog: models.dev"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Model catalog") && r.texts().contains(&"models.dev"), "{:?}", r.texts());
     assert!(r.texts().iter().any(|x| x.contains("using $GITHUB_TOKEN · 1 model")), "{:?}", r.texts());
     let calls = r.log.iter().filter(|l| l.starts_with("GET /api/model")).count();
     assert!(calls >= 2, "the refresh did not read /api/model again: {:?}", r.log);
@@ -4516,7 +4516,7 @@ fn the_phone_providers_page_has_the_catalog_and_refresh_too() {
     let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":2.0,"type":"tap","key":"providers"}]"#;
     let r = run_client("settings-providers-phone", "390x844", None, Some(script), "3.5");
     assert!(r.keyed("model-catalog-source") && r.keyed("setting-model-refresh"), "{:?}", r.texts());
-    assert!(r.texts().iter().any(|x| *x == "Model catalog: models.dev"), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Model catalog") && r.texts().contains(&"models.dev"), "{:?}", r.texts());
 }
 
 #[test]

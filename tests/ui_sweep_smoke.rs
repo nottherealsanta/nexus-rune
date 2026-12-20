@@ -197,7 +197,7 @@ fn the_voice_download_and_remove_commands_confirm_and_call_core() {
 fn sign_in_opens_the_providers_settings_page() {
     let script = r#"[{"t":1.2,"type":"key","name":"p","cmd":true},{"t":1.4,"type":"type","text":"Sign in to a provider"},{"t":2.6,"type":"key","name":"Enter"}]"#;
     let r = run_client("sign-in", Some(script), "3.6");
-    assert!(r.texts().iter().any(|t| t.contains("Model catalog:")), "{:?}", r.texts());
+    assert!(r.texts().contains(&"Model catalog") && r.texts().contains(&"models.dev"), "{:?}", r.texts());
     assert!(r.texts().contains(&"Copilot"), "{:?}", r.texts());
 }
 
