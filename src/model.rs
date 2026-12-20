@@ -720,7 +720,9 @@ impl Model {
             "message.added" => {
                 let m = message_of(&d);
                 let owner = sid.clone().unwrap_or_default();
-                if m.role == "user" { if let Some(ses) = self.sessions.get_mut(&owner) { ses.last_user = ses.last_user.max(m.created); } }
+                // Notices (inbox/steer notices delivered mid-turn) are not a new prompt: Core's
+                // `last_user_message_at` excludes them, and a child card's run start reads it.
+                if m.role == "user" && m.notices.is_empty() { if let Some(ses) = self.sessions.get_mut(&owner) { ses.last_user = ses.last_user.max(m.created); } }
                 if m.role == "assistant" {
                     self.streaming.remove(&owner);
                     // As in the TUI: a finished reply marks its root session unread, unless that root is
@@ -1265,6 +1267,21 @@ mod tests {
         assert!(m.busy("s1"));
         m.apply(&json!({"id": 12, "cursor": "log_a:12", "type": "session.status", "session_id": "s1", "data": {"status": "idle"}}));
         assert!(!m.busy("s1"));
+    }
+
+    #[test]
+    fn notice_messages_do_not_move_a_sessions_last_user_prompt() {
+        let mut m = Model::default();
+        m.apply_snapshot(&snap());
+        let add = |id: u64, created: f64, notices: Value| json!({
+            "id": id, "cursor": format!("log_a:{id}"), "type": "message.added", "session_id": "s1",
+            "data": {"id": format!("m{id}"), "session_id": "s1", "seq": id, "created": created, "role": "user",
+                     "notices": notices, "parts": [{"type": "text", "text": "hi"}]}
+        });
+        m.apply(&add(11, 100.0, json!([])));
+        assert_eq!(m.sessions["s1"].last_user, 100.0);
+        m.apply(&add(12, 130.0, json!([{"kind": "notice"}])));
+        assert_eq!(m.sessions["s1"].last_user, 100.0);
     }
 
     #[test]

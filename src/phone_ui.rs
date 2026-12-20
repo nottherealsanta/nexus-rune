@@ -543,7 +543,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
         Some(v) => {
             let name = |r: &str| s.model_name(r);
             let none = std::collections::HashSet::new();
-            let rows = rows::build(m, v, &name, &none, s.time_format());
+            let rows = rows::build_at(m, v, &name, &none, s.time_format(), s.now);
             let mut c = col().w_full().gap(4.0);
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             let waiting = m.waiting(&v.session_id);
@@ -552,10 +552,11 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
             for r in rows.iter().filter(|r| phone::keeps(r)) {
                 any = true;
                 let live = if r.live() { m.stream_version } else { 0 };
+                let tick = if matches!(r, Row::Child { state, stale: false, .. } if matches!(state, ChildState::Running | ChildState::Waiting)) { s.now.floor() as i64 } else { 0 };
                 let element = if let Row::Text { text, live, .. } = r {
                     memo(format!("prow:{}", r.key()), (text.to_string(), *live, s.ui_version, dark, s.markdown_images.version), || row_view(s, r, &v.session_id, waiting, k, t, dark))
                 } else {
-                    memo(format!("prow:{}", r.key()), (base, live), || row_view(s, r, &v.session_id, waiting, k, t, dark))
+                    memo(format!("prow:{}", r.key()), (base, live, tick), || row_view(s, r, &v.session_id, waiting, k, t, dark))
                 };
                 c = c.child(element.key(r.key().to_owned()));
             }

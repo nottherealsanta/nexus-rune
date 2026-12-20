@@ -459,6 +459,12 @@ fn footer_text(m: &TurnMeta, fallback_model: &str, time_format: &str) -> String 
 /// The timeline rows of the open session, live stream included. `name` gives a model ref's display name;
 /// `folded` holds the turn keys (`turn:<n>`) the user folded; `time_format` is `ui.time_format`.
 pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String, folded: &HashSet<String>, time_format: &str) -> Vec<Row<'a>> {
+    build_at(model, v, name_fn, folded, time_format, fmt::now())
+}
+
+/// `build` with the wall clock (`now`) a working sub agent card counts up from, supplied by the caller so
+/// a once-per-second redraw only changes the live cards and tests can step the clock.
+pub fn build_at<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String, folded: &HashSet<String>, time_format: &str, now: f64) -> Vec<Row<'a>> {
     let name = name_fn;
     let sid = v.session_id.as_str();
     let busy = model.busy(sid);
@@ -593,7 +599,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
                         Part::Text { text, .. } if !text.trim().is_empty() => flat.push(Row::Text { key, text, live: false }),
                         Part::Reasoning(text) => flat.push(Row::Thought(Thought { key, text, running: false })),
                         Part::ToolCall { id, name, arguments } if name == "session" || name == "message_session" => {
-                            flat.push(child_row(model, sid, id, name, arguments, results.get(id.as_str()).map(|r| (r.0, r.1, r.2)), &followups, time_format, name_fn));
+                            flat.push(child_row(model, sid, id, name, arguments, results.get(id.as_str()).map(|r| (r.0, r.1, r.2)), &followups, time_format, name_fn, now));
                         }
                         Part::ToolCall { id, name, arguments } => {
                             let res = results.get(id.as_str());
@@ -703,6 +709,7 @@ fn child_row<'a>(
     followups: &HashMap<String, &str>,
     _time_format: &str,
     model_name: &dyn Fn(&str) -> String,
+    now: f64,
 ) -> Row<'a> {
     let a: Value = serde_json::from_str(args).unwrap_or(Value::Null);
     let follow = name == "message_session";
@@ -748,9 +755,14 @@ fn child_row<'a>(
             meta.push(m);
         }
         // Only the current or most recently finished run shows a duration; an earlier card for a
-        // child that was continued stays quiet, and a zero-length run shows no `0.0s`.
-        if !stale && c.created > 0.0 {
-            let duration = c.updated - c.created;
+        // child that was continued stays quiet, and a zero-length run shows no `0.0s`. A run starts
+        // at its latest prompt (Core's `last_user_message_at`), not session creation, so a
+        // continuation counts from its own turn; a fork's inherited messages predate the session.
+        // A working run counts up to `now`; a finished one stays at its final `updated`.
+        let start = c.created.max(c.last_user);
+        if !stale && start > 0.0 {
+            let end = if running { now } else { c.updated };
+            let duration = (end - start).max(0.0);
             if duration >= 0.05 {
                 meta.push(fmt::duration(duration));
             }
@@ -1284,15 +1296,15 @@ mod subagent_tests {
 
         let v = m.view.as_ref().unwrap();
         let name = |r: &str| r.rsplit('/').next().unwrap_or(r).to_owned();
-        let rows = build(&m, v, &name, &HashSet::new(), "24h");
+        let rows = build_at(&m, v, &name, &HashSet::new(), "24h", 105.0);
         let children: Vec<_> = rows.iter().filter_map(|r| match r {
             Row::Child { key, state, background, meta, outcome, .. } => Some((key.as_str(), *state, *background, meta.as_str(), outcome.as_str())),
             _ => None,
         }).collect();
 
         assert_eq!(children.len(), 5);
-        assert_eq!(children[0], ("child:call_bg", ChildState::Running, true, "gpt-6.1-terra/high · 4.2s", ""));
-        assert_eq!(children[1], ("child:call_fg", ChildState::Running, false, "gpt-6.1-terra · 2.0s", ""));
+        assert_eq!(children[0], ("child:call_bg", ChildState::Running, true, "gpt-6.1-terra/high · 5.0s", ""));
+        assert_eq!(children[1], ("child:call_fg", ChildState::Running, false, "gpt-6.1-terra · 5.0s", ""));
         assert_eq!(children[2], ("child:call_done", ChildState::Done, false, "gpt-6.1-terra · 3.5s", ""));
         assert_eq!(children[3], ("child:call_fail_429", ChildState::Failed, false, "gpt-6.1-terra · 1.2s", "failed anthropic: HTTP 429."));
         assert_eq!(children[4], ("child:call_fail_status", ChildState::Failed, true, "gpt-6.1-terra · 5.0s", "failed"));
@@ -1384,6 +1396,100 @@ mod subagent_tests {
         let meta = rows.iter().find_map(|r| match r { Row::Child { meta, .. } => Some(meta.as_str()), _ => None }).unwrap();
         assert_eq!(meta, "gpt-6.1-terra");
         assert!(!meta.contains("0.0s"), "{meta}");
+    }
+
+    #[test]
+    fn a_working_child_counts_up_with_the_clock_and_a_finished_one_stays_fixed() {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0}],
+            "sessions": [
+                {"id": "s", "project_id": "p", "title": "Parent", "status": "idle", "model": "x/m"},
+                {"id": "c", "project_id": "p", "parent_id": "s", "parent_call_id": "call_work", "title": "Long sleep", "agent": "build", "model": "codex/gpt-6.1-terra", "status": "busy", "created": 100.0, "updated": 100.0}
+            ],
+            "running": [{"session_id": "c"}], "approvals": [], "questions": []
+        }));
+        m.select(Some("s".into()));
+        m.apply_history("s", &json!({
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 99.0, "parts": [{"type": "text", "text": "go"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "created": 100.0, "parts": [
+                    {"type": "tool_call", "id": "call_work", "name": "session", "arguments": json!({"agent": "build", "prompt": "Long sleep", "wait": false}).to_string()}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "created": 100.1, "parts": [
+                    {"type": "tool_result", "call_id": "call_work", "output": "Started sub agent c (agent build).", "is_error": false}
+                ]}
+            ],
+            "turns": []
+        }));
+        let name = |r: &str| r.rsplit('/').next().unwrap_or(r).to_owned();
+        let meta = |m: &Model, now: f64| {
+            let v = m.view.as_ref().unwrap();
+            let rows = build_at(m, v, &name, &HashSet::new(), "24h", now);
+            rows.iter().find_map(|r| match r { Row::Child { meta, .. } => Some(meta.clone()), _ => None }).unwrap()
+        };
+        // No new events: only the clock moves.
+        assert_eq!(meta(&m, 105.0), "gpt-6.1-terra · 5.0s");
+        assert_eq!(meta(&m, 108.0), "gpt-6.1-terra · 8.0s");
+        // Finished: the card keeps the final end - start (110 - 100) whatever the clock says.
+        let c = m.sessions.get_mut("c").unwrap();
+        c.status = "idle".into();
+        c.updated = 110.0;
+        m.running.clear();
+        assert_eq!(meta(&m, 120.0), "gpt-6.1-terra · 10s");
+        assert_eq!(meta(&m, 145.0), "gpt-6.1-terra · 10s");
+    }
+
+    #[test]
+    fn a_continued_child_restarts_its_duration_from_the_new_run() {
+        let finished = "Sub agent c (agent build) finished.\n\nDone.";
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0}],
+            "sessions": [
+                {"id": "s", "project_id": "p", "title": "Parent", "status": "idle", "model": "x/m"},
+                {"id": "c", "project_id": "p", "parent_id": "s", "parent_call_id": "call_start", "title": "Continued child", "agent": "build", "model": "codex/gpt-6.1-terra", "status": "busy", "created": 100.0, "updated": 121.0, "last_user_message_at": 120.0}
+            ],
+            "running": [{"session_id": "c"}], "approvals": [], "questions": []
+        }));
+        m.select(Some("s".into()));
+        m.apply_history("s", &json!({
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 99.0, "parts": [{"type": "text", "text": "go"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "created": 100.0, "parts": [
+                    {"type": "tool_call", "id": "call_start", "name": "session", "arguments": json!({"agent": "build", "prompt": "Continued child"}).to_string()}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "created": 110.0, "parts": [
+                    {"type": "tool_result", "call_id": "call_start", "output": finished, "is_error": false}
+                ]},
+                {"id": "a2", "seq": 4, "role": "assistant", "created": 120.0, "parts": [
+                    {"type": "tool_call", "id": "call_msg", "name": "message_session", "arguments": json!({"session": "c", "message": "keep going"}).to_string()}
+                ]}
+            ],
+            "turns": []
+        }));
+        let name = |r: &str| r.rsplit('/').next().unwrap_or(r).to_owned();
+        let children_meta = |m: &Model, now: f64| -> Vec<(String, String)> {
+            let v = m.view.as_ref().unwrap();
+            let rows = build_at(m, v, &name, &HashSet::new(), "24h", now);
+            rows.iter().filter_map(|r| match r {
+                Row::Child { key, meta, .. } => Some((key.clone(), meta.clone())),
+                _ => None,
+            }).collect()
+        };
+        // The old card stays quiet; the new run counts from 120.0, not session creation at 100.0.
+        assert_eq!(children_meta(&m, 123.0), vec![
+            ("child:call_start".to_owned(), "gpt-6.1-terra".to_owned()),
+            ("child:call_msg".to_owned(), "gpt-6.1-terra · 3.0s".to_owned()),
+        ]);
+        assert_eq!(children_meta(&m, 126.0)[1].1, "gpt-6.1-terra · 6.0s");
+        let c = m.sessions.get_mut("c").unwrap();
+        c.status = "idle".into();
+        c.updated = 127.0;
+        m.running.clear();
+        assert_eq!(children_meta(&m, 200.0)[1].1, "gpt-6.1-terra · 7.0s");
     }
 }
 

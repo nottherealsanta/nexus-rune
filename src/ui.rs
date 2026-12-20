@@ -1520,7 +1520,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
         Some(v) if !v.loaded => col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)),
         Some(v) => {
             let name = |r: &str| s.model_name(r);
-            let rows = rows::build(m, v, &name, &s.folded, s.time_format());
+            let rows = rows::build_at(m, v, &name, &s.folded, s.time_format(), s.now);
             let first_key = rows.iter().find_map(|r| match r { Row::User { key, .. } => Some(*key), _ => None });
             let first_prompt = s.first_prompt_sessions.contains(&v.session_id);
             let anchor_key: Option<String> = first_prompt.then(|| {
@@ -1566,7 +1566,10 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 }
                 let live = if r.live() { m.stream_version } else { 0 };
                 let first = i == 0;
-                let mut element = memo(format!("{scope}row:{}", r.key()), (base, live, first, group), || row_view(s, r, &v.session_id, first, k, t, dark, window_w, group)).key(r.key().to_owned());
+                // Only a working sub agent card reads the clock; its key changes once a second so the
+                // other rows stay cached.
+                let tick = if matches!(r, Row::Child { state, stale: false, .. } if matches!(state, rows::ChildState::Running | rows::ChildState::Waiting)) { s.now.floor() as i64 } else { 0 };
+                let mut element = memo(format!("{scope}row:{}", r.key()), (base, live, first, group, tick), || row_view(s, r, &v.session_id, first, k, t, dark, window_w, group)).key(r.key().to_owned());
                 if let Row::User { key, .. } = r {
                     let (rail_scope, user_key) = (scroll_key.clone(), (*key).to_owned());
                     let first = anchor_key.as_deref() == Some(*key);
