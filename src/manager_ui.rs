@@ -257,7 +257,8 @@ pub fn lane_field(time: f64, level: f32, col: usize, row: usize, lane: Lane) -> 
     let env = (0.55 + 0.45 * (x * 0.31 * dir - time * 2.6 + ph).sin()) as f32;
     let mut b = if dr < 0.5 { 0.30 + 0.70 * lv * env } else if dr < 1.5 { 0.7 * lv * env * env * env } else { 0.0 };
     for (f, sp, p, a) in [(0.29, 3.1, 0.0, 1.0), (0.17, -2.2, 2.1, 0.8), (0.43, 4.0, 4.2, 0.55)] {
-        let y = centre + a * lv as f64 * taper as f64 * 3.6 * (x * f * dir - time * sp + p + ph).sin();
+        // 4.2 reaches the tall outer rows at a high level in every animation phase.
+        let y = centre + a * lv as f64 * taper as f64 * 4.2 * (x * f * dir - time * sp + p + ph).sin();
         let d = row as f64 - y;
         b = b.max((-(d * d) / 0.6).exp() as f32 * (0.55 + 0.45 * lv));
     }
