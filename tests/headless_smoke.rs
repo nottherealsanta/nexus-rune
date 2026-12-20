@@ -119,6 +119,35 @@ fn rail_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// A running activity group with one failed tool row, for the failed-badge removal shots.
+fn failed_working_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/snapshot") => {
+            let mut value: serde_json::Value = serde_json::from_str(&body(path, d)?).ok()?;
+            value["running"] = serde_json::json!([{"session_id": "s1"}]);
+            if let Some(session) = value["sessions"].as_array_mut().and_then(|s| s.first_mut()) {
+                session["status"] = serde_json::json!("busy");
+            }
+            Some(value.to_string())
+        }
+        Some("/api/session/s1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages": [
+                {"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"check the missing notes"}]},
+                {"id":"a1","seq":2,"role":"assistant","created":3.0,"parts":[
+                    {"type":"tool_call","id":"c1","name":"read","arguments":serde_json::json!({"path":"missing-notes.txt"}).to_string()},
+                    {"type":"tool_call","id":"c2","name":"bash","arguments":serde_json::json!({"command":"sleep 30"}).to_string()}
+                ]},
+                {"id":"t1","seq":3,"role":"tool","created":4.0,"parts":[
+                    {"type":"tool_result","call_id":"c1","output":"missing-notes.txt: no such file","is_error":true}
+                ]}
+            ],
+            "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        _ => body(path, d),
+    }
+}
+
 /// Forty short exchanges inside a long reply, so neighbouring rail marks collide.
 fn rail_dense_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -2593,7 +2622,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
     /* let (url, log) = fake_core(if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-modal-") { manager_modal_body } else if name.starts_with("manager-menu-last") { manager_menu_last_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body }); */
-    let (url, log) = fake_core_named(name, if name.starts_with("rail-dense") { rail_dense_body } else if name.starts_with("sidebarsec-") { sidebar_section_body } else if name.starts_with("link-folder-") { link_folder_body } else if name.starts_with("subagentsec-") { subagent_section_body } else if name.starts_with("wake-elsewhere-") { wake_elsewhere_body } else if name.starts_with("wake-error-") { wake_error_body } else if name.starts_with("wake-") { wake_body } else if name.starts_with("automation-approval-") { automation_approval_body } else if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-refresh") { phone_refresh_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-modal-") { manager_modal_body } else if name.starts_with("manager-menu-last") { manager_menu_last_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core_named(name, if name.starts_with("failgroup-") { failed_working_body } else if name.starts_with("rail-dense") { rail_dense_body } else if name.starts_with("sidebarsec-") { sidebar_section_body } else if name.starts_with("link-folder-") { link_folder_body } else if name.starts_with("subagentsec-") { subagent_section_body } else if name.starts_with("wake-elsewhere-") { wake_elsewhere_body } else if name.starts_with("wake-error-") { wake_error_body } else if name.starts_with("wake-") { wake_body } else if name.starts_with("automation-approval-") { automation_approval_body } else if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-refresh") { phone_refresh_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-modal-") { manager_modal_body } else if name.starts_with("manager-menu-last") { manager_menu_last_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     run_client_at(name, size, session, script, at, (url, log))
 }
 
@@ -3286,50 +3315,58 @@ fn el_with_key<'a>(r: &'a Run, key: &str) -> Option<&'a serde_json::Value> {
 fn a_long_timeline_has_a_message_rail_with_a_mark_per_turn_and_a_band() {
     let script = r#"[{"t":1.5,"type":"scroll","x":700,"y":400,"dy":900,"dur":0.2}]"#;
     let r = run_client("rail-marks", "1200x800", Some("s1"), Some(script), "3.5");
-    assert!(r.keyed("turn-rail") && r.keyed("turn-rail-band"));
+    assert!(r.keyed("turn-rail"));
+    assert!(!r.keyed("turn-rail-band") && !r.keyed("turn-rail-track"), "no track or band markers");
     for t in 0..8 { assert!(r.keyed(&format!("rail-mark:u{t}")), "mark for turn {t}"); }
-    // Marks run down the track in turn order; the band sits on it.
-    let tops: Vec<f64> = (0..8).map(|t| el_with_key(&r, &format!("rail-mark:u{t}")).unwrap()["rect"][1].as_f64().unwrap()).collect();
-    assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
-    assert!(!r.keyed("timeline-scrollbar"), "the rail replaces the scroll bar");
-    assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("#3 · Question number 2")));
+    // Dots are evenly spaced, centred and run down the column in turn order.
+    let centers: Vec<f64> = (0..8).map(|t| {
+        let rect = el_with_key(&r, &format!("rail-dot:u{t}")).unwrap()["rect"].as_array().unwrap();
+        rect[1].as_f64().unwrap() + rect[3].as_f64().unwrap() / 2.0
+    }).collect();
+    assert!(centers.windows(2).all(|w| w[0] < w[1]), "{centers:?}");
+    let gaps: Vec<f64> = centers.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(gaps.windows(2).all(|w| (w[0] - w[1]).abs() < 0.6), "even spacing: {gaps:?}");
+    let vp = el_with_key(&r, "timeline").unwrap()["rect"].as_array().unwrap();
+    let mid = vp[1].as_f64().unwrap() + vp[3].as_f64().unwrap() / 2.0;
+    assert!(((centers[0] + centers[7]) / 2.0 - mid).abs() < 2.0, "centred in the viewport: {centers:?} vs {mid}");
+    assert!(!r.keyed("timeline-scrollbar-line") || r.elements.iter().filter(|e| e.get("key").and_then(|k| k.as_str()) == Some("timeline-scrollbar-line")).all(|e| e["opacity"].as_f64().unwrap_or(1.0) < 0.05), "scroll bar line hidden without hover");
+    assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Question number 2")), "tooltip label is the excerpt only");
+    assert!(r.elements.iter().all(|e| e.get("label").and_then(|l| l.as_str()).is_none_or(|l| !l.contains("#"))), "no turn numbers anywhere");
 }
 
 #[test]
-fn a_dot_for_several_messages_opens_a_keyboard_list_of_exact_destinations() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"rail-mark:u0"},{"t":2.0,"type":"key","name":"Down"},{"t":2.3,"type":"key","name":"Down"},{"t":2.6,"type":"key","name":"Enter"}]"#;
-    let open = run_client("rail-dense-open", "1200x800", Some("s1"), Some(r#"[{"t":1.5,"type":"tap","key":"rail-mark:u0"}]"#), "2.5");
-    assert!(open.keyed("turn-rail"), "rail missing; keys {:?}", open.elements.iter().filter_map(|e| e.get("key").and_then(|k| k.as_str())).filter(|k| k.starts_with("rail") || k.starts_with("turn") || k.starts_with("dot")).take(60).collect::<Vec<_>>());
-    assert!(open.keyed("dot-list"), "a multi-message dot opens the list instead of picking one: {:?}", open.elements.iter().filter_map(|e| e.get("key").and_then(|k| k.as_str())).filter(|k| k.starts_with("rail") || k.starts_with("dot")).take(60).collect::<Vec<_>>());
-    assert!(open.keyed("dot-choice:u0") && open.keyed("dot-choice:u1"), "every member is listed");
-    let dot = open.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("rail-mark:u0")).expect("the grouped dot");
-    assert_eq!(dot["role"], "button");
-    assert!(dot["label"].as_str().is_some_and(|l| l.starts_with("2 messages · #1–#2") && l.contains("Opens a list of 2 destinations")), "dot label: {:?}", dot["label"]);
-    assert!(open.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()).is_some_and(|l| l.contains("Opens a list of"))), "the dot says it opens a list");
-    let r = run_client("rail-dense-pick", "1200x800", Some("s1"), Some(script), "3.5");
-    assert!(!r.keyed("dot-list"), "Enter closes the list");
-    let m = el_with_key(&r, "u2").expect("the chosen member's row");
-    let y = m["rect"][1].as_f64().unwrap();
-    assert!((0.0..800.0).contains(&y), "the third message is on screen after Down, Down, Enter: {m}");
-    assert!(r.keyed("jump-latest"), "jumping from a dot leaves the tail");
-}
-
-#[test]
-fn grouped_dots_the_list_and_the_jump_pill_render_in_both_themes() {
+fn dense_rail_never_groups_or_draws_a_destination_list() {
     for theme in ["light", "dark"] {
-        let grouped = run_client(&format!("rail-dense-grouped-{theme}"), "1440x900", Some("s1"), Some(r#"[{"t":1.5,"type":"scroll","x":700,"y":400,"dy":600,"dur":0.2}]"#), "3.0");
-        assert!(grouped.keyed("turn-rail"), "{theme}: rail");
-        assert!(grouped.keyed("jump-latest"), "{theme}: the jump pill shows away from the tail");
-        let list = run_client(&format!("rail-dense-list-{theme}"), "1440x900", Some("s1"), Some(r#"[{"t":1.5,"type":"tap","key":"rail-mark:u0"}]"#), "2.6");
-        assert!(list.keyed("dot-list"), "{theme}: list");
+        let dense = run_client(&format!("rail-dense-grouped-{theme}"), "1440x900", Some("s1"), Some(r#"[{"t":1.5,"type":"scroll","x":700,"y":400,"dy":600,"dur":0.2}]"#), "3.0");
+        assert!(dense.keyed("turn-rail"), "{theme}: rail");
+        assert!(dense.keyed("rail-mark:u0"), "{theme}: dots present");
+        assert!(dense.keyed("jump-latest"), "{theme}: the jump pill shows away from the tail");
+        assert!(dense.elements.iter().all(|e| e.get("key").and_then(|k| k.as_str()).is_none_or(|k| !k.starts_with("dot-choice"))), "{theme}: no destination list keys");
     }
+    let open = run_client("rail-dense-open", "1200x800", Some("s1"), Some(r#"[{"t":1.5,"type":"tap","key":"rail-mark:u0"}]"#), "2.5");
+    assert!(!open.keyed("dot-list"), "a dot jumps straight to its turn, never opens a list");
+    assert!(open.keyed("jump-latest"), "jumping from a dot leaves the tail");
 }
 
 #[test]
-fn escape_closes_the_dot_list_without_moving() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"rail-mark:u0"},{"t":2.0,"type":"key","name":"Escape"}]"#;
-    let r = run_client("rail-dense-esc", "1200x800", Some("s1"), Some(script), "2.6");
-    assert!(!r.keyed("dot-list"), "Escape closes the list");
+fn rail_and_failed_group_shots_render_in_both_themes_with_a_hover_state() {
+    for theme in ["dark", "light"] {
+        let plain = run_client(&format!("rail-shot-{theme}"), "1440x900", Some("s1"), None, "2.0");
+        assert!(plain.keyed("turn-rail"), "{theme}: rail");
+        assert_eq!((0..8).filter(|t| plain.keyed(&format!("rail-mark:u{t}"))).count(), 8, "{theme}: one dot per turn");
+        let hover = run_client(&format!("rail-shot-hover-{theme}"), "1440x900", Some("s1"), Some(r#"[{"t":1.4,"type":"move","key":"rail-mark:u2"}]"#), "2.2");
+        assert!(hover.keyed("rail-mark:u2"), "{theme}: hovered dot present");
+        assert!(hover.texts().iter().any(|t| t.contains("Question number 2")), "{theme}: tooltip excerpt");
+        assert!(hover.elements.iter().filter(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("rail-mark:"))).all(|e| e.get("label").and_then(|l| l.as_str()).is_none_or(|l| !l.contains('#'))), "{theme}: no turn numbers on the rail");
+        let bar = run_client(&format!("rail-shot-scroll-{theme}"), "1440x900", Some("s1"), Some(r#"[{"t":1.4,"type":"move","x":1433,"y":450}]"#), "2.2");
+        let line = bar.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("timeline-scrollbar-line")).expect("scroll bar line");
+        assert!(line["opacity"].as_f64().unwrap_or(0.0) > 0.9, "{theme}: the line shows while hovering its gutter");
+        let failed = run_client(&format!("failgroup-{theme}"), "1200x800", Some("s1"), None, "2.2");
+        let texts = failed.texts();
+        assert!(texts.iter().any(|t| t.contains("Working")), "{theme}: running group header says Working: {texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("1 failed") || t.contains("failed failed")), "{theme}: no failed badge: {texts:?}");
+        assert!(texts.contains(&"Read") && texts.contains(&"failed"), "{theme}: the failed row stays marked: {texts:?}");
+    }
 }
 
 #[test]
@@ -3420,7 +3457,7 @@ fn dictation_manifest_key_reaches_microphone_without_opening_a_device() {
 
 #[test]
 fn turn_keys_step_previous_and_next_through_the_message_rail() {
-    let script = r#"[{"t":1.4,"type":"tap","key":"turn-rail-track"},{"t":2.0,"type":"key","name":"]","cmd":true},{"t":2.5,"type":"key","name":"]","cmd":true}]"#;
+    let script = r#"[{"t":1.4,"type":"tap","x":600,"y":400},{"t":2.0,"type":"key","name":"]","cmd":true},{"t":2.5,"type":"key","name":"]","cmd":true}]"#;
     let r = run_client("rail-turn-nav", "1200x800", Some("s1"), Some(script), "3.1");
     let visible = |key: &str| {
         let vp = el_with_key(&r, "timeline").expect("timeline viewport")["rect"].as_array().unwrap().clone();
@@ -3817,7 +3854,8 @@ fn with_the_rail_off_a_scrolled_timeline_shows_the_quiet_scroll_bar() {
     let script = r#"[{"t":1.5,"type":"scroll","x":700,"y":400,"dy":400,"dur":0.2}]"#;
     let r = run_client("rail-no-bar", "1200x800", Some("s1"), Some(script), "2.4");
     assert!(!r.keyed("turn-rail"), "the preference turns the rail off");
-    assert!(r.keyed("timeline-scrollbar"), "scroll bar after a scroll");
+    assert!(r.keyed("timeline-scrollbar"), "the scroll bar gutter is present");
+    assert!(r.elements.iter().filter(|e| e.get("key").and_then(|k| k.as_str()) == Some("timeline-scrollbar-line")).all(|e| e["opacity"].as_f64().unwrap_or(1.0) < 0.05), "the line stays hidden after a scroll without hover");
 }
 
 #[test]

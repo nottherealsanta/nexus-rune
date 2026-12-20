@@ -342,7 +342,6 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::recorder_ui::stage(s, k, t, w, &mut layer);
     crate::commands::palette(s, k, t, &mut layer);
     crate::commands::turn_picker_dialog(s, k, t, &mut layer);
-    crate::timeline_rail::dot_list_dialog(s, k, t, &mut layer);
     crate::projects_overview::dialog(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
     crate::context_detail::dialog(s, k, t, (w, h), &mut layer);
@@ -1609,7 +1608,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
         Some((gid, v)) => (Some(v), format!("g{gid}:"), format!("timeline-{gid}")),
         None => (m.view.as_ref(), String::new(), "timeline".to_owned()),
     };
-    let mut rail_users: Vec<(String, u32, String)> = Vec::new();
+    let mut rail_users: Vec<(String, String)> = Vec::new();
     let mut first_spacer = 0.0;
     let body = match view {
         None => empty_state(s, t),
@@ -1617,6 +1616,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
         Some(v) => {
             let name = |r: &str| s.model_name(r);
             let rows = rows::build_at(m, v, &name, &s.folded, s.time_format(), s.now);
+            rail_users = crate::timeline_rail::rail_users(&rows);
             let first_key = rows.iter().find_map(|r| match r { Row::User { key, .. } => Some(*key), _ => None });
             let first_prompt = s.first_prompt_sessions.contains(&v.session_id);
             let anchor_key: Option<String> = first_prompt.then(|| {
@@ -1652,10 +1652,6 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             let base = (m.version, s.ui_version, s.open_tools.len(), dark, s.folded.len(), split, s.groups.tick.get());
             let mut section = None;
             for (i, r) in rows.iter().enumerate() {
-                if let Row::User { key, text: body, meta, .. } = r {
-                    let n = meta.split(" · ").find_map(|p| p.strip_prefix('#')).and_then(|n| n.parse().ok()).unwrap_or(0);
-                    rail_users.push(((*key).to_owned(), n, body.clone()));
-                }
                 if matches!(r, Row::User { .. }) {
                     if let Some(previous) = section.take() { c = c.child(previous); }
                     section = Some(col().w_full().key(format!("section:{}", r.key())));
@@ -1766,7 +1762,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
     let content_key = scroll_key.clone();
     let rail = crate::timeline_rail::view(s, &scroll_key, &scroll_key, &rail_users, t);
     if let Some(m) = s.rail.get(&scroll_key) { m.rail_shown.set(rail.is_some()); }
-    let bar = if rail.is_none() { crate::timeline_rail::bar(s, &scroll_key, t) } else { None };
+    let bar = crate::timeline_rail::bar(s, &scroll_key, t);
     let detached = peer.is_none() && view.filter(|v| v.loaded).is_some_and(|v| {
         s.timeline_scrolls.borrow().sessions.get(&v.session_id).is_some_and(|p| !p.follow)
     });
@@ -1900,7 +1896,6 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 }
                 s.scroll_active.insert(scope.clone());
                 crate::timeline_rail::sync_live(m, &scope);
-                s.scroll_fade.insert(scope.clone(), [now + crate::timeline_rail::VISIBLE, now + crate::timeline_rail::VISIBLE + crate::timeline_rail::FADE]);
                 s.scroll_settle.insert(scope, now + SCROLL_SETTLE_S);
                 tx.wake_after(std::time::Duration::from_millis(120));
                 if released { return; }
@@ -2462,9 +2457,6 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
     }
     if denied > 0 {
         head = head.child(text(format!(" · {denied} denied")).font(META).color(t.muted));
-    }
-    if failed > 0 {
-        head = head.child(text(format!(" · ✕ {failed} failed")).font(META).color(t.error));
     }
     let head = head.on_press(move |s: &mut State| s.toggle(&k2));
     let shape = s.groups.observe(key, open, items.len(), animate);

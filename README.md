@@ -77,7 +77,7 @@ On desktop, the composer uses compact agent, model and effort controls. The agen
 same left edge as the draft and the folder line below the card. The context meter uses
 smaller type, visually centred beside the mic and send controls: the share of the window (`23%`) when it
 is known, otherwise the token count (`80 tok`), with `~` marking estimates.
-Collapsed activity groups count failed tools in their summary (`✕ 1 failed`) and keep failed members visible.
+Collapsed activity groups keep failed members visible with their own `failed` mark; the group header does not count failures.
 
 Open provider usage with Ctrl+U, Cmd+Shift+U, `/usage`, or the Provider usage rail button.
 
@@ -161,8 +161,13 @@ the same body and **Restart Core** action as the TUI.
 
 ## Timeline navigation
 
-The message rail at the timeline's right edge draws grouped dots: marks that collide on the track share one dot with a
-count, labelled `3 messages · #4–#6` for the accessibility tree and the tooltip. A single-message dot jumps straight to
-its message; a multi-message dot opens a keyboard-selectable list of exact destinations (↑↓ move, enter jumps, esc
-closes; never silently one of them). Jumping from the rail leaves the live tail, **Jump to latest** resumes following,
-and the quiet scroll bar stays when the rail is off. Dots are buttons in the accessibility tree with their message label; keyboard users can also reach an exact turn with **Go to turn** (`turn.go_to`, `⌘G`), which leaves the live tail. Dot hover animation is skipped under reduced motion.
+The message rail at the timeline's right edge draws a centred column of evenly spaced dots just left of the scroll
+bar gutter: one dot per user-side input (typed messages, steers, `via Manager` messages and delivered queued
+messages), never grouped or numbered. The turn in view is the largest, full-contrast dot (white in dark themes,
+near-black in light); neighbours are one step larger and the rest are small and muted. A long column compresses its
+spacing, then windows around the current turn and fades the ends. Hovering a dot grows it with an eased 120 ms
+transition and shows the message excerpt only; clicking a dot jumps straight to its turn. Jumping from the rail
+leaves the live tail, **Jump to latest** resumes following. The scroll bar is a thin rounded line that appears only
+while the pointer is over its gutter or while dragging, fading in and out over 150 ms. Dots are buttons in the
+accessibility tree with their message excerpt; keyboard users can also reach an exact turn with **Go to turn**
+(`turn.go_to`, `⌘G`), which leaves the live tail. Dot hover animation is skipped under reduced motion.
