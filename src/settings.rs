@@ -735,29 +735,37 @@ pub fn provider_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 pub fn provider_connect_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if !s.provider_connect_picker { return; }
     let providers = providers_in(s, false);
-    let mut list = col().w_full().px(8.0).pb(12.0).gap(2.0);
+    let mut card = self::group(t).key("provider-connect-card");
     if providers.is_empty() {
-        list = list.child(col().px(12.0).py(12.0)
+        card = card.child(row().w_full().px(16.0).py(12.0)
             .child(text("All providers are connected.").font(META).color(t.muted)));
     }
+    let mut first = true;
     for p in providers {
         let id = p["id"].as_str().unwrap_or_default().to_owned();
         let label = p["label"].as_str().unwrap_or(&id).to_owned();
         let status = provider_row_status(s, &p);
         let press_id = id.clone();
-        list = list.child(row().key(format!("provider-pick-{id}")).w_full().min_h(52.0).px(12.0).py(8.0).gap(10.0).center_y().radius(8.0)
+        if !first { card = card.child(divider(t)); }
+        first = false;
+        card = card.child(row().key(format!("provider-pick-{id}")).w_full().min_h(52.0).px(16.0).py(12.0).gap(10.0).center_y()
             .role("button").label(format!("Connect {label}")).hover_fill(t.hover)
-            .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+            .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
                 .child(text(label).font(BASE_MED).color(t.text))
                 .child(text(status).font(META).color(t.muted).truncate()))
+            .child(icon(&crate::icons::CHEVRON_RIGHT, 14.0).color(t.faint))
             .on_press(move |s: &mut State| {
                 s.provider_connect_picker = false;
                 open_provider(s, press_id.clone());
             }));
     }
+    let content = col().w_full().px(8.0).pb(12.0).gap(10.0)
+        .child(card)
+        .child(row().w_full().justify_end()
+            .child(secondary_button("Close".into(), "provider-connect-close".into(), t, |s| { s.provider_connect_picker = false; })));
     rune_kit::Dialog::new("provider-connect-dialog", "Connect provider").open(true).width(520.0).fit()
         .on_close(|s: &mut State| { s.provider_connect_picker = false; })
-        .child(list).build(k, layer);
+        .child(content).build(k, layer);
 }
 
 fn agent_refs(s: &State, kind: &str, name: &str) -> Vec<String> {
@@ -1670,22 +1678,19 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     .child(text("Start Core to see providers and connect accounts.").font(META).color(t.muted).wrap())));
             }
             let source = if s.catalog_source.is_empty() { "models.dev".to_owned() } else { s.catalog_source.clone() };
-            let mut group = self::group(t);
-            group = group.child(row().key("model-catalog").w_full().min_h(52.0).px(16.0).py(14.0).gap(12.0).center_y()
-                .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
-                    .child(text("Model catalog").font(BASE_MED).color(t.text))
-                    .child(text(source).font(META).color(t.muted).key("model-catalog-source")))
-                .child(secondary_button("Refresh models".into(), "setting-model-refresh".into(), t, crate::app::refresh_catalog)));
+            let mut group = self::group(t).key("providers-connected-card");
             let providers = providers_in(s, true);
+            let mut first = true;
             if s.settings_data.contains_key("provider") && providers.is_empty() {
-                group = group.child(divider(t));
                 group = group.child(row().w_full().px(16.0).py(12.0)
                     .child(text("No providers connected").font(META).color(t.muted)));
+                first = false;
             }
             for p in providers {
                 let id = p["id"].as_str().unwrap_or_default().to_owned();
                 let status = provider_row_status(s, &p);
-                group = group.child(divider(t));
+                if !first { group = group.child(divider(t)); }
+                first = false;
                 group = group.child(row().key(id.clone()).w_full().min_h(52.0).px(16.0).py(12.0).gap(12.0).center_y().role("button").label(format!("{} connection", p["label"].as_str().unwrap_or_default()))
                     .hover_fill(t.hover)
                     .child(status_dot(Some(t.success), 8.0))
@@ -1695,10 +1700,17 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     .child(icon(&crate::icons::CHEVRON_RIGHT, 14.0).color(t.faint))
                     .on_press(move |s: &mut State| open_provider(s, id.clone())));
             }
-            group = group.child(divider(t));
+            if !first { group = group.child(divider(t)); }
             group = group.child(row().key("provider-connect-row").w_full().px(16.0).py(10.0)
                 .child(secondary_button("+ Connect provider".into(), "provider-connect".into(), t, |s: &mut State| { s.provider_connect_picker = true; })));
-            c = c.child(group);
+            c = c.child(col().w_full().gap(8.0).child(section_head("Connected", None, t)).child(group));
+            let catalog = self::group(t)
+                .child(row().key("model-catalog").w_full().min_h(52.0).px(16.0).py(12.0).gap(12.0).center_y()
+                    .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
+                        .child(text("Model catalog").font(BASE_MED).color(t.text))
+                        .child(text(source).font(META).color(t.muted).key("model-catalog-source")))
+                    .child(secondary_button("Refresh models".into(), "setting-model-refresh".into(), t, crate::app::refresh_catalog)));
+            c = c.child(col().w_full().gap(8.0).child(section_head("Catalog", None, t)).child(catalog));
         }
         "agents" => {
             let selected = s.settings_data.get("agent_detail").and_then(Value::as_str);
