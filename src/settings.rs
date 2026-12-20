@@ -221,6 +221,43 @@ fn save_text(s: &mut State, id: &str) {
     }
 }
 
+fn saved_text(s: &State, id: &str) -> String {
+    if id == "mcp.max_listed_tools" {
+        config_value(s, "mcp.max_listed_tools").and_then(Value::as_i64).unwrap_or(25).to_string()
+    } else {
+        info(s, id)
+    }
+}
+
+fn revert_text(s: &mut State, id: &str) {
+    let saved = saved_text(s, id);
+    s.settings_text.insert(id.to_owned(), rune::TextEdit::new(saved));
+}
+
+fn text_row(edit: &rune::TextEdit, id: &str, label: &str, s: &State, t: &Tokens, k: &Kit) -> El {
+    let saved = saved_text(s, id);
+    let dirty = edit.text != saved;
+    let edit_id = id.to_owned();
+    let submit_id = id.to_owned();
+    let revert_id = id.to_owned();
+    let button_id = id.to_owned();
+    let field = TextInput::new(edit).label(label.to_owned()).text_style(BASE).height(CONTROL_H)
+        .on_edit(move |s: &mut State| s.settings_text.get_mut(&edit_id).expect("settings text initialized"))
+        .on_submit(move |s: &mut State, _| save_text(s, &submit_id))
+        .on_key(move |s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| {
+            if ev.key != rune::Key::Escape { return false; }
+            let saved = saved_text(s, &revert_id);
+            let differs = s.settings_text.get(&revert_id).is_some_and(|e| e.text != saved);
+            if differs { revert_text(s, &revert_id); true } else { false }
+        })
+        .build(k).w(260.0);
+    let mut r = row().w_full().gap(8.0).center_y().child(field);
+    if dirty {
+        r = r.child(secondary_button("Save".into(), format!("{id}-save"), t, move |s: &mut State| save_text(s, &button_id)));
+    }
+    r
+}
+
 /// Read everything the Settings rows show.
 pub fn load(s: &mut State) {
     s.settings_text.clear();
@@ -1434,11 +1471,21 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
     match (id, kind) {
         ("mcp.max_listed_tools", _) => {
             let Some(edit) = s.settings_text.get(id) else { return loading_status(s, t) };
-            row().gap(8.0).center_y()
-                .child(TextInput::new(edit).label("Tools listed by name (limit)").placeholder("1–1000").text_style(BASE).height(CONTROL_H)
-                    .on_edit(|s: &mut State| s.settings_text.get_mut("mcp.max_listed_tools").expect("MCP limit initialized"))
-                    .on_submit(|s: &mut State, _| save_mcp_limit(s)).build(field_kit).key("mcp-max-listed-tools").w(160.0))
-                .child(secondary_button("Save".into(), "mcp-max-listed-tools-save".into(), t, |s: &mut State| save_mcp_limit(s)))
+            let saved = saved_text(s, id);
+            let dirty = edit.text.trim() != saved;
+            let field = TextInput::new(edit).label("Tools listed by name (limit)").placeholder("1–1000").text_style(BASE).height(CONTROL_H)
+                .on_edit(|s: &mut State| s.settings_text.get_mut("mcp.max_listed_tools").expect("MCP limit initialized"))
+                .on_submit(|s: &mut State, _| save_mcp_limit(s))
+                .on_key(|s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| {
+                    if ev.key != rune::Key::Escape { return false; }
+                    let saved = saved_text(s, "mcp.max_listed_tools");
+                    let differs = s.settings_text.get("mcp.max_listed_tools").is_some_and(|e| e.text.trim() != saved);
+                    if differs { revert_text(s, "mcp.max_listed_tools"); true } else { false }
+                })
+                .build(field_kit).key("mcp-max-listed-tools").w(260.0);
+            let mut r = row().gap(8.0).center_y().child(field);
+            if dirty { r = r.child(secondary_button("Save".into(), "mcp-max-listed-tools-save".into(), t, |s: &mut State| save_mcp_limit(s))); }
+            r
         }
         ("tools.defaults", _) => {
             let off: Vec<String> = config_value(s, "tools.disabled").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
@@ -1476,14 +1523,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
         (_, "number") => stepper(s, id, t),
         (_, "text") if matches!(id, "context.title_models" | "dictation.wake_acknowledgements" | "manager.model" | "manager.duplex_url" | "browser.user_browser_path" | "browser.user_browser_profile") => {
             let Some(edit) = s.settings_text.get(id) else { return loading_status(s, t) };
-            let edit_id = id.to_owned();
-            let submit_id = edit_id.clone();
-            let button_id = edit_id.clone();
-            row().w_full().gap(8.0).center_y()
-                .child(TextInput::new(edit).label(r["label"].as_str().unwrap_or_default().to_owned()).text_style(BASE).height(CONTROL_H)
-                    .on_edit(move |s: &mut State| s.settings_text.get_mut(&edit_id).expect("settings text initialized"))
-                    .on_submit(move |s: &mut State, _| save_text(s, &submit_id)).build(field_kit).w(280.0))
-                .child(secondary_button("Save".into(), format!("{id}-save"), t, move |s: &mut State| save_text(s, &button_id)))
+            text_row(edit, id, r["label"].as_str().unwrap_or_default(), s, t, field_kit)
         }
         ("tools.pwa_status", _) => {
             let Some(services) = s.settings_data.get("services") else { return loading_status(s, t) };
