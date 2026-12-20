@@ -316,7 +316,7 @@ fn empty_label(kind: Kind) -> &'static str {
 fn session_link(s: &State, id: &str, key: String, t: &Tokens) -> El {
     let title = session_label(s, id);
     let target = id.to_owned();
-    el().key(key).h(24.0).px(6.0).radius(4.0).center().shrink().hover_fill(t.hover).role("button")
+    el().key(key).h(24.0).px(6.0).radius(4.0).center_y().shrink().hover_fill(t.hover).role("button")
         .label(format!("Open session {title}")).focusable(true)
         .child(text(title).font(BASE).color(t.accent).truncate().shrink().min_w(0.0))
         .on_press(move |s: &mut State| { crate::app::open_session(s, target.clone()); })
@@ -338,9 +338,10 @@ fn kernel_panel(s: &State, k: &Kit, t: &Tokens, summary: &Value) -> El {
     if created > 0.0 {
         body = body.child(field_row("Created", &format!("{} ago", fmt::duration((s.now - created).max(0.0))), false, t));
     }
-    // Core reports `last_used` as a monotonic timestamp (`time.monotonic`), not wall clock; the
-    // client cannot turn it into a relative time without a wall-clock field from Core.
-    body = body.child(field_row("Last used", "Not reported", false, t));
+    match data.get("last_used_at").or_else(|| summary.get("last_used_at")).and_then(Value::as_f64).filter(|t| *t > 0.0) {
+        Some(at) => body = body.child(field_row("Last used", &format!("{} ago", fmt::duration((s.now - at).max(0.0))), false, t)),
+        None => body = body.child(field_row("Last used", "Not reported", false, t)),
+    }
     let creator = data.get("created_by").or_else(|| summary.get("created_by")).and_then(Value::as_str).unwrap_or("unknown");
     body = body.child(row().w_full().gap(10.0).center_y()
         .child(text("Created by".to_owned()).font(META).color(t.muted).w(104.0).shrink())
@@ -666,7 +667,7 @@ fn popover_body(s: &State, k: &Kit, t: &Tokens, kind: Kind) -> El {
     } else {
         let (items, _) = rows(s, k, t, kind, selected, &v, true, kind.subagents(), true);
         let list = col().key("resources-list").w_full().gap(2.0).px(6.0).py(6.0).children(items);
-        content = content.child(col().w_full().min_h(0.0).max_h(348.0).child(popover::fit_scroll(list)));
+        content = content.child(col().w_full().min_h(0.0).max_h(460.0).child(popover::fit_scroll(list)));
     }
     let footer = row().key("resources-popover-footer").w_full().px(14.0).h(32.0).center_y().gap(8.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border)

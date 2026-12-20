@@ -979,6 +979,10 @@ fn busy_composer_body(path: &str, d: &Deleted) -> Option<String> {
 }
 
 /// Kernels, shells and browser tabs in the viewed session's tree, plus one of each from another tree.
+fn recent_wall(seconds_ago: f64) -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) - seconds_ago
+}
+
 fn resources_body(path: &str, d: &Deleted) -> Option<String> {
     let keep = |mut items: Vec<serde_json::Value>| {
         items.retain(|item| !item["id"].as_str().is_some_and(|id| d.lock().unwrap().contains(id)));
@@ -996,7 +1000,7 @@ fn resources_body(path: &str, d: &Deleted) -> Option<String> {
             serde_json::json!({"id":"k9","created_by":"s9","users":["s9"],"busy":false,"cell_count":1,"created":1.0,"variables":[]})
         ])).to_string()),
         Some("/api/kernel/k1") => Some(serde_json::json!({
-            "id":"k1","created_by":"s1","users":["s1","s2"],"busy":false,"cell_count":7,"created":1.0,"cells_clipped":3,"last_used":500.0,
+            "id":"k1","created_by":"s1","users":["s1","s2"],"busy":false,"cell_count":7,"created":1.0,"cells_clipped":3,"last_used":500.0,"last_used_at":recent_wall(120.0),
             "variables":[{"name":"x","type":"int","repr":"1"}],
             "cells":[
                 {"number":4,"session_id":"s1","code":"rows = load('a.csv')\nprint(len(rows))","started":1.0,"duration_s":0.42,"calls":[]},
@@ -1059,7 +1063,7 @@ fn activity_resources_body(path: &str, d: &Deleted) -> Option<String> {
             "output": "> npm test\n\nPASS src/app.test.ts\n  ✓ renders the activity modal\n"
         }).to_string()),
         Some("/api/kernel/k1") => Some(serde_json::json!({
-            "id":"k1","created_by":"s2","users":["s2","s1"],"busy":true,"cell_count":7,"created":1.0,"cells_clipped":3,"last_used":500.0,
+            "id":"k1","created_by":"s2","users":["s2","s1"],"busy":true,"cell_count":7,"created":1.0,"cells_clipped":3,"last_used":500.0,"last_used_at":recent_wall(120.0),
             "variables":[{"name":"rows","type":"list","repr":"[1, 2, 3]"}],
             "cells":[
                 {"number":4,"session_id":"s2","code":"rows = load('a.csv')\nprint(len(rows))","started":1.0,"duration_s":0.42,"calls":[]},
@@ -4454,7 +4458,8 @@ fn clicking_a_kernel_opens_its_details_and_fetches_cells_once() {
     assert!(r.keyed("resource-details") && r.keyed("resource-kernel-detail-head"), "kernel details are not open: {:?}", r.texts());
     assert_eq!(r.log.iter().filter(|l| *l == "GET /api/kernel/k1").count(), 1, "kernel details fetched once: {:?}", r.log);
     let t = r.texts();
-    for expected in ["rows: list = [1, 2, 3]", "In [4]", "rows = load('a.csv')", "In [5]", "ZeroDivisionError: division by zero", "3 earlier cells not retained", "Audit the migration", "Smoke session", "Created by", "Also used by"] {
+    assert!(t.iter().any(|x| x.starts_with("2m ") && x.ends_with(" ago")), "Last used is relative: {t:?}");
+    for expected in ["rows: list = [1, 2, 3]", "Last used", "In [4]", "rows = load('a.csv')", "In [5]", "ZeroDivisionError: division by zero", "3 earlier cells not retained", "Audit the migration", "Smoke session", "Created by", "Also used by"] {
         assert!(t.iter().any(|x| x.contains(expected)), "missing {expected:?}: {t:?}");
     }
     assert!(!t.iter().any(|x| x.contains("print(len(rows))")), "only the code's first line is shown: {t:?}");
