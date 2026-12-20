@@ -269,6 +269,11 @@ pub fn open(s: &mut State, kind: Kind) {
 /// chip's popover is already open.
 pub fn toggle_chip(s: &mut State, kind: Kind) {
     if s.resources.open && s.resources.anchored && s.resources.kind == kind { close(s); return; }
+    open_chip(s, kind);
+}
+
+/// Open the anchored popover for one location-line chip's section.
+pub fn open_chip(s: &mut State, kind: Kind) {
     s.resources.open = true;
     s.resources.anchored = true;
     s.resources.kind = kind;

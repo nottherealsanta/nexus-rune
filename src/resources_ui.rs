@@ -8,7 +8,7 @@
 //! busy kernel, a running shell, a working subagent or the focused browser tab; a dot otherwise. Live
 //! rows sort above idle, finished and closed ones, which read in the muted tokens.
 
-use rune::{El, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{El, Icon, Key, KeyEvent, ScrollSpec, Span, Tx, col, el, icon, row, text};
 use rune_kit::{Dialog, Kit, Placement, Popover, Spinner, popover};
 use serde_json::Value;
 
@@ -34,6 +34,25 @@ fn chip(label: String, key: &'static str, mark: &'static Icon, live: bool, t: &T
             else if kind == Kind::Subagents { resources::open(s, kind); }
             else { resources::toggle_chip(s, kind); }
         })
+}
+
+/// The outside-press scrim closes the popover, except over another location-line chip: that
+/// chip's kind opens in its place, as the TUI peer re-arms the chip hit areas above its scrim.
+fn dismiss_popover(s: &mut State, tx: &mut Tx) {
+    let was_anchored = s.resources.open && s.resources.anchored;
+    let old_kind = s.resources.kind;
+    resources::close(s);
+    if !was_anchored { return; }
+    let Some(p) = tx.press_point() else { return; };
+    let (px, py) = (p.window().x, p.window().y);
+    for (key, kind) in [("location-resources", Kind::Kernels), ("location-background-shell", Kind::Shells), ("location-browser-tabs", Kind::Browser)] {
+        tx.read_layout(key, move |s: &mut State, rect, _| {
+            let Some([x, y, w, h]) = rect else { return; };
+            if px >= x && px <= x + w && py >= y && py <= y + h && kind != old_kind {
+                resources::open_chip(s, kind);
+            }
+        });
+    }
 }
 
 fn popover_key(kind: Kind) -> &'static str {
@@ -75,7 +94,7 @@ fn indicators_inner(s: &State, t: &Tokens, k: Option<&Kit>, mut layer: Option<&m
                 let mut p = Popover::new(popover_key(kind))
                     .trigger(chip).open(open).placement(Placement::TopStart).gutter(8.0)
                     .padding(0.0).width(420.0).label(kind.title())
-                    .on_close(resources::close);
+                    .on_close_tx(dismiss_popover);
                 if open { p = p.child(popover_body(s, k, t, kind)); }
                 line.child(p.build(k, l))
             }
@@ -98,7 +117,7 @@ fn indicators_inner(s: &State, t: &Tokens, k: Option<&Kit>, mut layer: Option<&m
             line = Popover::new(popover_key(kind))
                 .trigger(line).open(true).placement(Placement::TopStart).gutter(8.0)
                 .padding(0.0).width(420.0).label(kind.title())
-                .on_close(resources::close)
+                .on_close_tx(dismiss_popover)
                 .child(popover_body(s, k, t, kind))
                 .build(k, l);
         }
@@ -175,8 +194,11 @@ fn job_detail(s: &State, j: &Value) -> String {
     lines.join("\n")
 }
 
-fn tab_detail(s: &State, tab: &BrowserTab) -> String {
-    [format!("URL: {}", tab.url), format!("Session: {}", session_label(s, &tab.session)), format!("Browser: {}", tab.browser_label())].join("\n")
+fn detail_line(label: &str, value: &str, mono_value: bool, t: &Tokens) -> El {
+    let body = format!("{label}: {value}");
+    let mut value_span = Span::new(label.len() + 2, body.len()).color(t.text);
+    if mono_value { value_span = value_span.mono(); }
+    text(body).font(META).color(t.muted).spans([value_span]).wrap()
 }
 
 /// A section header: its icon, name and count, with the live count at the right.
@@ -245,21 +267,29 @@ fn empty_label(kind: Kind) -> &'static str {
 
 fn details(s: &State, t: &Tokens, v: &View, index: usize, compact: bool) -> Option<El> {
     let mut block = if compact {
-        col().w_full().gap(5.0).pt(2.0).pb(9.0).pl(25.0).pr(10.0)
+        col().w_full().gap(5.0).pt(2.0).pb(9.0)
     } else {
         col().w_full().gap(6.0).py(8.0).px(10.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
     };
+    let line = |el: El| if compact { col().w_full().px(25.0).pr(10.0).child(el) } else { el };
     block = block.key("resource-details");
     if let Some(kern) = v.kernels.get(index) {
-        block = block.child(text(kernel_detail(s, kern)).font(MONO).color(t.secondary).wrap());
+        block = block.child(line(text(kernel_detail(s, kern)).font(MONO).color(t.secondary).wrap()));
     } else if index >= v.kernels.len() && index < v.kernels.len() + v.jobs.len() {
-        if let Some(job) = v.jobs.get(index - v.kernels.len()) { block = block.child(text(job_detail(s, job)).font(MONO).color(t.secondary).wrap()); }
+        if let Some(job) = v.jobs.get(index - v.kernels.len()) { block = block.child(line(text(job_detail(s, job)).font(MONO).color(t.secondary).wrap())); }
     } else if let Some(tab) = index.checked_sub(v.kernels.len() + v.jobs.len()).and_then(|i| v.tabs.get(i)) {
-        block = block.child(text(tab_detail(s, tab)).font(MONO).color(t.secondary).wrap());
-        let h = if compact { 180.0 } else { 200.0 };
+        let mut lines = col().w_full().gap(2.0)
+            .child(detail_line("URL", &tab.url, true, t))
+            .child(detail_line("Session", &session_label(s, &tab.session), false, t))
+            .child(detail_line("Browser", tab.browser_label(), false, t));
+        if compact { lines = lines.px(25.0).pr(10.0); }
+        block = block.child(lines);
+        let h = 200.0;
         let mut preview = el().key(format!("resource-tab-preview-{}", tab.id)).w_full().h(h).items_center().justify_center();
+        if compact { preview = preview.radius(6.0).clip_rounded(6.0); }
         if let Some(image) = resources::shot(s, &tab.id) {
-            preview = preview.child(el().key("resource-tab-shot").h(h).w_full().pixels_fit(image.pixels(), rune::SurfaceFit::Fit));
+            let fit = if compact { rune::SurfaceFit::Fill } else { rune::SurfaceFit::Fit };
+            preview = preview.child(el().key("resource-tab-shot").h(h).w_full().pixels_fit(image.pixels(), fit));
         } else if let Some(e) = resources::shot_error(s, &tab.id) {
             preview = preview.child(text(format!("preview unavailable: {e}")).font(BASE).color(t.warning).wrap());
         } else {
@@ -341,9 +371,11 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
             .child(mark(k, t, if running { "active" } else if status == "error" { "failed" } else { "idle" }, if running { t.accent } else if status == "error" { t.error.alpha(0.75) } else { t.faint }));
         if compact {
             let right = format!("{status} · {meta}");
-            r = r.child(text(command.clone()).font(MONO).color(id_tone).truncate().grow(1.0).shrink().min_w(0.0))
-                .child(text(right).font(META).color(status_tone).truncate().shrink());
-            if running { r = r.child(action("Stop", t, index == selected).key(format!("resource-job-stop-{stop_key}")).on_press(move |s: &mut State| resources::stop_job(s, &stop_id))); }
+            let mut slot = row().w(54.0).justify_end();
+            if running { slot = slot.child(action("Stop", t, index == selected).key(format!("resource-job-stop-{stop_key}")).on_press(move |s: &mut State| resources::stop_job(s, &stop_id))); }
+            r = r.child(text(command.clone()).font(MONO).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+                .child(text(right).font(META).color(if running { status_tone } else { t.muted }).truncate().shrink())
+                .child(slot);
         } else {
             r = r.child(text(id.clone()).font(MONO).color(id_tone).truncate().w(90.0))
                 .child(text(status.to_owned()).font(META).color(status_tone).w(56.0))
@@ -404,23 +436,26 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
         };
         let mut r = entry(format!("resource-tab-{}", tab.id), format!("Browser tab {}", tab.label()), index == selected, t, compact)
             .child(mark(k, t, if state == TabState::Active { "active" } else { "idle" }, tone));
-        if compact {
-            r = r.child(text(tab.label()).font(if live { BASE_MED } else { BASE }).color(if live { t.text } else { t.faint }).truncate().shrink().min_w(0.0).grow(1.0))
-                .child(text(tab.browser_label()).font(META).color(if live { t.secondary } else { t.faint }).truncate().shrink());
-        } else {
-            r = r.child(text(tab.label()).font(if live { BASE_MED } else { BASE }).color(if live { t.text } else { t.faint }).truncate().shrink().min_w(0.0).grow(1.0))
-                .child(text(label).font(META).color(tone).w(74.0))
-                .child(row().w(94.0).justify_end().child(text(tab.browser_label()).font(META).color(if live { t.secondary } else { t.faint }).truncate().shrink().min_w(0.0)));
-        }
+        let mut actions = Vec::new();
         if tab.browser_label() == "Nexus browser" {
-            r = r.child(action("Open", t, index == selected).key(format!("resource-tab-open-{oid}")).on_press(move |s: &mut State| {
+            actions.push(action("Open", t, index == selected).key(format!("resource-tab-open-{oid}")).on_press(move |s: &mut State| {
                 resources::close(s);
                 crate::browser_pane::open(s, &oid);
             }));
         }
-        r = r.child(action("Front", t, index == selected).key(format!("resource-tab-front-{fid}")).on_press(move |s: &mut State| resources::front(s, &fid)))
-            .child(action("Close", t, index == selected).key(format!("resource-tab-close-{cid}")).on_press(move |s: &mut State| resources::close_tab(s, &cid)))
-            .on_press(move |s: &mut State| { s.resources.selected = index; resources::toggle_expanded(s, index); });
+        actions.push(action("Front", t, index == selected).key(format!("resource-tab-front-{fid}")).on_press(move |s: &mut State| resources::front(s, &fid)));
+        actions.push(action("Close", t, index == selected).key(format!("resource-tab-close-{cid}")).on_press(move |s: &mut State| resources::close_tab(s, &cid)));
+        if compact {
+            r = r.child(text(tab.label()).font(if live { BASE_MED } else { BASE }).color(t.text).truncate().shrink().min_w(0.0).grow(1.0))
+                .child(text(tab.browser_label()).font(META).color(t.muted).truncate().shrink())
+                .child(row().w(150.0).justify_end().children(actions));
+        } else {
+            r = r.child(text(tab.label()).font(if live { BASE_MED } else { BASE }).color(if live { t.text } else { t.faint }).truncate().shrink().min_w(0.0).grow(1.0))
+                .child(text(label).font(META).color(tone).w(74.0))
+                .child(row().w(94.0).justify_end().child(text(tab.browser_label()).font(META).color(if live { t.secondary } else { t.faint }).truncate().shrink().min_w(0.0)))
+                .children(actions);
+        }
+        r = r.on_press(move |s: &mut State| { s.resources.selected = index; resources::toggle_expanded(s, index); });
         if index == selected { r = r.fill(t.row_selected); }
         list.push(r);
         add_details(&mut list, &mut pending_details, index);
@@ -443,10 +478,24 @@ fn popover_body(s: &State, k: &Kit, t: &Tokens, kind: Kind) -> El {
     let v = view(s, kind);
     let total = v.total();
     let selected = s.resources.selected.min(total.saturating_sub(1));
-    let title = format!("{} · {total}", kind.title());
+    let (title, title_note) = match kind {
+        Kind::Kernels => (format!("Kernels · {}", v.kernels.len()), None),
+        Kind::Shells => {
+            let running = v.jobs.iter().filter(|job| resources::job_active(job)).count();
+            let done = v.jobs.len().saturating_sub(running);
+            (format!("Shells · {running}"), (done > 0).then(|| format!(" · {done} done")))
+        }
+        Kind::Browser => (format!("Browser tabs · {}", v.tabs.len()), None),
+        _ => (format!("{} · {total}", kind.title()), None),
+    };
+    let mut heading = row().gap(0.0).grow(1.0).shrink().min_w(0.0)
+        .child(text(title).font(BASE_MED).color(t.text).truncate().shrink().min_w(0.0));
+    if let Some(note) = title_note {
+        heading = heading.child(text(note).font(BASE_MED).color(t.muted).shrink());
+    }
     let header = row().key("resources-popover-header").w_full().px(14.0).h(42.0).center_y().gap(8.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .child(text(title).font(BASE_MED).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+        .child(heading)
         .child(text("esc").font(META).color(t.muted).shrink());
     let mut content = col().w_full().gap(0.0);
     if let Some(e) = &s.resources.error {

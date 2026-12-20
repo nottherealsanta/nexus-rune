@@ -4160,6 +4160,20 @@ fn the_chip_popover_is_anchored_above_the_chip_and_toggles_closed() {
 }
 
 #[test]
+fn clicking_another_chip_switches_the_popover_in_one_click() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"location-background-shell"},{"t":2.8,"type":"tap","key":"location-browser-tabs"}]"#;
+    let r = run_client("resource-chip-switch", "1200x800", Some("s1"), Some(script), "3.8");
+    assert!(r.keyed("resources-popover"), "the popover closed instead of switching");
+    assert!(r.keyed("resource-tab-tab1") && r.keyed("resource-tab-tab2"), "the browser list is not shown: {:?}", r.texts());
+    assert!(!r.keyed("resource-job-j1"), "the shell list stayed open: {:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.starts_with("Browser tabs · 2")), "{:?}", r.texts());
+    let pop = rect(&r, "resources-popover");
+    let chip = rect(&r, "location-browser-tabs");
+    assert!(pop[1] + pop[3] <= chip[1] + 0.5, "the switched popover is not above the new chip: {pop:?} vs {chip:?}");
+    assert!(pop[0] < chip[0] + chip[2] && chip[0] < pop[0] + pop[2], "the switched popover does not overlap the new chip horizontally: {pop:?} vs {chip:?}");
+}
+
+#[test]
 fn the_resources_command_opens_the_centred_dialog() {
     let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/resources"},{"t":2.0,"type":"key","name":"Enter"}]"#;
     let r = run_client("resource-command", "1200x800", Some("s1"), Some(script), "3.5");
@@ -4187,7 +4201,8 @@ fn the_shell_count_lists_running_and_finished_shells_and_can_stop_one() {
     assert!(r.keyed("resource-job-j2"), "the kept shell is missing: {:?}", r.texts());
     assert!(!r.keyed("resource-job-j1"), "the stopped shell is still listed");
     assert!(!r.keyed("resource-job-j9"), "another tree's shell leaked");
-    assert!(r.texts().iter().any(|x| x.starts_with("Shells · 1")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.starts_with("Shells · 0")), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| x.contains("1 done")), "the finished-shell suffix is missing: {:?}", r.texts());
     assert!(r.texts().iter().any(|x| x.starts_with("done ·")), "the kept shell's status is missing: {:?}", r.texts());
 }
 
@@ -4260,6 +4275,7 @@ fn the_resource_chip_popovers_snapshot_in_both_themes() {
         ("resource-popover-shells-dark", shells, "resources-popover", "3.5"),
         ("resource-popover-shells-light", shells, "resources-popover", "3.5"),
         ("resource-popover-browser-dark", browser, "resource-tab-preview-tab1", "6.5"),
+        ("resource-popover-browser-light", browser, "resource-tab-preview-tab1", "6.5"),
         ("resource-dialog-dark", all, "resources-shells-head", "3.5"),
     ] {
         let r = run_client(name, "1200x800", Some("s1"), Some(script), at);
