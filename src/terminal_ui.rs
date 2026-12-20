@@ -113,7 +113,12 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
             bar = bar.child(button("[Rename]", t).key("rename-ok").on_press(move |s: &mut State| terminal::commit_rename(s, &sid3)));
             bar = bar.child(button("[Cancel]", t).key("rename-cancel").on_press(move |s: &mut State| terminal::cancel_rename(s, &cid)));
         }
-        None => bar = bar.child(text(format!("{}{status}", term.name)).font(META).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("title")),
+        None => {
+            bar = bar.child(el().grow(1.0).min_w(0.0));
+            if !status.trim().is_empty() {
+                bar = bar.child(text(status.trim().to_owned()).font(META).color(t.secondary).truncate().shrink().min_w(0.0).key("status"));
+            }
+        }
     }
     // NSH shows a notice and an error together; both stay on the toolbar line so the PTY's size is unchanged.
     for banner in banners(term, t) { bar = bar.child(banner); }
@@ -126,7 +131,7 @@ pub fn view(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool) -> El {
         bar = bar.child(icon_button(icon, label, t).key("control").on_press(move |s: &mut State| terminal::control(s, &cid, acquire)));
     }
     let aid = id.to_owned();
-    bar = bar.child(button("Attach selected output", t).key("attach").on_press(move |s: &mut State| terminal::attach_selection(s, &aid)));
+    bar = bar.child(button("Attach", t).key("attach").on_press(move |s: &mut State| terminal::attach_selection(s, &aid)));
     bar = bar
         .child(icon_button(&ic::COPY, "Copy output", t).key("copy").on_press_tx(move |s: &mut State, tx: &mut Tx| {
             if let Some(x) = s.terms.items.get(&yid) { tx.copy(terminal::plain(&x.screen)); }

@@ -1778,22 +1778,28 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
         }
         ("keybindings.list", _) => keymap_table(t, &s.settings_search.text.trim().to_lowercase()),
         (_, "action") => {
+            let label = match id {
+                "dictation.stt_download" | "dictation.tts_download" => "Download",
+                "dictation.stt_remove" | "dictation.tts_remove" => "Remove",
+                "dictation.tts_test" => "Test",
+                _ => r["label"].as_str().unwrap_or_default(),
+            };
             if action_request(id).is_some() {
                 let rid = id.to_owned();
                 if s.settings_confirm.as_deref() == Some(id) {
                     let confirm_id = rid.clone();
-                    let label = if id == "browser.clear" { "Delete the Nexus browser's sign-ins, cookies and history?" } else if id == "browser.download" { "Download about 200 MB to Core's machine?" } else if id.ends_with("remove") { "Remove this model from Core's Hugging Face cache?" } else { "Download this model to Core's Hugging Face cache?" };
-                    return col().gap(10.0).child(text(label).font(META).color(t.secondary).wrap())
+                    let confirm_label = if id == "browser.clear" { "Delete the Nexus browser's sign-ins, cookies and history?" } else if id == "browser.download" { "Download about 200 MB to Core's machine?" } else if id.ends_with("remove") { "Remove this model from Core's Hugging Face cache?" } else { "Download this model to Core's Hugging Face cache?" };
+                    return col().gap(10.0).child(text(confirm_label).font(META).color(t.secondary).wrap())
                         .child(row().gap(8.0)
                             .child(secondary_button("Cancel".into(), "settings-cancel".into(), t, |s: &mut State| s.settings_confirm = None))
                             .child(primary_button("Confirm".into(), "settings-confirm".into(), t, move |s: &mut State| perform_action(s, &confirm_id, None))));
                 }
-                return secondary_button(r["label"].as_str().unwrap_or_default().to_owned(), format!("{id}-action"), t,
+                return secondary_button(label.to_owned(), format!("{id}-action"), t,
                     move |s: &mut State| s.settings_confirm = Some(rid.clone()));
             }
             let cmd = r["command"].as_str().unwrap_or_default().to_owned();
             let ok = commands::implemented(&cmd);
-            secondary_action(r["label"].as_str().unwrap_or_default().to_owned(), format!("{id}-action"), t, ok,
+            secondary_action(label.to_owned(), format!("{id}-action"), t, ok,
                 move |s: &mut State, tx: &mut Tx| commands::run(s, &cmd, tx))
         }
         (_, "number") => stepper(s, id, t),

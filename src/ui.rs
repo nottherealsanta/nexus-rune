@@ -1359,7 +1359,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     let Some(g) = s.layout.group(gid) else { return row(); };
     let focused = s.layout.is_focused(gid);
     let scope = format!("tab-strip-{gid}");
-    let mut list = row().gap(0.0).center_y().h(STRIP_H);
+    let mut list = row().gap(0.0).center_y().h(STRIP_H).w_fit().justify_start();
     let marker = |gid: u32, at: usize, t: &Tokens| {
         if s.strip_hint == Some((gid, at)) { el().key("drop-marker").w(2.0).h(24.0).radius(1.0).fill(t.accent) } else { el().w(0.0).h(0.0) }
     };
@@ -1392,7 +1392,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         let font = if active { BASE_MED } else { BASE };
         let ink = if active { t.text } else { t.muted };
         let close_shown = s.tab_hover.as_deref() == Some(tab_key.as_str());
-        let title_view = el().grow(1.0).shrink().min_w(0.0).h(24.0).center_y().clip_rounded(0.0)
+        let title_view = el().shrink().min_w(0.0).h(24.0).center_y().clip_rounded(0.0)
             .child(text(title.clone()).key("tab-title").font(font).color(ink).truncate().shrink().min_w(0.0));
         let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };
         // A press on the active session tab of the focused group renames it, as in NSH.
@@ -1401,7 +1401,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         let split_focus = active && focused && s.layout.groups.len() > 1;
         let reveal_key = key.clone();
         let reveal_scope = scope.clone();
-        let tab_el = row().key(key).w(220.0).shrink().min_w(160.0).h(STRIP_H).center_y().focusable(true)
+        let tab_el = row().key(key).w_fit().min_w(160.0).max_w(280.0).h(STRIP_H).center_y().focusable(true)
             .instant_changes()
             .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
                 if inside {
@@ -1413,7 +1413,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
             .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
             .border_sides(if split_focus { [2.0, 0.0, 2.0, 0.0] } else if active { [2.0, 0.0, 0.0, 0.0] } else { [0.0; 4] },
                 if split_focus { t.accent } else { t.text })
-            .child(row().grow(1.0).min_w(0.0).h_full().pl(12.0).pr(28.0).gap(8.0).center_y().role("tab").label(title.clone()).focus_selected(active)
+            .child(row().shrink().min_w(0.0).h_full().pl(12.0).pr(28.0).gap(8.0).center_y().role("tab").label(title.clone()).focus_selected(active)
                 .child(el().w(14.0).center().child(status))
                 .child(col().grow(1.0).shrink().min_w(0.0).h(24.0).child(title_view.w_full()))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
@@ -4353,10 +4353,11 @@ mod tests {
             let close = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tab-close:1:0")).expect("close shown");
             (tab.rect, close.rect)
         }
-        let (tab_a, close_a) = close_rect("a.rs");
+        let (tab_a, _) = close_rect("a.rs");
         let (tab_b, close_b) = close_rect("a_very_long_file_name_that_cannot_possibly_fit_in_one_tab_header_at_all.rs");
-        assert_eq!(tab_a[2], tab_b[2], "the tab keeps its width");
-        assert_eq!(close_a, close_b, "the close control does not move");
+        assert_eq!(tab_a[2], 160.0, "a short title takes the minimum width");
+        assert_eq!(tab_b[2], 280.0, "a long title stops at the maximum width");
+        assert!(tab_b[0] + tab_b[2] >= close_b[0] + close_b[2] - 1.0, "the close control stays on the tab's right edge");
     }
 
     #[test]

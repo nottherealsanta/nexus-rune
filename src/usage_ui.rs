@@ -398,7 +398,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), layer: &mut Ve
                         // The window label and its leader share the row's variable width, so every bar
                         // starts at the same x and the columns on the right meet the content edge.
                         .child(row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y()
-                            .child(text(label.clone()).font(BASE).color(t.secondary).truncate().shrink().min_w(0.0))
+                            .child(text(label.clone()).font(BASE).color(t.secondary).wrap().shrink().min_w(0.0))
                             .child(el().key(format!("usage-leader-{i}-{kind}")).h(1.0).grow(1.0).min_w(0.0).fill(t.border)))
                         .child(el().key(bar_key.clone()).w(190.0).h(6.0).radius(3.0).fill(t.border.alpha(0.6))
                             .child(el().key(format!("{bar_key}-fill")).h(6.0).radius(3.0).w_frac(frac).fill(tone(t, *used))))
