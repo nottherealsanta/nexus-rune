@@ -150,7 +150,7 @@ fn title_row(title: &str, top: f32, t: &Tokens, trailing: Option<El>) -> El {
 
 fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     let m = &s.model;
-    let add = icon_target(&ic::PLUS, "New session", 22.0, t).key("new").on_press_tx(|s: &mut State, tx: &mut Tx| phone::new_session(s, tx));
+    let add = icon_target(&ic::PLUS, "New session", 22.0, t).key("phone-new").on_press_tx(|s: &mut State, tx: &mut Tx| phone::new_session(s, tx));
     let proj_name = if s.general { "General".to_owned() } else if s.phone.all_projects { "All projects".to_owned() } else {
         s.project.as_ref().and_then(|p| m.projects.get(p)).map_or("Projects".to_owned(), |p| p.name.clone())
     };
@@ -634,7 +634,7 @@ fn phone_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictu
         .style(prose(dark).clone())
         .selectable(true)
         .scroll_wide(true)
-        .wrap_code(false)
+        .wrap_code(true)
         .streaming(live)
         .images(move |src| pictures.get(src).cloned())
         .on_link_tx(|s: &mut State, url, tx: &mut Tx| crate::markdown_links::open_link(s, tx, url))
@@ -842,7 +842,7 @@ fn action_button(key: &str, label: &str, fill: rune::Color, fg: rune::Color, out
 fn approval_card(a: &Approval, _k: &Kit, t: &Tokens) -> El {
     let title = a.title.clone().unwrap_or_else(|| format!("Allow {}?", a.tool));
     let (a1, a2, a3) = (a.clone(), a.clone(), a.clone());
-    // Desktop's order and variants: Allow (contrast), Allow for session (outline), Deny (ghost).
+    // Desktop's order and variants: Allow once (contrast), Allow for session (outline), Deny (ghost).
     let mut buttons = row().w_full().gap(8.0)
         .child(action_button(&format!("allow-{}", a.id), "Allow once", t.text, t.canvas, false, t)
             .on_press(move |s: &mut State| {
@@ -850,7 +850,7 @@ fn approval_card(a: &Approval, _k: &Kit, t: &Tokens) -> El {
                 app::reply_approval(s, &a1, "allow", None);
             }));
     if a.grantable {
-        buttons = buttons.child(action_button(&format!("grant-{}", a.id), "Always allow", rune::Color::TRANSPARENT, t.text, true, t)
+        buttons = buttons.child(action_button(&format!("grant-{}", a.id), "Allow for session", rune::Color::TRANSPARENT, t.text, true, t)
             .on_press(move |s: &mut State| {
                 crate::phone_device::outcome(crate::phone_device::Outcome::Success);
                 app::reply_approval(s, &a2, "allow", Some("session"));
@@ -869,7 +869,7 @@ fn approval_card(a: &Approval, _k: &Kit, t: &Tokens) -> El {
         .child(el().w_full().px(10.0).py(10.0).radius(4.0).fill(t.panel)
             .child(text(phone::compact_approval(a)).font(sz(MONO, 14.0)).color(t.text).wrap().selectable(true).w_full()));
     card = card.child(buttons);
-    if a.grantable { card = card.child(text("Always allow covers this session only.").font(s_note()).color(t.muted).wrap().key("note")); }
+    if a.grantable { card = card.child(text("Allow for session covers this session only.").font(s_note()).color(t.muted).wrap().key("note")); }
     card.child(text("Or tell it what to do instead in the message box, then Deny.").font(s_note()).color(t.muted).wrap().key("instead"))
 }
 
@@ -896,7 +896,9 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     let busy = id.is_some_and(|id| m.busy(id));
     let empty = s.draft.text.trim().is_empty();
     let asking = id.is_some_and(|id| m.approvals.values().any(|a| a.session_id == id));
-    let hint = if ses.is_none() { "Message to start a new session" } else if asking { "Or tell it what to do instead…" } else if busy { "Steer or queue…" } else { "Message" };
+    let question_action = crate::commands::question_locked(s);
+    let hint = if ses.is_none() { "Message to start a new session" } else if asking { "Or tell it what to do instead…" }
+        else if question_action { "Add more details here" } else if busy { "Steer or queue…" } else { "Message" };
     // Return inserts a newline: no key handler sends, only the Send button.
     let hint = if empty && crate::compose::dictation_listening(s) { "" } else { hint };
     let display_draft = crate::compose::dictation_display(s);
@@ -921,7 +923,8 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     let full_effort = if effort.is_empty() { "default".to_owned() } else { effort.clone() };
     let short_effort = phone::effort_short(&effort);
     let chip_w = |label: &str| text_width_guess(label, 15.0) + 21.0;
-    let room = (w - 108.0).max(0.0);
+    let send_w = if question_action { text_width_guess(crate::ask::composer_action(s), 15.0) + 24.0 } else { 32.0 };
+    let room = (w - send_w - 76.0).max(0.0);
     // Full labels first; the model name truncates before either label gives up its full form.
     let min_model = 90.0;
     let (agent_name, effort_name) = if chip_w(&full_agent) + chip_w(&full_effort) + min_model <= room {
@@ -953,7 +956,14 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
         });
 
     let strong = if dark { t.raised } else { t.row_selected };
-    let send = if busy && !crate::compose::has_send_content(s) {
+    let send = if question_action {
+        let label = crate::ask::composer_action(s);
+        let can = crate::compose::can_send(s);
+        el().key("send").min_h(TARGET).px(12.0).radius(8.0).center().role("button").label(label)
+            .child(text(label).font(s_body()).color(if can { t.text } else { t.muted }))
+            .disabled(!can).fill(if can { strong } else { t.panel }).hover_fill(t.hover)
+            .on_press_tx(app::send_prompt)
+    } else if busy && !crate::compose::has_send_content(s) {
         el().key("stop").size(TARGET, TARGET).center().role("button").label("Interrupt")
             .child(el().size(32.0, 32.0).radius(8.0).center().fill(strong).child(el().size(9.0, 9.0).radius(2.0).fill(t.text)))
             .on_press(|s: &mut State| app::interrupt(s))

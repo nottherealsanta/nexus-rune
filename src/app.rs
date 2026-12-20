@@ -389,6 +389,8 @@ pub struct State {
     pub strip_hint: Option<(u32, usize)>,
     /// The tab whose strip cell is under the pointer, keyed `{group}:{tab}`; its close button shows.
     pub tab_hover: Option<String>,
+    /// A tab activation whose strip cell should be scrolled into view.
+    pub tab_reveal: Option<(u32, usize)>,
     pub scrollbar_on: bool,
     /// For each open root session tab (by root session id), the currently viewed session in that tab
     /// (either the root itself or a descendant subagent).
@@ -605,6 +607,7 @@ impl State {
             drop_hint: None,
             strip_hint: None,
             tab_hover: None,
+            tab_reveal: None,
             scrollbar_on: true,
             phone: Default::default(),
             phone_layout: std::cell::Cell::new(false),
@@ -763,6 +766,12 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         else if tx.focused().is_none() { tx.focus_when_shown("composer", true); }
     }
     // After the composer's own request: a question in view takes the keys instead.
+    if let Some((gid, at)) = s.tab_reveal.take() {
+        if let Some(tab) = s.layout.group(gid).and_then(|g| g.tabs.get(at)) {
+            let key = crate::ui::tab_key(tab);
+            tx.scroll_into_view_in(format!("tab-strip-{gid}"), key);
+        }
+    }
     crate::ask::sync(s, tx);
     let before = (s.alerts.toasts.len(), s.alerts.detail.is_some(), s.alerts.dismissed.len(), s.retry_detail.is_some());
     crate::alerts::flush_notice(s);

@@ -2387,13 +2387,9 @@ fn ask_child_is_visible_in_parent_and_child_on_desktop_and_phone() {
         assert!(r.texts().contains(&"Alpha"));
         assert!(r.texts().iter().any(|t| t.contains("question 1 of 2")), "{name}: one question per page: {:?}", r.texts());
         assert!(!r.texts().contains(&"Why?"), "{name}: the second question waits for its page");
-        if name == "ask-phone" {
-            assert!(r.keyed("answer-q1-features"), "phone retains its compact context field");
-        } else {
-            assert!(r.keyed("composer-card"), "{name}: question composer is present");
-            assert!(!r.keyed("question-composer-hint"), "{name}: no separate hint strip");
-            assert!(!r.keyed("answer-q1-features"), "{name}: desktop has one answer input, the composer");
-        }
+        assert!(r.keyed("composer-card"), "{name}: question composer is present");
+        assert!(!r.keyed("question-composer-hint"), "{name}: no separate hint strip");
+        assert!(!r.keyed("answer-q1-features"), "{name}: one answer input, the composer");
         assert_eq!(r.texts().contains(&"in child: Child session"), session == "s1", "{name}: {:?}", r.texts());
     }
 }
@@ -2402,10 +2398,10 @@ fn ask_child_is_visible_in_parent_and_child_on_desktop_and_phone() {
 const ASK_SCRIPT: &str = r#"[
  {"t":1.5,"type":"tap","key":"opt-q1-features-a"},
  {"t":1.8,"type":"tap","key":"opt-q1-features-b"},
- {"t":2.1,"type":"tap","key":"submit-q1"},
+ {"t":2.1,"type":"tap","key":"send"},
  {"t":2.7,"type":"type","text":"because it works"},
- {"t":4.5,"type":"tap","key":"submit-q1"},
- {"t":5.0,"type":"tap","key":"submit-q1"}
+ {"t":4.5,"type":"tap","key":"send"},
+ {"t":5.0,"type":"tap","key":"send"}
 ]"#;
 
 #[test]
@@ -2434,7 +2430,7 @@ fn ask_failure_keeps_the_question_and_draft() {
 #[test]
 fn ask_incomplete_request_cannot_be_submitted() {
     // The second question has no answer: Review shows what is missing instead of sending.
-    let script = r#"[{"t":1.5,"type":"tap","key":"opt-q1-features-a"},{"t":2.0,"type":"tap","key":"submit-q1"},{"t":2.5,"type":"tap","key":"submit-q1"}]"#;
+    let script = r#"[{"t":1.5,"type":"tap","key":"opt-q1-features-a"},{"t":2.0,"type":"tap","key":"send"},{"t":2.5,"type":"tap","key":"send"}]"#;
     let r = run_client("ask-incomplete", "1200x800", Some("s1"), Some(script), "3.5");
     assert!(!r.log.iter().any(|l| l.starts_with("POST /api/session/s2/question/")), "{:?}", r.log);
     assert!(r.keyed("question-q1"));
@@ -2449,11 +2445,11 @@ fn ask_child_can_also_answer_and_failure_can_be_retried() {
 
     let retry = r#"[
      {"t":1.5,"type":"tap","key":"opt-q1-features-a"},
-     {"t":1.8,"type":"tap","key":"submit-q1"},
+     {"t":1.8,"type":"tap","key":"send"},
      {"t":2.4,"type":"type","text":"retry text"},
-     {"t":4.0,"type":"tap","key":"submit-q1"},
-     {"t":4.5,"type":"tap","key":"submit-q1"},
-     {"t":5.5,"type":"tap","key":"submit-q1"}
+     {"t":4.0,"type":"tap","key":"send"},
+     {"t":4.5,"type":"tap","key":"send"},
+     {"t":5.5,"type":"tap","key":"send"}
     ]"#;
     let r = run_client("ask-fail-retry", "1200x800", Some("s1"), Some(retry), "7.5");
     let bodies: Vec<_> = r.log.iter().filter(|l| l.starts_with("ASK_BODY ")).collect();
@@ -2508,7 +2504,7 @@ fn ask_review_lists_every_answer_before_it_is_sent() {
     assert!(texts.contains(&"1. Which features?") && texts.contains(&"2. Why?"), "{texts:?}");
     assert!(texts.contains(&"Alpha") && texts.contains(&"since it is quick"), "{texts:?}");
     assert!(texts.iter().any(|t| t.contains("review")), "{texts:?}");
-    assert!(r.keyed("submit-q1") && r.keyed("prev-q1"));
+    assert!(r.keyed("send") && r.keyed("prev-q1"));
     assert!(!r.keyed("answer-q1-reason"), "the review has no context line");
 }
 
@@ -3726,7 +3722,7 @@ fn waiting_next_previous_and_submit_answers_follow_the_manifest() {
         Some(r#"[{"t":1.4,"type":"key","name":"PageDown"},{"t":2.0,"type":"key","name":"PageUp"}]"#), "2.8");
     assert!(r.keyed("question-q1") && r.keyed("approval-perm1"), "PageUp/Down stay with the waiting card");
 
-    let script = r#"[{"t":1.3,"type":"tap","key":"opt-q1-features-a"},{"t":1.5,"type":"tap","key":"submit-q1"},{"t":2.0,"type":"type","text":"because"},{"t":3.2,"type":"key","name":"Enter","cmd":true}]"#;
+    let script = r#"[{"t":1.3,"type":"tap","key":"opt-q1-features-a"},{"t":1.5,"type":"tap","key":"send"},{"t":2.0,"type":"type","text":"because"},{"t":3.2,"type":"key","name":"Enter","cmd":true}]"#;
     let r = run_client("ask-key-submit", "1200x800", Some("s1"), Some(script), "4.5");
     assert!(r.log.iter().any(|l| l == "POST /api/session/s2/question/q1"), "⌘Enter submits the answers: {:?}", r.log);
     let body = r.log.iter().find_map(|l| l.strip_prefix("ASK_BODY ")).expect("answers body");

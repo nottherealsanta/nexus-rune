@@ -167,6 +167,9 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     s.layout_store.key = Some(next_key.clone());
     s.layout_store.project = Some(project.to_owned());
     crate::new_draft::restore(s, &next_key);
+    if let Some(g) = s.layout.groups.iter().find(|g| s.layout.is_focused(g.id)) {
+        if let Some(at) = g.active { s.tab_reveal = Some((g.id, at)); }
+    }
     s.layout_store.ever_loaded = true;
     s.layout_store.saved.clear();
     s.layout_store.generation += 1;

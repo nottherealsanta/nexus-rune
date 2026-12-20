@@ -1350,18 +1350,23 @@ fn terminal_status(s: &State, id: &str, looked_at: bool, t: &Tokens) -> El {
     }
 }
 
+pub(crate) fn tab_key(tab: &Tab) -> String {
+    match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}"), Tab::NewSession => "new-session-draft".to_owned() }
+}
+
 fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let m = &s.model;
     let Some(g) = s.layout.group(gid) else { return row(); };
     let focused = s.layout.is_focused(gid);
-    let mut tabs = row().gap(0.0).center_y().grow(1.0).shrink().min_w(0.0);
+    let scope = format!("tab-strip-{gid}");
+    let mut list = row().gap(0.0).center_y().h(STRIP_H);
     let marker = |gid: u32, at: usize, t: &Tokens| {
         if s.strip_hint == Some((gid, at)) { el().key("drop-marker").w(2.0).h(24.0).radius(1.0).fill(t.accent) } else { el().w(0.0).h(0.0) }
     };
     for (ti, tab) in g.tabs.iter().enumerate() {
-        tabs = tabs.child(marker(gid, ti, t));
+        list = list.child(marker(gid, ti, t));
         if ti > 0 {
-            tabs = tabs.child(el().w(1.0).h(18.0).fill(t.border));
+            list = list.child(el().w(1.0).h(18.0).fill(t.border));
         }
         let active = g.active == Some(ti);
         let (title, status) = match tab {
@@ -1381,7 +1386,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
             Tab::Browser(id) => (crate::browser_pane::title(s, id), glyph(&ic::WEB, 12.0, t.muted)),
             Tab::NewSession => ("New session".to_owned(), glyph(&ic::PLUS, 12.0, t.muted)),
         };
-        let key = match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}"), Tab::NewSession => "new-session-draft".to_owned() };
+        let key = tab_key(tab);
         let tab_key = format!("{gid}:{key}");
         let hover_key = tab_key.clone();
         let font = if active { BASE_MED } else { BASE };
@@ -1394,7 +1399,9 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         let rename_on_press = matches!(tab, Tab::Session(id) if active && focused && s.model.selected() == Some(id.as_str()));
         let (drag_group, drag_tab, drop_gid) = (gid, tab.clone(), gid);
         let split_focus = active && focused && s.layout.groups.len() > 1;
-        let tab_el = row().key(key).w(220.0).shrink().min_w(80.0).h(STRIP_H).center_y().focusable(true)
+        let reveal_key = key.clone();
+        let reveal_scope = scope.clone();
+        let tab_el = row().key(key).w(220.0).shrink().min_w(160.0).h(STRIP_H).center_y().focusable(true)
             .instant_changes()
             .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
                 if inside {
@@ -1413,6 +1420,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
                     if rename_on_press { crate::commands::run(s, "session.rename", tx); return; }
                     crate::layout::activate(s, gid, ti);
                     if let Some(k) = &focus_terminal { tx.focus(k.clone(), false); }
+                    tx.scroll_into_view_in(reveal_scope.clone(), reveal_key.clone());
                     tx.instant();
                 })
                 .drag_payload(crate::layout::TabDrag { group: drag_group, tab: drag_tab }))
@@ -1439,9 +1447,12 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
                 let at = if p.x > p.w / 2.0 { ti + 1 } else { ti };
                 crate::layout::drop_tab(s, d, drop_gid, Ok(at), tx.mods().alt);
             });
-        tabs = tabs.child(tab_el);
+        list = list.child(tab_el);
     }
-    tabs = tabs.child(marker(gid, g.tabs.len(), t));
+    list = list.child(marker(gid, g.tabs.len(), t));
+    let viewport = row().key(scope.clone()).grow(1.0).shrink().min_w(0.0).h(STRIP_H).scroll_x()
+        .scroll_edge_fade(16.0).child(list);
+    let mut tabs = row().gap(0.0).center_y().grow(1.0).shrink().min_w(0.0).child(viewport);
     if g.tabs.is_empty() || (focused && m.selected().is_none() && g.active.is_none()) {
         tabs = tabs.child(row().key("new-tab").w(220.0).h(STRIP_H).px(10.0).center_y().fill(t.canvas)
             .child(text("New session").font(BASE_MED).color(t.text)));
@@ -3361,7 +3372,7 @@ fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
     });
     let (a1, a2, a3) = (a.clone(), a.clone(), a.clone());
     let mut buttons = row().gap(8.0)
-        .child(Button::new("Allow").variant(ButtonVariant::Contrast).control_size(ControlSize::Small)
+        .child(Button::new("Allow once").variant(ButtonVariant::Contrast).control_size(ControlSize::Small)
             .on_press(move |s: &mut State| app::reply_approval(s, &a1, "allow", None)).build(k).key(format!("allow-{}", a.id))
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP));
     if a.grantable {
@@ -4295,6 +4306,24 @@ mod tests {
         rt.frame(0.1);
         assert!(keyed(&rt, "tab-close:1:1"), "the hovered tab reveals its close button");
         assert!(!keyed(&rt, "tab-close:1:0"), "the other tab stays bare");
+    }
+
+    #[test]
+    fn tab_strip_scrolls_the_active_tab_into_view() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 100.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.layout.focused_mut().tabs = (0..7).map(|i| Tab::Diff(format!("tab-{i}.rs"), None)).collect();
+        state.layout.focused_mut().active = Some(0);
+        let mut rt = rune::Runtime::new(state, |s: &State, _: &mut rune::Cx<State>| {
+            tab_strip(s, 1, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new())
+        }, (800.0, 100.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.update(|s, tx| { s.tab_reveal = Some((1, 6)); s.layout.focused_mut().active = Some(6); crate::app::poll(s, 0.0, tx); });
+        rt.frame(0.016);
+        let strip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tab-strip-1")).unwrap().rect;
+        let tab = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("d::tab-6.rs")).unwrap().rect;
+        assert!(tab[0] >= strip[0] - 0.5 && tab[0] + tab[2] <= strip[0] + strip[2] + 0.5, "active tab {tab:?} is outside the strip {strip:?}");
+        assert!(tab[2] >= 160.0, "tabs keep a readable minimum width: {tab:?}");
     }
 
     #[test]
