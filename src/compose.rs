@@ -1661,7 +1661,14 @@ fn slash_needs_input(id: &str) -> bool { matches!(id, "skills.learn" | "session.
 
 /// Slash commands matching the draft while it is only `/word`.
 pub fn slash_items(s: &State) -> Vec<(String, &'static str, &'static str)> {
-    slash_items_in(&s.draft.text, &slash_names())
+    slash_items_in(&s.draft.text, &available_slash_names())
+}
+
+/// Slash names this client can actually run.
+fn available_slash_names() -> Vec<(String, &'static str, &'static str)> {
+    slash_names().into_iter()
+        .filter(|(_, id, _)| crate::commands::by_id(id).is_some_and(|c| !crate::commands::not_available(c)))
+        .collect()
 }
 
 fn slash_items_in(text: &str, names: &[(String, &'static str, &'static str)]) -> Vec<(String, &'static str, &'static str)> {
@@ -2453,6 +2460,9 @@ mod tests {
         assert!(slash_items_in("/model claude", &names).is_empty());
         assert!(slash_items_in("hello", &names).is_empty());
         assert!(slash_names().iter().any(|(n, id, _)| n == "model" && *id == "model.change"));
+        let available = available_slash_names();
+        assert!(available.iter().all(|(_, id, _)| crate::commands::by_id(id).is_some_and(|c| !crate::commands::not_available(c))));
+        assert!(available.iter().any(|(n, id, _)| n == "btw" && *id == "session.btw"));
     }
 
     #[test]
