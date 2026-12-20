@@ -581,6 +581,22 @@ fn provider_status(s: &State, p: &Value) -> String {
     parts.join(" · ")
 }
 
+/// A provider's status as the Providers page and connect picker show it.
+fn provider_row_status(s: &State, p: &Value) -> String {
+    let id = p["id"].as_str().unwrap_or_default();
+    match s.provider_logins.get(id).and_then(|v| v["status"].as_str()) {
+        Some("pending") => "sign-in pending · open".to_owned(),
+        Some("failed") => "sign-in failed · open".to_owned(),
+        _ => provider_status(s, p),
+    }
+}
+
+fn providers_in(s: &State, connected: bool) -> Vec<Value> {
+    s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten()
+        .filter(|p| p["id"] != "mock" && (p["connected"].as_bool() == Some(true)) == connected)
+        .cloned().collect()
+}
+
 fn provider_detail(s: &State, p: &Value, _k: &Kit, t: &Tokens) -> El {
     let id = p["id"].as_str().unwrap_or_default();
     let login = s.provider_logins.get(id);
@@ -675,6 +691,34 @@ pub fn provider_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .child(col().w_full().px(8.0).pb(12.0).max_h(580.0).scroll(ScrollSpec::default())
             .child(provider_detail(s, p, k, t)).scroll_bar_styled(crate::theme::scroll_style(t)))
         .build(k, layer);
+}
+
+pub fn provider_connect_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    if !s.provider_connect_picker { return; }
+    let providers = providers_in(s, false);
+    let mut list = col().w_full().px(8.0).pb(12.0).gap(2.0);
+    if providers.is_empty() {
+        list = list.child(col().px(12.0).py(12.0)
+            .child(text("All providers are connected.").font(META).color(t.muted)));
+    }
+    for p in providers {
+        let id = p["id"].as_str().unwrap_or_default().to_owned();
+        let label = p["label"].as_str().unwrap_or(&id).to_owned();
+        let status = provider_row_status(s, &p);
+        let press_id = id.clone();
+        list = list.child(row().key(format!("provider-pick-{id}")).w_full().min_h(52.0).px(12.0).py(8.0).gap(10.0).center_y().radius(8.0)
+            .role("button").label(format!("Connect {label}")).hover_fill(t.hover)
+            .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+                .child(text(label).font(BASE_MED).color(t.text))
+                .child(text(status).font(META).color(t.muted).truncate()))
+            .on_press(move |s: &mut State| {
+                s.provider_connect_picker = false;
+                open_provider(s, press_id.clone());
+            }));
+    }
+    rune_kit::Dialog::new("provider-connect-dialog", "Connect provider").open(true).width(520.0).fit()
+        .on_close(|s: &mut State| { s.provider_connect_picker = false; })
+        .child(list).build(k, layer);
 }
 
 fn agent_refs(s: &State, kind: &str, name: &str) -> Vec<String> {
@@ -1466,25 +1510,28 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     .child(text("Model catalog").font(BASE_MED).color(t.text))
                     .child(text(source).font(META).color(t.muted).key("model-catalog-source")))
                 .child(secondary_button("Refresh models".into(), "setting-model-refresh".into(), t, crate::app::refresh_catalog)));
-            for p in s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().filter(|p| p["id"] != "mock") {
-                let on = p["connected"].as_bool().unwrap_or(false);
+            let providers = providers_in(s, true);
+            if s.settings_data.contains_key("provider") && providers.is_empty() {
+                group = group.child(divider(t));
+                group = group.child(row().w_full().px(16.0).py(12.0)
+                    .child(text("No providers connected").font(META).color(t.muted)));
+            }
+            for p in providers {
                 let id = p["id"].as_str().unwrap_or_default().to_owned();
-                let login = s.provider_logins.get(&id);
-                let status = match login.and_then(|v| v["status"].as_str()) {
-                    Some("pending") => "sign-in pending · open".to_owned(),
-                    Some("failed") => "sign-in failed · open".to_owned(),
-                    _ => provider_status(s, p),
-                };
+                let status = provider_row_status(s, &p);
                 group = group.child(divider(t));
                 group = group.child(row().key(id.clone()).w_full().min_h(60.0).px(16.0).py(10.0).gap(12.0).center_y().role("button").label(format!("{} connection", p["label"].as_str().unwrap_or_default()))
                     .hover_fill(t.hover)
-                    .child(status_dot(Some(if on { t.success } else { t.muted }), 8.0))
+                    .child(status_dot(Some(t.success), 8.0))
                     .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
                         .child(text(p["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text))
                         .child(text(status).font(META).color(t.muted).truncate()))
                     .child(icon(&crate::icons::CHEVRON_RIGHT, 14.0).color(t.faint))
                     .on_press(move |s: &mut State| open_provider(s, id.clone())));
             }
+            group = group.child(divider(t));
+            group = group.child(row().key("provider-connect-row").w_full().px(16.0).py(10.0)
+                .child(secondary_button("+ Connect provider".into(), "provider-connect".into(), t, |s: &mut State| { s.provider_connect_picker = true; })));
             c = c.child(group);
         }
         "agents" | "agents-subagents" | "agents-builtins" => {
@@ -1580,6 +1627,7 @@ pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
     if id == "providers" {
         let mut layer = Vec::new();
         provider_dialog(s, k, t, &mut layer);
+        provider_connect_dialog(s, k, t, &mut layer);
         rune_kit::root(pane, layer).min_w(0.0)
     } else { pane }
 }
@@ -1844,6 +1892,7 @@ pub fn page_view(s: &State, k: &Kit, t: &Tokens, window: (f32, f32), inset: f32,
         });
     layer.append(&mut popups);
     mcp_dialogs(s, k, t, layer);
+    provider_connect_dialog(s, k, t, layer);
     agent_picker_dialog(s, k, t, layer);
     el().key("settings-page").w(window.0).h(window.1)
         .pl(if inset > 0.0 { inset } else { 0.0 })
@@ -1861,7 +1910,7 @@ fn nav_sections() -> Vec<String> {
 /// step the rail (as the TUI/NSH do), and Right or Enter enters the pane.
 pub fn nav_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if s.centre != crate::app::Centre::Settings || tx.text_focused() { return false; }
-    if s.provider_detail.is_some() || s.settings_confirm.is_some() || s.settings_select.is_some()
+    if s.provider_detail.is_some() || s.provider_connect_picker || s.settings_confirm.is_some() || s.settings_select.is_some()
         || s.settings_data.contains_key("agent_detail") || s.settings_data.contains_key("agent_picker") { return false; }
     let ids = nav_sections();
     if ids.is_empty() { return false; }
@@ -1894,6 +1943,7 @@ pub fn escape(s: &mut State) {
     if s.settings_select.take().is_some() { return; }
     if s.settings_confirm.take().is_some() { return; }
     if s.provider_keying { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); return; }
+    if s.provider_connect_picker { s.provider_connect_picker = false; return; }
     if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); return; }
     if s.settings_data.remove("agent_detail").is_some() { return; }
     close(s);
@@ -1907,6 +1957,7 @@ fn close(s: &mut State) {
     s.settings_data.remove("agent_detail");
     s.settings_data.remove("agent_picker");
     s.provider_detail = None;
+    s.provider_connect_picker = false;
     s.provider_keying = false;
     s.provider_key = rune::TextEdit::new("");
 }
@@ -2181,4 +2232,24 @@ mod tests {
         assert!(!wide_control("manager.model"));
         assert!(!wide_control("tools.pwa"));
     }
+    #[test]
+    fn providers_in_separates_connected_from_connectable_and_skips_mock() {
+        let mut s = State::new(rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el())).handle());
+        s.settings_data.insert("provider", json!([
+            {"id":"mock","label":"Mock","connected":true,"methods":[]},
+            {"id":"copilot","label":"GitHub Copilot","connected":true,"methods":["api_key"]},
+            {"id":"local","label":"Local","connected":false,"verified":false,"methods":["api_key"]},
+            {"id":"claude","label":"Claude","connected":false,"verified":true,"methods":["browser"]}
+        ]));
+        let ids = |connected| providers_in(&s, connected).iter().map(|p| p["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(ids(true), ["copilot"]);
+        assert_eq!(ids(false), ["local", "claude"]);
+        s.settings_data.insert("provider", json!([
+            {"id":"mock","label":"Mock","connected":true,"methods":[]},
+            {"id":"claude","label":"Claude","connected":false,"methods":["browser"]}
+        ]));
+        assert!(providers_in(&s, true).is_empty(), "no connected providers");
+        assert_eq!(providers_in(&s, false).len(), 1, "the entry's picker still lists claude");
+    }
+
 }

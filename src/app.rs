@@ -271,6 +271,7 @@ pub struct State {
     pub settings_select: Option<String>,
     pub settings_confirm: Option<String>,
     pub provider_detail: Option<String>,
+    pub provider_connect_picker: bool,
     pub provider_key: TextEdit,
     pub provider_keying: bool,
     pub provider_logins: HashMap<String, Value>,
@@ -518,6 +519,7 @@ impl State {
             settings_select: None,
             settings_confirm: None,
             provider_detail: None,
+            provider_connect_picker: false,
             provider_key: TextEdit::new(""),
             provider_keying: false,
             provider_logins: HashMap::new(),
@@ -1764,6 +1766,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.resources.open { crate::resources::close(s); return true; }
         if s.inspector.is_some() { crate::inspector::close(s); return true; }
         if s.settings_data.remove("mcp_ui").is_some() || s.settings_data.remove("agent_picker").is_some() { s.settings_confirm = None; return true; }
+        if s.provider_connect_picker { s.provider_connect_picker = false; return true; }
         if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; return true; }
         if s.manager_ui.menu_open { crate::manager::close_menu(s); return true; }
         if s.row_menu.take().is_some() { return true; }

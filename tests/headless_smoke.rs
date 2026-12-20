@@ -4369,15 +4369,15 @@ fn providers_page_shows_the_model_catalog_and_refreshes_it() {
 
 #[test]
 fn provider_api_key_sends_key_to_core() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"providers"},{"t":2.7,"type":"tap","key":"flow"},{"t":3.2,"type":"tap","key":"provider-method-api_key"},{"t":3.6,"type":"tap","key":"provider-key"},{"t":3.8,"type":"type","text":"test-key"},{"t":4.1,"type":"tap","key":"provider-key-save"}]"#;
-    let r = run_client("auth-key", "1440x900", Some("s1"), Some(script), "4.8");
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"providers"},{"t":2.5,"type":"tap","key":"provider-connect"},{"t":2.9,"type":"tap","key":"provider-pick-flow"},{"t":3.4,"type":"tap","key":"provider-method-api_key"},{"t":3.7,"type":"tap","key":"provider-key"},{"t":3.9,"type":"type","text":"test-key"},{"t":4.2,"type":"tap","key":"provider-key-save"}]"#;
+    let r = run_client("auth-key", "1440x900", Some("s1"), Some(script), "5.0");
     assert!(r.log.iter().any(|l| l.contains("AUTH_BODY") && l.contains("test-key") && l.contains("api_key")), "{:?}", r.log);
 }
 
 #[test]
 fn provider_device_code_shows_link_and_code() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"providers"},{"t":2.7,"type":"tap","key":"flow"},{"t":3.2,"type":"tap","key":"provider-method-device"}]"#;
-    let r = run_client("auth-device", "1440x900", Some("s1"), Some(script), "3.8");
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"providers"},{"t":2.5,"type":"tap","key":"provider-connect"},{"t":2.9,"type":"tap","key":"provider-pick-flow"},{"t":3.4,"type":"tap","key":"provider-method-device"}]"#;
+    let r = run_client("auth-device", "1440x900", Some("s1"), Some(script), "4.0");
     assert!(r.log.iter().any(|l| l.contains("AUTH_BODY") && l.contains("device")), "{:?}", r.log);
     assert!(r.texts().iter().any(|x| x.contains("CODE-123")), "{:?}", r.texts());
     assert!(r.texts().contains(&"https://example.com/device"), "{:?}", r.texts());
@@ -4385,8 +4385,8 @@ fn provider_device_code_shows_link_and_code() {
 
 #[test]
 fn provider_browser_sign_in_shows_link() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"providers"},{"t":2.7,"type":"tap","key":"flow"},{"t":3.2,"type":"tap","key":"provider-method-browser"}]"#;
-    let r = run_client("auth-browser", "1440x900", Some("s1"), Some(script), "3.8");
+    let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.1,"type":"tap","key":"providers"},{"t":2.5,"type":"tap","key":"provider-connect"},{"t":2.9,"type":"tap","key":"provider-pick-flow"},{"t":3.4,"type":"tap","key":"provider-method-browser"}]"#;
+    let r = run_client("auth-browser", "1440x900", Some("s1"), Some(script), "4.0");
     assert!(r.log.iter().any(|l| l.contains("AUTH_BODY") && l.contains("browser")), "{:?}", r.log);
     assert!(r.texts().contains(&"https://example.com/browser"), "{:?}", r.texts());
 }
@@ -4491,8 +4491,10 @@ fn a_skipped_fallback_can_be_removed() {
 
 #[test]
 fn provider_rows_show_environment_keys_and_other_connection_details() {
-    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"providers"}]"#;
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"providers"},{"t":2.4,"type":"tap","key":"provider-connect"}]"#;
     let r = run_client("settings-provider-status", "1440x900", Some("s1"), Some(script), "3.4");
+    assert!(r.keyed("provider-connect"), "the connect provider entry is missing");
+    assert!(r.keyed("provider-pick-local"), "the picker does not list the unconnected provider");
     for expected in ["using $GITHUB_TOKEN · 1 model", "not connected · API key · unverified"] {
         assert!(r.texts().iter().any(|t| *t == expected), "missing {expected:?}: {:?}", r.texts());
     }
@@ -4504,8 +4506,8 @@ fn provider_detail_shows_the_environment_key_and_key_hint() {
     let r = run_client("settings-provider-env", "1440x900", Some("s1"), Some(script), "3.4");
     assert!(r.texts().contains(&"Using $GITHUB_TOKEN"), "{:?}", r.texts());
 
-    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"providers"},{"t":2.4,"type":"tap","key":"local"}]"#;
-    let r = run_client("settings-provider-key", "1440x900", Some("s1"), Some(script), "3.4");
+    let script = r#"[{"t":1.0,"type":"tap","key":"Settings"},{"t":1.8,"type":"tap","key":"providers"},{"t":2.3,"type":"tap","key":"provider-connect"},{"t":2.8,"type":"tap","key":"provider-pick-local"}]"#;
+    let r = run_client("settings-provider-key", "1440x900", Some("s1"), Some(script), "3.8");
     assert!(r.texts().contains(&"Or set $LOCAL_KEY"), "{:?}", r.texts());
     assert!(r.texts().contains(&"Keys start with sk-"), "{:?}", r.texts());
 }

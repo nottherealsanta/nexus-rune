@@ -48,7 +48,6 @@ icons! {
     PROVIDER_GOOGLE = "google",
     PROVIDER_GROQ = "groq",
     PROVIDER_NVIDIA = "nvidia",
-    PROVIDER_OLLAMA = "ollama",
     PROVIDER_OPENAI = "openai",
     PROVIDER_OPENCODE = "opencode",
     PROVIDER_OPENROUTER = "openrouter",
@@ -80,7 +79,6 @@ pub fn provider_mark(provider: &str) -> &'static Icon {
         "opencode" | "opencode-go" => &PROVIDER_OPENCODE,
         "groq" => &PROVIDER_GROQ,
         "nvidia" => &PROVIDER_NVIDIA,
-        "ollama" => &PROVIDER_OLLAMA,
         "openrouter" => &PROVIDER_OPENROUTER,
         "google" | "gemini" => &PROVIDER_GOOGLE,
         _ => &PLUG,
@@ -103,7 +101,6 @@ mod tests {
             ("opencode-go", &PROVIDER_OPENCODE),
             ("groq", &PROVIDER_GROQ),
             ("nvidia", &PROVIDER_NVIDIA),
-            ("ollama", &PROVIDER_OLLAMA),
             ("openrouter", &PROVIDER_OPENROUTER),
             ("google", &PROVIDER_GOOGLE),
         ] {
