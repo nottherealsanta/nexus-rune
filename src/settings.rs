@@ -1356,7 +1356,6 @@ fn info(s: &State, id: &str) -> String {
             other => other.to_string(),
         }).unwrap_or_default(),
         "manager.duplex_url" => config_path(id).and_then(|p| config_value(s, p)).and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(DEFAULT_DUPLEX_URL).to_owned(),
-        "manager.privacy" => "See the note.".into(),
         _ => String::new(),
     }
 }
@@ -1552,6 +1551,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
             if let Some(note) = status.note { c = c.child(text(note).font(META).color(t.muted).wrap()); }
             c
         }
+        ("manager.privacy", _) => el(),
         (_, "info" | "text") => {
             let value = info(s, id);
             if value.eq_ignore_ascii_case("reading…") { loading_status(s, t) }
@@ -1731,6 +1731,7 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     .child(text("Start Core to see providers and connect accounts.").font(META).color(t.muted).wrap())));
             }
             let source = if s.catalog_source.is_empty() { "models.dev".to_owned() } else { s.catalog_source.clone() };
+            let source = if source.starts_with("cache") { display_option(&source) } else { source };
             let mut group = self::group(t).key("providers-connected-card");
             let providers = providers_in(s, true);
             let mut first = true;
@@ -1877,7 +1878,7 @@ fn wide_control(id: &str) -> bool {
     matches!(id,
         "tools.defaults" | "keybindings.list" | "tools.search_status" | "tools.pwa_status"
         | "browser.chromium" | "browser.status" | "dictation.stt_model" | "dictation.tts_model"
-        | "about.versions" | "about.daemon" | "manager.privacy")
+        | "about.versions" | "about.daemon")
 }
 
 fn settings_row(key: &str, title: String, note: Option<String>, right: El, wide: bool, t: &Tokens) -> El {
@@ -2046,18 +2047,23 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
             };
             let mut card = group(t);
             let mut first = true;
+            let mut last_group: Option<String> = None;
             for r in &rows {
                 let id = r["id"].as_str().unwrap_or_default();
-                if let Some(heading) = r["group"].as_str() {
+                let heading = r["group"].as_str();
+                if heading != last_group.as_deref() {
                     if !first {
                         pane = pane.child(card);
                         card = group(t).key(format!("settings-group-{id}"));
                         first = true;
                     }
-                    pane = pane.child(section_head(heading, None, t).pt(24.0));
+                    if let Some(heading) = heading {
+                        pane = pane.child(section_head(heading, None, t).pt(24.0));
+                    }
+                    last_group = heading.map(str::to_owned);
                 }
                 let ok = wired(id);
-                let note = r["note"].as_str().map(|n| if ok { n.to_owned() } else { format!("{n}\nNot editable in the Rune client yet.") });
+                let note = r["note"].as_str().map(str::to_owned);
                 let right = control(s, r, k, t, Some(&mut *popups));
                 let right = if ok { right } else { col().gap(3.0).opacity(0.6).child(right)
                     .child(text("Not editable in the Rune client yet.").font(META).color(t.faint)) };
