@@ -134,10 +134,11 @@ impl std::fmt::Debug for MicGuard {
 /// Acquire microphone ownership. The device must not be opened unless this
 /// returns a guard; hold it for the whole capture lifetime.
 ///
-/// The three exclusive owners fail immediately while any other owner holds the
-/// mic. Acquiring one of them while `Wake` holds it first asks the wake holder
-/// to stop and waits up to [`WAKE_RELEASE_TIMEOUT`] for its guard to drop.
-/// `Wake` fails whenever any owner (including another `Wake`) holds the mic.
+/// The three exclusive owners fail immediately while another exclusive owner
+/// holds the mic, except `Dictation`, which waits up to [`WAKE_RELEASE_TIMEOUT`]
+/// for an ending `ManagerLive` call to drop its guard. Acquiring one of them
+/// while `Wake` holds it first asks the wake holder to stop and waits the same
+/// timeout for its guard to drop. `Wake` fails whenever any owner holds the mic.
 pub fn acquire(owner: MicOwner) -> Result<MicGuard, String> {
     if owner == MicOwner::Wake { return acquire_wake(); }
     acquire_exclusive(owner)
@@ -159,6 +160,7 @@ fn acquire_exclusive(owner: MicOwner) -> Result<MicGuard, String> {
                 held.stop_requested = true;
                 held.stop.take()
             }
+            Some(MicOwner::ManagerLive) if owner == MicOwner::Dictation => None,
             Some(held_owner) => return Err(in_use(held_owner)),
         }
     };
@@ -168,9 +170,11 @@ fn acquire_exclusive(owner: MicOwner) -> Result<MicGuard, String> {
     loop {
         match state.held.as_ref().map(|held| held.owner) {
             None => return Ok(install(&mut state, owner)),
-            Some(MicOwner::Wake) => {
+            Some(held_owner @ (MicOwner::Wake | MicOwner::ManagerLive))
+                if held_owner == MicOwner::Wake || owner == MicOwner::Dictation =>
+            {
                 let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() { return Err(in_use(MicOwner::Wake)); }
+                if remaining.is_zero() { return Err(in_use(held_owner)); }
                 let (guard, _) = MIC_FREED
                     .wait_timeout(state, remaining)
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -357,6 +361,20 @@ mod tests {
         assert_eq!(current_owner(), Some(MicOwner::Recorder));
         if let Some(handle) = worker.lock().unwrap().take() { handle.join().unwrap(); }
         drop(guard);
+    }
+
+    #[test]
+    fn dictation_waits_for_an_ending_manager_live_call_to_release() {
+        let _lock = test_lock();
+        let guard = acquire(MicOwner::ManagerLive).unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            drop(guard);
+        });
+        let dict = acquire(MicOwner::Dictation).unwrap();
+        assert_eq!(dict.owner(), MicOwner::Dictation);
+        holder.join().unwrap();
+        drop(dict);
     }
 
     #[test]
