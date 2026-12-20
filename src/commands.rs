@@ -1,6 +1,6 @@
 //! Commands from `nexus-interface `manifest.toml`` (the one source of truth the TUI shares): titles, `nsh` keys
 //! (the GUI clients' column), `when` availability and the palette. `run` implements the ids Rune has;
-//! the rest show in the palette as unavailable with a reason, never hidden.
+//! commands this client cannot run never reach the palette or slash completion.
 
 use std::sync::OnceLock;
 
@@ -286,6 +286,12 @@ const IMPLEMENTED: &[&str] = &[
 ];
 
 pub fn implemented(id: &str) -> bool { IMPLEMENTED.contains(&id) }
+
+/// A command that cannot run in this client at all (manifest status or not
+/// implemented), as opposed to one only unavailable in the current state.
+pub fn not_available(c: &Cmd) -> bool {
+    matches!(c.status.as_deref(), Some("blocked_core" | "deferred")) || !implemented(&c.id)
+}
 
 /// The text a `copy.*` command takes from the focused timeline row (empty when nothing matches).
 pub fn copy_for(focus: &crate::timeline_menu::Focus, id: &str) -> String {
@@ -958,7 +964,7 @@ pub fn open_palette(s: &mut State, tx: &mut Tx) {
 
 fn palette_rows(s: &State) -> Vec<(&'static Cmd, Result<(), String>)> {
     let q = s.palette.as_ref().map(|p| p.query.text.trim().to_owned()).unwrap_or_default();
-    let mut rows: Vec<_> = all().iter().filter(|c| c.placement.iter().any(|p| p == "palette") && fuzzy(&q, &c.title))
+    let mut rows: Vec<_> = all().iter().filter(|c| c.placement.iter().any(|p| p == "palette") && fuzzy(&q, &c.title) && !not_available(c))
         .map(|c| (c, availability(s, c))).collect();
     // Runnable commands first, each group in manifest order.
     rows.sort_by_key(|(_, a)| a.is_err());
@@ -1318,6 +1324,16 @@ mod tests {
         for id in IMPLEMENTED { assert!(by_id(id).is_some(), "{id} is not in the manifest"); }
         assert_eq!(key_label("cmd+shift+k"), "⌘⇧K");
         assert_eq!(ui_text("git.summary.one", &[("files", "1".into()), ("added", "2".into()), ("removed", "3".into())]), "1 file changed · +2 −3");
+    }
+
+    #[test]
+    fn palette_hides_commands_this_client_cannot_run() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let s = State::new(app.handle());
+        let rows = palette_rows(&s);
+        assert!(rows.iter().all(|(c, _)| !not_available(c)));
+        assert!(!rows.iter().any(|(c, _)| c.id == "session.worktree.integrate"));
+        assert!(rows.iter().any(|(c, _)| c.id == "session.btw"));
     }
 
     #[test]
