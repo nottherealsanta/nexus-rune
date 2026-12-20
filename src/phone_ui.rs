@@ -900,7 +900,13 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     let hint = if ses.is_none() { "Message to start a new session" } else if asking { "Or tell it what to do instead…" }
         else if question_action { "Add more details here" } else if busy { "Steer or queue…" } else { "Message" };
     // Return inserts a newline: no key handler sends, only the Send button.
-    let hint = if empty && crate::compose::dictation_listening(s) { "" } else { hint };
+    let field = crate::compose::dictation_field(s, t);
+    let dictation_status = crate::compose::dictation_status(s, t);
+    // The phone draws no toast stack, so a microphone error stays inline in the composer until the next press.
+    let mic_error = s.voice.error.as_ref().filter(|_| s.voice.dictation == crate::voice::DictationPhase::Idle && !crate::compose::dictation_listening(s))
+        .map(|e| text(e.clone()).font(s_note()).color(t.warning).key("dictation-error").wrap().w_full());
+    let status = dictation_status.or(mic_error);
+    let hint = if empty && (crate::compose::dictation_listening(s) || field.is_some() || status.is_some()) { "" } else { hint };
     let display_draft = crate::compose::dictation_display(s);
     let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 6).stick_bottom(true).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)
@@ -924,7 +930,8 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     let short_effort = phone::effort_short(&effort);
     let chip_w = |label: &str| text_width_guess(label, 15.0) + 21.0;
     let send_w = if question_action { text_width_guess(crate::ask::composer_action(s), 15.0) + 24.0 } else { 32.0 };
-    let room = (w - send_w - 76.0).max(0.0);
+    // The mic sits beside Send and keeps its 44 pt target, so the chips give it room too.
+    let room = (w - send_w - 76.0 - TARGET - 4.0).max(0.0);
     // Full labels first; the model name truncates before either label gives up its full form.
     let min_model = 90.0;
     let (agent_name, effort_name) = if chip_w(&full_agent) + chip_w(&full_effort) + min_model <= room {
@@ -976,14 +983,25 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
         // A long press while the agent works offers Queue / Interrupt and send.
         if busy && can { b.on_secondary_press(|s: &mut State, _, _| s.phone.send_choice = true) } else { b }
     };
+    // Dictation: press to record, press again to stop and insert the transcript. The same begin/stop
+    // path and states as the desktop composer; the live preview draws in the draft itself.
+    let recording = s.voice.recording.is_some() || crate::compose::dictation_listening(s);
+    let (mic_label, mic_color) = if recording { ("Stop dictation and insert", t.accent) } else { ("Dictate into composer", t.secondary) };
+    let mic = el().key("mic").size(TARGET, TARGET).center().role("button").label(mic_label)
+        .child(el().size(32.0, 32.0).radius(8.0).center()
+            .fill(if recording { t.selection } else { rune::Color::TRANSPARENT })
+            .child(glyph(&ic::MIC, 17.0, mic_color)))
+        .on_press_tx(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); });
     let mut controls = row().w_full().gap(4.0).center_y().child(agent_pill).child(model_pill).child(effort_pill);
     if let Some(meter) = meter { controls = controls.child(meter); }
-    let controls = controls.child(el().grow(1.0)).child(send);
+    let controls = controls.child(el().grow(1.0)).child(mic).child(send);
     // The draft sits as far from the card's top edge as the chips' text sits from its bottom edge.
     let mut card = col().w_full().px(crate::compose::composer_text_inset(true)).pt(16.0).pb(6.0).corners(crate::compose::composer_corners(s)).fill(t.card).border(1.0, t.border);
-    if let Some(field) = crate::compose::dictation_field(s, t) { card = card.child(field); }
     if let Some(a) = crate::compose::attachments(s, t) { card = card.child(a.key("attachments")); }
-    card.child(area).child(el().h(4.0)).child(controls)
+    let mut text_slot = col().w_full().child(area);
+    if let Some(field) = field { text_slot = text_slot.child(field); }
+    if let Some(status) = status { text_slot = text_slot.child(status); }
+    card.child(text_slot).child(el().h(4.0)).child(controls)
 }
 
 // ------------------------------------------------------------------------------------------------ Files

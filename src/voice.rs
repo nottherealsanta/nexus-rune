@@ -70,6 +70,8 @@ pub struct Voice {
     capture_seq: u64,
     /// Transcribing the last recording.
     pub busy: bool,
+    /// The last microphone/dictation start error, shown inline by the phone composer (which draws no toasts).
+    pub error: Option<String>,
     pub option_key: Option<bool>,
     pub option_gesture: crate::option_gesture::Gesture,
     pub notification_sounds: Option<bool>,
@@ -159,6 +161,7 @@ pub fn begin_dictation(s: &mut crate::app::State) {
         return;
     }
     s.voice.dictation = DictationPhase::Checking;
+    s.voice.error = None;
     s.model.bump();
     net::send(&s.handle, "GET", "/api/voice", None, |s: &mut crate::app::State, r, _| {
         if s.voice.dictation != DictationPhase::Checking { return; }
@@ -198,7 +201,11 @@ fn start_microphone(s: &mut crate::app::State) {
             s.voice.dictation = DictationPhase::Idle;
         }
         Ok(None) => {}
-        Err(e) => { s.voice.dictation = DictationPhase::Idle; s.notice = Some(format!("Microphone: {e}")); }
+        Err(e) => {
+            s.voice.dictation = DictationPhase::Idle;
+            s.voice.error = Some(format!("Microphone: {e}"));
+            s.notice = Some(format!("Microphone: {e}"));
+        }
     }
     s.model.bump();
 }
@@ -981,6 +988,7 @@ fn capture_failed(s: &mut crate::app::State, ticket: CaptureTicket, error: Strin
     if !s.voice.accepts(ticket) { return; }
     s.voice.capture_pending = None;
     s.voice.dictation = DictationPhase::Idle;
+    s.voice.error = Some(format!("Microphone: {error}"));
     s.notice = Some(format!("Microphone: {error}"));
 }
 

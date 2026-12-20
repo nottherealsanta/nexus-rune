@@ -2271,6 +2271,7 @@ fn phone_body(path: &str, d: &Deleted) -> Option<String> {
         "/api/project/p1/files" => r#"{"entries":[{"name":"src","kind":"directory"},{"name":"README.md","kind":"file"}]}"#.into(),
         "/api/session/s3/open" => r#"{"session":{"id":"s3","project_id":"p1","title":"Needs approval","agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":2.0,"updated":60.0,"last_user_message_at":55.0,"archived":false},"messages":[],"messages_more":false,"turns":[],"starting":null}"#.into(),
         "/api/manager" => r#"{"enabled":true,"consent":{"required":false,"accepted_at":1.0},"call":null}"#.into(),
+        "/api/voice" => r#"{"stt":{"state":"ready","repo":"stt-model","size":1000},"tts":{"state":"ready","repo":"tts-model","size":1000}}"#.into(),
         "/api/session/s3/context" | "/api/session/s1/context" => r#"{"used":0,"window":0}"#.into(),
         "/api/session/s1/input" | "/api/session/s3/input" => r#"{"inputs":[],"held":false}"#.into(),
         "/api/session/s1/seen" | "/api/session/s3/seen" => String::new(),
@@ -2604,14 +2605,15 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
         };
         cmd.env("NEXUS_RUNE_LIVE_MOCK", mock);
     }
-    if name.starts_with("keys-dictation") { cmd.env("NEXUS_RUNE_DICTATION_TEST", "1"); }
+    if name.starts_with("keys-dictation") || name.starts_with("phone-keys-dictation") { cmd.env("NEXUS_RUNE_DICTATION_TEST", "1"); }
     if name.starts_with("alerts-toasts") || name.starts_with("alerts-detail") { cmd.env("NEXUS_RUNE_TOASTS_TEST", "1"); }
     if name.starts_with("alerts-continue-hang") || name.starts_with("alerts-prompt-hang") { cmd.env("NEXUS_RUNE_PENDING_SLOW_MS", "500"); }
-    if name.starts_with("dictation-fx-listening") { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "listening"); }
+    if name.starts_with("dictation-fx-listening") || name.starts_with("phone-dictation-fx-listening") { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "listening"); }
+    if name == "phone-dictation-requesting" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "requesting"); }
     if name.ends_with("-light") { cmd.args(["--theme", "light"]); }
     if name.ends_with("-dark") { cmd.args(["--theme", "dark"]); }
     if name == "dictation-fx-silence" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "listening").args(["--theme", "light"]); }
-    if name == "dictation-fx-text" || name == "dictation-fx-text-send" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "text").args(["--theme", "light"]); }
+    if name == "dictation-fx-text" || name == "dictation-fx-text-send" || name == "phone-dictation-fx-text" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "text").args(["--theme", "light"]); }
     if name.contains("images-one") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "1"); }
     else if name.contains("images") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
     if name == "focus-images-left" { cmd.env("NEXUS_RUNE_IMAGES_EMPTY_DRAFT_TEST", "1"); }
@@ -3141,6 +3143,38 @@ fn phone_design_snapshots_cover_sessions_conversation_and_picker() {
             assert!(r.keyed("tabs"), "{name}: missing the tab bar");
         }
     }
+}
+
+#[test]
+fn phone_composer_has_a_mic_and_dictation_states() {
+    let base = run_client("phone-mic-idle", "390x844", Some("s1"), None, "2");
+    let mic = el_with_key(&base, "mic").expect("phone composer mic");
+    assert_eq!(mic.get("label").and_then(serde_json::Value::as_str), Some("Dictate into composer"), "idle mic label: {mic:?}");
+    assert!(el_with_key(&base, "send").is_some(), "the phone composer keeps its send control");
+
+    // Pressing the mic runs the shared dictation command (the test seam fails the device cleanly).
+    let tap = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":2.0,"type":"tap","key":"mic"}]"#;
+    let tap_mic = run_client("phone-keys-dictation", "390x844", Some("s1"), Some(tap), "3.5");
+    assert!(tap_mic.texts().iter().any(|t| t.contains("test microphone unavailable")), "phone mic press: {:?}", tap_mic.texts());
+    assert!(tap_mic.log.iter().any(|l| l.starts_with("GET /api/voice")), "the phone mic press did not run voice.dictate");
+
+    // Listening shows the same field, placeholder suppression and stop affordance as desktop.
+    let listening = run_client("phone-dictation-fx-listening", "390x844", Some("s1"), None, "2");
+    assert!(listening.keyed("dictation-field"), "phone listening field missing");
+    assert!(listening.texts().iter().any(|t| t.contains("Listening…")), "phone listening text: {:?}", listening.texts());
+    assert_eq!(el_with_key(&listening, "mic").and_then(|e| e.get("label")).and_then(serde_json::Value::as_str),
+        Some("Stop dictation and insert"), "listening mic label");
+    assert!(!listening.texts().iter().any(|t| *t == "Message"), "phone placeholder overlaps the listening field");
+
+    // The live transcript replaces the field in the draft and can be sent.
+    let text = run_client("phone-dictation-fx-text", "390x844", Some("s1"), None, "3");
+    assert!(!text.keyed("dictation-field"), "field stays after live text");
+    assert!(text.texts().iter().any(|t| t.contains("hello from dictation")), "phone transcript: {:?}", text.texts());
+
+    // The permission-request state shows its status line like desktop.
+    let requesting = run_client("phone-dictation-requesting", "390x844", Some("s1"), None, "2");
+    assert!(requesting.keyed("dictation-requesting") || requesting.texts().iter().any(|t| t.contains("Requesting microphone access…")),
+        "phone requesting status: {:?}", requesting.texts());
 }
 
 #[test]
