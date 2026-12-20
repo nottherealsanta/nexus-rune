@@ -83,7 +83,7 @@ pub enum Row<'a> {
     Divider { key: String, text: String },
     Text { key: String, text: &'a str, live: bool },
     Thought(Thought<'a>),
-    Activity { key: String, items: Vec<Item<'a>>, running: bool, waiting: bool, live: bool, summary: String, diff: Option<(usize, usize)>, denied: usize },
+    Activity { key: String, items: Vec<Item<'a>>, running: bool, waiting: bool, live: bool, summary: String, diff: Option<(usize, usize)>, denied: usize, failed: usize },
     /// A sub agent the turn started or messaged (`session`, `message_session`).
     Child { key: String, child: Option<String>, agent: String, title: String, state: ChildState, background: bool, stale: bool, provider: Option<String>, meta: String, outcome: String },
     /// A continued session's first user message: the handoff summary it starts from.
@@ -624,7 +624,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
                                 key: format!("tool:{id}"), id, name, args: arguments, state,
                                 output: res.map(|r| r.0), diff: res.and_then(|r| r.2), media: res.map_or(&[], |r| r.3),
                                 sidechain: res.and_then(|r| r.4), duration, fork_id, live: false,
-                            })], running: false, waiting: false, live: false, summary: String::new(), diff: None, denied: 0 });
+                            })], running: false, waiting: false, live: false, summary: String::new(), diff: None, denied: 0, failed: 0 });
                         }
                         _ => {}
                     }
@@ -669,7 +669,7 @@ pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String
             flat.push(Row::Activity { key: format!("tool:{id}"), items: vec![Item::Tool(ToolItem {
                 key: format!("tool:{id}"), id, name, args, state, output: None, diff: None, media: &[],
                 sidechain: None, duration: None, fork_id: None, live: true,
-            })], running: true, waiting: state == ToolState::Waiting, live: true, summary: String::new(), diff: None, denied: 0 });
+            })], running: true, waiting: state == ToolState::Waiting, live: true, summary: String::new(), diff: None, denied: 0, failed: 0 });
         }
     }
     if let Some((k, m)) = &v.live_error {
@@ -846,6 +846,7 @@ fn group(flat: Vec<Row<'_>>, busy: bool) -> Vec<Row<'_>> {
         let summary = if running { "Working".to_owned() } else { activity_summary(items) };
         let live = items.iter().any(Item::live);
         let denied = items.iter().filter(|i| matches!(i, Item::Tool(t) if t.state == ToolState::Denied)).count();
+        let failed = items.iter().filter(|i| matches!(i, Item::Tool(t) if t.state == ToolState::Error)).count();
         let mut has_diff = false;
         let (mut add, mut del) = (0usize, 0usize);
         for item in items.iter() {
@@ -869,6 +870,7 @@ fn group(flat: Vec<Row<'_>>, busy: bool) -> Vec<Row<'_>> {
             summary,
             diff,
             denied,
+            failed,
         });
     }
     for row in flat {
@@ -1479,7 +1481,8 @@ mod timeline_parity_tests {
                     {"type": "tool_call", "id": "c_edit", "name": "edit", "arguments": "{\"path\":\"a.rs\",\"old_string\":\"a\",\"new_string\":\"b\\nc\"}"},
                     {"type": "tool_call", "id": "c_bash", "name": "bash", "arguments": "{\"command\":\"sleep 2\"}"},
                     {"type": "tool_call", "id": "c_fork", "name": "fork", "arguments": "{\"prompt\":\"check\"}"},
-                    {"type": "tool_call", "id": "c_side", "name": "Agent", "arguments": "{}"}
+                    {"type": "tool_call", "id": "c_side", "name": "Agent", "arguments": "{}"},
+                    {"type": "tool_call", "id": "c_fail", "name": "read", "arguments": "{\"path\":\"missing.txt\"}"}
                 ]},
                 {"id": "t1", "seq": 3, "role": "tool", "created": 5.0, "parts": [
                     {"type": "tool_result", "call_id": "c_deny", "output": "the user declined this tool call", "is_error": true},
@@ -1487,7 +1490,8 @@ mod timeline_parity_tests {
                     {"type": "tool_result", "call_id": "c_bash", "output": "ok", "is_error": false},
                     {"type": "tool_result", "call_id": "c_fork", "output": "done", "is_error": false},
                     {"type": "tool_result", "call_id": "c_side", "output": "done", "is_error": false,
-                     "raw": {"sidechain": {"agent_type": "Explore", "finished": true, "entries": [{"kind": "tool", "name": "Read", "input": "a.rs"}]}}}
+                     "raw": {"sidechain": {"agent_type": "Explore", "finished": true, "entries": [{"kind": "tool", "name": "Read", "input": "a.rs"}]}}},
+                    {"type": "tool_result", "call_id": "c_fail", "output": "missing.txt: no such file", "is_error": true}
                 ]}
             ],
             "turns": [{"id": "t1", "status": "running", "started": 1.0, "start_seq": 1, "requests": [], "tools": [
@@ -1496,9 +1500,10 @@ mod timeline_parity_tests {
         }));
         let v = m.view.as_ref().unwrap();
         let rows = build(&m, v, &|r| r.to_owned(), &HashSet::new(), "24h");
-        let Row::Activity { items, waiting, diff, denied, .. } = &rows[1] else { panic!("{rows:?}") };
+        let Row::Activity { items, waiting, diff, denied, failed, .. } = &rows[1] else { panic!("{rows:?}") };
         assert!(*waiting);
         assert_eq!(*denied, 1);
+        assert_eq!(*failed, 1);
         assert_eq!(*diff, Some((2, 1)));
         let Item::Tool(t_wait) = &items[0] else { panic!() };
         assert_eq!(t_wait.state, ToolState::Waiting);
@@ -1510,5 +1515,7 @@ mod timeline_parity_tests {
         assert_eq!(t_fork.fork_id.as_deref(), Some("f1"));
         let Item::Tool(t_side) = &items[5] else { panic!() };
         assert!(t_side.sidechain.is_some());
+        let Item::Tool(t_fail) = &items[6] else { panic!() };
+        assert_eq!(t_fail.state, ToolState::Error);
     }
 }

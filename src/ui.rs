@@ -2073,7 +2073,7 @@ fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens,
                 .child(assistant_markdown(s, key, body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
         }
         Row::Thought(th) => col().w_full().px(16.0).py(4.0).child(thought_row(s, th, t)),
-        Row::Activity { key, items, running, waiting, summary, diff, denied, .. } => activity(s, key, items, *running, *waiting, summary, *diff, *denied, window_w, k, t),
+        Row::Activity { key, items, running, waiting, summary, diff, denied, failed, .. } => activity(s, key, items, *running, *waiting, summary, *diff, *denied, *failed, window_w, k, t),
         Row::Child { key, child, agent, title, state, background, stale, provider, meta, outcome } => {
             // TUI/NSH two-line child card:
             // line 1: glyph (18px) + agent (capitalised, agent colour) + title (secondary) + optional Background pill
@@ -2329,7 +2329,7 @@ fn thought_row(s: &State, th: &Thought, t: &Tokens) -> El {
     c
 }
 
-fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, summary: &str, diff: Option<(usize, usize)>, denied: usize, window_w: f32, k: &Kit, t: &Tokens) -> El {
+fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, summary: &str, diff: Option<(usize, usize)>, denied: usize, failed: usize, window_w: f32, k: &Kit, t: &Tokens) -> El {
     // NSH's default: waiting stays open; open while running (unless detail is low), always at high detail.
     let open = waiting || s.is_open(key, s.detail == "high" || (running && s.detail != "low"));
     let k2 = key.to_owned();
@@ -2350,6 +2350,9 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
     }
     if denied > 0 {
         head = head.child(text(format!(" · {denied} denied")).font(META).color(t.muted));
+    }
+    if failed > 0 {
+        head = head.child(text(format!(" · ✕ {failed} failed")).font(META).color(t.error));
     }
     let head = head.on_press(move |s: &mut State| s.toggle(&k2));
     let shape = s.groups.observe(key, open, items.len(), animate);
@@ -2376,6 +2379,20 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
             // The clipped box carries the eased height; the list keeps its natural size inside it.
             crate::group_motion::Shape::Height(h) => c.child(col().key("members-box").w_full().h(h.max(0.0)).clip_soft(0.0).child(list)),
         };
+    }
+    if failed > 0 && !open && shape == crate::group_motion::Shape::Rest {
+        let mut list = col().key("failed-members").w_full().ml(7.0).pl(14.0).mt(2.0)
+            .border_sides([0.0, 0.0, 0.0, 1.0], t.border.alpha(0.5));
+        for item in items {
+            if matches!(item, Item::Tool(tool) if tool.state == ToolState::Error) {
+                let el = match item {
+                    Item::Tool(tool) => tool_row(s, tool, window_w, k, t),
+                    Item::Thought(_) => unreachable!(),
+                };
+                list = list.child(el.key(item.key().to_owned()));
+            }
+        }
+        c = c.child(list);
     }
     c
 }
@@ -3454,8 +3471,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
             .map(|used| (used, s.draft_ctx.answer.as_ref().and_then(|a| a.get("window").and_then(Value::as_u64)).unwrap_or(0), false)),
     };
     if let Some((used, window, exact)) = usage {
-        let pct = if window > 0 { format!(" · {}%", (100.0 * used as f64 / window as f64).round()) } else { String::new() };
-        let label = format!("{}{}{pct}", if exact { "" } else { "~" }, fmt::count(used));
+        let label = crate::composer_usage::meter_label(used, window, exact);
         // The digits sit high inside their line box; lower the ink by one point, not the hit target.
         let mut meter = el().key("composer-meter").px(2.0).pt(2.0).h(28.0).center_y().role("button").label(label.clone())
             .child(text(label).font(META).color(t.faint).key("usage"));
@@ -3983,7 +3999,7 @@ mod tests {
             })).collect();
             let t = crate::theme::tokens(false);
             let k = crate::theme::kit(false);
-            let g = activity(s, "group", &items, done < total, false, "Working", None, 0, 900.0, k, &t);
+            let g = activity(s, "group", &items, done < total, false, "Working", None, 0, 0, 900.0, k, &t);
             let content = col().key("content").w_full().px(32.0)
                 .child(el().key("above").w_full().h(300.0))
                 .child(g.key("group-root"));
