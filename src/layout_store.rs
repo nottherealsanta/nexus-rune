@@ -59,6 +59,81 @@ fn write(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The remembered widths of the desktop sidebars: global on this device, not per project or synced.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SidebarWidths {
+    pub left: f32,
+    pub right: f32,
+}
+
+impl Default for SidebarWidths {
+    fn default() -> Self {
+        SidebarWidths { left: crate::ui::DEFAULT_LEFT_W, right: crate::ui::DEFAULT_RIGHT_W }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    static TEST_SIDEBARS_PATH: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Points this test thread's sidebar-width store at `path` (unit tests keep it out of the real home).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub fn set_test_sidebars_path(path: Option<std::path::PathBuf>) {
+    TEST_SIDEBARS_PATH.with(|slot| *slot.borrow_mut() = path);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn sidebars_path() -> Option<std::path::PathBuf> { TEST_SIDEBARS_PATH.with(|slot| slot.borrow().clone()) }
+
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
+fn sidebars_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("NEXUS10_HOME").map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".nexus")))
+        .map(|h| h.join("rune-sidebars.json"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sidebars_read() -> Option<String> { std::fs::read_to_string(sidebars_path()?).ok() }
+#[cfg(not(target_arch = "wasm32"))]
+fn sidebars_write(value: &str) -> Result<(), String> {
+    let path = sidebars_path().ok_or("NEXUS10_HOME and HOME are not set")?;
+    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+    std::fs::write(path, value).map_err(|e| e.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sidebars_read() -> Option<String> { storage("getItem", &["nexus.rune.sidebars".into()])?.as_string() }
+#[cfg(target_arch = "wasm32")]
+fn sidebars_write(value: &str) -> Result<(), String> {
+    storage("setItem", &["nexus.rune.sidebars".into(), value.into()]).ok_or_else(|| "Browser storage is unavailable".to_owned())?;
+    Ok(())
+}
+
+fn sanitize_width(value: f32, min: f32, max: f32, default: f32) -> f32 {
+    if value.is_finite() { value.clamp(min, max) } else { default }
+}
+
+/// Loads the remembered sidebar widths, falling back to the defaults when missing or unreadable.
+pub fn load_sidebars() -> SidebarWidths {
+    let defaults = SidebarWidths::default();
+    let raw = sidebars_read().and_then(|v| serde_json::from_str::<SidebarWidths>(&v).ok());
+    match raw {
+        Some(w) => SidebarWidths {
+            left: sanitize_width(w.left, crate::ui::LEFT_MIN_W, crate::ui::LEFT_MAX_W, defaults.left),
+            right: sanitize_width(w.right, crate::ui::RIGHT_MIN_W, crate::ui::RIGHT_MAX_W, defaults.right),
+        },
+        None => defaults,
+    }
+}
+
+/// Saves the sidebar widths to this device's local UI state.
+pub fn save_sidebars(s: &State) {
+    if s.is_phone() { return; }
+    let widths = SidebarWidths { left: s.left_w, right: s.right_w };
+    if let Ok(text) = serde_json::to_string(&widths) { let _ = sidebars_write(&text); }
+}
+
 fn entries() -> HashMap<String, String> {
     read().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }

@@ -3926,6 +3926,50 @@ fn layout_survives_restart_and_drops_a_missing_file() {
 }
 
 #[test]
+fn sidebar_widths_survive_a_restart_and_reopening_the_right_sidebar() {
+    let dir = std::env::temp_dir().join(format!("nexus-rune-sidebars-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (url, _) = fake_core(body);
+    let run = |name: &str, script: &str, at: &str| {
+        let tree = dir.join(format!("{name}.json"));
+        let script_path = dir.join(format!("{name}-script.json"));
+        std::fs::write(&script_path, script).unwrap();
+        let snap = dir.join(format!("{name}.png"));
+        let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
+            .args(["--realtime", "--at", at, "--size", "1440x900", "--tree"]).arg(&tree)
+            .arg("--snap").arg(&snap)
+            .arg("--script").arg(&script_path)
+            .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1")
+            .output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&tree).unwrap()).unwrap()
+    };
+    let width = |tree: &serde_json::Value, key: &str| {
+        tree["elements"].as_array().unwrap().iter()
+            .find(|e| e["key"] == key && e["rect"][3].as_f64().is_some_and(|h| h > 100.0))
+            .and_then(|e| e["rect"][2].as_f64()).unwrap_or_else(|| panic!("{key} missing: {tree}"))
+    };
+    let first = run("first", r#"[
+        {"t":1.5,"type":"drag","x":309,"y":200,"dx":60,"dy":0,"dur":0.4},
+        {"t":2.2,"type":"tap","key":"right"},
+        {"t":2.8,"type":"drag","x":1143,"y":200,"dx":-40,"dy":0,"dur":0.4}
+    ]"#, "4");
+    assert!((width(&first, "left") - 332.0).abs() < 0.5, "dragged left width: {first}");
+    assert!((width(&first, "right") - 340.0).abs() < 0.5, "dragged right width: {first}");
+    let stored = std::fs::read_to_string(dir.join("rune-sidebars.json")).unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!((stored["left"].as_f64(), stored["right"].as_f64()), (Some(332.0), Some(340.0)), "{stored}");
+
+    // Start the second run with the right sidebar closed, then reopen it to see its width restored.
+    let _ = std::fs::remove_file(dir.join("rune-prefs.json"));
+    let second = run("second", r#"[{"t":1.5,"type":"tap","key":"right"}]"#, "2.8");
+    assert!((width(&second, "left") - 332.0).abs() < 0.5, "left width restored on restart: {second}");
+    assert!((width(&second, "right") - 340.0).abs() < 0.5, "right width restored when reopened: {second}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn restored_terminals_attach_and_missing_terminals_are_removed() {
     use nexus_rune::layout::{Layout, Tab};
     let dir = std::env::temp_dir().join(format!("nexus-rune-layout-term-{}", std::process::id()));

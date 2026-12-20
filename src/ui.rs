@@ -45,9 +45,15 @@ fn sticky_opacity(key: &str) -> rune::Live<f32> {
     })
 }
 const RAIL_W: f32 = 40.0;
-const LEFT_W: f32 = 272.0;
 const STRIP_H: f32 = 32.0;
-const RIGHT_W: f32 = 300.0;
+pub const DEFAULT_LEFT_W: f32 = 272.0;
+pub const DEFAULT_RIGHT_W: f32 = 300.0;
+pub const LEFT_MIN_W: f32 = 200.0;
+pub const LEFT_MAX_W: f32 = 480.0;
+pub const RIGHT_MIN_W: f32 = 240.0;
+pub const RIGHT_MAX_W: f32 = 560.0;
+const SIDEBAR_HANDLE_HIT_W: f32 = 6.0;
+const SIDEBAR_HANDLE_STEP: f32 = 16.0;
 /// The narrowest the conversation column may get before the Inspector panel folds away (the 560 px at
 /// which the composer's provider joins its row); the remembered open state is not changed.
 pub const CONVERSATION_MIN_W: f32 = 560.0;
@@ -55,7 +61,101 @@ pub const CONVERSATION_MIN_W: f32 = 560.0;
 /// Whether the right sidebar is drawn at window width `w`: open, and, for the Inspector section, only
 /// while the conversation column keeps `CONVERSATION_MIN_W`.
 pub fn right_docked(s: &State, w: f32) -> bool {
-    s.right_open && (!s.right_inspector || w - RAIL_W - if s.left_open { LEFT_W } else { 0.0 } - RIGHT_W >= CONVERSATION_MIN_W)
+    s.right_open && (!s.right_inspector || w - RAIL_W - if s.left_open { s.left_w } else { 0.0 } - s.right_w >= CONVERSATION_MIN_W)
+}
+
+/// The drag limits for the left sidebar at window width `w`, keeping the conversation column at
+/// `CONVERSATION_MIN_W` when the window leaves room for the minimum width.
+fn left_width_bounds(s: &State, w: f32) -> (f32, f32) {
+    let right = if right_docked(s, w) { s.right_w } else { 0.0 };
+    let room = w - RAIL_W - right - CONVERSATION_MIN_W;
+    (LEFT_MIN_W, LEFT_MAX_W.min(room).max(LEFT_MIN_W))
+}
+
+/// The drag limits for the right sidebar at window width `w`, keeping the conversation column at
+/// `CONVERSATION_MIN_W` when the window leaves room for the minimum width.
+fn right_width_bounds(s: &State, w: f32) -> (f32, f32) {
+    let left = if s.left_open { s.left_w } else { 0.0 };
+    let room = w - RAIL_W - left - CONVERSATION_MIN_W;
+    (RIGHT_MIN_W, RIGHT_MAX_W.min(room).max(RIGHT_MIN_W))
+}
+
+pub fn clamp_left_w(s: &State, w: f32, width: f32) -> f32 {
+    let (lo, hi) = left_width_bounds(s, w);
+    if width.is_finite() { width.clamp(lo, hi) } else { DEFAULT_LEFT_W.clamp(lo, hi) }
+}
+
+pub fn clamp_right_w(s: &State, w: f32, width: f32) -> f32 {
+    let (lo, hi) = right_width_bounds(s, w);
+    if width.is_finite() { width.clamp(lo, hi) } else { DEFAULT_RIGHT_W.clamp(lo, hi) }
+}
+
+fn sidebar_drag(s: &mut State, d: &mut rune::Drag, window_w: f32, left: bool) {
+    match d.phase {
+        rune::Phase::Down => { d.data = if left { s.left_w } else { s.right_w }; }
+        rune::Phase::Move => {
+            let want = if left { d.data + d.dx } else { d.data - d.dx };
+            if left { s.left_w = clamp_left_w(s, window_w, want); }
+            else { s.right_w = clamp_right_w(s, window_w, want); }
+        }
+        rune::Phase::Up => {
+            if d.cancelled() {
+                if left { s.left_w = d.data; } else { s.right_w = d.data; }
+            } else {
+                crate::layout_store::save_sidebars(s);
+            }
+        }
+    }
+}
+
+fn sidebar_reset(s: &mut State, window_w: f32, left: bool) {
+    if left { s.left_w = clamp_left_w(s, window_w, DEFAULT_LEFT_W); }
+    else { s.right_w = clamp_right_w(s, window_w, DEFAULT_RIGHT_W); }
+    crate::layout_store::save_sidebars(s);
+}
+
+fn sidebar_step(s: &mut State, steps: i32, window_w: f32, left: bool) {
+    let delta = steps as f32 * SIDEBAR_HANDLE_STEP;
+    if left {
+        let next = clamp_left_w(s, window_w, s.left_w + delta);
+        if (next - s.left_w).abs() > f32::EPSILON { s.left_w = next; crate::layout_store::save_sidebars(s); }
+    } else {
+        let next = clamp_right_w(s, window_w, s.right_w - delta);
+        if (next - s.right_w).abs() > f32::EPSILON { s.right_w = next; crate::layout_store::save_sidebars(s); }
+    }
+}
+
+fn sidebar_handle(s: &State, t: &Tokens, window_w: f32, left: bool) -> El {
+    let width = if left { s.left_w } else { s.right_w };
+    let (lo, hi) = if left { left_width_bounds(s, window_w) } else { right_width_bounds(s, window_w) };
+    let (key, line_key, label) = if left {
+        ("sidebar-handle-left", "sidebar-line-left", "Resize left sidebar")
+    } else {
+        ("sidebar-handle-right", "sidebar-line-right", "Resize right sidebar")
+    };
+    let line = if left {
+        el().key(line_key).w(1.0).pin(None, Some(0.0), Some(0.0), Some(0.0))
+    } else {
+        el().key(line_key).w(1.0).pin(Some(0.0), Some(0.0), None, Some(0.0))
+    };
+    let line = line.fill(t.border_strong).group_fill(t.accent).group_press().press_fill(t.accent).a11y_hidden();
+    let hit_pin = if left {
+        (None, Some(0.0), Some(0.0), Some(0.0))
+    } else {
+        (Some(0.0), Some(0.0), None, Some(0.0))
+    };
+    el().key(key).w(SIDEBAR_HANDLE_HIT_W).pin(hit_pin.0, hit_pin.1, hit_pin.2, hit_pin.3)
+        .hit().cursor(rune::Cursor::ResizeColumn)
+        .role("separator").orientation(rune::Orientation::Vertical)
+        .label(label).help(format!("{label}. Drag to resize, double-click to reset, arrow keys step {SIDEBAR_HANDLE_STEP:.0} px."))
+        .range_value(f64::from(width), f64::from(lo), f64::from(hi))
+        .range_step(f64::from(SIDEBAR_HANDLE_STEP))
+        .focusable(true).tab_always(true)
+        .hover_group().press_group()
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, _: &mut Tx| sidebar_drag(s, d, window_w, left))
+        .on_double_press(move |s: &mut State| sidebar_reset(s, window_w, left))
+        .on_step(move |s: &mut State, steps: i32, _: &mut Tx| sidebar_step(s, steps, window_w, left))
+        .child(line)
 }
 pub const COLUMN: f32 = 946.0;
 
@@ -226,11 +326,11 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         crate::settings::page_view(s, k, t, (w, h), inset, &mut layer)
     } else {
         let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark, &mut layer).key("rail"));
-        if s.left_open { body = body.child(left_sidebar(s, k, t, dark).key("left")); }
+        if s.left_open { body = body.child(left_sidebar(s, k, t, dark, w).key("left")); }
         let docked = right_docked(s, w);
-        let centre_w = w - RAIL_W - if s.left_open { LEFT_W } else { 0.0 } - if docked { RIGHT_W } else { 0.0 };
+        let centre_w = w - RAIL_W - if s.left_open { s.left_w } else { 0.0 } - if docked { s.right_w } else { 0.0 };
         body = body.child(centre(s, k, t, dark, centre_w, h - TOP_H, w, &mut layer).key("centre"));
-        if docked { body = body.child(right_sidebar(s, t).key("right")); }
+        if docked { body = body.child(right_sidebar(s, t, w).key("right")); }
         col().w_full().h_full().fill(t.canvas)
             .child(top_bar(s, t, dark, inset, w).key("top"))
             .child(body)
@@ -429,7 +529,7 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
             icon_button(i, label, 32.0, s.left_tab == which, t).key(label.to_owned()).help(tip)
                 .on_press(move |s: &mut State, tx: &mut Tx| { app::show_left(s, which); tx.instant(); })
         };
-        left = left.w(LEFT_W + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).child(
+        left = left.w(s.left_w + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).child(
             row().gap(2.0).padding(2.0).radius(3.0).fill(t.raised)
                 .child(tab(LeftTab::Sessions, &ic::SESSIONS, "Sessions"))
                 .child(tab(LeftTab::Files, &ic::FILES, "Files"))
@@ -481,7 +581,7 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
         let active = crate::manager::call_active(s);
         let label = if active { "End Manager call".to_owned() } else { "Manager".to_owned() };
         // Narrow windows shrink the dot grid symmetrically so it never collides with the header groups.
-        let left_extent = if s.left_open { LEFT_W + RAIL_W + 8.0 } else { RAIL_W + 8.0 };
+        let left_extent = if s.left_open { s.left_w + RAIL_W + 8.0 } else { RAIL_W + 8.0 };
         let avail = (window_w - 2.0 * left_extent.max(96.0)).max(0.0);
         let cols = crate::manager_ui::fit_cols(avail);
         let dots_w = crate::manager_ui::cols_width(cols) + 8.0;
@@ -679,13 +779,15 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
 
 // --------------------------------------------------------------------------------- sessions sidebar
 
-fn left_sidebar(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
+fn left_sidebar(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
     let pane = match s.left_tab {
         LeftTab::Sessions => sessions_pane(s, k, t, dark),
         LeftTab::Files => crate::panes::files_pane(s, t),
         LeftTab::Git => crate::panes::git_pane(s, t),
     };
-    let mut side = col().w(LEFT_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border).child(pane.key(format!("{:?}", s.left_tab as u8)));
+    let mut side = col().w(s.left_w).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
+        .child(pane.key(format!("{:?}", s.left_tab as u8)))
+        .child(sidebar_handle(s, t, window_w, true));
     if s.project_rail_focused || s.session_list_focused { side = focus_edge(side, t); }
     side
 }
@@ -1218,8 +1320,8 @@ fn subagent_heading(s: &State, id: &str, t: &Tokens, window_w: f32) -> El {
     let effort = if ses.effort.is_empty() { "default".to_owned() } else { ses.effort.clone() };
     // The heading spans the centre minus the docked sidebars; about 7.8 points per cell at BASE.
     let available = window_w - RAIL_W
-        - if s.left_open { LEFT_W } else { 0.0 }
-        - if right_docked(s, window_w) { RIGHT_W } else { 0.0 }
+        - if s.left_open { s.left_w } else { 0.0 }
+        - if right_docked(s, window_w) { s.right_w } else { 0.0 }
         - 32.0;
     let cells = (available / 7.8).max(1.0) as usize;
     let meta = heading_meta(&[agent, model_ref, provider, effort], heading_meta_room(cells));
@@ -3642,7 +3744,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
 
 // ------------------------------------------------------------------------------- right sidebar
 
-fn right_sidebar(s: &State, t: &Tokens) -> El {
+fn right_sidebar(s: &State, t: &Tokens, window_w: f32) -> El {
     let mut tabs = row().w_full().gap(4.0).padding(4.0).radius(8.0).fill(t.panel);
     if let Some(sections) = crate::commands::manifest()["navigation"]["right_sidebar"]["section"].as_array() {
         for section in sections {
@@ -3659,12 +3761,13 @@ fn right_sidebar(s: &State, t: &Tokens) -> El {
         }
     }
     let content = if s.right_inspector { inspector_panel(s, t) } else if s.right_subagents { subagent_details(s, t) } else { crate::composer_usage::details(s, t) };
-    col().w(RIGHT_W).h_full().fill(t.sidebar).border_sides([0.0, 0.0, 0.0, 1.0], t.border)
+    col().w(s.right_w).h_full().fill(t.sidebar).border_sides([0.0, 0.0, 0.0, 1.0], t.border)
         .child(col().padding(12.0).child(tabs))
         .child(col().key(format!("details-scroll-{}-{}-{}", s.model.selected().unwrap_or("draft"), s.right_subagents, s.right_inspector))
             .w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
             .child(col().w_full().px(12.0).pb(12.0).child(content))
             .scroll_bar_styled(crate::theme::scroll_style(t)))
+        .child(sidebar_handle(s, t, window_w, false))
 }
 
 /// The docked Inspector section: the selected session's model, token and timing stats, the current or last
@@ -4649,6 +4752,178 @@ mod tests {
             .collect();
         assert_eq!(labels.len(), 4, "{labels:?}");
         assert!(labels.iter().all(|x| (x - labels[0]).abs() < 0.01), "labels start at {labels:?}");
+    }
+}
+
+#[cfg(test)]
+mod sidebar_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn store_file() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rune-sidebars-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("rune-sidebars.json")
+    }
+
+    struct SerialGuard { _lock: std::sync::MutexGuard<'static, ()> }
+    impl Drop for SerialGuard {
+        fn drop(&mut self) {
+            crate::layout_store::set_test_sidebars_path(None);
+            let _ = std::fs::remove_file(store_file());
+        }
+    }
+    fn lock() -> SerialGuard {
+        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let file = store_file();
+        let _ = std::fs::remove_file(&file);
+        crate::layout_store::set_test_sidebars_path(Some(file));
+        SerialGuard { _lock: guard }
+    }
+
+    fn state() -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1280.0, 800.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+            "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": "idle", "model": "x/m", "agent": "build"}],
+            "running": [], "approvals": [], "questions": []
+        }));
+        state.model.select(Some("s".into()));
+        state.model.apply_history("s", &json!({"messages": [], "turns": []}));
+        state.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+        state.layout.focused_mut().active = Some(0);
+        state.conn = Conn::Live;
+        state.left_open = true;
+        state.right_open = true;
+        state.right_inspector = false;
+        state.left_w = DEFAULT_LEFT_W;
+        state.right_w = DEFAULT_RIGHT_W;
+        state
+    }
+
+    fn runtime(width: f32) -> rune::Runtime<State> {
+        let mut rt = rune::Runtime::new(state(), view, (width, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.1);
+        rt
+    }
+
+    fn rect(rt: &rune::Runtime<State>, key: &str) -> [f32; 4] {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} missing")).rect
+    }
+
+    fn drag_handle(rt: &mut rune::Runtime<State>, key: &str, dx: f32) {
+        let r = rect(rt, key);
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + 200.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(1.0);
+        rt.pointer_move(x + dx, y);
+        rt.frame(1.0 + 1.0 / 60.0);
+        rt.pointer_up(x + dx, y);
+        rt.frame(1.1);
+        rt.frame(0.1);
+    }
+
+    #[test]
+    fn drag_resizes_sidebars_within_limits_and_keeps_the_conversation_minimum() {
+        let _guard = lock();
+        let mut rt = runtime(1280.0);
+        drag_handle(&mut rt, "sidebar-handle-left", 60.0);
+        assert!((rt.state.left_w - 332.0).abs() < 0.01, "left followed the drag: {}", rt.state.left_w);
+        drag_handle(&mut rt, "sidebar-handle-left", 1000.0);
+        assert!((rt.state.left_w - 380.0).abs() < 0.01, "left clamped to leave 560 for the conversation: {}", rt.state.left_w);
+        assert!((1280.0 - RAIL_W - rt.state.left_w - rt.state.right_w - CONVERSATION_MIN_W).abs() < 0.01);
+        drag_handle(&mut rt, "sidebar-handle-left", -1000.0);
+        assert!((rt.state.left_w - LEFT_MIN_W).abs() < 0.01, "left minimum: {}", rt.state.left_w);
+
+        rt.update(|s, _| s.left_w = LEFT_MIN_W);
+        rt.frame(0.2);
+        drag_handle(&mut rt, "sidebar-handle-right", -60.0);
+        assert!((rt.state.right_w - 360.0).abs() < 0.01, "right followed the drag: {}", rt.state.right_w);
+        drag_handle(&mut rt, "sidebar-handle-right", -1000.0);
+        assert!((rt.state.right_w - 480.0).abs() < 0.01, "right clamped to leave 560 for the conversation: {}", rt.state.right_w);
+        assert!((1280.0 - RAIL_W - rt.state.left_w - rt.state.right_w - CONVERSATION_MIN_W).abs() < 0.01);
+        drag_handle(&mut rt, "sidebar-handle-right", 1000.0);
+        assert!((rt.state.right_w - RIGHT_MIN_W).abs() < 0.01, "right minimum: {}", rt.state.right_w);
+    }
+
+    #[test]
+    fn double_click_resets_and_arrow_keys_step_sixteen_points() {
+        let _guard = lock();
+        let mut rt = runtime(1280.0);
+        drag_handle(&mut rt, "sidebar-handle-left", 80.0);
+        drag_handle(&mut rt, "sidebar-handle-right", -60.0);
+        assert_eq!((rt.state.left_w, rt.state.right_w), (352.0, 328.0));
+
+        let r = rect(&rt, "sidebar-handle-left");
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + 200.0);
+        rt.pointer_move(x, y);
+        rt.frame(0.01);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        assert!((rt.state.left_w - DEFAULT_LEFT_W).abs() < 0.01, "double-click resets left: {}", rt.state.left_w);
+
+        let r = rect(&rt, "sidebar-handle-right");
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + 200.0);
+        rt.pointer_move(x, y);
+        rt.frame(0.01);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        assert!((rt.state.right_w - DEFAULT_RIGHT_W).abs() < 0.01, "double-click resets right: {}", rt.state.right_w);
+
+        rt.update(|_, tx| tx.focus("sidebar-handle-left", true));
+        rt.frame(1.6);
+        rt.key(rune::KeyEvent { key: rune::Key::Right, mods: rune::Mods::default() });
+        rt.frame(1.7);
+        assert!((rt.state.left_w - (DEFAULT_LEFT_W + 16.0)).abs() < 0.01, "right arrow widens left: {}", rt.state.left_w);
+        rt.key(rune::KeyEvent { key: rune::Key::Left, mods: rune::Mods::default() });
+        rt.frame(1.8);
+        assert!((rt.state.left_w - DEFAULT_LEFT_W).abs() < 0.01, "left arrow narrows left: {}", rt.state.left_w);
+
+        let handle = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sidebar-handle-left")).expect("handle");
+        assert_eq!(handle.role, "separator");
+    }
+
+    #[test]
+    fn right_docked_uses_the_live_sidebar_widths() {
+        let _guard = lock();
+        let mut s = state();
+        s.right_open = true;
+        s.right_inspector = true;
+        s.left_open = true;
+        s.left_w = DEFAULT_LEFT_W;
+        s.right_w = DEFAULT_RIGHT_W;
+        assert!(right_docked(&s, 1200.0), "default widths leave 588 px");
+        s.left_w = 340.0;
+        assert!(!right_docked(&s, 1200.0), "a wider left sidebar folds the inspector at 520 px");
+        s.left_w = DEFAULT_LEFT_W;
+        s.right_w = 340.0;
+        assert!(!right_docked(&s, 1200.0), "a wider right sidebar folds the inspector at 548 px");
+        s.left_open = false;
+        assert!(right_docked(&s, 1200.0), "with the left sidebar closed the inspector fits again");
+    }
+
+    #[test]
+    fn widths_are_saved_and_restored() {
+        let _guard = lock();
+        let mut rt = runtime(1280.0);
+        drag_handle(&mut rt, "sidebar-handle-left", 40.0);
+        drag_handle(&mut rt, "sidebar-handle-right", -30.0);
+        assert_eq!((rt.state.left_w, rt.state.right_w), (312.0, 330.0));
+        let saved = std::fs::read_to_string(store_file()).expect("sidebar widths saved");
+        assert!(saved.contains("312") && saved.contains("330"), "{saved}");
+        let restored = State::new(rune::App::new(rune::AppSpec::new("Test", (1280.0, 800.0), || unreachable!(), |_, _| rune::el())).handle());
+        assert_eq!((restored.left_w, restored.right_w), (312.0, 330.0));
     }
 }
 

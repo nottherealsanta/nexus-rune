@@ -104,6 +104,9 @@ pub struct State {
     /// The rail's General entry is selected: the sessions list shows Manager episodes (it is not a project).
     pub general: bool,
     pub left_open: bool,
+    /// Remembered widths of the left and right sidebars, global and stored locally.
+    pub left_w: f32,
+    pub right_w: f32,
     pub left_tab: LeftTab,
     /// Whole-UI zoom (`Cx::zoom`), browser-like steps; persisted in client preferences.
     pub zoom: f32,
@@ -413,6 +416,7 @@ pub struct State {
 
 impl State {
     pub fn new(handle: AppHandle<State>) -> State {
+        let sidebars = crate::layout_store::load_sidebars();
         let mut state = State {
             model: Model::default(),
             conn: Conn::Connecting,
@@ -422,6 +426,8 @@ impl State {
             project: None,
             general: false,
             left_open: true,
+            left_w: sidebars.left,
+            right_w: sidebars.right,
             zoom: 1.0,
             composer_focus_pending: false,
             launch_focus_until: None,
