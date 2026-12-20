@@ -1717,7 +1717,7 @@ fn agent_summary(s: &State, name: &str) -> String {
 
 fn agent_badge(customized: bool, builtin: bool, t: &Tokens) -> El {
     let label = if customized { "Customized" } else if builtin { "Built-in" } else { "Custom" };
-    el().h(20.0).px(6.0).center().radius(5.0).fill(t.panel).border(1.0, t.border)
+    el().h(16.0).px(5.0).center().radius(4.0).fill(t.panel).border(1.0, t.border)
         .child(text(label).font(META).color(t.muted))
 }
 
@@ -1795,7 +1795,7 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                         .hover_fill(t.hover)
                         .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
                             .child(text(name.to_owned()).font(BASE_MED).color(t.text))
-                            .child(row().gap(8.0).center_y()
+                            .child(row().h(16.0).gap(8.0).center_y()
                                 .child(text(summary).font(META).color(t.muted).truncate().shrink().min_w(0.0))
                                 .child(agent_badge(customized, builtin, t))))
                         .child(icon(&crate::icons::CHEVRON_RIGHT, 14.0).color(t.faint))
