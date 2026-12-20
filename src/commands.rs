@@ -29,6 +29,7 @@ pub struct Cmd {
     pub context: String,
     pub category: String,
     pub placement: Vec<String>,
+    pub clients: String,
     pub status: Option<String>,
     pub when: Vec<String>,
     pub reason: Option<String>,
@@ -54,6 +55,7 @@ pub fn all() -> &'static [Cmd] {
                 context: st("key_context").unwrap_or_default(),
                 category: st("category").unwrap_or_default(),
                 placement: list("placement"),
+                clients: st("clients").unwrap_or_else(|| "both".into()),
                 status: st("status"),
                 when: list("when"),
                 reason: st("unavailable_reason"),
@@ -962,13 +964,88 @@ pub fn open_palette(s: &mut State, tx: &mut Tx) {
     tx.focus("palette-input", false);
 }
 
+/// Palette grouping, identical to the TUI's `paint::palette_group`.
+fn palette_group(category: &str) -> String {
+    match category {
+        "session" | "sessions" => "Session".to_owned(),
+        "model" | "agent" => "Model and agent".to_owned(),
+        other => {
+            let mut c = other.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+        }
+    }
+}
+
+/// Where a palette group sorts when the query is empty, identical to the TUI.
+fn palette_group_rank(category: &str) -> usize {
+    const ORDER: [&str; 23] = [
+        "session", "project", "model", "composer", "tools", "timeline", "tool", "waiting", "navigation",
+        "files", "editor", "git", "copy", "inspect", "notifications", "connection", "auth", "appearance",
+        "dictation", "recorder", "manager", "app", "",
+    ];
+    let key = match category { "sessions" => "session", "agent" => "model", other => other };
+    ORDER.iter().position(|c| *c == key).unwrap_or(ORDER.len() - 1)
+}
+
+/// The TUI's fuzzy scoring, so both palettes rank a filtered query the same way.
+fn palette_score(query: &str, text: &str) -> Option<i32> {
+    let q: Vec<char> = query.to_lowercase().chars().filter(|c| *c != ' ').collect();
+    if q.is_empty() { return Some(0); }
+    let t: Vec<char> = text.to_lowercase().chars().collect();
+    let mut best: Option<i32> = None;
+    for start in (0..t.len()).filter(|i| t[*i] == q[0]) {
+        let (mut qi, mut score, mut last) = (0, 0i32, None::<usize>);
+        for (i, c) in t.iter().enumerate().skip(start) {
+            if qi < q.len() && *c == q[qi] {
+                score += 10;
+                if last == Some(i.wrapping_sub(1)) { score += 15; }
+                if i == 0 || !t[i - 1].is_alphanumeric() { score += 20; }
+                last = Some(i);
+                qi += 1;
+            }
+        }
+        if qi == q.len() {
+            let span = last.unwrap_or(start) + 1 - start;
+            if span <= 2 * q.len() + 2 {
+                let s = score - span as i32 - (t.len() as i32) / 8;
+                best = Some(best.map_or(s, |b| b.max(s)));
+            }
+        }
+    }
+    best
+}
+
+/// The palette catalogue: every manifest command except client-only (`nsh`),
+/// Esc-chain actions, dialog keys and the palette's own opener, as the TUI.
+fn palette_catalogue(q: &str) -> Vec<(&'static Cmd, i32, usize)> {
+    all().iter().enumerate().filter_map(|(i, c)| {
+        if c.clients == "nsh" || c.context == "escape_chain" || c.context == "dialog" || c.id == "palette.open" {
+            return None;
+        }
+        let score = palette_score(q, &c.title).map(|s| s * 2)
+            .or_else(|| palette_score(q, &c.id))
+            .or_else(|| palette_score(q, &c.category))?;
+        Some((c, score, i))
+    }).collect()
+}
+
 fn palette_rows(s: &State) -> Vec<(&'static Cmd, Result<(), String>)> {
     let q = s.palette.as_ref().map(|p| p.query.text.trim().to_owned()).unwrap_or_default();
-    let mut rows: Vec<_> = all().iter().filter(|c| c.placement.iter().any(|p| p == "palette") && fuzzy(&q, &c.title) && !not_available(c))
-        .map(|c| (c, availability(s, c))).collect();
-    // Runnable commands first, each group in manifest order.
-    rows.sort_by_key(|(_, a)| a.is_err());
-    rows
+    let mut rows: Vec<_> = palette_catalogue(&q).into_iter()
+        .filter(|(c, _, _)| !not_available(c))
+        .map(|(c, score, i)| (c, score, i, availability(s, c))).collect();
+    if q.is_empty() {
+        // Manifest order within each group, runnable commands first.
+        rows.sort_by_key(|(c, _, i, a)| (palette_group_rank(&c.category), a.is_err(), *i));
+    } else {
+        rows.sort_by(|a, b| {
+            let key = |(_, score, _, avail): &(&'static Cmd, i32, usize, Result<(), String>)| {
+                *score + if avail.is_ok() { 100 } else { 0 }
+            };
+            key(b).cmp(&key(a)).then(a.2.cmp(&b.2))
+        });
+    }
+    rows.into_iter().map(|(c, _, _, a)| (c, a)).collect()
 }
 
 fn palette_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1003,7 +1080,16 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if rows.is_empty() {
         list = list.child(text("No commands match.").font(BASE).color(t.secondary).py(12.0).key("none"));
     }
+    let grouped = p.query.text.trim().is_empty();
+    let mut last_group: Option<String> = None;
     for (i, (c, avail)) in rows.iter().enumerate() {
+        if grouped {
+            let group = palette_group(&c.category);
+            if last_group.as_ref() != Some(&group) {
+                list = list.child(text(group.to_uppercase()).font(META).color(t.muted).px(12.0).pt(8.0));
+                last_group = Some(group);
+            }
+        }
         let id = c.id.clone();
         let mut line = row().key(c.id.clone()).w_full().min_h(30.0).px(12.0).gap(8.0).center_y().radius(3.0).role("button").label(c.title.clone())
             .child(text(c.title.clone()).font(BASE).color(if avail.is_ok() { t.text } else { t.muted }).truncate().grow(1.0).shrink().min_w(0.0));
@@ -1334,6 +1420,31 @@ mod tests {
         assert!(rows.iter().all(|(c, _)| !not_available(c)));
         assert!(!rows.iter().any(|(c, _)| c.id == "session.worktree.integrate"));
         assert!(rows.iter().any(|(c, _)| c.id == "session.btw"));
+    }
+
+    #[test]
+    fn palette_builds_the_same_catalogue_and_group_order_as_the_tui() {
+        let catalogue = palette_catalogue("");
+        assert_eq!(catalogue.len(), 250);
+        assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));
+        assert!(catalogue.iter().any(|(c, _, _)| c.id == "session.new"), "commands without a palette placement are listed too");
+        assert!(!catalogue.iter().any(|(c, _, _)| c.id == "palette.open" || c.context == "dialog" || c.context == "escape_chain"));
+        let mut s = fork_state();
+        s.palette = Some(Palette { query: TextEdit::new(""), idx: 0 });
+        let rows = palette_rows(&s);
+        assert_eq!(rows.len(), ROWS_COUNT_PLACEHOLDER);
+        assert_eq!(rows.first().map(|(c, _)| palette_group(&c.category)), Some("Session".to_owned()));
+        assert!(rows.iter().any(|(c, _)| c.id == "session.new"));
+        let ranks: Vec<usize> = rows.iter().map(|(c, _)| palette_group_rank(&c.category)).collect();
+        assert!(ranks.windows(2).all(|w| w[0] <= w[1]), "groups stay in fixed rank order: {ranks:?}");
+        for pair in rows.windows(2) {
+            if palette_group_rank(&pair[0].0.category) == palette_group_rank(&pair[1].0.category) {
+                assert!(!(pair[0].1.is_err() && pair[1].1.is_ok()), "runnable commands precede disabled ones");
+            }
+        }
+        assert_eq!(palette_group("session"), "Session");
+        assert_eq!(palette_group_rank("session"), 0);
+        assert_eq!(palette_group_rank("app"), 21);
     }
 
     #[test]

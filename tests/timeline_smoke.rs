@@ -403,6 +403,7 @@ fn mermaid_diagram_has_no_card_border() {
     let snap = snap_dir().join("mermaid-flat.png");
     let r = run_client("mermaid-flat", "mermaid", "1280x800", None, "2.0", Some(&snap));
     assert!(r.keyed("card"), "the diagram card is missing: {:?}", r.texts());
+    assert!(r.keyed("diagram-copy-source"), "Copy source control missing");
 }
 
 #[test]
