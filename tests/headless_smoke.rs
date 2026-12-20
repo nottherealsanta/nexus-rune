@@ -6150,47 +6150,17 @@ fn rail_hover_body(path: &str, d: &Deleted) -> Option<String> {
 }
 
 #[test]
-fn browser_chip_renders_full_and_compact_and_drives_core_actions() {
-    // Full width (>= 1100): "Open tab", "Your Chrome", "Bring to front", "Revoke"; no Nexus browser label, Show or Hide.
-    let full = run_client("browser-chip-full", "1280x800", Some("s1"), None, "2.0");
-    assert!(full.keyed("browser-chip"), "browser chip missing: {:?}", full.texts());
-    for expected in ["Open tab", "Your Chrome", "Bring to front", "Revoke"] {
-        assert!(full.texts().contains(&expected), "missing {expected:?} in {:?}", full.texts());
+fn browser_chip_is_absent_from_header() {
+    // Full and compact widths: no header browser chip controls (they live in the resources list).
+    for width in ["1280x800", "1024x800"] {
+        let r = run_client(&format!("browser-chip-{width}"), width, Some("s1"), None, "2.0");
+        assert!(!r.keyed("browser-chip"), "{width}: header browser chip is still present: {:?}", r.texts());
+        for absent in ["Nexus browser", "Show browser", "Hide", "Open tab", "Your Chrome", "Bring to front", "Revoke"] {
+            assert!(!r.texts().contains(&absent), "{width}: unexpected {absent:?} in {:?}", r.texts());
+        }
     }
-    for absent in ["Nexus browser", "Show browser", "Hide"] {
-        assert!(!full.texts().contains(&absent), "unexpected {absent:?} in {:?}", full.texts());
-    }
-    assert!(!full.keyed("browser-chip-nexus") && !full.keyed("browser-chip-show") && !full.keyed("browser-chip-hide"));
-    assert!(full.keyed("browser-chip-open"));
-    assert!(!full.keyed("browser-chip-take") && !full.keyed("browser-chip-handback"));
 
-    // Compact width (< 1100): "Tab", "Chrome", "Front", "Revoke"; no Nexus label, Show or Hide.
-    let compact = run_client("browser-chip-compact", "1024x800", Some("s1"), None, "2.0");
-    for expected in ["Tab", "Chrome", "Front", "Revoke"] {
-        assert!(compact.texts().contains(&expected), "missing compact {expected:?} in {:?}", compact.texts());
-    }
-    for absent in ["Show", "Hide"] {
-        assert!(!compact.texts().contains(&absent), "unexpected compact {absent:?} in {:?}", compact.texts());
-    }
-    assert!(!compact.keyed("browser-chip-nexus") && !compact.keyed("browser-chip-show") && !compact.keyed("browser-chip-hide"));
-    assert!(compact.keyed("browser-chip-open"));
-
-    // Actions: Bring to front -> POST /api/browser/tabs/tab2/front,
-    // Revoke -> DELETE /api/session/s1/browser/chrome.
-    let script = r#"[
-        {"t":1.5,"type":"tap","key":"browser-chip-front"},
-        {"t":2.0,"type":"tap","key":"browser-revoke"}
-    ]"#;
-    let acted = run_client("browser-chip-actions", "1280x800", Some("s1"), Some(script), "2.6");
-    assert!(acted.log.iter().any(|l| l == "POST /api/browser/tabs/tab2/front"), "front: {:?}", acted.log);
-    assert!(acted.log.iter().any(|l| l == "DELETE /api/session/s1/browser/chrome"), "revoke: {:?}", acted.log);
-    assert!(!acted.keyed("browser-revoke"), "Revoke button should disappear once revoked");
-
-}
-
-#[test]
-fn browser_chip_handles_headless_and_stopped_states() {
-    // Headless and stopped keep Open tab and omit the Nexus browser label, Show and Hide.
+    // Headless and stopped window states also render no header chip.
     for (label, serve) in [
         ("headless", browser_chip_headless_body as Body),
         ("stopped", browser_chip_stopped_body as Body),
@@ -6207,14 +6177,7 @@ fn browser_chip_handles_headless_and_stopped_states() {
             .output().unwrap();
         assert!(out.status.success());
         let raw = std::fs::read_to_string(&tree).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        let els = v["elements"].as_array().unwrap();
-        assert!(els.iter().any(|e| e["key"] == "browser-chip-open"), "{label}: open control missing");
-        assert!(els.iter().all(|e| e["key"] != "browser-chip-nexus" && e["key"] != "browser-chip-show" && e["key"] != "browser-chip-hide"));
-        for absent in ["Nexus browser", "Show browser"] {
-            assert!(!raw.contains(absent), "{label}: unexpected {absent:?}");
-        }
-        assert!(els.iter().all(|e| e["key"] != "browser-chip-take" && e["key"] != "browser-chip-handback"));
+        assert!(!raw.contains("browser-chip"), "{label}: header browser chip is still present");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

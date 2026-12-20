@@ -1,5 +1,5 @@
-//! Headless browser tab-pane run against a fake Core: the header chip opens the pane, which shows
-//! Core's screenshot and forwards Show / Close to the same endpoints the chip uses.
+//! Headless browser tab-pane run against a fake Core: the resources list opens the pane, which shows
+//! Core's screenshot and forwards Show / Close to Core's browser endpoints.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -160,12 +160,12 @@ fn run_client_sized(name: &str, script: &str, at: &str, size: &str, layout: Opti
 
 #[test]
 fn the_browser_chip_opens_a_pane_with_the_live_screenshot_and_controls() {
-    let script = r#"[{"t":2.2,"type":"tap","key":"browser-chip-open"}]"#;
-    let r = run_client("browser-pane", script, "3.4");
+    let script = r#"[{"t":2.2,"type":"tap","key":"location-browser-tabs"},{"t":2.6,"type":"tap","key":"resource-tab-open-t1"}]"#;
+    let r = run_client("browser-pane", script, "3.8");
     assert!(r.keyed("browser-pane"), "the browser pane did not open: {:?}", r.texts());
     assert!(r.keyed("browser-pane-shot"), "the screenshot did not render: {:?}", r.texts());
     assert!(r.logged("GET /api/browser/tabs/t1/screenshot?t="), "{:?}", r.log);
-    assert!(r.keyed("browser-chip-open"), "the chip's open control is missing");
+    assert!(!r.keyed("browser-chip"), "the header browser chip should be gone");
     let texts = r.texts();
     for text in [
         "Example",
@@ -197,8 +197,8 @@ fn rect_of(r: &Run, key: &str) -> [f64; 4] {
 
 #[test]
 fn narrow_browser_toolbar_keeps_every_control_visible_and_overflows_the_rest() {
-    let open = r#"{"t":2.2,"type":"tap","key":"browser-chip-open"}"#;
-    let r = run_client_sized("browser-pane-narrow", &format!("[{open}]"), "3.4", "800x700", None);
+    let open = r#"{"t":2.2,"type":"tap","key":"location-browser-tabs"},{"t":2.6,"type":"tap","key":"resource-tab-open-t1"}"#;
+    let r = run_client_sized("browser-pane-narrow", &format!("[{open}]"), "3.8", "800x700", None);
     let toolbar = rect_of(&r, "browser-pane-toolbar");
     let visible = ["browser-pane-refresh-t1", "browser-pane-external-t1", "browser-pane-dark-t1", "browser-comment-toggle-t1", "browser-pane-more-t1", "browser-pane-close-t1"];
     for key in visible {
@@ -211,18 +211,18 @@ fn narrow_browser_toolbar_keeps_every_control_visible_and_overflows_the_rest() {
         assert!(!r.keyed(key), "{key} should be in the overflow menu at this width");
     }
     // The overflow menu lists what moved out and runs it.
-    let r = run_client_sized("browser-pane-narrow-more", &format!("[{open},{{\"t\":2.8,\"type\":\"tap\",\"key\":\"browser-pane-more-t1\"}}]"), "3.6", "800x700", None);
+    let r = run_client_sized("browser-pane-narrow-more", &format!("[{open},{{\"t\":3.2,\"type\":\"tap\",\"key\":\"browser-pane-more-t1\"}}]"), "4.0", "800x700", None);
     for key in ["browser-pane-more-menu", "browser-comment-animations-t1", "browser-comment-send-all-t1", "browser-comment-pins-t1", "browser-pane-show-t1"] {
         assert!(r.keyed(key), "the overflow menu is missing {key}: {:?}", r.keyed_keys());
     }
-    let r = run_client_sized("browser-pane-narrow-show", &format!("[{open},{{\"t\":2.8,\"type\":\"tap\",\"key\":\"browser-pane-more-t1\"}},{{\"t\":3.2,\"type\":\"tap\",\"key\":\"browser-pane-show-t1\"}}]"), "4.0", "800x700", None);
+    let r = run_client_sized("browser-pane-narrow-show", &format!("[{open},{{\"t\":3.2,\"type\":\"tap\",\"key\":\"browser-pane-more-t1\"}},{{\"t\":3.6,\"type\":\"tap\",\"key\":\"browser-pane-show-t1\"}}]"), "4.4", "800x700", None);
     assert!(r.logged("POST /api/browser/show"), "{:?}", r.log);
     assert!(!r.keyed("browser-pane-more-menu"), "choosing an item closes the menu");
 }
 
 #[test]
 fn the_strip_controls_share_one_height_when_wide() {
-    let r = run_client("browser-pane-heights", r#"[{"t":2.2,"type":"tap","key":"browser-chip-open"}]"#, "3.4");
+    let r = run_client("browser-pane-heights", r#"[{"t":2.2,"type":"tap","key":"location-browser-tabs"},{"t":2.6,"type":"tap","key":"resource-tab-open-t1"}]"#, "3.8");
     for key in ["browser-pane-refresh-t1", "browser-pane-dark-t1", "browser-comment-toggle-t1", "browser-comment-pins-t1", "browser-pane-show-t1", "browser-pane-close-t1"] {
         assert_eq!(rect_of(&r, key)[3], 24.0, "{key}");
     }
@@ -230,8 +230,8 @@ fn the_strip_controls_share_one_height_when_wide() {
 
 #[test]
 fn the_browser_pane_has_no_take_or_hand_back_controls() {
-    let script = r#"[{"t":2.2,"type":"tap","key":"browser-chip-open"}]"#;
-    let r = run_client("browser-pane-take", script, "4.2");
+    let script = r#"[{"t":2.2,"type":"tap","key":"location-browser-tabs"},{"t":2.6,"type":"tap","key":"resource-tab-open-t1"}]"#;
+    let r = run_client("browser-pane-take", script, "4.6");
     assert!(!r.log.iter().any(|l| l.contains("/control")), "{:?}", r.log);
     assert!(!r.keyed_keys().iter().any(|k| k.contains("take") || k.contains("handback")), "{:?}", r.keyed_keys());
 }

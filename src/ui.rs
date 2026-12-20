@@ -310,9 +310,6 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
     }
     let waiting = s.model.selected().is_some_and(|id| s.model.attention(id));
     let mut right = row().center_y().gap(4.0).px(8.0);
-    if let Some(browser_chip) = crate::browser_ui::chip(s, t, window_w) {
-        right = right.child(browser_chip);
-    }
     if waiting {
         right = right.child(row().key("waiting").gap(4.0).center_y().pr(4.0)
             .child(text("◆").font(BASE).color(t.accent))
