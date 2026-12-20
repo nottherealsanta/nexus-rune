@@ -1432,7 +1432,7 @@ mod tests {
         let mut s = fork_state();
         s.palette = Some(Palette { query: TextEdit::new(""), idx: 0 });
         let rows = palette_rows(&s);
-        assert_eq!(rows.len(), ROWS_COUNT_PLACEHOLDER);
+        assert_eq!(rows.len(), 224);
         assert_eq!(rows.first().map(|(c, _)| palette_group(&c.category)), Some("Session".to_owned()));
         assert!(rows.iter().any(|(c, _)| c.id == "session.new"));
         let ranks: Vec<usize> = rows.iter().map(|(c, _)| palette_group_rank(&c.category)).collect();
