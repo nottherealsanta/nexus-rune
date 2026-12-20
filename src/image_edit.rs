@@ -45,7 +45,9 @@ pub struct ImageEdit {
 impl ImageEdit {
     pub fn open_for(s: &mut State, id: &str) {
         let Some(img) = s.images.iter().find(|i| i.id == id).cloned() else { return };
-        let natural = natural_dimensions(&img.data_url).unwrap_or((400, 300));
+        let natural = natural_dimensions(&img.data_url)
+            .or_else(|| img.preview.as_ref().and_then(|p| p.size()).map(|[w, h]| (w, h)))
+            .unwrap_or((400, 300));
         s.image_edit = Some(Self {
             id: img.id,
             name: img.name,
@@ -149,6 +151,65 @@ pub fn natural_dimensions(data_url: &str) -> Option<(u32, u32)> {
         let w = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
         let h = u32::from(u16::from_le_bytes([bytes[8], bytes[9]]));
         if w > 0 && h > 0 { return Some((w, h)); }
+    }
+    if bytes.len() >= 4 && bytes[..2] == [0xff, 0xd8] {
+        if let Some(dims) = jpeg_dimensions(&bytes) { return Some(dims); }
+    }
+    if bytes.len() >= 20 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        if let Some(dims) = webp_dimensions(&bytes) { return Some(dims); }
+    }
+    None
+}
+
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut i = 2;
+    while i + 4 <= bytes.len() {
+        if bytes[i] != 0xff { i += 1; continue; }
+        while i < bytes.len() && bytes[i] == 0xff { i += 1; }
+        let marker = *bytes.get(i)?;
+        i += 1;
+        if marker == 0xd8 || marker == 0x01 || (0xd0..=0xd7).contains(&marker) { continue; }
+        if marker == 0xd9 || marker == 0xda { return None; }
+        let len = usize::from(u16::from_be_bytes([*bytes.get(i)?, *bytes.get(i + 1)?]));
+        if len < 2 || i + len > bytes.len() { return None; }
+        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+            if len < 7 { return None; }
+            let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
+            let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+            if w > 0 && h > 0 { return Some((w, h)); }
+            return None;
+        }
+        i += len;
+    }
+    None
+}
+
+fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut i = 12;
+    while i + 8 <= bytes.len() {
+        let kind = &bytes[i..i + 4];
+        let len = u32::from_le_bytes([bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7]]) as usize;
+        let data = bytes.get(i + 8..i + 8 + len)?;
+        match kind {
+            b"VP8 " if data.len() >= 10 && data[3..6] == [0x9d, 0x01, 0x2a] => {
+                let w = u32::from(u16::from_le_bytes([data[6], data[7]]) & 0x3fff);
+                let h = u32::from(u16::from_le_bytes([data[8], data[9]]) & 0x3fff);
+                if w > 0 && h > 0 { return Some((w, h)); }
+            }
+            b"VP8L" if data.len() >= 5 && data[0] == 0x2f => {
+                let v = u32::from_le_bytes([data[1], data[2], data[3], data[4]]);
+                let w = (v & 0x3fff) + 1;
+                let h = ((v >> 14) & 0x3fff) + 1;
+                if w > 0 && h > 0 { return Some((w, h)); }
+            }
+            b"VP8X" if data.len() >= 10 => {
+                let w = u32::from_le_bytes([data[4], data[5], data[6], 0]) + 1;
+                let h = u32::from_le_bytes([data[7], data[8], data[9], 0]) + 1;
+                if w > 0 && h > 0 { return Some((w, h)); }
+            }
+            _ => {}
+        }
+        i += 8 + len + (len & 1);
     }
     None
 }
@@ -266,7 +327,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .role("group")
         .label(format!("Canvas for {}", edit.name));
     if let Some(preview) = &edit.preview {
-        picture = picture.pixels_fit(preview.pixels(), rune::SurfaceFit::Fill);
+        picture = picture.pixels_fit(preview.pixels(), rune::SurfaceFit::Fit);
     }
     picture = picture
         .child(
@@ -526,6 +587,88 @@ mod tests {
         assert_ne!(s.images[0].data_url, url);
         assert!(s.images[0].data_url.starts_with("data:image/png;base64,"));
         assert_eq!(s.images[1].data_url, url);
+    }
+
+    #[test]
+    fn preview_box_contain_fits_wide_tall_tiny_and_large_images() {
+        let room = [ROOM_W, ROOM_H];
+        for (natural, aspect) in [((2000, 249), 2000.0 / 249.0), ((249, 2000), 249.0 / 2000.0), ((1, 1), 1.0), ((4000, 3000), 4.0 / 3.0)] {
+            let [x, y, w, h] = fit_rect(natural, room);
+            assert!(x >= 0.0 && y >= 0.0 && x + w <= ROOM_W + 0.5 && y + h <= ROOM_H + 0.5, "{natural:?}: {x},{y},{w},{h} leaves the room");
+            assert!((w / h - aspect).abs() <= 1.0 / h.min(w) + 0.02, "{natural:?}: box {w}x{h} aspect {} != {aspect}", w / h);
+            // Centred in the room.
+            assert!((x - (ROOM_W - w) / 2.0).abs() <= 1.0 && (y - (ROOM_H - h) / 2.0).abs() <= 1.0, "{natural:?} not centred");
+        }
+    }
+
+    #[test]
+    fn natural_dimensions_reads_jpeg_webp_png_and_gif_headers() {
+        // Minimal JPEG: SOI, APP0 skip, SOF0 with 2000x249.
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00];
+        jpeg.extend_from_slice(&[0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0xf9, 0x07, 0xd0, 0x01, 0x01, 0x11, 0x00]);
+        let url = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&jpeg));
+        assert_eq!(natural_dimensions(&url), Some((2000, 249)));
+
+        // Minimal lossless WebP (VP8L): 249x2000.
+        let v: u32 = (248) | ((1999) << 14);
+        let mut webp = b"RIFF\x00\x00\x00\x00WEBPVP8L\x05\x00\x00\x00\x2f".to_vec();
+        webp.extend_from_slice(&v.to_le_bytes());
+        webp.push(0);
+        let url = format!("data:image/webp;base64,{}", base64::engine::general_purpose::STANDARD.encode(&webp));
+        assert_eq!(natural_dimensions(&url), Some((249, 2000)));
+
+        let png = sample_png_url(37, 11);
+        assert_eq!(natural_dimensions(&png), Some((37, 11)));
+
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&2000u16.to_le_bytes());
+        gif.extend_from_slice(&249u16.to_le_bytes());
+        gif.extend_from_slice(&[0; 8]);
+        let url = format!("data:image/gif;base64,{}", base64::engine::general_purpose::STANDARD.encode(&gif));
+        assert_eq!(natural_dimensions(&url), Some((2000, 249)));
+    }
+
+    #[test]
+    fn wide_image_stroke_saves_in_natural_pixel_space() {
+        let url = sample_png_url(2000, 249);
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| el()));
+        let mut s = State::new(app.handle());
+        s.draft = TextEdit::new("[Image A]");
+        s.images = vec![Image { id: "img1".into(), name: "Image A".into(), data_url: url.clone(), preview: None }];
+
+        ImageEdit::open_for(&mut s, "img1");
+        let edit = s.image_edit.as_mut().unwrap();
+        assert_eq!(edit.natural, (2000, 249));
+        let [_, _, fw, fh] = edit.fitted_rect(ROOM_W, ROOM_H);
+        assert!(fw / fh > 5.0 && fw <= ROOM_W && fh <= ROOM_H);
+        // A drag at the box's centre maps to the image's centre in natural pixels, not a cropped box.
+        let point = normalise_point(fw * 0.5, fh * 0.5, fw, fh);
+        assert_eq!(point, [0.5, 0.5]);
+        assert_eq!([point[0] * 2000.0, point[1] * 249.0], [1000.0, 124.5]);
+        edit.begin_stroke(point);
+        edit.extend_stroke([0.75, 0.5]);
+        edit.end_stroke();
+
+        save(&mut s);
+        assert!(s.image_edit.is_none());
+        assert_eq!(s.images[0].data_url[..23], url[..23], "same data URL prefix");
+        assert_eq!(natural_dimensions(&s.images[0].data_url), Some((2000, 249)), "the saved image keeps its natural size");
+
+        let saved = decode_data_url_bytes(&s.images[0].data_url).unwrap();
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.load(&saved[..]);
+        assert_eq!(image.wait(), Ok([2000, 249]));
+        let (w, h, rgba) = image.pixels().to_rgba().expect("saved image decodes");
+        assert_eq!((w, h), (2000, 249));
+        let pixel = |x: u32, y: u32| {
+            let i = ((y * w + x) * 4) as usize;
+            [rgba[i], rgba[i + 1], rgba[i + 2]]
+        };
+        let drawn = pixel(1000, 124);
+        assert!(drawn[0] > 180 && drawn[1] < 120 && drawn[2] < 120, "the stroke lands at the image centre, got {drawn:?}");
+        let drawn_right = pixel(1500, 124);
+        assert!(drawn_right[0] > 180 && drawn_right[1] < 120, "the stroke end lands at x=0.75, got {drawn_right:?}");
+        assert_eq!(pixel(1900, 60), [40, 40, 40], "pixels outside the stroke stay untouched across the full width");
     }
 
     #[test]
