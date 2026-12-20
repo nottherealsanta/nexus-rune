@@ -112,7 +112,7 @@ fn mock_levels() -> Option<(f32, f32)> {
         _ => None,
     }
 }
-fn live_levels() -> (f32, f32) {
+pub(crate) fn live_levels() -> (f32, f32) {
     mock_levels().unwrap_or_else(crate::manager_live::levels)
 }
 

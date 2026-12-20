@@ -3227,7 +3227,7 @@ fn opening_the_phone_manager_tab_only_reads_and_never_starts_the_manager() {
 fn the_phone_manager_tab_has_the_wave_and_voice_controls() {
     let script = r#"[{"t":1.0,"type":"tap","key":"Manager"},{"t":2.2,"type":"tap","key":"manager-voice-connect"}]"#;
     let r = run_client("manager-live-phone", "390x844", None, Some(script), "3.8");
-    for key in ["manager-indicator-wave", "manager-voice-connect", "manager-voice-mute", "manager-field"] {
+    for key in ["manager-hero", "manager-dots", "manager-voice-connect", "manager-voice-mute", "manager-field"] {
         assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
     }
     assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);

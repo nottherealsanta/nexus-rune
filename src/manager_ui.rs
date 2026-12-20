@@ -579,11 +579,17 @@ pub fn row_fade(row: usize) -> f32 {
     match d { 0 => 0.80, 1 => 0.92, _ => 1.0 }
 }
 
-/// Number of dots a width can hold, capped at the full grid and kept even so a centred subset stays symmetric.
-pub fn fit_cols(available: f32) -> usize {
-    let pitch = DOT_SIZE + DOT_GAP;
+/// Number of dot columns that fit `available` width at a dot size and gap, capped at the full grid and kept
+/// even so a centred subset stays symmetric.
+pub fn fit_cols_at(available: f32, size: f32, gap: f32) -> usize {
+    let pitch = size + gap;
     let n = (available / pitch).floor().max(0.0) as usize;
     n.min(DOT_COLS) & !1
+}
+
+/// Number of dots a width can hold, capped at the full grid and kept even so a centred subset stays symmetric.
+pub fn fit_cols(available: f32) -> usize {
+    fit_cols_at(available, DOT_SIZE, DOT_GAP)
 }
 
 /// Width of a centred subset of `cols` dots.
@@ -591,12 +597,21 @@ pub fn cols_width(cols: usize) -> f32 {
     if cols == 0 { 0.0 } else { cols as f32 * DOT_SIZE + (cols - 1) as f32 * DOT_GAP }
 }
 
-fn dot_grid_range(start: usize, cols: usize, fill: impl Fn(usize, usize) -> rune::Color) -> El {
-    let mut grid = row().key("manager-dots").gap(DOT_GAP).center_y();
+/// The Manager dot field: `cols` columns (centred in the full grid, capped at `DOT_COLS`) at any dot size
+/// and gap, with `fill(col, row)` giving each dot's colour. The desktop header and the phone Manager page
+/// share this renderer; the fade over the full-grid coordinates keeps narrow grids symmetric.
+pub fn dot_field(cols: usize, size: f32, gap: f32, fill: impl Fn(usize, usize) -> rune::Color) -> El {
+    let cols = cols.min(DOT_COLS);
+    let start = (DOT_COLS - cols) / 2;
+    let mut grid = row().key("manager-dots").gap(gap).center_y();
     for c in start..start + cols {
-        let mut column = col().gap(DOT_GAP).items_center();
+        let mut column = col().gap(gap).items_center();
         for r in 0..DOT_ROWS {
-            column = column.child(el().key(format!("manager-dot-{c}-{r}")).size(DOT_SIZE, DOT_SIZE).radius(DOT_SIZE / 2.0).fill({ let mut color = fill(c, r); color.a *= edge_fade(c) * row_fade(r); color }));
+            column = column.child(el().key(format!("manager-dot-{c}-{r}")).size(size, size).radius(size / 2.0).fill({
+                let mut color = fill(c, r);
+                color.a *= edge_fade(c) * row_fade(r);
+                color
+            }));
         }
         grid = grid.child(column);
     }
@@ -684,7 +699,6 @@ pub fn header_dot_field_cols(s: &State, t: &Tokens, dark: bool, wake_on: bool, c
     let time = s.manager_ui.wave_t;
     let (user, mgr) = (s.manager_ui.wave_user_smooth, s.manager_ui.wave_mgr_smooth);
     let cols = cols.min(DOT_COLS);
-    let start = (DOT_COLS - cols) / 2;
     let current = |col: usize, row: usize| {
         if h.mode == HeaderMode::Ending {
             let progress = (((time - h.mode_at) / ENDING_S).clamp(0.0, 1.0)) as f32;
@@ -716,16 +730,16 @@ pub fn header_dot_field_cols(s: &State, t: &Tokens, dark: bool, wake_on: bool, c
             current(c, r)
         }
     };
-    let grid = |f: &dyn Fn(usize, usize) -> rune::Color| dot_grid_range(start, cols, f);
+    let grid = |f: &dyn Fn(usize, usize) -> rune::Color| dot_field(cols, DOT_SIZE, DOT_GAP, f);
     if !reduced && hover_vis.is_none() && let Some(prev) = h.prev {
         let progress = (((time - h.prev_at) / TRANSITION_S).clamp(0.0, 1.0)) as f32;
         if progress < 1.0 {
             let blended = |c: usize, r: usize| snapshot_color(prev, time, reduced, t, dark, c, r).mix_premul(current(c, r), progress);
-            return dot_grid_range(start, cols, blended);
+            return dot_field(cols, DOT_SIZE, DOT_GAP, blended);
         }
     }
     if hover_vis.is_some() {
-        return dot_grid_range(start, cols, fill);
+        return dot_field(cols, DOT_SIZE, DOT_GAP, fill);
     }
     grid(&current)
 }
