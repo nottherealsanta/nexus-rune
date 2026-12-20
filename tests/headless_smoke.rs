@@ -4636,7 +4636,7 @@ fn wake_settings_rows_render_on_macos() {
 #[test]
 fn wake_toggle_in_settings_acquires_without_a_focus_event() {
     let script = r#"[{"t":1.5,"type":"tap","key":"Settings"},{"t":2.3,"type":"tap","key":"dictation"},{"t":3.0,"type":"tap","key":"dictation.wake-switch"}]"#;
-    let r = run_client("wake-toggle-focus", "1440x900", Some("s1"), Some(script), "3.6");
+    let r = run_client("wake-toggle-focus", "1440x1400", Some("s1"), Some(script), "3.6");
     assert!(r.log.iter().any(|l| l == "POST /api/wake/listener"), "turning wake on from Settings did not acquire the listener: {:?}", r.log);
 }
 
