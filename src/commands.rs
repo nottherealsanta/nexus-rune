@@ -468,7 +468,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "session.speak" => if let Some(id) = sel.clone() { crate::voice::speak_answer(s, &id) },
         "session.speak_stop" => crate::voice::stop_speaking(s),
         "voice.test_tts" => if s.voice.speaking { crate::voice::stop_speaking(s) } else { crate::voice::speak_request(s, json!({"preview": true})) },
-        "session.continue" => crate::alerts::continue_session(s),
+        "session.continue" => crate::alerts::continue_session(s, tx.clock()),
         "session.handoff" => if let Some(id) = sel {
             net::send(&s.handle, "POST", format!("/api/session/{id}/handoff"), Some(json!({})), |s: &mut State, r, _| match r {
                 Ok(v) => match v["to"].as_str().filter(|t| !t.is_empty()) {

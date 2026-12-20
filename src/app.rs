@@ -401,7 +401,9 @@ pub struct State {
     pub stream_id: Option<String>,
     /// The composer activity rule's frame clock.
     pub activity: crate::activity::Activity,
-    /// When the Ctrl+X leader expires (`fmt::now` seconds), while armed.
+    /// The runtime frame clock (seconds), so UI timeouts follow the frame clock in headless runs.
+    pub frame_clock: f64,
+    /// When the Ctrl+X leader expires (frame clock seconds), while armed.
     pub leader_until: Option<f64>,
     /// The focused field to hand focus back to after a leader sequence (the web blurs it).
     pub leader_focus: Option<String>,
@@ -609,6 +611,7 @@ impl State {
             hidden_groups: std::cell::Cell::new(0),
             stream_id: None,
             activity: Default::default(),
+            frame_clock: 0.0,
             leader_until: None,
             leader_focus: None,
         };
@@ -696,6 +699,10 @@ pub fn start(s: &mut State) {
 
 /// Called every frame: keeps `now` current to the second.
 pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    // A pending-turn or pull-to-refresh timeout that flips this frame must rebuild the view even
+    // when the wall-clock second did not tick (headless catch-up steps the frame clock faster).
+    let timers = timer_visible(s, s.frame_clock) != timer_visible(s, clock);
+    s.frame_clock = clock;
     let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
     let selected = s.model.selected();
     let groups_moving = crate::group_motion::step(s, clock, tx);
@@ -789,7 +796,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let browser_comment = crate::browser_comment::poll(s, tx);
     crate::inspector::poll(s);
     crate::onboarding::poll(s);
-    crate::manager::poll(s);
+    let manager = crate::manager::poll(s, clock, tx);
     crate::recorder::poll(s);
     crate::recorder_ui::poll_quit(s, tx);
     crate::btw::poll(s, fmt::now());
@@ -834,9 +841,16 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // Relative times and the footer clock change on the minute, not every second. Only a
         // visible second-level value (a running timer, recording or open usage countdown) needs
         // the once-a-second view rebuild; otherwise this would rebuild the whole timeline at rest.
-        return minute || needs_second_redraw(s);
+        return minute || needs_second_redraw(s) || manager || timers;
     }
-    groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos
+    groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos || manager || timers
+}
+
+fn timer_visible(s: &State, clock: f64) -> bool {
+    let pending = s.model.selected().filter(|id| !s.model.busy(id))
+        .and_then(|id| s.pending.get(id))
+        .is_some_and(|p| !p.queued && !p.accepted && clock - p.started >= crate::alerts::slow_ms() / 1000.0);
+    pending || clock < s.phone.refreshing_until
 }
 
 fn needs_second_redraw(s: &State) -> bool {
@@ -1688,7 +1702,7 @@ pub fn reply_approval_note(s: &mut State, a: &Approval, note: &str) {
 pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     crate::presence::active(s);
-    let now = crate::fmt::now();
+    let now = s.frame_clock;
     #[cfg(not(target_arch = "wasm32"))]
     if !matches!(ev.key, Key::Modifier { .. }) { option_other(s); }
     if ev.key == Key::Escape && crate::browser_comment::escape(s) { return true; }

@@ -108,8 +108,8 @@ fn run(name: &str, script: &str, session: bool) -> (Vec<String>, Vec<String>) {
     (texts, requests)
 }
 
-const METER: &str = r#"{"t":1.0,"type":"tap","key":"composer-meter"}"#;
-const MORE: &str = r#"{"t":1.5,"type":"tap","key":"context-more"}"#;
+const METER: &str = r#"{"t":1.0,"type":"tap","key":"composer-meter","wait_s":5}"#;
+const MORE: &str = r#"{"t":1.5,"type":"tap","key":"context-more","wait_s":5}"#;
 
 #[test]
 fn quick_context_only_loads_details_on_more() {

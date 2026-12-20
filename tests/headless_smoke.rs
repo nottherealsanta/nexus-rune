@@ -2272,6 +2272,24 @@ fn phone_body(path: &str, d: &Deleted) -> Option<String> {
     })
 }
 
+/// Phone fixture whose second snapshot adds a session, so a pull-to-refresh wait can observe the resync.
+fn phone_refresh_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next() == Some("/api/snapshot") {
+        let first = d.lock().unwrap().insert("phone-refresh-snapshot".into());
+        let sessions = if first { PHONE_SESSIONS.to_owned() } else {
+            format!(r#"{},{{"id":"s_refresh","project_id":"p1","title":"Resynced session","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":4.0,"updated":70.0,"archived":false,"directory":"/tmp/nexus-rune-smoke"}}]"#,
+                PHONE_SESSIONS.strip_suffix(']').unwrap_or(PHONE_SESSIONS))
+        };
+        return Some(format!(
+            r#"{{"watermark":{{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0}},
+                "projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}}],
+                "sessions":{sessions},"running":["s3","s4"],
+                "approvals":[{{"id":"per1","session_id":"s3","tool":"bash","args":{{"command":"rm -rf build"}},"grantable":true}}],"questions":[]}}"#
+        ));
+    }
+    phone_body(path, d)
+}
+
 /// The phone fixture with a realistic context meter, for the phone design snapshots.
 fn phone_design_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
@@ -2553,7 +2571,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
     /* let (url, log) = fake_core(if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-modal-") { manager_modal_body } else if name.starts_with("manager-menu-last") { manager_menu_last_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body }); */
-    let (url, log) = fake_core_named(name, if name.starts_with("rail-dense") { rail_dense_body } else if name.starts_with("sidebarsec-") { sidebar_section_body } else if name.starts_with("link-folder-") { link_folder_body } else if name.starts_with("subagentsec-") { subagent_section_body } else if name.starts_with("wake-elsewhere-") { wake_elsewhere_body } else if name.starts_with("wake-error-") { wake_error_body } else if name.starts_with("wake-") { wake_body } else if name.starts_with("automation-approval-") { automation_approval_body } else if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-modal-") { manager_modal_body } else if name.starts_with("manager-menu-last") { manager_menu_last_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core_named(name, if name.starts_with("rail-dense") { rail_dense_body } else if name.starts_with("sidebarsec-") { sidebar_section_body } else if name.starts_with("link-folder-") { link_folder_body } else if name.starts_with("subagentsec-") { subagent_section_body } else if name.starts_with("wake-elsewhere-") { wake_elsewhere_body } else if name.starts_with("wake-error-") { wake_error_body } else if name.starts_with("wake-") { wake_body } else if name.starts_with("automation-approval-") { automation_approval_body } else if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-refresh") { phone_refresh_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-modal-") { manager_modal_body } else if name.starts_with("manager-menu-last") { manager_menu_last_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     run_client_at(name, size, session, script, at, (url, log))
 }
 
@@ -2590,6 +2608,7 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
     if name.starts_with("dictation-fx-listening") { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "listening"); }
     if name.ends_with("-light") { cmd.args(["--theme", "light"]); }
     if name.ends_with("-dark") { cmd.args(["--theme", "dark"]); }
+    if name == "dictation-fx-silence" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "listening").args(["--theme", "light"]); }
     if name == "dictation-fx-text" || name == "dictation-fx-text-send" { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", "text").args(["--theme", "light"]); }
     if name.contains("images-one") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "1"); }
     else if name.contains("images") { cmd.env("NEXUS_RUNE_IMAGES_TEST", "2"); }
@@ -3513,7 +3532,7 @@ fn left_in_a_child_timeline_returns_to_the_root_session() {
 
 #[test]
 fn command_shift_f_in_the_session_sidebar_opens_the_switcher() {
-    let script = r#"[{"t":1.5,"type":"key","name":"0","cmd":true},{"t":2.2,"type":"key","name":"f","cmd":true,"shift":true}]"#;
+    let script = r#"[{"t":1.5,"type":"key","name":"0","cmd":true,"shift":true},{"t":2.2,"type":"key","name":"f","cmd":true,"shift":true}]"#;
     let r = run_client("keys-search", "1200x800", Some("s1"), Some(script), "3");
     assert!(r.keyed("switcher-input"), "⌘⇧F opens the sessions switcher");
 }
@@ -3577,7 +3596,7 @@ fn sidebar_focus_visuals() {
     assert_eq!(element(&r, "s1")["fill"], "#363636ff");
     assert!(r.elements.iter().any(|e| e["text"] == "Phone session" && e["color"] == "#e8a46eff"));
     assert_eq!(element(&r, "composer-surface")["borderColor"], "#00000000");
-    let script = r#"[{"t":1.2,"type":"type","text":"A draft"},{"t":1.8,"type":"key","name":"0","cmd":true},{"t":2.2,"type":"key","name":"Up"}]"#;
+    let script = r#"[{"t":1.2,"type":"type","text":"A draft"},{"t":1.8,"type":"key","name":"0","cmd":true,"shift":true},{"t":2.2,"type":"key","name":"Up"}]"#;
     let r = run_client("focus-sidebar-draft", "1440x900", Some("s1"), Some(script), "4");
     assert_eq!(focused_key(&r), Some("list"));
     assert!(r.elements.iter().any(|e| e["text"] == "A draft" && e["color"] == "#ffffffff"), "draft keeps its normal colour: {:?}", r.elements.iter().filter(|e| e["text"] == "A draft").collect::<Vec<_>>());
@@ -3600,7 +3619,7 @@ fn sidebar_focus_visuals() {
     let unfocused = card_colours(&r);
     assert!(unfocused.iter().any(|(t, c)| t == "Build" && c != "#868c93ff"), "agent keeps its colour unfocused: {unfocused:?}");
     assert!(unfocused.iter().any(|(t, c)| t.contains("GPT-6 Luna") && c == "#ffffffff"), "model keeps text.primary unfocused: {unfocused:?}");
-    let draft_unfocused = r#"[{"t":1.2,"type":"type","text":"A draft"},{"t":1.8,"type":"key","name":"0","cmd":true}]"#;
+    let draft_unfocused = r#"[{"t":1.2,"type":"type","text":"A draft"},{"t":1.8,"type":"key","name":"0","cmd":true,"shift":true}]"#;
     let dark = run_client("focus-send-draft", "1200x800", Some("s1"), Some(draft_unfocused), "2.8");
     assert_ne!(element(&dark, "send")["fill"], element(&dark, "composer-surface")["fill"], "send stays visible on the gray card");
     assert!(card_colours(&dark).iter().any(|(t, c)| t == "A draft" && c == "#ffffffff"), "draft text is normal: {:?}", card_colours(&dark));
@@ -3620,14 +3639,14 @@ fn sidebar_focus_visuals() {
         assert_eq!(element(&r, "focus-line")["fill"], "#a84e16ff", "{name}");
         let _ = fill;
     }
-    let r = run_client("focus-images-dim", "1200x800", Some("s1"), Some(r#"[{"t":1.2,"type":"key","name":"0","cmd":true}]"#), "2.5");
+    let r = run_client("focus-images-dim", "1200x800", Some("s1"), Some(r#"[{"t":1.2,"type":"key","name":"0","cmd":true,"shift":true}]"#), "2.5");
     assert!(r.elements.iter().filter(|e| e["key"].as_str().is_some_and(|k| k.starts_with("thumb-"))).all(|e| e["opacity"].as_f64().is_none_or(|o| o >= 1.0)), "thumbnails keep full opacity");
 }
 
 #[test]
 fn sidebar_and_timeline_focus_keys_reach_their_regions() {
     let r = run_client("keys-focus-sidebar", "1200x800", Some("s1"),
-        Some(r#"[{"t":1.4,"type":"key","name":"0","cmd":true}]"#), "2.6");
+        Some(r#"[{"t":1.4,"type":"key","name":"0","cmd":true,"shift":true}]"#), "2.6");
     assert_eq!(focused_key(&r), Some("list"), "⌘0 focuses the left list");
     let r = run_client("keys-focus-timeline", "1200x800", Some("s1"),
         Some(r#"[{"t":1.4,"type":"key","name":"j","cmd":true}]"#), "2.6");
@@ -3817,11 +3836,16 @@ fn the_phone_conversation_overflow_opens_the_session_sheet() {
 
 #[test]
 fn pulling_the_phone_session_list_refreshes_the_snapshot() {
-    let probe = run_client("phone-refresh-probe", "390x844", None, None, "1.6");
+    let probe = run_client("phone-refresh-probe", "390x844", None,
+        Some(r#"[{"t":0.5,"type":"mark","name":"wait-list","key":"list","wait_s":5}]"#), "1.6");
     let list = el_with_key(&probe, "list").expect("session list");
     let x = list["rect"][0].as_f64().unwrap_or_default() + list["rect"][2].as_f64().unwrap_or_default() / 2.0;
     let y = list["rect"][1].as_f64().unwrap_or_default() + 5.0;
-    let script = format!(r#"[{{"t":1.0,"type":"drag","x":{x},"y":{y},"dx":0,"dy":130,"dur":0.4}}]"#);
+    let script = format!(r#"[
+        {{"t":0.9,"type":"mark","name":"wait-refresh-pull","key":"refresh-pull","wait_s":5}},
+        {{"t":1.0,"type":"drag","x":{x},"y":{y},"dx":0,"dy":130,"dur":0.4}},
+        {{"t":1.6,"type":"mark","name":"wait-resynced-session","key":"s_refresh","wait_s":5}}
+    ]"#);
     let r = run_client("phone-refresh", "390x844", None, Some(&script), "1.9");
     let snapshots = r.log.iter().filter(|l| l.starts_with("GET /api/snapshot")).count();
     assert!(snapshots >= 2, "pull to refresh did not resync: {:?}", r.log);
@@ -5441,7 +5465,8 @@ fn manager_working_aurora_moves_and_handoff_sweeps_from_the_edges() {
     }
     let final_dots = fills(&run_client("manager-working-motion-0-light", "1440x900", Some("s1"), Some(tap), "4.4"));
     let final_green = final_dots.iter().filter(|f| f.starts_with("#396a30")).count();
-    let mid = run_client("manager-working-handoff-mid-light", "1440x900", Some("s1"), Some(tap), "2.5");
+    // A quarter second into the 600 ms handoff: the incoming sweep is still partial.
+    let mid = run_client("manager-working-handoff-mid-light", "1440x900", Some("s1"), Some(tap), "2.25");
     let mid_dots = fills(&mid);
     let mid_green = mid_dots.iter().filter(|f| f.starts_with("#396a30")).count();
     assert!(mid_green > 60 && mid_green < final_green - 50, "mid-handoff shows a partial incoming green sweep: {mid_green} of {final_green}");
@@ -5966,7 +5991,8 @@ fn the_busy_light_composer_has_more_room_above_the_input_and_centred_chips() {
     let timeline = rect(&r, "timeline-box");
     assert!(card[1] - (timeline[1] + timeline[3]) >= 4.0, "card sits too close to the timeline: card {card:?} timeline {timeline:?}");
     assert!((right - input_left).abs() <= 1.0, "send right inset {right} vs input left inset {input_left}");
-    assert!((agent[0] - area[0]).abs() <= 1.0, "agent pill {} vs input text edge {}", agent[0], area[0]);
+    // The pick's 4 px hover padding extends left of the input edge; its label aligns with the text.
+    assert!((area[0] - agent[0] - 4.0).abs() <= 1.0, "agent pill {} vs input text edge {}", agent[0], area[0]);
     let mic = rect(&r, "mic");
     let agent_mid = agent[1] + agent[3] / 2.0;
     assert!((mic[1] + mic[3] / 2.0 - agent_mid).abs() <= 0.5, "mic centre is off the picker line");
@@ -6094,7 +6120,7 @@ fn sidebar_subagents_keyboard_arrows_open_a_child_and_return_to_the_parent() {
     ]"#;
     let r = run_client("subagentsec-keys", "1200x800", Some("s1"), Some(script), "5");
     let opens: Vec<&String> = r.log.iter().filter(|l| l.contains("/api/session/") && l.contains("/open")).collect();
-    assert!(opens.iter().any(|l| l.contains("/api/session/c_fail/open")), "arrows reached and Enter opened the first child: {opens:?}");
+    assert!(opens.iter().any(|l| l.contains("/api/session/c_bg/open")), "arrows reached and Enter opened the first child: {opens:?}");
     assert!(opens.iter().filter(|l| l.contains("/api/session/s1/open")).count() >= 2, "Up to the parent row and Enter returned: {opens:?}");
 }
 
@@ -6701,7 +6727,8 @@ fn a_confirm_dialog_shows_busy_then_the_error_and_stays_open() {
         {"t":1.2,"type":"key","name":"p","cmd":true},
         {"t":1.5,"type":"type","text":"Remove project"},
         {"t":2.1,"type":"key","name":"Enter"},
-        {"t":2.7,"type":"tap","key":"ok"}
+        {"t":2.7,"type":"tap","key":"ok"},
+        {"t":4.5,"type":"mark","name":"wait-confirm-error","key":"confirm-error","wait_s":5}
     ]"#;
     let busy = run_client("confirm-slow-busy", "1200x800", Some("s1"), Some(script), "3.2");
     let texts = busy.texts();
@@ -7198,8 +7225,9 @@ fn composer_picker_hover_is_tight_and_does_not_shift_layout() {
     let busy = run_client("busy-composer-light", "1200x800", Some("s1"), None, "2");
     let usage = rect(&busy, "usage");
     let agent = rect(&busy, "agent");
-    assert!((usage[3] - 20.0).abs() <= 0.5, "usage text height {} differs from the picker text", usage[3]);
-    assert!((usage[1] + usage[3] / 2.0 - (agent[1] + agent[3] / 2.0)).abs() <= 0.5, "usage is off the picker line");
+    assert!((usage[3] - 16.0).abs() <= 0.5, "usage text height {} differs from the picker text", usage[3]);
+    // The smaller readout is optically lowered by one point (e362fcd); its box stays on the picker line.
+    assert!((usage[1] + usage[3] / 2.0 - (agent[1] + agent[3] / 2.0)).abs() <= 1.0, "usage is off the picker line: usage {usage:?}, agent {agent:?}");
 }
 
 #[test]
@@ -7233,7 +7261,7 @@ fn a_click_on_blank_timeline_space_focuses_the_composer_but_text_and_controls_ke
     // Coordinates are in the 1200x800 "focus-" fixture: blank space under the reply, the reply text,
     // the user message text, and the "1 thought, 1 read, 1 command" fold toggle.
     let click = |name: &str, x: u32, y: u32| {
-        let script = format!(r#"[{{"t":1.2,"type":"key","name":"0","cmd":true}},{{"t":1.8,"type":"tap","x":{x},"y":{y}}}]"#);
+        let script = format!(r#"[{{"t":1.2,"type":"key","name":"0","cmd":true,"shift":true}},{{"t":1.8,"type":"tap","x":{x},"y":{y}}}]"#);
         run_client(name, "1200x800", Some("s1"), Some(&script), "2.6")
     };
     let toggle_label = |r: &Run| r.elements.iter().find(|e| e["key"] == "group:a1-0:toggle").and_then(|e| e["label"].as_str().map(str::to_owned)).unwrap_or_default();

@@ -208,22 +208,22 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         list = list.child(rows);
     }
     let mut body = col().w_full().grow(1.0).min_h(0.0);
-    if s.now < s.phone.refreshing_until {
+    if s.frame_clock < s.phone.refreshing_until {
         body = body.child(row().key("refreshing").w_full().h(24.0).items_center().justify_center()
             .child(text("Refreshing…").font(s_note()).color(t.muted)));
     }
     body = body.child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list));
     // A pull that starts on the list's top edge; the scroll viewport otherwise claims vertical drags.
     body = body.child(el().key("refresh-pull").pin(Some(0.0), Some(0.0), Some(0.0), None).w_full().h(20.0)
-        .on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| {
+        .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
             if d.phase == Phase::Up && !d.cancelled() && d.dy > 60.0 && d.dx.abs() < d.dy.abs() {
-                phone::refresh_sessions(s);
+                phone::refresh_sessions(s, tx.clock());
             }
         }));
     col().w_full().h_full()
-        .on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| {
+        .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
             if d.phase == Phase::Up && !d.cancelled() && d.start_y < 60.0 && d.dy > 60.0 && d.dx.abs() < d.dy.abs() {
-                phone::refresh_sessions(s);
+                phone::refresh_sessions(s, tx.clock());
             }
         })
         .child(title_row("Sessions", top, t, Some(add)))

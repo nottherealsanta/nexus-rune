@@ -137,9 +137,9 @@ pub fn listed(s: &State, query: &str) -> Vec<String> {
 }
 
 /// Pull to refresh: ask the event stream to reload the snapshot and show the brief refreshing state.
-pub fn refresh_sessions(s: &mut State) {
+pub fn refresh_sessions(s: &mut State, clock: f64) {
     s.resync.store(true, std::sync::atomic::Ordering::SeqCst);
-    s.phone.refreshing_until = crate::fmt::now() + 0.9;
+    s.phone.refreshing_until = clock + 0.9;
     s.model.bump();
 }
 

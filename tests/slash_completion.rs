@@ -23,11 +23,11 @@ fn press(rt: &mut Runtime<State>, key: Key, mods: Mods) {
 }
 
 #[test]
-fn enter_completes_the_highlighted_slash_command_without_running_it() {
+fn enter_runs_the_highlighted_slash_command_that_needs_no_input() {
     let mut rt = runtime("/sett");
     press(&mut rt, Key::Enter, Mods::default());
-    assert_eq!(rt.state.draft.text, "/settings ");
-    assert!(!matches!(rt.state.centre, nexus_rune::app::Centre::Settings));
+    assert!(rt.state.draft.text.is_empty());
+    assert!(matches!(rt.state.centre, nexus_rune::app::Centre::Settings));
 }
 
 #[test]
@@ -47,10 +47,9 @@ fn modified_enter_does_not_activate_the_suggestion() {
 }
 
 #[test]
-fn a_second_enter_runs_the_completed_slash_command() {
-    let mut rt = runtime("/sett");
+fn enter_completes_a_slash_command_that_needs_an_argument_without_running_it() {
+    let mut rt = runtime("/lea");
     press(&mut rt, Key::Enter, Mods::default());
-    press(&mut rt, Key::Enter, Mods::default());
-    assert!(rt.state.draft.text.is_empty());
-    assert!(matches!(rt.state.centre, nexus_rune::app::Centre::Settings));
+    assert_eq!(rt.state.draft.text, "/learn ");
+    assert!(rt.state.learn.is_none());
 }

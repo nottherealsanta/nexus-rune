@@ -119,6 +119,12 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
         Tab::Session(id) if no_saved => s.model.sessions.get(id).is_some_and(|v| v.project_id == project && !v.archived),
         _ => false,
     }).cloned().collect();
+    let carried_views: HashMap<String, String> = s.layout.groups.iter()
+        .flat_map(|g| g.tabs.iter().filter_map(|t| match t {
+            Tab::Session(root) if carried.contains(t) => g.tab_views.get(root).map(|view| (root.clone(), view.clone())),
+            _ => None,
+        }))
+        .collect();
     // Dirty buffers travel with their own tabs; clean buffers are re-read from the new layout.
     s.editor.bufs.retain(|id, _| dirty_ids.contains(id));
     s.docs.files.clear();
@@ -140,6 +146,9 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     for tab in carried {
         if !s.layout.groups.iter().any(|g| g.tabs.contains(&tab)) {
             let g = s.layout.focused_mut();
+            if let Tab::Session(root) = &tab {
+                if let Some(view) = carried_views.get(root) { g.tab_views.insert(root.clone(), view.clone()); }
+            }
             g.tabs.push(tab);
             if g.active.is_none() { g.active = Some(0); }
         }

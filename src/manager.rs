@@ -47,6 +47,9 @@ pub struct ManagerUi {
     pub menu_at: Option<(f32, f32)>,
     pub wave_t: f64,
     pub wave_ticking: bool,
+    /// The runtime frame clock the header wave steps on (`app::poll`'s `clock`), so motion follows the
+    /// virtual frame clock in headless runs instead of the wall clock.
+    pub wave_clock: f64,
     /// The header waveform's two smoothed lanes: the user's microphone (blue) and the Manager's voice (violet).
     pub wave_user_smooth: f32,
     pub wave_mgr_smooth: f32,
@@ -63,7 +66,7 @@ impl Default for ManagerUi {
             client: String::new(), voice_enabled: true,
             audio_requested: false, live: false, voice_connecting: false, muted: false, listening: false,
             speaking: false, mode: String::new(), pending_audio: false,
-            indicator_hover: false, menu_open: false, menu_at: None, wave_t: 0.0, wave_ticking: false,
+            indicator_hover: false, menu_open: false, menu_at: None, wave_t: 0.0, wave_ticking: false, wave_clock: 0.0,
             wave_user_smooth: 0.0, wave_mgr_smooth: 0.0, wave_step_at: 0.0,
             header: crate::manager_ui::HeaderState::default(),
         }
@@ -641,8 +644,11 @@ pub fn live_stopped(s: &mut State) {
     s.model.bump();
 }
 
-pub fn poll(s: &mut State) {
+pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    s.manager_ui.wave_clock = clock;
     ensure_wave_tick(s);
+    let animating = wave_visible(s);
+    if animating { tx.wake_after(std::time::Duration::from_millis(33)); }
     let (user, speech) = live_levels();
     let speaking = speech > 0.03;
     if s.manager_ui.live && speaking != s.manager_ui.speaking {
@@ -657,6 +663,7 @@ pub fn poll(s: &mut State) {
     }
     let user_talking = s.manager_ui.live && !s.manager_ui.muted && user > 0.05;
     maybe_auto_dismiss(s, user_talking);
+    animating
 }
 
 /// Auto-dismiss a non-sticky card when the user's microphone lane starts becoming active during a call.
@@ -671,23 +678,10 @@ fn maybe_auto_dismiss(s: &mut State, user_talking: bool) {
 }
 
 pub fn ensure_wave_tick(s: &mut State) {
-    let now = crate::fmt::now();
+    let now = s.manager_ui.wave_clock;
     crate::manager_ui::step_header_wave(s, now);
     if !wave_visible(s) { s.manager_ui.wave_ticking = false; return; }
-    if s.manager_ui.wave_ticking { return; }
     s.manager_ui.wave_ticking = true;
-    wave_tick(s);
-}
-
-fn wave_tick(s: &mut State) {
-    let now = crate::fmt::now();
-    s.manager_ui.wave_t = now;
-    crate::manager_ui::step_header_wave(s, now);
-    s.model.bump();
-    if !wave_visible(s) { s.manager_ui.wave_ticking = false; return; }
-    net::after(&s.handle, 0.033, |s: &mut State, _| {
-        if wave_visible(s) { wave_tick(s); } else { s.manager_ui.wave_ticking = false; }
-    });
 }
 
 /// Accept or refuse the privacy notice; accepting sends the line that was waiting for it.

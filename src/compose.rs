@@ -1086,7 +1086,7 @@ fn send_with_resume(s: &mut State, mode: &str, confirmed: Option<&str>, tx: &mut
     if mode == "send" && !busy {
         s.pending_failed.remove(&id);
         s.pending.insert(id.clone(), crate::alerts::PendingTurn {
-            started: crate::fmt::now(), queued: false, accepted: false, busy_seen: false,
+            started: tx.clock(), queued: false, accepted: false, busy_seen: false,
         });
         s.model.bump();
     }

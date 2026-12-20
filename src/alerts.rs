@@ -510,7 +510,7 @@ pub fn session_status(s: &State, t: &Tokens) -> Option<El> {
     }
     let p = s.pending.get(id)?;
     if p.queued || p.accepted { return None; }
-    if s.now - p.started < slow_ms() / 1000.0 { return None; }
+    if s.frame_clock - p.started < slow_ms() / 1000.0 { return None; }
     Some(row().key("session-status").w_full().min_h(28.0).px(20.0).gap(12.0).center_y().role("status")
         .child(text("! No answer from Core yet").font(BASE).color(t.warning).truncate().grow(1.0).shrink().min_w(0.0))
         .child(el().key("pending-retry").h(24.0).px(8.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Retry")
@@ -536,10 +536,10 @@ pub fn settle_pending(s: &mut State, ty: &str, sid: Option<&str>, d: &Value) {
 }
 
 /// `/continue`: a pending row at once; a refusal says why in the strip, not only in a toast.
-pub fn continue_session(s: &mut State) {
+pub fn continue_session(s: &mut State, clock: f64) {
     let Some(id) = s.model.selected().map(str::to_owned) else { return };
     s.pending_failed.remove(&id);
-    s.pending.insert(id.clone(), PendingTurn { started: crate::fmt::now(), queued: false, accepted: false, busy_seen: false });
+    s.pending.insert(id.clone(), PendingTurn { started: clock, queued: false, accepted: false, busy_seen: false });
     s.model.bump();
     let sid = id.clone();
     net_continue(s, sid);

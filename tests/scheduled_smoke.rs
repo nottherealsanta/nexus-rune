@@ -37,7 +37,9 @@ fn serve(core: Core, method: &str, path: &str) -> Option<String> {
         "/api/config" => r#"{"values":{},"revision":"rev1"}"#.into(),
         "/api/manager" => r#"{"enabled":false}"#.into(),
         "/api/agent" => r#"{"agents":[{"name":"build","mode":"primary"}]}"#.into(),
-        "/api/automation" => r#"{"automations":[]}"#.into(),
+        // Since 3ad7d8a the rail's Automations button shows only when an automation exists.
+        "/api/automation" => r#"{"automations":[{"id":"a1","project_id":"p1","scope":"project","name":"Nightly check","schedule":"every 30m","active":true,"enabled":true,"condition":{},"path":"/tmp/nexus-rune-smoke/.nexus/automations/a1.md"}]}"#.into(),
+        "/api/automation/a1" => r#"{"firings":[]}"#.into(),
         "/api/usage" => r#"{"providers":[]}"#.into(),
         "/api/project/p1/prompts" => r#"{"prompts":[]}"#.into(),
         "/api/project/p1/worktrees" => r#"{"worktrees":[{"path":"/tmp/nexus-rune-smoke","branch":"main","main":true}]}"#.into(),

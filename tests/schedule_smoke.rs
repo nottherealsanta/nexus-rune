@@ -199,7 +199,8 @@ fn slash_schedule_from_a_session_puts_the_new_composer_in_schedule_mode() {
         assert!(texts.iter().any(|x| x == &text), "missing {text:?}: {texts:?}");
     }
     assert!(!texts.contains(&"Smoke session") || !texts.contains(&"smoke reply"), "the session is still shown: {texts:?}");
-    assert!(r.keyed("schedule-resolved") && r.keyed("schedule-close") && r.keyed("schedule-toggle"), "{texts:?}");
+    // 3ad7d8a removed the composer's schedule toggle; the strip's chooser fields replace it.
+    assert!(r.keyed("schedule-resolved") && r.keyed("schedule-close") && r.keyed("schedule-project") && r.keyed("schedule-sendat"), "{texts:?}");
     assert!(!texts.contains(&"Choose a model first"), "{texts:?}");
 }
 
