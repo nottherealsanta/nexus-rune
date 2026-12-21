@@ -47,7 +47,7 @@ fn serve(path: &str) -> Option<String> {
         "/api/session/s1/input" => r#"{"inputs":[],"held":false}"#.into(),
         "/api/session/s1/seen" => String::new(),
         // `/btw`: the side session and its polled state.
-        "/api/session/s1/btw" => r#"{"session":"bs1","inherited":7,"inherited_context":"{\"system\":\"settled context\"}"}"#.into(),
+        "/api/session/s1/btw" => r#"{"session":"bs1","inherited":7,"inherited_context":"{\"messages\":[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"settled context\"}]}]}"}"#.into(),
         "/api/session/bs1/btw" => r#"{"head":5,"inherited":7,"calls":1,"running":false,
             "partial":{"request_id":"r","seq":1,"parts":[{"type":"text","text":"partial answer"}]},
             "messages":[{"id":"bm1","role":"assistant","parts":[{"type":"text","text":"side answer text"}]}],
@@ -169,7 +169,7 @@ fn slash(command: &str) -> String {
 #[test]
 fn btw_asks_from_the_viewed_session_and_shows_the_side_answer() {
     let r = run_client("btw", &slash("/btw what changed?"), "3.5");
-    assert!(r.keyed("btw-progress"), "the side-question modal did not open: {:?}", r.texts());
+    assert!(r.keyed("btw-body"), "the side-question modal did not open: {:?}", r.texts());
     assert!(r.asked("POST", "/api/session/s1/btw"), "{:?}", r.log);
     assert!(r.asked("GET", "/api/session/bs1/btw"), "{:?}", r.log);
     let body = r.log.iter().find_map(|l| l.strip_prefix("BTW_BODY ")).expect("btw request body");
@@ -178,16 +178,20 @@ fn btw_asks_from_the_viewed_session_and_shows_the_side_answer() {
     assert!(body["request_id"].as_str().is_some_and(|k| !k.is_empty()), "{body}");
     let texts = r.texts();
     for text in [
-        "Side question · what changed?",
-        "Inherited context · 7 messages · [i] expand",
+        "Side question",
+        "what changed?",
+        "Copy answer",
         "side answer text",
-        "Not added to the session's context.",
+        "Not added to the session's context",
     ] {
         assert!(texts.contains(&text), "missing {text:?}: {texts:?}");
     }
-    // Markdown wraps numbers and code in bidi isolates, so check the words inside the line.
-    assert!(texts.iter().any(|t| t.contains("Read-only") && t.contains("1/10") && t.contains("Finished")), "{texts:?}");
-    assert!(texts.iter().any(|t| t.contains("read") && t.contains("done")), "{texts:?}");
+    assert!(texts.contains(&"Finished"), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("1/10 calls")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("1 tool call") && t.contains("finished")), "{texts:?}");
+    assert!(r.keyed("btw-tools-fold"), "the finished tool list is folded: {:?}", r.texts());
+    assert!(texts.iter().any(|t| t.contains("Inherited context · 7 messages")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("Side transcript · 1 message")), "{texts:?}");
 }
 
 #[test]
@@ -195,9 +199,9 @@ fn btw_toggles_the_inherited_context_and_the_side_transcript() {
     let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/btw what changed?"},{"t":2.2,"type":"tap","key":"send"},{"t":3.0,"type":"key","name":"i"},{"t":3.4,"type":"key","name":"c"}]"#;
     let r = run_client("btw-expand", script, "4.2");
     let texts = r.texts();
-    assert!(texts.contains(&"Inherited context · 7 messages · [i] collapse"), "{texts:?}");
-    assert!(texts.contains(&"Context · [c] collapse"), "{texts:?}");
-    assert!(texts.iter().any(|t| t.contains("settled context")), "inherited JSON is hidden: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("Inherited context · 7 messages")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("Side transcript · 1 message")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("settled context")), "inherited context is hidden: {texts:?}");
     assert!(texts.iter().any(|t| t.contains("smoke prompt") || t.contains("side answer text")), "transcript is hidden: {texts:?}");
 }
 

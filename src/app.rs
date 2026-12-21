@@ -1791,7 +1791,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // The usage popup is the top layer: Escape and `r` belong to it while it is open.
     if crate::usage_ui::key(s, ev) { return true; }
     // The `/btw` listener and the Automations list own their modal's keys.
-    if crate::btw::key(s, ev) { return true; }
+    if crate::btw::key(s, ev, tx) { return true; }
     if crate::automations::key(s, ev) { return true; }
     if crate::scheduled::key(s, ev, tx) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
