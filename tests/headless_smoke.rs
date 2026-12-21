@@ -4558,6 +4558,9 @@ fn subagent_rows_name_the_working_agent_first() {
     let script = r#"[{"t":2.0,"type":"tap","key":"location-subagents"}]"#;
     let r = run_client("resource-activity-subagents", "1200x800", Some("s1"), Some(script), "3.5");
     let t = r.texts();
+    assert!(t.iter().any(|x| *x == "Subagents · 1/2"), "{t:?}");
+    assert!(!r.keyed("resource-subagents-parent"), "the popover has a parent/back row: {:?}", t);
+    assert!(t.iter().any(|x| *x == "1/2 subagents"), "{t:?}");
     assert!(t.contains(&"working"), "{t:?}");
     assert!(t.contains(&"idle"), "{t:?}");
     assert!(t.iter().any(|s| s.contains("scout")) && t.iter().any(|s| s.contains("quick")), "{t:?}");
@@ -6164,7 +6167,7 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
     for width in [1000.0, 1440.0] {
         let name = format!("location-long-{}", width as u32);
         let r = run_client(&name, &format!("{}x900", width as u32), Some("s1"), None, "3.2");
-        assert!(r.texts().iter().any(|t| *t == "21 subagents"), "{name}: no 2/21-subagent chip: {:?}", r.texts());
+        assert!(r.texts().iter().any(|t| *t == "2/21 subagents"), "{name}: no 2/21-subagent chip: {:?}", r.texts());
         assert!(r.texts().iter().any(|t| t.starts_with("Working · 2m ")), "{name}: no long working timer: {:?}", r.texts());
         let place = rect(&r, "place");
         let place_mid = place[1] + place[3] / 2.0;
@@ -6197,13 +6200,18 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
 #[test]
 fn the_subagents_chip_counts_children_and_opens_the_list() {
     let r = run_client("resource-subagents", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"}]"#), "3.5");
-    assert!(r.texts().iter().any(|x| *x == "2 subagents"), "{:?}", r.texts());
-    assert!(r.keyed("resource-subagents-parent"), "the popover's parent/back row is missing: {:?}", r.texts());
+    assert!(r.texts().iter().any(|x| *x == "0/2 subagents"), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| *x == "Subagents · 0/2"), "{:?}", r.texts());
+    assert!(!r.keyed("resource-subagents-parent"), "the popover has a parent/back row: {:?}", r.texts());
     assert!(r.keyed("resource-subagent-s2") && r.keyed("resource-subagent-s4"), "a child is not listed");
     assert!(r.texts().iter().any(|x| x.contains("Done child")), "{:?}", r.texts());
     let r = run_client("resource-subagents-open", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"},{"t":2.6,"type":"tap","key":"resource-subagent-s2"}]"#), "4");
     assert!(!r.keyed("resources-popover") && !r.keyed("resource-subagent-s2"), "the subagents popover stayed open");
     assert!(r.texts().iter().any(|x| *x == "Scout child"), "the child did not open: {:?}", r.texts());
+    // The keyboard cursor starts on the first subagent (no parent row).
+    let r = run_client("resource-subagents-enter", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"},{"t":2.6,"type":"key","name":"Enter"}]"#), "4");
+    assert!(!r.keyed("resources-popover") && !r.keyed("resource-subagent-s2"), "Enter did not close the subagents popover");
+    assert!(r.texts().iter().any(|x| *x == "Scout child"), "Enter did not open the first child: {:?}", r.texts());
 }
 
 #[test]

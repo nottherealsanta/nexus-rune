@@ -229,18 +229,12 @@ pub fn view_subagents(s: &State) -> Vec<SubagentEntry> {
     out
 }
 
-/// The parent/back row of the Subagents popover: the viewed root when its tree has subagents.
-pub fn subagent_parent(s: &State) -> Option<String> {
-    if view_subagents(s).is_empty() { return None; }
-    s.model.selected().map(|id| s.model.root_of(id).to_owned())
-}
-
-/// `(active, total)` subagents in the viewed session's tree for the subagents chip. Active means
+/// `(working, total)` subagents in the viewed session's tree for the subagents chip. Working means
 /// the child is working or waiting; idle and failed children are not.
 pub fn child_counts(s: &State) -> (usize, usize) {
     let tree = view_subagents(s);
-    let active = tree.iter().filter(|c| matches!(c.status, "Working" | "Waiting on child" | "Waiting for approval" | "Waiting for answer")).count();
-    (active, tree.len())
+    let working = tree.iter().filter(|c| matches!(c.status, "Working" | "Waiting on child" | "Waiting for approval" | "Waiting for answer")).count();
+    (working, tree.len())
 }
 
 /// `(live kernels, running shells, browser tabs)` for the location line's counts.
@@ -259,8 +253,7 @@ pub fn lenses(s: &State) -> (usize, usize, usize) {
 
 pub fn total(s: &State) -> usize {
     if s.resources.kind.subagents() {
-        let n = view_subagents(s).len();
-        return if n == 0 { 0 } else { n + 1 };
+        return view_subagents(s).len();
     }
     let (k, j, t) = lenses(s);
     k + j + t

@@ -107,9 +107,9 @@ fn indicators_inner(s: &State, t: &Tokens, k: Option<&Kit>, mut layer: Option<&m
     if kernels > 0 { line = add(line, "kernel".into(), "location-resources", &ic::CODE, kernel_live, Kind::Kernels); }
     if shells > 0 { line = add(line, format!("{shells} shell"), "location-background-shell", &ic::SHELL, true, Kind::Shells); }
     if tabs > 0 { line = add(line, format!("{tabs} {}", if tabs == 1 { "tab" } else { "tabs" }), "location-browser-tabs", &ic::WEB, tab_live, Kind::Browser); }
-    let (active, children) = resources::child_counts(s);
+    let (working, children) = resources::child_counts(s);
     if children > 0 {
-        line = add(line, format!("{children} {}", if children == 1 { "subagent" } else { "subagents" }), "location-subagents", &ic::BRANCH, active > 0, Kind::Subagents);
+        line = add(line, format!("{working}/{children} {}", if children == 1 { "subagent" } else { "subagents" }), "location-subagents", &ic::BRANCH, working > 0, Kind::Subagents);
     }
     // Stopping the last running shell (or the last subagent finishing) removes its chip while the
     // popover stays open: keep it anchored to the indicators row instead, so its entries remain reachable.
@@ -141,12 +141,7 @@ fn key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
         Key::Down => { s.resources.selected = (s.resources.selected + 1).min(n.saturating_sub(1)); true }
         Key::Up => { s.resources.selected = s.resources.selected.saturating_sub(1); true }
         Key::Enter if s.resources.kind.subagents() => {
-            let index = s.resources.selected;
-            let id = if index == 0 {
-                resources::subagent_parent(s)
-            } else {
-                resources::view_subagents(s).get(index - 1).map(|c| c.id.clone())
-            };
+            let id = resources::view_subagents(s).get(s.resources.selected).map(|c| c.id.clone());
             if let Some(id) = id { resources::close(s); crate::app::open_session(s, id); }
             true
         }
@@ -283,14 +278,12 @@ struct View<'a> {
     kernels: Vec<&'a Value>,
     jobs: Vec<&'a Value>,
     tabs: Vec<&'a BrowserTab>,
-    parent: Option<String>,
     subagents: Vec<SubagentEntry>,
 }
 
 impl View<'_> {
     fn total(&self) -> usize {
-        let subagents = if self.parent.is_some() { self.subagents.len() + 1 } else { 0 };
-        self.kernels.len() + self.jobs.len() + self.tabs.len() + subagents
+        self.kernels.len() + self.jobs.len() + self.tabs.len() + self.subagents.len()
     }
 }
 
@@ -299,7 +292,6 @@ fn view(s: &State, kind: Kind) -> View<'_> {
         kernels: if kind.kernels() { resources::view_kernels(s) } else { Vec::new() },
         jobs: if kind.jobs() { resources::view_jobs(s) } else { Vec::new() },
         tabs: if kind.tabs() { resources::view_tabs(s) } else { Vec::new() },
-        parent: if kind.subagents() { resources::subagent_parent(s) } else { None },
         subagents: if kind.subagents() { resources::view_subagents(s) } else { Vec::new() },
     }
 }
@@ -531,22 +523,8 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
             list.push(section(t, &ic::BRANCH, format!("Subagents ({})", v.subagents.len()), live, "resources-subagents-head"));
             if v.subagents.is_empty() { list.push(empty_row(t, "No subagents.", "resources-subagents-empty")); }
         }
-        if let Some(root) = &v.parent {
-            let root_id = root.clone();
-            let title = session_label(s, root);
-            let on_root = s.model.selected() == Some(root.as_str());
-            let mut r = entry("resource-subagents-parent".into(), format!("Back to parent, {title}"), selected == 0, t, compact)
-                .child(el().w(18.0).shrink().center().child(text("↑").font(BASE).color(t.secondary)))
-                .child(two_line(
-                    text(title).font(if on_root { BASE_MED } else { BASE }).color(t.text).truncate().shrink().min_w(0.0),
-                    detail_text(if on_root { "parent session · viewing".into() } else { "parent session · open".into() }, t.secondary),
-                ))
-                .on_press(move |s: &mut State| { resources::close(s); crate::app::open_session(s, root_id.clone()); });
-            if selected == 0 { r = r.fill(t.row_selected); }
-            list.push(r);
-        }
         for (i, child) in v.subagents.iter().enumerate() {
-            let index = i + 1;
+            let index = i;
             let id = child.id.clone();
             let title = session_label(s, &id);
             let (label, tone, state) = match child.status {
@@ -646,7 +624,11 @@ fn popover_body(s: &State, k: &Kit, t: &Tokens, kind: Kind) -> El {
             (format!("Shells · {running}"), (done > 0).then(|| format!(" · {done} done")))
         }
         Kind::Browser => (format!("Browser tabs · {}", v.tabs.len()), None),
-        _ => (format!("{} · {}", kind.title(), v.subagents.len()), None),
+        Kind::Subagents => {
+            let working = v.subagents.iter().filter(|c| matches!(c.status, "Working" | "Waiting on child" | "Waiting for approval" | "Waiting for answer")).count();
+            (format!("Subagents · {working}/{}", v.subagents.len()), None)
+        }
+        _ => (kind.title().to_owned(), None),
     };
     let mut heading = row().gap(0.0).grow(1.0).shrink().min_w(0.0)
         .child(text(title).font(BASE_MED).color(t.text).truncate().shrink().min_w(0.0));
