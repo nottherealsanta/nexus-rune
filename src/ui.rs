@@ -1970,7 +1970,7 @@ pub(crate) fn paste_text_colored(inline: &[crate::rows::InlineSegment], font: ru
     })
 }
 
-fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens, dark: bool, window_w: f32, group: u32) -> El {
+pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens, dark: bool, window_w: f32, group: u32) -> El {
     match r {
         Row::User { key, text: body, inline, images, meta, turn, folded, .. } => {
             let fold_key = turn.clone();
