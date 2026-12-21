@@ -5177,9 +5177,9 @@ fn the_idle_manager_control_shows_sparse_blinking_dark_blue_dots_while_wake_list
 
 #[test]
 fn wake_elsewhere_keeps_the_blinking_dark_blue_dot_grid() {
-    let r = run_client("wake-elsewhere-light", "1440x900", Some("s1"), None, "2.2");
+    let r = run_client("wake-elsewhere-light", "1440x900", Some("s1"), None, "4.4");
     assert!(r.keyed("manager-dots"));
-    assert!(!wake_blink_dots(&r).is_empty(), "elsewhere is still wake-on");
+    assert!(!wake_blink_dots(&r).is_empty(), "elsewhere is still wake-on: {:?}", r.log);
 }
 
 #[test]
