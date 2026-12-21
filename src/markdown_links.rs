@@ -208,6 +208,14 @@ pub fn code_span_resolver(s: &State) -> impl Fn(&str) -> Option<String> + 'stati
     }
 }
 
+/// Ordinary Markdown links (`[text](url)`) draw in the body text colour with a resting underline.
+pub fn text_link_style(color: rune::Color) -> impl Fn(&str) -> Option<(rune::Span, rune::LinkPaint)> + 'static {
+    move |_| Some((
+        rune::Span::new(0, 0).color(color).underline(color),
+        rune::LinkPaint::new().color(color).underline(color),
+    ))
+}
+
 /// Send the queued inline-code path existence checks, batched per project and session.
 pub fn flush(s: &mut State, _tx: &mut Tx) {
     for req in s.path_links.take_requests() {
@@ -642,5 +650,15 @@ mod tests {
         cache.complete(&requests[1].keys, None);
         assert_eq!(resolve_code_span("src/ui.rs", "other", "s", "/work/demo", &cache), (None, false));
         assert!(cache.take_requests().is_empty());
+    }
+
+    #[test]
+    fn ordinary_links_use_text_colour_with_a_resting_underline() {
+        let color = rune::Color::WHITE;
+        let (span, hover) = text_link_style(color)("https://example.com").expect("style");
+        assert_eq!(span.color, Some(color));
+        assert_eq!(span.underline, Some(color));
+        assert_eq!(hover.color, Some(color));
+        assert_eq!(hover.underline, Some(color));
     }
 }

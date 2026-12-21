@@ -663,6 +663,7 @@ fn phone_markdown(s: &State, body: &str, live: bool, dark: bool, k: &Kit, t: &To
         .streaming(live)
         .images(move |src| pictures.get(src).cloned())
         .on_link_tx(|s: &mut State, url, tx: &mut Tx| crate::markdown_links::open_link(s, tx, url))
+        .link_style(crate::markdown_links::text_link_style(t.text))
         .code_link(t.text, crate::markdown_links::code_span_resolver(s))
         .code_frame(move |card, c| {
             let source = c.source.to_owned();
