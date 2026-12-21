@@ -290,7 +290,7 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
         let a2 = a.clone();
         r = r.child(text(phone::compact_approval(a)).font(sz(MONO, 13.0)).color(t.secondary).truncate().pl(24.0).pt(2.0).key("ask"))
             .child(row().w_full().gap(8.0).pt(8.0).pb(4.0).pl(24.0)
-                .child(el().key("open-btn").grow(1.0).h(TARGET).radius(8.0).center().fill(t.raised).role("button").label(format!("Open {title}"))
+                .child(el().key("open-btn").grow(1.0).h(TARGET).radius(8.0).center().fill(t.raised).border(1.0, t.border).role("button").label(format!("Open {title}"))
                     .child(text("Open").font(s_label()).color(t.text))
                     .on_press(move |s: &mut State| phone::open(s, open_id.clone())))
                 .child(el().key("allow-btn").grow(1.0).h(TARGET).radius(8.0).center().fill(t.text).role("button")
@@ -702,8 +702,8 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             if inline.iter().any(|part| part.paste) {
                 content = content.child(crate::ui::paste_text(inline, s_prose(), t));
             } else if !body.is_empty() { content = content.child(text(body.clone()).font(s_prose()).color(t.text).wrap().selectable(true)); }
-            col().w_full().pt(10.0).child(row().key("user-band").w_full().fill(t.band)
-                .child(el().w(2.0).self_stretch().fill(t.border_strong))
+            col().w_full().pt(10.0).child(row().key("user-band").w_full().fill(t.panel)
+                .child(el().w(2.0).self_stretch().fill(t.secondary))
                 .child(row().grow(1.0).min_w(0.0).pl(14.0).pr(16.0).py(10.0).child(content)))
         }
         Row::Pending { text: body, inline, images, note, .. } => {
