@@ -205,6 +205,7 @@ pub fn prose(dark: bool) -> &'static MarkdownStyle {
             .code_block_font(TextStyle::new(14.0, 400.0).lh(22.0).mono())
             .code_block(t.panel, t.panel)
             .inline_code_bg(t.panel)
+            .linked_code_chip(t.panel, 0.0, 0.0)
             .rule(t.border)
     })
 }

@@ -326,6 +326,8 @@ pub struct State {
     pub diagram_view: crate::diagram_view::DiagramView,
     /// Markdown images in timeline text (`![alt](src)`), loaded per session and source.
     pub markdown_images: crate::timeline_images::MarkdownImages,
+    /// Inline-code path existence answers, cached per app session (`markdown_links`).
+    pub path_links: crate::markdown_links::PathCache,
     /// Folded turns of the open session (`turn:<n>`).
     pub folded: HashSet<String>,
     /// The user row `turn.prev`/`turn.next` step from, by session id.
@@ -572,6 +574,7 @@ impl State {
             timeline_images: Default::default(),
             diagram_view: Default::default(),
             markdown_images: Default::default(),
+            path_links: Default::default(),
             folded: HashSet::new(),
             turn_cursor: HashMap::new(),
             fold_cursor: HashMap::new(),

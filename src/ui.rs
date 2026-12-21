@@ -2388,7 +2388,7 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
         .streaming(live)
         .images(move |src| pictures.get(src).cloned())
         .on_link_tx(|s: &mut State, url, tx: &mut Tx| crate::markdown_links::open_link(s, tx, url))
-        .code_link(t.accent, crate::markdown_links::code_span_link)
+        .code_link(t.text, crate::markdown_links::code_span_resolver(s))
         .code_frame(move |card, c| {
             let source = c.source.to_owned();
             let index = code_index.get();

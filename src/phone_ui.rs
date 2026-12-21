@@ -577,7 +577,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
                 let live = if r.live() { m.stream_version } else { 0 };
                 let tick = if matches!(r, Row::Child { state, stale: false, .. } if matches!(state, ChildState::Running | ChildState::Waiting)) { s.now.floor() as i64 } else { 0 };
                 let element = if let Row::Text { text, live, .. } = r {
-                    memo(format!("prow:{}", r.key()), (text.to_string(), *live, s.ui_version, dark, s.markdown_images.version), || row_view(s, r, &v.session_id, waiting, k, t, dark))
+                    memo(format!("prow:{}", r.key()), (text.to_string(), *live, s.ui_version, dark, s.markdown_images.version, s.path_links.version()), || row_view(s, r, &v.session_id, waiting, k, t, dark))
                 } else {
                     memo(format!("prow:{}", r.key()), (base, live, tick), || row_view(s, r, &v.session_id, waiting, k, t, dark))
                 };
@@ -651,7 +651,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
         )
 }
 
-fn phone_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
+fn phone_markdown(s: &State, body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictures: &crate::timeline_images::Pictures) -> El {
     let tt = *t;
     let pictures = pictures.clone();
     Markdown::new(body.to_owned())
@@ -663,6 +663,7 @@ fn phone_markdown(body: &str, live: bool, dark: bool, k: &Kit, t: &Tokens, pictu
         .streaming(live)
         .images(move |src| pictures.get(src).cloned())
         .on_link_tx(|s: &mut State, url, tx: &mut Tx| crate::markdown_links::open_link(s, tx, url))
+        .code_link(t.text, crate::markdown_links::code_span_resolver(s))
         .code_frame(move |card, c| {
             let source = c.source.to_owned();
             let language = c.language.unwrap_or_default().to_owned();
@@ -722,7 +723,7 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
                 .child(row().grow(1.0).min_w(0.0).pl(14.0).pr(16.0).py(10.0).child(content)))
         }
         Row::Text { text: body, live, .. } => {
-            col().w_full().py(4.0).child(phone_markdown(body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
+            col().w_full().py(4.0).child(phone_markdown(s, body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
         }
         Row::Activity { items, running, .. } => {
             let g = phone::group_summary(items, *running, waiting);

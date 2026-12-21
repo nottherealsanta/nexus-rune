@@ -2,8 +2,12 @@
 //! links open in the system browser, workspace file links open as file tabs. The path rules are
 //! pure so they are tested without a window.
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
 use rune::Tx;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::app::State;
 use crate::layout::Tab;
@@ -68,6 +72,163 @@ pub fn code_span_link(text: &str) -> Option<String> {
 
 fn path_like(path: &str) -> bool {
     path.contains('/') || dotfile(path) || known_extension(path)
+}
+
+const MAX_EXISTS_PATHS: usize = 500;
+
+/// Whether Core found a workspace path as a file, a directory, or not at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathKind { File, Dir, Missing }
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PathKey { project: String, session: String, path: String }
+
+#[derive(Clone, Debug)]
+struct PathRequest {
+    project: String,
+    session: String,
+    paths: Vec<String>,
+    keys: Vec<PathKey>,
+}
+
+#[derive(Default)]
+struct PathState {
+    known: HashMap<PathKey, PathKind>,
+    requested: HashSet<PathKey>,
+    pending: Vec<PathKey>,
+    scheduled: bool,
+    version: u64,
+}
+
+/// Per-app-session existence answers for inline-code path links, keyed by project, session and
+/// workspace path. Filled asynchronously from `POST /api/project/{id}/files/exists`.
+#[derive(Clone, Default)]
+pub struct PathCache { inner: Rc<RefCell<PathState>> }
+
+impl PathCache {
+    pub fn version(&self) -> u64 { self.inner.borrow().version }
+
+    fn lookup_or_queue(&self, key: PathKey) -> (Option<PathKind>, bool) {
+        let mut st = self.inner.borrow_mut();
+        if let Some(kind) = st.known.get(&key) { return (Some(*kind), false); }
+        if st.requested.contains(&key) { return (None, false); }
+        st.requested.insert(key.clone());
+        st.pending.push(key);
+        if st.scheduled { (None, false) } else {
+            st.scheduled = true;
+            (None, true)
+        }
+    }
+
+    fn take_requests(&self) -> Vec<PathRequest> {
+        let mut st = self.inner.borrow_mut();
+        st.scheduled = false;
+        let pending = std::mem::take(&mut st.pending);
+        if pending.is_empty() { return Vec::new(); }
+        let mut groups: Vec<(String, String, Vec<PathKey>)> = Vec::new();
+        for key in pending {
+            if let Some((_, _, keys)) = groups.iter_mut().find(|(p, s, _)| *p == key.project && *s == key.session) {
+                keys.push(key);
+            } else {
+                groups.push((key.project.clone(), key.session.clone(), vec![key]));
+            }
+        }
+        let mut requests = Vec::new();
+        for (project, session, keys) in groups {
+            for chunk in keys.chunks(MAX_EXISTS_PATHS) {
+                let mut seen = HashSet::new();
+                let mut paths = Vec::new();
+                for key in chunk {
+                    if seen.insert(key.path.clone()) { paths.push(key.path.clone()); }
+                }
+                requests.push(PathRequest { project: project.clone(), session: session.clone(), paths, keys: chunk.to_vec() });
+            }
+        }
+        requests
+    }
+
+    fn complete(&self, keys: &[PathKey], result: Option<&Value>) {
+        let paths = result.and_then(|v| v.get("paths"));
+        let mut st = self.inner.borrow_mut();
+        for key in keys {
+            let kind = paths.and_then(|p| p.get(&key.path)).and_then(Value::as_str).map(|kind| match kind {
+                "file" => PathKind::File,
+                "dir" => PathKind::Dir,
+                _ => PathKind::Missing,
+            }).unwrap_or(PathKind::Missing);
+            st.known.insert(key.clone(), kind);
+            st.requested.insert(key.clone());
+        }
+        st.version = st.version.wrapping_add(1);
+    }
+
+    #[cfg(test)]
+    fn set_known(&self, project: &str, session: &str, path: &str, kind: PathKind) {
+        let key = PathKey { project: project.into(), session: session.into(), path: path.into() };
+        let mut st = self.inner.borrow_mut();
+        st.known.insert(key.clone(), kind);
+        st.requested.insert(key);
+        st.version = st.version.wrapping_add(1);
+    }
+}
+
+/// Resolve inline code to a link: web URLs stay links as written; paths become links only once
+/// Core confirms they exist. Unknown paths queue one batched existence request (the returned flag
+/// says a flush is needed). Until then, and for missing or failed paths, the result is plain code.
+pub fn resolve_code_span(text: &str, project: &str, session: &str, root: &str, cache: &PathCache) -> (Option<String>, bool) {
+    let Some(candidate) = code_span_link(text) else { return (None, false) };
+    if candidate.starts_with("http://") || candidate.starts_with("https://") {
+        return (Some(candidate), false);
+    }
+    let Some(target) = markdown_file_target(&candidate, Some(root), None) else { return (None, false) };
+    let key = PathKey { project: project.to_owned(), session: session.to_owned(), path: target.path };
+    let (kind, queued) = cache.lookup_or_queue(key);
+    let link = match kind {
+        Some(PathKind::File | PathKind::Dir) => Some(candidate),
+        Some(PathKind::Missing) | None => None,
+    };
+    (link, queued)
+}
+
+/// The `code_link` callback for the viewed session: resolves paths against its root and schedules
+/// a batched Core existence request for unknown ones.
+pub fn code_span_resolver(s: &State) -> impl Fn(&str) -> Option<String> + 'static {
+    let cache = s.path_links.clone();
+    let handle = s.handle.clone();
+    let project = s.project.clone().unwrap_or_default();
+    let session = s.model.selected().map(str::to_owned).unwrap_or_default();
+    let root = link_root(s);
+    move |text: &str| {
+        let (link, queued) = resolve_code_span(text, &project, &session, &root, &cache);
+        if queued {
+            let handle = handle.clone();
+            handle.update(|s: &mut State, tx: &mut Tx| flush(s, tx));
+        }
+        link
+    }
+}
+
+/// Send the queued inline-code path existence checks, batched per project and session.
+pub fn flush(s: &mut State, _tx: &mut Tx) {
+    for req in s.path_links.take_requests() {
+        let route = format!("/api/project/{}/files/exists", crate::panes::encode(&req.project));
+        let mut body = json!({"paths": req.paths});
+        if !req.session.is_empty() { body["session"] = json!(req.session); }
+        let keys = req.keys;
+        net::send(&s.handle, "POST", route, Some(body), move |s: &mut State, r, _tx: &mut Tx| {
+            s.path_links.complete(&keys, r.ok().as_ref());
+            s.model.bump();
+        });
+    }
+}
+
+/// The workspace root a Markdown link resolves against: the viewed session's directory, else the
+/// selected project's path.
+fn link_root(s: &State) -> String {
+    s.model.selected().and_then(|id| s.model.sessions.get(id))
+        .map(|ses| ses.directory.clone()).filter(|d| !d.is_empty())
+        .or_else(|| s.project.as_ref().and_then(|p| s.model.projects.get(p)).map(|p| p.path.clone()))
+        .unwrap_or_default()
 }
 
 const KNOWN_EXTENSIONS: &[&str] = &[
@@ -271,10 +432,7 @@ pub fn open_link(s: &mut State, tx: &mut Tx, url: &str) {
         }
     }
     if s.is_phone() { return; }
-    let root = s.model.selected().and_then(|id| s.model.sessions.get(id))
-        .map(|ses| ses.directory.clone()).filter(|d| !d.is_empty())
-        .or_else(|| s.project.as_ref().and_then(|p| s.model.projects.get(p)).map(|p| p.path.clone()))
-        .unwrap_or_default();
+    let root = link_root(s);
     let Some(target) = markdown_file_target(url, Some(&root), None) else {
         if !url.is_empty() && !url.starts_with('#') {
             s.notice = Some(link_outside_message(url));
@@ -418,5 +576,71 @@ mod tests {
         assert_eq!(markdown_file_path("docs/a%20b.md", Some("/work/demo"), None).as_deref(), Some("docs/a b.md"));
         assert_eq!(markdown_file_path("#section", Some("/work/demo"), None), None);
         assert_eq!(markdown_file_path("mailto:dev@example.test", Some("/work/demo"), None), None);
+    }
+
+    #[test]
+    fn code_spans_link_only_when_the_path_is_known_to_exist() {
+        let cache = PathCache::default();
+        // Slash commands and paths outside the workspace are never paths, whatever the cache says.
+        assert_eq!(resolve_code_span("/btw", "p", "s", "/work/demo", &cache), (None, false));
+        assert_eq!(resolve_code_span("../outside", "p", "s", "/work/demo", &cache), (None, false));
+
+        // Unknown paths are plain code while one batched check is queued.
+        assert_eq!(resolve_code_span("src/ui.rs:1820", "p", "s", "/work/demo", &cache), (None, true));
+        // A pending path is not requested twice.
+        assert_eq!(resolve_code_span("src/ui.rs:1820:7", "p", "s", "/work/demo", &cache), (None, false));
+
+        cache.set_known("p", "s", "src/ui.rs", PathKind::File);
+        assert_eq!(
+            resolve_code_span("src/ui.rs:1820", "p", "s", "/work/demo", &cache),
+            (Some("src/ui.rs:1820".into()), false)
+        );
+
+        cache.set_known("p", "s", "docs", PathKind::Dir);
+        assert_eq!(
+            resolve_code_span("docs/", "p", "s", "/work/demo", &cache),
+            (Some("docs/".into()), false)
+        );
+
+        cache.set_known("p", "s", "missing.rs", PathKind::Missing);
+        assert_eq!(resolve_code_span("missing.rs", "p", "s", "/work/demo", &cache), (None, false));
+
+        // Web URLs never need an existence check.
+        assert_eq!(
+            resolve_code_span("https://example.com/x", "p", "s", "/work/demo", &cache),
+            (Some("https://example.com/x".into()), false)
+        );
+    }
+
+    #[test]
+    fn existence_requests_batch_unique_paths_with_line_suffixes_stripped() {
+        let cache = PathCache::default();
+        assert_eq!(resolve_code_span("src/ui.rs:1820", "p", "s", "/work/demo", &cache), (None, true));
+        assert_eq!(resolve_code_span("src/ui.rs:1820:7", "p", "s", "/work/demo", &cache), (None, false));
+        assert_eq!(resolve_code_span("docs/guide.md:12", "p", "s", "/work/demo", &cache), (None, false));
+        assert_eq!(resolve_code_span("https://example.com/a", "p", "s", "/work/demo", &cache), (Some("https://example.com/a".into()), false));
+        assert_eq!(resolve_code_span("src/ui.rs", "p", "s", "/work/demo", &cache), (None, false));
+        assert_eq!(resolve_code_span("src/ui.rs", "other", "s", "/work/demo", &cache), (None, false));
+
+        let requests = cache.take_requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].project, "p");
+        assert_eq!(requests[0].session, "s");
+        assert_eq!(requests[0].paths, ["src/ui.rs", "docs/guide.md"]);
+        assert_eq!(requests[1].project, "other");
+        assert_eq!(requests[1].paths, ["src/ui.rs"]);
+
+        // A missing answer keeps the span plain and is not requested again.
+        cache.complete(&requests[0].keys, Some(&json!({"paths": {"src/ui.rs": "file", "docs/guide.md": "missing"}})));
+        assert_eq!(
+            resolve_code_span("src/ui.rs:1820", "p", "s", "/work/demo", &cache),
+            (Some("src/ui.rs:1820".into()), false)
+        );
+        assert_eq!(resolve_code_span("docs/guide.md", "p", "s", "/work/demo", &cache), (None, false));
+
+        // A failed request (for example an older Core's 404) leaves its paths plain code too.
+        cache.complete(&requests[1].keys, None);
+        assert_eq!(resolve_code_span("src/ui.rs", "other", "s", "/work/demo", &cache), (None, false));
+        assert!(cache.take_requests().is_empty());
     }
 }
