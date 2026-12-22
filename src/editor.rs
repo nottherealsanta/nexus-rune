@@ -16,6 +16,8 @@ use crate::net;
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META, MONO};
 
+pub mod markdown_edit;
+
 /// One open file: the text being edited and what Core last had.
 pub struct FileBuf {
     pub edit: TextEdit,
@@ -67,6 +69,8 @@ pub struct Editor {
     pub pending_reveal: HashSet<String>,
     /// The tab body's measured height per open file: the editor fills it instead of shrinking to its text.
     pub heights: HashMap<String, f32>,
+    /// Markdown editing views and their persisted Rune-local default.
+    pub markdown: markdown_edit::State,
 }
 
 pub fn is_markdown(path: &str) -> bool { path.ends_with(".md") || path.ends_with(".markdown") }
@@ -321,6 +325,7 @@ pub fn loaded(s: &mut State, file: FileRef, r: &Result<Value, String>) {
             let content = v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
             let revision = v.get("revision").and_then(Value::as_str).unwrap_or_default().to_owned();
             let session = session_for_root(s, &file.project, &file.root);
+            markdown_edit::forget(s, &id);
             let mut buf = FileBuf { edit: TextEdit::new(content.clone()), base: content, revision, file, session, saving: false, stale: false, error: None };
             let pending = s.editor.pending_lines.remove(&id);
             if let Some((line, col)) = pending {
@@ -511,6 +516,7 @@ pub fn save(s: &mut State, id: &str) {
 /// Read the file again, dropping the buffer's text.
 pub fn reload(s: &mut State, id: &str) {
     let Some(file) = s.editor.bufs.remove(id).map(|b| b.file) else { return };
+    markdown_edit::forget(s, id);
     s.docs.files.remove(id);
     crate::layout::load_file(s, file);
 }
@@ -529,6 +535,7 @@ pub fn may_close(s: &mut State, id: &str) -> bool {
 pub fn forget_unused(s: &mut State) {
     let open: std::collections::HashSet<String> = s.layout.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::File(f) => Some(f.id()), _ => None }).collect();
     s.editor.bufs.retain(|id, _| open.contains(id));
+    markdown_edit::retain_open(s, &open);
     s.docs.files.retain(|id, _| open.contains(id));
     if open.is_empty() { s.editor.find = None; }
 }
@@ -745,9 +752,9 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
     let mut head = row().key("head").w_full().min_h(36.0).px(12.0).gap(8.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
         .child(text(path.to_owned()).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0));
     if !status.is_empty() { head = head.child(text(status).font(META).color(if buf.stale { t.warning } else { t.muted }).key("status")); }
-    if md {
-        let sk = source_key.clone();
-        head = head.child(button(if preview { "Source" } else { "Preview" }, true, t).key("preview").on_press(move |s: &mut State| { s.toggle(&sk); s.editor.find = None; }));
+    let md_controls = if md { Some(markdown_edit::header_controls(s, &id, t)) } else { None };
+    if let Some((controls, _)) = &md_controls {
+        head = head.child(controls.clone());
     }
     let dk = diff_key.clone();
     head = head.child(button(if show_diff { "Text" } else { "Diff" }, true, t).key("diff").on_press(move |s: &mut State| { s.toggle(&dk); s.editor.find = None; }));
@@ -757,6 +764,9 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
     head = head.child(button("Save", can_save, t).key("save").on_press(move |s: &mut State| if can_save { save(s, &sp) }));
     let mut out = col().grow(1.0).min_h(0.0).w_full().child(head);
     if let Some(e) = &buf.error { out = out.child(text(e.clone()).font(META).color(t.error).px(12.0).py(4.0).key("error")); }
+    if let Some((_, settings)) = md_controls {
+        if s.editor.markdown.settings_open { out = out.child(settings); }
+    }
 
     let find = s.editor.find.as_ref().filter(|_| !preview && !show_diff);
     let mut spans: Vec<Span> = Vec::new();
@@ -790,11 +800,7 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
     }
 
     let body = if preview {
-        col().key(format!("file:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
-            .child(
-            col().w_full().items_center().px(32.0).py(20.0).child(col().w_full().max_w(crate::ui::COLUMN)
-                .child(crate::theme::flat_diagrams(Markdown::new(buf.edit.text.clone()), dark).style(crate::theme::prose(dark).clone()).selectable(true).wrap_code(true).wrap_anywhere(true).build(k).w_full())))
-            .scroll_bar_styled(crate::theme::scroll_style(t))
+        markdown_edit::view(s, file, buf, k, t, dark)
     } else if show_diff {
         let mut items = Vec::new();
         let (mut old_no, mut new_no) = (1usize, 1usize);
