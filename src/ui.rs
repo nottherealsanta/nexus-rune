@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use rune::{Curve, Easing, Effect, El, Icon, KeyEvent, ScrollSpec, TextStyle, Transition, Tx, col, el, icon, memo, row, text};
+use rune::{Curve, Easing, Effect, El, Icon, KeyEvent, ScrollSpec, TextStyle, Transition, Tx, col, el, icon, memo, row, row_reverse, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, Placement, Popover, ScrollBar, Spinner, TextArea};
 use serde_json::Value;
 
@@ -1961,7 +1961,7 @@ pub(crate) fn paste_text_colored(inline: &[crate::rows::InlineSegment], font: ru
             body.push_str(&part.text);
         }
     }
-    let mut txt = text(body).font(font).color(body_color).wrap().selectable(true).spans(spans);
+    let mut txt = text(body).font(font).color(body_color).wrap_anywhere().selectable(true).spans(spans);
     for link in links { txt = txt.link(link); }
     txt.on_link(move |s: &mut State, id: &str, _: &mut Tx| {
         if let Some((_, detail)) = details.iter().find(|(d, _)| d == id) {
@@ -2024,7 +2024,8 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
             }
             let has_labelled = inline.iter().any(|part| part.label.is_some() && !part.paste);
             let has_flow = has_labelled;
-            let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
+            const USER_TEXT_MIN_W: f32 = 180.0;
+            let mut content = col().grow(1.0).shrink().flex_basis(USER_TEXT_MIN_W).min_w(0.0).gap(6.0);
             if !has_labelled && !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
             let big = body.len() > 4096 || body.split('\n').count() > 40;
             let full_key = format!("user:{key}");
@@ -2054,7 +2055,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                                     s.text_detail = Some(crate::app::TextDetail { markdown: false, title: title.clone(), detail: detail.clone() });
                                 }));
                         } else if !part.text.is_empty() {
-                            let mut txt = text(part.text.clone()).key(format!("user-text:{key}:{i}")).font(PROSE).color(t.text).wrap().selectable(true);
+                            let mut txt = text(part.text.clone()).key(format!("user-text:{key}:{i}")).font(PROSE).color(t.text).wrap_anywhere().shrink().min_w(0.0).selectable(true);
                             if big && !full { txt = txt.max_lines(6); }
                             flow = flow.child(txt);
                         }
@@ -2064,7 +2065,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                     let mut txt = if inline.iter().any(|part| part.paste) {
                         paste_text(inline, PROSE, t).key(format!("user-text:{key}"))
                     } else {
-                        text(body.clone()).font(PROSE).color(t.text).wrap().selectable(true)
+                        text(body.clone()).key(format!("user-text:{key}")).font(PROSE).color(t.text).wrap_anywhere().selectable(true)
                     };
                     if big && !full { txt = txt.max_lines(6); }
                     content = content.child(txt);
@@ -2094,9 +2095,9 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                 })
                 .child(row().key(format!("user-band:{key}")).w_full().fill(t.panel)
                     .child(el().w(2.0).self_stretch().fill(t.secondary))
-                    .child(row().grow(1.0).min_w(0.0).pl(14.0).pr(16.0).py(10.0).gap(12.0).items_start()
-                        .child(content)
-                        .child(row().shrink().center_y().child(text(meta.clone()).font(META).color(t.muted).group_opacity(1.0, 0.0).key(format!("user-meta:{key}")))))
+                    .child(row_reverse().grow(1.0).min_w(0.0).flex_wrap().pl(14.0).pr(16.0).py(10.0).gap(12.0).items_start()
+                        .child(row().shrink().center_y().child(text(meta.clone()).font(META).color(t.muted).group_opacity(1.0, 0.0).key(format!("user-meta:{key}"))))
+                        .child(content))
                     .child(row().key(format!("user-actions:{key}")).pin(None, Some(6.0), Some(8.0), None)
                         .gap(2.0).padding(2.0).radius(3.0).fill(t.raised).group_opacity(if copied { 1.0 } else { 0.0 }, 1.0)
                         .child(fork_button)
@@ -2113,7 +2114,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                 let mut txt = if inline.iter().any(|part| part.paste) {
                     paste_text_colored(inline, PROSE, t, t.muted, t.muted).key(format!("pending-text:{key}"))
                 } else {
-                    text(body.clone()).font(PROSE).color(t.muted).wrap().selectable(true)
+                    text(body.clone()).font(PROSE).color(t.muted).wrap_anywhere().selectable(true)
                 };
                 if body.len() > 4096 || body.split('\n').count() > 40 { txt = txt.max_lines(6); }
                 content = content.child(txt);

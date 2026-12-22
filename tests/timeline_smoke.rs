@@ -310,6 +310,38 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
             "turns": [],
             "starting": null
         }).to_string()),
+        ("browser-comment", "/api/session/s1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "origin": "browser", "parts": [
+                    {"type": "text", "text": "Browser comment on http://127.0.0.1:5176/station.html?id=alder-point (\"Tidewatch — Station\"):\n1. This card should show the next high tide, not the last one.\n", "collapsed": false},
+                    {"type": "text", "text": "[element: article.summary-item:nth-of-type(2)]", "collapsed": true, "label": "element: article.summary-item:nth-of-type(2)"},
+                    {"type": "text", "text": "[Image A]", "collapsed": true, "label": "Image A"},
+                    {"type": "image", "name": "shot.png", "data_url": TINY_PNG_URL, "mime": "image/png"}
+                ]}
+            ],
+            "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        ("user-long-url", "/api/session/s1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "origin": "manager", "delivery": "steer", "parts": [
+                    {"type": "text", "text": format!("Open {LONG_URL} please"), "collapsed": false}
+                ]}
+            ],
+            "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
+        ("user-paste-queued", "/api/session/s1/open") => Some(serde_json::json!({
+            "session": serde_json::from_str::<serde_json::Value>(SESSION).unwrap(),
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 1.0, "delivery": "queued", "parts": [
+                    {"type": "text", "text": format!("Please review {LONG_URL} and fix it "), "collapsed": false},
+                    {"type": "text", "text": "pasted payload line 1\npasted payload line 2", "collapsed": true},
+                    {"type": "image", "name": "shot.png", "data_url": TINY_PNG_URL, "mime": "image/png"}
+                ]}
+            ],
+            "messages_more": false, "turns": [], "starting": null
+        }).to_string()),
         ("diff-only", "/api/session/s1/open") => {
             let diff = "\
 --- a/src/main.rs
@@ -662,4 +694,94 @@ fn long_inline_code_wraps_inside_the_column_at_both_widths() {
         }
         assert!(r.texts().iter().any(|t| t.contains(LONG_INLINE)), "{tag}: the inline code text changed: {:?}", r.texts());
     }
+}
+
+fn rects_intersect(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+fn text_element<'a>(r: &'a Run, key: &str) -> &'a serde_json::Value {
+    r.elements.iter().find(|e| e["key"].as_str().is_some_and(|k| k == key || k.starts_with(&format!("{key}:"))))
+        .unwrap_or_else(|| panic!("missing text element {key}: {:?}", r.texts()))
+}
+
+fn assert_user_text_layout(r: &Run, tag: &str, key: &str) {
+    let band = r.rect("user-band:u1");
+    let meta = r.rect("user-meta:u1");
+    let el = text_element(r, key);
+    let v: Vec<f64> = el["rect"].as_array().expect("rect").iter().map(|n| n.as_f64().unwrap()).collect();
+    let text = [v[0], v[1], v[2], v[3]];
+    let size = el["textSize"].as_array().expect("textSize");
+    let (text_w, text_h) = (size[0].as_f64().unwrap(), size[1].as_f64().unwrap());
+    assert!(text[0] >= band[0] && text[0] + text[2] <= band[0] + band[2] + 0.5,
+        "{tag}: text rect {text:?} runs outside band {band:?}");
+    assert!(text_w <= text[2] + 1.0, "{tag}: text glyphs {text_w} overflow rect {text:?}");
+    assert!(text_h > 24.0, "{tag}: long text did not wrap: {text_w}x{text_h}");
+    assert!(!rects_intersect(text, meta), "{tag}: text {text:?} intersects label {meta:?}");
+    assert!((band[0] + band[2] - (meta[0] + meta[2]) - 16.0).abs() <= 0.5,
+        "{tag}: label {meta:?} is not flush with the 16 px inset in band {band:?}");
+    for action in ["user-copy:u1", "user-fork:u1"] {
+        let a = r.rect(action);
+        assert!(!rects_intersect(text, a), "{tag}: text {text:?} intersects {action} {a:?}");
+    }
+}
+
+#[test]
+fn user_message_text_wraps_inside_its_band_and_clears_the_label_at_every_width() {
+    // Pane widths ~500, ~590 and ~1000 px (window = pane + 40 px rail + 272 px left sidebar;
+    // the reading column caps at 946 px, so the widest band is 936 px).
+    let widths = [
+        ("500", "812x800", "user-text:u1:0"),
+        ("590", "902x800", "user-text:u1:0"),
+        ("1000", "1312x800", "user-text:u1:0"),
+    ];
+    for (label, size, key) in widths {
+        let r = run_client(&format!("user-wrap-{label}"), "browser-comment", size, None, "2.0", None);
+        assert_user_text_layout(&r, &format!("browser-comment pane {label}"), key);
+        let r = run_client(&format!("user-url-{label}"), "user-long-url", size, None, "2.0", None);
+        assert_user_text_layout(&r, &format!("plain long URL pane {label}"), "user-text:u1");
+        let text_h = text_element(&r, "user-text:u1")["textSize"][1].as_f64().unwrap();
+        assert!(text_h >= 47.5, "pane {label}: the unbroken URL did not break inside itself: height {text_h}");
+        let r = run_client(&format!("user-paste-{label}"), "user-paste-queued", size, None, "2.0", None);
+        assert_user_text_layout(&r, &format!("paste+image queued pane {label}"), "user-text:u1");
+    }
+    // Below the width that fits both the label and a readable text column, the label moves onto
+    // its own line above the text, still right-aligned, and the hover buttons clear the text.
+    let r = run_client("user-wrap-narrow-label", "browser-comment", "600x800", None, "2.0", None);
+    assert_user_text_layout(&r, "narrow label line", "user-text:u1:0");
+    let meta = r.rect("user-meta:u1");
+    let text = r.rect("user-text:u1:0");
+    assert!(meta[1] + meta[3] <= text[1], "narrow: label {meta:?} is not above text {text:?}");
+}
+
+fn assert_rect(r: &Run, key: &str, want: [f64; 4], tag: &str) {
+    let got = r.rect(key);
+    for i in 0..4 {
+        assert!((got[i] - want[i]).abs() <= 0.6, "{tag}: {key} moved from {want:?} to {got:?}");
+    }
+}
+
+#[test]
+fn user_message_normal_width_layout_is_unchanged() {
+    let r = run_client("normal-only", "user-only", "1280x800", None, "2.0", None);
+    assert_rect(&r, "user-band:u1", [344.0, 137.0, 904.0, 166.0], "1280 short message");
+    assert_rect(&r, "user-text:u1:0", [360.0, 147.0, 59.3, 24.0], "1280 short message");
+    assert_rect(&r, "chip0", [423.3, 151.0, 148.8, 20.0], "1280 short message");
+    assert_rect(&r, "inline-chip-2", [576.1, 151.0, 192.0, 20.0], "1280 short message");
+    assert_rect(&r, "image-0", [360.0, 177.0, 96.0, 116.0], "1280 short message");
+    let band = r.rect("user-band:u1");
+    let meta = r.rect("user-meta:u1");
+    assert!((meta[1] - 147.0).abs() <= 0.6, "1280: label moved: {meta:?}");
+    assert!((band[0] + band[2] - (meta[0] + meta[2]) - 16.0).abs() <= 0.5, "1280: label inset: {meta:?}");
+
+    let r = run_client("normal-comment", "browser-comment", "1440x900", None, "2.0", None);
+    assert_rect(&r, "user-band:u1", [403.0, 137.0, 946.0, 238.0], "1440 browser comment");
+    assert_rect(&r, "user-text:u1:0", [419.0, 147.0, 701.2, 72.0], "1440 browser comment");
+    assert_rect(&r, "inline-chip-1", [419.0, 223.0, 343.2, 20.0], "1440 browser comment");
+    assert_rect(&r, "inline-chip-2", [766.2, 223.0, 76.8, 20.0], "1440 browser comment");
+    assert_rect(&r, "image-0", [419.0, 249.0, 96.0, 116.0], "1440 browser comment");
+    let band = r.rect("user-band:u1");
+    let meta = r.rect("user-meta:u1");
+    assert!((meta[1] - 147.0).abs() <= 0.6, "1440: label moved: {meta:?}");
+    assert!((band[0] + band[2] - (meta[0] + meta[2]) - 16.0).abs() <= 0.5, "1440: label inset: {meta:?}");
 }
