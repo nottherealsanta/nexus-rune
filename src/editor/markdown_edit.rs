@@ -21,8 +21,8 @@ const MD_OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKET
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PreviewMode {
-    #[default]
     Live,
+    #[default]
     Rich,
 }
 
@@ -129,7 +129,8 @@ pub fn top_blocks(source: &str) -> Vec<TopBlock> {
                 });
             }
         }
-        let start = range.start;
+        let mut start = range.start;
+        while start > at && matches!(source.as_bytes()[start - 1], b' ' | b'\t') { start -= 1; }
         let end = range.end.min(source.len());
         if end > start {
             out.push(TopBlock { range: start..end, kind, source: source[start..end].to_owned() });
@@ -238,9 +239,15 @@ pub fn build_projection(block: &str, kind: &BlockKind) -> Option<Projection> {
     let mut open: Vec<(Mark, usize, usize)> = Vec::new();
     let mut depth = 0usize;
     let mut top_seen = false;
+    let mut content_start = usize::MAX;
+    let mut content_end = 0usize;
     for (event, range) in parser {
         match event {
             Event::Start(tag) => {
+                if depth > 0 {
+                    content_start = content_start.min(range.start);
+                    content_end = content_end.max(range.end);
+                }
                 match &tag {
                     Tag::Paragraph if depth == 0 => {
                         if top_seen { return None; }
@@ -278,6 +285,10 @@ pub fn build_projection(block: &str, kind: &BlockKind) -> Option<Projection> {
             }
             Event::End(end) => {
                 depth = depth.saturating_sub(1);
+                if depth > 0 {
+                    content_start = content_start.min(range.start);
+                    content_end = content_end.max(range.end);
+                }
                 match end {
                     TagEnd::Paragraph | TagEnd::Heading(_) if depth == 0 => {}
                     TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link if depth >= 1 => {
@@ -300,6 +311,8 @@ pub fn build_projection(block: &str, kind: &BlockKind) -> Option<Projection> {
                 }
             }
             Event::Text(t) => {
+                content_start = content_start.min(range.start);
+                content_end = content_end.max(range.end);
                 let decoded = decode_text(block, range.clone(), &t)?;
                 let base = visible.len();
                 for f in decoded {
@@ -308,6 +321,8 @@ pub fn build_projection(block: &str, kind: &BlockKind) -> Option<Projection> {
                 visible.push_str(&t);
             }
             Event::Code(t) => {
+                content_start = content_start.min(range.start);
+                content_end = content_end.max(range.end);
                 let raw = block.get(range.clone())?;
                 let ticks = raw.bytes().take_while(|b| *b == b'`').count();
                 if ticks == 0 || raw.len() < ticks * 2 { return None; }
@@ -332,6 +347,8 @@ pub fn build_projection(block: &str, kind: &BlockKind) -> Option<Projection> {
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
+                content_start = content_start.min(range.start);
+                content_end = content_end.max(range.end);
                 let v = visible.len();
                 frags.push(Frag { vis: v..v + 1, src: range.clone() });
                 visible.push('\n');
@@ -341,6 +358,44 @@ pub fn build_projection(block: &str, kind: &BlockKind) -> Option<Projection> {
         }
     }
     if !top_seen { return None; }
+    // Markdown trims leading indentation and trailing spaces from paragraph/heading content.
+    // Keep them literal in the projection so Rich edits, caret offsets and source round-trips
+    // preserve the whitespace exactly as written instead of rejecting or dropping it.
+    if content_start != usize::MAX && content_end <= block.len() {
+        let prefix = &block[..content_start];
+        let suffix = &block[content_end..];
+        let prefix = if prefix.bytes().all(|b| b == b' ' || b == b'\t') { prefix } else { "" };
+        let suffix = if suffix.bytes().all(|b| b == b' ' || b == b'\t') { suffix } else { "" };
+        if !prefix.is_empty() || !suffix.is_empty() {
+            let shift = prefix.len();
+            let old_len = visible.len();
+            for f in &mut frags {
+                f.vis.start += shift;
+                f.vis.end += shift;
+            }
+            for m in &mut marks {
+                m.start += shift;
+                m.end += shift;
+            }
+            for s in &mut styles {
+                s.vis.start += shift;
+                s.vis.end += shift;
+            }
+            let mut all_frags: Vec<Frag> = Vec::with_capacity(frags.len() + prefix.len() + suffix.len());
+            for (i, _) in prefix.char_indices() {
+                all_frags.push(Frag { vis: i..i + 1, src: i..i + 1 });
+            }
+            all_frags.extend(frags);
+            for (i, _) in suffix.char_indices() {
+                all_frags.push(Frag {
+                    vis: shift + old_len + i..shift + old_len + i + 1,
+                    src: content_end + i..content_end + i + 1,
+                });
+            }
+            frags = all_frags;
+            visible = format!("{prefix}{visible}{suffix}");
+        }
+    }
     Some(Projection { source: block.to_owned(), visible, kind: kind.clone(), frags, marks, styles })
 }
 
@@ -490,7 +545,17 @@ fn serialize_marked(text: &str, marks: &[MarkRange]) -> Result<String, ()> {
         let a = m.start.max(0);
         let b = m.end.min(text.len());
         if a >= b { continue; }
-        clipped.push((a, b, mark_key(&m.mark)?));
+        let key = mark_key(&m.mark)?;
+        // Rich typing at the edge of a mark inherits it into the typed space, but Markdown
+        // delimiters cannot wrap leading/trailing whitespace. Keep the space literal and outside
+        // the mark; the reparsed projection restores the exact mark ranges afterwards.
+        let slice = text.get(a..b).ok_or(())?;
+        let trimmed = slice.trim();
+        if trimmed.is_empty() { continue; }
+        let lead = slice.len() - slice.trim_start().len();
+        let a = a + lead;
+        let b = a + trimmed.len();
+        clipped.push((a, b, key));
     }
     let mut bounds = vec![0usize, text.len()];
     for (a, b, _) in &clipped { bounds.push(*a); bounds.push(*b); }
@@ -909,12 +974,14 @@ fn collapse_paragraph_newlines(s: &str) -> String {
     out
 }
 
-fn visible_editor_style(kind: &BlockKind) -> TextStyle {
+fn visible_editor_style(kind: &BlockKind, dark: bool) -> TextStyle {
+    let prose = crate::theme::prose(dark);
     match kind {
-        BlockKind::Heading(1) => TextStyle::new(22.0, 600.0).lh(30.0),
-        BlockKind::Heading(2) => TextStyle::new(19.0, 600.0).lh(26.0),
-        BlockKind::Heading(_) => TextStyle::new(16.0, 600.0).lh(22.0),
-        _ => BASE,
+        BlockKind::Paragraph | BlockKind::Unsupported(_) => prose.body_text_style(),
+        BlockKind::Heading(1) => TextStyle::new(20.0, 500.0).lh(28.0),
+        BlockKind::Heading(2) => TextStyle::new(18.0, 500.0).lh(24.0),
+        BlockKind::Heading(3) => TextStyle::new(17.0, 500.0).lh(24.0),
+        BlockKind::Heading(_) => TextStyle::new(16.0, 500.0).lh(24.0),
     }
 }
 
@@ -1022,7 +1089,7 @@ pub fn view(s: &AppState, file: &FileRef, buf: &FileBuf, k: &Kit, t: &Tokens, da
                     (BlockKind::Paragraph | BlockKind::Heading(_), Some(rb)) if rb.source == b.source => {
                         let rid = id.clone();
                         let rid2 = id.clone();
-                        let style = visible_editor_style(&b.kind);
+                        let style = visible_editor_style(&b.kind, dark);
                         let input = rune::text_input(&rb.edit, style)
                             .key(format!("md-rich:{path}:{idx}"))
                             .label(format!("Editing {} in {path}", if matches!(b.kind, BlockKind::Heading(_)) { "heading" } else { "paragraph" }))
@@ -1205,13 +1272,122 @@ mod tests {
     }
 
     #[test]
-    fn preference_roundtrips_and_defaults_to_live() {
+    fn typing_space_and_continuing_in_a_paragraph_is_not_guarded() {
+        let kind = BlockKind::Paragraph;
+        let mut source = "hello".to_owned();
+        let mut p = build_projection(&source, &kind).unwrap();
+        for next in ["hello ", "hello w", "hello wo", "hello world", "hello world ", "hello world again"] {
+            let marks = marks_after_edit(&p, next);
+            let out = serialize_rich(&p, next, &marks)
+                .unwrap_or_else(|()| panic!("guarded typing {next:?} from {:?}", p.source));
+            assert_eq!(out, next);
+            source = out;
+            p = build_projection(&source, &kind).unwrap();
+            assert_eq!(p.visible, next);
+        }
+        assert_eq!(source, "hello world again");
+    }
+
+    #[test]
+    fn typing_space_and_continuing_in_a_heading_is_not_guarded() {
+        let kind = BlockKind::Heading(2);
+        let mut source = "## Title".to_owned();
+        let mut p = build_projection(&source, &kind).unwrap();
+        for next in ["Title ", "Title w", "Title word", "Title word ", "Title word now"] {
+            let marks = marks_after_edit(&p, next);
+            let out = serialize_rich(&p, next, &marks)
+                .unwrap_or_else(|()| panic!("guarded typing {next:?} from {:?}", p.source));
+            assert_eq!(out, format!("## {next}"));
+            source = out;
+            p = build_projection(&source, &kind).unwrap();
+            assert_eq!(p.visible, next);
+        }
+        assert_eq!(source, "## Title word now");
+    }
+
+    #[test]
+    fn repeated_leading_and_interior_spaces_are_preserved_literally() {
+        let kind = BlockKind::Paragraph;
+        let mut source = "word".to_owned();
+        let mut p = build_projection(&source, &kind).unwrap();
+        for next in [" word", "  word", "  word two", "  word  two", " word  two", "word  two", "word  two  "] {
+            let marks = marks_after_edit(&p, next);
+            let out = serialize_rich(&p, next, &marks)
+                .unwrap_or_else(|()| panic!("guarded typing {next:?} from {:?}", p.source));
+            assert_eq!(out, next);
+            source = out;
+            p = build_projection(&source, &kind).unwrap();
+            assert_eq!(p.visible, next);
+        }
+        let b = &top_blocks("  word  ")[0];
+        assert_eq!(b.source, "  word  ");
+        assert_eq!(build_projection(&b.source, &b.kind).unwrap().visible, "  word  ");
+    }
+
+    #[test]
+    fn spaces_after_bold_and_link_keep_marks_and_continue_typing() {
+        let src = "Hello **bold** and [link](https://example.com)";
+        let b = &top_blocks(src)[0];
+        let mut p = build_projection(&b.source, &b.kind).unwrap();
+        assert_eq!(p.visible, "Hello bold and link");
+        let mut source = src.to_owned();
+        for (next, expected) in [
+            ("Hello bold  and link", "Hello **bold**  and [link](https://example.com)"),
+            ("Hello bold  and link  end", "Hello **bold**  and [link](https://example.com)  end"),
+            ("Hello bold  and link  end ", "Hello **bold**  and [link](https://example.com)  end "),
+            ("Hello bold  and link  end w", "Hello **bold**  and [link](https://example.com)  end w"),
+        ] {
+            let marks = marks_after_edit(&p, next);
+            let out = serialize_rich(&p, next, &marks)
+                .unwrap_or_else(|()| panic!("guarded typing {next:?} from {:?}", p.source));
+            assert_eq!(out, expected);
+            source = out;
+            p = build_projection(&source, &b.kind).unwrap();
+            assert_eq!(p.visible, next);
+            assert!(p.marks.iter().any(|m| m.mark == Mark::Bold), "bold mark kept: {:?}", p.marks);
+            assert!(p.marks.iter().any(|m| matches!(m.mark, Mark::Link(_))), "link mark kept: {:?}", p.marks);
+        }
+        assert_eq!(source, "Hello **bold**  and [link](https://example.com)  end w");
+    }
+
+    #[test]
+    fn inherited_mark_on_typed_trailing_space_stays_outside_the_delimiter() {
+        let b = &top_blocks("Hello **bold** and [link](https://x)")[0];
+        let p = build_projection(&b.source, &b.kind).unwrap();
+        let next = "Hello bold and link ";
+        let marks = vec![
+            MarkRange::new("Hello ".len().."Hello bold ".len(), Mark::Bold),
+            MarkRange::new("Hello bold and ".len().."Hello bold and link ".len(), Mark::Link("https://x".into())),
+        ];
+        let out = serialize_rich(&p, next, &marks).unwrap();
+        assert_eq!(out, "Hello **bold** and [link](https://x) ");
+        let q = build_projection(&out, &b.kind).unwrap();
+        assert_eq!(q.visible, next);
+        assert!(q.marks.iter().all(|m| !matches!(m.mark, Mark::Link(_)) || m.end == "Hello bold and link".len()));
+    }
+
+    #[test]
+    fn rich_editor_style_uses_prose_body_and_heading_typography() {
+        for dark in [false, true] {
+            assert_eq!(
+                visible_editor_style(&BlockKind::Paragraph, dark),
+                crate::theme::prose(dark).body_text_style()
+            );
+            assert_eq!(visible_editor_style(&BlockKind::Heading(1), dark), TextStyle::new(20.0, 500.0).lh(28.0));
+            assert_eq!(visible_editor_style(&BlockKind::Heading(2), dark), TextStyle::new(18.0, 500.0).lh(24.0));
+            assert_eq!(visible_editor_style(&BlockKind::Heading(3), dark), TextStyle::new(17.0, 500.0).lh(24.0));
+            assert_eq!(visible_editor_style(&BlockKind::Heading(6), dark), TextStyle::new(16.0, 500.0).lh(24.0));
+        }
+    }
+
+    #[test]
+    fn preference_roundtrips_and_defaults_to_rich() {
         for pref in [PreviewMode::Live, PreviewMode::Rich] {
             assert_eq!(State::parse_pref(&State::pref_json(pref)), Some(pref));
         }
         assert_eq!(State::parse_pref("{}"), None);
         assert_eq!(State::parse_pref("not json"), None);
-        assert_eq!(PreviewMode::default(), PreviewMode::Live);
+        assert_eq!(PreviewMode::default(), PreviewMode::Rich);
     }
 
     #[test]
