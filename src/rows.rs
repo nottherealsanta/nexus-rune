@@ -756,10 +756,11 @@ fn child_row<'a>(
         }
         // Only the current or most recently finished run shows a duration; an earlier card for a
         // child that was continued stays quiet, and a zero-length run shows no `0.0s`. A run starts
-        // at its latest prompt (Core's `last_user_message_at`), not session creation, so a
-        // continuation counts from its own turn; a fork's inherited messages predate the session.
-        // A working run counts up to `now`; a finished one stays at its final `updated`.
-        let start = c.created.max(c.last_user);
+        // at its latest prompt turn (Core's `run_started_at`), so a steer does not restart it;
+        // older Core falls back to the latest user message or session creation. A fork's inherited
+        // messages predate the session. A working run counts up to `now`; a finished one stays at
+        // its final `updated`.
+        let start = c.run_started.unwrap_or_else(|| c.created.max(c.last_user));
         if !stale && start > 0.0 {
             let end = if running { now } else { c.updated };
             let duration = (end - start).max(0.0);
@@ -1623,5 +1624,55 @@ mod timeline_parity_tests {
         assert!(t_side.sidechain.is_some());
         let Item::Tool(t_fail) = &items[6] else { panic!() };
         assert_eq!(t_fail.state, ToolState::Error);
+    }
+}
+
+#[cfg(test)]
+mod run_started_tests {
+    use super::*;
+    use crate::model::Model;
+    use serde_json::json;
+
+    #[test]
+    fn child_card_duration_starts_at_the_turn_not_a_steer_and_falls_back_for_older_core() {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0}],
+            "sessions": [
+                {"id": "s", "project_id": "p", "title": "Parent", "status": "idle", "model": "x/m"},
+                {"id": "c", "project_id": "p", "parent_id": "s", "parent_call_id": "call_work", "title": "Steered child", "agent": "build", "model": "codex/gpt-6.1-terra", "status": "busy", "created": 100.0, "updated": 120.0, "last_user_message_at": 120.0, "run_started_at": 110.0},
+                {"id": "old", "project_id": "p", "parent_id": "s", "parent_call_id": "call_old", "title": "Older Core child", "agent": "build", "model": "codex/gpt-6.1-terra", "status": "busy", "created": 100.0, "updated": 120.0, "last_user_message_at": 120.0}
+            ],
+            "running": [{"session_id": "c"}, {"session_id": "old"}], "approvals": [], "questions": []
+        }));
+        m.select(Some("s".into()));
+        m.apply_history("s", &json!({
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "created": 99.0, "parts": [{"type": "text", "text": "go"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "created": 100.0, "parts": [
+                    {"type": "tool_call", "id": "call_work", "name": "session", "arguments": json!({"agent": "build", "prompt": "Steered child"}).to_string()},
+                    {"type": "tool_call", "id": "call_old", "name": "session", "arguments": json!({"agent": "build", "prompt": "Older Core child"}).to_string()}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "created": 100.1, "parts": [
+                    {"type": "tool_result", "call_id": "call_work", "output": "Started sub agent c (agent build).", "is_error": false},
+                    {"type": "tool_result", "call_id": "call_old", "output": "Started sub agent old (agent build).", "is_error": false}
+                ]}
+            ],
+            "turns": []
+        }));
+        let v = m.view.as_ref().unwrap();
+        let name = |r: &str| r.rsplit('/').next().unwrap_or(r).to_owned();
+        let meta = |key: &str| {
+            let rows = build_at(&m, v, &name, &HashSet::new(), "24h", 125.0);
+            rows.iter().find_map(|r| match r {
+                Row::Child { key: k, meta, .. } if k == key => Some(meta.clone()),
+                _ => None,
+            }).unwrap()
+        };
+        // Run started at 110 despite the steer at 120: 125 - 110 = 15s.
+        assert_eq!(meta("child:call_work"), "gpt-6.1-terra · 15s");
+        // Older Core has no run_started_at: fall back to max(created, last_user_message_at) = 120.
+        assert_eq!(meta("child:call_old"), "gpt-6.1-terra · 5.0s");
     }
 }

@@ -68,6 +68,8 @@ pub struct Session {
     pub revision: i64,
     pub updated: f64,
     pub last_user: f64,
+    /// Start of the latest prompt-started turn (Core's `run_started_at`); absent on older Core.
+    pub run_started: Option<f64>,
     pub directory: String,
     pub created: f64,
     /// The tool call in the parent that started this session (`session` or `fork`).
@@ -417,6 +419,7 @@ pub fn session_of(v: &Value) -> Session {
         revision: v.get("revision").and_then(Value::as_i64).unwrap_or(0),
         updated: f(v, "updated"),
         last_user: f(v, "last_user_message_at"),
+        run_started: v.get("run_started_at").and_then(Value::as_f64),
         directory: s(v, "directory"),
         created: f(v, "created"),
         parent_call_id: s(v, "parent_call_id"),

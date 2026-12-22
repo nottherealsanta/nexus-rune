@@ -147,6 +147,13 @@ pub fn rel_time(secs: f64, now: f64) -> String {
     else { format!("{}w", (d / 604800.0).round()) }
 }
 
+/// Time since a moment for a row: `just now` under 45 s, else `3m ago`, `2h ago`.
+pub fn ago(secs: f64, now: f64) -> String {
+    if !(secs.is_finite() && secs > 0.0) { return String::new(); }
+    let age = rel_time(secs, now);
+    if age == "now" { "just now".into() } else { format!("{age} ago") }
+}
+
 /// A future moment's distance: `now`, `in 5m`, `in 2h`, `in 3d`.
 pub fn until(secs: f64, now: f64) -> String {
     if !(secs.is_finite() && secs > 0.0) { return String::new(); }

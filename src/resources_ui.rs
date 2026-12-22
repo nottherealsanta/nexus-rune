@@ -539,9 +539,8 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
             if let Some(model) = s.model.sessions.get(&id).map(|c| c.model.clone()).filter(|m| !m.is_empty()) { agent_label.push_str(&format!(" · {model}")); }
             if !agent_label.is_empty() { parts.push(agent_label); }
             if child.carried { parts.push(crate::commands::ui_text("subagent.carried", &[])); }
-            if let Some(updated) = s.model.sessions.get(&id).map(|c| c.updated) {
-                let ago = fmt::rel_time(updated, s.now);
-                if !ago.is_empty() { parts.push(format!("{ago} ago")); }
+            if let Some(when) = subagent_when(live, s.model.sessions.get(&id), s.now) {
+                parts.push(when);
             }
             let agent_tone = if live { s.model.sessions.get(&id).map(|c| agent_color(t, &c.agent)).unwrap_or(t.secondary) } else { t.faint };
             let lead = row().gap(0.0).shrink()
@@ -598,6 +597,20 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
         add_details(&mut list, &mut pending_details, index);
     }
     (list, pending_details)
+}
+
+/// The popover's time: how long a working or waiting child has been running (`2m 05s`), or
+/// how long since an idle, finished or failed child's last activity (`3m ago`, `just now`).
+pub(crate) fn subagent_when(live: bool, ses: Option<&crate::model::Session>, now: f64) -> Option<String> {
+    let ses = ses?;
+    if live {
+        let start = ses.run_started.unwrap_or_else(|| ses.created.max(ses.last_user));
+        if start <= 0.0 { return None; }
+        Some(crate::fmt::duration((now - start).max(0.0)))
+    } else {
+        let when = crate::fmt::ago(ses.updated, now);
+        (!when.is_empty()).then_some(when)
+    }
 }
 
 fn hints(kind: Kind, v: &View, total: usize) -> String {
@@ -676,4 +689,29 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .child(col().w_full().max_h(460.0).scroll(ScrollSpec::default()).child(list)))
         .footer(footer)
         .build(k, layer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subagent_when;
+    use crate::model::Session;
+
+    fn ses(created: f64, updated: f64, last_user: f64, run_started: Option<f64>) -> Session {
+        Session { created, updated, last_user, run_started, ..Default::default() }
+    }
+
+    #[test]
+    fn subagent_popover_shows_running_time_while_live_and_just_now_or_ago_when_done() {
+        let s = ses(100.0, 130.0, 130.0, Some(100.0));
+        assert_eq!(subagent_when(true, Some(&s), 225.0).as_deref(), Some("2m 05s"));
+        assert_eq!(subagent_when(true, Some(&s), 227.0).as_deref(), Some("2m 07s"));
+        let waiting = ses(100.0, 130.0, 130.0, Some(100.0));
+        assert_eq!(subagent_when(true, Some(&waiting), 161.5).as_deref(), Some("1m 02s"));
+        let recent = ses(900.0, 980.0, 950.0, Some(950.0));
+        assert_eq!(subagent_when(false, Some(&recent), 1000.0).as_deref(), Some("just now"));
+        let older = ses(700.0, 820.0, 800.0, Some(800.0));
+        assert_eq!(subagent_when(false, Some(&older), 1000.0).as_deref(), Some("3m ago"));
+        let legacy = ses(100.0, 125.0, 120.0, None);
+        assert_eq!(subagent_when(true, Some(&legacy), 125.0).as_deref(), Some("5.0s"));
+    }
 }

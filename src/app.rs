@@ -872,6 +872,11 @@ fn timer_visible(s: &State, clock: f64) -> bool {
 
 fn needs_second_redraw(s: &State) -> bool {
     !s.model.running.is_empty()
+        || (s.resources.open
+            && s.resources.kind.subagents()
+            && crate::resources::view_subagents(s)
+                .iter()
+                .any(|c| matches!(c.status, "Working" | "Waiting on child" | "Waiting for approval" | "Waiting for answer")))
         || s.voice.recording.is_some()
         || s.recorder.phase.active()
         || s.usage_hover.open
