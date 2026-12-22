@@ -11,6 +11,7 @@ use rune_kit::{CodeEditor, FindBar, Kit, ScrollBar, Slider};
 use serde_json::{Value, json};
 
 use crate::app::State;
+use crate::icons;
 use crate::layout::{FileDoc, FileInfo, FileRef, ImageDoc, Tab, VideoDoc};
 use crate::net;
 use crate::theme::Tokens;
@@ -598,6 +599,12 @@ pub fn diff_lines(old: &str, new: &str) -> Vec<DiffLine> {
 
 // ---------------------------------------------------------------------------------------------- view
 
+fn tool(glyph: &'static rune::Icon, label: &'static str, active: bool, t: &Tokens) -> El {
+    el().w(28.0).h(26.0).center().radius(5.0).role("button").label(label).help(label)
+        .fill(if active { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+        .child(rune::icon(glyph, 16.0).color(if active { t.accent } else { t.secondary }))
+}
+
 fn button(label: &'static str, enabled: bool, t: &Tokens) -> El {
     el().h(24.0).px(8.0).radius(3.0).center().role("button").label(label).opacity(if enabled { 1.0 } else { 0.45 })
         .hover_fill(if enabled { t.hover } else { rune::Color::TRANSPARENT }).child(text(label).font(META).color(t.secondary))
@@ -775,11 +782,13 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
         head = head.child(controls.clone());
     }
     let dk = diff_key.clone();
-    head = head.child(button(if show_diff { "Text" } else { "Diff" }, true, t).key("diff").on_press(move |s: &mut State| { s.toggle(&dk); s.editor.find = None; s.editor.goto = None; }));
+    let actions = row().gap(2.0).center_y()
+        .child(tool(&icons::DIFF, if show_diff { "Hide changes" } else { "Show changes" }, show_diff, t).key("diff").on_press(move |s: &mut State| { s.toggle(&dk); s.editor.find = None; s.editor.goto = None; }));
     let (rp, sp) = (id.clone(), id.clone());
-    head = head.child(button("Reload", true, t).key("reload").on_press(move |s: &mut State| reload(s, &rp)));
+    let actions = actions.child(tool(&icons::REFRESH, "Reload", false, t).key("reload").on_press(move |s: &mut State| reload(s, &rp)));
     let can_save = buf.dirty() && !buf.saving;
-    head = head.child(button("Save", can_save, t).key("save").on_press(move |s: &mut State| if can_save { save(s, &sp) }));
+    let save_button = tool(&icons::SAVE, "Save", false, t).key("save").help("Save (⌘S)");
+    head = head.child(actions.child(if can_save { save_button.on_press(move |s: &mut State| save(s, &sp)) } else { save_button.opacity(0.4) }));
     let mut out = col().grow(1.0).min_h(0.0).w_full().child(head);
     if let Some(e) = &buf.error { out = out.child(text(e.clone()).font(META).color(t.error).px(12.0).py(4.0).key("error")); }
     if let Some((_, settings)) = md_controls {

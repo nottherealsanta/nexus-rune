@@ -4372,6 +4372,20 @@ fn editing_a_file_marks_it_modified_and_save_writes_it_back_with_the_revision() 
 }
 
 #[test]
+fn markdown_defaults_to_rich_and_accepts_a_space_before_the_next_word() {
+    let script = r#"[{"t":1.0,"type":"tap","key":"Files"},{"t":1.6,"type":"tap","key":"README.md"},
+        {"t":2.6,"type":"tap","key":"md-rich:README.md:0"},{"t":3.2,"type":"type","text":" "},
+        {"t":4.0,"type":"type","text":"continued"}]"#;
+    let r = run_client("edit-rich-space", "1200x800", Some("s1"), Some(script), "5");
+    let texts = r.texts();
+    assert!(texts.contains(&"Title continued"), "{texts:?}");
+    assert!(!texts.iter().any(|s| s.contains("Rich edit guarded")), "{texts:?}");
+    for key in ["preview", "md-live", "md-rich", "md-settings", "diff", "reload", "save"] {
+        assert!(r.keyed(key), "missing {key}");
+    }
+}
+
+#[test]
 fn rendered_markdown_edits_reach_source_and_save() {
     for (mode, key) in [("live", "block"), ("rich", "rich")] {
         let script = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"md-{mode}"}},{{"t":3.5,"type":"tap","key":"md-{key}:README.md:0"}},{{"t":4.2,"type":"type","text":"Test"}},{{"t":5.0,"type":"key","name":"s","cmd":true}}]"#);

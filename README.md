@@ -140,7 +140,7 @@ In a text tab, use **⌘F** to find, **⌥⌘F** to focus replacement, or **⌃G
 `line:column`. The source footer shows the one-based cursor position; click it to jump. Search and
 line navigation use Markdown source so matches include markup.
 
-Markdown has three views in the same tab. **Source** edits the whole file. **Live** renders the document;
+Markdown opens in **Rich** by default. Hover over the toolbar icons for their names. **Source** edits the whole file. **Live** renders the document;
 click a block to edit its Markdown while surrounding blocks stay rendered. **Rich** lets you type directly
 in formatted paragraphs and `#` headings. For complex structures such as lists, tables, fenced code and HTML,
 switch to Live or Source. **Editor settings → Default Markdown view** remembers Live or Rich on this client.

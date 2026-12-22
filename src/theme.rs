@@ -187,6 +187,10 @@ pub fn settings_editor_kit(dark: bool) -> &'static Kit {
     })
 }
 
+pub(crate) fn prose_heading(level: u8) -> TextStyle {
+    let size = match level { 1 => 20.0, 2 => 18.0, 3 => 17.0, _ => 16.0 };
+    TextStyle::new(size, 500.0).lh(if level == 1 { 28.0 } else { 24.0 })
+}
 /// Assistant prose as NSH sets it: 16 on 24, headings 20/18/17/16 medium, code 14 on 22 in mono.
 pub fn prose(dark: bool) -> &'static MarkdownStyle {
     static STYLES: [OnceLock<MarkdownStyle>; 2] = [const { OnceLock::new() }; 2];
@@ -197,10 +201,10 @@ pub fn prose(dark: bool) -> &'static MarkdownStyle {
             .muted(t.secondary)
             .link(t.accent)
             .body_font(TextStyle::new(16.0, 400.0).lh(24.0))
-            .heading_font(1, TextStyle::new(20.0, 500.0).lh(28.0))
-            .heading_font(2, TextStyle::new(18.0, 500.0).lh(24.0))
-            .heading_font(3, TextStyle::new(17.0, 500.0).lh(24.0))
-            .heading_font(4, TextStyle::new(16.0, 500.0).lh(24.0))
+            .heading_font(1, prose_heading(1))
+            .heading_font(2, prose_heading(2))
+            .heading_font(3, prose_heading(3))
+            .heading_font(4, prose_heading(4))
             .strong_weight(500.0)
             .code_block_font(TextStyle::new(14.0, 400.0).lh(22.0).mono())
             .code_block(t.panel, t.panel)

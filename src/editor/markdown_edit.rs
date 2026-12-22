@@ -178,17 +178,11 @@ pub struct Projection {
     styles: Vec<StyleSpan>,
 }
 
-fn heading_level_mark(level: u8) -> Block {
-    Block::Heading(level.clamp(1, 6))
-}
-
 impl Projection {
     fn to_edit(&self) -> TextEdit {
-        let block = match self.kind {
-            BlockKind::Heading(level) => heading_level_mark(level),
-            _ => Block::Paragraph,
-        };
-        TextEdit::from_parts(self.visible.clone(), self.marks.clone(), vec![block]).rich()
+        // The input already has the prose heading font. Rune's Heading block would
+        // apply a second size and weight multiplier. Projection keeps the Markdown level.
+        TextEdit::from_parts(self.visible.clone(), self.marks.clone(), vec![Block::Paragraph]).rich()
     }
 }
 
@@ -944,7 +938,7 @@ fn sync_rich(s: &mut AppState, id: &str, rich_index: usize) {
             if let Some(proj) = build_projection(&rb.source, &b.kind) {
                 if proj.visible == rb.edit.text {
                     rb.edit.set_marks(proj.marks.clone());
-                    rb.edit.set_blocks(vec![block_for_kind(&proj.kind)]);
+                    rb.edit.set_blocks(vec![Block::Paragraph]);
                 }
                 rb.proj = proj;
             }
@@ -952,10 +946,6 @@ fn sync_rich(s: &mut AppState, id: &str, rich_index: usize) {
     }
     let _ = new_range;
     s.editor.markdown.rich_sources.insert(id.to_owned(), new_full);
-}
-
-fn block_for_kind(kind: &BlockKind) -> Block {
-    match kind { BlockKind::Heading(l) => heading_level_mark(*l), _ => Block::Paragraph }
 }
 
 fn collapse_paragraph_newlines(s: &str) -> String {
@@ -978,10 +968,7 @@ fn visible_editor_style(kind: &BlockKind, dark: bool) -> TextStyle {
     let prose = crate::theme::prose(dark);
     match kind {
         BlockKind::Paragraph | BlockKind::Unsupported(_) => prose.body_text_style(),
-        BlockKind::Heading(1) => TextStyle::new(20.0, 500.0).lh(28.0),
-        BlockKind::Heading(2) => TextStyle::new(18.0, 500.0).lh(24.0),
-        BlockKind::Heading(3) => TextStyle::new(17.0, 500.0).lh(24.0),
-        BlockKind::Heading(_) => TextStyle::new(16.0, 500.0).lh(24.0),
+        BlockKind::Heading(level) => crate::theme::prose_heading(*level),
     }
 }
 
@@ -999,11 +986,13 @@ pub fn header_controls(s: &AppState, id: &str, t: &Tokens) -> (El, El) {
     let sid = id.to_owned();
     let lid = id.to_owned();
     let rid = id.to_owned();
-    let controls = row().gap(4.0).center_y()
-        .child(md_button("Source", "preview", source, t).on_press(move |s: &mut AppState| choose_mode(s, &sid, None)))
-        .child(md_button("Live", "md-live", !source && mode == PreviewMode::Live, t).on_press(move |s: &mut AppState| choose_mode(s, &lid, Some(PreviewMode::Live))))
-        .child(md_button("Rich", "md-rich", !source && mode == PreviewMode::Rich, t).on_press(move |s: &mut AppState| choose_mode(s, &rid, Some(PreviewMode::Rich))))
-        .child(md_button("Editor settings", "md-settings", s.editor.markdown.settings_open, t)
+    use crate::icons;
+    let controls = row().gap(2.0).center_y()
+        .child(super::tool(&icons::CODE, "Source", source, t).key("preview").help("Source — edit the Markdown file").on_press(move |s: &mut AppState| choose_mode(s, &sid, None)))
+        .child(super::tool(&icons::EDIT, "Live", !source && mode == PreviewMode::Live, t).key("md-live").help("Live — edit one Markdown block at a time").on_press(move |s: &mut AppState| choose_mode(s, &lid, Some(PreviewMode::Live))))
+        .child(super::tool(&icons::TYPE, "Rich", !source && mode == PreviewMode::Rich, t).key("md-rich").help("Rich — edit formatted text").on_press(move |s: &mut AppState| choose_mode(s, &rid, Some(PreviewMode::Rich))))
+        .child(el().px(5.0).child(el().w(1.0).h(16.0).fill(t.border)))
+        .child(super::tool(&icons::SETTINGS, "Editor settings", s.editor.markdown.settings_open, t).key("md-settings")
             .on_press(|s: &mut AppState| { s.editor.markdown.settings_open = !s.editor.markdown.settings_open; }));
     let settings = if s.editor.markdown.settings_open {
         let pref = s.editor.markdown.pref;
