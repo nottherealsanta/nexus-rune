@@ -15,7 +15,7 @@ use crate::app::State as AppState;
 use crate::editor::FileBuf;
 use crate::layout::FileRef;
 use crate::theme::Tokens;
-use crate::ui::{BASE, BASE_MED, META, MONO};
+use crate::ui::{BASE, META, MONO};
 
 const MD_OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH).union(Options::ENABLE_TASKLISTS);
 
@@ -135,6 +135,9 @@ pub fn top_blocks(source: &str) -> Vec<TopBlock> {
             out.push(TopBlock { range: start..end, kind, source: source[start..end].to_owned() });
         }
         at = end;
+    }
+    if source.trim().is_empty() {
+        out.push(TopBlock { range: 0..source.len(), kind: BlockKind::Paragraph, source: source.to_owned() });
     }
     if at < source.len() && !source[at..].trim().is_empty() {
         let start = source[at..].find(|c: char| !c.is_whitespace()).map_or(at, |i| at + i);
@@ -335,7 +338,6 @@ pub fn build_projection(block: &str, kind: &BlockKind) -> Option<Projection> {
             }
             Event::Rule | Event::Html(_) | Event::InlineHtml(_) | Event::FootnoteReference(_)
             | Event::TaskListMarker(_) | Event::InlineMath(_) | Event::DisplayMath(_) => return None,
-            _ => {}
         }
     }
     if !top_seen { return None; }
@@ -718,26 +720,17 @@ pub fn is_source(s: &AppState, id: &str) -> bool {
 /// Select Source (`None`) or Live/Rich for one file.
 pub fn choose_mode(s: &mut AppState, id: &str, mode: Option<PreviewMode>) {
     let key = format!("source:{id}");
-    match mode {
-        None => {
-            s.editor.markdown.live.remove(id);
-            s.editor.markdown.rich.remove(id);
-            s.editor.markdown.rich_sources.remove(id);
-            if !s.toggled.contains(&key) { s.toggle(&key); }
-        }
-        Some(m) => {
-            if s.toggled.contains(&key) { s.toggle(&key); }
-            s.editor.markdown.modes.insert(id.to_owned(), m);
-            if m == PreviewMode::Live {
-                s.editor.markdown.rich.remove(id);
-                s.editor.markdown.rich_sources.remove(id);
-            } else {
-                s.editor.markdown.live.remove(id);
-                s.editor.markdown.rich.remove(id);
-                s.editor.markdown.rich_sources.remove(id);
-                ensure_rich(s, id);
-            }
-        }
+    s.editor.goto = None;
+    s.toggled.remove(&format!("diff:{id}"));
+    s.editor.markdown.live.remove(id);
+    s.editor.markdown.rich.remove(id);
+    s.editor.markdown.rich_sources.remove(id);
+    if let Some(m) = mode {
+        s.toggled.remove(&key);
+        s.editor.markdown.modes.insert(id.to_owned(), m);
+        if m == PreviewMode::Rich { ensure_rich(s, id); }
+    } else {
+        s.toggled.insert(key);
     }
     s.editor.find = None;
 }
@@ -799,7 +792,6 @@ fn enter_live(s: &mut AppState, id: &str, index: usize, tx: &mut Tx, focus_key: 
     let Some(buf) = s.editor.bufs.get(id) else { return };
     let blocks = top_blocks(&buf.edit.text);
     let Some(b) = blocks.get(index) else { return };
-    if index > 32_000 { return; }
     let edit = TextEdit::new(b.source.clone());
     s.editor.markdown.live.insert(id.to_owned(), LiveEdit { index, range: b.range.clone(), baseline: b.source.clone(), edit });
     s.editor.markdown.rich.remove(id);
@@ -984,7 +976,9 @@ pub fn view(s: &AppState, file: &FileRef, buf: &FileBuf, k: &Kit, t: &Tokens, da
                     let lid = id.clone();
                     let lid2 = id.clone();
                     let focus_key = format!("md-live:{path}:{idx}");
+                    let rows = live.edit.text.split('\n').map(|line| line.chars().count().div_ceil(72).max(1)).sum::<usize>();
                     let edit = CodeEditor::new(&live.edit).language_opt(Some("markdown".into())).style(MONO).wrap(true)
+                        .height((rows.min(14) as f32 * 22.0) + 20.0)
                         .label(format!("Editing Markdown block in {path}"))
                         .on_edit(move |s: &mut AppState| &mut s.editor.markdown.live.get_mut(&lid).expect("live block").edit)
                         .on_change(move |s: &mut AppState, _| sync_live(s, &lid2))
@@ -1001,7 +995,7 @@ pub fn view(s: &AppState, file: &FileRef, buf: &FileBuf, k: &Kit, t: &Tokens, da
                     let wrap = el().key(format!("md-block:{path}:{idx}")).w_full().padding(4.0).radius(4.0)
                         .hover_fill(t.hover).role("button").label(format!("Edit Markdown block {}", idx + 1))
                         .on_press(move |s: &mut AppState, tx: &mut Tx| enter_live(s, &bid, idx, tx, &focus_key))
-                        .child(rendered);
+                        .child(if b.source.trim().is_empty() { text("Click to write Markdown").font(BASE).color(t.muted) } else { rendered });
                     body = body.child(wrap);
                 }
             }
@@ -1048,8 +1042,8 @@ pub fn view(s: &AppState, file: &FileRef, buf: &FileBuf, k: &Kit, t: &Tokens, da
                         let rendered = crate::theme::flat_diagrams(Markdown::new(b.source.clone()), dark)
                             .style(crate::theme::prose(dark).clone()).selectable(true).wrap_code(true).wrap_anywhere(true).build(k).w_full();
                         let guard = match &b.kind {
-                            BlockKind::Unsupported(reason) => format!("Rich editing guarded: {reason} — use Live or Source"),
-                            _ => "Rich editing guarded for this structure — use Live or Source".to_owned(),
+                            BlockKind::Unsupported(reason) => format!("Edit this {reason} in Live or Source"),
+                            _ => "Edit this block in Live or Source".to_owned(),
                         };
                         body = body.child(col().key(format!("md-rich-guard:{path}:{idx}")).w_full().gap(2.0)
                             .child(rendered)

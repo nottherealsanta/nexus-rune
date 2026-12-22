@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use rune::{El, Player, PlayerState, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
-use rune_kit::{CodeEditor, FindBar, Kit, Markdown, ScrollBar, Slider};
+use rune_kit::{CodeEditor, FindBar, Kit, ScrollBar, Slider};
 use serde_json::{Value, json};
 
 use crate::app::State;
@@ -61,6 +61,7 @@ pub struct Find {
 
 #[derive(Default)]
 pub struct Editor {
+    pub goto: Option<(String, TextEdit)>,
     pub bufs: HashMap<String, FileBuf>,
     pub find: Option<Find>,
     /// A line/column to reveal as soon as Core's file read fills the buffer.
@@ -223,13 +224,23 @@ pub fn active_file(s: &State) -> Option<FileRef> {
     match s.layout.focused().active_tab() { Some(Tab::File(f)) => Some(f.clone()), _ => None }
 }
 
+pub mod navigation;
+
 pub fn open_find(s: &mut State, tx: &mut Tx) {
+    show_search(s, tx, "file-find-input");
+}
+
+pub fn open_replace(s: &mut State, tx: &mut Tx) {
+    show_search(s, tx, "file-replace-input");
+}
+
+fn show_search(s: &mut State, tx: &mut Tx, focus: &str) {
     let Some(file) = active_file(s) else { return };
-    let id = file.id();
-    if is_markdown(&file.path) && !s.toggled.contains(&format!("source:{id}")) { s.toggle(&format!("source:{id}")); }
-    let seed = s.editor.find.as_ref().map(|f| f.query.text.clone()).unwrap_or_default();
-    s.editor.find = Some(Find { query: TextEdit::new(seed), replace: TextEdit::new(""), case: false, current: 0 });
-    tx.focus("file-find-input", true);
+    if !s.editor.bufs.contains_key(&file.id()) { return; }
+    navigation::source(s, &file);
+    s.editor.goto = None;
+    s.editor.find.get_or_insert_with(|| Find { query: TextEdit::new(""), replace: TextEdit::new(""), case: false, current: 0 });
+    tx.focus(focus.to_owned(), true);
 }
 
 /// Move to the next or previous match: the buffer's caret goes there and the view follows.
@@ -450,6 +461,8 @@ pub fn files_changed(s: &mut State, ev: &Value) {
 }
 
 fn refresh(s: &mut State, id: &str) {
+    #[cfg(target_os = "macos")]
+    if s.editor.bufs.get(id).is_some_and(|b| crate::local_file::is_local(&b.file)) { return; }
     let Some(q) = s.editor.bufs.get(id).map(file_query) else { return };
     let p = id.to_owned();
     net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
@@ -481,6 +494,8 @@ fn refresh(s: &mut State, id: &str) {
 }
 
 pub fn save(s: &mut State, id: &str) {
+    #[cfg(target_os = "macos")]
+    if crate::local_file::save(s, id) { return; }
     let Some(q) = s.editor.bufs.get(id).filter(|buf| !buf.file.project.is_empty()).map(file_query) else { return };
     let Some(buf) = s.editor.bufs.get_mut(id) else { return };
     if buf.saving || !buf.dirty() { return; }
@@ -515,6 +530,8 @@ pub fn save(s: &mut State, id: &str) {
 
 /// Read the file again, dropping the buffer's text.
 pub fn reload(s: &mut State, id: &str) {
+    #[cfg(target_os = "macos")]
+    if crate::local_file::reload(s, id) { return; }
     let Some(file) = s.editor.bufs.remove(id).map(|b| b.file) else { return };
     markdown_edit::forget(s, id);
     s.docs.files.remove(id);
@@ -538,6 +555,7 @@ pub fn forget_unused(s: &mut State) {
     markdown_edit::retain_open(s, &open);
     s.docs.files.retain(|id, _| open.contains(id));
     if open.is_empty() { s.editor.find = None; }
+    s.editor.goto.take_if(|(id, _)| !open.contains(id));
 }
 
 // ------------------------------------------------------------------------------------------------ diff
@@ -757,7 +775,7 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
         head = head.child(controls.clone());
     }
     let dk = diff_key.clone();
-    head = head.child(button(if show_diff { "Text" } else { "Diff" }, true, t).key("diff").on_press(move |s: &mut State| { s.toggle(&dk); s.editor.find = None; }));
+    head = head.child(button(if show_diff { "Text" } else { "Diff" }, true, t).key("diff").on_press(move |s: &mut State| { s.toggle(&dk); s.editor.find = None; s.editor.goto = None; }));
     let (rp, sp) = (id.clone(), id.clone());
     head = head.child(button("Reload", true, t).key("reload").on_press(move |s: &mut State| reload(s, &rp)));
     let can_save = buf.dirty() && !buf.saving;
@@ -799,7 +817,7 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
         out = out.child(col().key("file-find").w_full().px(12.0).py(6.0).gap(4.0).fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(bar).child(replace));
     }
 
-    let body = if preview {
+    let body = if preview && !show_diff {
         markdown_edit::view(s, file, buf, k, t, dark)
     } else if show_diff {
         let mut items = Vec::new();
@@ -855,7 +873,8 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
         body = body.scroll_bar_styled(crate::theme::scroll_style(t));
         body
     };
-    out.child(body)
+    let out = out.child(body);
+    if preview || show_diff { out } else { out.child(navigation::footer(s, buf, k, t)) }
 }
 
 #[cfg(test)]

@@ -272,6 +272,8 @@ fn reconcile(s: &mut State, project: &str, generation: u64) {
     for file in files {
         let key = file.id();
         if s.editor.bufs.get(&key).is_some_and(|b| b.dirty()) { continue; }
+        #[cfg(target_os = "macos")]
+        if crate::local_file::load(s, file.clone()) { continue; }
         if crate::editor::is_video(&file.path) {
             crate::editor::load_video(s, file, generation);
             continue;
@@ -346,6 +348,17 @@ fn reconcile(s: &mut State, project: &str, generation: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restored_local_tabs_require_a_fresh_picker_grant_before_loading() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        let file = crate::layout::FileRef { project: crate::local_file::LOCAL_PROJECT.into(), root: "/tmp".into(), path: "private.md".into() };
+        s.layout.focused_mut().tabs.push(Tab::File(file.clone()));
+        reconcile(&mut s, "p", 1);
+        assert!(matches!(s.docs.files.get(&file.id()), Some(crate::layout::FileDoc::Error(e)) if e.contains("picker")));
+        assert!(!s.editor.bufs.contains_key(&file.id()));
+    }
     #[test]
     fn keys_do_not_alias_projects_and_worktrees() {
         assert_ne!(key("a.b", "c"), key("a", "b.c"));

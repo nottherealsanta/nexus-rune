@@ -132,6 +132,19 @@ A paste of 500 characters or more shows as one inline `[Pasted ~N tokens]` marke
 
 ## Files and Git
 
+On macOS, **⌘O** opens the system file picker. Pick a file anywhere on this Mac, including outside a
+workspace. **⌘S** saves edited text to the selected file; if it changed on disk, compare your changes
+before reloading. This is a local operation, not a request for access to a remote Core's filesystem.
+
+In a text tab, use **⌘F** to find, **⌥⌘F** to focus replacement, or **⌃G** to jump to `line` or
+`line:column`. The source footer shows the one-based cursor position; click it to jump. Search and
+line navigation use Markdown source so matches include markup.
+
+Markdown has three views in the same tab. **Source** edits the whole file. **Live** renders the document;
+click a block to edit its Markdown while surrounding blocks stay rendered. **Rich** lets you type directly
+in formatted paragraphs and `#` headings. For complex structures such as lists, tables, fenced code and HTML,
+switch to Live or Source. **Editor settings → Default Markdown view** remembers Live or Rich on this client.
+
 The Files pane opens a file tab for any workspace file. The tab is decided by extension:
 
 - **Images** (`png`, `jpg`/`jpeg`, `gif`, `webp`, `bmp`, `ico`, `svg`) are read from Core's raw file route

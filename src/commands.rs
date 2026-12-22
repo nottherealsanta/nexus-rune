@@ -273,7 +273,9 @@ const IMPLEMENTED: &[&str] = &[
     "project.add", "project.remove", "project.overview", "project.open", "session.open", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "git.stage", "git.unstage", "git.open_diff",
-    "editor.save", "editor.find", "editor.preview", "editor.reload", "editor.close",
+    #[cfg(target_os = "macos")]
+    "file.open_local",
+    "editor.save", "editor.find", "editor.replace", "editor.goto_line", "editor.preview", "editor.reload", "editor.close",
     "app.open_inspector", "session.open_inspector", "tool.open_inspector", "inspector.toggle_panel", "app.onboarding", "onboarding.back",
     "inspector.view_timing", "inspector.view_conversation", "inspector.view_steps", "inspector.view_requests",
     "inspector.view_raw", "inspector.view_questions", "inspector.refresh", "inspector.live_toggle",
@@ -385,6 +387,10 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         }
         "editor.save" => if let Some(f) = crate::editor::active_file(s) { crate::editor::save(s, &f.id()) },
         "editor.find" => crate::editor::open_find(s, tx),
+        "editor.replace" => crate::editor::open_replace(s, tx),
+        "editor.goto_line" => crate::editor::navigation::open(s, tx),
+        #[cfg(target_os = "macos")]
+        "file.open_local" => crate::local_file::pick(s, tx),
         "editor.reload" => if let Some(f) = crate::editor::active_file(s) { crate::editor::reload(s, &f.id()) },
         "editor.preview" => if let Some(f) = crate::editor::active_file(s) { s.toggle(&format!("source:{}", f.id())); s.editor.find = None; },
         "editor.close" => { let g = s.layout.focus_id(); if let Some(t) = s.layout.focused().active { crate::layout::close(s, g, t); } }
@@ -1025,11 +1031,12 @@ fn palette_score(query: &str, text: &str) -> Option<i32> {
     best
 }
 
-/// The palette catalogue: every manifest command except client-only (`nsh`),
+/// The shared palette plus Rune's supported desktop editor commands. Exclude other client-only (`nsh`),
 /// Esc-chain actions, dialog keys and the palette's own opener, as the TUI.
 fn palette_catalogue(q: &str) -> Vec<(&'static Cmd, i32, usize)> {
     all().iter().enumerate().filter_map(|(i, c)| {
-        if c.clients == "nsh" || c.context == "escape_chain" || c.context == "dialog" || c.id == "palette.open" {
+        let desktop_editor = matches!(c.id.as_str(), "file.open_local" | "editor.goto_line" | "editor.replace") && implemented(&c.id);
+        if (c.clients == "nsh" && !desktop_editor) || c.context == "escape_chain" || c.context == "dialog" || c.id == "palette.open" {
             return None;
         }
         let score = palette_score(q, &c.title).map(|s| s * 2)
@@ -1434,9 +1441,21 @@ mod tests {
     }
 
     #[test]
+    fn desktop_editor_shortcuts_use_the_rune_manifest() {
+        for (context, id, chord) in [("global", "file.open_local", "cmd+o"), ("editor", "editor.goto_line", "ctrl+g"), ("editor", "editor.replace", "cmd+alt+f")] {
+            let cmd = all().iter().find(|c| c.id == id).unwrap();
+            assert_eq!(cmd.context, context);
+            assert_eq!(cmd.key.as_deref(), Some(chord));
+            assert_eq!(implemented(id), id != "file.open_local" || cfg!(target_os = "macos"));
+        }
+    }
+
+    #[test]
     fn palette_builds_the_same_catalogue_and_group_order_as_the_tui() {
         let catalogue = palette_catalogue("");
-        assert_eq!(catalogue.len(), 250);
+        let editor_commands = 2 + usize::from(cfg!(target_os = "macos"));
+        assert_eq!(catalogue.len(), 250 + editor_commands);
+        assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));
         assert!(catalogue.iter().any(|(c, _, _)| c.id == "session.new"), "commands without a palette placement are listed too");
         assert!(!catalogue.iter().any(|(c, _, _)| c.id == "palette.open" || c.context == "dialog" || c.context == "escape_chain"));
@@ -1447,7 +1466,7 @@ mod tests {
         // does not implement: session.change_directory, session.child.open,
         // sidebar.row_menu (the TUI has those). Rune-only:
         // app.start_daemon, copy.tool_input, file.open_editor.
-        assert_eq!(rows.len(), 233);
+        assert_eq!(rows.len(), 233 + editor_commands);
         assert_eq!(rows.first().map(|(c, _)| palette_group(&c.category)), Some("Session".to_owned()));
         assert!(rows.iter().any(|(c, _)| c.id == "session.new"));
         let ranks: Vec<usize> = rows.iter().map(|(c, _)| palette_group_rank(&c.category)).collect();

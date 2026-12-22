@@ -4372,6 +4372,33 @@ fn editing_a_file_marks_it_modified_and_save_writes_it_back_with_the_revision() 
 }
 
 #[test]
+fn rendered_markdown_edits_reach_source_and_save() {
+    for (mode, key) in [("live", "block"), ("rich", "rich")] {
+        let script = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"md-{mode}"}},{{"t":3.5,"type":"tap","key":"md-{key}:README.md:0"}},{{"t":4.2,"type":"type","text":"Test"}},{{"t":5.0,"type":"key","name":"s","cmd":true}}]"#);
+        let r = run_client(&format!("edit-{mode}"), "1200x800", Some("s1"), Some(&script), "6");
+        assert!(r.log.iter().any(|l| l.starts_with("PUT /api/project/p1/file?path=README.md")), "{mode}: {:?}", r.texts());
+        assert!(!r.texts().contains(&"● modified"));
+    }
+}
+
+#[test]
+fn editor_go_to_places_the_caret_without_selecting_or_editing() {
+    let script = format!(r#"[{OPEN_README},{{"t":2.9,"type":"key","name":"g","ctrl":true}},{{"t":3.6,"type":"type","text":"1:3"}},{{"t":4.4,"type":"key","name":"Enter"}}]"#);
+    let r = run_client("edit-goto", "1200x800", Some("s1"), Some(&script), "5.5");
+    let t = r.texts();
+    assert!(t.contains(&"Ln 1, Col 3"), "{t:?}");
+    assert!(!r.keyed("file-line") && !t.contains(&"● modified"));
+}
+
+#[test]
+fn editor_replace_shortcut_keeps_the_query_and_focuses_replacement() {
+    let script = format!(r#"[{OPEN_README},{{"t":2.9,"type":"key","name":"f","cmd":true}},{{"t":3.5,"type":"type","text":"hello"}},{{"t":4.0,"type":"key","name":"f","cmd":true,"alt":true}},{{"t":4.6,"type":"type","text":"world"}},{{"t":5.2,"type":"tap","key":"file-replace-all"}}]"#);
+    let r = run_client("edit-replace", "1200x800", Some("s1"), Some(&script), "6");
+    let t = r.texts();
+    assert!(t.contains(&"● modified") && t.contains(&"0 matches") && t.contains(&"world"), "{t:?}");
+}
+
+#[test]
 fn a_dirty_editor_shows_the_marker_and_the_find_bar_counts_matches() {
     let script = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"editor:README.md"}},{{"t":3.2,"type":"type","text":"Z"}},{{"t":3.8,"type":"key","name":"f","cmd":true}},{{"t":4.3,"type":"type","text":"hello"}}]"#);
     let r = run_client("edit-find", "1200x800", Some("s1"), Some(&script), "6");

@@ -1759,7 +1759,7 @@ fn leader_allowed(s: &State) -> bool {
         && !s.recorder.open && s.manager_ui.consent.is_none() && s.manager_ui.context.is_none() && s.manager_ui.card.is_none() && !s.manager_ui.menu_open
         && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
         && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
-        && s.editor.find.is_none() && s.history_search.is_none() && s.worktree_info.is_none()
+        && s.editor.goto.is_none() && s.editor.find.is_none() && s.history_search.is_none() && s.worktree_info.is_none()
         && s.context_detail.is_none() && s.text_detail.is_none() && s.subagent_done.is_none()
 }
 
@@ -1832,7 +1832,10 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.subagent_done.take().is_some() { return true; }
         if s.text_detail.take().is_some() { return true; }
         if s.worktree_info.take().is_some() { return true; }
-        if s.editor.find.take().is_some() { return true; }
+        if s.editor.goto.take().is_some() || s.editor.find.take().is_some() {
+            if let Some(file) = crate::editor::active_file(s) { tx.focus(format!("editor:{}", file.path), false); }
+            return true;
+        }
         if s.git_ui.input.take().is_some() || std::mem::take(&mut s.git_ui.picker) { return true; }
         if s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.rename.is_some() || s.confirm.is_some() {
             s.palette = None; s.switcher = None; s.turn_picker = None; s.rename = None;

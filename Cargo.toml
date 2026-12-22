@@ -18,7 +18,7 @@ hot = ["rune/hot"]
 
 [dependencies]
 # Rune ships zero vendored crates and needs no [patch.crates-io] entries (Rune's README, "Bumping Rune").
-rune = { git = "https://github.com/anomalyco/rune", rev = "ef4ab7b7b8bfff0fd99704362dd12ccc052dcf16", default-features = true, features = ["native-file-dialog"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "ef4ab7b7b8bfff0fd99704362dd12ccc052dcf16", default-features = true }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ef4ab7b7b8bfff0fd99704362dd12ccc052dcf16", features = ["markdown", "mermaid"] }
 serde = { version = "1", features = ["derive"] }
 nexus-recorder-spool = { git = "https://github.com/nottherealsanta/nexus-recorder-spool", rev = "17c5dd6d90dd60fadf310e288049ea895b4172db" }
@@ -47,6 +47,7 @@ rune-media-av = { git = "https://github.com/anomalyco/rune", rev = "ef4ab7b7b8bf
 
 # Offline wake word (plan 83), native macOS only: Core ML detector and models compiled into the crate.
 [target.'cfg(target_os = "macos")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "ef4ab7b7b8bfff0fd99704362dd12ccc052dcf16", features = ["native-file-dialog"] }
 nexus-wake = { git = "https://github.com/nottherealsanta/nexus-wake", rev = "b3eb5439b9c6eb0d04b90dddb1cd6cc6cf7c9d97", default-features = false }
 # Manager LFM voice (macOS only): the call's audio through Core's voice socket.
 nexus-voice = { git = "https://github.com/nottherealsanta/nexus-voice", rev = "1faf10640361d1605ad06521e901d0ad7764aa41" }

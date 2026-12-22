@@ -237,7 +237,8 @@ pub fn load(s: &mut State, file: FileRef) -> bool {
                     let changed = buf.revision != revision || buf.base != content;
                     let buf = s.editor.bufs.get_mut(&key).unwrap();
                     buf.stale = changed;
-                    buf.error = None;
+                    buf.error = changed.then(|| "File changed on disk. Copy your edits before closing the tab, then reopen with ⌘O.".into());
+                    if !changed { s.notice = Some("Unsaved edits kept. The file on disk is unchanged.".into()); }
                     s.model.bump();
                     return true;
                 }
@@ -280,7 +281,7 @@ fn write_checked(path: &Path, content: &str, expected_base: &str, expected: &str
     let current = read_limited(path).map_err(|e| format!("Could not read the file before saving: {e}"))?;
     let actual = revision(&current);
     if current.len() > TEXT_LIMIT || current != expected_base.as_bytes() || actual != expected {
-        return Err("Save conflict: the file changed on disk since it was opened. Reload to review it; your edits are kept.".into());
+        return Err("Save conflict: file changed on disk. Copy your edits before closing the tab, then reopen with ⌘O.".into());
     }
     let tmp = temp_path(path);
     let mut opts = OpenOptions::new();
