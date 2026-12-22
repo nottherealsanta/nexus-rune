@@ -384,6 +384,9 @@ pub struct State {
     pub learn: Option<crate::learn::Learn>,
     /// Open files' editable buffers and the find bar.
     pub editor: crate::editor::Editor,
+    /// Local files opened through the native picker; only these paths are readable or writable.
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    pub local_files: crate::local_file::LocalFiles,
     pub git_ui: crate::git_actions::GitUi,
     /// Where a dragged tab would drop on a group's body (group id, zone), while it hovers.
     pub drop_hint: Option<(u32, crate::layout::Zone)>,
@@ -606,6 +609,8 @@ impl State {
             context_detail: None,
             learn: None,
             editor: Default::default(),
+            #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+            local_files: Default::default(),
             git_ui: Default::default(),
             drop_hint: None,
             strip_hint: None,

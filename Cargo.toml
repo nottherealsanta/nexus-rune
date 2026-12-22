@@ -18,12 +18,12 @@ hot = ["rune/hot"]
 
 [dependencies]
 # Rune ships zero vendored crates and needs no [patch.crates-io] entries (Rune's README, "Bumping Rune").
-rune = { git = "https://github.com/anomalyco/rune", rev = "ef4ab7b7b8bfff0fd99704362dd12ccc052dcf16", default-features = true }
+rune = { git = "https://github.com/anomalyco/rune", rev = "ef4ab7b7b8bfff0fd99704362dd12ccc052dcf16", default-features = true, features = ["native-file-dialog"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ef4ab7b7b8bfff0fd99704362dd12ccc052dcf16", features = ["markdown", "mermaid"] }
 serde = { version = "1", features = ["derive"] }
 nexus-recorder-spool = { git = "https://github.com/nottherealsanta/nexus-recorder-spool", rev = "17c5dd6d90dd60fadf310e288049ea895b4172db" }
 serde_json = "1"
-nexus-interface = { git = "https://github.com/nottherealsanta/nexus-interface", rev = "80166926ecbdf2daccbecdb02d97158d56933d25" }
+nexus-interface = { git = "https://github.com/nottherealsanta/nexus-interface", rev = "ed7068972360e2c6ae38b4a121dabb612e51bfd7" }
 nexus-annotate = { git = "https://github.com/nottherealsanta/nexus-annotate", rev = "3a0d727f50d8a264504dcc72aa597647786297f5" }
 nexus-vt = { git = "https://github.com/nottherealsanta/nexus-vt", rev = "86e71f403a0f2433e54d2983e93a847a372eb78a" }
 toml = { version = "0.8", default-features = false, features = ["parse"] }

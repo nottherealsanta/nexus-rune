@@ -43,6 +43,8 @@ pub mod inspector_ui;
 mod ios_scene;
 pub mod layout;
 pub mod layout_store;
+#[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+pub mod local_file;
 pub mod new_draft;
 pub mod learn;
 pub mod manager;

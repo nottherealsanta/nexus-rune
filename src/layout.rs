@@ -899,6 +899,8 @@ fn load_peer(s: &mut State, id: String) {
 }
 
 pub fn load_file(s: &mut State, mut file: FileRef) {
+    #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+    if crate::local_file::load(s, file.clone()) { return; }
     if file.project.is_empty() { file.project = s.project.clone().unwrap_or_default(); }
     if file.root.is_empty() {
         file.root = s.model.selected().and_then(|id| s.model.sessions.get(id)).map(|v| v.directory.clone())
