@@ -2,10 +2,13 @@
 //!
 //! The splash is drawn literally on a virtual character grid, like the TUI: a terminal-sized grid
 //! about 140 columns wide (scaled from Rune's mono cell metrics, never smaller than the UI mono
-//! cell) is centred in the window. Glyphs, dots, particles, glow and the curtain band all scale
-//! with the cell; the ambient field, intro particles, a light running through the logo's `_/`
-//! glyph groups (each group brightens and carries a tight text glow), the flash and the full-height
-//! `▓▒░` curtain all use the TUI's hashes, math and 8 ms frame constants.
+//! cell) is centred in the window. Glyphs, dots, particles, the logo's lift and the curtain band
+//! all scale with the cell; the ambient field, intro particles and the full-height `▓▒░` curtain
+//! use the TUI's hashes, math and 8 ms frame constants.
+//!
+//! Where the TUI lights the logo, Rune moves it: a wave runs left to right through the `_/` glyph
+//! groups, each rising a fraction of a row and settling back, and in place of the TUI's flash all
+//! groups rise together and stay up while the curtain wipes. The logo keeps one colour throughout.
 //!
 //! With reduced motion the logo is static and the splash cuts straight to the live UI when ready.
 //! A failed connection dismisses the splash so the error is readable.
@@ -38,10 +41,10 @@ const FRAME_MS: f64 = 8.0;
 const INTRO_FRAMES: u32 = 60;
 /// Least time before the flash (1000 ms from launch), even when ready.
 const MIN_FRAMES: u32 = 125;
-const FLASH_FRAMES: u32 = 20;
+const LIFT_FRAMES: u32 = 20;
 const CURTAIN_STEP: u32 = 4;
 const CURTAIN_WIDTH: u32 = 3;
-/// Frames per column step of the light sweep across the logo while waiting.
+/// Frames per column step of the wave across the logo.
 const SWEEP_FRAMES: u32 = 4;
 /// Frames of waiting (5 s) before one quiet "Starting Nexus Core…" line shows.
 const SLOW_FRAMES: u32 = 625;
@@ -56,20 +59,22 @@ const MAX_AMBIENT: usize = 96;
 const TARGET_COLS: f32 = 140.0;
 /// OpenMono's advance in ems; used to turn a cell width into a mono font size.
 const MONO_ADVANCE: f32 = 0.6;
-/// Half-width, in logo cells, of one glyph group's sweep glow pulse.
-const GLOW_SPAN: f32 = 1.25;
+/// Half-width, in logo cells, of the wave that lifts the glyph groups.
+const WAVE_SPAN: f32 = 4.0;
+/// How far a fully lifted glyph group rises, as a share of a grid row.
+const LIFT_ROWS: f32 = 0.2;
 
 /// Time for the intro particles to settle on the logo.
 pub const INTRO_SECS: f64 = 0.48;
-/// Duration of the flash.
-pub const FLASH_SECS: f64 = 0.16;
+/// Duration of the final lift of the whole logo.
+pub const LIFT_SECS: f64 = 0.16;
 /// Waiting time before the quiet slow-start line.
 pub const SLOW_SECS: f64 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Loading,
-    Flash,
+    Lift,
     Curtain,
     Done,
 }
@@ -163,6 +168,11 @@ fn hash(index: usize) -> u64 {
 
 fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 fn reconnect_attempt(why: &str) -> Option<usize> {
@@ -276,9 +286,7 @@ pub struct Splash {
     intro_pos: Vec<Live<[f32; 2]>>,
     intro_opacity: Vec<Live<f32>>,
     intro_glyph: Vec<LiveText>,
-    logo_color: Vec<Live<Color>>,
-    glow_tight: Vec<Live<f32>>,
-    glow_soft: Vec<Live<f32>>,
+    logo_offset: Vec<Live<[f32; 2]>>,
     clip_rect: Live<[f32; 4]>,
     content_offset: Live<[f32; 2]>,
     band_offset: [Live<[f32; 2]>; CURTAIN_WIDTH as usize],
@@ -310,9 +318,7 @@ impl Default for Splash {
             intro_pos: (0..intro).map(|_| Live::new([0.0, 0.0])).collect(),
             intro_opacity: (0..intro).map(|_| Live::new(0.0)).collect(),
             intro_glyph: (0..intro).map(|_| LiveText::new("·")).collect(),
-            logo_color: (0..group_count).map(|_| Live::new(Color::WHITE)).collect(),
-            glow_tight: (0..group_count).map(|_| Live::new(0.0)).collect(),
-            glow_soft: (0..group_count).map(|_| Live::new(0.0)).collect(),
+            logo_offset: (0..group_count).map(|_| Live::new([0.0, 0.0])).collect(),
             clip_rect: Live::new([0.0, 0.0, 0.0, 0.0]),
             content_offset: Live::new([0.0, 0.0]),
             band_offset: [
@@ -331,24 +337,29 @@ impl Splash {
         ((elapsed * 1000.0 / FRAME_MS) + 1e-9).floor() as u32
     }
 
-    /// First frame at which the flash starts, once `ready` was reached.
+    /// First frame at which the final lift starts, once `ready` was reached.
     fn complete_frame(&self) -> Option<u32> {
         self.ready_frame.map(|r| r.max(MIN_FRAMES))
     }
 
-    fn flash_amount(&self, frame: u32) -> f32 {
-        match self.complete_frame() {
-            Some(done) if self.animate.get() && frame >= done && frame < done + FLASH_FRAMES => {
-                let k = (frame - done) as f32 + 0.5;
-                1.0 - (k / FLASH_FRAMES as f32 * 2.0 - 1.0).abs()
-            }
-            _ => 0.0,
+    /// How far `group` is lifted at `frame`, 0 (at rest) to 1. The wave keeps running under the
+    /// final lift, so a group caught mid-wave never drops back or jumps.
+    fn lift_amount(&self, group: &Group, frame: u32) -> f32 {
+        if !self.animate.get() {
+            return 0.0;
         }
+        let crest = (frame as f32 / SWEEP_FRAMES as f32) % (LOGO_WIDTH as f32 + 16.0) - 8.0;
+        let center = group.start as f32 + (group.glyphs.len() as f32 - 1.0) * 0.5;
+        let wave = smoothstep(1.0 - (crest - center).abs() / WAVE_SPAN);
+        let all = self.complete_frame().map_or(0.0, |done| {
+            smoothstep(frame.saturating_sub(done) as f32 / LIFT_FRAMES as f32)
+        });
+        wave.max(all)
     }
 
-    /// Left edge of the curtain's leading column: 4 cells per 8 ms tick after the flash.
+    /// Left edge of the curtain's leading column: 4 cells per 8 ms tick after the final lift.
     fn curtain_col(&self, frame: u32) -> Option<u32> {
-        let start = self.complete_frame()? + FLASH_FRAMES;
+        let start = self.complete_frame()? + LIFT_FRAMES;
         Some(frame.saturating_sub(start) * CURTAIN_STEP)
     }
 
@@ -373,8 +384,8 @@ impl Splash {
         let frame = self.frame_for(now);
         if frame < done {
             Phase::Loading
-        } else if frame < done + FLASH_FRAMES {
-            Phase::Flash
+        } else if frame < done + LIFT_FRAMES {
+            Phase::Lift
         } else if self
             .curtain_col(frame)
             .is_some_and(|col| col < u32::from(cols) + CURTAIN_WIDTH)
@@ -394,28 +405,12 @@ impl Splash {
         let g = grid_metrics(w, h);
         let animate = self.animate.get();
         let frame = self.frame_for(self.clock);
-        let flash = self.flash_amount(frame);
-        let peak = t.highlight;
-        let logo_color = t.text;
         let (left, top) = logo_cell(&g);
 
-        // Logo glyph groups: a light runs left to right through the `_/` groups while waiting.
-        let waiting = animate && self.ready_frame.is_none();
-        let beam = waiting.then(|| {
-            (frame as f32 / SWEEP_FRAMES as f32) % (LOGO_WIDTH as f32 + 16.0) - 8.0
-        });
+        // Logo glyph groups: a wave lifts them left to right, then all rise together.
         for (i, group) in self.groups.iter().enumerate() {
-            let sweep = beam.map_or(0.0, |b| {
-                let center = group.start as f32 + (group.glyphs.len() as f32 - 1.0) * 0.5;
-                let d = (b - center).abs();
-                let k = (1.0 - d / GLOW_SPAN).clamp(0.0, 1.0);
-                k * k * (3.0 - 2.0 * k)
-            });
-            let glow = if flash > 0.0 { flash } else { sweep };
-            let crisp = if flash > 0.0 { peak } else { logo_color.mix(peak, sweep) };
-            self.logo_color[i].set(crisp);
-            self.glow_tight[i].set(glow);
-            self.glow_soft[i].set(glow * 0.85);
+            let lift = self.lift_amount(group, frame) * LIFT_ROWS * g.cell_h;
+            self.logo_offset[i].set([0.0, -lift]);
         }
 
         // Ambient field: dim and bright dots drifting over the whole grid, off the logo block.
@@ -505,7 +500,6 @@ impl Splash {
         let (left, top) = logo_cell(&g);
         let glyph_font = TextStyle::new(g.font_size, 400.0).lh(g.cell_h).mono();
         let logo_font = TextStyle::new(g.font_size, 500.0).lh(g.cell_h).mono();
-        let peak = t.highlight;
         let logo_x = g.x + left as f32 * g.cell_w;
         let logo_y = g.y + top as f32 * g.cell_h;
         let logo_span = LOGO_WIDTH as f32 * g.cell_w;
@@ -553,37 +547,7 @@ impl Splash {
             );
         }
 
-        // Per-group glow behind the crisp logo: blurred copies of the group's own glyphs, so the
-        // glow hugs the strokes instead of painting a blob.
-        let glow_scale = g.font_size / MONO.size;
-        for (gi, group) in self.groups.iter().enumerate() {
-            let gx = g.x + (left + group.start as i32) as f32 * g.cell_w;
-            let gy = g.y + (top + group.glyphs[0].row as i32) as f32 * g.cell_h;
-            let gw = group.glyphs.len() as f32 * g.cell_w;
-            for (sigma, opacity, key) in [
-                (1.8 * glow_scale, &self.glow_tight[gi], format!("splash-glow-tight-{gi}")),
-                (4.2 * glow_scale, &self.glow_soft[gi], format!("splash-glow-soft-{gi}")),
-            ] {
-                let mut glow = el()
-                    .key(key)
-                    .absolute(gx, gy)
-                    .size(gw, g.cell_h)
-                    .blur(sigma)
-                    .live_opacity(opacity)
-                    .a11y_hidden();
-                for glyph in &group.glyphs {
-                    glow = glow.child(
-                        text(glyph.symbol.to_string())
-                            .font(logo_font)
-                            .color(peak)
-                            .absolute((glyph.col - group.start) as f32 * g.cell_w, 0.0),
-                    );
-                }
-                content = content.child(glow);
-            }
-        }
-
-        // The `_/` mark, crisp mono glyphs in text.primary on the grid.
+        // The `_/` mark, crisp mono glyphs in text.primary; each group moves as one.
         let mut logo = col()
             .key("splash-logo")
             .absolute(logo_x, logo_y)
@@ -592,17 +556,24 @@ impl Splash {
             .role("img")
             .label("Starting Nexus Core");
         for (gi, group) in self.groups.iter().enumerate() {
+            let row = group.glyphs[0].row;
+            let mut pair = el()
+                .key(format!("splash-logo-group-{gi}"))
+                .absolute(group.start as f32 * g.cell_w, row as f32 * g.cell_h)
+                .size(group.glyphs.len() as f32 * g.cell_w, g.cell_h)
+                .live_offset(&self.logo_offset[gi])
+                .a11y_hidden();
             for glyph in &group.glyphs {
-                logo = logo.child(
+                pair = pair.child(
                     text(glyph.symbol.to_string())
                         .font(logo_font)
                         .color(t.text)
                         .key(format!("splash-logo-{}-{}", glyph.row, glyph.col))
-                        .absolute(glyph.col as f32 * g.cell_w, glyph.row as f32 * g.cell_h)
-                        .live_text_color(&self.logo_color[gi])
+                        .absolute((glyph.col - group.start) as f32 * g.cell_w, 0.0)
                         .a11y_hidden(),
                 );
             }
+            logo = logo.child(pair);
         }
         content = content.child(logo);
 
@@ -718,12 +689,12 @@ mod tests {
     }
 
     #[test]
-    fn timeline_holds_intro_then_flashes_then_curtains_four_cells_a_tick() {
+    fn timeline_holds_intro_then_lifts_then_curtains_four_cells_a_tick() {
         let s = splash_with(0.0, Some(12), true, 40);
         assert_eq!(s.phase_at(0.0), Phase::Loading);
         assert_eq!(s.phase_at(0.999), Phase::Loading, "minimum hold is 1000 ms");
-        assert_eq!(s.phase_at(1.0), Phase::Flash);
-        assert_eq!(s.phase_at(1.159), Phase::Flash);
+        assert_eq!(s.phase_at(1.0), Phase::Lift);
+        assert_eq!(s.phase_at(1.159), Phase::Lift);
         assert_eq!(s.phase_at(1.16), Phase::Curtain);
         // 40 columns + 3 curtain columns at 4 columns per 8 ms tick: 11 ticks = 88 ms.
         assert_eq!(s.phase_at(1.16 + 0.080), Phase::Curtain);
@@ -734,31 +705,31 @@ mod tests {
     fn splash_plays_on_every_launch_even_when_ready_immediately() {
         let s = splash_with(0.0, Some(0), true, 80);
         assert_eq!(s.phase_at(0.5), Phase::Loading);
-        assert_eq!(s.phase_at(1.05), Phase::Flash);
+        assert_eq!(s.phase_at(1.05), Phase::Lift);
         assert_eq!(s.phase_at(1.3), Phase::Curtain);
         assert_eq!(s.phase_at(2.0), Phase::Done);
     }
 
     #[test]
-    fn readiness_after_the_hold_starts_flash_at_once() {
+    fn readiness_after_the_hold_starts_the_lift_at_once() {
         let mut s = splash_with(0.0, None, true, 40);
         s.ready_frame = Some(s.frame_for(2.5));
         assert_eq!(s.ready_frame, Some(312));
         assert_eq!(s.phase_at(2.49), Phase::Loading);
-        assert_eq!(s.phase_at(2.5), Phase::Flash);
+        assert_eq!(s.phase_at(2.5), Phase::Lift);
         assert_eq!(s.phase_at(2.66), Phase::Curtain);
         assert_eq!(s.phase_at(2.66 + 0.09), Phase::Done);
     }
 
     #[test]
-    fn intro_settles_at_480ms_and_flash_is_160ms() {
+    fn intro_settles_at_480ms_and_the_lift_is_160ms() {
         assert!((INTRO_SECS - 0.48).abs() < 1e-9);
-        assert!((FLASH_SECS - 0.16).abs() < 1e-9);
+        assert!((LIFT_SECS - 0.16).abs() < 1e-9);
         assert!((SLOW_SECS - 5.0).abs() < 1e-9);
         let s = splash_with(0.0, Some(0), true, 400);
         assert_eq!(s.complete_frame(), Some(MIN_FRAMES));
         assert_eq!(s.phase_at(0.48), Phase::Loading);
-        assert_eq!(s.phase_at(1.0), Phase::Flash);
+        assert_eq!(s.phase_at(1.0), Phase::Lift);
         assert_eq!(s.phase_at(1.16), Phase::Curtain);
     }
 
@@ -774,8 +745,7 @@ mod tests {
         s.apply_live(t, 1440.0, 900.0);
         assert!(s.ambient_color.iter().all(|c| c.get().a == 0.0));
         assert!(s.intro_opacity.iter().all(|o| o.get() == 0.0));
-        assert!(s.glow_tight.iter().all(|o| o.get() == 0.0));
-        assert!(s.glow_soft.iter().all(|o| o.get() == 0.0));
+        assert!(s.logo_offset.iter().all(|o| o.get()[1] == 0.0));
     }
 
     #[test]
@@ -855,43 +825,57 @@ mod tests {
     }
 
     #[test]
-    fn live_bindings_follow_intro_sweep_flash_and_curtain() {
+    fn wave_lifts_groups_left_to_right_even_when_ready_at_once() {
+        for ready in [None, Some(0)] {
+            let s = splash_with(0.0, ready, true, 80);
+            // Each group peaks once within the minimum hold, later than its left neighbour.
+            let peaks: Vec<u32> = s.groups.iter().map(|group| {
+                (0..MIN_FRAMES)
+                    .max_by(|a, b| s.lift_amount(group, *a).total_cmp(&s.lift_amount(group, *b)))
+                    .unwrap()
+            }).collect();
+            assert!(peaks.windows(2).all(|p| p[0] < p[1]), "{peaks:?}");
+            assert!(s.groups.iter().all(|group| s.lift_amount(group, 0) == 0.0));
+        }
+    }
+
+    #[test]
+    fn final_lift_never_drops_a_group_caught_mid_wave() {
+        // Ready mid-wave: every group rises to the full lift and holds it through the curtain.
+        let done = 180;
+        let s = splash_with(0.0, Some(done), true, 80);
+        for group in &s.groups {
+            let steps: Vec<f32> = (done - 40..done + LIFT_FRAMES + 40).map(|f| s.lift_amount(group, f)).collect();
+            assert!(steps.windows(2).all(|p| (p[1] - p[0]).abs() < 0.12), "no jumps: {steps:?}");
+            assert!((done + LIFT_FRAMES..done + LIFT_FRAMES + 40).all(|f| s.lift_amount(group, f) == 1.0));
+        }
+    }
+
+    #[test]
+    fn live_bindings_follow_intro_wave_lift_and_curtain() {
         let t = crate::theme::tokens(true);
         let mut s = splash_with(0.0, None, true, 80);
+        let g = grid_metrics(1440.0, 900.0);
+        let full = -LIFT_ROWS * g.cell_h;
 
-        // Intro: particles in flight, ambient visible, sweep glow on one logo group.
+        // Intro: particles in flight, ambient visible, the wave lifting the logo's left side only.
         s.clock = 0.272;
         s.phase = s.phase_at(s.clock);
         s.apply_live(t, 1440.0, 900.0);
         assert_eq!(s.phase, Phase::Loading);
         assert!(s.intro_opacity.iter().any(|o| o.get() > 0.0), "intro particles in flight");
         assert!(s.ambient_color.iter().any(|c| c.get().a > 0.0), "ambient field drawn");
-        assert!(s.glow_tight.iter().any(|o| o.get() > 0.0), "sweep glow runs while waiting");
-        assert!(s.glow_tight.iter().all(|o| o.get() <= 1.0));
-        assert!(s.glow_soft.iter().any(|o| o.get() > 0.0), "soft text glow rides with the sweep");
-        let lit: Vec<usize> = (0..s.groups.len()).filter(|i| s.glow_tight[*i].get() > 0.5).collect();
-        assert_eq!(lit.len(), 1, "one `_/` group is lit at a time: {lit:?}");
-        let first = lit[0];
-        let first_glow = s.glow_tight[first].get();
+        assert!(s.logo_offset[0].get()[1] < full * 0.9, "the wave starts at the left");
+        assert_eq!(s.logo_offset[12].get()[1], 0.0, "the right side is still at rest");
+        assert!(s.logo_offset.iter().all(|o| o.get()[0] == 0.0 && o.get()[1] >= full), "up only, a fraction of a row");
 
-        // The lit group moves left to right as the clock advances (8 cells = 32 frames).
-        let mut props = Splash { started: Some(0.0), animate: Cell::new(true), cols: Cell::new(80), ..Splash::default() };
-        props.clock = 0.272 + 0.256;
-        props.phase = props.phase_at(props.clock);
-        props.apply_live(t, 1440.0, 900.0);
-        let lit2: Vec<usize> = (0..props.groups.len()).filter(|i| props.glow_tight[*i].get() > 0.5).collect();
-        assert_eq!(lit2.len(), 1);
-        assert!(lit2[0] > first, "sweep moves left to right: {first} -> {:?}", lit2);
-        assert!(first_glow > 0.5);
-
-        // Flash: all groups glow together and the sweep stops.
+        // Final lift: every group is on its way up, whatever the wave is doing.
         s.ready_frame = Some(125);
         s.clock = 1.08;
         s.phase = s.phase_at(s.clock);
         s.apply_live(t, 1440.0, 900.0);
-        assert_eq!(s.phase, Phase::Flash);
-        assert!(s.glow_tight.iter().all(|o| o.get() > 0.09), "all groups glow in the flash");
-        assert!(s.glow_soft.iter().all(|o| o.get() > 0.03));
+        assert_eq!(s.phase, Phase::Lift);
+        assert!(s.logo_offset.iter().all(|o| o.get()[1] < full * 0.4), "all groups rise together");
         assert!(s.intro_opacity.iter().all(|o| o.get() == 0.0));
 
         // Curtain: left edge advances in columns, glyph band sits just ahead of it.
@@ -910,6 +894,6 @@ mod tests {
         assert_eq!(s.content_offset.get(), [-edge, 0.0]);
         let band0 = s.band_offset[0].get()[0];
         assert!((band0 - (edge - CURTAIN_WIDTH as f32 * g.cell_w)).abs() < 0.01);
-        assert!(s.glow_tight.iter().all(|o| o.get() == 0.0), "flush over");
+        assert!(s.logo_offset.iter().all(|o| (o.get()[1] - full).abs() < 0.01), "the logo stays up");
     }
 }
