@@ -841,6 +841,8 @@ pub fn remap_file(s: &mut State, old: &FileRef, new: &FileRef) {
     if old_id == new_id { return; }
     if let Some(mut buf) = s.editor.bufs.remove(&old_id) {
         buf.file = new.clone();
+        // A save still running answers to the old name; without this the tab could never save again.
+        buf.saving = false;
         s.editor.bufs.insert(new_id.clone(), buf);
     }
     if let Some(doc) = s.docs.files.remove(&old_id) { s.docs.files.insert(new_id.clone(), doc); }
