@@ -796,13 +796,17 @@ pub fn choose_mode(s: &mut AppState, id: &str, mode: Option<PreviewMode>) {
     s.editor.find = None;
 }
 
-/// Change the persistent Rune-local default Markdown view, applying it to the active file too.
-pub fn set_default_mode(s: &mut AppState, id: &str, mode: PreviewMode) {
+fn save_default(s: &mut AppState, mode: PreviewMode) {
     s.editor.markdown.pref = mode;
     match save_pref(mode) {
         Ok(()) => {}
         Err(e) => s.notice = Some(format!("Could not save Markdown view preference: {e}")),
     }
+}
+
+/// Change the persistent Rune-local default Markdown view, applying it to the active file too.
+pub fn set_default_mode(s: &mut AppState, id: &str, mode: PreviewMode) {
+    save_default(s, mode);
     if !is_source(s, id) {
         s.editor.markdown.modes.remove(id);
         if mode == PreviewMode::Live {
@@ -814,6 +818,15 @@ pub fn set_default_mode(s: &mut AppState, id: &str, mode: PreviewMode) {
             s.editor.markdown.rich_sources.remove(id);
             ensure_rich(s, id);
         }
+    }
+}
+
+/// Change the default view from Settings › Editor; also applies to an active Markdown file.
+pub fn set_pref(s: &mut AppState, mode: PreviewMode) {
+    let active = crate::editor::active_file(s).filter(|f| super::is_markdown(&f.path)).map(|f| f.id());
+    match active {
+        Some(id) => set_default_mode(s, &id, mode),
+        None => save_default(s, mode),
     }
 }
 
@@ -1085,7 +1098,7 @@ fn markdown_syntax_spans(source: &str, muted: rune::Color) -> Vec<rune::Span> {
 fn md_button(label: &'static str, key: &'static str, active: bool, t: &Tokens) -> El {
     el().key(key).h(24.0).px(8.0).radius(3.0).center().role("button").label(label)
         .fill(if active { t.row_selected } else { rune::Color::TRANSPARENT })
-        .hover_fill(t.hover).child(text(label).font(META).color(t.secondary))
+        .hover_fill(t.hover).child(text(label).font(META).color(if active { t.accent } else { t.secondary }))
 }
 
 pub fn header_controls(s: &AppState, id: &str, t: &Tokens) -> (El, El) {

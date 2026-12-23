@@ -12,11 +12,15 @@ const SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"Editor","agent":"
 const SOURCE: &str = "fn foo() {\n    // note\n}\nfn food() {}\n";
 const FILES: &str = r#"{"path":"","entries":[
     {"name":"demo.rs","kind":"file"},
+    {"name":"indent.rs","kind":"file"},
+    {"name":"notes.md","kind":"file"},
     {"name":"trim.rs","kind":"file"},
     {"name":"Makefile","kind":"file"},
     {"name":"big.txt","kind":"file"}
 ]}"#;
 const TRIM: &str = "let x = 1;   \nlet y = 2;\t   ";
+const INDENT: &str = "fn f() {\n  let a = 1;\n  let b = 2;\n}\n";
+const NOTES: &str = "# Notes\n\nHello\n";
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -63,6 +67,8 @@ fn answer(mut stream: TcpStream, log: Log) {
         "/api/session/s1/input" => (200, r#"{"inputs":[],"held":false}"#.into()),
         "/api/session/s1/seen" => (200, String::new()),
         "/api/project/p1/file" if query.contains("demo.rs") => (200, serde_json::json!({"content": SOURCE, "revision": "rev1"}).to_string()),
+        "/api/project/p1/file" if query.contains("indent.rs") => (200, serde_json::json!({"content": INDENT, "revision": "rev1"}).to_string()),
+        "/api/project/p1/file" if query.contains("notes.md") => (200, serde_json::json!({"content": NOTES, "revision": "rev1"}).to_string()),
         "/api/project/p1/file" if query.contains("trim.rs") => (200, serde_json::json!({"content": TRIM, "revision": "rev1"}).to_string()),
         "/api/project/p1/file" if query.contains("Makefile") => (200, serde_json::json!({"content": "all:\n\techo hi\n", "revision": "rev1"}).to_string()),
         "/api/project/p1/file" if query.contains("big.txt") => (415, r#"{"error":"file exceeds 1048576 bytes","code":"not_text","mime":"text/plain","size":2097152,"reason":"too_large"}"#.into()),
@@ -98,6 +104,21 @@ fn texts(els: &[serde_json::Value]) -> Vec<String> {
     els.iter().filter_map(|e| e.get("text").and_then(|t| t.as_str()).map(str::to_owned)).collect()
 }
 fn has(els: &[serde_json::Value], key: &str) -> bool { els.iter().any(|e| e.get("key").and_then(|k| k.as_str()) == Some(key)) }
+fn switch_on(els: &[serde_json::Value], key: &str) -> bool {
+    let root = els.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key)).unwrap_or_else(|| panic!("missing switch {key}"));
+    let base = root["path"].as_str().expect("switch path");
+    let control = els.iter().find(|e| e.get("path").and_then(|p| p.as_str()) == Some(&format!("{base}/control"))).expect("switch control");
+    let thumb = els.iter().find(|e| e.get("path").and_then(|p| p.as_str()) == Some(&format!("{base}/control/thumb"))).expect("switch thumb");
+    let cr = control["rect"].as_array().unwrap();
+    let tr = thumb["rect"].as_array().unwrap();
+    let cc = cr[0].as_f64().unwrap() + cr[2].as_f64().unwrap() / 2.0;
+    let tc = tr[0].as_f64().unwrap() + tr[2].as_f64().unwrap() / 2.0;
+    tc > cc
+}
+fn active_fill(els: &[serde_json::Value], key: &str) -> bool {
+    let e = els.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key)).unwrap_or_else(|| panic!("missing {key}"));
+    e.get("fill").and_then(|f| f.as_str()).is_some_and(|f| f != "#00000000")
+}
 
 #[test]
 fn find_bar_has_regex_and_whole_word_options_match_count_and_quiet_invalid_regex() {
@@ -213,4 +234,109 @@ fn save_settings_trim_trailing_whitespace_and_add_final_newline() {
     let body: serde_json::Value = serde_json::from_str(put.splitn(3, ' ').nth(2).unwrap()).unwrap();
     assert_eq!(body["content"], "let x = 1;\nxlet y = 2;\n");
     assert!(texts(&els).iter().any(|t| t == "Saved"), "save confirmation: {:?}", texts(&els));
+}
+
+#[test]
+fn tab_inserts_to_tab_stops_at_each_caret_and_shift_tab_outdents() {
+    let open = r#"{"t":1.1,"type":"tap","key":"Files"},{"t":1.8,"type":"tap","key":"indent.rs"}"#;
+    let script = format!(r#"[{open},
+        {{"t":2.2,"type":"key","name":"g","ctrl":true}},{{"t":2.5,"type":"type","text":"2:2"}},
+        {{"t":2.8,"type":"key","name":"Enter"}},
+        {{"t":3.1,"type":"key","name":"Down","alt":true,"cmd":true}},
+        {{"t":3.5,"type":"key","name":"Tab"}}
+    ]"#);
+    let (els, _) = run("tab-multi", &script, "4.4");
+    let t = texts(&els);
+    assert!(t.iter().any(|x| x == "fn f() {\n   let a = 1;\n   let b = 2;\n}\n"), "multi-caret Tab inserts to each tab stop: {t:?}");
+
+    let script = format!(r#"[{open},
+        {{"t":2.2,"type":"key","name":"g","ctrl":true}},{{"t":2.5,"type":"type","text":"2:4"}},
+        {{"t":2.8,"type":"key","name":"Enter"}},
+        {{"t":3.1,"type":"key","name":"d","cmd":true}},{{"t":3.4,"type":"key","name":"d","cmd":true}},
+        {{"t":3.8,"type":"key","name":"Tab"}}
+    ]"#);
+    let (els, _) = run("tab-selection", &script, "4.6");
+    let t = texts(&els);
+    assert!(t.iter().any(|x| x == "fn f() {\n     a = 1;\n     b = 2;\n}\n"), "same-line selections are replaced at each caret: {t:?}");
+
+    let script = format!(r#"[{open},
+        {{"t":2.2,"type":"key","name":"g","ctrl":true}},{{"t":2.5,"type":"type","text":"2:2"}},
+        {{"t":2.8,"type":"key","name":"Enter"}},
+        {{"t":3.1,"type":"key","name":"Down","alt":true,"cmd":true}},
+        {{"t":3.5,"type":"key","name":"Tab","shift":true}}
+    ]"#);
+    let (els, _) = run("outdent-multi", &script, "4.4");
+    let t = texts(&els);
+    assert!(t.iter().any(|x| x == "fn f() {\nlet a = 1;\nlet b = 2;\n}\n"), "Shift+Tab outdents each caret's line: {t:?}");
+}
+
+#[test]
+fn alt_click_adds_a_second_caret() {
+    let open = r#"{"t":1.1,"type":"tap","key":"Files"},{"t":1.8,"type":"tap","key":"demo.rs"}"#;
+    let (els, _) = run("alt-click-base", &format!("[{open}]"), "2.8");
+    let input = els.iter().find(|e| e.get("path").and_then(|p| p.as_str()).is_some_and(|p| p.contains("editor:demo.rs") && p.ends_with("/input"))).expect("editor input");
+    let ir = input["rect"].as_array().expect("input rect");
+    let ix = ir[0].as_f64().unwrap();
+    let iy = ir[1].as_f64().unwrap();
+    let x1 = ix + 100.0;
+    let x2 = x1 + 120.0;
+    let y1 = iy + 9.0;
+    let y2 = y1 + 18.0;
+    let script = format!(r#"[{open},
+        {{"t":2.4,"type":"tap","x":{x1},"y":{y1}}},
+        {{"t":2.7,"hold":"alt"}},
+        {{"t":2.8,"type":"tap","x":{x2},"y":{y2}}},
+        {{"t":3.1,"hold":""}}
+    ]"#);
+    let (els, _) = run("alt-click", &script, "3.8");
+    let t = texts(&els);
+    assert!(has(&els, "source-caret-count") && t.iter().any(|x| x == "2 carets"), "Alt-click adds a caret: {t:?}");
+}
+
+#[test]
+fn editor_settings_sync_between_editor_strip_and_settings_editor() {
+    let script = r#"[
+        {"t":1.1,"type":"tap","key":"Files"},{"t":1.8,"type":"tap","key":"demo.rs"},
+        {"t":2.4,"type":"tap","key":"editor-settings"},
+        {"t":2.8,"type":"tap","key":"editor-trim-on-save"},
+        {"t":3.1,"type":"tap","key":"editor-final-newline-on-save"},
+        {"t":3.4,"type":"tap","key":"editor-indent-guides"},
+        {"t":3.8,"type":"tap","key":"Settings"},{"t":4.4,"type":"tap","key":"editor"}
+    ]"#;
+    let (els, _) = run("strip-to-settings", script, "5.2");
+    let t = texts(&els);
+    for label in ["Trim trailing whitespace on save", "Final newline on save", "Indentation guides", "Default Markdown view"] {
+        assert!(t.iter().any(|x| x == label), "Settings › Editor missing {label}: {t:?}");
+    }
+    assert!(switch_on(&els, "editor.trim_trailing_whitespace-switch"), "strip toggle reached Settings: {t:?}");
+    assert!(switch_on(&els, "editor.final_newline-switch"), "{t:?}");
+    assert!(!switch_on(&els, "editor.indent_guides-switch"), "strip guides off reached Settings: {t:?}");
+}
+
+#[test]
+fn settings_editor_changes_sync_to_the_strip_and_markdown_default() {
+    let script = r#"[
+        {"t":1.1,"type":"tap","key":"Settings"},{"t":1.7,"type":"tap","key":"editor"},
+        {"t":2.3,"type":"tap","key":"editor.trim_trailing_whitespace-switch"},
+        {"t":2.7,"type":"tap","key":"editor.final_newline-switch"},
+        {"t":3.1,"type":"tap","key":"editor.indent_guides-switch"},
+        {"t":3.5,"type":"tap","key":"live"},
+        {"t":3.9,"type":"tap","key":"settings-back"},
+        {"t":4.4,"type":"tap","key":"Files"},{"t":4.9,"type":"tap","key":"notes.md"},
+        {"t":5.4,"type":"tap","key":"md-settings"}
+    ]"#;
+    let (els, _) = run("settings-to-strip", script, "6.2");
+    assert!(active_fill(&els, "md-default-live") && !active_fill(&els, "md-default-rich"), "Settings Markdown default reached the strip: {:?}", texts(&els));
+    assert!(switch_on(&els, "editor-trim-on-save"), "Settings trim reached the strip: {:?}", texts(&els));
+    assert!(switch_on(&els, "editor-final-newline-on-save"), "{:?}", texts(&els));
+    assert!(!switch_on(&els, "editor-indent-guides"), "Settings guides off reached the strip: {:?}", texts(&els));
+
+    let script = r#"[
+        {"t":1.1,"type":"tap","key":"Files"},{"t":1.8,"type":"tap","key":"notes.md"},
+        {"t":2.4,"type":"tap","key":"md-settings"},
+        {"t":2.8,"type":"tap","key":"md-default-live"},
+        {"t":3.2,"type":"tap","key":"Settings"},{"t":3.8,"type":"tap","key":"editor"}
+    ]"#;
+    let (els, _) = run("strip-to-settings-md", script, "4.8");
+    assert!(active_fill(&els, "live") && !active_fill(&els, "rich"), "strip Markdown default reached Settings: {:?}", texts(&els));
 }

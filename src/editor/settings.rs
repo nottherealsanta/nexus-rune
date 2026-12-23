@@ -1,24 +1,33 @@
-//! Client-local editor settings ("Editor settings" row). Both save options default off so no
-//! file is rewritten without the user turning them on; the file mirrors the Markdown preference
-//! pattern (`rune-editor-settings.json`, `localStorage` on the web).
+//! Client-local editor settings ("Editor settings" row and Settings › Editor). Both save options
+//! default off so no file is rewritten without the user turning them on; indentation guides are on
+//! by default. The file mirrors the Markdown preference pattern (`rune-editor-settings.json`,
+//! `localStorage` on the web).
 
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EditorSettings {
     pub trim_trailing: bool,
     pub final_newline: bool,
+    pub indent_guides: bool,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self { trim_trailing: false, final_newline: false, indent_guides: true }
+    }
 }
 
 impl EditorSettings {
     pub fn json(self) -> String {
-        json!({"trim_trailing_whitespace": self.trim_trailing, "final_newline": self.final_newline}).to_string()
+        json!({"trim_trailing_whitespace": self.trim_trailing, "final_newline": self.final_newline, "indent_guides": self.indent_guides}).to_string()
     }
     pub fn parse(raw: &str) -> Option<Self> {
         let v: Value = serde_json::from_str(raw).ok()?;
         Some(Self {
             trim_trailing: v.get("trim_trailing_whitespace").and_then(Value::as_bool).unwrap_or(false),
             final_newline: v.get("final_newline").and_then(Value::as_bool).unwrap_or(false),
+            indent_guides: v.get("indent_guides").and_then(Value::as_bool).unwrap_or(true),
         })
     }
     pub fn path() -> Option<std::path::PathBuf> {
@@ -86,12 +95,12 @@ mod tests {
 
     #[test]
     fn settings_default_off_and_round_trip() {
-        assert_eq!(EditorSettings::default(), EditorSettings { trim_trailing: false, final_newline: false });
-        let on = EditorSettings { trim_trailing: true, final_newline: true };
+        assert_eq!(EditorSettings::default(), EditorSettings { trim_trailing: false, final_newline: false, indent_guides: true });
+        let on = EditorSettings { trim_trailing: true, final_newline: true, indent_guides: false };
         assert_eq!(EditorSettings::parse(&on.json()), Some(on));
-        let mixed = EditorSettings { trim_trailing: true, final_newline: false };
+        let mixed = EditorSettings { trim_trailing: true, final_newline: false, indent_guides: true };
         assert_eq!(EditorSettings::parse(&mixed.json()), Some(mixed));
-        assert_eq!(EditorSettings::parse("{}"), Some(EditorSettings::default()));
+        assert_eq!(EditorSettings::parse(r#"{"trim_trailing_whitespace":true}"#), Some(EditorSettings { trim_trailing: true, final_newline: false, indent_guides: true }));
         assert_eq!(EditorSettings::parse("not json"), None);
     }
 }

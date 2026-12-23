@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use rune::{Caret, El, Key, KeyEvent, Mods, Player, PlayerState, ScrollSpec, Span, TextEdit, TextHighlight, Tx, col, el, row, text};
-use rune_kit::{CodeEditor, FindBar, IndentStyle, Kit, ScrollBar, Slider};
+use rune_kit::{CodeEditor, FindBar, IndentStyle, Kit, ScrollBar, Slider, Switch};
 use serde_json::{Value, json};
 
 use crate::app::State;
@@ -78,7 +78,7 @@ pub struct Editor {
     pub heights: HashMap<String, f32>,
     /// Markdown editing views and their persisted Rune-local default.
     pub markdown: markdown_edit::State,
-    /// Rune-local editor settings (trim trailing whitespace / final newline on save), default off.
+    /// Rune-local editor settings (save formatting and indentation guides), saved per client.
     pub settings: settings::EditorSettings,
     /// Whether the non-Markdown Editor settings row is open.
     pub settings_open: bool,
@@ -465,6 +465,15 @@ pub fn indent_selection(s: &mut State, outdent: bool) {
     s.model.bump();
 }
 
+pub fn indent_tab(s: &mut State) {
+    let Some(id) = active_id(s) else { return };
+    let indent = s.editor.bufs.get(&id).map(|b| effective_indent(s, &id, &b.edit.text)).unwrap_or(ops::Indent::Spaces(4));
+    let Some(buf) = s.editor.bufs.get_mut(&id) else { return };
+    let (text, carets) = ops::indent_tab(&buf.edit.text, &buf.edit.carets(), indent);
+    apply_text_carets(&mut buf.edit, text, carets);
+    s.model.bump();
+}
+
 pub fn toggle_wrap(s: &mut State) { s.editor.wrap = !s.editor.wrap; s.model.bump(); }
 pub fn toggle_whitespace(s: &mut State) { s.editor.whitespace = !s.editor.whitespace; s.model.bump(); }
 pub fn toggle_settings(s: &mut State) { s.editor.settings_open = !s.editor.settings_open; s.model.bump(); }
@@ -477,6 +486,12 @@ pub fn set_trim_trailing(s: &mut State, on: bool) {
 
 pub fn set_final_newline(s: &mut State, on: bool) {
     s.editor.settings.final_newline = on;
+    if let Err(e) = settings::save(s.editor.settings) { s.notice = Some(format!("Could not save editor settings: {e}")); }
+    s.model.bump();
+}
+
+pub fn set_indent_guides(s: &mut State, on: bool) {
+    s.editor.settings.indent_guides = on;
     if let Err(e) = settings::save(s.editor.settings) { s.notice = Some(format!("Could not save editor settings: {e}")); }
     s.model.bump();
 }
@@ -511,7 +526,7 @@ pub fn editor_key(s: &mut State, id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Tab && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt {
         let composing = s.editor.bufs.get(id).is_some_and(|b| b.edit.is_composing());
         if composing { return false; }
-        indent_selection(s, ev.mods.shift);
+        if ev.mods.shift { indent_selection(s, true); } else { indent_tab(s); }
         tx.instant();
         return true;
     }
@@ -995,15 +1010,26 @@ fn option_button(label: &'static str, active: bool, t: &Tokens) -> El {
         .child(text(label).font(META).color(if active { t.accent } else { t.secondary }))
 }
 
-fn editor_settings_row(s: &State, t: &Tokens) -> El {
+fn editor_toggle(label: &'static str, on: bool, t: &Tokens, dark: bool, k: &Kit, key: &'static str, toggle: impl Fn(&mut State) + 'static) -> El {
+    let mut neutral = k.clone();
+    neutral.c.bg_accent = t.text;
+    neutral.c.knob_on = t.canvas;
+    if !dark { neutral.c.layer_04 = t.border_strong; }
+    neutral.metrics.switch_look = crate::theme::settings_kit(dark).metrics.switch_look.clone();
+    Switch::new(on).flat().label(label).on_toggle(move |s: &mut State| toggle(s)).build(&neutral).key(key)
+}
+
+fn editor_settings_row(s: &State, t: &Tokens, dark: bool, k: &Kit) -> El {
     let settings = s.editor.settings;
     row().key("editor-settings-row").w_full().px(12.0).py(6.0).gap(8.0).center_y().fill(t.sidebar)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
         .child(text("Editor settings").font(META).color(t.muted))
-        .child(option_button("Trim trailing whitespace on save", settings.trim_trailing, t).key("editor-trim-on-save")
-            .on_press(|s: &mut State| set_trim_trailing(s, !s.editor.settings.trim_trailing)))
-        .child(option_button("Ensure final newline on save", settings.final_newline, t).key("editor-final-newline-on-save")
-            .on_press(|s: &mut State| set_final_newline(s, !s.editor.settings.final_newline)))
+        .child(editor_toggle("Trim trailing whitespace on save", settings.trim_trailing, t, dark, k, "editor-trim-on-save",
+            |s| set_trim_trailing(s, !s.editor.settings.trim_trailing)))
+        .child(editor_toggle("Ensure final newline on save", settings.final_newline, t, dark, k, "editor-final-newline-on-save",
+            |s| set_final_newline(s, !s.editor.settings.final_newline)))
+        .child(editor_toggle("Indentation guides", settings.indent_guides, t, dark, k, "editor-indent-guides",
+            |s| set_indent_guides(s, !s.editor.settings.indent_guides)))
         .child(el().grow(1.0))
         .child(text("Saved for this Rune client").font(META).color(t.muted))
 }
@@ -1067,6 +1093,29 @@ fn whitespace_highlights(text: &str, color: rune::Color) -> Vec<TextHighlight> {
     out
 }
 
+fn indent_guide_highlights(text: &str, width: usize, color: rune::Color) -> Vec<TextHighlight> {
+    let width = width.clamp(1, 16);
+    let mut out = Vec::new();
+    let mut line_start = 0usize;
+    for line in text.split_inclusive('\n') {
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        let body = body.strip_suffix('\r').unwrap_or(body);
+        if !body.trim().is_empty() {
+            let mut col = 0usize;
+            for (i, b) in body.bytes().enumerate() {
+                if !matches!(b, b' ' | b'\t') { break; }
+                col += if b == b'\t' { width - (col % width) } else { 1 };
+                if col % width == 0 {
+                    let pad = if b == b'\t' { -(width as f32 * 7.2 - 1.4) / 2.0 } else { -2.9 };
+                    out.push(TextHighlight::new(line_start + i..line_start + i + 1, color).pad(pad).radius(0.5).vpad(2.0));
+                }
+            }
+        }
+        line_start += line.len();
+    }
+    out
+}
+
 pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
     let path = &file.path;
     let id = file.id();
@@ -1111,7 +1160,7 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
         if s.editor.markdown.settings_open { out = out.child(settings); }
     }
     if (md && s.editor.markdown.settings_open) || (!md && s.editor.settings_open) {
-        out = out.child(editor_settings_row(s, t));
+        out = out.child(editor_settings_row(s, t, dark, k));
     }
 
     let find = s.editor.find.as_ref().filter(|_| !preview && !show_diff);
@@ -1197,9 +1246,10 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
             .on_edit(move |s: &mut State| &mut s.editor.bufs.get_mut(&p).expect("file open").edit)
             .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| editor_key(s, &key_id, ev, tx));
         if !spans.is_empty() { ed = ed.spans(spans); }
-        if s.editor.whitespace {
-            ed = ed.text_highlights(whitespace_highlights(&buf.edit.text, t.border.alpha(0.55)));
-        }
+        let mut marks = Vec::new();
+        if s.editor.whitespace { marks.extend(whitespace_highlights(&buf.edit.text, t.border.alpha(0.55))); }
+        if s.editor.settings.indent_guides { marks.extend(indent_guide_highlights(&buf.edit.text, indent.width(), t.border_strong.alpha(0.85))); }
+        if !marks.is_empty() { ed = ed.text_highlights(marks); }
         // A real editor fills its tab: measure the body, give the CodeEditor that height (its gutter and text
         // background cover it, a click anywhere places the caret, long files scroll inside), and keep the
         // measured viewport as the scroll scope the find bar reveals matches through.
