@@ -140,7 +140,8 @@ In a text tab, use **⌘F** to find, **⌥⌘F** to focus replacement, or **⌃G
 `line:column`. The source footer shows the one-based cursor position; click it to jump. Search and
 line navigation use Markdown source so matches include markup.
 
-**⌘⇧F** opens **Search** in the left sidebar: a content search over the Files root (the project
+**⌘⇧F**, or **Find in Files** in the palette, opens **Search** in the left sidebar; it has no icon.
+It is a content search over the Files root (the project
 checkout or the selected session worktree) through Core's `GET /api/project/{id}/files/grep`. A
 selection in the editor seeds the query. Toggle **Aa** (match case), **W** (whole word) and the
 regular-expression button; **Filters** reveals optional include and exclude globs. Results are grouped by

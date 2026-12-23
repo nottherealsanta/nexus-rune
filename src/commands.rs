@@ -1538,6 +1538,7 @@ mod tests {
             ("editor", "editor.indent", "tab"),
             ("editor", "editor.outdent", "shift+tab"),
             ("global", "editor.find_in_files", "cmd+shift+f"),
+            ("editor", "editor.preview", "cmd+shift+v"),
         ] {
             let cmd = all().iter().find(|c| c.id == id).unwrap();
             assert_eq!(cmd.context, context);

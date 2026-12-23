@@ -517,13 +517,8 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
         .on_press(|s: &mut State| s.left_open = !s.left_open);
     let mut left = row().center_y().gap(2.0).child(el().w(RAIL_W).center().child(toggle));
     if s.left_open {
-        let tab = |which: LeftTab, i: &'static Icon, label: &str| {
-            let cmd = match which {
-                LeftTab::Sessions => "sidebar.sessions",
-                LeftTab::Files => "sidebar.files",
-                LeftTab::Git => "sidebar.git",
-                LeftTab::Search => "editor.find_in_files",
-            };
+        // Search has no icon here: `editor.find_in_files` (⌘⇧F) and the palette open it.
+        let tab = |which: LeftTab, cmd: &str, i: &'static Icon, label: &str| {
             let tip = match crate::commands::by_id(cmd).and_then(|c| c.key.as_deref()) {
                 Some(k) => format!("{label}  {}", crate::commands::key_label(k)),
                 None => label.to_owned(),
@@ -531,16 +526,14 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
             icon_button(i, label, 32.0, s.left_tab == which, t).key(label.to_owned()).help(tip)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     app::show_left(s, which);
-                    if which == LeftTab::Search { tx.focus("find-files-input", true); }
                     tx.instant();
                 })
         };
         left = left.w(s.left_w + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).child(
             row().gap(2.0).padding(2.0).radius(3.0).fill(t.raised)
-                .child(tab(LeftTab::Sessions, &ic::SESSIONS, "Sessions"))
-                .child(tab(LeftTab::Files, &ic::FILES, "Files"))
-                .child(tab(LeftTab::Git, &ic::BRANCH, "Git"))
-                .child(tab(LeftTab::Search, &ic::SEARCH, "Search")),
+                .child(tab(LeftTab::Sessions, "sidebar.sessions", &ic::SESSIONS, "Sessions"))
+                .child(tab(LeftTab::Files, "sidebar.files", &ic::FILES, "Files"))
+                .child(tab(LeftTab::Git, "sidebar.git", &ic::BRANCH, "Git")),
         );
     }
     let waiting = s.model.selected().is_some_and(|id| s.model.attention(id));
