@@ -93,6 +93,13 @@ impl PromptAnchor {
     pub fn new(key: impl Into<String>) -> Self { Self { key: key.into(), eased: false, hold: None } }
 }
 
+/// The shell visibility zen mode replaces, restored exactly when it ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Zen {
+    pub left_open: bool,
+    pub right_open: bool,
+}
+
 pub struct State {
     pub model: Model,
     pub conn: Conn,
@@ -170,6 +177,9 @@ pub struct State {
     pub inspector_types: TextEdit,
     /// The right sidebar (session info), the notifications list and the group menu.
     pub right_open: bool,
+    /// Zen mode hides the rail, sidebars and top bar and shows only the focused group; the shell
+    /// state it replaced is restored when it ends. Never persisted.
+    pub zen: Option<Zen>,
     /// The right sidebar shows its Inspector section (`inspector.toggle_panel`), and that section's Steps page.
     pub right_inspector: bool,
     pub inspector_panel: Option<(String, Value)>,
@@ -398,6 +408,8 @@ pub struct State {
     pub learn: Option<crate::learn::Learn>,
     /// Open files' editable buffers and the find bar.
     pub editor: crate::editor::Editor,
+    /// Breadcrumb path dropdowns for source and media tabs.
+    pub breadcrumbs: crate::breadcrumbs::Breadcrumbs,
     /// Per-tab media viewer state (image zoom/pan and stage size).
     pub media: crate::media_view::MediaState,
     /// Local files opened through the native picker; only these paths are readable or writable.
@@ -464,6 +476,7 @@ impl State {
             peers: HashMap::new(),
             terms: crate::terminal::Terms::new(),
             right_open: false,
+            zen: None,
             right_inspector: false,
             inspector_panel: None,
             notifications_open: false,
@@ -630,6 +643,7 @@ impl State {
             context_detail: None,
             learn: None,
             editor: Default::default(),
+            breadcrumbs: Default::default(),
             media: Default::default(),
             diff_edit: Default::default(),
             compare: Default::default(),
@@ -1807,6 +1821,44 @@ pub fn reply_approval_note(s: &mut State, a: &Approval, note: &str) {
     });
 }
 
+pub fn toggle_zen(s: &mut State) {
+    if exit_zen(s) { return; }
+    s.zen = Some(Zen { left_open: s.left_open, right_open: s.right_open });
+    s.left_open = false;
+    s.right_open = false;
+    s.breadcrumbs.open = None;
+    s.model.bump();
+}
+
+/// Leave zen and restore the shell visibility it replaced. True when zen was active.
+pub fn exit_zen(s: &mut State) -> bool {
+    let Some(zen) = s.zen.take() else { return false };
+    s.left_open = zen.left_open;
+    s.right_open = zen.right_open;
+    s.model.bump();
+    true
+}
+
+/// Waiting approvals or questions hidden by zen: the most recently updated session id and how many
+/// sessions need the user. `None` when zen is off or everything waiting is in the focused group.
+pub fn zen_waiting(s: &State) -> Option<(String, usize)> {
+    s.zen.as_ref()?;
+    let focused = match s.layout.focused().active_tab() {
+        Some(crate::layout::Tab::Session(root)) => Some(tab_session(s, s.layout.focus_id(), root)),
+        _ => None,
+    };
+    let mut ids: Vec<String> = s.model.approvals.values().map(|a| a.session_id.clone())
+        .chain(s.model.questions.values().map(|q| q.session_id.clone()))
+        .filter(|id| !focused.as_deref().is_some_and(|sel| s.model.in_tree(id, sel)))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() { return None; }
+    let at = |id: &str| s.model.sessions.get(id).map_or(0.0, |s| s.updated);
+    ids.sort_by(|a, b| at(b).total_cmp(&at(a)).then_with(|| a.cmp(b)));
+    Some((ids[0].clone(), ids.len()))
+}
+
 /// Ctrl+X arms the manifest's `leader` keys for three seconds (NSH's sequence), before text
 /// editing could take Ctrl+X as Cut. Esc or another key cancels it; the next leader key runs its
 /// command. It stays off overlays, Settings and a focused terminal, as NSH's arm does.
@@ -1908,6 +1960,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::btw::key(s, ev, tx) { return true; }
     if crate::automations::key(s, ev) { return true; }
     if crate::scheduled::key(s, ev, tx) { return true; }
+    if crate::breadcrumbs::on_key(s, ev, tx) { return true; }
     // The manifest's escape chain, as far as Rune has its layers: overlays, then Settings, then interrupt.
     if ev.key == Key::Escape {
         let alert_focus = tx.focused().is_some_and(|k| k.starts_with("toast-") || k.starts_with("notification-"));
@@ -1969,6 +2022,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.model.selected().is_some_and(|id| s.model.busy(id)) { interrupt(s); return true; }
+        if exit_zen(s) { return true; }
         return false;
     }
     if crate::manager::card_key(s, ev, tx) { return true; }
@@ -2259,5 +2313,108 @@ mod tests {
         assert_eq!(s.draft.text, "keep this draft");
     }
 
+    fn zen_state() -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply_snapshot(&json!({
+            "watermark": {"generation":"g", "head":1},
+            "projects": [{"id":"p", "path":"/tmp/p"}],
+            "sessions": [
+                {"id":"s1", "project_id":"p", "status":"idle", "updated":2.0, "revision":1},
+                {"id":"s2", "project_id":"p", "status":"busy", "updated":3.0, "revision":1}
+            ],
+            "running": [{"session_id":"s2", "id":"trn_s2"}],
+            "approvals": [], "questions": []
+        }));
+        s.project = Some("p".into());
+        s.model.select(Some("s1".into()));
+        s.layout.groups[0].tabs = vec![crate::layout::Tab::Session("s1".into())];
+        s.layout.groups[0].active = Some(0);
+        s
+    }
+
+    #[test]
+    fn zen_restores_the_exact_shell_state_on_toggle_and_escape() {
+        let mut s = zen_state();
+        s.left_open = true;
+        s.right_open = true;
+        s.left_tab = LeftTab::Files;
+        s.centre = Centre::Session;
+        toggle_zen(&mut s);
+        assert!(s.zen.is_some());
+        assert!(!s.left_open && !s.right_open, "rail and sidebars are hidden");
+        assert!(s.left_tab == LeftTab::Files && s.centre == Centre::Session);
+        let mut tx = Tx::default();
+        assert!(on_key(&mut s, &KeyEvent { key: Key::Escape, mods: rune::Mods::default() }, &mut tx));
+        assert!(s.zen.is_none());
+        assert_eq!((s.left_open, s.right_open), (true, true), "Esc restores exactly");
+        assert!(s.left_tab == LeftTab::Files && s.centre == Centre::Session);
+
+        toggle_zen(&mut s);
+        toggle_zen(&mut s);
+        assert!(s.zen.is_none());
+        assert_eq!((s.left_open, s.right_open), (true, true), "running it again restores exactly");
+        assert!(s.left_tab == LeftTab::Files && s.centre == Centre::Session);
+        // Zen is never part of the saved layout.
+        toggle_zen(&mut s);
+        let saved = serde_json::to_string(&s.layout).unwrap();
+        let restored = crate::layout::Layout::from_saved(&saved).unwrap();
+        assert!(restored.groups.len() >= 1);
+        assert!(s.zen.is_some());
+    }
+
+    #[test]
+    fn escape_priority_closes_layers_and_a_dropdown_before_leaving_zen() {
+        let mut s = zen_state();
+        toggle_zen(&mut s);
+        s.palette = Some(crate::commands::Palette { query: TextEdit::new(""), idx: 0 });
+        let mut tx = Tx::default();
+        let esc = KeyEvent { key: Key::Escape, mods: rune::Mods::default() };
+        assert!(on_key(&mut s, &esc, &mut tx));
+        assert!(s.palette.is_none(), "the palette takes Esc first");
+        assert!(s.zen.is_some(), "zen stays while the palette was open");
+
+        s.breadcrumbs.open = Some(crate::breadcrumbs::Open {
+            group: 1, file: crate::layout::FileRef { project: "p".into(), root: "/tmp/p".into(), path: "src/a.rs".into() },
+            host: false, anchor: 0, at: (10.0, 20.0), browse: "src".into(), current: "a.rs".into(),
+            request: 1, entries: Vec::new(), idx: 0, loading: false, error: None,
+        });
+        assert!(on_key(&mut s, &esc, &mut tx));
+        assert!(s.breadcrumbs.open.is_none(), "the breadcrumb dropdown takes Esc first");
+        assert!(s.zen.is_some(), "zen stays while the dropdown was open");
+        assert!(on_key(&mut s, &esc, &mut tx));
+        assert!(s.zen.is_none(), "with nothing else handling Esc, zen leaves");
+    }
+
+    #[test]
+    fn a_pending_approval_in_a_hidden_session_shows_in_zen() {
+        let mut s = zen_state();
+        s.model.apply_snapshot(&json!({
+            "watermark": {"generation":"g", "head":1},
+            "projects": [{"id":"p", "path":"/tmp/p"}],
+            "sessions": [
+                {"id":"s1", "project_id":"p", "status":"idle", "updated":2.0, "revision":1},
+                {"id":"s2", "project_id":"p", "status":"busy", "updated":3.0, "revision":1}
+            ],
+            "running": [{"session_id":"s2", "id":"trn_s2"}],
+            "approvals": [{"id":"ap1", "session_id":"s2", "tool":"bash", "args":{}}],
+            "questions": []
+        }));
+        s.model.select(Some("s1".into()));
+        toggle_zen(&mut s);
+        assert_eq!(zen_waiting(&s), Some(("s2".to_owned(), 1)), "the hidden approval shows in zen");
+        // The indicator leaves zen and opens the waiting session.
+        assert!(exit_zen(&mut s));
+        assert!(s.zen.is_none());
+        open_session(&mut s, "s2".into());
+        assert_eq!(s.model.selected(), Some("s2"));
+        assert!(zen_waiting(&s).is_none());
+
+        // An approval in the focused session is already on that session's timeline, not hidden.
+        toggle_zen(&mut s);
+        s.layout.groups[0].tabs = vec![crate::layout::Tab::Session("s2".into())];
+        s.layout.groups[0].active = Some(0);
+        assert!(zen_waiting(&s).is_none());
+    }
 
 }

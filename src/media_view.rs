@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::app::State;
 use crate::layout::{FileDoc, FileInfo, FileRef, ImageDoc, Tab, VideoDoc};
 use crate::theme::Tokens;
-use crate::ui::{BASE, BASE_MED, META, MONO};
+use crate::ui::{BASE, BASE_MED, META};
 
 pub const IMAGE_PADDING: f32 = 16.0;
 pub const IMAGE_MIN_SCALE: f32 = 0.01;
@@ -175,11 +175,11 @@ fn media_control(key: &'static str, label: String, enabled: bool, t: &Tokens) ->
 
 /// The in-app video player: header facts, a fit-to-tab picture with neutral letterboxing, and transport
 /// controls. No autoplay: the first frame is preloaded and paused.
-pub(crate) fn video_view(file: &FileRef, doc: &VideoDoc, k: &Kit, t: &Tokens) -> El {
+pub(crate) fn video_view(s: &State, gid: u32, file: &FileRef, doc: &VideoDoc, k: &Kit, t: &Tokens, window_w: f32) -> El {
     let caption = crate::editor::video_caption(doc);
     let mut head = row().key("video-head").w_full().min_h(36.0).px(12.0).gap(8.0).center_y().fill(t.sidebar)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .child(text(if crate::open_path::is_host(file) { absolute(file) } else { file.path.clone() }).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0).key("video-name"))
+        .child(crate::breadcrumbs::header(s, gid, file, window_w, t))
         .child(text(caption).font(META).color(t.muted).key("video-caption"));
     if crate::open_path::is_host(file) {
         let reveal_path = absolute(file);
@@ -253,11 +253,11 @@ pub(crate) fn video_view(file: &FileRef, doc: &VideoDoc, k: &Kit, t: &Tokens) ->
 
 /// The audio-only player over the same `Player` and `VideoDoc` as video: play/pause, seek, time
 /// and mute, with no video surface and no autoplay.
-pub(crate) fn audio_view(file: &FileRef, doc: &VideoDoc, k: &Kit, t: &Tokens) -> El {
+pub(crate) fn audio_view(s: &State, gid: u32, file: &FileRef, doc: &VideoDoc, k: &Kit, t: &Tokens, window_w: f32) -> El {
     let caption = crate::editor::video_caption(doc);
     let mut head = row().key("audio-head").w_full().min_h(36.0).px(12.0).gap(8.0).center_y().fill(t.sidebar)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .child(text(if crate::open_path::is_host(file) { absolute(file) } else { file.path.clone() }).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0).key("audio-name"))
+        .child(crate::breadcrumbs::header(s, gid, file, window_w, t))
         .child(text(caption).font(META).color(t.muted).key("audio-caption"));
     if crate::open_path::is_host(file) {
         let reveal_path = absolute(file);
@@ -326,7 +326,7 @@ fn mode_button(label: &'static str, key: &'static str, active: bool, t: &Tokens)
 }
 
 /// The image viewer: header facts and fit/100% controls over a zoomable, pannable canvas.
-pub(crate) fn image_view(s: &State, file: &FileRef, doc: &ImageDoc, t: &Tokens) -> El {
+pub(crate) fn image_view(s: &State, gid: u32, file: &FileRef, doc: &ImageDoc, t: &Tokens, window_w: f32) -> El {
     let id = file.id();
     let caption = crate::editor::image_caption(doc);
     let error = doc.error.clone();
@@ -367,7 +367,7 @@ pub(crate) fn image_view(s: &State, file: &FileRef, doc: &ImageDoc, t: &Tokens) 
 
     let mut head = row().key("image-head").w_full().min_h(36.0).px(12.0).gap(8.0).center_y().fill(t.sidebar)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .child(text(if crate::open_path::is_host(file) { absolute(file) } else { file.path.clone() }).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0))
+        .child(crate::breadcrumbs::header(s, gid, file, window_w, t))
         .child(text(caption).font(META).color(t.muted).key("image-caption"));
     if crate::open_path::is_host(file) {
         let reveal_path = absolute(file);

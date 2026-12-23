@@ -186,6 +186,10 @@ fn term(s: &State, t: &str) -> bool {
         "layout.has_right" => s.layout.has_neighbour(crate::layout::Dir::Right),
         "layout.has_up" => s.layout.has_neighbour(crate::layout::Dir::Up),
         "layout.has_down" => s.layout.has_neighbour(crate::layout::Dir::Down),
+        "layout.group_1" => s.layout.reading_order().len() >= 1,
+        "layout.group_2" => s.layout.reading_order().len() >= 2,
+        "layout.group_3" => s.layout.reading_order().len() >= 3,
+        "layout.group_4" => s.layout.reading_order().len() >= 4,
         "layout.can_join_right" => s.layout.has_neighbour(crate::layout::Dir::Right),
         "layout.can_join_down" => s.layout.has_neighbour(crate::layout::Dir::Down),
         "recorder.active" => s.recorder.phase.active(),
@@ -274,6 +278,7 @@ const IMPLEMENTED: &[&str] = &[
     "layout.join_right", "layout.join_down",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
     "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
+    "layout.focus_group_1", "layout.focus_group_2", "layout.focus_group_3", "layout.focus_group_4", "layout.zen",
     "notifications.mark_all_read", "app.start_daemon", "app.restart_core", "alert.dismiss", "alert.confirm", "alert.cancel", "manager.header", "manager.open_session", "manager.all_sessions", "manager.card_dismiss",
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.start", "manager.speech_stop", "manager.turn_cancel",
     "manager.stop", "manager.context",
@@ -479,11 +484,16 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "layout.focus_right" => crate::layout::focus_dir(s, crate::layout::Dir::Right),
         "layout.focus_up" => crate::layout::focus_dir(s, crate::layout::Dir::Up),
         "layout.focus_down" => crate::layout::focus_dir(s, crate::layout::Dir::Down),
+        "layout.focus_group_1" => { crate::layout::focus_number(s, 1); }
+        "layout.focus_group_2" => { crate::layout::focus_number(s, 2); }
+        "layout.focus_group_3" => { crate::layout::focus_number(s, 3); }
+        "layout.focus_group_4" => { crate::layout::focus_number(s, 4); }
         "layout.move_left" => crate::layout::move_dir(s, crate::layout::Dir::Left),
         "layout.move_right" => crate::layout::move_dir(s, crate::layout::Dir::Right),
         "layout.move_up" => crate::layout::move_dir(s, crate::layout::Dir::Up),
         "layout.move_down" => crate::layout::move_dir(s, crate::layout::Dir::Down),
         "layout.group_menu" => s.group_menu = Some(s.layout.focus_id()),
+        "layout.zen" => crate::app::toggle_zen(s),
         "sidebar.right.toggle" => app::set_details_open(s, !s.right_open),
         "inspector.toggle_panel" => app::toggle_inspector_panel(s),
         "notifications.open" => s.notifications_open = !s.notifications_open,
@@ -782,9 +792,11 @@ pub fn dispatch_context_key(s: &mut State, context: &str, ev: &KeyEvent, tx: &mu
 }
 
 /// A key the focused terminal screen leaves to the app: a global manifest chord that includes Ctrl
-/// (terminal.open's Ctrl+` and the layout chords), which never reach the shell.
+/// (terminal.open's Ctrl+` and the layout chords), which never reach the shell. Ctrl+1..4 stay with
+/// the terminal: it received them before group focus existed, so the terminal wins.
 pub fn reserved_in_terminal(ev: &KeyEvent) -> bool {
-    ev.mods.ctrl && all().iter().any(|c| c.context == "global" && implemented(&c.id) && c.key.iter().chain(&c.aliases).any(|k| k.split('+').any(|p| p == "ctrl") && chord_matches(k, ev)))
+    ev.mods.ctrl && all().iter().any(|c| c.context == "global" && implemented(&c.id) && !c.id.starts_with("layout.focus_group_")
+        && c.key.iter().chain(&c.aliases).any(|k| k.split('+').any(|p| p == "ctrl") && chord_matches(k, ev)))
 }
 
 #[derive(Clone)]
@@ -1567,7 +1579,8 @@ mod tests {
         let catalogue = palette_catalogue("");
         // +3: the Rune-only compare commands (diff.compare_with/head/ref).
         let editor_commands = 25 + 3 + usize::from(cfg!(target_os = "macos"));
-        assert_eq!(catalogue.len(), 253 + editor_commands);
+        // +5: Rune-only layout.focus_group_1..4 and layout.zen.
+        assert_eq!(catalogue.len(), 258 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));
         assert!(catalogue.iter().any(|(c, _, _)| c.id == "session.new"), "commands without a palette placement are listed too");
@@ -1575,10 +1588,11 @@ mod tests {
         let mut s = fork_state();
         s.palette = Some(Palette { query: TextEdit::new(""), idx: 0 });
         let rows = palette_rows(&s);
-        // 236 = the manifest catalogue this client can run (including the
+        // 241 = the manifest catalogue this client can run (including the
         // timeline's session.handoff_remove; session.handoff_stop is the Esc
-        // rule). Rune-only: app.start_daemon, copy.tool_input, file.open_editor, files.quick_open.
-        assert_eq!(rows.len(), 236 + editor_commands);
+        // rule). Rune-only: app.start_daemon, copy.tool_input, file.open_editor, files.quick_open,
+        // layout.focus_group_1..4 and layout.zen.
+        assert_eq!(rows.len(), 241 + editor_commands);
         assert_eq!(rows.first().map(|(c, _)| palette_group(&c.category)), Some("Session".to_owned()));
         assert!(rows.iter().any(|(c, _)| c.id == "session.new"));
         let ranks: Vec<usize> = rows.iter().map(|(c, _)| palette_group_rank(&c.category)).collect();
