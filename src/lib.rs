@@ -42,6 +42,7 @@ pub mod splash;
 pub mod fmt;
 mod fonts;
 pub mod git_actions;
+pub mod git_history;
 pub mod scm;
 pub mod icons;
 pub mod image_edit;

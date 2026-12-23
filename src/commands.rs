@@ -268,7 +268,7 @@ const IMPLEMENTED: &[&str] = &[
     "session.worktree_info", "session.send", "composer.steer", "composer.queue", "composer.interrupt_send",
     "composer.newline", "composer.paste", "waiting.go_to", "timeline.quote_selection",
     "session.speak", "session.speak_stop", "model.change", "model.effort", "model.effort_cycle", "agent.change", "agent.cycle",
-    "sessions.archived_filter", "sessions.scope_toggle", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
+    "sessions.archived_filter", "sessions.scope_toggle", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "git.history", "git.file_history", "project.status.current",
     "tools.configure", "tools.copy_ripgrep", "skills.configure", "mcp.configure", "skills.learn",
     "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
     "session.jump_latest", "copy.final_message", "copy.user_message", "copy.assistant_block", "copy.code_block",
@@ -630,6 +630,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             s.ui_version += 1;
         }
         "git.refresh" => crate::scm::load(s),
+        "git.history" | "git.file_history" => crate::git_history::command(s, id),
         "git.commit" | "git.commit_amend" | "git.stage_all" | "git.unstage_all" | "git.sync" | "git.stash" | "git.stash_untracked" | "git.output" | "git.checkout_remote" | "git.switch" | "git.branch_create" | "git.branch_delete" | "git.branch_delete_force" | "git.fetch" | "git.pull" | "git.push" | "git.discard" => crate::git_actions::command(s, id, tx),
         "git.stage" | "git.unstage" => if let Some(path) = s.scm.selected.clone() {
             crate::scm::git_action(s, if id == "git.stage" { "stage" } else { "unstage" }, path);
@@ -1633,7 +1634,7 @@ mod tests {
         // +1: git.toggle_blame.
         let editor_commands = 25 + 3 + 6 + 8 + 3 + 1 + usize::from(cfg!(target_os = "macos"));
         // +6: Rune-only timeline.quote_selection, layout.focus_group_1..4 and layout.zen.
-        assert_eq!(catalogue.len(), 259 + editor_commands);
+        assert_eq!(catalogue.len(), 261 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));
         assert!(catalogue.iter().any(|(c, _, _)| c.id == "session.new"), "commands without a palette placement are listed too");
@@ -1645,7 +1646,7 @@ mod tests {
         // timeline's session.handoff_remove; session.handoff_stop is the Esc
         // rule). Rune-only: app.start_daemon, copy.tool_input, file.open_editor, files.quick_open,
         // timeline.quote_selection, layout.focus_group_1..4 and layout.zen.
-        assert_eq!(rows.len(), 242 + editor_commands);
+        assert_eq!(rows.len(), 244 + editor_commands);
         assert_eq!(rows.first().map(|(c, _)| palette_group(&c.category)), Some("Session".to_owned()));
         assert!(rows.iter().any(|(c, _)| c.id == "session.new"));
         let ranks: Vec<usize> = rows.iter().map(|(c, _)| palette_group_rank(&c.category)).collect();

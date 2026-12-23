@@ -55,6 +55,8 @@ pub enum Tab {
     Terminal(String),
     /// An agent browser tab (`GET /api/browser/tabs`), by id: its preview and controls.
     Browser(String),
+    /// A checkout's or a file's commit log (Rune only; see `git_history.rs`).
+    History(crate::git_history::HistoryTab),
     /// The new-session draft of a project: in memory only, never a Core session id (see `new_draft.rs`).
     NewSession,
 }
@@ -825,6 +827,7 @@ pub(crate) fn follow(s: &mut State) {
         Some(Tab::DiffDoc(_)) => {}
         Some(Tab::Terminal(_)) => {}
         Some(Tab::Browser(_)) => {}
+        Some(Tab::History(tab)) => crate::git_history::ensure(s, &tab),
         Some(Tab::NewSession) => {
             crate::new_draft::enter(s, true, false);
             s.model.select(None);
@@ -859,6 +862,9 @@ pub(crate) fn follow(s: &mut State) {
         if s.model.selected() != Some(id.as_str()) && !s.peers.contains_key(id) { load_peer(s, id.clone()); }
     }
     s.peers.retain(|id, _| visible_sessions.iter().any(|v| v == id));
+    // A restored History tab showing in another group loads too.
+    let visible_logs: Vec<_> = s.layout.groups.iter().filter_map(|g| match g.active_tab() { Some(Tab::History(tab)) => Some(tab.clone()), _ => None }).collect();
+    for tab in &visible_logs { crate::git_history::ensure(s, tab); }
     crate::terminal::sync(s);
     crate::editor::forget_unused(s);
     crate::editor::tabs::on_active_change(s);

@@ -1289,6 +1289,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
         Some(Tab::DiffDoc(id)) => crate::diff_view::doc_tab(s, id, t, window_w, Some(k)),
         Some(Tab::Terminal(id)) => crate::terminal_ui::view(s, id, k, t, dark),
         Some(Tab::Browser(id)) => crate::browser_pane::view(s, id, k, t, dark),
+        Some(Tab::History(tab)) => crate::git_history::view(s, tab, k, t),
         None | Some(Tab::NewSession) if focused => {
             let mut c = col().grow(1.0).min_h(0.0).w_full();
             if let Some(banner) = crate::alerts::banner_view(s, t) { c = c.child(banner); }
@@ -1463,7 +1464,7 @@ fn terminal_status(s: &State, id: &str, looked_at: bool, t: &Tokens) -> El {
 }
 
 pub(crate) fn tab_key(tab: &Tab) -> String {
-    match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::DiffDoc(id) => format!("e:{id}"), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}"), Tab::NewSession => "new-session-draft".to_owned() }
+    match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::DiffDoc(id) => format!("e:{id}"), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}"), Tab::History(h) => format!("h:{}:{}:{}", h.project, h.root, h.path.as_deref().unwrap_or("")), Tab::NewSession => "new-session-draft".to_owned() }
 }
 
 fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
@@ -1498,6 +1499,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
             Tab::DiffDoc(id) => (if crate::compare::is_compare(s, id) { crate::compare::title_for(s, id).unwrap_or_else(|| "Compare".into()) } else { s.diff.docs.get(id).map_or_else(|| "Diff".to_owned(), |d| d.title.rsplit('/').next().unwrap_or(&d.title).to_owned()) }, glyph(&ic::BRANCH, 12.0, t.muted)),
             Tab::Terminal(id) => (m_term_title(s, id), terminal_status(s, id, focused && active, t)),
             Tab::Browser(id) => (crate::browser_pane::title(s, id), glyph(&ic::WEB, 12.0, t.muted)),
+            Tab::History(h) => (crate::git_history::title(h), glyph(&ic::BRANCH, 12.0, t.muted)),
             Tab::NewSession => ("New session".to_owned(), glyph(&ic::PLUS, 12.0, t.muted)),
         };
         let key = tab_key(tab);
