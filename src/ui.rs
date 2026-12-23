@@ -2484,30 +2484,31 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
         head = head.child(text(summary.to_owned()).font(BASE).color(t.secondary).truncate().shrink());
     }
     if let Some((add, del)) = diff {
-        head = head.child(el().w(8.0))
+        let mut counts = row().h(22.0).ml(8.0).gap(4.0).center_y()
             .child(text(format!("+{add}")).font(META).color(t.success))
-            .child(el().w(4.0))
             .child(text(format!("−{del}")).font(META).color(t.error));
-    }
-    let mut patches: Vec<String> = Vec::new();
-    for item in items {
-        if let Item::Tool(tool) = item
-            && matches!(tool.name, "edit" | "patch" | "write")
-            && !matches!(tool.state, ToolState::Error | ToolState::Denied)
-            && let Some(d) = tool.diff.map(str::to_owned).or_else(|| crate::diff::synthesized_diff(tool.name, tool.args))
-        {
-            patches.push(d);
+        let mut patches = Vec::new();
+        for item in items {
+            if let Item::Tool(tool) = item
+                && matches!(tool.name, "edit" | "patch" | "write")
+                && !matches!(tool.state, ToolState::Error | ToolState::Denied)
+                && let Some(d) = tool.diff.map(str::to_owned).or_else(|| crate::diff::synthesized_diff(tool.name, tool.args))
+            {
+                patches.push(d);
+            }
         }
-    }
-    if diff.is_some() && !patches.is_empty() {
-        let change_id = format!("changes:{key}");
-        head = head.child(el().key(format!("{key}:changes")).h(22.0).px(6.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Open changes")
-            .child(text("Open changes").font(MONO).color(t.accent))
-            .on_press(move |s: &mut State, _: &mut Tx| {
-                let parts: Vec<&str> = patches.iter().map(String::as_str).collect();
-                let doc = crate::diff::merge_tool_diffs(&parts);
-                crate::diff_view::open_changes(s, &change_id, doc);
-            }));
+        if !patches.is_empty() {
+            let change_id = format!("changes:{key}");
+            counts = counts.key(format!("{key}:changes")).radius(3.0).hover_fill(t.row_selected).cursor(rune::Cursor::Pointer)
+                .role("button").label(format!("Open changes: {add} added, {del} removed"))
+                .focusable(true).press_on_return()
+                .on_press(move |s: &mut State, _: &mut Tx| {
+                    let parts: Vec<&str> = patches.iter().map(String::as_str).collect();
+                    let doc = crate::diff::merge_tool_diffs(&parts);
+                    crate::diff_view::open_changes(s, &change_id, doc);
+                });
+        }
+        head = head.child(counts);
     }
     if denied > 0 {
         head = head.child(text(format!(" · {denied} denied")).font(META).color(t.muted));

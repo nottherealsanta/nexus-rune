@@ -1,7 +1,11 @@
 //! NSH's icons (`nexus-nsh/src/icons`), copied with `stroke="currentColor"` so Rune draws them as
 //! one-colour masks tinted by `.color()` (a body naming `#000` would paint black).
 
-use rune::Icon;
+use rune::{Color, El, Icon, icon};
+
+pub(crate) fn disclosure(open: bool, color: Color) -> El {
+    icon(if open { &CHEVRON_DOWN } else { &CHEVRON_RIGHT }, 16.0).color(color)
+}
 
 macro_rules! icons {
     ($($id:ident = $file:literal),* $(,)?) => {

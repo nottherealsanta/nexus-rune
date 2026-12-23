@@ -1557,7 +1557,8 @@ mod tests {
         let catalogue = palette_catalogue("");
         // +3: the Rune-only compare commands (diff.compare_with/head/ref).
         let editor_commands = 25 + 3 + usize::from(cfg!(target_os = "macos"));
-        assert_eq!(catalogue.len(), 251 + editor_commands);
+        // 252 includes tools.copy_ripgrep, which both clients list.
+        assert_eq!(catalogue.len(), 252 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));
         assert!(catalogue.iter().any(|(c, _, _)| c.id == "session.new"), "commands without a palette placement are listed too");
@@ -1565,10 +1566,10 @@ mod tests {
         let mut s = fork_state();
         s.palette = Some(Palette { query: TextEdit::new(""), idx: 0 });
         let rows = palette_rows(&s);
-        // 234 = the manifest catalogue this client can run (including the
+        // 235 = the manifest catalogue this client can run (including the
         // timeline's session.handoff_remove; session.handoff_stop is the Esc
         // rule). Rune-only: app.start_daemon, copy.tool_input, file.open_editor.
-        assert_eq!(rows.len(), 234 + editor_commands);
+        assert_eq!(rows.len(), 235 + editor_commands);
         assert_eq!(rows.first().map(|(c, _)| palette_group(&c.category)), Some("Session".to_owned()));
         assert!(rows.iter().any(|(c, _)| c.id == "session.new"));
         let ranks: Vec<usize> = rows.iter().map(|(c, _)| palette_group_rank(&c.category)).collect();
