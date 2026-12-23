@@ -114,9 +114,10 @@ fn grid(sec: &CtxSection, width: f32, read_only: bool, t: &Tokens) -> El {
     let column_width = ((width - 4.0 * (columns - 1) as f32) / columns as f32).max(0.0);
     let mut grid = row().key(format!("grid:{}", sec.key)).w_full().gap(4.0);
     for column in 0..columns {
-        let mut c = col().w(column_width).shrink().min_w(0.0);
+        let mut c = col().key(format!("grid-col:{}:{}", sec.key, column)).w(column_width).shrink().min_w(0.0);
         for e in sec.entries.iter().skip(column * rows).take(rows) {
-            let mut line = row().w_full().min_w(0.0).min_h(24.0).center_y().gap(4.0);
+            let mut line = row().key(format!("grid-line:{}:{}", sec.key, inventory::disabled_key(e.kind, &e.name)))
+                .w_full().min_w(0.0).min_h(24.0).center_y().gap(4.0);
             if let Some(sw) = &e.switch {
                 let marker = el().w(20.0).h(24.0).center().shrink()
                     .child(text(if sw.on { "●" } else { "○" }).font(BASE).color(t.muted));
