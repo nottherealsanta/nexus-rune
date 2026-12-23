@@ -277,6 +277,9 @@ const IMPLEMENTED: &[&str] = &[
     "file.open_local",
     "editor.save", "editor.save_all", "editor.find", "editor.replace", "editor.goto_line", "editor.find_in_files", "editor.preview", "editor.reload", "editor.close",
     "layout.tab_close_others", "layout.tab_close_right", "layout.tab_reopen", "layout.tab_mru_next", "layout.tab_mru_prev",
+    "editor.next_occurrence", "editor.add_cursor_above", "editor.add_cursor_below", "editor.move_line_up", "editor.move_line_down",
+    "editor.duplicate_line_up", "editor.duplicate_line_down", "editor.toggle_comment", "editor.toggle_word_wrap",
+    "editor.toggle_whitespace", "editor.indent", "editor.outdent", "editor.settings",
     "app.open_inspector", "session.open_inspector", "tool.open_inspector", "inspector.toggle_panel", "app.onboarding", "onboarding.back",
     "inspector.view_timing", "inspector.view_conversation", "inspector.view_steps", "inspector.view_requests",
     "inspector.view_raw", "inspector.view_questions", "inspector.refresh", "inspector.live_toggle",
@@ -404,6 +407,19 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "editor.reload" => if let Some(f) = crate::editor::active_file(s) { crate::editor::reload(s, &f.id()) },
         "editor.preview" => if let Some(f) = crate::editor::active_file(s) { s.toggle(&format!("source:{}", f.id())); s.editor.find = None; },
         "editor.close" => { let g = s.layout.focus_id(); if let Some(t) = s.layout.focused().active { crate::layout::close(s, g, t); } }
+        "editor.next_occurrence" => crate::editor::next_occurrence(s),
+        "editor.add_cursor_above" => crate::editor::add_caret_vertical(s, false),
+        "editor.add_cursor_below" => crate::editor::add_caret_vertical(s, true),
+        "editor.move_line_up" => crate::editor::move_line(s, true),
+        "editor.move_line_down" => crate::editor::move_line(s, false),
+        "editor.duplicate_line_up" => crate::editor::duplicate_line(s, true),
+        "editor.duplicate_line_down" => crate::editor::duplicate_line(s, false),
+        "editor.toggle_comment" => crate::editor::toggle_comment(s),
+        "editor.toggle_word_wrap" => crate::editor::toggle_wrap(s),
+        "editor.toggle_whitespace" => crate::editor::toggle_whitespace(s),
+        "editor.indent" => crate::editor::indent_selection(s, false),
+        "editor.outdent" => crate::editor::indent_selection(s, true),
+        "editor.settings" => crate::editor::toggle_settings(s),
         "file.open_editor" => crate::panes::open_editor(s),
         "file.open_external" => crate::panes::open_external(s, tx),
         "file.insert_mention" => crate::panes::insert_mention(s, tx),
@@ -856,7 +872,19 @@ pub fn dispatch_waiting_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn dispatch_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // The editor's keys (save, find, preview) act while a file tab is the focused group's.
     let in_file = crate::editor::active_file(s).is_some();
-    let hit = all().iter().find(|c| (c.context == "global" || (in_file && c.context == "editor")) && c.key.iter().chain(&c.aliases).any(|k| chord_matches(k, ev)));
+    let editor_focused = tx.focused().is_some_and(|k| k.starts_with("editor:"))
+        || tx.focused_path().is_some_and(|p| p.starts_with("editor:") || p.contains("/editor:"));
+    let new_editor = |id: &str| matches!(id,
+        "editor.next_occurrence" | "editor.add_cursor_above" | "editor.add_cursor_below" | "editor.move_line_up"
+        | "editor.move_line_down" | "editor.duplicate_line_up" | "editor.duplicate_line_down" | "editor.toggle_comment"
+        | "editor.toggle_word_wrap" | "editor.toggle_whitespace" | "editor.indent" | "editor.outdent" | "editor.settings");
+    let keyed = |c: &Cmd| c.key.iter().chain(&c.aliases).any(|k| chord_matches(k, ev));
+    // In a focused editor its own commands win over a same-key global command (⌘/ toggles a
+    // comment here while outside the editor it still opens the help shortcuts).
+    let preferred = (in_file && editor_focused).then(|| all().iter().find(|c| c.context == "editor" && keyed(c))).flatten();
+    let hit = preferred.or_else(|| all().iter().find(|c| {
+        (c.context == "global" || (in_file && c.context == "editor" && (!new_editor(&c.id) || editor_focused))) && keyed(c)
+    }));
     match hit {
         Some(c) if implemented(&c.id) => { let id = c.id.clone(); run(s, &id, tx); true }
         _ => false,
@@ -1045,8 +1073,13 @@ fn palette_score(query: &str, text: &str) -> Option<i32> {
 /// Esc-chain actions, dialog keys and the palette's own opener, as the TUI.
 fn palette_catalogue(q: &str) -> Vec<(&'static Cmd, i32, usize)> {
     all().iter().enumerate().filter_map(|(i, c)| {
-        let desktop_editor = matches!(c.id.as_str(), "file.open_local" | "editor.goto_line" | "editor.replace" | "editor.find_in_files"
-            | "editor.save_all" | "layout.tab_close_others" | "layout.tab_close_right" | "layout.tab_reopen" | "layout.tab_mru_next" | "layout.tab_mru_prev") && implemented(&c.id);
+        let desktop_editor = matches!(c.id.as_str(),
+            "file.open_local" | "editor.goto_line" | "editor.replace" | "editor.find_in_files" | "editor.save_all"
+            | "layout.tab_close_others" | "layout.tab_close_right" | "layout.tab_reopen" | "layout.tab_mru_next" | "layout.tab_mru_prev"
+            | "editor.next_occurrence" | "editor.add_cursor_above" | "editor.add_cursor_below"
+            | "editor.move_line_up" | "editor.move_line_down" | "editor.duplicate_line_up" | "editor.duplicate_line_down"
+            | "editor.toggle_comment" | "editor.toggle_word_wrap" | "editor.toggle_whitespace"
+            | "editor.indent" | "editor.outdent" | "editor.settings") && implemented(&c.id);
         if (c.clients == "nsh" && !desktop_editor) || c.context == "escape_chain" || c.context == "dialog" || c.id == "palette.open" {
             return None;
         }
@@ -1454,7 +1487,21 @@ mod tests {
 
     #[test]
     fn desktop_editor_shortcuts_use_the_rune_manifest() {
-        for (context, id, chord) in [("global", "file.open_local", "cmd+o"), ("editor", "editor.goto_line", "ctrl+g"), ("editor", "editor.replace", "cmd+alt+f"), ("global", "editor.find_in_files", "cmd+shift+f")] {
+        for (context, id, chord) in [
+            ("global", "file.open_local", "cmd+o"),
+            ("editor", "editor.goto_line", "ctrl+g"),
+            ("editor", "editor.replace", "cmd+alt+f"),
+            ("editor", "editor.next_occurrence", "cmd+d"),
+            ("editor", "editor.add_cursor_above", "cmd+alt+up"),
+            ("editor", "editor.move_line_up", "alt+up"),
+            ("editor", "editor.duplicate_line_down", "alt+shift+down"),
+            ("editor", "editor.toggle_comment", "cmd+/"),
+            ("editor", "editor.toggle_word_wrap", "alt+z"),
+            ("editor", "editor.toggle_whitespace", "alt+shift+z"),
+            ("editor", "editor.indent", "tab"),
+            ("editor", "editor.outdent", "shift+tab"),
+            ("global", "editor.find_in_files", "cmd+shift+f"),
+        ] {
             let cmd = all().iter().find(|c| c.id == id).unwrap();
             assert_eq!(cmd.context, context);
             assert_eq!(cmd.key.as_deref(), Some(chord));
@@ -1465,7 +1512,7 @@ mod tests {
     #[test]
     fn palette_builds_the_same_catalogue_and_group_order_as_the_tui() {
         let catalogue = palette_catalogue("");
-        let editor_commands = 9 + usize::from(cfg!(target_os = "macos"));
+        let editor_commands = 22 + usize::from(cfg!(target_os = "macos"));
         assert_eq!(catalogue.len(), 250 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));

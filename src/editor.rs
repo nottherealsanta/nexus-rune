@@ -6,8 +6,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
-use rune::{El, Player, PlayerState, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
-use rune_kit::{CodeEditor, FindBar, Kit, ScrollBar, Slider};
+use rune::{Caret, El, Key, KeyEvent, Mods, Player, PlayerState, ScrollSpec, Span, TextEdit, TextHighlight, Tx, col, el, row, text};
+use rune_kit::{CodeEditor, FindBar, IndentStyle, Kit, ScrollBar, Slider};
 use serde_json::{Value, json};
 
 use crate::app::State;
@@ -18,6 +18,9 @@ use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META, MONO};
 
 pub mod markdown_edit;
+pub mod ops;
+pub mod settings;
+pub mod status;
 pub mod tabs;
 
 /// One open file: the text being edited and what Core last had.
@@ -58,10 +61,11 @@ pub struct Find {
     pub query: TextEdit,
     pub replace: TextEdit,
     pub case: bool,
+    pub regex: bool,
+    pub word: bool,
     pub current: usize,
 }
 
-#[derive(Default)]
 pub struct Editor {
     pub goto: Option<(String, TextEdit)>,
     pub bufs: HashMap<String, FileBuf>,
@@ -74,6 +78,36 @@ pub struct Editor {
     pub heights: HashMap<String, f32>,
     /// Markdown editing views and their persisted Rune-local default.
     pub markdown: markdown_edit::State,
+    /// Rune-local editor settings (trim trailing whitespace / final newline on save), default off.
+    pub settings: settings::EditorSettings,
+    /// Whether the non-Markdown Editor settings row is open.
+    pub settings_open: bool,
+    pub wrap: bool,
+    pub whitespace: bool,
+    pub status_picker: Option<status::Picker>,
+    pub language_overrides: HashMap<String, String>,
+    pub indent_overrides: HashMap<String, status::IndentChoice>,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Editor {
+            goto: None,
+            bufs: HashMap::new(),
+            find: None,
+            pending_lines: HashMap::new(),
+            pending_reveal: HashSet::new(),
+            heights: HashMap::new(),
+            markdown: Default::default(),
+            settings: settings::load(),
+            settings_open: false,
+            wrap: true,
+            whitespace: false,
+            status_picker: None,
+            language_overrides: HashMap::new(),
+            indent_overrides: HashMap::new(),
+        }
+    }
 }
 
 pub fn is_markdown(path: &str) -> bool { path.ends_with(".md") || path.ends_with(".markdown") }
@@ -131,6 +165,11 @@ pub fn reason_label(reason: &str) -> &'static str {
     }
 }
 
+/// The extra note for a file over the 1 MiB editor cap: why it opens in the system editor instead.
+pub fn large_file_note(reason: &str) -> Option<&'static str> {
+    (reason == "too_large").then_some("Files over 1 MiB open in your system editor.")
+}
+
 pub fn format_bytes(n: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
     let mut v = n as f64;
@@ -166,15 +205,25 @@ pub fn video_caption(doc: &VideoDoc) -> String {
     parts.join(" · ")
 }
 
-/// Rune-kit's highlighter name for a path's extension.
-fn language(path: &str) -> Option<String> {
-    let ext = path.rsplit('.').next().filter(|e| *e != path)?;
-    Some(match ext {
-        "rs" => "rust", "py" => "python", "ts" | "tsx" => "typescript", "js" | "jsx" | "mjs" => "javascript", "json" => "json",
-        "toml" => "toml", "md" | "markdown" => "markdown", "sh" | "bash" | "zsh" => "bash", "yml" | "yaml" => "yaml", "html" => "html",
-        "css" => "css", "go" => "go", "c" | "h" => "c", "cpp" | "cc" | "hpp" => "cpp", "java" => "java", "swift" => "swift", "rb" => "ruby",
-        other => other,
-    }.to_owned())
+/// Rune-kit's highlighter language name for a path: the toolkit's full basename/extension path
+/// table (Dockerfile, Makefile, TSX, TOML, YAML, SQL, Swift, Kotlin, ...) plus shell dotfiles
+/// that have no extension.
+pub fn language(path: &str) -> Option<String> {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let lower = name.to_ascii_lowercase();
+    let dotfile = match lower.as_str() {
+        ".zshrc" | ".zshenv" | ".zprofile" | ".zlogin" | ".zlogout" => Some("zsh"),
+        ".bashrc" | ".bash_profile" | ".bash_login" | ".bash_logout" | ".profile" => Some("bash"),
+        ".gitignore" | ".gitattributes" | ".dockerignore" | ".editorconfig" => Some("plain"),
+        "containerfile" => Some("dockerfile"),
+        _ => None,
+    };
+    if let Some(lang) = dotfile { return Some(lang.to_owned()); }
+    rune_kit::syntax::lang_for_path(path).filter(|lang| !lang.is_empty()).map(str::to_owned)
+}
+
+pub fn find_options(f: &Find) -> ops::FindOptions {
+    ops::FindOptions { case_sensitive: f.case, regex: f.regex, whole_word: f.word }
 }
 
 // ----------------------------------------------------------------------------------------------- find
@@ -198,21 +247,12 @@ pub fn session_for_root(s: &State, project: &str, root: &str) -> Option<String> 
 
 /// Byte ranges of every match of `query` in `text` (at most 5,000).
 pub fn matches(text: &str, query: &str, case: bool) -> Vec<(usize, usize)> {
-    if query.is_empty() { return Vec::new(); }
-    let (hay, needle) = if case { (text.to_owned(), query.to_owned()) } else { (text.to_lowercase(), query.to_lowercase()) };
-    // Lowercasing can change lengths for a few characters: only trust offsets when it did not.
-    if hay.len() != text.len() { return Vec::new(); }
-    hay.match_indices(&needle).take(5000).map(|(i, m)| (i, i + m.len())).collect()
+    ops::find_matches(text, query, ops::FindOptions::literal(case)).unwrap_or_default()
 }
 
 /// `text` with every match replaced, and how many were.
 pub fn replace_all(text: &str, query: &str, with: &str, case: bool) -> (String, usize) {
-    let found = matches(text, query, case);
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    for (a, b) in &found { out.push_str(&text[at..*a]); out.push_str(with); at = *b; }
-    out.push_str(&text[at..]);
-    (out, found.len())
+    ops::replace_all_matches(text, query, with, ops::FindOptions::literal(case)).unwrap_or_else(|_| (text.to_owned(), 0))
 }
 
 /// The match count line: `3 matches`, `2 of 3`, or nothing.
@@ -241,7 +281,7 @@ fn show_search(s: &mut State, tx: &mut Tx, focus: &str) {
     if !s.editor.bufs.contains_key(&file.id()) { return; }
     navigation::source(s, &file);
     s.editor.goto = None;
-    s.editor.find.get_or_insert_with(|| Find { query: TextEdit::new(""), replace: TextEdit::new(""), case: false, current: 0 });
+    s.editor.find.get_or_insert_with(|| Find { query: TextEdit::new(""), replace: TextEdit::new(""), case: false, regex: false, word: false, current: 0 });
     tx.focus(focus.to_owned(), true);
 }
 
@@ -251,7 +291,7 @@ pub fn step(s: &mut State, forward: bool, tx: &mut Tx) {
     let id = file.id();
     let Some(find) = s.editor.find.as_mut() else { return };
     let Some(buf) = s.editor.bufs.get_mut(&id) else { return };
-    let all = matches(&buf.edit.text, &find.query.text, find.case);
+    let all = ops::find_matches(&buf.edit.text, &find.query.text, find_options(find)).unwrap_or_default();
     if all.is_empty() { return; }
     find.current = if forward { (find.current + 1) % all.len() } else { (find.current + all.len() - 1) % all.len() };
     let (a, b) = all[find.current];
@@ -312,20 +352,207 @@ fn replace_current(s: &mut State) {
     let Some(file) = active_file(s) else { return };
     let id = file.id();
     let (Some(find), Some(buf)) = (s.editor.find.as_mut(), s.editor.bufs.get_mut(&id)) else { return };
-    let all = matches(&buf.edit.text, &find.query.text, find.case);
-    let Some(&(a, b)) = all.get(find.current.min(all.len().saturating_sub(1))) else { return };
-    let with = find.replace.text.clone();
-    let mut t = buf.edit.text.clone();
-    t.replace_range(a..b, &with);
-    buf.edit.replace_text(&t);
+    let opts = find_options(find);
+    let (text, range) = ops::replace_nth_matches(&buf.edit.text, &find.query.text, &find.replace.text, opts, find.current)
+        .unwrap_or_else(|_| (buf.edit.text.clone(), None));
+    let Some((_, end)) = range else { return };
+    if text != buf.edit.text {
+        buf.edit.replace_text_recorded(text);
+        buf.edit.set_caret(end);
+        s.model.bump();
+    }
 }
 
 fn replace_everything(s: &mut State) {
     let Some(file) = active_file(s) else { return };
     let id = file.id();
     let (Some(find), Some(buf)) = (s.editor.find.as_ref(), s.editor.bufs.get_mut(&id)) else { return };
-    let (t, n) = replace_all(&buf.edit.text, &find.query.text, &find.replace.text, find.case);
-    if n > 0 { buf.edit.replace_text(&t); s.notice = Some(format!("Replaced {n}")); }
+    let (t, n) = ops::replace_all_matches(&buf.edit.text, &find.query.text, &find.replace.text, find_options(find))
+        .unwrap_or_else(|_| (buf.edit.text.clone(), 0));
+    if n > 0 {
+        buf.edit.replace_text_recorded(t);
+        s.notice = Some(format!("Replaced {n}"));
+        s.model.bump();
+    }
+}
+
+// ------------------------------------------------------------------------------------- editing ops
+
+fn active_id(s: &State) -> Option<String> { active_file(s).map(|f| f.id()) }
+
+fn apply_text_carets(edit: &mut TextEdit, text: String, carets: Vec<Caret>) -> bool {
+    let changed = text != edit.text;
+    if changed { edit.replace_text_recorded(text); }
+    if let Some((primary, rest)) = carets.split_first() {
+        edit.set_carets(*primary, rest.iter().copied());
+    }
+    changed
+}
+
+pub fn language_for(s: &State, id: &str, path: &str) -> Option<String> {
+    s.editor.language_overrides.get(id).cloned().or_else(|| language(path))
+}
+
+pub fn indent_choice(s: &State, id: &str) -> status::IndentChoice {
+    s.editor.indent_overrides.get(id).copied().unwrap_or_default()
+}
+
+pub fn effective_indent(s: &State, id: &str, text: &str) -> ops::Indent {
+    indent_choice(s, id).effective(text)
+}
+
+pub fn indent_style(indent: ops::Indent) -> IndentStyle {
+    match indent { ops::Indent::Spaces(n) => IndentStyle::Spaces(n), ops::Indent::Tabs => IndentStyle::Tabs }
+}
+
+pub fn next_occurrence(s: &mut State) {
+    let Some(id) = active_id(s) else { return };
+    let Some(buf) = s.editor.bufs.get_mut(&id) else { return };
+    let carets = ops::next_occurrence(&buf.edit.text, &buf.edit.carets());
+    let text = buf.edit.text.clone();
+    if apply_text_carets(&mut buf.edit, text, carets) { s.model.bump(); }
+    s.model.bump();
+}
+
+pub fn add_caret_vertical(s: &mut State, down: bool) {
+    let Some(id) = active_id(s) else { return };
+    let Some(buf) = s.editor.bufs.get_mut(&id) else { return };
+    let added = if down { buf.edit.add_caret_below(None) } else { buf.edit.add_caret_above(None) };
+    if added { s.model.bump(); }
+}
+
+/// Escape with several carets collapses to the primary caret first.
+pub fn collapse_carets(s: &mut State) -> bool {
+    let Some(id) = active_id(s) else { return false };
+    let Some(buf) = s.editor.bufs.get_mut(&id) else { return false };
+    let had = buf.edit.carets().len() > 1;
+    buf.edit.clear_extra_carets();
+    had
+}
+
+pub fn move_line(s: &mut State, up: bool) {
+    let Some(id) = active_id(s) else { return };
+    let Some(buf) = s.editor.bufs.get_mut(&id) else { return };
+    let (text, carets) = if up { ops::move_lines_up(&buf.edit.text, &buf.edit.carets()) } else { ops::move_lines_down(&buf.edit.text, &buf.edit.carets()) };
+    apply_text_carets(&mut buf.edit, text, carets);
+    s.model.bump();
+}
+
+pub fn duplicate_line(s: &mut State, up: bool) {
+    let Some(id) = active_id(s) else { return };
+    let Some(buf) = s.editor.bufs.get_mut(&id) else { return };
+    let (text, carets) = if up { ops::duplicate_lines_up(&buf.edit.text, &buf.edit.carets()) } else { ops::duplicate_lines_down(&buf.edit.text, &buf.edit.carets()) };
+    apply_text_carets(&mut buf.edit, text, carets);
+    s.model.bump();
+}
+
+pub fn toggle_comment(s: &mut State) {
+    let Some(file) = active_file(s) else { return };
+    let id = file.id();
+    let lang = language_for(s, &id, &file.path);
+    let Some(buf) = s.editor.bufs.get_mut(&id) else { return };
+    let (text, carets) = ops::toggle_comment(&buf.edit.text, &buf.edit.carets(), lang.as_deref());
+    apply_text_carets(&mut buf.edit, text, carets);
+    s.model.bump();
+}
+
+pub fn indent_selection(s: &mut State, outdent: bool) {
+    let Some(id) = active_id(s) else { return };
+    let indent = s.editor.bufs.get(&id).map(|b| effective_indent(s, &id, &b.edit.text)).unwrap_or(ops::Indent::Spaces(4));
+    let Some(buf) = s.editor.bufs.get_mut(&id) else { return };
+    let (text, carets) = if outdent { ops::outdent_selection(&buf.edit.text, &buf.edit.carets(), indent) } else { ops::indent_selection(&buf.edit.text, &buf.edit.carets(), indent) };
+    apply_text_carets(&mut buf.edit, text, carets);
+    s.model.bump();
+}
+
+pub fn toggle_wrap(s: &mut State) { s.editor.wrap = !s.editor.wrap; s.model.bump(); }
+pub fn toggle_whitespace(s: &mut State) { s.editor.whitespace = !s.editor.whitespace; s.model.bump(); }
+pub fn toggle_settings(s: &mut State) { s.editor.settings_open = !s.editor.settings_open; s.model.bump(); }
+
+pub fn set_trim_trailing(s: &mut State, on: bool) {
+    s.editor.settings.trim_trailing = on;
+    if let Err(e) = settings::save(s.editor.settings) { s.notice = Some(format!("Could not save editor settings: {e}")); }
+    s.model.bump();
+}
+
+pub fn set_final_newline(s: &mut State, on: bool) {
+    s.editor.settings.final_newline = on;
+    if let Err(e) = settings::save(s.editor.settings) { s.notice = Some(format!("Could not save editor settings: {e}")); }
+    s.model.bump();
+}
+
+pub fn choose_language(s: &mut State, language: Option<String>) {
+    let Some(id) = active_id(s) else { return };
+    match language {
+        Some(lang) => { s.editor.language_overrides.insert(id, lang); }
+        None => { s.editor.language_overrides.remove(&id); }
+    }
+    s.editor.status_picker = None;
+    s.model.bump();
+}
+
+pub fn choose_indent(s: &mut State, choice: status::IndentChoice) {
+    let Some(id) = active_id(s) else { return };
+    if choice == status::IndentChoice::Detect { s.editor.indent_overrides.remove(&id); }
+    else { s.editor.indent_overrides.insert(id, choice); }
+    s.editor.status_picker = None;
+    s.model.bump();
+}
+
+/// Key chords for the active source editor. Handled before the toolkit's editing keys so chords
+/// like `⌥↑`/`⇧⌥↓`/`⌘D` never reach the text field's own movement or the app's global map.
+pub fn editor_key(s: &mut State, id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !s.editor.bufs.contains_key(id) { return false; }
+    let plain = ev.mods == Mods::default();
+    if ev.key == Key::Escape && plain {
+        if collapse_carets(s) { tx.instant(); return true; }
+        return false;
+    }
+    if ev.key == Key::Tab && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt {
+        let composing = s.editor.bufs.get(id).is_some_and(|b| b.edit.is_composing());
+        if composing { return false; }
+        indent_selection(s, ev.mods.shift);
+        tx.instant();
+        return true;
+    }
+    let chord = |c: &str| crate::commands::chord_matches(c, ev);
+    if chord("cmd+d") {
+        next_occurrence(s);
+    } else if chord("cmd+alt+up") {
+        add_caret_vertical(s, false);
+    } else if chord("cmd+alt+down") {
+        add_caret_vertical(s, true);
+    } else if chord("alt+up") {
+        move_line(s, true);
+    } else if chord("alt+down") {
+        move_line(s, false);
+    } else if chord("alt+shift+up") {
+        duplicate_line(s, true);
+    } else if chord("alt+shift+down") {
+        duplicate_line(s, false);
+    } else if chord("cmd+/") {
+        toggle_comment(s);
+    } else if chord("alt+z") {
+        toggle_wrap(s);
+    } else if chord("alt+shift+z") {
+        toggle_whitespace(s);
+    } else {
+        return false;
+    }
+    tx.instant();
+    true
+}
+
+fn format_before_save(s: &mut State, id: &str) {
+    let settings = s.editor.settings;
+    if !settings.trim_trailing && !settings.final_newline { return; }
+    let Some(buf) = s.editor.bufs.get_mut(id) else { return };
+    if !buf.dirty() { return; }
+    let next = ops::format_on_save(&buf.edit.text, settings.trim_trailing, settings.final_newline);
+    if next != buf.edit.text {
+        buf.edit.replace_text_recorded(next);
+        s.model.bump();
+    }
 }
 
 // ------------------------------------------------------------------------------------ load, save, close
@@ -497,6 +724,7 @@ fn refresh(s: &mut State, id: &str) {
 
 pub fn save(s: &mut State, id: &str) {
     crate::editor::tabs::pin_file(s, id);
+    format_before_save(s, id);
     #[cfg(target_os = "macos")]
     if crate::local_file::save(s, id) { return; }
     let Some(q) = s.editor.bufs.get(id).filter(|buf| !buf.file.project.is_empty()).map(file_query) else { return };
@@ -630,7 +858,11 @@ fn info_view(file: &FileRef, info: &FileInfo, t: &Tokens) -> El {
     card = card.child(el().h(1.0).w_full().fill(t.border))
         .child(line("Type", info.mime.clone().unwrap_or_else(|| "Unknown".into())))
         .child(line("Size", info.size.map(format_bytes).unwrap_or_else(|| "Unknown".into())))
-        .child(text(reason_label(&info.reason)).font(BASE).color(t.text).py(2.0))
+        .child(text(reason_label(&info.reason)).font(BASE).color(t.text).py(2.0));
+    if let Some(note) = large_file_note(&info.reason) {
+        card = card.child(text(note).font(META).color(t.secondary).py(2.0));
+    }
+    card = card
         .child(row().w_full().justify_center().child(el().h(24.0).px(10.0).center().radius(4.0).fill(t.panel).border(1.0, t.border)
             .hover_fill(t.hover).role("button").label("Open in default app").key("open-default-app")
             .child(text("Open in default app").font(META).color(t.text))
@@ -757,6 +989,84 @@ pub fn poll_videos(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     dirty
 }
 
+fn option_button(label: &'static str, active: bool, t: &Tokens) -> El {
+    el().h(24.0).px(6.0).center().radius(3.0).role("button").label(label)
+        .fill(if active { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+        .child(text(label).font(META).color(if active { t.accent } else { t.secondary }))
+}
+
+fn editor_settings_row(s: &State, t: &Tokens) -> El {
+    let settings = s.editor.settings;
+    row().key("editor-settings-row").w_full().px(12.0).py(6.0).gap(8.0).center_y().fill(t.sidebar)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(text("Editor settings").font(META).color(t.muted))
+        .child(option_button("Trim trailing whitespace on save", settings.trim_trailing, t).key("editor-trim-on-save")
+            .on_press(|s: &mut State| set_trim_trailing(s, !s.editor.settings.trim_trailing)))
+        .child(option_button("Ensure final newline on save", settings.final_newline, t).key("editor-final-newline-on-save")
+            .on_press(|s: &mut State| set_final_newline(s, !s.editor.settings.final_newline)))
+        .child(el().grow(1.0))
+        .child(text("Saved for this Rune client").font(META).color(t.muted))
+}
+
+fn status_picker_row(s: &State, buf: &FileBuf, t: &Tokens) -> Option<El> {
+    let picker = s.editor.status_picker?;
+    let id = buf.file.id();
+    let close = option_button("Close", false, t).key("status-picker-close").on_press(|s: &mut State| { s.editor.status_picker = None; s.model.bump(); });
+    let panel = match picker {
+        status::Picker::Language => {
+            let current = language_for(s, &id, &buf.file.path);
+            let head = row().w_full().gap(8.0).center_y()
+                .child(text("Language").font(META).color(t.muted))
+                .child(option_button("Auto detect", current.is_none(), t).key("lang-choice-auto")
+                    .on_press(|s: &mut State| choose_language(s, None)))
+                .child(el().grow(1.0)).child(close);
+            let mut rows = col().w_full().gap(4.0).child(head);
+            for chunk in status::COMMON_LANGUAGES.chunks(9) {
+                let mut line = row().w_full().gap(4.0).center_y();
+                for &(key, label) in chunk {
+                    let lang = key.to_owned();
+                    line = line.child(option_button(label, current.as_deref() == Some(key), t)
+                        .key(format!("lang-choice-{key}"))
+                        .on_press(move |s: &mut State| choose_language(s, Some(lang.clone()))));
+                }
+                rows = rows.child(line);
+            }
+            rows
+        }
+        status::Picker::Indent => {
+            let current = indent_choice(s, &id);
+            let mut line = row().w_full().gap(8.0).center_y()
+                .child(text("Indentation").font(META).color(t.muted));
+            for &choice in status::IndentChoice::options() {
+                line = line.child(option_button("", choice == current, t)
+                    .child(text(choice.label()).font(META).color(if choice == current { t.accent } else { t.secondary }))
+                    .key(format!("indent-choice-{}", choice.key()))
+                    .label(choice.label())
+                    .on_press(move |s: &mut State| choose_indent(s, choice)));
+            }
+            line.child(el().grow(1.0)).child(close)
+        }
+    };
+    Some(col().key("status-picker").w_full().px(12.0).py(8.0).gap(4.0).fill(t.sidebar)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(panel))
+}
+
+fn whitespace_highlights(text: &str, color: rune::Color) -> Vec<TextHighlight> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if matches!(bytes[i], b' ' | b'\t') {
+            let start = i;
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') { i += 1; }
+            out.push(TextHighlight::new(start..i, color).pad(0.0).radius(1.5).vpad(0.0));
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
     let path = &file.path;
     let id = file.id();
@@ -786,6 +1096,10 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
     let dk = diff_key.clone();
     let actions = row().gap(2.0).center_y()
         .child(tool(&icons::DIFF, if show_diff { "Hide changes" } else { "Show changes" }, show_diff, t).key("diff").on_press(move |s: &mut State| { s.toggle(&dk); s.editor.find = None; s.editor.goto = None; }));
+    let actions = if md { actions } else {
+        actions.child(tool(&icons::SETTINGS, "Editor settings", s.editor.settings_open, t).key("editor-settings")
+            .on_press(|s: &mut State| { s.editor.settings_open = !s.editor.settings_open; s.editor.status_picker = None; s.model.bump(); }))
+    };
     let (rp, sp) = (id.clone(), id.clone());
     let actions = actions.child(tool(&icons::REFRESH, "Reload", false, t).key("reload").on_press(move |s: &mut State| reload(s, &rp)));
     let can_save = buf.dirty() && !buf.saving;
@@ -796,11 +1110,16 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
     if let Some((_, settings)) = md_controls {
         if s.editor.markdown.settings_open { out = out.child(settings); }
     }
+    if (md && s.editor.markdown.settings_open) || (!md && s.editor.settings_open) {
+        out = out.child(editor_settings_row(s, t));
+    }
 
     let find = s.editor.find.as_ref().filter(|_| !preview && !show_diff);
     let mut spans: Vec<Span> = Vec::new();
     if let Some(f) = find {
-        let all = matches(&buf.edit.text, &f.query.text, f.case);
+        let found = ops::find_matches(&buf.edit.text, &f.query.text, find_options(f));
+        let invalid = found.is_err();
+        let all = found.unwrap_or_default();
         for (i, (a, b)) in all.iter().enumerate() {
             let mut sp = Span::new(*a, *b);
             sp.bg = Some(if i == f.current { t.accent.alpha(0.55) } else { t.accent.alpha(0.22) });
@@ -808,12 +1127,21 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
         }
         let total = all.len();
         let cur = (total > 0).then(|| f.current.min(total - 1));
+        let status_text = if invalid { "Invalid regex".to_owned() } else { count_label(&f.query.text, total, cur) };
         let bar = FindBar::new(&f.query).input_key("file-find-input").autofocus().matches(cur, total)
-            .status_text(count_label(&f.query.text, total, cur))
+            .status_text(status_text)
             .option(el().key("file-find-case").h(24.0).px(6.0).center().radius(3.0).role("button").label("Match case")
                 .fill(if f.case { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
                 .child(text("Aa").font(META).color(t.secondary))
                 .on_press(|s: &mut State| if let Some(f) = s.editor.find.as_mut() { f.case = !f.case; f.current = 0; }))
+            .option(el().key("file-find-regex").h(24.0).px(6.0).center().radius(3.0).role("button").label("Regular expression")
+                .fill(if f.regex { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+                .child(text(".*").font(META).color(t.secondary))
+                .on_press(|s: &mut State| if let Some(f) = s.editor.find.as_mut() { f.regex = !f.regex; f.current = 0; }))
+            .option(el().key("file-find-word").h(24.0).px(6.0).center().radius(3.0).role("button").label("Whole word")
+                .fill(if f.word { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+                .child(text("ab").font(META).color(t.secondary))
+                .on_press(|s: &mut State| if let Some(f) = s.editor.find.as_mut() { f.word = !f.word; f.current = 0; }))
             .on_edit(|s: &mut State| &mut s.editor.find.as_mut().expect("find open").query)
             .on_change(|s: &mut State, _| if let Some(f) = s.editor.find.as_mut() { f.current = 0; })
             .on_step(|s: &mut State, forward, tx: &mut Tx| step(s, forward, tx))
@@ -823,8 +1151,8 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
             .child(rune_kit::TextInput::new(&f.replace).label("Replace in file").placeholder("Replace").text_style(BASE)
                 .on_edit(|s: &mut State| &mut s.editor.find.as_mut().expect("find open").replace)
                 .build(k).key("file-replace-input").grow(1.0).min_w(0.0))
-            .child(button("Replace", total > 0, t).key("file-replace").on_press(|s: &mut State| replace_current(s)))
-            .child(button("All", total > 0, t).key("file-replace-all").on_press(|s: &mut State| replace_everything(s)));
+            .child(button("Replace", !invalid && total > 0, t).key("file-replace").on_press(|s: &mut State| replace_current(s)))
+            .child(button("All", !invalid && total > 0, t).key("file-replace-all").on_press(|s: &mut State| replace_everything(s)));
         out = out.child(col().key("file-find").w_full().px(12.0).py(6.0).gap(4.0).fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(bar).child(replace));
     }
 
@@ -855,10 +1183,23 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
             .child(col().w_full().padding(12.0).child(lines)).scroll_bar_styled(crate::theme::scroll_style(t))
     } else {
         let p = id.clone();
-        let mut ed = CodeEditor::new(&buf.edit).language_opt(language(path)).style(MONO).wrap(true).label(format!("Editing {path}"))
+        let key_id = id.clone();
+        let lang = language_for(s, &id, path);
+        let indent = effective_indent(s, &id, &buf.edit.text);
+        let mut ed = CodeEditor::new(&buf.edit).language_opt(lang).style(MONO).wrap(s.editor.wrap).label(format!("Editing {path}"))
+            .multi_caret_click(rune::MultiCaretClick::Alt)
+            .auto_close_pairs(true)
+            .auto_indent(true)
+            .indent(indent_style(indent))
+            .highlight_active_line(true)
+            .highlight_matching_brackets(true)
             .scroll_bar_styled(crate::theme::scroll_style(t))
-            .on_edit(move |s: &mut State| &mut s.editor.bufs.get_mut(&p).expect("file open").edit);
+            .on_edit(move |s: &mut State| &mut s.editor.bufs.get_mut(&p).expect("file open").edit)
+            .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| editor_key(s, &key_id, ev, tx));
         if !spans.is_empty() { ed = ed.spans(spans); }
+        if s.editor.whitespace {
+            ed = ed.text_highlights(whitespace_highlights(&buf.edit.text, t.border.alpha(0.55)));
+        }
         // A real editor fills its tab: measure the body, give the CodeEditor that height (its gutter and text
         // background cover it, a click anywhere places the caret, long files scroll inside), and keep the
         // measured viewport as the scroll scope the find bar reveals matches through.
@@ -884,8 +1225,10 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
         body = body.scroll_bar_styled(crate::theme::scroll_style(t));
         body
     };
-    let out = out.child(body);
-    if preview || show_diff { out } else { out.child(navigation::footer(s, buf, k, t)) }
+    let mut out = out.child(body);
+    if preview || show_diff { return out; }
+    if let Some(picker) = status_picker_row(s, buf, t) { out = out.child(picker); }
+    out.child(navigation::footer(s, buf, k, t))
 }
 
 #[cfg(test)]
@@ -987,6 +1330,8 @@ mod tests {
         let large = err(json!({"error": "file exceeds 1048576 bytes", "code": "not_text", "mime": null, "size": 2097152, "reason": "too_large"}));
         assert_eq!(file_info(&large).size, Some(2_097_152));
         assert_eq!(reason_label(&file_info(&large).reason), "File too large for the editor (max 1 MiB)");
+        assert_eq!(large_file_note(&file_info(&large).reason), Some("Files over 1 MiB open in your system editor."));
+        assert_eq!(large_file_note(&file_info(&binary).reason), None);
         let other = net::ApiError { status: Some(404), code: None, message: "missing".into(), body: None };
         assert!(!not_text(&other));
     }
@@ -1001,7 +1346,24 @@ mod tests {
     #[test]
     fn languages_map_from_extensions() {
         assert_eq!(language("src/a.rs").as_deref(), Some("rust"));
-        assert_eq!(language("x.tsx").as_deref(), Some("typescript"));
-        assert_eq!(language("Makefile"), None);
+        assert_eq!(language("x.tsx").as_deref(), Some("tsx"));
+        assert_eq!(language("Makefile").as_deref(), Some("makefile"));
+        assert_eq!(language("Dockerfile").as_deref(), Some("dockerfile"));
+        assert_eq!(language(".zshrc").as_deref(), Some("zsh"));
+        assert_eq!(language(".bashrc").as_deref(), Some("bash"));
+        assert_eq!(language("Cargo.toml").as_deref(), Some("toml"));
+        assert_eq!(language("a.yml").as_deref(), Some("yml"));
+        assert_eq!(language("deploy/Containerfile").as_deref(), Some("dockerfile"));
+        let common = [
+            ("a.rs", "rust"), ("a.py", "python"), ("a.ts", "typescript"), ("a.tsx", "tsx"),
+            ("a.js", "javascript"), ("a.jsx", "jsx"), ("a.json", "json"), ("a.toml", "toml"),
+            ("a.yaml", "yaml"), ("a.md", "markdown"), ("a.html", "html"), ("a.css", "css"),
+            ("a.go", "go"), ("a.c", "c"), ("a.cpp", "cpp"), ("a.java", "java"), ("a.swift", "swift"),
+            ("a.kt", "kotlin"), ("a.rb", "ruby"), ("a.php", "php"), ("a.sql", "sql"), ("a.sh", "zsh"),
+            ("Dockerfile", "dockerfile"), ("Makefile", "makefile"), ("a.cs", "csharp"),
+        ];
+        for (path, want) in common {
+            assert_eq!(language(path).as_deref(), Some(want), "{path}");
+        }
     }
 }
