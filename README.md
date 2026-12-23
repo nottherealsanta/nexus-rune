@@ -205,16 +205,22 @@ The Files pane opens a file tab for any workspace file. The tab is decided by ex
 
 - **Images** (`png`, `jpg`/`jpeg`, `gif`, `webp`, `bmp`, `ico`, `svg`) are read from Core's raw file route
   (`GET /api/project/{id}/file/raw`) and shown centered, fit to the tab and never enlarged past 100%, with the
-  filename, pixel dimensions and file size above them.
+  filename, pixel dimensions, file size and zoom percentage above them. **Fit** and **100%** buttons toggle the
+  view; `⌘+`/`⌘-` (while an image tab is focused, ahead of whole-UI zoom), pinch, and `⌘`+wheel zoom, and dragging
+  pans the zoomed image (clamped to its edges). Animated GIF and WebP play, and stay on their first frame under
+  reduced motion (`ui.reduced_motion` or the OS setting); SVG renders.
 - **Text** is editable over `rune-kit`'s `CodeEditor`; the editor fills the tab (gutter, text background and click
   target included) and scrolls for long files.
 - **Video** (`mp4`, `m4v`, `mov`, `webm`) plays in the tab through Rune's `Player` and Core's raw file route:
   contain-fit with neutral letterboxing, a header with filename, resolution, duration and size, and play/pause,
-  seek and mute controls. There is no autoplay; Space toggles playback while the video stage has focus. A player
-  that cannot load (an unsupported platform such as iOS, or a broken clip) falls back to the info card below.
-- **Anything else**, or a text file Core answers `415 not_text`, shows the file info card: filename, MIME type,
-  size, "Binary file" or "File too large for the editor (max 1 MiB)" with "Files over 1 MiB open in your
-  system editor." and "Open in default app".
+  seek, mute and loop controls. There is no autoplay; Space toggles playback while the video stage has focus. A
+  player that cannot load (an unsupported platform such as iOS, or a broken clip) falls back to the info card below.
+- **Audio** (`mp3`, `wav`, `m4a`, `ogg`, `flac`) plays in a simple tab player (play/pause, seek, time, mute)
+  over the same `Player` and raw route. Nothing autoplays on open. A format the framework or platform cannot
+  decode falls back to the info card below.
+- **PDF** and **anything else**, or a text file Core answers `415 not_text`, show the file info card: filename,
+  MIME type, size, "Binary file" or "File too large for the editor (max 1 MiB)" with "Files over 1 MiB open in
+  your system editor." and "Open in default app". PDFs have no in-app viewer.
 
 The Git pane has VS Code's two sections, "Staged Changes" and "Changes" (unstaged and untracked), each with a
 count and a collapsible nested folder tree. Single-child folder chains are compacted into one row, folders come
@@ -244,7 +250,7 @@ steps for larger regions; drawing stops at 2,000 visible rows after collapsing a
 (so all changes in a large file remain reachable through F7). Git diff loads drop stale replies and keep the
 previous document while reloading; buffer diffs are cached when loaded or edited, not computed per frame.
 A tool row for edit/write/patch has **Open diff** for that edit's stored hunks (the full file is never
-shown as the old side, and hunks are not expanded); an activity row with edit counts has **Open changes** for its
+shown as the old side, and hunks are not expanded); clicking the activity row's `+N −M` counts opens its
 stacked, collapsible multi-file diff, with per-file `+N −M`, a total, and `Edit 1`, `Edit 2` in order when one
 file was edited several times.
 

@@ -634,7 +634,7 @@ pub fn files_pane(s: &State, t: &Tokens) -> El {
             for (path, depth, entry) in rows {
                 let open = s.files.expanded.contains(&path);
                 let sel = s.files.selected.as_deref() == Some(path.as_str());
-                let fold = if entry.dir { if open { "▾" } else { "▸" } } else { "" };
+                let fold = if entry.dir { crate::icons::disclosure(open, t.muted) } else { el() };
                 let status = entry.git_status.as_deref().map(|g| g.trim().chars().last().unwrap_or(' ')).filter(|_| !entry.dir);
                 let tone = match status { Some('M') => t.warning, Some('A') => t.success, Some('D') => t.error, _ => t.muted };
                 let (p, d) = (path.clone(), entry.dir);
@@ -642,7 +642,7 @@ pub fn files_pane(s: &State, t: &Tokens) -> El {
                 let key_path = path.clone();
                 let d_key = d;
                 let r = row().key(path.clone()).w_full().h(28.0).pl(8.0 + depth as f32 * 16.0).pr(8.0).gap(6.0).center_y().radius(3.0).role("button").focusable(true).label(entry.name.clone())
-                    .child(el().w(14.0).center().child(text(fold).font(BASE).color(t.muted)))
+                    .child(el().size(16.0, 16.0).center().child(fold))
                     .child(text(entry.name.clone()).font(if entry.dir { BASE_MED } else { BASE })
                         .color(if entry.ignored && !entry.dir { t.faint } else { t.text }).truncate().grow(1.0).shrink().min_w(0.0))
                     .child(el().w(16.0).child(text(status.map(String::from).unwrap_or_default()).font(BASE_MED).color(tone)))

@@ -396,6 +396,8 @@ pub struct State {
     pub learn: Option<crate::learn::Learn>,
     /// Open files' editable buffers and the find bar.
     pub editor: crate::editor::Editor,
+    /// Per-tab media viewer state (image zoom/pan and stage size).
+    pub media: crate::media_view::MediaState,
     /// Local files opened through the native picker; only these paths are readable or writable.
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     pub local_files: crate::local_file::LocalFiles,
@@ -625,6 +627,7 @@ impl State {
             context_detail: None,
             learn: None,
             editor: Default::default(),
+            media: Default::default(),
             diff_edit: Default::default(),
             compare: Default::default(),
             #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
@@ -820,6 +823,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::timeline_images::poll(s);
     crate::timeline_images::poll_markdown(s);
     let videos = crate::editor::poll_videos(s, clock, tx);
+    crate::media_view::poll(s, tx);
     crate::resources::poll(s);
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     let browser_live = {

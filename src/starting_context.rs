@@ -168,7 +168,7 @@ fn card(s: &State, secs: &[CtxSection], total: u64, window: u64, read_only: bool
             let open = s.is_open("draft:worktree-info", false);
             worktree = worktree.child(el().key("context-worktree-info").min_h(24.0).px(4.0).center()
                 .role("button").label("Worktree details").hover_fill(t.hover)
-                .child(text("›").font(BASE).color(t.muted))
+                .child(crate::icons::disclosure(false, t.muted))
                 .on_press(|s: &mut State| s.toggle("draft:worktree-info")));
             c = c.child(worktree);
             if open { c = c.child(text(format!("Turning this on asks the agent to start in a new worktree. Nexus adds this notice to the context before your first message:\n\n{notice}")).font(BASE).color(t.secondary).wrap()); }
