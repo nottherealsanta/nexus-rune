@@ -596,6 +596,20 @@ fn plain_absolute_candidate(candidate: &str) -> bool {
 /// dotfile in their last component, and absolute candidates need two components plus a known
 /// extension, a dotfile, or a real filesystem top level. Scanning stops at 500 links or 64 KiB.
 pub fn text_links(text: &str, ctx: &LinkContext) -> Vec<TextLink> {
+    // Search output glues the matched text to its place (`src/a.rs:12:4:use x`): the link is the place only.
+    fn match_location(token: &str) -> Option<usize> {
+        let digits = |from: usize| token[from..].bytes().take_while(u8::is_ascii_digit).count();
+        for (colon, _) in token.match_indices(':') {
+            let line = digits(colon + 1);
+            let mut end = colon + 1 + line;
+            if colon == 0 || line == 0 || token.as_bytes().get(end) != Some(&b':') { continue; }
+            let col = digits(end + 1);
+            let after = end + 1 + col;
+            if col > 0 && matches!(token.as_bytes().get(after), None | Some(b':')) { end = after; }
+            return Some(end);
+        }
+        None
+    }
     if ctx.root.is_empty() || ctx.phone { return Vec::new(); }
     let scan_end = if text.len() > MAX_TEXT_LINK_BYTES {
         let mut end = MAX_TEXT_LINK_BYTES;
@@ -630,6 +644,7 @@ pub fn text_links(text: &str, ctx: &LinkContext) -> Vec<TextLink> {
         let trimmed = raw.trim_start_matches(|c: char| "([{<\"'`".contains(c));
         let right = trimmed.trim_end_matches(|c: char| ".,;:!?)]}>\"'`".contains(c)).len();
         if right == 0 { continue; }
+        let right = match_location(&trimmed[..right]).unwrap_or(right);
         let candidate = &trimmed[..right];
         if candidate.starts_with("http://") || candidate.starts_with("https://") || candidate.contains("://") && !candidate.starts_with("file://") { continue; }
         if candidate.starts_with('-') || candidate.contains('=') { continue; }
@@ -1031,6 +1046,16 @@ mod tests {
         for l in &links { assert_eq!(&body[l.range.clone()], l.url); }
         assert!(links[0].help.as_deref().unwrap_or_default().contains("/tmp/a.txt"));
         assert!(links[3].help.as_deref().unwrap_or_default().contains("/work/demo/src/main.rs"));
+    }
+
+    #[test]
+    fn search_output_links_the_place_and_not_the_matched_text() {
+        let ctx = LinkContext { root: "/work/demo".into(), roots: vec!["/work/demo".to_owned()], phone: false };
+        let body = "src/a.tsx:1:// note\nsrc/a.tsx:2:export const x=1\nsrc/b.rs:12:4:use café::x;\n/tmp/c.py:7:url=http://x.test/a 12:30:45 src/d.rs:3:9";
+        let links = text_links(body, &ctx);
+        let urls: Vec<&str> = links.iter().map(|l| l.url.as_str()).collect();
+        assert_eq!(urls, ["src/a.tsx:1", "src/a.tsx:2", "src/b.rs:12:4", "/tmp/c.py:7", "src/d.rs:3:9"]);
+        for l in &links { assert_eq!(&body[l.range.clone()], l.url); }
     }
 
     #[test]
