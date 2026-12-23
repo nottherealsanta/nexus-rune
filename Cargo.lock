@@ -267,7 +267,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -769,12 +769,13 @@ dependencies = [
 [[package]]
 name = "nexus-voice"
 version = "0.10.0"
-source = "git+https://github.com/nottherealsanta/nexus-voice?rev=1faf10640361d1605ad06521e901d0ad7764aa41#1faf10640361d1605ad06521e901d0ad7764aa41"
+source = "git+https://github.com/nottherealsanta/nexus-voice?rev=200d0e51265f584a2b112bce2272e9d014281d08#200d0e51265f584a2b112bce2272e9d014281d08"
 dependencies = [
  "block2",
  "hound",
  "objc2",
  "objc2-avf-audio",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "tungstenite",
@@ -903,6 +904,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags",
+ "block2",
  "objc2",
 ]
 
@@ -2017,7 +2019,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2288,7 +2290,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
