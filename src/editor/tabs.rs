@@ -588,6 +588,21 @@ mod tests {
     }
 
     #[test]
+    fn reopen_restores_a_closed_tab_when_no_tab_is_open() {
+        let mut s = state();
+        let a = Tab::File(file("a.rs"));
+        insert_buf(&mut s, "a.rs", false, false, None);
+        group_with(&mut s, vec![a.clone()]);
+        crate::layout::close_tab_no_follow(&mut s, 1, 0);
+        assert!(s.layout.focused().tabs.is_empty(), "closing the last tab leaves an empty group");
+        reopen_closed(&mut s);
+        assert_eq!(s.layout.focused().tabs, vec![a]);
+        assert_eq!(s.layout.focused().active, Some(0));
+        let cmd = crate::commands::by_id("layout.tab_reopen").expect("layout.tab_reopen");
+        assert_eq!(cmd.when, vec!["always".to_owned()], "reopen works with no tab open");
+    }
+
+    #[test]
     fn mru_order_and_switch_walks_back_and_commits_when_settled() {
         let tabs: Vec<Tab> = (0..3).map(|i| Tab::Session(format!("s{i}"))).collect();
         let order = mru_order(Some(&tabs[0]), &tabs, &[tabs[2].clone(), tabs[1].clone(), tabs[0].clone()]);
