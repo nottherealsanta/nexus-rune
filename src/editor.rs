@@ -1012,9 +1012,9 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
     let show_diff = s.toggled.contains(&diff_key);
     let status = if buf.saving { "saving…" } else if buf.stale { "changed on disk · reload" } else if buf.dirty() { "● modified" } else { "" };
     let mut head = row().key("head").w_full().min_h(36.0).px(12.0).gap(8.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .child(text(if crate::open_path::is_host(file) { absolute(file) } else { path.to_owned() }).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0));
+        .child(text(if crate::open_path::is_host(file) { crate::open_path::absolute(file) } else { path.to_owned() }).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0));
     if crate::open_path::is_host(file) {
-        let reveal_path = absolute(file);
+        let reveal_path = crate::open_path::absolute(file);
         head = head.child(button("Reveal in Finder", true, t).key("reveal-in-finder")
             .on_press(move |s: &mut State| crate::open_path::reveal(s, &reveal_path)));
     }

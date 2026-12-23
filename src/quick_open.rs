@@ -20,7 +20,7 @@ use crate::theme::Tokens;
 use crate::ui::{BASE, META};
 
 const LIMIT: usize = 30;
-const DEBOUNCE: f64 = 0.2;
+const DEBOUNCE: f64 = 0.04;
 const HEIGHT: f32 = 440.0;
 
 fn next_id() -> u64 {
@@ -61,6 +61,11 @@ pub struct Row {
     pub path: String,
     /// A workspace-relative path for Compare with…, when this row is a workspace file.
     pub workspace_path: Option<String>,
+    /// Workspace identity for Compare with…, when this row belongs to a workspace.
+    pub project: Option<String>,
+    pub root: Option<String>,
+    /// Literal absolute path for Compare with… when the workspace differs from the compared file's.
+    pub absolute: String,
     /// A host path for Compare with…, when this row is outside the workspace.
     pub is_abs: bool,
     pub is_dir: bool,
@@ -79,12 +84,16 @@ pub struct QuickOpen {
     pub recent_loaded: bool,
     pub results: Vec<String>,
     pub listing: Option<Listing>,
+    /// Directory of the latest path request, kept across prefix edits so the same directory sends no new request.
+    pub list_dir: Option<String>,
     pub searching: bool,
     pub loading: bool,
     pub error: Option<String>,
     pub local_only: bool,
     /// `>` handed the text to the command palette; cleared after the field's change handler returns.
     pub handed: bool,
+    /// Enter pressed while a reply for the current text was pending: activate the first row when it arrives.
+    pub pending_enter: Option<Place>,
 }
 
 pub fn open(s: &mut State, tx: &mut Tx) {
@@ -110,11 +119,13 @@ fn open_with(s: &mut State, tx: &mut Tx, mode: Mode) {
         recent_loaded: false,
         results: Vec::new(),
         listing: None,
+        list_dir: None,
         searching: false,
         loading: false,
         error: None,
         local_only: false,
         handed: false,
+        pending_enter: None,
     });
     tx.instant();
     tx.focus("quick-open-input", true);
@@ -221,8 +232,11 @@ fn file_row(f: &FileRef) -> Row {
         name,
         dir,
         dedup: normalize(&abs),
-        path: abs,
+        path: abs.clone(),
         workspace_path: if host { None } else { Some(f.path.clone()) },
+        project: if host { None } else { Some(f.project.clone()) },
+        root: if host { None } else { Some(f.root.clone()) },
+        absolute: abs,
         is_abs: host,
         is_dir: false,
     }
@@ -233,14 +247,18 @@ fn recent_row(s: &State, entry: &RecentEntry, focused_root: Option<&str>) -> Opt
         let dir = entry.directory.clone()
             .or_else(|| s.model.projects.get(project_id).map(|p| p.path.clone()))
             .or_else(|| s.project.as_deref().filter(|p| *p == project_id).and_then(|_| focused_root.map(str::to_owned)));
+        let root = dir.clone();
         let abs = dir.filter(|d| !d.is_empty()).map(|d| join_path(d.trim_end_matches('/'), &entry.path)).unwrap_or_else(|| entry.path.clone());
         let (name, dir_display) = split_display(&entry.path, false);
         let dedup = if abs.starts_with('/') || abs.starts_with('~') { normalize(&abs) } else { format!("{project_id}\u{1f}{}", entry.path) };
         Some(Row {
             name,
             dir: dir_display,
-            path: abs,
+            path: abs.clone(),
             workspace_path: Some(entry.path.clone()),
+            project: Some(project_id.clone()),
+            root,
+            absolute: abs,
             is_abs: false,
             is_dir: false,
             dedup,
@@ -253,21 +271,33 @@ fn recent_row(s: &State, entry: &RecentEntry, focused_root: Option<&str>) -> Opt
             dedup: normalize(&entry.path),
             path: entry.path.clone(),
             workspace_path: None,
+            project: None,
+            root: None,
+            absolute: entry.path.clone(),
             is_abs: true,
             is_dir: false,
         })
     }
 }
 
-fn search_row(path: &str) -> Row {
+fn search_row(path: &str, project: Option<String>, root: Option<String>) -> Row {
     let is_dir = path.ends_with('/');
     let (name, dir) = split_display(path, is_dir);
+    let trimmed = path.trim_end_matches('/');
+    let absolute = if trimmed.starts_with('/') || trimmed.starts_with('~') {
+        trimmed.to_owned()
+    } else {
+        root.as_deref().map(|r| join_path(r.trim_end_matches('/'), trimmed)).unwrap_or_else(|| trimmed.to_owned())
+    };
     Row {
         name,
         dir,
         dedup: path.to_owned(),
         path: path.to_owned(),
-        workspace_path: Some(path.trim_end_matches('/').to_owned()),
+        workspace_path: Some(trimmed.to_owned()),
+        project,
+        root,
+        absolute,
         is_abs: false,
         is_dir,
     }
@@ -282,8 +312,11 @@ fn listing_rows(listing: &Listing, prefix: &str) -> Vec<Row> {
             name: e.name.clone(),
             dir: dir_display,
             dedup: path.clone(),
-            path,
+            path: path.clone(),
             workspace_path: None,
+            project: None,
+            root: None,
+            absolute: path,
             is_abs: true,
             is_dir: e.is_dir,
         }
@@ -329,7 +362,9 @@ pub fn rows(s: &State) -> Vec<Row> {
         if listing.dir != pq.dir { return Vec::new(); }
         return listing_rows(listing, &pq.prefix);
     }
-    q.results.iter().map(|p| search_row(p)).collect()
+    let project = s.project.clone();
+    let root = crate::panes::files_root(s);
+    q.results.iter().map(|p| search_row(p, project.clone(), root.clone())).collect()
 }
 
 pub fn message(s: &State) -> Option<String> {
@@ -345,6 +380,7 @@ pub fn empty_text(s: &State) -> Option<String> {
     let trimmed = q.query.text.trim();
     if message(s).is_some() { return None; }
     if trimmed.starts_with('>') { return None; }
+    if !rows(s).is_empty() { return None; }
     if trimmed.is_empty() {
         return Some(if q.recent_loaded { "No recent files.".into() } else { "Loading…".into() });
     }
@@ -417,56 +453,96 @@ pub fn on_change(s: &mut State, tx: &mut Tx) {
     schedule(s, DEBOUNCE);
 }
 
-/// Debounce a new query; a newer query drops older replies by id and sequence number.
-pub fn schedule(s: &mut State, delay: f64) {
-    let Some(q) = s.quick_open.as_mut() else { return };
-    q.seq = q.seq.wrapping_add(1).max(1);
-    let seq = q.seq;
-    let id = q.id;
+#[derive(Debug, PartialEq, Eq)]
+enum Planned {
+    None,
+    Search(String),
+    List(String),
+}
+
+/// Apply a new query to the picker state without touching the network. Search keeps the previous
+/// rows until the new reply; path mode reuses a listing for the same directory and drops rows of a
+/// different directory. Any edit also cancels a pending Enter.
+fn plan_query(s: &mut State) -> Planned {
+    let project = s.project.clone();
+    let Some(q) = s.quick_open.as_mut() else { return Planned::None };
+    q.pending_enter = None;
     q.idx = 0;
-    q.error = None;
-    q.local_only = false;
-    q.searching = false;
-    q.loading = false;
-    q.results.clear();
-    q.listing = None;
     let trimmed = q.query.text.trim().to_owned();
     if trimmed.is_empty() || trimmed.starts_with('@') || trimmed.starts_with('>') {
-        s.model.bump();
-        return;
+        q.seq = q.seq.wrapping_add(1).max(1);
+        q.searching = false;
+        q.loading = false;
+        q.error = None;
+        q.local_only = false;
+        q.results.clear();
+        q.listing = None;
+        q.list_dir = None;
+        return Planned::None;
     }
     let (raw, _, _) = split_line_suffix(&trimmed);
     if trimmed.starts_with('/') || trimmed.starts_with('~') {
         let pq = split_path_query(raw);
-        let dir = pq.dir;
-        s.quick_open.as_mut().expect("quick open").loading = true;
-        if delay <= 0.0 {
-            send_list(s, id, seq, dir);
-        } else {
-            net::after(&s.handle, delay, move |s: &mut State, _| {
-                if s.quick_open.as_ref().is_some_and(|q| q.id == id && q.seq == seq) {
-                    send_list(s, id, seq, dir);
-                }
-            });
+        if q.list_dir.as_deref() == Some(pq.dir.as_str()) || q.listing.as_ref().is_some_and(|l| l.dir == pq.dir) {
+            q.searching = false;
+            return Planned::None;
         }
-        s.model.bump();
-        return;
+        q.seq = q.seq.wrapping_add(1).max(1);
+        q.searching = false;
+        q.loading = true;
+        q.error = None;
+        q.local_only = false;
+        q.results.clear();
+        q.listing = None;
+        q.list_dir = Some(pq.dir.clone());
+        return Planned::List(pq.dir);
     }
-    if s.project.is_none() {
-        s.quick_open.as_mut().expect("quick open").error = Some("No project is open.".into());
-        s.model.bump();
-        return;
+    q.seq = q.seq.wrapping_add(1).max(1);
+    if q.listing.is_some() || q.list_dir.is_some() { q.results.clear(); }
+    q.listing = None;
+    q.list_dir = None;
+    q.error = None;
+    q.local_only = false;
+    if project.is_none() {
+        q.searching = false;
+        q.loading = false;
+        q.results.clear();
+        q.error = Some("No project is open.".into());
+        return Planned::None;
     }
-    let query = raw.to_owned();
-    s.quick_open.as_mut().expect("quick open").searching = true;
-    if delay <= 0.0 {
-        send_search(s, id, seq, query);
-    } else {
-        net::after(&s.handle, delay, move |s: &mut State, _| {
-            if s.quick_open.as_ref().is_some_and(|q| q.id == id && q.seq == seq) {
+    q.searching = true;
+    q.loading = false;
+    Planned::Search(raw.to_owned())
+}
+
+/// Debounce a new query by 40 ms; a newer query drops older replies by id and sequence number.
+pub fn schedule(s: &mut State, delay: f64) {
+    let planned = plan_query(s);
+    let Some((id, seq)) = s.quick_open.as_ref().map(|q| (q.id, q.seq)) else { return };
+    match planned {
+        Planned::None => {}
+        Planned::Search(query) => {
+            if delay <= 0.0 {
                 send_search(s, id, seq, query);
+            } else {
+                net::after(&s.handle, delay, move |s: &mut State, _| {
+                    if s.quick_open.as_ref().is_some_and(|q| q.id == id && q.seq == seq) {
+                        send_search(s, id, seq, query);
+                    }
+                });
             }
-        });
+        }
+        Planned::List(dir) => {
+            if delay <= 0.0 {
+                send_list(s, id, seq, dir);
+            } else {
+                net::after(&s.handle, delay, move |s: &mut State, _| {
+                    if s.quick_open.as_ref().is_some_and(|q| q.id == id && q.seq == seq) {
+                        send_list(s, id, seq, dir);
+                    }
+                });
+            }
+        }
     }
     s.model.bump();
 }
@@ -476,16 +552,16 @@ fn send_search(s: &mut State, id: u64, seq: u64, query: String) {
     let mut path = format!("/api/project/{}/files/search?q={}&limit={LIMIT}&directories=1",
         crate::panes::encode(&project), crate::panes::encode(&query));
     if let Some(sid) = crate::panes::files_session(s) { path.push_str(&format!("&session={sid}")); }
-    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
-        apply_search_reply(s, id, seq, r);
+    net::send(&s.handle, "GET", path, None, move |s: &mut State, r, tx| {
+        if let Some((row, place)) = apply_search_reply(s, id, seq, r) { activate_row(s, tx, row, place); }
     });
 }
 
 fn send_list(s: &mut State, id: u64, seq: u64, dir: String) {
     let path = format!("/api/fs/list?path={}", crate::panes::encode(&dir));
     let requested = dir.clone();
-    net::send_detailed(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
-        apply_list_reply(s, id, seq, &requested, r);
+    net::send_detailed(&s.handle, "GET", path, None, move |s: &mut State, r, tx| {
+        if let Some((row, place)) = apply_list_reply(s, id, seq, &requested, r) { activate_row(s, tx, row, place); }
     });
 }
 
@@ -498,9 +574,9 @@ pub fn parse_listing(value: &Value) -> Vec<FsEntry> {
     }).collect()
 }
 
-pub fn apply_search_reply(s: &mut State, id: u64, seq: u64, r: Result<Value, String>) {
-    let Some(q) = s.quick_open.as_mut() else { return };
-    if q.id != id || q.seq != seq { return; }
+pub fn apply_search_reply(s: &mut State, id: u64, seq: u64, r: Result<Value, String>) -> Option<(Row, Place)> {
+    let Some(q) = s.quick_open.as_mut() else { return None };
+    if q.id != id || q.seq != seq { return None; }
     q.searching = false;
     match r {
         Ok(v) => {
@@ -513,12 +589,15 @@ pub fn apply_search_reply(s: &mut State, id: u64, seq: u64, r: Result<Value, Str
             q.error = Some(e);
         }
     }
+    let pending = s.quick_open.as_mut().and_then(|q| q.pending_enter.take());
+    let activation = pending.and_then(|place| rows(s).into_iter().next().map(|row| (row, place)));
     s.model.bump();
+    activation
 }
 
-pub fn apply_list_reply(s: &mut State, id: u64, seq: u64, dir: &str, r: Result<Value, ApiError>) {
-    let Some(q) = s.quick_open.as_mut() else { return };
-    if q.id != id || q.seq != seq { return; }
+pub fn apply_list_reply(s: &mut State, id: u64, seq: u64, dir: &str, r: Result<Value, ApiError>) -> Option<(Row, Place)> {
+    let Some(q) = s.quick_open.as_mut() else { return None };
+    if q.id != id || q.seq != seq { return None; }
     q.loading = false;
     match r {
         Ok(v) => {
@@ -536,7 +615,10 @@ pub fn apply_list_reply(s: &mut State, id: u64, seq: u64, dir: &str, r: Result<V
             q.error = Some(format!("Could not list {dir}: {}", e.message));
         }
     }
+    let pending = s.quick_open.as_mut().and_then(|q| q.pending_enter.take());
+    let activation = pending.and_then(|place| rows(s).into_iter().next().map(|row| (row, place)));
     s.model.bump();
+    activation
 }
 
 pub fn completion(s: &State) -> Option<String> {
@@ -571,9 +653,36 @@ fn tab_complete(s: &mut State) {
 fn move_selection(s: &mut State, down: bool) {
     let n = rows(s).len();
     let Some(q) = s.quick_open.as_mut() else { return };
+    q.pending_enter = None;
     let next = if down { (q.idx + 1).min(n.saturating_sub(1)) } else { q.idx.saturating_sub(1) };
     q.idx = next.min(n.saturating_sub(1));
     s.model.bump();
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ComparePick {
+    Workspace(String),
+    Absolute(String),
+}
+
+fn same_root(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
+/// Compare with… uses a workspace-relative path only when the row belongs to the compared file's
+/// exact project and root; every other row (another project or worktree, a host file, or a search
+/// run against a different Files root) uses its literal absolute path.
+fn compare_pick(row: &Row, right: &FileRef) -> Option<ComparePick> {
+    if row.project.as_deref() == Some(right.project.as_str())
+        && row.root.as_deref().is_some_and(|r| same_root(r, &right.root))
+        && let Some(ws) = &row.workspace_path
+    {
+        return Some(ComparePick::Workspace(ws.clone()));
+    }
+    if row.is_abs || row.path.starts_with('/') || row.path.starts_with('~') || row.root.is_some() {
+        return Some(ComparePick::Absolute(row.absolute.clone()));
+    }
+    None
 }
 
 pub fn activate_row(s: &mut State, tx: &mut Tx, row: Row, place: Place) {
@@ -591,12 +700,10 @@ pub fn activate_row(s: &mut State, tx: &mut Tx, row: Row, place: Place) {
                 s.notice = Some("Choose a file to compare.".into());
                 return;
             }
-            if let Some(path) = row.workspace_path {
-                compare::choose_quick(s, tx, right, Some(path), None);
-            } else if row.is_abs || row.path.starts_with('/') || row.path.starts_with('~') {
-                compare::choose_quick(s, tx, right, None, Some(row.path.clone()));
-            } else {
-                s.notice = Some("Choose a file to compare.".into());
+            match compare_pick(&row, &right) {
+                Some(ComparePick::Workspace(path)) => compare::choose_quick(s, tx, right, Some(path), None),
+                Some(ComparePick::Absolute(path)) => compare::choose_quick(s, tx, right, None, Some(path)),
+                None => s.notice = Some("Choose a file to compare.".into()),
             }
         }
     }
@@ -621,15 +728,17 @@ fn quick_open_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Up => { move_selection(s, false); true }
         Key::Tab => { tab_complete(s); true }
         Key::Enter => {
-            if (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt && !ev.mods.shift {
-                activate_selected(s, tx, Place::Side);
-                true
-            } else if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift {
-                false
+            let side = (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt && !ev.mods.shift;
+            if (ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift) && !side { return false; }
+            let place = if side { Place::Side } else { Place::Tab };
+            let pending = s.quick_open.as_ref().is_some_and(|q| q.searching || q.loading);
+            if pending {
+                if let Some(q) = s.quick_open.as_mut() { q.pending_enter = Some(place); }
+                s.model.bump();
             } else {
-                activate_selected(s, tx, Place::Tab);
-                true
+                activate_selected(s, tx, place);
             }
+            true
         }
         _ => false,
     }
@@ -744,11 +853,13 @@ mod tests {
             recent_loaded: false,
             results: Vec::new(),
             listing: None,
+            list_dir: None,
             searching: false,
             loading: false,
             error: None,
             local_only: false,
             handed: false,
+            pending_enter: None,
         }
     }
 
@@ -883,18 +994,18 @@ mod tests {
         let mut q = quick("x");
         q.results = vec!["keep.rs".into()];
         s.quick_open = Some(q);
-        apply_search_reply(&mut s, 7, 2, Ok(json!({"paths": ["stale.rs"]})));
+        assert!(apply_search_reply(&mut s, 7, 2, Ok(json!({"paths": ["stale.rs"]}))).is_none());
         assert_eq!(s.quick_open.as_ref().unwrap().results, ["keep.rs"]);
-        apply_search_reply(&mut s, 8, 3, Ok(json!({"paths": ["other.rs"]})));
+        assert!(apply_search_reply(&mut s, 8, 3, Ok(json!({"paths": ["other.rs"]}))).is_none());
         assert_eq!(s.quick_open.as_ref().unwrap().results, ["keep.rs"]);
-        apply_search_reply(&mut s, 7, 3, Ok(json!({"paths": ["fresh.rs"]})));
+        assert!(apply_search_reply(&mut s, 7, 3, Ok(json!({"paths": ["fresh.rs"]}))).is_none());
         assert_eq!(s.quick_open.as_ref().unwrap().results, ["fresh.rs"]);
         apply_recent_reply(&mut s, 7, 1, Ok(json!({"files": [{"path": "/tmp/stale"}]})));
         assert!(!s.quick_open.as_ref().unwrap().recent_loaded);
         apply_recent_reply(&mut s, 7, 2, Ok(json!({"files": [{"path": "/tmp/new"}]})));
         assert_eq!(s.quick_open.as_ref().unwrap().recent[0].path, "/tmp/new");
         s.quick_open.as_mut().unwrap().query.text = "/tmp/a".into();
-        apply_list_reply(&mut s, 7, 2, "/tmp/", Ok(json!({"entries": [{"name": "a", "kind": "file"}]})));
+        assert!(apply_list_reply(&mut s, 7, 2, "/tmp/", Ok(json!({"entries": [{"name": "a", "kind": "file"}]}))).is_none());
         assert!(s.quick_open.as_ref().unwrap().listing.is_none());
     }
 
@@ -904,9 +1015,9 @@ mod tests {
         let mut q = quick("/tmp/secret");
         q.listing = Some(Listing { dir: "/tmp/".into(), entries: vec![FsEntry { name: "secret".into(), is_dir: false }] });
         s.quick_open = Some(q);
-        apply_list_reply(&mut s, 7, 3, "/tmp/", Err(ApiError {
+        assert!(apply_list_reply(&mut s, 7, 3, "/tmp/", Err(ApiError {
             status: Some(403), code: Some("local_only".into()), message: "local only".into(), body: None,
-        }));
+        })).is_none());
         let q = s.quick_open.as_ref().unwrap();
         assert!(q.local_only);
         assert!(rows(&s).is_empty());
@@ -915,7 +1026,7 @@ mod tests {
         let mut ok = quick("/tmp/x");
         ok.listing = None;
         s.quick_open = Some(ok);
-        apply_list_reply(&mut s, 7, 3, "/tmp/", Ok(json!({"entries": [{"name": "x", "kind": "directory"}]})));
+        assert!(apply_list_reply(&mut s, 7, 3, "/tmp/", Ok(json!({"entries": [{"name": "x", "kind": "directory"}]}))).is_none());
         let rows = rows(&s);
         assert_eq!(rows.len(), 1);
         assert!(rows[0].is_dir && rows[0].path == "/tmp/x");
@@ -963,5 +1074,175 @@ mod tests {
         assert_eq!(command("editor.preview")["keys"]["tui"].as_str(), Some("ctrl+shift+p"));
         assert_eq!(command("editor.preview")["keys"]["nsh"].as_str(), Some("cmd+shift+v"));
         assert_eq!(command("palette.open")["keys"]["nsh"].as_str(), Some("cmd+shift+p"));
+    }
+
+    fn project_state(root: &str) -> State {
+        let mut s = state();
+        s.model.apply_snapshot(&json!({"projects":[{"id":"p1","path":root}]}));
+        s.project = Some("p1".into());
+        s
+    }
+
+    #[test]
+    fn compare_pick_uses_workspace_only_for_the_same_project_and_root() {
+        let right = FileRef { project: "p1".into(), root: "/work/demo".into(), path: "src/right.rs".into() };
+        let same = file_row(&file("src/a.rs"));
+        assert_eq!(compare_pick(&same, &right), Some(ComparePick::Workspace("src/a.rs".into())));
+        let other_project = file_row(&FileRef { project: "p2".into(), root: "/work/demo".into(), path: "src/b.rs".into() });
+        assert_eq!(compare_pick(&other_project, &right), Some(ComparePick::Absolute("/work/demo/src/b.rs".into())));
+        let other_worktree = file_row(&FileRef { project: "p1".into(), root: "/work/demo--wt".into(), path: "src/a.rs".into() });
+        assert_eq!(compare_pick(&other_worktree, &right), Some(ComparePick::Absolute("/work/demo--wt/src/a.rs".into())));
+        let host = file_row(&FileRef { project: open_path::HOST_PROJECT.into(), root: "/".into(), path: "tmp/x.txt".into() });
+        assert_eq!(compare_pick(&host, &right), Some(ComparePick::Absolute("/tmp/x.txt".into())));
+
+        let mut s = project_state("/work/demo");
+        let mut q = quick("");
+        q.recent_loaded = true;
+        q.recent = vec![
+            RecentEntry { project_id: Some("p1".into()), directory: Some("/work/demo--wt".into()), path: "src/wt.rs".into() },
+            RecentEntry { project_id: Some("p1".into()), directory: Some("/work/demo".into()), path: "src/here.rs".into() },
+        ];
+        s.quick_open = Some(q);
+        let empty = rows(&s);
+        assert_eq!(compare_pick(&empty[0], &right), Some(ComparePick::Absolute("/work/demo--wt/src/wt.rs".into())));
+        assert_eq!(compare_pick(&empty[1], &right), Some(ComparePick::Workspace("src/here.rs".into())));
+
+        let mut q = quick("caf");
+        q.results = vec!["src/search.rs".into()];
+        s.quick_open = Some(q);
+        let searched = rows(&s);
+        assert_eq!(compare_pick(&searched[0], &right), Some(ComparePick::Workspace("src/search.rs".into())));
+        let far = FileRef { project: "p1".into(), root: "/work/other".into(), path: "src/right.rs".into() };
+        assert_eq!(compare_pick(&searched[0], &far), Some(ComparePick::Absolute("/work/demo/src/search.rs".into())));
+    }
+
+    #[test]
+    fn rows_persist_across_a_keystroke_until_the_new_reply_replaces_them() {
+        let mut s = project_state("/work/demo");
+        let mut q = quick("ol");
+        q.results = vec!["old.rs".into()];
+        s.quick_open = Some(q);
+        s.quick_open.as_mut().unwrap().query.text = "new".into();
+        let planned = plan_query(&mut s);
+        assert!(matches!(planned, Planned::Search(ref t) if t == "new"));
+        let q = s.quick_open.as_ref().unwrap();
+        assert!(q.searching);
+        assert_eq!(q.results, ["old.rs"]);
+        assert_eq!(rows(&s).iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["old.rs"]);
+        assert!(empty_text(&s).is_none());
+        let seq = q.seq;
+        assert!(apply_search_reply(&mut s, 7, seq - 1, Ok(json!({"paths": ["stale.rs"]}))).is_none());
+        assert_eq!(s.quick_open.as_ref().unwrap().results, ["old.rs"]);
+        assert!(apply_search_reply(&mut s, 7, seq, Ok(json!({"paths": ["new.rs"]}))).is_none());
+        assert_eq!(rows(&s).iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["new.rs"]);
+        assert!(!s.quick_open.as_ref().unwrap().searching);
+    }
+
+    #[test]
+    fn late_old_reply_never_replaces_newer_rows() {
+        let mut s = project_state("/work/demo");
+        let q = quick("ne");
+        s.quick_open = Some(q);
+        let _ = plan_query(&mut s);
+        let old_seq = s.quick_open.as_ref().unwrap().seq;
+        s.quick_open.as_mut().unwrap().query.text = "new".into();
+        let _ = plan_query(&mut s);
+        let new_seq = s.quick_open.as_ref().unwrap().seq;
+        assert!(new_seq != old_seq);
+        assert!(apply_search_reply(&mut s, 7, new_seq, Ok(json!({"paths": ["new.rs"]}))).is_none());
+        assert!(apply_search_reply(&mut s, 7, old_seq, Ok(json!({"paths": ["old.rs"]}))).is_none());
+        assert_eq!(s.quick_open.as_ref().unwrap().results, ["new.rs"]);
+    }
+
+    #[test]
+    fn pending_enter_opens_the_new_top_result_not_the_old_one() {
+        let mut s = project_state("/work/demo");
+        let mut q = quick("ol");
+        q.results = vec!["old.rs".into()];
+        s.quick_open = Some(q);
+        s.quick_open.as_mut().unwrap().query.text = "new".into();
+        let _ = plan_query(&mut s);
+        let seq = s.quick_open.as_ref().unwrap().seq;
+        let mut tx = Tx::default();
+        let enter = KeyEvent { key: Key::Enter, mods: rune::Mods::default() };
+        assert!(quick_open_key(&mut s, &enter, &mut tx));
+        assert_eq!(s.quick_open.as_ref().unwrap().pending_enter, Some(Place::Tab));
+        assert!(apply_search_reply(&mut s, 7, seq - 1, Ok(json!({"paths": ["stale.rs"]}))).is_none());
+        assert_eq!(s.quick_open.as_ref().unwrap().pending_enter, Some(Place::Tab));
+        let activated = apply_search_reply(&mut s, 7, seq, Ok(json!({"paths": ["new.rs", "other.rs"]})));
+        let (row, place) = activated.expect("pending Enter activates the first new row");
+        assert_eq!(row.name, "new.rs");
+        assert_eq!(place, Place::Tab);
+        assert!(s.quick_open.as_ref().unwrap().pending_enter.is_none());
+    }
+
+    #[test]
+    fn pending_enter_is_cancelled_by_further_edit_and_selection_move() {
+        let mut s = project_state("/work/demo");
+        let mut q = quick("ne");
+        q.searching = true;
+        q.results = vec!["old.rs".into()];
+        s.quick_open = Some(q);
+        let mut tx = Tx::default();
+        let enter = KeyEvent { key: Key::Enter, mods: rune::Mods::default() };
+        assert!(quick_open_key(&mut s, &enter, &mut tx));
+        assert!(s.quick_open.as_ref().unwrap().pending_enter.is_some());
+        let down = KeyEvent { key: Key::Down, mods: rune::Mods::default() };
+        assert!(quick_open_key(&mut s, &down, &mut tx));
+        assert!(s.quick_open.as_ref().unwrap().pending_enter.is_none());
+        assert!(quick_open_key(&mut s, &enter, &mut tx));
+        assert!(s.quick_open.as_ref().unwrap().pending_enter.is_some());
+        s.quick_open.as_mut().unwrap().query.text = "new".into();
+        let _ = plan_query(&mut s);
+        let q = s.quick_open.as_ref().unwrap();
+        assert!(q.pending_enter.is_none() && q.searching);
+        let seq = q.seq;
+        assert!(apply_search_reply(&mut s, 7, seq, Ok(json!({"paths": ["new.rs"]}))).is_none());
+    }
+
+    #[test]
+    fn path_prefix_change_in_the_same_directory_sends_no_request() {
+        let mut s = state();
+        let mut q = quick("/tmp/h");
+        q.listing = Some(Listing { dir: "/tmp/".into(), entries: vec![
+            FsEntry { name: "home.rs".into(), is_dir: false },
+            FsEntry { name: "hello.rs".into(), is_dir: false },
+            FsEntry { name: "other".into(), is_dir: true },
+        ] });
+        s.quick_open = Some(q);
+        let seq = s.quick_open.as_ref().unwrap().seq;
+        s.quick_open.as_mut().unwrap().query.text = "/tmp/he".into();
+        assert_eq!(plan_query(&mut s), Planned::None);
+        let q = s.quick_open.as_ref().unwrap();
+        assert_eq!(q.seq, seq);
+        assert!(q.listing.is_some() && !q.loading && !q.searching);
+        assert_eq!(rows(&s).iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["hello.rs"]);
+
+        let mut pending = quick("/tmp/");
+        pending.list_dir = Some("/tmp/".into());
+        pending.loading = true;
+        pending.seq = 5;
+        s.quick_open = Some(pending);
+        s.quick_open.as_mut().unwrap().query.text = "/tmp/f".into();
+        assert_eq!(plan_query(&mut s), Planned::None);
+        let q = s.quick_open.as_ref().unwrap();
+        assert_eq!(q.seq, 5);
+        assert!(q.loading && q.listing.is_none());
+
+        let mut q = quick("/tmp/he");
+        q.listing = Some(Listing { dir: "/tmp/".into(), entries: vec![FsEntry { name: "hello.rs".into(), is_dir: false }] });
+        q.list_dir = Some("/tmp/".into());
+        s.quick_open = Some(q);
+        s.quick_open.as_mut().unwrap().query.text = "/etc/pa".into();
+        assert_eq!(plan_query(&mut s), Planned::List("/etc/".into()));
+        let q = s.quick_open.as_ref().unwrap();
+        assert!(q.listing.is_none() && q.loading && q.list_dir.as_deref() == Some("/etc/"));
+        assert!(rows(&s).is_empty());
+        assert_eq!(empty_text(&s).as_deref(), Some("Loading…"));
+
+        let mut q = quick("/etc/pa");
+        q.listing = Some(Listing { dir: "/tmp/".into(), entries: vec![FsEntry { name: "passwd".into(), is_dir: false }] });
+        s.quick_open = Some(q);
+        assert!(rows(&s).is_empty(), "never show rows of a different directory");
     }
 }
