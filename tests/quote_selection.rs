@@ -453,11 +453,12 @@ fn a_scrolled_away_selection_hides_the_button_and_returns_with_it() {
     let first = timeline_text(&base, "Reply 39 first line.");
     let second = timeline_text(&base, "Reply 39 second line.");
     let drag = drag_step(first[0] + 4.0, first[1] + first[3] / 2.0, first[0] + first[2] - 8.0, second[1] + second[3] / 2.0, 2.8, 0.5);
-    let away_script = format!(r#"[{drag},{{"t":3.5,"type":"scroll","x":640,"y":400,"dy":-40000,"dur":0.2}}]"#);
+    // Positive `dy` scrolls towards older messages.
+    let away_script = format!(r#"[{drag},{{"t":3.5,"type":"scroll","x":640,"y":400,"dy":40000,"dur":0.2}}]"#);
     let away = run_client("scroll-away", "long", "1280x800", Some(&away_script), "4.2", None);
     assert!(!away.keyed("quote-selection-button"), "a selection scrolled out of view hides the button");
     let back_script = format!(
-        r#"[{drag},{{"t":3.5,"type":"scroll","x":640,"y":400,"dy":-40000,"dur":0.2}},{{"t":4.1,"type":"scroll","x":640,"y":400,"dy":40000,"dur":0.2}}]"#
+        r#"[{drag},{{"t":3.5,"type":"scroll","x":640,"y":400,"dy":40000,"dur":0.2}},{{"t":4.1,"type":"scroll","x":640,"y":400,"dy":-40000,"dur":0.2}}]"#
     );
     let back = run_client("scroll-back", "long", "1280x800", Some(&back_script), "5.0", None);
     assert!(back.keyed("quote-selection-button"), "the selection and button return when scrolled back into view");
