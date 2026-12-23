@@ -49,6 +49,8 @@ pub enum Tab {
     File(FileRef),
     /// A Git change, by path.
     Diff(String, Option<String>),
+    /// A tool-edit or changed-files diff kept in `s.diff.docs`, by id (Rune only).
+    DiffDoc(String),
     /// A Core terminal (docs/terminals.md), by id.
     Terminal(String),
     /// An agent browser tab (`GET /api/browser/tabs`), by id: its preview and controls.
@@ -627,7 +629,7 @@ pub struct FileInfo {
 #[derive(Default)]
 pub struct Docs {
     pub files: HashMap<String, FileDoc>,
-    pub diffs: HashMap<String, Result<(String, String), String>>,
+    pub diffs: HashMap<String, Result<crate::diff::DiffDoc, String>>,
 }
 
 /// Open a tab in the focused group (or show it where it already is there) and make it active.
@@ -749,6 +751,7 @@ pub(crate) fn follow(s: &mut State) {
             if !s.docs.files.contains_key(&id) { load_file(s, file); }
         }
         Some(Tab::Diff(path, worktree)) => load_diff(s, path, worktree),
+        Some(Tab::DiffDoc(_)) => {}
         Some(Tab::Terminal(_)) => {}
         Some(Tab::Browser(_)) => {}
         Some(Tab::NewSession) => {
@@ -1006,15 +1009,120 @@ pub fn load_file(s: &mut State, mut file: FileRef) {
 
 pub fn diff_key(path: &str, worktree: Option<&str>) -> String { format!("{}\0{path}", worktree.unwrap_or("")) }
 
+fn begin_diff_load(s: &mut State, key: &str) -> u64 {
+    s.diff.next_load = s.diff.next_load.wrapping_add(1).max(1);
+    let load_gen = s.diff.next_load;
+    s.diff.loads.insert(key.to_owned(), crate::diff_view::GitParts { load_gen, ..Default::default() });
+    load_gen
+}
+
+fn diff_load_current(s: &State, key: &str, load_gen: u64) -> bool {
+    s.diff.loads.get(key).is_some_and(|p| p.load_gen == load_gen)
+}
+
+fn diff_load_patch(s: &mut State, key: &str, load_gen: u64, patch: Result<(String, String), String>) {
+    if !diff_load_current(s, key, load_gen) { return; }
+    if let Some(parts) = s.diff.loads.get_mut(key) { parts.patch = Some(patch); }
+    finish_diff_load(s, key, load_gen);
+}
+
+fn diff_load_file(s: &mut State, key: &str, load_gen: u64, which: u8, text: crate::diff::FileText) {
+    if !diff_load_current(s, key, load_gen) { return; }
+    if let Some(parts) = s.diff.loads.get_mut(key) {
+        if which == 1 { parts.head = Some(text); } else { parts.index = Some(text); }
+    }
+    finish_diff_load(s, key, load_gen);
+}
+
+fn diff_load_work(s: &mut State, key: &str, load_gen: u64, text: crate::diff::FileText) {
+    if !diff_load_current(s, key, load_gen) { return; }
+    if let Some(parts) = s.diff.loads.get_mut(key) { parts.work = Some(text); }
+    finish_diff_load(s, key, load_gen);
+}
+
 pub fn load_diff(s: &mut State, path: String, worktree: Option<String>) {
     let Some(project) = s.project.clone() else { return };
-    let mut q = format!("/api/project/{project}/git/diff?path={}", crate::panes::encode(&path));
-    if let Some(w) = &worktree { q.push_str(&format!("&worktree={}", crate::panes::encode(w))); }
+    let key = diff_key(&path, worktree.as_deref());
+    let load_gen = begin_diff_load(s, &key);
+    let encoded = crate::panes::encode(&path);
+    let tree = worktree.as_ref().map(|w| format!("&worktree={}", crate::panes::encode(w))).unwrap_or_default();
+    let q_patch = format!("/api/project/{project}/git/diff?path={encoded}{tree}");
+    let q_head = format!("/api/project/{project}/git/file?path={encoded}&ref=HEAD{tree}");
+    let q_index = format!("/api/project/{project}/git/file?path={encoded}&ref={}{tree}", crate::panes::encode(":index"));
+    let file_text = |r: Result<Value, net::ApiError>| match r {
+        Ok(v) => crate::diff::FileText {
+            exists: v.get("exists").and_then(Value::as_bool).unwrap_or(false),
+            text: v.get("text").and_then(Value::as_str).map(str::to_owned),
+            reason: v.get("reason").and_then(Value::as_str).map(str::to_owned),
+        },
+        Err(e) => crate::diff::FileText {
+            exists: false,
+            text: None,
+            reason: e.body.as_ref().and_then(|b| b.get("reason").and_then(Value::as_str)).map(str::to_owned)
+                .or_else(|| e.code.clone()).or_else(|| Some(e.message)),
+        },
+    };
+    let (k, q) = (key.clone(), q_patch);
     net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
-        let st = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
-        s.docs.diffs.insert(diff_key(&path, worktree.as_deref()), r.map(|v| (st(&v, "staged"), st(&v, "unstaged"))));
-        s.model.bump();
+        let st = |v: &Value, field: &str| v.get(field).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let patch = r.map(|v| (st(&v, "staged"), st(&v, "unstaged")));
+        diff_load_patch(s, &k, load_gen, patch);
     });
+    for (q, which) in [(q_head, 1u8), (q_index, 2u8)] {
+        let k = key.clone();
+        net::send_detailed(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
+            diff_load_file(s, &k, load_gen, which, file_text(r));
+        });
+    }
+    // The working copy: no text for a binary/oversized file, and a worktree without a session
+    // leaves the stored hunks as the honest fallback.
+    let session = worktree.as_ref().and_then(|w| crate::editor::session_for_root(s, &project, w));
+    let mode = if worktree.is_some() && session.is_none() { None } else { Some(session) };
+    let k = key.clone();
+    match mode {
+        None => {
+            diff_load_work(s, &key, load_gen, crate::diff::FileText { exists: false, text: None, reason: Some("worktree working copy is unavailable outside a session".to_owned()) });
+        }
+        Some(sid) => {
+            let mut q = format!("/api/project/{project}/file?path={encoded}");
+            if let Some(sid) = sid { q.push_str(&format!("&session={sid}")); }
+            net::send_detailed(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
+                let ft = match r {
+                    Ok(v) => crate::diff::FileText {
+                        exists: true,
+                        text: v.get("content").and_then(Value::as_str).map(str::to_owned),
+                        reason: None,
+                    },
+                    Err(e) => crate::diff::FileText {
+                        exists: false,
+                        text: None,
+                        reason: e.body.as_ref().and_then(|b| b.get("reason").and_then(Value::as_str)).map(str::to_owned)
+                            .or_else(|| e.code.clone()).or_else(|| Some(e.message)),
+                    },
+                };
+                diff_load_work(s, &k, load_gen, ft);
+            });
+        }
+    }
+}
+
+fn finish_diff_load(s: &mut State, key: &str, load_gen: u64) {
+    if !diff_load_current(s, key, load_gen) { return; }
+    if !s.diff.loads.get(key).is_some_and(|p| p.complete()) { return; }
+    let Some(parts) = s.diff.loads.remove(key) else { return };
+    let path = key.split_once('\0').map_or("", |(_, p)| p).to_owned();
+    let result = match parts.patch.unwrap_or_else(|| Ok((String::new(), String::new()))) {
+        Ok((staged, unstaged)) => {
+            let empty = crate::diff::FileText::missing();
+            let doc = crate::diff::git_doc(&path, &staged, &unstaged,
+                parts.head.as_ref().unwrap_or(&empty), parts.index.as_ref().unwrap_or(&empty),
+                parts.work.as_ref().unwrap_or(&empty));
+            Ok(doc)
+        }
+        Err(e) => Err(e),
+    };
+    s.docs.diffs.insert(key.to_owned(), result);
+    s.model.bump();
 }
 
 #[cfg(test)]
@@ -1304,5 +1412,47 @@ mod tests {
         assert_eq!(l.groups.len(), 1);
         assert_eq!(l.focus_id(), b);
         assert_eq!(l.group(b).unwrap().tabs, vec![Tab::Session("x".into()), Tab::Session("s0".into()), Tab::Session("s1".into())]);
+    }
+
+    #[test]
+    fn stale_diff_load_replies_are_dropped_and_previous_doc_stays_while_reloading() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        let key = diff_key("f.rs", Some("wt"));
+        let view_key = crate::diff_view::git_key("f.rs", Some("wt"));
+        let text = |v: &str| crate::diff::FileText { exists: true, text: Some(v.to_owned()), reason: None };
+        let patch = "diff --git a/f.rs b/f.rs\n@@ -1 +1 @@\n-old\n+new\n";
+        let g1 = begin_diff_load(&mut s, &key);
+        diff_load_patch(&mut s, &key, g1, Ok((String::new(), patch.to_owned())));
+        diff_load_file(&mut s, &key, g1, 1, crate::diff::FileText::missing());
+        diff_load_file(&mut s, &key, g1, 2, text("old\n"));
+        diff_load_work(&mut s, &key, g1, text("new\n"));
+        let first = s.docs.diffs.get(&key).and_then(|r| r.as_ref().ok()).expect("first load completes");
+        assert_eq!(first.files[0].sections[0].label.as_deref(), Some("Unstaged"));
+        assert!(first.files[0].sections[0].hunks[0].lines.iter().any(|l| l.kind == crate::diff::LineKind::Add && l.text == "new"));
+        s.diff.current.insert(view_key.clone(), 0);
+        let exp_key = format!("{view_key}\x1f0\x1f0\x1f0\x1f0");
+        s.diff.expansions.insert(exp_key.clone(), crate::diff::Expansion { top: 2, ..Default::default() });
+
+        let g2 = begin_diff_load(&mut s, &key);
+        assert!(s.docs.diffs.get(&key).and_then(|r| r.as_ref().ok()).is_some(), "the previous document stays while reloading");
+        assert!(!diff_load_current(&s, &key, g1));
+        assert!(diff_load_current(&s, &key, g2));
+        // Replies from the older load arrive late: they must not fill or finish the new load.
+        diff_load_patch(&mut s, &key, g1, Err("stale failure".into()));
+        diff_load_file(&mut s, &key, g1, 2, text("STALE\n"));
+        assert!(s.diff.loads.get(&key).is_some_and(|p| p.patch.is_none() && p.index.is_none()), "stale replies never mix into the new load");
+        assert!(s.docs.diffs.get(&key).and_then(|r| r.as_ref().ok()).is_some(), "the old document is still shown");
+
+        diff_load_patch(&mut s, &key, g2, Ok((String::new(), patch.to_owned())));
+        diff_load_file(&mut s, &key, g2, 1, crate::diff::FileText::missing());
+        diff_load_file(&mut s, &key, g2, 2, text("fresh old\n"));
+        diff_load_work(&mut s, &key, g2, text("fresh new\n"));
+        let second = s.docs.diffs.get(&key).and_then(|r| r.as_ref().ok()).expect("fresh load completes");
+        let texts: Vec<&str> = second.files[0].sections[0].hunks[0].lines.iter().map(|l| l.text.as_str()).collect();
+        assert!(texts.contains(&"fresh old") && texts.contains(&"fresh new"), "the fresh reply is shown: {texts:?}");
+        assert!(!texts.contains(&"STALE"));
+        assert_eq!(s.diff.current.get(&view_key), Some(&0), "current change survives a reload");
+        assert_eq!(s.diff.expansions.get(&exp_key).map(|e| e.top), Some(2), "expansions survive a reload");
     }
 }

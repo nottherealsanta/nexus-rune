@@ -197,6 +197,7 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     let carried: Vec<Tab> = s.layout.groups.iter().flat_map(|g| &g.tabs).filter(|t| match t {
         Tab::File(f) => first || dirty_ids.contains(&f.id()),
         Tab::Diff(..) => first,
+        Tab::DiffDoc(_) => false,
         Tab::Session(id) if no_saved => s.model.sessions.get(id).is_some_and(|v| v.project_id == project && !v.archived),
         _ => false,
     }).cloned().collect();
@@ -230,6 +231,7 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     }
     s.layout.retain_tabs(|t| match t {
         Tab::Session(id) => s.model.sessions.get(id).is_some_and(|v| !v.archived),
+        Tab::DiffDoc(_) => false,
         _ => true,
     });
     for tab in carried {

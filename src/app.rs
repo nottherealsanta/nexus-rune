@@ -127,6 +127,8 @@ pub struct State {
     pub file_tabs: crate::editor::tabs::TabState,
     /// Files and diffs the tabs show; sessions shown in groups that are not focused.
     pub docs: crate::layout::Docs,
+    /// Diff view state: remembered layout, tool-edit docs, collapsed regions and change index.
+    pub diff: crate::diff_view::DiffState,
     pub peers: HashMap<String, crate::model::View>,
     /// Terminal tabs' attachments and screens (docs/terminals.md).
     pub terms: crate::terminal::Terms,
@@ -448,6 +450,7 @@ impl State {
             layout_store: Default::default(),
             file_tabs: Default::default(),
             docs: Default::default(),
+            diff: Default::default(),
             peers: HashMap::new(),
             terms: crate::terminal::Terms::new(),
             right_open: false,

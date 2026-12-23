@@ -367,6 +367,7 @@ pub fn save(s: &mut State, id: &str) -> bool {
         }
     }
     s.model.bump();
+    crate::diff_view::refresh_buffer_doc(s, id);
     true
 }
 

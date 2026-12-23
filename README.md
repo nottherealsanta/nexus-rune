@@ -197,13 +197,34 @@ The Files pane opens a file tab for any workspace file. The tab is decided by ex
 The Git pane has VS Code's two sections, "Staged Changes" and "Changes" (unstaged and untracked), each with a
 count and a collapsible nested folder tree. Single-child folder chains are compacted into one row, folders come
 before files, and every row ends with its status letter (`M`, `A`, `D`, `R`, `U`) in the shared theme colours.
-Clicking a file opens its diff tab, including an untracked file's new-file diff from Core. Single clicks on Files or
+Single clicks on Files or
 Git rows open an italic preview tab (replaced by the next single click in that group; pinned by editing, saving or a
 double-click, never replacing a dirty tab). Tab right-click and the palette offer Close others and Close to the right
 with one dirty-file confirmation listing the files; ⌘⇧T reopens closed tabs at their old position (20 deep); ⌃Tab /
 ⌃⇧Tab walk the focused group's MRU order; ⌥⌘S saves all dirty files. Settings › Editor › Auto-save offers off
 (default), after delay (1 s after the last edit) and on focus change (tab, group or window blur); conflicts stop
 auto-save for that file until resolved and pathless buffers are never saved. Preview is not persisted: a restart pins it.
+
+Clicking a file in the Git pane opens its diff tab, including an untracked file's new-file diff from Core (empty against the
+working file). Git diffs are full two-sided diffs (staged HEAD vs index, unstaged index vs working file) from
+`GET /api/project/{id}/git/file`, with stored hunks as the fallback when a side is binary, large, renamed or
+unavailable.
+
+One diff component opens for Git changes, buffer diffs and tool edits. The header shows the path, `+N −M` and the
+change position ("3 of 12") with previous/next buttons; **F7** / **⇧F7** step through changes. A toggle switches
+between side-by-side and inline and is remembered on this client (`rune-diff-style.json`, or browser storage);
+below 1100 px it shows inline and says why. Changed line pairs get word-level highlights (whitespace-aware, with a
+similarity cut-off so unrelated lines are not confetti); the current change keeps its red/green lines and gets a
+thin accent bar at the left edge. Full-text diffs use a bounded Myers diff with common prefix/suffix trimmed;
+very different texts degrade to a stated region block (a Git diff falls back to its stored hunks, never a
+whole-file replacement). They collapse unchanged regions with "Expand N lines", plus 20-line up/down
+steps for larger regions; drawing stops at 2,000 visible rows after collapsing and says how many rows are hidden
+(so all changes in a large file remain reachable through F7). Git diff loads drop stale replies and keep the
+previous document while reloading; buffer diffs are cached when loaded or edited, not computed per frame.
+A tool row for edit/write/patch has **Open diff** for that edit's stored hunks (the full file is never
+shown as the old side, and hunks are not expanded); an activity row with edit counts has **Open changes** for its
+stacked, collapsible multi-file diff, with per-file `+N −M`, a total, and `Edit 1`, `Edit 2` in order when one
+file was edited several times.
 
 ## Notices
 

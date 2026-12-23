@@ -109,6 +109,7 @@ pub fn chord_matches(chord: &str, ev: &KeyEvent) -> bool {
         Key::Enter => "enter".into(), Key::Escape => "esc".into(), Key::Tab => "tab".into(),
         Key::Up => "up".into(), Key::Down => "down".into(), Key::Left => "left".into(), Key::Right => "right".into(),
         Key::Backspace => "backspace".into(), Key::PageUp => "pageup".into(), Key::PageDown => "pagedown".into(),
+        Key::Function(n) => format!("f{n}"),
         _ => return false,
     };
     // Shift+= types `+`; the manifest spells the shifted chord as its physical key (`cmd+shift+=`).
@@ -202,6 +203,7 @@ fn term(s: &State, t: &str) -> bool {
         "editor.dirty" => crate::editor::active_file(s).is_some_and(|f| s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty())),
         "editor.markdown" => crate::editor::active_file(s).is_some_and(|f| crate::editor::is_markdown(&f.path)),
         "focus.git_file" => s.git.selected.is_some(),
+        "panel.diff" => crate::diff_view::active_key(s).is_some(),
         "terminal.open" => crate::terminal::any_open(s),
         "terminal.selected" => crate::terminal::active_id(s).is_some(),
         "terminal.controlled" => crate::terminal::active_id(s).is_some_and(|id| s.terms.items.get(&id).is_some_and(|t| t.controlled)),
@@ -274,7 +276,7 @@ const IMPLEMENTED: &[&str] = &[
     "voice.download_stt", "voice.remove_stt", "voice.download_tts", "voice.remove_tts", "voice.test_tts",
     "project.add", "project.remove", "project.overview", "project.open", "session.open", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
-    "git.stage", "git.unstage", "git.open_diff",
+    "git.stage", "git.unstage", "git.open_diff", "diff.next_change", "diff.prev_change", "diff.toggle_style",
     #[cfg(target_os = "macos")]
     "file.open_local",
     "editor.save", "editor.save_all", "editor.find", "editor.replace", "editor.goto_line", "editor.find_in_files", "editor.preview", "editor.reload", "editor.close",
@@ -595,6 +597,9 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "git.open_diff" => if let Some(path) = s.git.selected.clone() {
             crate::layout::open(s, crate::layout::Tab::Diff(path, s.git.worktree.clone()));
         },
+        "diff.next_change" => { crate::diff_view::step_change(s, tx, true); }
+        "diff.prev_change" => { crate::diff_view::step_change(s, tx, false); }
+        "diff.toggle_style" => crate::diff_view::toggle_style(s),
         "project.status.current" | "project.status.passive" | "project.status.inactive" => if let Some(p) = s.project.clone().filter(|_| !s.general) {
             let status = id.rsplit('.').next().unwrap_or("current");
             net::send(&s.handle, "PATCH", format!("/api/project/{p}"), Some(json!({"status": status})), report);
@@ -897,8 +902,9 @@ pub fn dispatch_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // In a focused editor its own commands win over a same-key global command (⌘/ toggles a
     // comment here while outside the editor it still opens the help shortcuts).
     let preferred = (in_file && editor_focused).then(|| all().iter().find(|c| c.context == "editor" && keyed(c))).flatten();
+    let in_diff = crate::diff_view::active_key(s).is_some();
     let hit = preferred.or_else(|| all().iter().find(|c| {
-        (c.context == "global" || (in_file && c.context == "editor" && (!new_editor(&c.id) || editor_focused))) && keyed(c)
+        (c.context == "global" || (in_diff && c.context == "diff") || (in_file && c.context == "editor" && (!new_editor(&c.id) || editor_focused))) && keyed(c)
     }));
     match hit {
         Some(c) if implemented(&c.id) => { let id = c.id.clone(); run(s, &id, tx); true }
@@ -1094,7 +1100,8 @@ fn palette_catalogue(q: &str) -> Vec<(&'static Cmd, i32, usize)> {
             | "editor.next_occurrence" | "editor.add_cursor_above" | "editor.add_cursor_below"
             | "editor.move_line_up" | "editor.move_line_down" | "editor.duplicate_line_up" | "editor.duplicate_line_down"
             | "editor.toggle_comment" | "editor.toggle_word_wrap" | "editor.toggle_whitespace"
-            | "editor.indent" | "editor.outdent" | "editor.settings") && implemented(&c.id);
+            | "editor.indent" | "editor.outdent" | "editor.settings"
+            | "diff.next_change" | "diff.prev_change" | "diff.toggle_style") && implemented(&c.id);
         if (c.clients == "nsh" && !desktop_editor) || c.context == "escape_chain" || c.context == "dialog" || c.id == "palette.open" {
             return None;
         }
@@ -1527,7 +1534,7 @@ mod tests {
     #[test]
     fn palette_builds_the_same_catalogue_and_group_order_as_the_tui() {
         let catalogue = palette_catalogue("");
-        let editor_commands = 22 + usize::from(cfg!(target_os = "macos"));
+        let editor_commands = 25 + usize::from(cfg!(target_os = "macos"));
         assert_eq!(catalogue.len(), 251 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));
@@ -1731,6 +1738,16 @@ mod tests {
         s.model.questions.insert("q2".into(), question("q2", "s1"));
         s.wait_idx = waits(&s).iter().position(|w| matches!(w, Wait::Question(id) if id == "q2")).unwrap();
         assert!(question_locked(&s));
+    }
+
+    #[test]
+    fn diff_change_keys_are_rune_only_f7_and_shift_f7() {
+        use rune::{Key, KeyEvent, Mods};
+        let f7 = KeyEvent { key: Key::Function(7), mods: Mods::default() };
+        let shift_f7 = KeyEvent { key: Key::Function(7), mods: Mods { shift: true, ..Mods::default() } };
+        assert_eq!(binding_for("diff", &f7).map(|c| c.id.as_str()), Some("diff.next_change"));
+        assert_eq!(binding_for("diff", &shift_f7).map(|c| c.id.as_str()), Some("diff.prev_change"));
+        assert!(binding_for("timeline", &f7).is_none(), "F7 stays free for the TUI's @path insertion");
     }
 
     #[test]
