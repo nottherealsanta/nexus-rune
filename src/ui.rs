@@ -28,6 +28,8 @@ use crate::rows::{self, Item, Row, Thought, ToolItem, ToolState};
 use crate::theme::{Tokens, agent_color, composer_kit, kit, prose, tokens};
 
 const TOP_H: f32 = 48.0;
+/// The window-button strip above the tabs in zen (macOS only).
+const ZEN_DRAG_H: f32 = 32.0;
 /// A short pause after the last scroll step before re-running the view for rail marks and the bar.
 const SCROLL_SETTLE_S: f64 = 0.12;
 
@@ -324,7 +326,10 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut layer = Vec::new();
     let base = if s.zen.is_some() {
         s.hidden_groups.set(0);
+        // On macOS a bare strip keeps the window buttons clear of the tabs and moves the window.
+        let drag = (inset > 0.0).then(|| row().key("zen-drag").w_full().h(ZEN_DRAG_H).fill(t.sidebar).window_drag());
         col().key("zen").w_full().h_full().fill(t.canvas)
+            .children(drag)
             .child(col().key("zen-centre").w_full().grow(1.0).min_h(0.0)
                 .child(group_box(s, s.layout.focus_id(), k, t, dark, w, &mut layer)))
     } else if s.centre == app::Centre::Settings {

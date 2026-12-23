@@ -841,6 +841,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::timeline_images::poll_markdown(s);
     let videos = crate::editor::poll_videos(s, clock, tx);
     crate::media_view::poll(s, tx);
+    end_zen_for_hidden_surface(s);
     crate::resources::poll(s);
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     let browser_live = {
@@ -1824,6 +1825,7 @@ pub fn reply_approval_note(s: &mut State, a: &Approval, note: &str) {
 pub fn toggle_zen(s: &mut State) {
     if exit_zen(s) { return; }
     s.zen = Some(Zen { left_open: s.left_open, right_open: s.right_open });
+    s.centre = Centre::Session;
     s.left_open = false;
     s.right_open = false;
     s.breadcrumbs.open = None;
@@ -1837,6 +1839,17 @@ pub fn exit_zen(s: &mut State) -> bool {
     s.right_open = zen.right_open;
     s.model.bump();
     true
+}
+
+/// Zen ends when something it hides was asked for (Settings, a sidebar, a side panel), from any key,
+/// command or click: what was opened stays, and the rest of the shell comes back as it was.
+fn end_zen_for_hidden_surface(s: &mut State) {
+    let Some(zen) = s.zen else { return };
+    if s.centre == Centre::Session && !s.left_open && !s.right_open { return; }
+    s.zen = None;
+    s.left_open |= zen.left_open;
+    s.right_open |= zen.right_open;
+    s.model.bump();
 }
 
 /// Waiting approvals or questions hidden by zen: the most recently updated session id and how many
@@ -2360,6 +2373,41 @@ mod tests {
         let saved = serde_json::to_string(&s.layout).unwrap();
         let restored = crate::layout::Layout::from_saved(&saved).unwrap();
         assert!(restored.groups.len() >= 1);
+        assert!(s.zen.is_some());
+    }
+
+    #[test]
+    fn asking_for_a_hidden_surface_ends_zen_and_shows_it() {
+        let zen = |left: bool, right: bool| {
+            let mut s = zen_state();
+            (s.left_open, s.right_open) = (left, right);
+            toggle_zen(&mut s);
+            s
+        };
+        let mut tx = Tx::default();
+
+        let mut s = zen(true, false);
+        toggle_settings(&mut s, None);
+        end_zen_for_hidden_surface(&mut s);
+        assert!(s.zen.is_none() && s.centre == Centre::Settings, "Settings shows");
+        assert_eq!((s.left_open, s.right_open), (true, false), "the shell behind it is as it was");
+
+        let mut s = zen(false, true);
+        crate::find_files::open(&mut s, &mut tx);
+        end_zen_for_hidden_surface(&mut s);
+        assert!(s.zen.is_none() && s.left_tab == LeftTab::Search);
+        assert_eq!((s.left_open, s.right_open), (true, true), "Search shows and the right side is restored");
+
+        let mut s = zen(true, false);
+        s.right_open = true;
+        end_zen_for_hidden_surface(&mut s);
+        assert_eq!((s.zen.is_none(), s.left_open, s.right_open), (true, true, true));
+
+        // Opening a file, a session or the palette stays in zen.
+        let mut s = zen(true, true);
+        crate::layout::open(&mut s, crate::layout::Tab::Session("s2".into()));
+        s.palette = Some(crate::commands::Palette { query: TextEdit::new(""), idx: 0 });
+        end_zen_for_hidden_surface(&mut s);
         assert!(s.zen.is_some());
     }
 

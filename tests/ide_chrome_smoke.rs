@@ -234,6 +234,22 @@ fn zen_hides_the_shell_only_shows_the_focused_group_and_esc_restores() {
 }
 
 #[test]
+fn opening_search_or_settings_from_zen_shows_them() {
+    let after_zen = |event: &str| format!(r#"[
+        {{"t":1.1,"type":"tap","key":"Files"}},
+        {{"t":2.0,"type":"key","name":"x","ctrl":true}},
+        {{"t":2.4,"type":"key","name":"z"}},
+        {event}
+    ]"#);
+    let search = after_zen(r#"{"t":3.2,"type":"key","name":"f","cmd":true,"shift":true}"#);
+    let (els, _) = run("zen-search", "1200x800", "dark", &search, "4.0", Mode::Plain);
+    assert!(!has(&els, "zen") && has(&els, "left") && has(&els, "find-files-input"), "Search shows: {:?}", texts(&els));
+    let settings = after_zen(r#"{"t":3.2,"type":"key","name":",","cmd":true}"#);
+    let (els, _) = run("zen-settings", "1200x800", "dark", &settings, "4.0", Mode::Plain);
+    assert!(!has(&els, "zen") && texts(&els).iter().any(|t| t.contains("Back to app")), "Settings shows: {:?}", texts(&els));
+}
+
+#[test]
 fn narrow_header_collapses_middle_segments_and_keeps_the_file_name() {
     let script = OPEN_NESTED;
     let (els, _) = run("narrow", "600x700", "dark", script, "4.0", Mode::Plain);
