@@ -368,6 +368,34 @@ fn git_full_section(label: Option<&str>, old: &str, new: &str) -> Option<Section
     (!diff.bounded).then(|| Section { label: label.map(str::to_owned), hunks: vec![Hunk { label: None, lines: diff.lines }], full: true, note: None })
 }
 
+/// The old-side text a full section's lines were diffed from (context and deleted lines in order).
+/// Editing a full section's right side needs it to re-diff after each edit without the distant Git
+/// texts; the new side is the working buffer. Missing trailing newline and CRLF do not matter to a
+/// line diff, which normalizes both.
+pub fn old_text_from_section(section: &Section) -> String {
+    let mut out = String::new();
+    for hunk in &section.hunks {
+        for line in &hunk.lines {
+            if matches!(line.kind, LineKind::Ctx | LineKind::Del) {
+                out.push_str(&line.text);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// Recompute one full section from two whole texts (a working-copy edit in a diff tab) and
+/// re-total the document's counts and change numbers. Other sections and the title stay.
+pub fn refresh_full_section(doc: &mut DiffDoc, fi: usize, si: usize, old: &str, new: &str) {
+    let Some(file) = doc.files.get_mut(fi) else { return };
+    let Some(section) = file.sections.get_mut(si) else { return };
+    if !section.full { return; }
+    let label = section.label.clone();
+    *section = full_section(label.as_deref(), old, new);
+    finalize(doc);
+}
+
 /// Number every changed block across the document and total added/removed lines.
 fn finalize(doc: &mut DiffDoc) {
     let mut change = 0usize;

@@ -413,7 +413,7 @@ pub fn selected_entry(s: &State) -> Option<FileEntry> {
 }
 
 /// A file tab uses the root the Files pane currently shows, not just the viewed session's directory.
-fn file_ref_for_files(s: &State, path: &str) -> crate::layout::FileRef {
+pub(crate) fn file_ref_for_files(s: &State, path: &str) -> crate::layout::FileRef {
     crate::layout::FileRef {
         project: s.project.clone().unwrap_or_default(),
         root: files_root(s).unwrap_or_default(),
@@ -701,7 +701,7 @@ pub fn menu_ids(target: &FileMenuTarget) -> Vec<&'static str> {
                 .filter(|c| c.placement.iter().any(|p| p == "row_menu") && c.id.starts_with("files."))
                 .map(|c| c.id.as_str()).collect();
             ids.push("copy.file_path");
-            if !dir { ids.extend(["file.insert_mention", "layout.open_to_side"]); }
+            if !dir { ids.extend(["diff.compare_with", "diff.compare_head", "diff.compare_ref", "file.insert_mention", "layout.open_to_side"]); }
             ids
         }
     }
@@ -717,9 +717,11 @@ pub fn file_menu_view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec
     let Some(menu) = &s.files.menu else { return };
     let rows = file_menu_items(s);
     if rows.is_empty() { return; }
+    let menu_path = match &menu.target { FileMenuTarget::Entry { path, dir: false } => Some(path.clone()), _ => None };
     let mut list = col().key("file-menu").gap(1.0).padding(4.0).radius(4.0).fill(t.raised).border(1.0, t.border_strong);
     for (c, avail) in &rows {
         let id = c.id.clone();
+        let target_path = menu_path.clone();
         let ok = avail.is_ok();
         let danger = c.id == "files.delete";
         let mut item = el().key(c.id.clone()).w_full().h(FILE_MENU_ITEM_H).px(10.0).center_y().radius(3.0).role("button").label(c.title.clone())
@@ -728,7 +730,12 @@ pub fn file_menu_view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec
         if ok { item = item.hover_fill(t.hover); } else if let Err(why) = avail { item = item.help(why.clone()); }
         list = list.child(item.on_press(move |s: &mut State, tx: &mut Tx| {
             s.files.menu = None;
-            if ok { crate::commands::run(s, &id, tx); }
+            if ok {
+                if id.starts_with("diff.compare_") {
+                    if let Some(p) = &target_path { let file = file_ref_for_files(s, p); crate::compare::set_menu_target(s, file); }
+                }
+                crate::commands::run(s, &id, tx);
+            }
         }));
     }
     let height = rows.len() as f32 * (FILE_MENU_ITEM_H + 1.0) + 8.0;
