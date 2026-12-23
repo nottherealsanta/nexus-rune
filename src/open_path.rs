@@ -275,10 +275,12 @@ fn stat_error(e: &net::ApiError, requested: &str) -> RouteError {
     {
         return RouteError::LocalOnly;
     }
-    if e.status == Some(404) || e.code.as_deref() == Some("not_found") {
-        return RouteError::NotFound(requested.to_owned());
+    // A bare 404 is a Core without `/api/fs`: workspace paths still open through the project routes.
+    match (e.status, e.code.as_deref()) {
+        (_, Some("not_found")) => RouteError::NotFound(requested.to_owned()),
+        (Some(404), _) => RouteError::LocalOnly,
+        _ => RouteError::Other(format!("Could not open {requested}: {e}")),
     }
-    RouteError::Other(format!("Could not open {requested}: {e}"))
 }
 
 fn relative_to(path: &str, root: Option<&str>) -> Option<String> {
@@ -351,7 +353,12 @@ pub fn raw_url(file: &FileRef, session: Option<String>) -> String {
 }
 
 /// Open a target in the current group as a preview or pinned tab, or in a new side group.
-pub fn open(s: &mut State, _tx: &mut Tx, target: Target, place: Place) {
+pub fn open(s: &mut State, tx: &mut Tx, target: Target, place: Place) {
+    open_link_target(s, tx, target, place, false);
+}
+
+/// `open` for a link; `folder` says that the link names a folder (`docs/`), so it never opens as a file.
+pub fn open_link_target(s: &mut State, _tx: &mut Tx, target: Target, place: Place, folder: bool) {
     let root = crate::panes::files_root(s);
     let focused_project = s.project.clone();
     let workspace_roots = focused_project.as_deref().map(|p| project_roots(s, p, root.as_deref())).unwrap_or_default();
@@ -380,12 +387,18 @@ pub fn open(s: &mut State, _tx: &mut Tx, target: Target, place: Place) {
             crate::panes::probe_link_directory(s, rel.clone(), move |s, is_dir, tx| {
                 if is_dir {
                     crate::panes::reveal_link_directory(s, rel);
+                } else if folder {
+                    s.notice = Some(crate::markdown_links::folder_unavailable_message(&rel));
                 } else {
                     let file = FileRef { project, root, path: rel };
                     open_file(s, tx, file.clone(), place, line, col);
                     record_recent_workspace(s, &file);
                 }
             });
+            return;
+        }
+        if folder && let Action::NotFound(path) = &action {
+            s.notice = Some(crate::markdown_links::folder_unavailable_message(local_rel.as_deref().unwrap_or(path)));
             return;
         }
         apply(s, tx, action, line, col, place);
@@ -796,6 +809,8 @@ mod tests {
         assert_eq!(stat_error(&e, "/tmp/x"), RouteError::LocalOnly);
         let e404 = net::ApiError { status: Some(404), code: Some("not_found".into()), message: "path does not exist".into(), body: None };
         assert_eq!(stat_error(&e404, "/tmp/x"), RouteError::NotFound("/tmp/x".into()));
+        let old_core = net::ApiError { status: Some(404), code: None, message: "Not Found".into(), body: None };
+        assert_eq!(stat_error(&old_core, "/tmp/x"), RouteError::LocalOnly, "a Core without the route uses the project routes");
         let mut s = state();
         let mut tx = Tx::default();
         let before: usize = s.layout.groups.iter().map(|g| g.tabs.len()).sum();
