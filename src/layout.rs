@@ -1046,7 +1046,7 @@ fn diff_load_current(s: &State, key: &str, load_gen: u64) -> bool {
     s.diff.loads.get(key).is_some_and(|p| p.load_gen == load_gen)
 }
 
-fn diff_load_patch(s: &mut State, key: &str, load_gen: u64, patch: Result<(String, String), String>) {
+fn diff_load_patch(s: &mut State, key: &str, load_gen: u64, patch: Result<(String, String, crate::diff::GitDiffIds), String>) {
     if !diff_load_current(s, key, load_gen) { return; }
     if let Some(parts) = s.diff.loads.get_mut(key) { parts.patch = Some(patch); }
     finish_diff_load(s, key, load_gen);
@@ -1091,7 +1091,11 @@ pub fn load_diff(s: &mut State, path: String, worktree: Option<String>) {
     let (k, q) = (key.clone(), q_patch);
     net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
         let st = |v: &Value, field: &str| v.get(field).and_then(Value::as_str).unwrap_or_default().to_owned();
-        let patch = r.map(|v| (st(&v, "staged"), st(&v, "unstaged")));
+        let flag = |v: &Value, field: &str| v.get(field).and_then(Value::as_bool).unwrap_or(false);
+        let patch = r.map(|v| (st(&v, "staged"), st(&v, "unstaged"), crate::diff::GitDiffIds {
+            staged_id: st(&v, "staged_id"), unstaged_id: st(&v, "unstaged_id"),
+            staged_clipped: flag(&v, "staged_clipped"), unstaged_clipped: flag(&v, "unstaged_clipped"),
+        }));
         diff_load_patch(s, &k, load_gen, patch);
     });
     for (q, which) in [(q_head, 1u8), (q_index, 2u8)] {
@@ -1137,12 +1141,13 @@ fn finish_diff_load(s: &mut State, key: &str, load_gen: u64) {
     if !s.diff.loads.get(key).is_some_and(|p| p.complete()) { return; }
     let Some(parts) = s.diff.loads.remove(key) else { return };
     let path = key.split_once('\0').map_or("", |(_, p)| p).to_owned();
-    let result = match parts.patch.unwrap_or_else(|| Ok((String::new(), String::new()))) {
-        Ok((staged, unstaged)) => {
+    let default_ids = crate::diff::GitDiffIds::default();
+    let result = match parts.patch.unwrap_or_else(|| Ok((String::new(), String::new(), default_ids.clone()))) {
+        Ok((staged, unstaged, ids)) => {
             let empty = crate::diff::FileText::missing();
-            let doc = crate::diff::git_doc(&path, &staged, &unstaged,
+            let doc = crate::diff::git_doc_with_ids(&path, &staged, &unstaged,
                 parts.head.as_ref().unwrap_or(&empty), parts.index.as_ref().unwrap_or(&empty),
-                parts.work.as_ref().unwrap_or(&empty));
+                parts.work.as_ref().unwrap_or(&empty), &ids);
             Ok(doc)
         }
         Err(e) => Err(e),
@@ -1480,7 +1485,7 @@ mod tests {
         let text = |v: &str| crate::diff::FileText { exists: true, text: Some(v.to_owned()), reason: None };
         let patch = "diff --git a/f.rs b/f.rs\n@@ -1 +1 @@\n-old\n+new\n";
         let g1 = begin_diff_load(&mut s, &key);
-        diff_load_patch(&mut s, &key, g1, Ok((String::new(), patch.to_owned())));
+        diff_load_patch(&mut s, &key, g1, Ok((String::new(), patch.to_owned(), crate::diff::GitDiffIds::default())));
         diff_load_file(&mut s, &key, g1, 1, crate::diff::FileText::missing());
         diff_load_file(&mut s, &key, g1, 2, text("old\n"));
         diff_load_work(&mut s, &key, g1, text("new\n"));
@@ -1501,7 +1506,7 @@ mod tests {
         assert!(s.diff.loads.get(&key).is_some_and(|p| p.patch.is_none() && p.index.is_none()), "stale replies never mix into the new load");
         assert!(s.docs.diffs.get(&key).and_then(|r| r.as_ref().ok()).is_some(), "the old document is still shown");
 
-        diff_load_patch(&mut s, &key, g2, Ok((String::new(), patch.to_owned())));
+        diff_load_patch(&mut s, &key, g2, Ok((String::new(), patch.to_owned(), crate::diff::GitDiffIds::default())));
         diff_load_file(&mut s, &key, g2, 1, crate::diff::FileText::missing());
         diff_load_file(&mut s, &key, g2, 2, text("fresh old\n"));
         diff_load_work(&mut s, &key, g2, text("fresh new\n"));

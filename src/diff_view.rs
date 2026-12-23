@@ -68,7 +68,7 @@ fn save_style(style: Style) -> Result<(), String> {
 #[derive(Default)]
 pub struct GitParts {
     pub load_gen: u64,
-    pub patch: Option<Result<(String, String), String>>,
+    pub patch: Option<Result<(String, String, crate::diff::GitDiffIds), String>>,
     pub head: Option<FileText>,
     pub index: Option<FileText>,
     pub work: Option<FileText>,
@@ -208,7 +208,7 @@ pub fn change_lines(s: &State, key: &str, lines: &[DiffLine], window_w: f32, t: 
     for line in &mut numbered { if line.change.is_some() { line.change = Some(1); } }
     let mut doc = DiffDoc { changes: 1, ..Default::default() };
     doc.files.push(FileDiff { path: String::new(), old_path: None, added: 0, removed: 0, note: None,
-        sections: vec![crate::diff::Section { label: None, note: None, full: true,
+        sections: vec![crate::diff::Section { label: None, note: None, full: true, diff_id: None, area: None, clipped: false,
             hunks: vec![crate::diff::Hunk { label: None, lines: numbered }] }] });
     body(s, key, &doc, window_w, t, None)
 }
