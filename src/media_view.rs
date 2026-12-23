@@ -127,9 +127,7 @@ pub fn toggle_loop(player: &Player) -> bool {
 }
 
 /// The absolute path of a project file on this machine (the default app opens it).
-fn absolute(file: &FileRef) -> String {
-    crate::open_path::absolute(file)
-}
+fn absolute(file: &FileRef) -> String { crate::open_path::absolute(file) }
 
 /// The info card for a binary or oversized file, centered in its tab. Wording is shared with the TUI.
 pub(crate) fn info_view(file: &FileRef, info: &FileInfo, t: &Tokens) -> El {
@@ -151,6 +149,7 @@ pub(crate) fn info_view(file: &FileRef, info: &FileInfo, t: &Tokens) -> El {
     if let Some(note) = crate::editor::large_file_note(&info.reason) {
         card = card.child(text(note).font(META).color(t.secondary).py(2.0));
     }
+    let host = crate::open_path::is_host(file);
     card = card
         .child(row().w_full().justify_center().child(el().h(24.0).px(10.0).center().radius(4.0).fill(t.panel).border(1.0, t.border)
             .hover_fill(t.hover).role("button").label("Open in default app").key("open-default-app")

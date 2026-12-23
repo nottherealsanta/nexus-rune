@@ -109,6 +109,10 @@ fn body(path: &str, raw: &str, log: &Log) -> Response {
             if query.contains("secret") { Response::status(403, r#"{"error":"local client only","code":"local_only"}"#) }
             else { json(r#"{"path":"/tmp/host.txt","requested":"/tmp/host.txt","content":"host text\n","revision":"h1"}"#) }
         }
+        "/api/fs/list" => {
+            if query.contains("secret") { Response::status(403, r#"{"error":"local client only","code":"local_only"}"#) }
+            else { json(r#"{"path":"/tmp","requested":"/tmp/","entries":[{"name":"host.txt","kind":"file"},{"name":"secret.txt","kind":"file"}]}"#) }
+        }
         "/api/terminal" | "/api/kernel" | "/api/bash" => json("[]"),
         "/api/browser/tabs" => json(r#"{"tabs":[]}"#),
         "/api/session/s1/open" => json(&format!(r#"{{"session":{SESSION},"messages":[],"messages_more":false,"turns":[],"starting":null}}"#)),
@@ -483,7 +487,7 @@ fn compare_with_branch_and_commit_uses_the_ref_picker_and_clear_states() {
 fn compare_with_another_workspace_file_an_absolute_path_and_local_only() {
     let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"secondary-click","key":"short.txt"},
         {"t":2.6,"type":"tap","key":"diff.compare_with"},{"t":3.2,"type":"type","text":"long"},
-        {"t":3.8,"type":"tap","key":"compare-choice:file:long.txt"}]"#;
+        {"t":3.8,"type":"tap","key":"quick-open-row:long.txt"}]"#;
     let (els, reqs) = run("compare-file", script, "5.2");
     assert!(reqs.iter().any(|r| r.starts_with("/api/project/p1/files/search?q=long")), "{reqs:?}");
     assert!(reqs.iter().any(|r| r.contains("/api/project/p1/file?path=long.txt")), "{reqs:?}");
@@ -493,8 +497,8 @@ fn compare_with_another_workspace_file_an_absolute_path_and_local_only() {
 
     let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"secondary-click","key":"short.txt"},
         {"t":2.6,"type":"tap","key":"diff.compare_with"},{"t":3.2,"type":"type","text":"/tmp/host.txt"},
-        {"t":3.8,"type":"tap","key":"compare-choice:absolute"}]"#;
-    let (els, reqs) = run("compare-abs", script, "5.4");
+        {"t":4.8,"type":"tap","key":"quick-open-row:/tmp/host.txt"}]"#;
+    let (els, reqs) = run("compare-abs", script, "6.4");
     assert!(reqs.iter().any(|r| r.starts_with("/api/fs/stat?path=%2Ftmp%2Fhost.txt")), "{reqs:?}");
     assert!(reqs.iter().any(|r| r.starts_with("/api/fs/file?path=%2Ftmp%2Fhost.txt")), "{reqs:?}");
     let t = texts(&els);
@@ -503,10 +507,9 @@ fn compare_with_another_workspace_file_an_absolute_path_and_local_only() {
 
     let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"secondary-click","key":"short.txt"},
         {"t":2.6,"type":"tap","key":"diff.compare_with"},{"t":3.2,"type":"type","text":"/tmp/secret.txt"},
-        {"t":3.8,"type":"tap","key":"compare-choice:absolute"}]"#;
-    let (els, reqs) = run("compare-403", script, "5.0");
+        {"t":4.8,"type":"tap","key":"quick-open-row:/tmp/secret.txt"}]"#;
+    let (els, reqs) = run("compare-403", script, "6.2");
     assert!(reqs.iter().any(|r| r.starts_with("/api/fs/stat?path=%2Ftmp%2Fsecret.txt")), "{reqs:?}");
-    assert!(has(&els, "compare-picker-dialog"), "the picker stays open with the reason");
     assert!(texts(&els).iter().any(|s| s.contains("local_only")), "403 local_only is named: {:?}", texts(&els));
 }
 
@@ -540,7 +543,7 @@ fn editing_in_a_diff_edits_the_shared_buffer_and_cmd_s_saves_or_reports_a_stale_
 #[test]
 fn the_palette_runs_compare_with_head_for_the_active_file() {
     let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"edit.txt"},
-        {"t":3.2,"type":"key","name":"p","cmd":true},{"t":3.8,"type":"type","text":"Compare with HEAD"},
+        {"t":3.2,"type":"key","name":"p","cmd":true,"shift":true},{"t":3.8,"type":"type","text":"Compare with HEAD"},
         {"t":4.4,"type":"key","name":"Enter"}]"#;
     let (els, reqs) = run("palette-compare", script, "5.8");
     assert!(reqs.iter().any(|r| r.starts_with("/api/project/p1/git/file?path=edit.txt&ref=HEAD&worktree=")), "{reqs:?}");
@@ -566,7 +569,7 @@ fn editing_a_git_diff_pins_it_when_another_git_row_is_clicked_and_keeps_the_edit
 fn closing_a_dirty_diff_tab_asks_first_and_cancel_keeps_while_discard_drops_the_edit() {
     let edit = r#"{"t":1.2,"type":"tap","key":"Git"},{"t":2.0,"type":"tap","key":"Changes-edit.txt"},
         {"t":4.0,"type":"tap","key":"diff-edit-button-1"},{"t":4.6,"type":"type","text":"X"}"#;
-    let open = format!(r#"{edit},{{"t":5.6,"type":"key","name":"p","cmd":true}},{{"t":6.2,"type":"type","text":"Close tab"}},{{"t":6.8,"type":"key","name":"Enter"}}"#);
+    let open = format!(r#"{edit},{{"t":5.6,"type":"key","name":"p","cmd":true,"shift":true}},{{"t":6.2,"type":"type","text":"Close tab"}},{{"t":6.8,"type":"key","name":"Enter"}}"#);
     let (before, _) = run("diff-close-before", &format!(r#"[{edit}]"#), "5.2");
     assert!(texts(&before).iter().any(|s| s.contains("newX")), "the edit exists before closing: {:?}", texts(&before));
     let (els, _) = run("diff-close-ask", &format!(r#"[{open}]"#), "7.8");

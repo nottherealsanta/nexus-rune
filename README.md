@@ -132,6 +132,20 @@ A paste of 500 characters or more shows as one inline `[Pasted ~N tokens]` marke
 
 ## Files and Git
 
+**⌘P** opens **Quick Open**, a VS Code-style file picker. With an empty query it lists the focused
+session's open file tabs first, then recent files, without duplicates. Typing searches workspace files
+through Core's fuzzy index, showing the file name first and the directory muted, with the matched
+characters highlighted (non-ASCII names included). A query starting with `/` or `~` completes host paths
+from `/api/fs/list`: folders end in `/`, Tab completes the selected entry, and Enter on a folder is
+handled by the shared opener (reveal in the Files sidebar inside the workspace, otherwise the system file
+manager). Host path completion is only available to the trusted local client; other clients see a
+one-line explanation instead of results. A trailing `:line[:col]` applies to the chosen file, `@` says
+symbols are not available yet, and a leading `>` switches to the command palette with the rest of the
+text. Enter opens a pinned tab, **⌘Enter** opens to the side, Up/Down move, clicking a row works, and
+**Esc** closes and restores focus. File names containing `#` or `%` open literally. **⌘⇧P** opens the
+command palette; Markdown preview stays **⌘⇧V**. The TUI keeps `ctrl+p` for its palette and
+`ctrl+shift+p` for Markdown preview. In a web browser, the browser may reserve Cmd/Ctrl+P for Print.
+
 On macOS, **⌘O** opens the system file picker. Pick a file anywhere on this Mac, including outside a
 workspace. **⌘S** saves edited text to the selected file; if it changed on disk, compare your changes
 before reloading. This is a local operation, not a request for access to a remote Core's filesystem.

@@ -137,7 +137,7 @@ fn run_client(name: &str, script: Option<&str>, at: &str) -> Run {
 
 #[test]
 fn manager_context_opens_cores_read_only_debug_text() {
-    let script = r#"[{"t":1.2,"type":"key","name":"p","cmd":true},{"t":1.4,"type":"type","text":"Manager context"},{"t":2.6,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":1.2,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.4,"type":"type","text":"Manager context"},{"t":2.6,"type":"key","name":"Enter"}]"#;
     let r = run_client("manager-context", Some(script), "3.0");
     assert!(r.log.iter().any(|l| l == "GET /api/manager/context"), "{:?}", r.log);
     assert_eq!(r.el("manager-context-text").and_then(|e| e["text"].as_str()), Some("EPISODE 1\nrecap: the hidden context"));
@@ -183,19 +183,19 @@ fn confirming_the_speech_model_download_posts_to_core() {
 
 #[test]
 fn the_voice_download_and_remove_commands_confirm_and_call_core() {
-    let download = r#"[{"t":1.2,"type":"key","name":"p","cmd":true},{"t":1.4,"type":"type","text":"Download speech-to-text model"},{"t":2.6,"type":"key","name":"Enter"},{"t":4.0,"type":"key","name":"Enter"}]"#;
+    let download = r#"[{"t":1.2,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.4,"type":"type","text":"Download speech-to-text model"},{"t":2.6,"type":"key","name":"Enter"},{"t":4.0,"type":"key","name":"Enter"}]"#;
     let r = run_client("voice-download", Some(download), "4.8");
     assert!(r.log.iter().any(|l| l == "POST /api/voice/stt/download {}"), "log={:?} texts={:?}", r.log, r.texts());
     assert!(r.texts().iter().any(|t| t.contains("Hugging Face")), "{:?}", r.texts());
 
-    let remove = r#"[{"t":1.2,"type":"key","name":"p","cmd":true},{"t":1.4,"type":"type","text":"Remove speech-to-text model"},{"t":2.6,"type":"key","name":"Enter"},{"t":4.0,"type":"key","name":"Enter"}]"#;
+    let remove = r#"[{"t":1.2,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.4,"type":"type","text":"Remove speech-to-text model"},{"t":2.6,"type":"key","name":"Enter"},{"t":4.0,"type":"key","name":"Enter"}]"#;
     let r = run_client("voice-remove", Some(remove), "4.8");
     assert!(r.log.iter().any(|l| l == "DELETE /api/voice/stt"), "{:?}", r.log);
 }
 
 #[test]
 fn sign_in_opens_the_providers_settings_page() {
-    let script = r#"[{"t":1.2,"type":"key","name":"p","cmd":true},{"t":1.4,"type":"type","text":"Sign in to a provider"},{"t":2.6,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":1.2,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.4,"type":"type","text":"Sign in to a provider"},{"t":2.6,"type":"key","name":"Enter"}]"#;
     let r = run_client("sign-in", Some(script), "3.6");
     assert!(r.texts().contains(&"Model catalog") && r.texts().contains(&"models.dev"), "{:?}", r.texts());
     assert!(r.texts().contains(&"Copilot"), "{:?}", r.texts());
@@ -203,7 +203,7 @@ fn sign_in_opens_the_providers_settings_page() {
 
 #[test]
 fn voice_download_body_is_empty_json() {
-    let script = r#"[{"t":1.2,"type":"key","name":"p","cmd":true},{"t":1.4,"type":"type","text":"Download text-to-speech model"},{"t":2.6,"type":"key","name":"Enter"},{"t":4.0,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":1.2,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.4,"type":"type","text":"Download text-to-speech model"},{"t":2.6,"type":"key","name":"Enter"},{"t":4.0,"type":"key","name":"Enter"}]"#;
     let r = run_client("voice-tts", Some(script), "4.8");
     assert_eq!(r.body_after("POST /api/voice/tts/download "), Some("{}"));
 }

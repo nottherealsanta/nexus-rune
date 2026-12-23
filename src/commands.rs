@@ -175,7 +175,7 @@ fn term(s: &State, t: &str) -> bool {
             || crate::alerts::banners(s).iter().any(|b| b.dismissible),
         "dialog.open" => s.confirm.is_some() || s.alerts.detail.is_some() || s.retry_detail.is_some(),
         "view.settings" => s.centre == Centre::Settings,
-        "overlay.open" => s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.learn.is_some() || s.btw.is_some() || s.automations.open || s.scheduled.open,
+        "overlay.open" => s.palette.is_some() || s.quick_open.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.inspector.is_some() || s.resources.open || s.image_edit.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.learn.is_some() || s.btw.is_some() || s.automations.open || s.scheduled.open,
         "project.current" | "project.passive" | "project.inactive" => !s.general && s.project.as_ref().and_then(|p| m.projects.get(p))
             .is_some_and(|p| p.status == t.trim_start_matches("project.")),
         "layout.tab_active" => s.layout.focused().active.is_some(),
@@ -249,7 +249,7 @@ fn when_ok(when: &[String], mut term: impl FnMut(&str) -> bool) -> bool {
 }
 
 const IMPLEMENTED: &[&str] = &[
-    "palette.open", "app.settings", "app.theme", "app.help_keys", "app.reconnect", "app.reload_window",
+    "palette.open", "files.quick_open", "app.settings", "app.theme", "app.help_keys", "app.reconnect", "app.reload_window",
     "view.zoom_in", "view.zoom_out", "view.zoom_reset",
     "app.sign_in", "app.sign_out",
     "sidebar.left.toggle", "sidebar.step_back", "sidebar.tab.sessions", "sidebar.tab.files", "sidebar.tab.git", "composer.focus",
@@ -340,6 +340,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
     }
     match id {
         "palette.open" => open_palette(s, tx),
+        "files.quick_open" => crate::quick_open::open(s, tx),
         "app.settings" | "app.theme" => app::toggle_settings(s, None),
         "app.sign_in" | "app.sign_out" => {
             s.settings_search = TextEdit::new("");
@@ -679,6 +680,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             if s.btw.is_some() { crate::btw::close(s); }
             else if s.automations.open { crate::automations::close(s); }
             else if s.scheduled.open { crate::scheduled::close(s); }
+            else if s.quick_open.is_some() { crate::quick_open::close(s, tx); }
             else { s.palette = None; s.switcher = None; crate::pickers::dismiss(s, tx); }
         }
         "turn.unfold_all" => { s.folded.clear(); s.ui_version += 1; }
@@ -1053,7 +1055,15 @@ pub struct Palette {
 }
 
 pub fn open_palette(s: &mut State, tx: &mut Tx) {
-    s.palette = Some(Palette { query: TextEdit::new(""), idx: 0 });
+    open_palette_with(s, tx, "");
+}
+
+/// Open the command palette with an optional prefilled query (Quick Open's `>` hand-over).
+pub fn open_palette_with(s: &mut State, tx: &mut Tx, query: &str) {
+    let mut edit = TextEdit::new(query);
+    edit.anchor = edit.text.len();
+    edit.focus = edit.text.len();
+    s.palette = Some(Palette { query: edit, idx: 0 });
     tx.instant();
     tx.focus("palette-input", false);
 }
@@ -1557,8 +1567,7 @@ mod tests {
         let catalogue = palette_catalogue("");
         // +3: the Rune-only compare commands (diff.compare_with/head/ref).
         let editor_commands = 25 + 3 + usize::from(cfg!(target_os = "macos"));
-        // 252 includes tools.copy_ripgrep, which both clients list.
-        assert_eq!(catalogue.len(), 252 + editor_commands);
+        assert_eq!(catalogue.len(), 253 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));
         assert!(catalogue.iter().any(|(c, _, _)| c.id == "session.new"), "commands without a palette placement are listed too");
@@ -1566,10 +1575,10 @@ mod tests {
         let mut s = fork_state();
         s.palette = Some(Palette { query: TextEdit::new(""), idx: 0 });
         let rows = palette_rows(&s);
-        // 235 = the manifest catalogue this client can run (including the
+        // 236 = the manifest catalogue this client can run (including the
         // timeline's session.handoff_remove; session.handoff_stop is the Esc
-        // rule). Rune-only: app.start_daemon, copy.tool_input, file.open_editor.
-        assert_eq!(rows.len(), 235 + editor_commands);
+        // rule). Rune-only: app.start_daemon, copy.tool_input, file.open_editor, files.quick_open.
+        assert_eq!(rows.len(), 236 + editor_commands);
         assert_eq!(rows.first().map(|(c, _)| palette_group(&c.category)), Some("Session".to_owned()));
         assert!(rows.iter().any(|(c, _)| c.id == "session.new"));
         let ranks: Vec<usize> = rows.iter().map(|(c, _)| palette_group_rank(&c.category)).collect();
