@@ -4,14 +4,14 @@
 
 use std::collections::HashMap;
 
-use rune::{El, col, text};
-use rune_kit::Kit;
+use rune::{Color, El, ScrollSpec, col, el, row, text};
+use rune_kit::{Kit, Spinner};
 use serde_json::Value;
 
 use crate::app::State;
 use crate::net;
 use crate::theme::Tokens;
-use crate::ui::BASE;
+use crate::ui::{BASE, META};
 
 const PAGE: usize = 100;
 const MAX_LIMIT: usize = 500;
@@ -171,8 +171,86 @@ pub fn title(tab: &HistoryTab) -> String {
     }
 }
 
-pub fn view(_s: &State, tab: &HistoryTab, _k: &Kit, t: &Tokens) -> El {
-    col().grow(1.0).min_h(0.0).w_full().child(text(title(tab)).font(BASE).color(t.muted))
+const ROW_H: f32 = 28.0;
+const LANE_W: f32 = 14.0;
+/// Lanes past this are not drawn, so a very wide graph cannot push the subject out of view.
+const LANES_SHOWN: usize = 8;
+
+fn notice(message: String, color: Color) -> El {
+    col().w_full().padding(16.0).child(text(message).font(BASE).color(color).wrap())
+}
+
+fn retry(tab: &HistoryTab, message: &str, t: &Tokens) -> El {
+    let tab = tab.clone();
+    row().w_full().px(16.0).py(8.0).gap(8.0).center_y()
+        .child(text(format!("Could not read the history: {message}")).font(BASE).color(t.error).wrap().shrink().min_w(0.0))
+        .child(el().key("history-retry").h(22.0).px(6.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Retry")
+            .child(text("Retry").font(META).color(t.secondary))
+            .on_press(move |s: &mut State| reload(s, &tab)))
+}
+
+fn graph(lane: &LaneRow, t: &Tokens) -> El {
+    let colors = [t.accent, t.success, t.error, t.secondary, t.muted];
+    let shown = lane.lanes.min(LANES_SHOWN);
+    let mid = ROW_H / 2.0;
+    let x = |l: usize| l as f32 * LANE_W + LANE_W / 2.0;
+    let line = |left: f32, top: f32, w: f32, h: f32, l: usize| el().w(w).h(h).absolute(left, top).fill(colors[l % colors.len()]);
+    let mut g = el().w(shown as f32 * LANE_W).h(ROW_H);
+    for &l in lane.above.iter().filter(|l| **l < shown) { g = g.child(line(x(l) - 1.0, 0.0, 2.0, mid, l)); }
+    for &l in lane.below.iter().filter(|l| **l < shown) { g = g.child(line(x(l) - 1.0, mid, 2.0, mid, l)); }
+    for &l in lane.forks.iter().chain(&lane.joins).filter(|l| **l < shown) {
+        let (a, b) = (x(l).min(x(lane.lane)), x(l).max(x(lane.lane)));
+        g = g.child(line(a - 1.0, mid - 1.0, b - a + 2.0, 2.0, l));
+    }
+    if lane.lane < shown { g = g.child(line(x(lane.lane) - 4.0, mid - 4.0, 8.0, 8.0, lane.lane).radius(4.0)); }
+    g
+}
+
+fn commit_row(s: &State, tab: &HistoryTab, i: usize, t: &Tokens) -> El {
+    let Some(h) = s.git_log.tabs.get(tab) else { return el().h(ROW_H) };
+    let Some(c) = h.commits.get(i) else { return el().h(ROW_H) };
+    let selected = h.selected.as_deref() == Some(c.sha.as_str());
+    let mut line = row().key(format!("history:{}", c.sha)).w_full().h(ROW_H).px(8.0).gap(8.0).center_y()
+        .fill(if selected { t.hover } else { Color::TRANSPARENT }).hover_fill(t.hover)
+        .role("button").label(c.subject.clone()).focusable(true);
+    if let Some(lane) = h.lanes.get(i) { line = line.child(graph(lane, t)); }
+    line = line.child(text(c.subject.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
+    for name in &c.refs {
+        line = line.child(el().h(18.0).px(5.0).max_w(160.0).center().radius(3.0).border(1.0, t.border)
+            .child(text(name.clone()).font(META).color(t.accent).truncate()));
+    }
+    let (tab, sha) = (tab.clone(), c.sha.clone());
+    line.child(text(c.author.clone()).font(META).color(t.secondary).truncate().max_w(140.0))
+        .child(el().w(56.0).child(text(crate::fmt::rel_time(c.time, crate::fmt::now())).font(META).color(t.muted)))
+        .on_press(move |s: &mut State| select(s, &tab, sha.clone()))
+}
+
+fn list(s: &State, tab: &HistoryTab, k: &Kit, t: &Tokens) -> El {
+    let area = col().grow(1.0).min_h(0.0).w_full();
+    let Some(h) = s.git_log.tabs.get(tab) else { return area };
+    if !h.loaded {
+        return match &h.error {
+            Some(e) => area.child(retry(tab, e, t)),
+            None => area.child(col().w_full().py(40.0).items_center().child(Spinner::new().size(16.0).build(k))),
+        };
+    }
+    let mut area = area;
+    if let Some(e) = &h.error { area = area.child(retry(tab, e, t)); }
+    if h.commits.is_empty() {
+        let message = if tab.path.is_some() { "No commits touch this file." } else { "No commits yet." };
+        return area.child(notice(message.to_owned(), t.muted));
+    }
+    let (key_tab, row_tab, more_tab, colors) = (tab.clone(), tab.clone(), tab.clone(), t.clone());
+    area.child(col().key(format!("history-scroll:{}", title(tab))).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+        .on_scroll_tail_gap(600.0, move |s: &mut State, far| if !far { load_more(s, &more_tab) })
+        .virtual_rows(h.commits.len(), ROW_H,
+            move |s: &State, i| s.git_log.tabs.get(&key_tab).and_then(|h| h.commits.get(i)).map(|c| c.sha.clone()).unwrap_or_default().into(),
+            move |s: &State, i| commit_row(s, &row_tab, i, &colors))
+        .virtual_rows_version(h.version))
+}
+
+pub fn view(s: &State, tab: &HistoryTab, k: &Kit, t: &Tokens) -> El {
+    col().grow(1.0).min_h(0.0).w_full().child(list(s, tab, k, t))
 }
 
 /// `git.changed`: reload the open History tabs of that checkout and forget the closed ones.
