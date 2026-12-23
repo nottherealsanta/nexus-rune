@@ -56,6 +56,7 @@ pub mod manager;
 pub mod manager_live;
 pub mod manager_ui;
 pub mod markdown_links;
+pub mod media_view;
 pub mod markdown_tables;
 pub mod metrics;
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]

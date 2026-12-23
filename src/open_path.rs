@@ -199,18 +199,14 @@ fn same_dir(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
-fn is_audio(path: &str) -> bool {
-    let ext = path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
-    matches!(ext.as_str(), "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "oga" | "opus" | "aiff" | "aif")
-}
-
-/// Media the client can render (images, videos, and audio). Step 03 extends the audio viewer here.
+/// Media the client can render in a tab: images and player-backed audio/video. PDFs stay on the
+/// info card (`media_view::is_pdf`).
 pub fn is_media(path: &str) -> bool {
-    crate::editor::is_image(path) || crate::editor::is_video(path) || is_audio(path)
+    crate::media_view::is_image(path) || crate::media_view::is_player(path)
 }
 
 fn is_info_needed(st: &Stat, path: &str) -> bool {
-    !is_media(path) && (!st.editable || st.too_large)
+    crate::media_view::is_pdf(path) || (!is_media(path) && (!st.editable || st.too_large))
 }
 
 fn info_reason(st: &Stat) -> String {

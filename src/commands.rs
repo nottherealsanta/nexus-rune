@@ -233,6 +233,9 @@ pub fn availability(s: &State, c: &Cmd) -> Result<(), String> {
         _ => {}
     }
     if !implemented(&c.id) { return Err("Not in the Rune client yet.".into()); }
+    if c.id == "tools.copy_ripgrep" {
+        if let Some(reason) = crate::settings::ripgrep_copy_reason(s) { return Err(reason); }
+    }
     if matches!(c.id.as_str(), "diff.compare_with" | "diff.compare_head" | "diff.compare_ref") && !crate::compare::has_target(s) {
         return Err(c.reason.clone().unwrap_or_else(|| "Open a file first.".into()));
     }
@@ -259,7 +262,7 @@ const IMPLEMENTED: &[&str] = &[
     "composer.newline", "composer.paste", "waiting.go_to",
     "session.speak", "session.speak_stop", "model.change", "model.effort", "model.effort_cycle", "agent.change", "agent.cycle",
     "sessions.archived_filter", "sessions.scope_toggle", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
-    "tools.configure", "skills.configure", "mcp.configure", "skills.learn",
+    "tools.configure", "tools.copy_ripgrep", "skills.configure", "mcp.configure", "skills.learn",
     "project.status.passive", "project.status.inactive", "project.move_up", "project.move_down", "search.start",
     "session.jump_latest", "copy.final_message", "copy.user_message", "copy.assistant_block", "copy.code_block",
     "copy.tool_input", "copy.tool_output", "copy.file_path", "overlay.close", "turn.prev", "turn.next", "turn.unfold_all", "turn.load_older",
@@ -583,6 +586,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "agent.change" => pickers::open(s, Kind::Agent, tx),
         "agent.cycle" => pickers::cycle_agent(s),
         "tools.configure" => crate::context_detail::open(s, crate::inventory::Kind::Tool, None),
+        "tools.copy_ripgrep" => crate::settings::copy_ripgrep_install(s, tx),
         "skills.configure" => crate::context_detail::open(s, crate::inventory::Kind::Skill, None),
         "mcp.configure" => crate::context_detail::open(s, crate::inventory::Kind::Mcp, None),
         "skills.learn" => crate::learn::command(s),
@@ -756,6 +760,7 @@ pub fn binding_for(context: &str, ev: &KeyEvent) -> Option<&'static Cmd> {
 /// Whole-UI zoom commands act before focus, overlays and fields, so they work everywhere (and the
 /// web bridge consumes the key instead of applying browser zoom).
 pub fn zoom_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::media_view::image_zoom_key(s, ev, tx) { return true; }
     let Some(c) = binding_for("global", ev).filter(|c| c.id.starts_with("view.zoom_")) else { return false };
     if !implemented(&c.id) { return false; }
     let id = c.id.clone();

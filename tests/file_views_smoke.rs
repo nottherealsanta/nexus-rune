@@ -18,9 +18,17 @@ const FILES: &str = r#"{"path":"","entries":[
     {"name":"binary.bin","kind":"file"},
     {"name":"big.txt","kind":"file"},
     {"name":"clip.mp4","kind":"file"},
-    {"name":"broken.mp4","kind":"file"}
+    {"name":"broken.mp4","kind":"file"},
+    {"name":"pic.png","kind":"file"},
+    {"name":"anim.gif","kind":"file"},
+    {"name":"sound.wav","kind":"file"},
+    {"name":"broken.ogg","kind":"file"},
+    {"name":"doc.pdf","kind":"file"}
 ]}"#;
 const CLIP: &[u8] = include_bytes!("../assets/fixtures/rgbw.mp4");
+const PIC: &[u8] = include_bytes!("../assets/fixtures/clipboard.png");
+const WAV: &[u8] = include_bytes!("../assets/fixtures/nexus_positive.wav");
+const ANIM_GIF_B64: &str = "R0lGODlheABQAIEAAP///yts/wAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAeABQAAAI/wADCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypzJs6bNmzhz6tzJs6fPn0CDCh1KtGhKAEiTJjVqUqnTp0xBPp0KNapGqlirWq2YtavSrRS9ikUKNuLYs2Udnl2bduHat20Rvp0b1+BcuHUH3qWbN8BevHX/8o0rGHDbwmwJI06cdjHjso7RHo4sVjHlrpYvY82seSrnzk4/g14qGnTe0VonoyYdeDWAvn5dw449ejZt07Zr2xbYeTfBy74LRg5uFzHxg4WPJ7yrnKHk5mqpQp9Ovbr169iza9/Ovbv37+DDiwkfT768+fM6AwIAIfkEARQAAgAsAAAAAHgAUACB////8qZaAAAAAAAACP8AAwgcSLCgwYMIEypcyLChw4cQI0qcSLGixYsYM2rcyLGjx48gQ4ocSbKkyZMoU6pcybKly5cwY8qcSbOmzZs4c+rcybOnz59AgwodSrRoSgFIkyY1alKp06dMQT6dCjWqRqpYq1qtmLWr0q0UvYpFCjbi2LNlHZ5dm3bh2rdtEb6dG9fgXLh1B96lmzfAXrx1//KNKxhw28JsCSNOnHYx47KO0R6OLFYx5a6WL2PNrHkq585OP4NeKhp03tFaJ6MmHXi1gL5+XcOOPXo2bdO2a9sW2Hk3wcu+C0YObhcx8YOFjye8q5yh5OZqqUKfTr269evYs2vfzr279+/gw4sJH0++vPnzOgMCADs=";
 const SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2b6cff"/><stop offset="1" stop-color="#f2a65a"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><circle cx="470" cy="120" r="64" fill="#ffffff" fill-opacity="0.35"/><rect x="48" y="250" width="320" height="18" rx="9" fill="#ffffff" fill-opacity="0.55"/></svg>"##;
 const GIT: &str = r#"{"worktree":"/tmp/nexus-rune-file-views","branch":"main","changes":[
     {"path":"src/ui/button.tsx","status":"M ","staged":true,"unstaged":false,"added":4,"removed":2},
@@ -116,6 +124,13 @@ fn body(path: &str, raw: &str, log: &Log) -> Response {
             Response::ok("video/mp4", CLIP.to_vec())
         }
         "/api/project/p1/file/raw" if query.contains("broken.mp4") => Response::ok("video/mp4", b"not a movie".to_vec()),
+        "/api/project/p1/file/raw" if query.contains("pic.png") => Response::ok("image/png", PIC.to_vec()),
+        "/api/project/p1/file/raw" if query.contains("anim.gif") => {
+            use base64::Engine;
+            Response::ok("image/gif", base64::engine::general_purpose::STANDARD.decode(ANIM_GIF_B64).unwrap())
+        }
+        "/api/project/p1/file/raw" if query.contains("sound.wav") => Response::ok("audio/wav", WAV.to_vec()),
+        "/api/project/p1/file/raw" if query.contains("broken.ogg") => Response::ok("audio/ogg", b"not ogg".to_vec()),
         "/api/project/p1/file" if query.contains("short.txt") => json(&text_file("fn main() {\n    println!(\"hi\");\n}\n")),
         "/api/project/p1/file" if query.contains("long.txt") => json(&long_file()),
         "/api/project/p1/file" if query.contains("edit.txt") && method == "PUT" => json(r#"{"path":"edit.txt","requested":"edit.txt","revision":"rev2","bytes":1}"#),
@@ -136,6 +151,12 @@ fn body(path: &str, raw: &str, log: &Log) -> Response {
             r#"{{"error":"file is binary","code":"not_text","mime":"video/mp4","size":{},"reason":"binary"}}"#, CLIP.len())),
         "/api/project/p1/file" if query.contains("broken.mp4") => Response::status(415,
             r#"{"error":"file is binary","code":"not_text","mime":"video/mp4","size":11,"reason":"binary"}"#),
+        "/api/project/p1/file" if query.contains("sound.wav") => Response::status(415, &format!(
+            r#"{{"error":"file is binary","code":"not_text","mime":"audio/wav","size":{},"reason":"binary"}}"#, WAV.len())),
+        "/api/project/p1/file" if query.contains("broken.ogg") => Response::status(415,
+            r#"{"error":"file is binary","code":"not_text","mime":"audio/ogg","size":7,"reason":"binary"}"#),
+        "/api/project/p1/file" if query.contains("doc.pdf") => Response::status(415,
+            r#"{"error":"file is binary","code":"not_text","mime":"application/pdf","size":1234,"reason":"binary"}"#),
         _ => Response::status(404, ""),
     }
 }
@@ -190,6 +211,16 @@ fn answer(mut stream: TcpStream, log: Log) {
 }
 
 fn run(name: &str, script: &str, at: &str) -> (Vec<serde_json::Value>, Vec<String>) {
+    let (tree, reqs) = run_tree(name, script, at, "light");
+    (tree["elements"].as_array().unwrap().clone(), reqs)
+}
+
+fn run_themed(name: &str, script: &str, at: &str, theme: &str) -> (Vec<serde_json::Value>, Vec<String>) {
+    let (tree, reqs) = run_tree(name, script, at, theme);
+    (tree["elements"].as_array().unwrap().clone(), reqs)
+}
+
+fn run_tree(name: &str, script: &str, at: &str, theme: &str) -> (serde_json::Value, Vec<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a fake Core");
     let url = format!("http://{}", listener.local_addr().unwrap());
     let log: Log = Arc::default();
@@ -201,7 +232,7 @@ fn run(name: &str, script: &str, at: &str) -> (Vec<serde_json::Value>, Vec<Strin
     let (tree, snap, script_file) = (dir.join("tree.json"), dir.join("shot.png"), dir.join("script.json"));
     std::fs::write(&script_file, script).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
-        .args(["--realtime", "--at", at, "--size", "1440x900", "--theme", "light", "--snap"]).arg(&snap)
+        .args(["--realtime", "--at", at, "--size", "1440x900", "--theme", theme, "--snap"]).arg(&snap)
         .arg("--tree").arg(&tree).arg("--script").arg(&script_file)
         .env("NEXUS_URL", &url).env("NEXUS_TOKEN", "test-token").env("NEXUS_RUNE_SESSION", "s1").env("NEXUS10_HOME", &dir)
         .output().expect("run the Rune binary");
@@ -212,10 +243,13 @@ fn run(name: &str, script: &str, at: &str) -> (Vec<serde_json::Value>, Vec<Strin
     }
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&tree).expect("tree was written")).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    (value["elements"].as_array().unwrap().clone(), log.lock().unwrap().clone())
+    (value, log.lock().unwrap().clone())
 }
 
 fn has(els: &[serde_json::Value], key: &str) -> bool { els.iter().any(|e| e.get("key").and_then(|k| k.as_str()) == Some(key)) }
+fn text_key<'a>(els: &'a [serde_json::Value], key: &str) -> Option<&'a str> {
+    els.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key)).and_then(|e| e.get("text").and_then(|t| t.as_str()))
+}
 fn texts(els: &[serde_json::Value]) -> Vec<&str> { els.iter().filter_map(|e| e.get("text").and_then(|t| t.as_str())).collect() }
 
 #[test]
@@ -282,6 +316,94 @@ fn space_toggles_the_video_when_the_file_tab_has_no_focused_control() {
     let (els, _) = run("video-space", script, "5.5");
     let t = texts(&els);
     assert!(t.contains(&"Pause"), "Space starts playback: {t:?}");
+}
+
+#[test]
+fn an_audio_file_opens_the_audio_player_without_a_video_surface() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"sound.wav"}]"#;
+    let (els, reqs) = run("audio", script, "6.0");
+    assert!(reqs.iter().any(|r| r.starts_with("/api/project/p1/file/raw?path=sound.wav")), "{reqs:?}");
+    let t = texts(&els);
+    assert!(has(&els, "audio-play"), "audio-play: {t:?}");
+    assert!(has(&els, "audio-mute"), "audio-mute: {t:?}");
+    assert!(els.iter().any(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("audio-seek:"))), "the seek bar");
+    assert!(!has(&els, "video-surface"), "audio has no video surface");
+    assert!(t.contains(&"Play"), "no autoplay on open: {t:?}");
+}
+
+#[test]
+fn pdf_shows_the_info_card_and_unsupported_audio_falls_back_to_it() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"doc.pdf"}]"#;
+    let (els, _) = run("pdf", script, "3.2");
+    let t = texts(&els);
+    assert!(has(&els, "file-info") && has(&els, "open-default-app"), "{t:?}");
+    assert!(t.contains(&"application/pdf"), "{t:?}");
+
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"broken.ogg"}]"#;
+    let (els, _) = run("ogg", script, "7.0");
+    let t = texts(&els);
+    assert!(has(&els, "file-info") && has(&els, "open-default-app"), "{t:?}");
+    assert!(!has(&els, "audio-view"), "a failed audio player falls back to the info card");
+}
+
+#[test]
+fn image_tabs_win_zoom_keys_and_toggle_fit_and_100_percent() {
+    // Two ⌘= presses on a small fit image zoom it to 200% while the whole UI stays at 100%.
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"pic.png"},
+        {"t":3.5,"type":"key","name":"=","cmd":true},{"t":3.9,"type":"key","name":"=","cmd":true}]"#;
+    let baseline = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"pic.png"}]"#;
+    let (base_tree, _) = run_tree("image-zoom-base", baseline, "4.0", "light");
+    let base_scale = base_tree["scale"].as_f64().unwrap();
+    let (tree, _) = run_tree("image-zoom-keys", script, "4.8", "light");
+    let els = tree["elements"].as_array().unwrap();
+    let t = texts(els);
+    assert!(t.contains(&"200%"), "image zoomed to 200%: {t:?}");
+    assert_eq!(tree["scale"].as_f64(), Some(base_scale), "whole-UI zoom stays put while an image tab is focused");
+
+    // The same chord on a text tab still zooms the whole UI (manifest key).
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"short.txt"},{"t":3.2,"type":"key","name":"=","cmd":true}]"#;
+    let (tree, _) = run_tree("text-zoom-key", script, "4.2", "light");
+    let els = tree["elements"].as_array().unwrap();
+    assert!(texts(els).iter().any(|s| s.contains("println!")), "text tab stays open");
+    assert!((tree["scale"].as_f64().unwrap() - base_scale * 1.1).abs() < 1e-4, "the text tab keeps whole-UI zoom: {} vs {}", tree["scale"], base_scale);
+
+    // Fit returns a zoomed image to the fit view; 100% returns it to actual size.
+    let zoomed = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"pic.png"},
+        {"t":3.2,"type":"key","name":"=","cmd":true},{"t":3.5,"type":"key","name":"=","cmd":true}]"#;
+    let (els, _) = run("image-fit", &format!("{}", zoomed.replacen(']', r#",{"t":4.2,"type":"tap","key":"image-fit"}]"#, 1)), "4.8");
+    assert_eq!(text_key(&els, "image-zoom"), Some("100%"), "Fit button returns to fit: {:?}", texts(&els));
+    let actual_script = zoomed.replacen(']', r#",{"t":4.2,"type":"tap","key":"image-actual"}]"#, 1);
+    let (els, _) = run("image-actual", &actual_script, "4.8");
+    assert_eq!(text_key(&els, "image-zoom"), Some("100%"), "100% button sets actual size: {:?}", texts(&els));
+    assert!(has(&els, "image-fit") && has(&els, "image-actual"), "{:?}", texts(&els));
+}
+
+#[test]
+fn the_video_loop_toggle_turns_looping_on() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"clip.mp4"},{"t":3.4,"type":"tap","key":"video-loop"}]"#;
+    let (els, _) = run("video-loop", script, "4.4");
+    let button = els.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("video-loop")).expect("loop button");
+    assert_eq!(button.get("label").and_then(|v| v.as_str()), Some("Loop on"), "{button}");
+}
+
+#[test]
+fn media_screenshots_cover_dark_and_light() {
+    let Ok(dir) = std::env::var("NEXUS_RUNE_SNAP_DIR") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let cases: [(&str, &str, &str); 5] = [
+        ("png-zoomed", r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"pic.png"},{"t":3.5,"type":"key","name":"=","cmd":true},{"t":3.9,"type":"key","name":"=","cmd":true}]"#, "4.8"),
+        ("gif", r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"anim.gif"}]"#, "3.4"),
+        ("svg", r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"hero.svg"}]"#, "7.5"),
+        ("video", r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"clip.mp4"},{"t":3.4,"type":"tap","key":"video-play"}]"#, "4.2"),
+        ("audio", r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"sound.wav"}]"#, "4.0"),
+    ];
+    let _ = &dir;
+    for theme in ["dark", "light"] {
+        for (name, script, at) in cases {
+            let _ = run_themed(&format!("media-{name}-{theme}"), script, at, theme);
+        }
+    }
 }
 
 #[test]
