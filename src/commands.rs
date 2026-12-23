@@ -1699,7 +1699,8 @@ mod tests {
         assert!(binding_for("timeline", &KeyEvent { key: Key::Up, mods: Mods { alt: true, ..Mods::default() } }).is_none(),
             "alt+up is no longer previous turn");
         assert_eq!(binding_for("timeline", &KeyEvent { key: Key::Down, mods: Mods { cmd: true, ..Mods::default() } }).map(|c| c.id.as_str()), Some("session.jump_latest"));
-        assert_eq!(binding_for("sidebar.sessions", &chord('f', Mods { cmd: true, shift: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("session.search"));
+        assert!(binding_for("sidebar.sessions", &chord('f', Mods { cmd: true, shift: true, ..Mods::default() })).is_none());
+        assert_eq!(binding_for("global", &chord('f', Mods { cmd: true, shift: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("editor.find_in_files"));
         assert_eq!(binding_for("sidebar.projects", &KeyEvent { key: Key::Up, mods: Mods { alt: true, ..Mods::default() } }).map(|c| c.id.as_str()), Some("project.move_up"));
         assert_eq!(binding_for("composer", &chord('d', Mods { cmd: true, shift: true, ..Mods::default() })).map(|c| c.id.as_str()), Some("voice.dictate"));
         assert_eq!(binding_for("tool", &plain(Key::Text("i".into()))).map(|c| c.id.as_str()), Some("tool.open_inspector"));

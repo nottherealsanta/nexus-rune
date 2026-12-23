@@ -904,9 +904,6 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                     if !on { s.focused_session_row = None; }
                 })
                 .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
-                    if crate::commands::chord_matches("cmd+shift+f", ev) {
-                        return crate::commands::dispatch_key(s, ev, tx);
-                    }
                     if !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift {
                         match ev.key {
                             rune::Key::Right | rune::Key::Escape => { tx.focus("composer", true); return true; }

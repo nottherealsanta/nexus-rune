@@ -143,15 +143,18 @@ line navigation use Markdown source so matches include markup.
 **⌘⇧F** opens **Search** in the left sidebar: a content search over the Files root (the project
 checkout or the selected session worktree) through Core's `GET /api/project/{id}/files/grep`. A
 selection in the editor seeds the query. Toggle **Aa** (match case), **W** (whole word) and the
-regular-expression button; **filters** reveals optional include and exclude globs. Results are grouped by
-file with a count badge and collapsible headers, each row shows the trimmed line with the match
-highlighted, and clicking a row or pressing Enter with the arrow keys opens the file tab at that
-line and column while keeping the panel open. Esc returns focus to the editor. Queries debounce
+regular-expression button; **Filters** reveals optional include and exclude globs. Results are grouped by
+file with a match-count badge and collapsible headers; each line is one row whose text trims leading
+whitespace and windows around its first match (with a leading ellipsis when cut), highlighting every
+match on the line, and clicking a row or pressing Enter with the arrow keys opens the file tab at
+that line and the first match's column while keeping the panel open. Esc returns focus to the editor. Queries debounce
 200 ms and stale replies are dropped; the query and results survive switching sidebar tabs. The
 panel shows empty, searching, no-results, invalid-regex and truncated-limit states. Core skips
 ignored, hidden, binary, symlinked and over-1 MiB files, returns at most 2,000 matches (200 per
-file) in 10 seconds, and uses `rg` when available with an identical Python fallback. The TUI and
-phone have no Search sidebar.
+file, every match in a line counted separately) in 10 seconds, and uses `rg` when available with
+an identical Python fallback. Rune now uses **⌘⇧F** only for Find in Files; Search sessions
+(`session.search`) keeps its TUI `ctrl+f` key and in Rune stays in the palette, the Sessions
+search button (**⌘K**) and `/search`. The TUI and phone have no Search sidebar.
 
 Markdown opens in **Rich** by default. Hover over the toolbar icons for their names. **Source** edits the whole file. **Live** renders the document;
 click a block to edit its Markdown while surrounding blocks stay rendered. **Rich** lets you type directly

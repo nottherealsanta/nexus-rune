@@ -15,6 +15,9 @@ use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META, MONO};
 
 pub const LIMIT: usize = 200;
+pub const ROW_BEFORE: usize = 6;
+pub const ROW_WINDOW: usize = 160;
+pub const ROW_FULL: usize = 22;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Match {
@@ -29,6 +32,18 @@ pub struct Match {
 pub struct FileHits {
     pub path: String,
     pub matches: Vec<Match>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineGroup {
+    pub line: usize,
+    pub matches: Vec<Match>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayLine {
+    pub text: String,
+    pub spans: Vec<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,14 +98,26 @@ pub enum RowRef {
     Match(usize, usize),
 }
 
-/// The visible rows: every file header and its matches unless the file is collapsed. A selected
-/// match is kept by `(file, match)` index, so collapsing a group never changes which match Enter opens.
+/// Consecutive match entries on the same line become one row carrying every match on that line.
+pub fn line_groups(file: &FileHits) -> Vec<LineGroup> {
+    let mut groups: Vec<LineGroup> = Vec::new();
+    for m in &file.matches {
+        match groups.last_mut() {
+            Some(group) if group.line == m.line => group.matches.push(m.clone()),
+            _ => groups.push(LineGroup { line: m.line, matches: vec![m.clone()] }),
+        }
+    }
+    groups
+}
+
+/// The visible rows: every file header and its lines unless the file is collapsed. A selected
+/// row is kept by `(file, line-group)` index, so collapsing a group never changes which row Enter opens.
 pub fn visible_rows(response: &Response, collapsed: &HashSet<String>) -> Vec<RowRef> {
     let mut rows = Vec::new();
     for (fi, file) in response.files.iter().enumerate() {
         rows.push(RowRef::File(fi));
         if !collapsed.contains(&file.path) {
-            for mi in 0..file.matches.len() {
+            for mi in 0..line_groups(file).len() {
                 rows.push(RowRef::Match(fi, mi));
             }
         }
@@ -98,7 +125,7 @@ pub fn visible_rows(response: &Response, collapsed: &HashSet<String>) -> Vec<Row
     rows
 }
 
-/// Match rows only, in reading order: the navigation list for Up/Down/Enter.
+/// Match line rows only, in reading order: the navigation list for Up/Down/Enter.
 pub fn match_rows(response: &Response, collapsed: &HashSet<String>) -> Vec<(usize, usize)> {
     visible_rows(response, collapsed).into_iter().filter_map(|row| match row {
         RowRef::Match(fi, mi) => Some((fi, mi)),
@@ -138,17 +165,54 @@ pub fn parse_response(value: &Value) -> Response {
     }
 }
 
-/// Byte range of the highlighted match inside a clipped line, if the match lies inside it.
-pub fn highlight_range(m: &Match) -> Option<(usize, usize)> {
-    let start_char = m.column.checked_sub(1)?.saturating_sub(m.text_offset);
-    let end_char = start_char + m.length;
-    let chars: Vec<(usize, char)> = m.text.char_indices().collect();
-    if start_char >= chars.len() {
-        return None;
+/// The row text and highlighted byte ranges: leading whitespace is trimmed and the text is
+/// windowed around the first match, with a leading ellipsis when the left side was cut, so the
+/// first match is always visible even in a narrow sidebar. Every match on the line is highlighted.
+pub fn display_line(group: &LineGroup) -> DisplayLine {
+    let Some(first) = group.matches.first() else {
+        return DisplayLine { text: String::new(), spans: Vec::new() };
+    };
+    let chars: Vec<char> = first.text.chars().collect();
+    let base = first.text_offset;
+    let rel_first = first.column.saturating_sub(1).saturating_sub(base).min(chars.len());
+    let leading = if base == 0 {
+        chars.iter().take_while(|c| c.is_whitespace()).count().min(rel_first)
+    } else {
+        0
+    };
+    let full = chars.len().saturating_sub(leading);
+    let start = if full > ROW_FULL && rel_first > leading + ROW_BEFORE { rel_first - ROW_BEFORE } else { leading };
+    let end = (start + ROW_WINDOW).min(chars.len());
+    let cut = base > 0 || start > leading;
+    let prefix = if cut { "… " } else { "" };
+    let prefix_chars = prefix.chars().count();
+    let mut text = prefix.to_owned();
+    text.extend(chars[start..end].iter());
+    let display_chars: Vec<char> = text.chars().collect();
+    let byte_at = |char_index: usize| -> usize {
+        display_chars.iter().take(char_index.min(display_chars.len())).map(|c| c.len_utf8()).sum()
+    };
+    let window_lo = base + start;
+    let window_hi = base + end;
+    let mut spans = Vec::new();
+    for m in &group.matches {
+        if m.length == 0 {
+            continue;
+        }
+        let m_start = m.column.saturating_sub(1);
+        let m_end = m_start.saturating_add(m.length);
+        let lo = m_start.max(window_lo);
+        let hi = m_end.min(window_hi);
+        if hi <= lo {
+            continue;
+        }
+        let a = byte_at((lo - window_lo) + prefix_chars);
+        let b = byte_at((hi - window_lo) + prefix_chars);
+        if a < b {
+            spans.push((a, b));
+        }
     }
-    let start = chars[start_char].0;
-    let end = chars.get(end_char).map_or(m.text.len(), |(i, _)| *i);
-    (start < end).then_some((start, end))
+    DisplayLine { text, spans }
 }
 
 /// The query from an active editor selection: the first non-empty selected line, trimmed, at most 256 chars.
@@ -246,8 +310,8 @@ fn move_selection(s: &mut State, down: bool, tx: &mut Tx) {
     s.find.selected = next;
     let (fi, mi) = rows[next];
     let path = response.files[fi].path.clone();
-    let m = &response.files[fi].matches[mi];
-    tx.scroll_into_view_in("find-files-list", format!("find-match:{path}:{}:{}", m.line, m.column));
+    let line = line_groups(&response.files[fi]).get(mi).map_or(1, |group| group.line);
+    tx.scroll_into_view_in("find-files-list", format!("find-match:{path}:{line}"));
     s.model.bump();
 }
 
@@ -255,7 +319,8 @@ pub fn activate_selected(s: &mut State, tx: &mut Tx) {
     let Some((fi, mi)) = selected_row(&s.find) else { return };
     let Some(file) = s.find.response.as_ref().and_then(|r| r.files.get(fi)) else { return };
     let path = file.path.clone();
-    let Some(m) = file.matches.get(mi) else { return };
+    let groups = line_groups(file);
+    let Some(m) = groups.get(mi).and_then(|group| group.matches.first()) else { return };
     open_match(s, tx, &path, m.line, m.column);
 }
 
@@ -312,15 +377,18 @@ fn toggle_chip(key: &'static str, label: &str, glyph: &'static str, on: bool, t:
     b.child(text(glyph).font(META).color(if on { t.text } else { t.muted }))
 }
 
-fn result_row(path: &str, m: &Match, selected: bool, t: &Tokens) -> El {
-    let mut line = text(m.text.clone()).font(MONO).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0);
-    if let Some((a, b)) = highlight_range(m) {
-        line = line.spans(vec![Span::new(a, b).bg(t.accent.alpha(0.35), 2.0).color(t.text)]);
+fn result_row(path: &str, group: &LineGroup, selected: bool, t: &Tokens) -> El {
+    let display = display_line(group);
+    let mut line = text(display.text).font(MONO).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0);
+    if !display.spans.is_empty() {
+        line = line.spans(display.spans.into_iter()
+            .map(|(a, b)| Span::new(a, b).bg(t.accent.alpha(0.35), 2.0).color(t.text)).collect::<Vec<_>>());
     }
-    let (path_click, line_no, col_no) = (path.to_owned(), m.line, m.column);
-    let key = format!("find-match:{path}:{}:{}", m.line, m.column);
-    let r = row().key(key).w_full().min_h(24.0).pl(14.0).pr(6.0).gap(6.0).center_y().radius(3.0).role("button").label(format!("{}:{}", path, m.line))
-        .child(text(m.line.to_string()).font(META).color(t.faint).w(34.0).truncate())
+    let first_column = group.matches.first().map_or(1, |m| m.column);
+    let (path_click, line_no, col_no) = (path.to_owned(), group.line, first_column);
+    let key = format!("find-match:{path}:{}", group.line);
+    let r = row().key(key).w_full().min_h(24.0).pl(14.0).pr(6.0).gap(6.0).center_y().radius(3.0).role("button").label(format!("{}:{}", path, group.line))
+        .child(text(group.line.to_string()).font(META).color(t.faint).w(34.0).truncate())
         .child(line)
         .on_press(move |s: &mut State, tx: &mut Tx| open_match(s, tx, &path_click, line_no, col_no));
     if selected { r.fill(t.row_selected) } else { r.hover_fill(t.hover) }
@@ -341,9 +409,9 @@ pub fn pane(s: &State, k: &Kit, t: &Tokens) -> El {
         .child(toggle_chip("find-word", "Whole word", "W", f.word, t, |s| s.find.word = !s.find.word))
         .child(toggle_chip("find-regex", "Regular expression", ".*", f.regex, t, |s| s.find.regex = !s.find.regex))
         .child(el().grow(1.0))
-        .child(el().key("find-globs-toggle").h(24.0).px(6.0).center().radius(3.0).role("button").label("Include and exclude globs")
+            .child(el().key("find-globs-toggle").h(24.0).px(6.0).center().radius(3.0).role("button").label("Include and exclude globs")
             .hover_fill(t.hover).on_press(|s: &mut State, _: &mut Tx| { s.find.globs_open = !s.find.globs_open; s.model.bump(); })
-            .child(text(if f.globs_open { "filters ▾" } else { "filters ▸" }).font(META).color(if f.globs_open { t.text } else { t.muted })));
+            .child(text(if f.globs_open { "Filters ▾" } else { "Filters ▸" }).font(META).color(if f.globs_open { t.text } else { t.muted })));
     c = c.child(toggles);
     if f.globs_open {
         let globs = col().w_full().gap(4.0)
@@ -393,9 +461,9 @@ pub fn pane(s: &State, k: &Kit, t: &Tokens) -> El {
                     .on_press(move |s: &mut State| toggle_group(s, &p));
                 c = c.child(group);
                 if closed { continue; }
-                for (mi, m) in file.matches.iter().enumerate() {
+                for (mi, line_group) in line_groups(file).iter().enumerate() {
                     let is_selected = selected == Some((fi, mi));
-                    c = c.child(result_row(&path, m, is_selected, t));
+                    c = c.child(result_row(&path, line_group, is_selected, t));
                 }
             }
         }
@@ -447,16 +515,68 @@ mod tests {
         assert_eq!(f.selected, 0);
     }
 
+    fn group(text: &str, offset: usize, hits: &[(usize, usize)]) -> LineGroup {
+        LineGroup {
+            line: 1,
+            matches: hits.iter().map(|&(column, length)| Match {
+                line: 1, column, length, text: text.to_owned(), text_offset: offset,
+            }).collect(),
+        }
+    }
+
     #[test]
-    fn highlight_range_uses_clipped_offset_and_unicode_columns() {
-        let m = Match { line: 1, column: 4, length: 6, text: "é😀 target end".into(), text_offset: 0 };
-        let (a, b) = highlight_range(&m).unwrap();
-        assert_eq!(&m.text[a..b], "target");
-        let clipped = Match { line: 1, column: 481, length: 6, text: "needle yy".into(), text_offset: 480 };
-        let (a, b) = highlight_range(&clipped).unwrap();
+    fn display_line_highlights_unicode_all_matches_and_clipped_offsets() {
+        let unicode = display_line(&group("é😀 target end", 0, &[(4, 6)]));
+        assert_eq!(unicode.text, "é😀 target end");
+        let (a, b) = unicode.spans[0];
+        assert_eq!(&unicode.text[a..b], "target");
+        let clipped = display_line(&group("needle yy", 480, &[(481, 6)]));
+        assert!(clipped.text.starts_with("… "), "{:?}", clipped.text);
+        let (a, b) = clipped.spans[0];
         assert_eq!(&clipped.text[a..b], "needle");
-        let outside = Match { line: 1, column: 500, length: 6, text: "xx needle yy".into(), text_offset: 0 };
-        assert_eq!(highlight_range(&outside), None);
+        let two = display_line(&group("xx needle and needle", 0, &[(4, 6), (15, 6)]));
+        assert_eq!(two.spans.len(), 2);
+        for (a, b) in two.spans {
+            assert_eq!(&two.text[a..b], "needle");
+        }
+    }
+
+    #[test]
+    fn row_text_trims_leading_space_and_windows_around_the_first_match() {
+        let trimmed = display_line(&group("        let config = Config::default();", 0, &[(13, 6)]));
+        assert_eq!(trimmed.text, "let config = Config::default();");
+        let (a, b) = trimmed.spans[0];
+        assert_eq!(&trimmed.text[a..b], "config");
+        let short = display_line(&group("struct Config {", 0, &[(8, 6)]));
+        assert_eq!(short.text, "struct Config {");
+        // The match starts past the right edge at 200 px in the full line; the window keeps it visible.
+        let long = format!("{}needle{}", "a".repeat(100), "b".repeat(100));
+        let windowed = display_line(&group(&long, 0, &[(101, 6)]));
+        assert!(windowed.text.starts_with("… "), "{:?}", windowed.text);
+        let (a, b) = windowed.spans[0];
+        assert_eq!(&windowed.text[a..b], "needle");
+        let before = windowed.text[..a].chars().count();
+        assert!(before <= ROW_BEFORE + 2, "highlight starts at char {before}: {:?}", windowed.text);
+        assert!(windowed.text.chars().count() <= ROW_WINDOW + 2);
+    }
+
+    #[test]
+    fn every_match_on_a_line_shares_one_row_and_counts_as_matches() {
+        let r = parse_response(&json!({
+            "query": "needle",
+            "files": [{"path": "a.txt", "matches": [
+                {"line": 1, "column": 4, "length": 6, "text": "xx needle and needle"},
+                {"line": 1, "column": 15, "length": 6, "text": "xx needle and needle"},
+                {"line": 2, "column": 1, "length": 6, "text": "needle"}
+            ]}],
+            "file_count": 1, "match_count": 3, "truncated": false, "engine": "rg"
+        }));
+        let groups = line_groups(&r.files[0]);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].matches.len(), 2);
+        assert_eq!(r.files[0].matches.len(), 3);
+        assert_eq!(r.match_count, 3);
+        assert_eq!(match_rows(&r, &HashSet::new()), vec![(0, 0), (0, 1)]);
     }
 
     #[test]
@@ -590,7 +710,7 @@ mod tests {
         rt.frame(0.1);
         let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
         for key in ["find-files-input", "find-summary", "find-file:src/a.rs", "find-file:src/b.rs",
-                    "find-match:src/a.rs:2:3", "find-match:src/b.rs:9:4"] {
+                    "find-match:src/a.rs:2", "find-match:src/b.rs:9"] {
             assert!(keys.iter().any(|k| k == key), "missing {key} in {keys:?}");
         }
         let summary: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).filter(|t| t.contains("results in")).collect();
