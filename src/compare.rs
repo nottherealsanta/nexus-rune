@@ -67,13 +67,24 @@ fn take_target(s: &mut State) -> Option<FileRef> {
 pub fn command(s: &mut State, id: &str, tx: &mut Tx) {
     let Some(right) = take_target(s) else { s.notice = Some("Open a file first.".into()); return };
     match id {
-        "diff.compare_with" => open_picker(s, tx, PickerKind::File, right),
+        "diff.compare_with" => crate::quick_open::open_compare(s, tx, right),
         "diff.compare_head" => start_ref(s, right, "HEAD"),
         "diff.compare_ref" => {
             if s.git.branches.is_empty() { crate::panes::load_git(s); }
             open_picker(s, tx, PickerKind::Ref, right);
         }
         _ => {}
+    }
+}
+
+/// A file chosen through Quick Open for Compare with…: a workspace file goes through the project
+/// route, a host path through `/api/fs/stat` and `/api/fs/file`.
+pub fn choose_quick(s: &mut State, tx: &mut Tx, right: FileRef, workspace: Option<String>, absolute: Option<String>) {
+    if let Some(path) = workspace {
+        start_file(s, right, path);
+        tx.instant();
+    } else if let Some(raw) = absolute {
+        choose_absolute(s, tx, right, raw);
     }
 }
 
@@ -336,7 +347,7 @@ fn choose_absolute(s: &mut State, tx: &mut Tx, right: FileRef, raw: String) {
             Ok(v) => {
                 let kind = v.get("kind").and_then(Value::as_str).unwrap_or("");
                 if kind != "file" {
-                    if let Some(p) = s.compare.picker.as_mut() { p.error = Some(format!("“{raw}” is {}", if kind.is_empty() { "not a regular file" } else { kind })); }
+                    picker_error(s, format!("“{raw}” is {}", if kind.is_empty() { "not a regular file" } else { kind }));
                     s.model.bump();
                     return;
                 }
@@ -352,20 +363,25 @@ fn choose_absolute(s: &mut State, tx: &mut Tx, right: FileRef, raw: String) {
                             s.model.bump();
                         }
                         Err(e) => {
-                            if let Some(p) = s.compare.picker.as_mut() { p.error = Some(short_error(&e)); }
+                            picker_error(s, short_error(&e));
                             s.model.bump();
                         }
                     }
                 });
             }
             Err(e) => {
-                if let Some(p) = s.compare.picker.as_mut() { p.error = Some(short_error(&e)); }
+                picker_error(s, short_error(&e));
                 s.model.bump();
             }
         }
         let _ = tx;
     });
     tx.instant();
+}
+
+fn picker_error(s: &mut State, message: String) {
+    if let Some(p) = s.compare.picker.as_mut() { p.error = Some(message); }
+    else { s.notice = Some(message); }
 }
 
 fn start_with_left(s: &mut State, right: FileRef, left_label: String, text: String) {

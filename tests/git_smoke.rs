@@ -169,7 +169,7 @@ fn selected_worktree_drives_status_diff_and_actions() {
 
 #[test]
 fn force_delete_warns_before_asking_the_live_confirmation() {
-    let script = r#"[{"t":2.0,"type":"key","name":"p","cmd":true},{"t":2.5,"type":"type","text":"Force delete branch"},{"t":3.4,"type":"key","name":"Enter"},{"t":4.6,"type":"type","text":"old"},{"t":5.2,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":2.0,"type":"key","name":"p","cmd":true,"shift":true},{"t":2.5,"type":"type","text":"Force delete branch"},{"t":3.4,"type":"key","name":"Enter"},{"t":4.6,"type":"type","text":"old"},{"t":5.2,"type":"key","name":"Enter"}]"#;
     let (els, reqs) = run("git-force-warning", script, "6");
     let t = texts(&els);
     assert!(t.iter().any(|x| x.contains("Force deleting old can permanently lose unmerged commits")), "{t:?}");
@@ -179,7 +179,7 @@ fn force_delete_warns_before_asking_the_live_confirmation() {
 
 #[test]
 fn force_delete_then_asks_the_live_confirmation_and_sends_force_confirmed() {
-    let script = r#"[{"t":2.0,"type":"key","name":"p","cmd":true},{"t":2.5,"type":"type","text":"Force delete branch"},{"t":3.4,"type":"key","name":"Enter"},{"t":4.6,"type":"type","text":"old"},{"t":5.2,"type":"key","name":"Enter"},{"t":6.2,"type":"tap","key":"ok"},{"t":7.6,"type":"tap","key":"ok"}]"#;
+    let script = r#"[{"t":2.0,"type":"key","name":"p","cmd":true,"shift":true},{"t":2.5,"type":"type","text":"Force delete branch"},{"t":3.4,"type":"key","name":"Enter"},{"t":4.6,"type":"type","text":"old"},{"t":5.2,"type":"key","name":"Enter"},{"t":6.2,"type":"tap","key":"ok"},{"t":7.6,"type":"tap","key":"ok"}]"#;
     let (_, reqs) = run("git-force-delete", script, "9");
     assert_eq!(reqs.iter().filter(|r| r.0.starts_with("GET /api/project/p1/git/live")).count(), 1);
     let post = reqs.iter().find(|r| r.0 == "POST /api/project/p1/git/action").expect("force delete sent");

@@ -2797,7 +2797,7 @@ fn resume_archived_failure_keeps_the_draft_without_sending() {
 
 #[test]
 fn resume_archived_explicit_unarchive_confirms_without_sending() {
-    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Unarchive session"},{"t":2.5,"type":"key","name":"Enter"},{"t":3.1,"type":"tap","key":"resume-ok"}]"#;
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.9,"type":"type","text":"Unarchive session"},{"t":2.5,"type":"key","name":"Enter"},{"t":3.1,"type":"tap","key":"resume-ok"}]"#;
     let r = run_resume("resume-archived-explicit", "s1", script, "4", resume_body);
     assert_eq!(resume_requests(&r), ["POST /api/session/s1/unarchive"], "{:?}", r.texts());
 }
@@ -3019,7 +3019,7 @@ fn worktree_details_show_the_path_branch_and_main_checkout() {
 
 #[test]
 fn waiting_go_to_opens_the_other_session_that_needs_an_answer() {
-    let script = r#"[{"t":1.5,"type":"key","name":"p","cmd":true},{"t":2.0,"type":"type","text":"Go to waiting session"},{"t":2.6,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":1.5,"type":"key","name":"p","cmd":true,"shift":true},{"t":2.0,"type":"type","text":"Go to waiting session"},{"t":2.6,"type":"key","name":"Enter"}]"#;
     let r = run_client("waiting-go-other", "1200x800", Some("s1"), Some(script), "4.5");
     assert!(r.log.iter().any(|l| l.starts_with("GET /api/session/s2/open")), "{:?}", r.log);
     assert!(r.texts().iter().any(|t| *t == "Other waiting session"), "{:?}", r.texts());
@@ -3804,7 +3804,7 @@ fn waiting_next_previous_and_submit_answers_follow_the_manifest() {
 
 #[test]
 fn enter_confirms_the_open_confirm_dialog() {
-    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Delete session"},{"t":2.5,"type":"key","name":"Enter"},{"t":3.1,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.9,"type":"type","text":"Delete session"},{"t":2.5,"type":"key","name":"Enter"},{"t":3.1,"type":"key","name":"Enter"}]"#;
     let r = run_client("keys-confirm-enter", "1200x800", Some("s1"), Some(script), "4.0");
     assert!(r.log.iter().any(|l| l.starts_with("DELETE /api/session/s1")), "Enter confirms the dialog: {:?}", r.log);
 }
@@ -4441,7 +4441,7 @@ fn find_scrolls_exactly_to_a_match_below_a_long_wrapped_line() {
 
 #[test]
 fn closing_a_file_with_unsaved_text_asks_first() {
-    let script = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"editor:README.md"}},{{"t":3.2,"type":"type","text":"Z"}},{{"t":3.8,"type":"key","name":"p","cmd":true}},{{"t":4.3,"type":"type","text":"Close tab"}},{{"t":4.9,"type":"key","name":"Enter"}}]"#);
+    let script = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"editor:README.md"}},{{"t":3.2,"type":"type","text":"Z"}},{{"t":3.8,"type":"key","name":"p","cmd":true,"shift":true}},{{"t":4.3,"type":"type","text":"Close tab"}},{{"t":4.9,"type":"key","name":"Enter"}}]"#);
     let r = run_client("edit-close", "1200x800", Some("s1"), Some(&script), "6.5");
     let t = r.texts();
     assert!(t.contains(&"Unsaved changes"), "{t:?}");
@@ -4502,7 +4502,7 @@ fn the_resources_command_opens_the_centred_dialog() {
 
 #[test]
 fn the_resources_command_lists_kernels_shells_and_browser_tabs_together() {
-    let script = r#"[{"t":1.5,"type":"key","name":"p","cmd":true},{"t":2.0,"type":"type","text":"Kernels, shells"},{"t":2.8,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":1.5,"type":"key","name":"p","cmd":true,"shift":true},{"t":2.0,"type":"type","text":"Kernels, shells"},{"t":2.8,"type":"key","name":"Enter"}]"#;
     let r = run_client("resource-all", "1200x800", Some("s1"), Some(script), "3.5");
     assert!(r.keyed("resources-list"), "the resources modal is not open");
     for key in ["resource-kernel-k1", "resource-job-j1", "resource-tab-tab1"] { assert!(r.keyed(key), "missing {key}"); }
@@ -4582,7 +4582,7 @@ fn the_browser_count_lists_the_viewed_trees_tabs() {
 
 #[test]
 fn the_activity_modal_marks_live_entries_and_sorts_them_above_idle_ones() {
-    let script = r#"[{"t":1.5,"type":"key","name":"p","cmd":true},{"t":2.0,"type":"type","text":"Kernels, shells"},{"t":2.8,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":1.5,"type":"key","name":"p","cmd":true,"shift":true},{"t":2.0,"type":"type","text":"Kernels, shells"},{"t":2.8,"type":"key","name":"Enter"}]"#;
     let r = run_client("resource-activity-all", "1200x800", Some("s1"), Some(script), "3.5");
     for key in ["resource-kernel-k1", "resource-kernel-k2", "resource-job-j1", "resource-job-j2", "resource-job-j3", "resource-tab-tab1", "resource-tab-tab2"] {
         assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
@@ -4612,7 +4612,7 @@ fn subagent_rows_name_the_working_agent_first() {
 
 #[test]
 fn the_activity_modal_snapshots_render_in_dark_and_light() {
-    let all = r#"[{"t":1.5,"type":"key","name":"p","cmd":true},{"t":2.0,"type":"type","text":"Kernels, shells"},{"t":2.8,"type":"key","name":"Enter"}]"#;
+    let all = r#"[{"t":1.5,"type":"key","name":"p","cmd":true,"shift":true},{"t":2.0,"type":"type","text":"Kernels, shells"},{"t":2.8,"type":"key","name":"Enter"}]"#;
     let subagents = r#"[{"t":2.0,"type":"tap","key":"location-subagents"}]"#;
     for (name, script) in [
         ("resource-activity-all-dark", all),
@@ -4654,7 +4654,7 @@ fn clicking_a_subagent_row_opens_its_session() {
 
 #[test]
 fn an_empty_resources_modal_has_an_empty_state_per_section() {
-    let script = r#"[{"t":1.5,"type":"key","name":"p","cmd":true},{"t":2.0,"type":"type","text":"Kernels, shells"},{"t":2.8,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":1.5,"type":"key","name":"p","cmd":true,"shift":true},{"t":2.0,"type":"type","text":"Kernels, shells"},{"t":2.8,"type":"key","name":"Enter"}]"#;
     let r = run_client("resource-empty-all", "1200x800", Some("s1"), Some(script), "3.5");
     let t = r.texts();
     for empty in ["No live kernels.", "No background shells.", "No browser tabs."] {
@@ -5279,7 +5279,7 @@ fn settings_about_opens_the_inspector() {
 
 #[test]
 fn inspector_views_search_and_older_pages_follow_the_manifest_keys() {
-    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Open inspector"},{"t":2.6,"type":"key","name":"Enter"},
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.9,"type":"type","text":"Open inspector"},{"t":2.6,"type":"key","name":"Enter"},
         {"t":3.2,"type":"key","name":"2"},{"t":3.8,"type":"key","name":"n"},{"t":4.4,"type":"key","name":"p"},
         {"t":5.0,"type":"key","name":"/"},{"t":5.4,"type":"type","text":"hello"},{"t":5.9,"type":"key","name":"Enter"}]"#;
     let r = run_client("inspect-views", "1440x900", Some("s1"), Some(script), "6.5");
@@ -5293,7 +5293,7 @@ fn inspector_views_search_and_older_pages_follow_the_manifest_keys() {
 
 #[test]
 fn inspector_timing_keys_come_from_the_manifest_bindings() {
-    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Open inspector"},{"t":2.6,"type":"key","name":"Enter"},
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.9,"type":"type","text":"Open inspector"},{"t":2.6,"type":"key","name":"Enter"},
         {"t":3.2,"type":"key","name":"="},{"t":3.8,"type":"key","name":"="}]"#;
     let r = run_client("inspect-keys", "1440x900", Some("s1"), Some(script), "4.8");
     assert!(r.texts().iter().any(|x| x.contains("4×")), "the manifest's = key did not zoom: {:?}", r.texts());
@@ -5302,7 +5302,7 @@ fn inspector_timing_keys_come_from_the_manifest_bindings() {
 
 #[test]
 fn inspector_selection_is_revealed_and_scroll_restored_after_switching_views() {
-    let mut steps = vec![serde_json::json!({"t":1.4,"type":"key","name":"p","cmd":true}),
+    let mut steps = vec![serde_json::json!({"t":1.4,"type":"key","name":"p","cmd":true,"shift":true}),
         serde_json::json!({"t":1.9,"type":"type","text":"Open inspector"}),
         serde_json::json!({"t":2.6,"type":"key","name":"Enter"})];
     for n in 0..22 { steps.push(serde_json::json!({"t":3.0+n as f64*0.08,"type":"key","name":"j"})); }
@@ -5323,7 +5323,7 @@ fn inspector_selection_is_revealed_and_scroll_restored_after_switching_views() {
 
 #[test]
 fn an_expanded_clipped_row_loads_its_full_record() {
-    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Open inspector"},{"t":2.6,"type":"key","name":"Enter"},
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.9,"type":"type","text":"Open inspector"},{"t":2.6,"type":"key","name":"Enter"},
         {"t":3.2,"type":"key","name":"2"},{"t":3.8,"type":"key","name":"Enter"},{"t":4.4,"type":"key","name":"e"}]"#;
     let r = run_client("inspect-full", "1440x900", Some("s1"), Some(script), "5.5");
     assert!(r.keyed("detail-m1"), "the row did not expand");
@@ -5423,7 +5423,7 @@ fn sidebar_rows_open_their_session_and_project_with_enter() {
 fn projects_overview_reaches_and_restores_a_hidden_project() {
     let before = run_client("overview-before", "1200x800", Some("s1"), None, "2.0");
     assert!(!before.keyed("p2"), "inactive project must not appear on the rail");
-    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Projects overview"},{"t":2.6,"type":"key","name":"Enter"},{"t":3.3,"type":"key","name":"ArrowDown"},{"t":3.7,"type":"key","name":"ArrowDown"},{"t":4.1,"type":"key","name":"r"}]"#;
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.9,"type":"type","text":"Projects overview"},{"t":2.6,"type":"key","name":"Enter"},{"t":3.3,"type":"key","name":"ArrowDown"},{"t":3.7,"type":"key","name":"ArrowDown"},{"t":4.1,"type":"key","name":"r"}]"#;
     let r = run_client("overview-restore", "1200x800", Some("s1"), Some(script), "5.0");
     assert!(r.texts().iter().any(|x| x.contains("Hidden project")), "{:?}", r.texts());
     assert!(r.log.iter().any(|x| x == "PATCH /api/project/p2"), "{:?}", r.log);
@@ -5954,7 +5954,7 @@ fn the_recorder_loads_the_durable_transcript_from_core() {
 
 #[test]
 fn speaking_the_latest_answer_shows_the_speaking_notice() {
-    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true},{"t":1.9,"type":"type","text":"Speak the latest answer"},{"t":2.6,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":1.4,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.9,"type":"type","text":"Speak the latest answer"},{"t":2.6,"type":"key","name":"Enter"}]"#;
     let r = run_client("speak-answer", "1200x800", Some("s1"), Some(script), "3.2");
     assert!(r.log.iter().any(|l| l == "POST /api/voice/speak"), "{:?}", r.log);
     assert!(r.texts().iter().any(|x| x.contains("Speaking")), "{:?}", r.texts());
@@ -5962,8 +5962,8 @@ fn speaking_the_latest_answer_shows_the_speaking_notice() {
 
 #[test]
 fn stop_speaking_calls_core_and_clears_the_notice() {
-    let script = r#"[{"t":1.3,"type":"key","name":"p","cmd":true},{"t":1.8,"type":"type","text":"Speak the latest answer"},{"t":2.4,"type":"key","name":"Enter"},
-        {"t":3.2,"type":"key","name":"p","cmd":true},{"t":3.7,"type":"type","text":"Stop speaking"},{"t":4.3,"type":"key","name":"Enter"}]"#;
+    let script = r#"[{"t":1.3,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.8,"type":"type","text":"Speak the latest answer"},{"t":2.4,"type":"key","name":"Enter"},
+        {"t":3.2,"type":"key","name":"p","cmd":true,"shift":true},{"t":3.7,"type":"type","text":"Stop speaking"},{"t":4.3,"type":"key","name":"Enter"}]"#;
     let r = run_client("speak-stop", "1200x800", Some("s1"), Some(script), "5");
     assert!(r.log.iter().any(|l| l == "POST /api/voice/speak/stop"), "{:?}", r.log);
     assert!(!r.texts().iter().any(|x| x.contains("Speaking…")), "{:?}", r.texts());
@@ -6497,13 +6497,13 @@ fn clicking_a_composer_thumbnail_edits_and_sends_the_flattened_image() {
 
 #[test]
 fn palette_stays_fixed_height_and_anchored_when_filtering() {
-    let open = r#"[{"t":1.2,"type":"key","name":"p","cmd":true}]"#;
+    let open = r#"[{"t":1.2,"type":"key","name":"p","cmd":true,"shift":true}]"#;
     let r_all = run_client("palette-all", "1440x900", Some("s1"), Some(open), "2.0");
     let full = rect(&r_all, "palette-dialog");
     assert!((full[3] - 440.0).abs() < 2.0, "expected fixed 440px height, got {full:?}");
     assert!(full[1] < 200.0, "expected top-anchored palette, got y={}", full[1]);
 
-    let filtered = r#"[{"t":1.2,"type":"key","name":"p","cmd":true},{"t":1.6,"type":"type","text":"terminal"}]"#;
+    let filtered = r#"[{"t":1.2,"type":"key","name":"p","cmd":true,"shift":true},{"t":1.6,"type":"type","text":"terminal"}]"#;
     let r_filt = run_client("palette-filtered", "1440x900", Some("s1"), Some(filtered), "2.4");
     let small = rect(&r_filt, "palette-dialog");
     assert!((small[1] - full[1]).abs() < 1.0 && (small[3] - full[3]).abs() < 1.0,
@@ -6887,7 +6887,7 @@ fn project_rail_hover_card_switches_instantly_between_projects() {
 fn browser_download_and_clear_commands_confirm_and_post_to_core() {
     // Open palette, run "Clear browser data", confirm -> POST /api/browser/clear.
     let clear_script = r#"[
-        {"t":1.4,"type":"key","name":"p","cmd":true},
+        {"t":1.4,"type":"key","name":"p","cmd":true,"shift":true},
         {"t":1.9,"type":"type","text":"Clear browser data"},
         {"t":2.5,"type":"key","name":"Enter"},
         {"t":3.1,"type":"key","name":"Enter"}
@@ -6897,7 +6897,7 @@ fn browser_download_and_clear_commands_confirm_and_post_to_core() {
 
     // Open palette, run "Download Nexus Chromium", confirm -> POST /api/browser/install.
     let dl_script = r#"[
-        {"t":1.4,"type":"key","name":"p","cmd":true},
+        {"t":1.4,"type":"key","name":"p","cmd":true,"shift":true},
         {"t":1.9,"type":"type","text":"Download Nexus Chromium"},
         {"t":2.5,"type":"key","name":"Enter"},
         {"t":3.1,"type":"key","name":"Enter"}
@@ -6924,7 +6924,7 @@ fn an_incompatible_core_halts_requests_and_shows_the_blocking_dialog() {
 #[test]
 fn a_confirm_dialog_shows_busy_then_the_error_and_stays_open() {
     let script = r#"[
-        {"t":1.2,"type":"key","name":"p","cmd":true},
+        {"t":1.2,"type":"key","name":"p","cmd":true,"shift":true},
         {"t":1.5,"type":"type","text":"Remove project"},
         {"t":2.1,"type":"key","name":"Enter"},
         {"t":2.7,"type":"tap","key":"ok"},
@@ -6945,7 +6945,7 @@ fn a_confirm_dialog_shows_busy_then_the_error_and_stays_open() {
 #[test]
 fn a_successful_async_confirm_closes_the_dialog() {
     let script = r#"[
-        {"t":1.2,"type":"key","name":"p","cmd":true},
+        {"t":1.2,"type":"key","name":"p","cmd":true,"shift":true},
         {"t":1.5,"type":"type","text":"Remove project"},
         {"t":2.1,"type":"key","name":"Enter"},
         {"t":2.7,"type":"tap","key":"ok"}

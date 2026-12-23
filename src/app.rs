@@ -306,6 +306,8 @@ pub struct State {
     pub provider_logins: HashMap<String, Value>,
     pub saved_prefs: String,
     pub palette: Option<crate::commands::Palette>,
+    /// Quick Open (`files.quick_open`), while open.
+    pub quick_open: Option<crate::quick_open::QuickOpen>,
     pub rename: Option<(String, TextEdit)>,
     /// The typed-path fallback for `project.add`: the picker's error (empty when the picker was
     /// never tried) and the path being typed.
@@ -569,6 +571,7 @@ impl State {
             provider_logins: HashMap::new(),
             saved_prefs: String::new(),
             palette: None,
+            quick_open: None,
             rename: None,
             project_add: None,
             confirm: None,
@@ -1847,7 +1850,7 @@ pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn leader_allowed(s: &State) -> bool {
     s.centre == Centre::Session
         && crate::terminal::active_id(s).is_none()
-        && s.palette.is_none() && s.switcher.is_none() && s.turn_picker.is_none() && s.picker.is_none()
+        && s.palette.is_none() && s.quick_open.is_none() && s.switcher.is_none() && s.turn_picker.is_none() && s.picker.is_none()
         && s.inspector.is_none() && s.projects_overview.is_none() && !s.resources.open
         && s.row_menu.is_none() && !s.usage_open && !s.onboarding.open && s.image_edit.is_none()
         && s.btw.is_none() && !s.automations.open && !s.scheduled.open
@@ -1940,6 +1943,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             if !s.confirm.as_ref().is_some_and(|c| c.busy) { s.confirm = None; }
             return true;
         }
+        if s.quick_open.is_some() { crate::quick_open::close(s, tx); return true; }
         if s.centre == Centre::Settings { crate::settings::escape(s); return true; }
         if crate::ask::escape(s, tx) { return true; }
         if crate::compose::cancel_dictation(s) { return true; }
@@ -1970,7 +1974,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::commands::dispatch_waiting_key(s, ev, tx) { return true; }
     // With no control focused and no overlay or Settings in the way, the timeline's keys act
     // (NSH's `timelineKeysActive`).
-    let modal = s.centre != Centre::Session || s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some()
+    let modal = s.centre != Centre::Session || s.palette.is_some() || s.quick_open.is_some() || s.switcher.is_some() || s.turn_picker.is_some()
         || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
         || s.btw.is_some() || s.automations.open || s.scheduled.open
@@ -2009,7 +2013,7 @@ pub fn option_other(s: &mut State) {
 }
 
 pub fn option_event(s: &mut State, right: bool, pressed: bool, alone: bool, inferred: bool, tx: &mut Tx) {
-    if !s.voice.option_key.unwrap_or(true) || s.centre != Centre::Session || s.is_phone() || s.palette.is_some() || s.picker.is_some() || s.switcher.is_some() {
+    if !s.voice.option_key.unwrap_or(true) || s.centre != Centre::Session || s.is_phone() || s.palette.is_some() || s.quick_open.is_some() || s.picker.is_some() || s.switcher.is_some() {
         s.voice.option_gesture.reset();
         return;
     }
