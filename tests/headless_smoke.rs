@@ -6708,6 +6708,23 @@ fn tool_rows_render_like_nsh_bash_read_edit_write_code_and_fetch() {
     assert!(!all.contains(r#"{"path""#), "raw argument JSON leaked into a tool detail: {all}");
 }
 
+#[test]
+fn either_activity_edit_count_opens_the_same_multi_file_diff() {
+    let key = "group:tool:c1:changes";
+    let before = run_client_at("activity-edit-counts-light", "1440x900", Some("s1"), None, "3", fake_core(tools_body));
+    assert_eq!(element(&before, key)["label"], "Open changes: 2 added, 1 removed");
+    assert!(before.texts().contains(&"+2") && before.texts().contains(&"−1"));
+    assert!(!before.texts().contains(&"Open changes"));
+    let [x, y, w, h] = rect(&before, key);
+    for (name, side) in [("activity-edit-additions-light", 0.25), ("activity-edit-deletions-light", 0.75)] {
+        let (x, y) = (x + w * side, y + h / 2.0);
+        let script = format!(r#"[{{"t":1.8,"type":"tap","x":{x},"y":{y}}}]"#);
+        let after = run_client_at(name, "1440x900", Some("s1"), Some(&script), "3", fake_core(tools_body));
+        assert_eq!(element(&after, "diff-title")["text"], "Changed files");
+        assert!(after.keyed("diff-file-0") && after.keyed("diff-file-1"));
+    }
+}
+
 fn browser_chip_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/session/s1/browser") => Some(r#"{"browsers":["nexus","chrome"],"chrome_granted":true}"#.into()),
