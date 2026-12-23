@@ -4323,9 +4323,10 @@ fn draft_worktree_is_between_mcp_and_total() {
     let read = rect(&r, "grid-sw:read");
     let bash = rect(&r, "grid-sw:bash");
     assert!((bash[0] - read[0] - grid[2] / 4.0).abs() < 5.0, "two tools occupy the first two of four tracks: {read:?} {bash:?} {grid:?}");
-    assert!(r.texts().contains(&"Worktree") && r.texts().contains(&"○") && r.texts().contains(&"›"));
+    assert!(r.texts().contains(&"Worktree") && r.texts().contains(&"○"));
     assert_eq!(element(&r, "context-worktree-toggle")["label"], "Worktree off");
-    assert!(r.keyed("context-worktree-info"));
+    assert_eq!(element(&r, "context-worktree-info")["label"], "Worktree details");
+    assert!(rect(&r, "context-worktree-info")[0] > rect(&r, "context-worktree-toggle")[0]);
 }
 
 #[test]
@@ -6705,6 +6706,23 @@ fn tool_rows_render_like_nsh_bash_read_edit_write_code_and_fetch() {
     assert!(all.contains("Output hidden · raw to view"), "code cell hid its output: {all}");
     assert!(all.contains("page body"), "fetch output missing: {all}");
     assert!(!all.contains(r#"{"path""#), "raw argument JSON leaked into a tool detail: {all}");
+}
+
+#[test]
+fn either_activity_edit_count_opens_the_same_multi_file_diff() {
+    let key = "group:tool:c1:changes";
+    let before = run_client_at("activity-edit-counts-light", "1440x900", Some("s1"), None, "3", fake_core(tools_body));
+    assert_eq!(element(&before, key)["label"], "Open changes: 2 added, 1 removed");
+    assert!(before.texts().contains(&"+2") && before.texts().contains(&"−1"));
+    assert!(!before.texts().contains(&"Open changes"));
+    let [x, y, w, h] = rect(&before, key);
+    for (name, side) in [("activity-edit-additions-light", 0.25), ("activity-edit-deletions-light", 0.75)] {
+        let (x, y) = (x + w * side, y + h / 2.0);
+        let script = format!(r#"[{{"t":1.8,"type":"tap","x":{x},"y":{y}}}]"#);
+        let after = run_client_at(name, "1440x900", Some("s1"), Some(&script), "3", fake_core(tools_body));
+        assert_eq!(element(&after, "diff-title")["text"], "Changed files");
+        assert!(after.keyed("diff-file-0") && after.keyed("diff-file-1"));
+    }
 }
 
 fn browser_chip_body(path: &str, d: &Deleted) -> Option<String> {
