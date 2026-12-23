@@ -4,6 +4,192 @@
 
 use std::collections::HashMap;
 
+use rune::{El, col, text};
+use rune_kit::Kit;
+use serde_json::Value;
+
+use crate::app::State;
+use crate::net;
+use crate::theme::Tokens;
+use crate::ui::BASE;
+
+const PAGE: usize = 100;
+const MAX_LIMIT: usize = 500;
+
+/// A History tab: a checkout's log, or one file's when `path` is set. `root` is the checkout
+/// (empty: the project's own).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct HistoryTab {
+    pub project: String,
+    pub root: String,
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Commit {
+    pub sha: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub time: f64,
+    pub subject: String,
+    pub refs: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommitFile {
+    pub path: String,
+    pub status: String,
+    pub added: u64,
+    pub removed: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Detail {
+    pub commit: Commit,
+    pub body: String,
+    pub files: Vec<CommitFile>,
+    pub clipped: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct History {
+    generation: u64,
+    pub commits: Vec<Commit>,
+    pub lanes: Vec<LaneRow>,
+    pub more: bool,
+    pub loading: bool,
+    pub loaded: bool,
+    pub error: Option<String>,
+    pub selected: Option<String>,
+    pub detail: Option<Result<Detail, String>>,
+    version: u64,
+}
+
+#[derive(Default)]
+pub struct Histories {
+    pub tabs: HashMap<HistoryTab, History>,
+    next_generation: u64,
+}
+
+pub fn parse_commit(v: &Value) -> Commit {
+    let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+    let list = |k: &str| v[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    Commit { sha: text("sha"), parents: list("parents"), author: text("author"), email: text("email"), time: v["time"].as_f64().unwrap_or(0.0), subject: text("subject"), refs: list("refs") }
+}
+
+fn query(tab: &HistoryTab, mut pairs: Vec<(&str, String)>) -> String {
+    if !tab.root.is_empty() { pairs.push(("worktree", tab.root.clone())); }
+    pairs.iter().map(|(k, v)| format!("{k}={}", crate::panes::encode(v))).collect::<Vec<_>>().join("&")
+}
+
+/// Load a tab that has nothing yet.
+pub fn ensure(s: &mut State, tab: &HistoryTab) {
+    if !s.git_log.tabs.contains_key(tab) { reload(s, tab); }
+}
+
+/// Read the log again from the top, as far as it was already loaded; the old rows stay until then.
+pub fn reload(s: &mut State, tab: &HistoryTab) {
+    let want = s.git_log.tabs.get(tab).map_or(PAGE, |h| h.commits.len().max(PAGE));
+    let generation = begin(s, tab);
+    fetch(s, tab.clone(), generation, Vec::new(), want);
+}
+
+/// The next page, when there is one and nothing is in flight.
+pub fn load_more(s: &mut State, tab: &HistoryTab) {
+    let Some(h) = s.git_log.tabs.get(tab) else { return };
+    if h.loading || !h.more { return; }
+    let commits = h.commits.clone();
+    let want = commits.len() + PAGE;
+    let generation = begin(s, tab);
+    fetch(s, tab.clone(), generation, commits, want);
+}
+
+fn begin(s: &mut State, tab: &HistoryTab) -> u64 {
+    s.git_log.next_generation += 1;
+    let generation = s.git_log.next_generation;
+    let h = s.git_log.tabs.entry(tab.clone()).or_default();
+    h.generation = generation;
+    h.loading = true;
+    h.error = None;
+    generation
+}
+
+fn fetch(s: &mut State, tab: HistoryTab, generation: u64, mut acc: Vec<Commit>, want: usize) {
+    let mut pairs = vec![("skip", acc.len().to_string()), ("limit", (want - acc.len()).min(MAX_LIMIT).to_string())];
+    if let Some(path) = &tab.path { pairs.push(("path", path.clone())); }
+    let url = format!("/api/project/{}/git/log?{}", tab.project, query(&tab, pairs));
+    net::send(&s.handle, "GET", url, None, move |s: &mut State, r, _| {
+        let Some(h) = s.git_log.tabs.get_mut(&tab) else { return };
+        if h.generation != generation { return; }
+        match r {
+            Err(e) => { h.loading = false; h.error = Some(e.to_string()); }
+            Ok(v) => {
+                let page: Vec<Commit> = v["commits"].as_array().into_iter().flatten().map(parse_commit).collect();
+                let more = v["more"].as_bool() == Some(true);
+                let empty = page.is_empty();
+                acc.extend(page);
+                if more && !empty && acc.len() < want { return fetch(s, tab, generation, acc, want); }
+                h.lanes = if tab.path.is_some() { Vec::new() } else { layout_lanes(acc.iter().map(|c| (c.sha.as_str(), c.parents.as_slice()))) };
+                h.commits = acc;
+                h.more = more;
+                h.loading = false;
+                h.loaded = true;
+                h.version += 1;
+            }
+        }
+    });
+}
+
+pub fn select(s: &mut State, tab: &HistoryTab, sha: String) {
+    let Some(h) = s.git_log.tabs.get_mut(tab) else { return };
+    h.selected = Some(sha.clone());
+    h.detail = None;
+    let url = format!("/api/project/{}/git/commit?{}", tab.project, query(tab, vec![("sha", sha.clone())]));
+    let tab = tab.clone();
+    net::send(&s.handle, "GET", url, None, move |s: &mut State, r, _| {
+        let Some(h) = s.git_log.tabs.get_mut(&tab) else { return };
+        if h.selected.as_deref() != Some(sha.as_str()) { return; }
+        h.detail = Some(r.map_err(|e| e.to_string()).map(|v| Detail {
+            commit: parse_commit(&v["commit"]),
+            body: v["commit"]["body"].as_str().unwrap_or_default().to_owned(),
+            files: v["files"].as_array().into_iter().flatten().map(|f| CommitFile {
+                path: f["path"].as_str().unwrap_or_default().to_owned(),
+                status: f["status"].as_str().unwrap_or_default().to_owned(),
+                added: f["added"].as_u64().unwrap_or(0),
+                removed: f["removed"].as_u64().unwrap_or(0),
+            }).collect(),
+            clipped: v["clipped"].as_bool() == Some(true),
+        }));
+    });
+}
+
+pub fn title(tab: &HistoryTab) -> String {
+    match &tab.path {
+        Some(path) => format!("History: {}", path.rsplit('/').next().unwrap_or(path)),
+        None => "History".to_owned(),
+    }
+}
+
+pub fn view(_s: &State, tab: &HistoryTab, _k: &Kit, t: &Tokens) -> El {
+    col().grow(1.0).min_h(0.0).w_full().child(text(title(tab)).font(BASE).color(t.muted))
+}
+
+/// `git.changed`: reload the open History tabs of that checkout and forget the closed ones.
+pub fn git_changed(s: &mut State, event: &Value) {
+    let d = event.get("data").unwrap_or(event);
+    let Some(project) = d["project_id"].as_str() else { return };
+    let workspace = d["worktree"].as_str().or_else(|| d["workspace"].as_str()).map(|w| w.trim_end_matches('/'));
+    let open: Vec<HistoryTab> = s.layout.groups.iter().flat_map(|g| &g.tabs)
+        .filter_map(|t| match t { crate::layout::Tab::History(h) => Some(h.clone()), _ => None }).collect();
+    s.git_log.tabs.retain(|t, _| open.contains(t));
+    let main = s.model.projects.get(project).map(|p| p.path.trim_end_matches('/').to_owned());
+    for tab in open {
+        let root = if tab.root.is_empty() { main.as_deref() } else { Some(tab.root.trim_end_matches('/')) };
+        if tab.project == project && s.git_log.tabs.contains_key(&tab) && workspace.is_none_or(|w| root == Some(w)) { reload(s, &tab); }
+    }
+}
+
 /// One commit's place in the graph. Lane indices are columns from the left; `above`, `below`,
 /// `forks` and `joins` tell the view which columns draw vertical lines, branches and converge.
 #[derive(Clone, Debug, PartialEq, Eq)]

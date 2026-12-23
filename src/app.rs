@@ -299,6 +299,7 @@ pub struct State {
     pub switcher: Option<crate::panes::Switcher>,
     pub files: crate::panes::Files,
     pub scm: crate::scm::Scm,
+    pub git_log: crate::git_history::Histories,
     pub centre: Centre,
     pub settings_section: String,
     /// `GET /api/config` (values, revision), and what Settings reads besides it.
@@ -575,6 +576,7 @@ impl State {
             switcher: None,
             files: Default::default(),
             scm: Default::default(),
+            git_log: Default::default(),
             centre: Centre::Session,
             settings_section: "appearance".into(),
             config: None,
@@ -1108,6 +1110,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             if ty == "git.changed" {
                 crate::editor::changes::git_event(s, &v);
                 crate::scm::load(s);
+                crate::git_history::git_changed(s, &v);
             }
             if ty == "files.watch" { crate::panes::watch_event(s, &v); }
             // A new worktree is not in the cached listing: read it again so the `⌥ branch` labels follow the move.
