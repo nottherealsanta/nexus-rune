@@ -153,6 +153,8 @@ fn term(s: &State, t: &str) -> bool {
         "session.busy" => busy,
         "dictation.recording" => s.voice.recording.is_some(),
         "session.idle" => ses.is_some() && !busy,
+        "session.handoff_active" => ses.and_then(|x| x.user_handoff()).is_some(),
+        "session.handoff_stopped" => ses.is_some_and(|x| !x.stopped_handoffs.is_empty()),
         "session.archived" => ses.is_some_and(|x| x.archived),
         "session.child" => ses.is_some_and(|x| x.parent_id.is_some()),
         "timeline.has_older" => m.view.as_ref().is_some_and(|v| v.more),
@@ -247,7 +249,7 @@ const IMPLEMENTED: &[&str] = &[
     "composer.undo", "composer.redo",
     "session.new", "session.switch", "session.search", "session.tab_close", "layout.tab_close", "session.tab_next",
     "session.tab_prev", "session.rename", "session.archive", "session.unarchive", "session.delete", "session.copy_id",
-    "session.interrupt", "session.continue", "session.handoff", "session.open_origin", "session.export",
+    "session.interrupt", "session.continue", "session.handoff", "session.handoff_stop", "session.handoff_remove", "session.open_origin", "session.export",
     "session.worktree_info", "session.send", "composer.steer", "composer.queue", "composer.interrupt_send",
     "composer.newline", "composer.paste", "waiting.go_to",
     "session.speak", "session.speak_stop", "model.change", "model.effort", "model.effort_cycle", "agent.change", "agent.cycle",
@@ -515,17 +517,30 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "schedule.open" => crate::schedule::open(s, tx),
         "scheduled.open" => crate::scheduled::open(s),
         "session.interrupt" => app::interrupt(s),
+        "session.handoff_stop" => if let Some(id) = sel.clone() {
+            let h = s.model.sessions.get(&id).and_then(|ses| ses.user_handoff())
+                .map(|h| (h.id.clone(), h.stopping));
+            if let Some((hid, _)) = h.filter(|(_, stopping)| !*stopping) {
+                app::stop_handoff(s, id, hid);
+            }
+        },
+        "session.handoff_remove" => if let Some(id) = sel.clone() {
+            let hid = s.model.sessions.get(&id).and_then(|ses| ses.stopped_handoffs.last()).map(|h| h.id.clone());
+            if let Some(hid) = hid { app::remove_handoff(s, id, hid); }
+        },
         "session.speak" => if let Some(id) = sel.clone() { crate::voice::speak_answer(s, &id) },
         "session.speak_stop" => crate::voice::stop_speaking(s),
         "voice.test_tts" => if s.voice.speaking { crate::voice::stop_speaking(s) } else { crate::voice::speak_request(s, json!({"preview": true})) },
         "session.continue" => crate::alerts::continue_session(s, tx.clock()),
         "session.handoff" => if let Some(id) = sel {
-            net::send(&s.handle, "POST", format!("/api/session/{id}/handoff"), Some(json!({})), |s: &mut State, r, _| match r {
+            net::send_detailed(&s.handle, "POST", format!("/api/session/{id}/handoff"), Some(json!({})), |s: &mut State, r, _| match r {
                 Ok(v) => match v["to"].as_str().filter(|t| !t.is_empty()) {
                     Some(to) => app::open_session(s, to.to_owned()),
                     None => s.notice = Some("Core did not name the continued session".into()),
                 },
-                Err(e) => s.notice = Some(format!("Hand-off failed: {e}")),
+                // Stopping the compaction is not a hand-off failure: the timeline entry already says so.
+                Err(e) if e.code.as_deref() == Some("handoff_stopped") => {}
+                Err(e) => s.notice = Some(format!("Hand-off failed: {}", e.message)),
             });
         },
         "session.open_origin" => if let Some(origin) = sel.as_ref()
@@ -1513,7 +1528,7 @@ mod tests {
     fn palette_builds_the_same_catalogue_and_group_order_as_the_tui() {
         let catalogue = palette_catalogue("");
         let editor_commands = 22 + usize::from(cfg!(target_os = "macos"));
-        assert_eq!(catalogue.len(), 250 + editor_commands);
+        assert_eq!(catalogue.len(), 251 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));
         assert!(catalogue.iter().any(|(c, _, _)| c.id == "session.new"), "commands without a palette placement are listed too");
@@ -1521,11 +1536,10 @@ mod tests {
         let mut s = fork_state();
         s.palette = Some(Palette { query: TextEdit::new(""), idx: 0 });
         let rows = palette_rows(&s);
-        // 233 = 236 manifest commands this client can run, minus the 3 Rune
-        // does not implement: session.change_directory, session.child.open,
-        // sidebar.row_menu (the TUI has those). Rune-only:
-        // app.start_daemon, copy.tool_input, file.open_editor.
-        assert_eq!(rows.len(), 233 + editor_commands);
+        // 234 = the manifest catalogue this client can run (including the
+        // timeline's session.handoff_remove; session.handoff_stop is the Esc
+        // rule). Rune-only: app.start_daemon, copy.tool_input, file.open_editor.
+        assert_eq!(rows.len(), 234 + editor_commands);
         assert_eq!(rows.first().map(|(c, _)| palette_group(&c.category)), Some("Session".to_owned()));
         assert!(rows.iter().any(|(c, _)| c.id == "session.new"));
         let ranks: Vec<usize> = rows.iter().map(|(c, _)| palette_group_rank(&c.category)).collect();

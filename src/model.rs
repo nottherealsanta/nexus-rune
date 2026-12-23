@@ -44,6 +44,56 @@ pub struct McpRow {
 pub const MANAGER_DEFAULT_MODEL: &str = "copilot/gpt-6-luna";
 pub const MANAGER_DEFAULT_EFFORT: &str = "medium";
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handoff {
+    pub id: String,
+    pub reason: String,
+    pub stopping: bool,
+    pub started_at: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoppedHandoff {
+    pub id: String,
+    pub started_at: f64,
+    pub stopped_at: f64,
+}
+
+impl Session {
+    /// The user-started handoff whose lifecycle the timeline and Esc can control.
+    pub fn user_handoff(&self) -> Option<&Handoff> {
+        self.handoff.as_ref().filter(|h| h.reason == "user" && !h.id.is_empty())
+    }
+
+    pub fn mark_handoff_stopping(&mut self, id: &str, stopping: bool) -> bool {
+        match self.handoff.as_mut().filter(|h| h.id == id && h.reason == "user") {
+            Some(h) => { h.stopping = stopping; true }
+            None => false,
+        }
+    }
+
+    pub fn handoff_stopped(&mut self, id: &str, started_at: f64, stopped_at: f64) {
+        if !id.is_empty() && !self.stopped_handoffs.iter().any(|h| h.id == id) {
+            self.stopped_handoffs.push(StoppedHandoff { id: id.to_owned(), started_at, stopped_at });
+            self.stopped_handoffs.sort_by(|a, b| a.started_at.total_cmp(&b.started_at).then(a.stopped_at.total_cmp(&b.stopped_at)));
+        }
+        if self.handoff.as_ref().is_some_and(|h| h.id == id) { self.handoff = None; }
+        self.handing_off = self.handoff.is_some();
+    }
+
+    pub fn handoff_removed(&mut self, id: &str) {
+        self.stopped_handoffs.retain(|h| h.id != id);
+    }
+
+    pub fn clear_handoff(&mut self, id: Option<&str>) {
+        match id.filter(|id| !id.is_empty()) {
+            Some(id) => if self.handoff.as_ref().is_some_and(|h| h.id == id) { self.handoff = None; },
+            None => self.handoff = None,
+        }
+        self.handing_off = self.handoff.is_some();
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Session {
     pub id: String,
@@ -82,6 +132,10 @@ pub struct Session {
     pub carried_to: Option<String>,
     /// A handoff summary is being written: the session takes no new messages until the new one opens.
     pub handing_off: bool,
+    /// The active handoff from session JSON (`handoff`); a legacy `handing_off` flag has an empty id.
+    pub handoff: Option<Handoff>,
+    /// Stopped handoffs kept in the timeline, oldest first (`stopped_handoffs`).
+    pub stopped_handoffs: Vec<StoppedHandoff>,
 }
 
 /// One row of the sidebar's Subagents section.
@@ -380,6 +434,25 @@ pub fn project_of(v: &Value) -> Project {
 }
 
 pub fn session_of(v: &Value) -> Session {
+    let legacy_handoff = v.get("handing_off").and_then(Value::as_bool).unwrap_or(false);
+    let handoff = match v.get("handoff") {
+        Some(Value::Object(h)) => {
+            let h = Value::Object(h.clone());
+            Some(Handoff {
+                id: s(&h, "id"),
+                reason: s(&h, "reason"),
+                stopping: s(&h, "status") == "stopping",
+                started_at: f(&h, "started_at"),
+            })
+        }
+        Some(_) => None,
+        None if legacy_handoff => Some(Handoff { id: String::new(), reason: String::new(), stopping: false, started_at: 0.0 }),
+        None => None,
+    };
+    let stopped_handoffs = v["stopped_handoffs"].as_array().map(|a| a.iter().filter_map(|h| {
+        let id = s(h, "id");
+        (!id.is_empty()).then(|| StoppedHandoff { id, started_at: f(h, "started_at"), stopped_at: f(h, "stopped_at") })
+    }).collect()).unwrap_or_default();
     let archived = match v.get("archived") {
         Some(Value::Bool(b)) => *b,
         Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
@@ -425,7 +498,9 @@ pub fn session_of(v: &Value) -> Session {
         parent_call_id: s(v, "parent_call_id"),
         launched_by: s(v, "launched_by"),
         continued_from: opt(v, "continued_from"),
-        handing_off: v.get("handing_off").and_then(Value::as_bool).unwrap_or(false),
+        handing_off: handoff.is_some(),
+        handoff,
+        stopped_handoffs,
         continued_to: opt(v, "continued_to"),
         carried_to: opt(v, "carried_to"),
     }
@@ -706,9 +781,36 @@ impl Model {
                     if st == "busy" && !finished { self.running.insert(sid.clone()); } else { self.running.remove(sid); self.streaming.remove(sid); }
                 }
             }
-            "session.handoff_started" | "session.handoff" | "session.handoff_failed" => {
+            "session.handoff_started" => {
                 if let Some(ses) = sid.as_ref().and_then(|sid| self.sessions.get_mut(sid)) {
-                    ses.handing_off = ty == "session.handoff_started";
+                    ses.handoff = Some(Handoff {
+                        id: s(&d, "handoff_id"),
+                        reason: s(&d, "reason"),
+                        stopping: false,
+                        started_at: d.get("started_at").and_then(Value::as_f64).unwrap_or(0.0),
+                    });
+                    ses.handing_off = true;
+                }
+            }
+            "session.handoff_stopping" => {
+                if let Some(ses) = sid.as_ref().and_then(|sid| self.sessions.get_mut(sid)) {
+                    ses.mark_handoff_stopping(&s(&d, "handoff_id"), true);
+                }
+            }
+            "session.handoff_stopped" => {
+                if let Some(ses) = sid.as_ref().and_then(|sid| self.sessions.get_mut(sid)) {
+                    ses.handoff_stopped(&s(&d, "handoff_id"), f(&d, "started_at"), f(&d, "stopped_at"));
+                }
+            }
+            "session.handoff_removed" => {
+                if let Some(ses) = sid.as_ref().and_then(|sid| self.sessions.get_mut(sid)) {
+                    ses.handoff_removed(&s(&d, "handoff_id"));
+                }
+            }
+            "session.handoff" | "session.handoff_failed" => {
+                if let Some(ses) = sid.as_ref().and_then(|sid| self.sessions.get_mut(sid)) {
+                    let hid = opt(&d, "handoff_id");
+                    ses.clear_handoff(hid.as_deref());
                 }
             }
             "session.directory_changed" | "session.notified" => {
@@ -1336,5 +1438,132 @@ mod tests {
         for (i, (_, slot)) in marks.iter().enumerate() {
             assert_eq!(*slot, Some(i % RAIL_COLLISION_COUNT));
         }
+    }
+    fn scenario(name: &str) -> Value {
+        serde_json::from_str(nexus_interface::scenarios::get(name).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn user_handoff_lifecycle_follows_events_and_rebuilds_from_session_json() {
+        let running = scenario("compaction-running");
+        let stopped = scenario("compaction-stopped");
+        let mut m = Model::default();
+        m.apply(&json!({"type":"session.created", "data": running["session_running"]}));
+        let ses = &m.sessions["ses_compact"];
+        assert_eq!(ses.user_handoff().unwrap().id, "hnd_compact_1");
+        assert!(ses.handing_off && !ses.user_handoff().unwrap().stopping);
+        assert!(ses.stopped_handoffs.is_empty());
+        // Stopping and stopped events, then removed.
+        for (id, kind, data) in [
+            (21, "session.handoff_stopping", json!({"handoff_id":"hnd_compact_1"})),
+            (22, "session.handoff_stopped", json!({"handoff_id":"hnd_compact_1", "started_at":120.0, "stopped_at":121.0})),
+        ] {
+            m.apply(&json!({"id": id, "type": kind, "session_id":"ses_compact", "data": data}));
+            if kind == "session.handoff_stopping" {
+                let h = m.sessions["ses_compact"].user_handoff().unwrap();
+                assert!(h.stopping && m.sessions["ses_compact"].handing_off);
+            }
+        }
+        let ses = &m.sessions["ses_compact"];
+        assert!(ses.handoff.is_none() && !ses.handing_off, "stopped clears the active handoff");
+        assert_eq!(ses.stopped_handoffs, [StoppedHandoff { id: "hnd_compact_1".into(), started_at: 120.0, stopped_at: 121.0 }]);
+        assert_eq!(ses.stopped_handoffs[0].id, stopped["session_stopped"]["stopped_handoffs"][0]["id"].as_str().unwrap());
+        m.apply(&json!({"id": 23, "type": "session.handoff_removed", "session_id":"ses_compact", "data": {"handoff_id":"hnd_compact_1"}}));
+        assert!(m.sessions["ses_compact"].stopped_handoffs.is_empty());
+        // Reopening (session JSON in /open) rebuilds exactly the stopped entry.
+        let mut m = Model::default();
+        m.select(Some("ses_compact".into()));
+        m.sessions.insert("ses_compact".into(), session_of(&stopped["session_stopped"]));
+        m.apply_history("ses_compact", &json!({"session": stopped["session_stopped"], "messages": stopped["messages"], "turns": []}));
+        assert_eq!(m.sessions["ses_compact"].stopped_handoffs.len(), 1);
+        // A snapshot rebuilds the stopped entry too.
+        m.apply_snapshot(&json!({
+            "watermark": {"generation":"g", "head":1},
+            "sessions": [stopped["session_stopped"]], "projects": [], "approvals": [], "questions": []
+        }));
+        assert_eq!(m.sessions["ses_compact"].stopped_handoffs[0].id, "hnd_compact_1");
+        m.apply_snapshot(&json!({
+            "watermark": {"generation":"g", "head":2},
+            "sessions": [running["session_stopping"]], "projects": [], "approvals": [], "questions": []
+        }));
+        assert!(m.sessions["ses_compact"].user_handoff().unwrap().stopping);
+    }
+
+    #[test]
+    fn completion_wins_the_stop_race_and_automatic_handoff_has_no_controls() {
+        let running = scenario("compaction-running");
+        let mut m = Model::default();
+        m.apply(&json!({"type":"session.created", "data": running["session_running"]}));
+        m.apply(&json!({"id": 30, "type":"session.handoff", "session_id":"ses_compact",
+            "data":{"handoff_id":"hnd_compact_1", "reason":"user", "to":"ses_next"}}));
+        let ses = &m.sessions["ses_compact"];
+        assert!(ses.handoff.is_none() && !ses.handing_off && ses.stopped_handoffs.is_empty(), "completed shows no stopped entry");
+        // Automatic compaction: active but not user-controllable, and no stopped entry on completion.
+        let mut m = Model::default();
+        m.apply(&json!({"type":"session.created", "data": running["session_auto"]}));
+        assert!(m.sessions["ses_compact"].handing_off);
+        assert!(m.sessions["ses_compact"].user_handoff().is_none());
+        m.apply(&json!({"id": 31, "type":"session.handoff_failed", "session_id":"ses_compact",
+            "data":{"handoff_id":"hnd_compact_auto", "reason":"auto", "error":"x"}}));
+        let ses = &m.sessions["ses_compact"];
+        assert!(ses.handoff.is_none() && !ses.handing_off && ses.stopped_handoffs.is_empty());
+        // Older Core: handing_off without handoff fields still shows the active handoff, with no id to act on.
+        let legacy = session_of(&json!({"id":"s", "handing_off": true}));
+        assert!(legacy.handing_off && legacy.handoff.is_some());
+        assert!(legacy.user_handoff().is_none());
+        let old_event = session_of(&json!({"id":"s"}));
+        let mut m = Model::default();
+        m.sessions.insert("s".into(), old_event);
+        m.apply(&json!({"id": 32, "type":"session.handoff_started", "session_id":"s", "data":{}}));
+        assert!(m.sessions["s"].handing_off && m.sessions["s"].user_handoff().is_none());
+    }
+
+    #[test]
+    fn stale_handoff_events_and_actions_do_not_clear_a_newer_run() {
+        let running = scenario("compaction-running");
+        let mut m = Model::default();
+        m.apply(&json!({"type":"session.created", "data": running["session_running"]}));
+        // The first run stops; a second run starts while the first stop event is still in flight.
+        m.apply(&json!({"id": 40, "type":"session.handoff_stopped", "session_id":"ses_compact",
+            "data":{"handoff_id":"hnd_compact_1", "started_at":120.0, "stopped_at":121.0}}));
+        m.apply(&json!({"id": 41, "type":"session.handoff_started", "session_id":"ses_compact",
+            "data":{"handoff_id":"hnd_compact_2", "reason":"user", "started_at":140.0}}));
+        assert_eq!(m.sessions["ses_compact"].user_handoff().unwrap().id, "hnd_compact_2");
+        // A late completion for the first run does not clear the second.
+        m.apply(&json!({"id": 42, "type":"session.handoff", "session_id":"ses_compact",
+            "data":{"handoff_id":"hnd_compact_1", "reason":"user", "to":"ses_old"}}));
+        assert_eq!(m.sessions["ses_compact"].user_handoff().unwrap().id, "hnd_compact_2");
+        // A stale stop event only adds the old entry; the active second run survives.
+        m.apply(&json!({"id": 43, "type":"session.handoff_stopped", "session_id":"ses_compact",
+            "data":{"handoff_id":"hnd_old", "started_at":100.0, "stopped_at":101.0}}));
+        let ses = &m.sessions["ses_compact"];
+        assert_eq!(ses.user_handoff().unwrap().id, "hnd_compact_2");
+        assert_eq!(ses.stopped_handoffs.len(), 2, "oldest first: {:#?}", ses.stopped_handoffs);
+        assert_eq!(ses.stopped_handoffs[0].id, "hnd_old");
+        // The local action guard rejects a stale id.
+        assert!(!m.sessions.get_mut("ses_compact").unwrap().mark_handoff_stopping("hnd_compact_1", true));
+        assert!(!m.sessions["ses_compact"].user_handoff().unwrap().stopping);
+    }
+
+    #[test]
+    fn handoff_controls_in_one_session_leave_another_session_alone() {
+        let running = scenario("compaction-running");
+        let mut other = running["session_running"].clone();
+        other["id"] = json!("ses_other");
+        other["handoff"] = json!({"id":"hnd_other", "reason":"user", "status":"running", "started_at":120.0});
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation":"g", "head": 1}, "projects": [], "approvals": [], "questions": [],
+            "sessions": [running["session_running"], other], "running": []
+        }));
+        let compact = m.sessions.get_mut("ses_compact").unwrap();
+        assert!(compact.mark_handoff_stopping("hnd_compact_1", true));
+        assert!(!compact.mark_handoff_stopping("hnd_other", true), "another session's id is rejected");
+        compact.handoff_stopped("hnd_compact_1", 120.0, 121.0);
+        compact.handoff_removed("hnd_compact_1");
+        let ses = &m.sessions["ses_other"];
+        assert_eq!(ses.user_handoff().unwrap().id, "hnd_other", "the other session's run is untouched");
+        assert!(!ses.user_handoff().unwrap().stopping, "the other session keeps running");
+        assert!(ses.stopped_handoffs.is_empty());
     }
 }
