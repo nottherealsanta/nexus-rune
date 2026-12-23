@@ -227,12 +227,12 @@ fn the_commit_box_and_branch_picker_render() {
 
 #[test]
 fn discard_selected_file_asks_before_sending() {
-    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":5.0,"type":"tap","key":"Staged-a.txt"},{"t":6.0,"type":"tap","key":"discard:a.txt"},{"t":7.0,"type":"tap","key":"ok"}]"#;
+    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":5.0,"type":"tap","key":"Changes-b.txt"},{"t":6.0,"type":"tap","key":"discard:b.txt"},{"t":7.0,"type":"tap","key":"ok"}]"#;
     let (_, reqs) = run("git-discard", script, "9");
     let sent = reqs.iter().find(|r| r.0 == "POST /api/project/p1/git/action").expect("discard sent");
     assert!(sent.1.contains("idempotency-key: rune-"));
     let b = post(&reqs, "discard");
-    assert_eq!(b["paths"], serde_json::json!(["a.txt"]));
+    assert_eq!(b["paths"], serde_json::json!(["b.txt"]));
     assert_eq!(b["confirmed_live"], serde_json::json!(["s3"]));
 }
 
@@ -249,11 +249,11 @@ fn live_conflict_reasks_before_retry_with_a_new_key() {
 
 #[test]
 fn selected_worktree_drives_status_diff_and_actions() {
-    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":4.0,"type":"tap","key":"worktree-selector"},{"t":4.8,"type":"tap","key":"worktree:/tmp/feature"},{"t":6.7,"type":"tap","key":"Staged-a.txt"},{"t":7.7,"type":"tap","key":"discard:a.txt"},{"t":9.0,"type":"tap","key":"ok"}]"#;
+    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":4.0,"type":"tap","key":"worktree-selector"},{"t":4.8,"type":"tap","key":"worktree:/tmp/feature"},{"t":6.7,"type":"tap","key":"Changes-b.txt"},{"t":7.7,"type":"tap","key":"discard:b.txt"},{"t":9.0,"type":"tap","key":"ok"}]"#;
     let (_, reqs) = run("git-worktree", script, "11");
     let paths: Vec<_> = reqs.iter().map(|r| r.0.as_str()).collect();
     assert!(paths.iter().any(|p| p.starts_with("GET /api/project/p1/git?worktree=%2Ftmp%2Ffeature")), "{paths:?}");
-    assert!(paths.iter().any(|p| p.starts_with("GET /api/project/p1/git/diff?path=a.txt&worktree=%2Ftmp%2Ffeature")), "{paths:?}");
+    assert!(paths.iter().any(|p| p.starts_with("GET /api/project/p1/git/diff?path=b.txt&worktree=%2Ftmp%2Ffeature")), "{paths:?}");
     assert!(paths.iter().any(|p| p.starts_with("GET /api/project/p1/git/live?worktree=%2Ftmp%2Ffeature")), "{paths:?}");
     let b = post(&reqs, "discard");
     assert_eq!(b["worktree"], "/tmp/feature");
@@ -316,10 +316,10 @@ fn cmd_enter_commits_only_while_the_box_is_focused() {
 
 #[test]
 fn discard_confirmation_names_the_file_or_the_count_and_says_untracked_are_deleted() {
-    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":4.5,"type":"tap","key":"Staged-a.txt"},{"t":5.5,"type":"tap","key":"discard:a.txt"}]"#;
+    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":4.5,"type":"tap","key":"Changes-b.txt"},{"t":5.5,"type":"tap","key":"discard:b.txt"}]"#;
     let (els, _) = run("git-discard-wording", script, "7");
     let t = texts(&els).join("\n");
-    assert!(t.contains("Discard changes to a.txt?") && t.contains("This cannot be undone"), "{t}");
+    assert!(t.contains("Discard changes to b.txt?") && t.contains("This cannot be undone"), "{t}");
     let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":4.5,"type":"tap","key":"Changes-new.txt"},{"t":5.5,"type":"tap","key":"discard:new.txt"}]"#;
     let (els, _) = run("git-discard-untracked", script, "7");
     let t = texts(&els).join("\n");
@@ -441,11 +441,11 @@ fn commit_all_is_not_offered_while_something_is_staged() {
 
 #[test]
 fn refresh_keeps_an_open_menu_and_selection() {
-    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":4.0,"type":"tap","key":"commit-menu"},{"t":5.0,"type":"tap","key":"scm-refresh"},{"t":6.0,"type":"tap","key":"Staged-a.txt"}]"#;
+    let script = r#"[{"t":3.0,"type":"tap","key":"Git"},{"t":4.0,"type":"tap","key":"commit-menu"},{"t":5.0,"type":"tap","key":"scm-refresh"},{"t":6.0,"type":"tap","key":"Changes-b.txt"}]"#;
     let (els, reqs) = run("git-refresh-menu", script, "8");
     assert!(els.iter().any(|e| e.get("key").and_then(|k| k.as_str()) == Some("commit-menu-list")), "the open menu survives the refresh");
     assert!(reqs.iter().filter(|r| r.0 == "GET /api/project/p1/git").count() >= 2, "the refresh ran");
-    assert!(els.iter().any(|e| e.get("key").and_then(|k| k.as_str()) == Some("discard:a.txt")), "the selection survives and reveals its actions");
+    assert!(els.iter().any(|e| e.get("key").and_then(|k| k.as_str()) == Some("discard:b.txt")), "the selection survives and reveals its actions");
 }
 
 #[test]
