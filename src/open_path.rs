@@ -140,7 +140,7 @@ pub fn parse(input: &str, root: Option<&str>) -> Option<Target> {
     let page = input.split('#').next().unwrap_or(input);
     let raw = page.strip_prefix("file://").or_else(|| page.strip_prefix("file:")).unwrap_or(page);
     let (path, line, col) = parse_line_suffix(raw);
-    let path = percent_decode(path)?;
+    let path = percent_decode(path).unwrap_or_else(|| path.to_owned());
     let path = resolve_path(&path, root)?;
     Some(Target { path, line, col })
 }
@@ -199,8 +199,41 @@ fn same_dir(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
+fn is_audio(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    matches!(ext.as_str(), "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "oga" | "opus" | "aiff" | "aif")
+}
+
+/// Media the client can render (images, videos, and audio). Step 03 extends the audio viewer here.
+pub fn is_media(path: &str) -> bool {
+    crate::editor::is_image(path) || crate::editor::is_video(path) || is_audio(path)
+}
+
+fn is_info_needed(st: &Stat, path: &str) -> bool {
+    !is_media(path) && (!st.editable || st.too_large)
+}
+
+fn info_reason(st: &Stat) -> String {
+    if st.too_large { "too_large" } else { "binary" }.into()
+}
+
+fn host_file_action(st: &Stat, path: &str) -> Action {
+    if is_info_needed(st, path) {
+        let r = host_ref(path);
+        return Action::Info {
+            project: r.project, root: r.root, path: r.path,
+            mime: st.mime.clone(), size: st.size, reason: info_reason(st),
+        };
+    }
+    Action::OpenHost { path: path.to_owned() }
+}
+
 /// Decide the outcome from a stat result and the focused Files root/project.
 pub fn route(stat: &Result<Stat, RouteError>, focused_root: Option<&str>, focused_project: Option<&str>) -> Action {
+    route_in(stat, focused_root, focused_project, &[])
+}
+
+fn route_in(stat: &Result<Stat, RouteError>, focused_root: Option<&str>, focused_project: Option<&str>, extra_roots: &[String]) -> Action {
     let st = match stat {
         Ok(st) => st,
         Err(RouteError::LocalOnly) => return Action::LocalOnly,
@@ -211,29 +244,26 @@ pub fn route(stat: &Result<Stat, RouteError>, focused_root: Option<&str>, focuse
     match st.kind {
         Kind::File => {
             if let Some(p) = &st.project {
-                if !st.editable || st.too_large {
+                let in_project = focused_project.is_some_and(|fp| fp == p.project_id);
+                let addressable = focused_root.is_some_and(|r| same_dir(r, &p.directory))
+                    || extra_roots.iter().any(|r| same_dir(r, &p.directory));
+                if !in_project || !addressable {
+                    return host_file_action(st, &st.path);
+                }
+                if is_info_needed(st, &p.path) {
                     return Action::Info {
                         project: p.project_id.clone(), root: p.directory.clone(), path: p.path.clone(),
-                        mime: st.mime.clone(), size: st.size,
-                        reason: if st.too_large { "too_large" } else { "binary" }.into(),
+                        mime: st.mime.clone(), size: st.size, reason: info_reason(st),
                     };
                 }
                 return Action::OpenTab { project: p.project_id.clone(), root: p.directory.clone(), path: p.path.clone() };
             }
-            if !st.editable || st.too_large {
-                let r = host_ref(&st.path);
-                return Action::Info {
-                    project: r.project, root: r.root, path: r.path,
-                    mime: st.mime.clone(), size: st.size,
-                    reason: if st.too_large { "too_large" } else { "binary" }.into(),
-                };
-            }
-            Action::OpenHost { path: st.path.clone() }
+            host_file_action(st, &st.path)
         }
         Kind::Directory => {
             if let Some(p) = &st.project
                 && focused_root.is_some_and(|r| same_dir(r, &p.directory))
-                && focused_project.is_none_or(|proj| proj == p.project_id)
+                && focused_project.is_some_and(|proj| proj == p.project_id)
             {
                 return Action::RevealWorkspace { path: workspace_rel(&p.path) };
             }
@@ -262,6 +292,48 @@ fn relative_to(path: &str, root: Option<&str>) -> Option<String> {
     (!rest.is_empty()).then(|| rest.to_owned())
 }
 
+fn project_roots(s: &State, project: &str, focused_root: Option<&str>) -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
+    let mut add = |root: &str| {
+        let root = root.trim_end_matches('/');
+        if !root.is_empty() && !roots.iter().any(|r| same_dir(r, root)) { roots.push(root.to_owned()); }
+    };
+    if let Some(root) = focused_root { add(root); }
+    if let Some(path) = s.model.projects.get(project).map(|p| p.path.as_str()) { add(path); }
+    for ses in s.model.sessions.values().filter(|v| v.project_id == project) { add(&ses.directory); }
+    roots
+}
+
+fn lexical_root(roots: &[String], requested: &str) -> Option<(String, String)> {
+    roots.iter()
+        .filter_map(|root| relative_to(requested, Some(root)).map(|rel| (root.clone(), rel)))
+        .max_by_key(|(root, _)| root.len())
+}
+
+fn focused_file_ref(action: Action, focused_project: Option<&str>, roots: &[String], requested: &str) -> Action {
+    match action {
+        Action::OpenTab { project, root, path }
+            if focused_project.is_some_and(|fp| fp == project) =>
+        {
+            if let Some((root, path)) = lexical_root(roots, requested) {
+                Action::OpenTab { project, root, path }
+            } else {
+                Action::OpenTab { project, root, path }
+            }
+        }
+        Action::Info { project, root, path, mime, size, reason }
+            if focused_project.is_some_and(|fp| fp == project) =>
+        {
+            if let Some((root, path)) = lexical_root(roots, requested) {
+                Action::Info { project, root, path, mime, size, reason }
+            } else {
+                Action::Info { project, root, path, mime, size, reason }
+            }
+        }
+        other => other,
+    }
+}
+
 /// The `/api/fs/file` or project file URL for a tab's text read.
 pub fn file_url(file: &FileRef, session: Option<String>) -> String {
     if is_host(file) {
@@ -286,6 +358,7 @@ pub fn raw_url(file: &FileRef, session: Option<String>) -> String {
 pub fn open(s: &mut State, _tx: &mut Tx, target: Target, place: Place) {
     let root = crate::panes::files_root(s);
     let focused_project = s.project.clone();
+    let workspace_roots = focused_project.as_deref().map(|p| project_roots(s, p, root.as_deref())).unwrap_or_default();
     let Some(path) = resolve_path(&target.path, root.as_deref()) else {
         s.notice = Some(format!("File not found: {}", target.path));
         return;
@@ -294,13 +367,15 @@ pub fn open(s: &mut State, _tx: &mut Tx, target: Target, place: Place) {
     let q = format!("/api/fs/stat?path={}", crate::panes::encode(&path));
     let requested = path;
     let focused_root = root;
+    let workspace_roots = workspace_roots;
     let (line, col) = (target.line, target.col);
     net::send_detailed(&s.handle, "GET", q, None, move |s: &mut State, r, tx: &mut Tx| {
         let result = match r {
             Ok(v) => Ok(parse_stat(&v)),
             Err(e) => Err(stat_error(&e, &requested)),
         };
-        let action = route(&result, focused_root.as_deref(), focused_project.as_deref());
+        let action = route_in(&result, focused_root.as_deref(), focused_project.as_deref(), &workspace_roots);
+        let action = focused_file_ref(action, focused_project.as_deref(), &workspace_roots, &requested);
         if action == Action::LocalOnly
             && let Some(rel) = local_rel.clone()
             && let Some(project) = focused_project.clone()
@@ -336,6 +411,10 @@ fn apply(s: &mut State, tx: &mut Tx, action: Action, line: Option<u32>, col: Opt
         Action::Info { project, root, path, mime, size, reason } => {
             let file = FileRef { project, root, path };
             let id = file.id();
+            if s.editor.bufs.get(&id).is_some_and(|b| b.dirty()) {
+                s.notice = Some(format!("“{}” has unsaved changes; keeping the tab open.", file.path));
+                return;
+            }
             s.editor.bufs.remove(&id);
             s.editor.pending_lines.remove(&id);
             s.docs.files.insert(id, FileDoc::Info(FileInfo { mime, size, reason }));
@@ -355,7 +434,10 @@ fn open_file(s: &mut State, tx: &mut Tx, file: FileRef, place: Place, line: Opti
         Place::Preview => crate::layout::open_preview(s, Tab::File(file.clone())),
         Place::Tab => crate::layout::open(s, Tab::File(file.clone())),
         Place::Side => {
-            if s.layout.split_empty(false).is_none() {
+            let right = s.layout.neighbour(s.layout.focus_id(), crate::layout::Dir::Right);
+            if let Some(group) = right {
+                s.layout.focus(group);
+            } else if s.layout.split_empty(false).is_none() {
                 s.notice = Some("Too many groups for this window".into());
                 return;
             }
@@ -407,6 +489,22 @@ pub fn open_external(s: &mut State, path: &str) { system_open(s, path.to_owned()
 
 fn apply_host_load(s: &mut State, file: FileRef, result: Result<Value, net::ApiError>) {
     let key = file.id();
+    if s.editor.bufs.get(&key).is_some_and(|b| b.dirty()) {
+        let message = match &result {
+            Ok(_) => "File changed on disk. Copy your edits before closing the tab, then reload.".to_owned(),
+            Err(e) if crate::editor::not_text(e) => "The file is no longer text; keeping your edits.".to_owned(),
+            Err(e) if e.code.as_deref() == Some("local_only") || e.status == Some(403) => LOCAL_ONLY_NOTICE.to_owned(),
+            Err(e) if e.status == Some(404) => format!("File not found: {}", file.path),
+            Err(e) => format!("Could not re-read the file: {e}"),
+        };
+        if let Some(buf) = s.editor.bufs.get_mut(&key) {
+            buf.stale = true;
+            buf.error = Some(message.clone());
+        }
+        s.notice = Some(message);
+        s.model.bump();
+        return;
+    }
     match result {
         Ok(v) => {
             let text = v.get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -423,6 +521,7 @@ fn apply_host_load(s: &mut State, file: FileRef, result: Result<Value, net::ApiE
             s.editor.bufs.remove(&key);
             s.editor.pending_lines.remove(&key);
             s.docs.files.insert(key, FileDoc::Error(LOCAL_ONLY_NOTICE.into()));
+            s.notice = Some(LOCAL_ONLY_NOTICE.into());
         }
         Err(e) => {
             s.editor.bufs.remove(&key);
@@ -557,6 +656,7 @@ mod tests {
         assert_eq!(parse("https://example.test/a", None), None);
         assert_eq!(parse("#section", None), None);
         assert_eq!(parse("Cargo.toml", Some("/work/demo")), Some(Target { path: "/work/demo/Cargo.toml".into(), line: None, col: None }));
+        assert_eq!(parse("100%.md", Some("/work/demo")), Some(Target { path: "/work/demo/100%.md".into(), line: None, col: None }));
     }
 
     #[test]
@@ -587,7 +687,12 @@ mod tests {
         );
         assert_eq!(
             route(&Ok(stat("/other/b.rs", Kind::File, project("p2", "/other", "b.rs"))), root, focused),
-            Action::OpenTab { project: "p2".into(), root: "/other".into(), path: "b.rs".into() }
+            Action::OpenHost { path: "/other/b.rs".into() }
+        );
+        // Same project but a worktree the client cannot address (not its root or a known session dir).
+        assert_eq!(
+            route(&Ok(stat("/work/orphan-wt/a.rs", Kind::File, project("p1", "/work/orphan-wt", "a.rs"))), root, focused),
+            Action::OpenHost { path: "/work/orphan-wt/a.rs".into() }
         );
         assert_eq!(
             route(&Ok(stat("/tmp/x.txt", Kind::File, None)), root, focused),
@@ -611,6 +716,82 @@ mod tests {
         );
         assert_eq!(route(&Err(RouteError::NotFound("/nope".into())), root, focused), Action::NotFound("/nope".into()));
         assert_eq!(route(&Err(RouteError::LocalOnly), root, focused), Action::LocalOnly);
+    }
+
+    #[test]
+    fn media_routes_to_a_tab_even_when_stat_says_not_editable() {
+        let root = Some("/work/demo");
+        let focused = Some("p1");
+        for path in ["/tmp/pic.png", "/tmp/clip.mov", "/tmp/song.mp3"] {
+            let mut st = stat(path, Kind::File, None);
+            st.editable = false;
+            assert_eq!(route(&Ok(st.clone()), root, focused), Action::OpenHost { path: path.into() }, "{path}");
+            st.too_large = true;
+            assert_eq!(route(&Ok(st), root, focused), Action::OpenHost { path: path.into() }, "{path}");
+        }
+        let mut ws = stat("/work/demo/pic.png", Kind::File, project("p1", "/work/demo", "pic.png"));
+        ws.editable = false;
+        assert_eq!(
+            route(&Ok(ws), root, focused),
+            Action::OpenTab { project: "p1".into(), root: "/work/demo".into(), path: "pic.png".into() }
+        );
+    }
+
+    #[test]
+    fn addressable_roots_and_lexical_focused_refs_route_to_workspace_tabs() {
+        let focused = Some("p1");
+        let wt = "/work/demo-wt";
+        let st = stat("/work/demo-wt/src/a.rs", Kind::File, project("p1", "/work/demo-wt", "src/a.rs"));
+        assert_eq!(
+            route_in(&Ok(st.clone()), Some("/work/demo"), focused, &[wt.to_owned()]),
+            Action::OpenTab { project: "p1".into(), root: wt.into(), path: "src/a.rs".into() }
+        );
+        let roots = vec!["/tmp/demo".to_owned()];
+        let resolved = Action::OpenTab { project: "p1".into(), root: "/private/tmp/demo".into(), path: "src/a.rs".into() };
+        assert_eq!(
+            focused_file_ref(resolved, focused, &roots, "/tmp/demo/src/a.rs"),
+            Action::OpenTab { project: "p1".into(), root: "/tmp/demo".into(), path: "src/a.rs".into() }
+        );
+    }
+
+    #[test]
+    fn dirty_buffers_survive_info_and_load_errors() {
+        let mut s = state();
+        let file = host_ref("/tmp/outside/note.txt");
+        let id = file.id();
+        s.docs.files.insert(id.clone(), FileDoc::Text("old\n".into()));
+        s.editor.bufs.insert(id.clone(), crate::editor::FileBuf {
+            edit: TextEdit::new("edited\n"), base: "old\n".into(), revision: "rev1".into(), file: file.clone(),
+            session: None, saving: false, stale: false, error: None,
+        });
+        let mut tx = Tx::default();
+        let info = Action::Info { project: "host".into(), root: "/tmp/outside".into(), path: "note.txt".into(),
+            mime: Some("application/octet-stream".into()), size: Some(9), reason: "binary".into() };
+        apply(&mut s, &mut tx, info, None, None, Place::Tab);
+        assert!(s.editor.bufs.get(&id).is_some_and(|b| b.dirty() && b.edit.text == "edited\n"));
+        assert!(matches!(s.docs.files.get(&id), Some(FileDoc::Text(t)) if t == "old\n"));
+        assert!(s.notice.as_deref().unwrap_or_default().contains("unsaved"));
+
+        let e403 = net::ApiError { status: Some(403), code: Some("local_only".into()), message: "forbidden".into(), body: None };
+        apply_host_load(&mut s, file.clone(), Err(e403));
+        assert!(s.editor.bufs.get(&id).is_some_and(|b| b.dirty() && b.edit.text == "edited\n"));
+        assert!(matches!(s.docs.files.get(&id), Some(FileDoc::Text(t)) if t == "old\n"));
+        assert!(s.notice.as_deref().unwrap_or_default().contains("Core runs on"));
+    }
+
+    #[test]
+    fn side_placement_reuses_the_group_to_the_right() {
+        let mut s = state();
+        let file = host_ref("/tmp/outside/side.txt");
+        s.docs.files.insert(file.id(), FileDoc::Text("x".into()));
+        let left = s.layout.focus_id();
+        let right = s.layout.split_with(left, crate::layout::Zone::Right, Vec::new()).unwrap();
+        s.layout.focus(left);
+        let mut tx = Tx::default();
+        open_file(&mut s, &mut tx, file.clone(), Place::Side, None, None);
+        assert_eq!(s.layout.groups.len(), 2);
+        assert_eq!(s.layout.focus_id(), right);
+        assert!(s.layout.group(right).unwrap().tabs.contains(&Tab::File(file)));
     }
 
     #[test]
