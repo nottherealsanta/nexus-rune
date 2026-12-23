@@ -202,7 +202,7 @@ fn term(s: &State, t: &str) -> bool {
         "panel.file" => crate::editor::active_file(s).is_some(),
         "editor.dirty" => crate::editor::active_file(s).is_some_and(|f| s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty())),
         "editor.markdown" => crate::editor::active_file(s).is_some_and(|f| crate::editor::is_markdown(&f.path)),
-        "focus.git_file" => s.git.selected.is_some(),
+        "focus.git_file" => s.scm.selected.is_some(),
         "panel.diff" => crate::diff_view::active_key(s).is_some() || crate::editor::changes::active_source(s).is_some(),
         "terminal.open" => crate::terminal::any_open(s),
         "terminal.selected" => crate::terminal::active_id(s).is_some(),
@@ -281,7 +281,7 @@ const IMPLEMENTED: &[&str] = &[
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.back", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "recorder.seek_back", "recorder.seek_forward", "recorder.toggle_playback", "app.quit", "app.usage", "voice.dictate",
     "voice.download_stt", "voice.remove_stt", "voice.download_tts", "voice.remove_tts", "voice.test_tts",
     "project.add", "project.remove", "project.overview", "project.open", "session.open", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
-    "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
+    "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.commit_amend", "git.stage_all", "git.unstage_all", "git.sync", "git.stash", "git.stash_untracked", "git.output", "git.checkout_remote", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "git.stage", "git.unstage", "git.open_diff", "diff.next_change", "diff.prev_change", "diff.toggle_style",
     "diff.compare_with", "diff.compare_head", "diff.compare_ref",
     #[cfg(target_os = "macos")]
@@ -601,13 +601,13 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             s.toggled.clear();
             s.ui_version += 1;
         }
-        "git.refresh" => crate::panes::load_git(s),
-        "git.commit" | "git.switch" | "git.branch_create" | "git.branch_delete" | "git.branch_delete_force" | "git.fetch" | "git.pull" | "git.push" | "git.discard" => crate::git_actions::command(s, id, tx),
-        "git.stage" | "git.unstage" => if let Some(path) = s.git.selected.clone() {
-            crate::panes::git_action(s, if id == "git.stage" { "stage" } else { "unstage" }, path);
+        "git.refresh" => crate::scm::load(s),
+        "git.commit" | "git.commit_amend" | "git.stage_all" | "git.unstage_all" | "git.sync" | "git.stash" | "git.stash_untracked" | "git.output" | "git.checkout_remote" | "git.switch" | "git.branch_create" | "git.branch_delete" | "git.branch_delete_force" | "git.fetch" | "git.pull" | "git.push" | "git.discard" => crate::git_actions::command(s, id, tx),
+        "git.stage" | "git.unstage" => if let Some(path) = s.scm.selected.clone() {
+            crate::scm::git_action(s, if id == "git.stage" { "stage" } else { "unstage" }, path);
         },
-        "git.open_diff" => if let Some(path) = s.git.selected.clone() {
-            crate::layout::open(s, crate::layout::Tab::Diff(path, s.git.worktree.clone()));
+        "git.open_diff" => if let Some(path) = s.scm.selected.clone() {
+            crate::layout::open(s, crate::layout::Tab::Diff(path, s.scm.worktree.clone()));
         },
         "diff.next_change" | "diff.prev_change" => {
             let forward = id == "diff.next_change";
@@ -1565,8 +1565,10 @@ mod tests {
     #[test]
     fn palette_builds_the_same_catalogue_and_group_order_as_the_tui() {
         let catalogue = palette_catalogue("");
-        // +3: the Rune-only compare commands (diff.compare_with/head/ref).
-        let editor_commands = 25 + 3 + usize::from(cfg!(target_os = "macos"));
+        // +3: the Rune-only compare commands (diff.compare_with/head/ref). +8: the Rune-only
+        // Source Control commands (commit_amend, stage_all, unstage_all, sync, stash,
+        // stash_untracked, output, checkout_remote); the TUI keeps its 221-command palette.
+        let editor_commands = 25 + 3 + 8 + usize::from(cfg!(target_os = "macos"));
         assert_eq!(catalogue.len(), 253 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));
@@ -1750,7 +1752,8 @@ mod tests {
         assert_eq!(export_url_at("http://127.0.0.1:9/", "s1"), "http://127.0.0.1:9/api/session/s1/export?format=markdown&scope=session");
         for id in ["session.export", "session.handoff", "session.open_origin", "session.worktree_info",
             "waiting.go_to", "session.send", "composer.steer", "composer.queue", "composer.interrupt_send",
-            "composer.newline", "composer.paste", "git.stage", "git.unstage", "git.open_diff"] {
+            "composer.newline", "composer.paste", "git.stage", "git.unstage", "git.open_diff",
+            "git.commit_amend", "git.stage_all", "git.unstage_all", "git.sync", "git.stash", "git.stash_untracked", "git.output", "git.checkout_remote"] {
             assert!(implemented(id), "{id} is not implemented");
         }
     }
