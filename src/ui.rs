@@ -521,19 +521,25 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
                 LeftTab::Sessions => "sidebar.sessions",
                 LeftTab::Files => "sidebar.files",
                 LeftTab::Git => "sidebar.git",
+                LeftTab::Search => "editor.find_in_files",
             };
             let tip = match crate::commands::by_id(cmd).and_then(|c| c.key.as_deref()) {
                 Some(k) => format!("{label}  {}", crate::commands::key_label(k)),
                 None => label.to_owned(),
             };
             icon_button(i, label, 32.0, s.left_tab == which, t).key(label.to_owned()).help(tip)
-                .on_press(move |s: &mut State, tx: &mut Tx| { app::show_left(s, which); tx.instant(); })
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    app::show_left(s, which);
+                    if which == LeftTab::Search { tx.focus("find-files-input", true); }
+                    tx.instant();
+                })
         };
         left = left.w(s.left_w + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).child(
             row().gap(2.0).padding(2.0).radius(3.0).fill(t.raised)
                 .child(tab(LeftTab::Sessions, &ic::SESSIONS, "Sessions"))
                 .child(tab(LeftTab::Files, &ic::FILES, "Files"))
-                .child(tab(LeftTab::Git, &ic::BRANCH, "Git")),
+                .child(tab(LeftTab::Git, &ic::BRANCH, "Git"))
+                .child(tab(LeftTab::Search, &ic::SEARCH, "Search")),
         );
     }
     let waiting = s.model.selected().is_some_and(|id| s.model.attention(id));
@@ -784,6 +790,7 @@ fn left_sidebar(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El
         LeftTab::Sessions => sessions_pane(s, k, t, dark),
         LeftTab::Files => crate::panes::files_pane(s, t),
         LeftTab::Git => crate::panes::git_pane(s, t),
+        LeftTab::Search => crate::find_files::pane(s, k, t),
     };
     let mut side = col().w(s.left_w).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
         .child(pane.key(format!("{:?}", s.left_tab as u8)))

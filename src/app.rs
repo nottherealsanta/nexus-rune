@@ -26,7 +26,7 @@ fn root_turn_finished(event: &Value, owner: Option<&str>, root: Option<&str>, wa
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LeftTab { Sessions, Files, Git }
+pub enum LeftTab { Sessions, Files, Git, Search }
 
 /// What the centre column shows.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -108,6 +108,8 @@ pub struct State {
     pub left_w: f32,
     pub right_w: f32,
     pub left_tab: LeftTab,
+    /// Find in files (the left sidebar Search view), kept when switching sidebar tabs.
+    pub find: crate::find_files::FindFiles,
     /// Whole-UI zoom (`Cx::zoom`), browser-like steps; persisted in client preferences.
     pub zoom: f32,
     pub composer_focus_pending: bool,
@@ -441,6 +443,7 @@ impl State {
             focused_rail_project: None,
             answer_focused: false,
             left_tab: LeftTab::Sessions,
+            find: Default::default(),
             layout: Default::default(),
             layout_store: Default::default(),
             file_tabs: Default::default(),
@@ -1575,7 +1578,7 @@ fn load_left(s: &mut State) {
     match s.left_tab {
         LeftTab::Files => crate::panes::load_dir(s, String::new()),
         LeftTab::Git => crate::panes::load_git(s),
-        LeftTab::Sessions => {}
+        LeftTab::Sessions | LeftTab::Search => {}
     }
 }
 
