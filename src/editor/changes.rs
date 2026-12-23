@@ -279,6 +279,16 @@ pub fn on_load(s: &mut State, file: &FileRef) {
     send_head(s, id, file, load_gen);
 }
 
+/// Follow a renamed or moved file, keeping its gutter state.
+pub fn remap(s: &mut State, old: &str, new: &str) {
+    if old == new { return; }
+    if let Some(v) = s.editor.changes.files.remove(old) { s.editor.changes.files.insert(new.to_owned(), v); }
+    if let Some(v) = s.editor.changes.layout.remove(old) { s.editor.changes.layout.insert(new.to_owned(), v); }
+    if s.editor.changes.peek.as_ref().is_some_and(|p| p.file_id == old) {
+        if let Some(p) = s.editor.changes.peek.as_mut() { p.file_id = new.to_owned(); }
+    }
+}
+
 /// Drop all state for a closed file.
 pub fn forget(s: &mut State, id: &str) {
     s.editor.changes.files.remove(id);

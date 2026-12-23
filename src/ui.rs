@@ -814,7 +814,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
 fn left_sidebar(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
     let pane = match s.left_tab {
         LeftTab::Sessions => sessions_pane(s, k, t, dark),
-        LeftTab::Files => crate::panes::files_pane(s, t),
+        LeftTab::Files => crate::panes::files_pane(s, k, t),
         LeftTab::Git => crate::panes::git_pane(s, t),
         LeftTab::Search => crate::find_files::pane(s, k, t),
     };

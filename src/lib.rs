@@ -33,6 +33,7 @@ pub use nexus_interface::dictation_fx;
 pub mod draft_context;
 pub mod editor;
 pub mod entry_list;
+pub mod explorer;
 pub mod file_export;
 pub mod find_files;
 pub mod settings;

@@ -839,7 +839,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::draft_context::ensure(s);
     crate::compose::load_history(s);
     crate::compose::refresh_mention(s);
-    crate::panes::poll_watch(s);
+    let panes_changed = crate::panes::poll_watch(s, tx);
     crate::timeline_images::poll(s);
     crate::timeline_images::poll_markdown(s);
     let videos = crate::editor::poll_videos(s, clock, tx);
@@ -903,9 +903,9 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // Relative times and the footer clock change on the minute, not every second. Only a
         // visible second-level value (a running timer, recording or open usage countdown) needs
         // the once-a-second view rebuild; otherwise this would rebuild the whole timeline at rest.
-        return minute || needs_second_redraw(s) || manager || timers || tabs_changed || changes_changed;
+        return minute || needs_second_redraw(s) || manager || timers || tabs_changed || changes_changed || panes_changed;
     }
-    groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos || manager || timers || tabs_changed || changes_changed
+    groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos || manager || timers || tabs_changed || changes_changed || panes_changed
 }
 
 fn timer_visible(s: &State, clock: f64) -> bool {

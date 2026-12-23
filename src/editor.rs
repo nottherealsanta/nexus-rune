@@ -511,6 +511,12 @@ pub fn set_indent_guides(s: &mut State, on: bool) {
     s.model.bump();
 }
 
+pub fn set_auto_reveal(s: &mut State, on: bool) {
+    s.editor.settings.auto_reveal = on;
+    if let Err(e) = settings::save(s.editor.settings) { s.notice = Some(format!("Could not save editor settings: {e}")); }
+    s.model.bump();
+}
+
 pub fn choose_language(s: &mut State, language: Option<String>) {
     let Some(id) = active_id(s) else { return };
     match language {
@@ -821,6 +827,30 @@ pub fn may_close(s: &mut State, id: &str) -> bool {
         format!("“{path}” has changes that are not saved. Closing the tab discards them."), "Discard",
         crate::commands::ConfirmRun::DiscardFile(id.to_owned())));
     false
+}
+
+/// A file buffer moved or was renamed: move its text, undo history, docs and per-file views to
+/// the new identity, keeping unsaved edits and undo intact.
+pub fn remap_file(s: &mut State, old: &FileRef, new: &FileRef) {
+    let (old_id, new_id) = (old.id(), new.id());
+    if old_id == new_id { return; }
+    if let Some(mut buf) = s.editor.bufs.remove(&old_id) {
+        buf.file = new.clone();
+        s.editor.bufs.insert(new_id.clone(), buf);
+    }
+    if let Some(doc) = s.docs.files.remove(&old_id) { s.docs.files.insert(new_id.clone(), doc); }
+    if let Some(v) = s.editor.pending_lines.remove(&old_id) { s.editor.pending_lines.insert(new_id.clone(), v); }
+    if s.editor.pending_reveal.remove(&old_id) { s.editor.pending_reveal.insert(new_id.clone()); }
+    if let Some(v) = s.editor.heights.remove(&old_id) { s.editor.heights.insert(new_id.clone(), v); }
+    if let Some(v) = s.editor.language_overrides.remove(&old_id) { s.editor.language_overrides.insert(new_id.clone(), v); }
+    if let Some(v) = s.editor.indent_overrides.remove(&old_id) { s.editor.indent_overrides.insert(new_id.clone(), v); }
+    if let Some(v) = s.diff.buffers.remove(&old_id) { s.diff.buffers.insert(new_id.clone(), v); }
+    if let Some((id, edit)) = s.editor.goto.take() {
+        s.editor.goto = Some((if id == old_id { new_id.clone() } else { id }, edit));
+    }
+    changes::remap(s, &old_id, &new_id);
+    markdown_edit::remap(s, &old_id, &new_id);
+    crate::diff_edit::remap(s, &old_id, &new_id);
 }
 
 /// A file tab is gone: forget its buffer (unless another group still shows it).

@@ -705,6 +705,67 @@ pub fn open_session_to_side(s: &mut State, id: String) {
     open(s, Tab::Session(root));
 }
 
+/// Follow a renamed or moved open file in tabs, previews, the closed stack and MRU order, and
+/// hand its buffer and per-file editor state to the new identity (unsaved edits and undo stay).
+pub fn remap_file_ref(s: &mut State, old: &FileRef, new: &FileRef) {
+    if old == new { return; }
+    let old_tab = Tab::File(old.clone());
+    let new_tab = Tab::File(new.clone());
+    for g in s.layout.groups.iter_mut() {
+        for t in g.tabs.iter_mut() {
+            if *t == old_tab { *t = new_tab.clone(); }
+        }
+        if g.preview.as_ref() == Some(&old_tab) { g.preview = Some(new_tab.clone()); }
+    }
+    for c in s.file_tabs.closed.iter_mut() { if c.tab == old_tab { c.tab = new_tab.clone(); } }
+    for list in s.file_tabs.mru.values_mut() {
+        for t in list.iter_mut() { if *t == old_tab { *t = new_tab.clone(); } }
+    }
+    if let Some(cycle) = s.file_tabs.cycle.as_mut() {
+        for t in cycle.order.iter_mut() { if *t == old_tab { *t = new_tab.clone(); } }
+    }
+    crate::editor::remap_file(s, old, new);
+}
+
+fn remap_refs(s: &mut State, map: impl Fn(&FileRef) -> Option<FileRef>) {
+    let mut refs: Vec<FileRef> = Vec::new();
+    let mut add = |f: FileRef| if !refs.contains(&f) { refs.push(f); };
+    for g in &s.layout.groups {
+        for t in &g.tabs { if let Tab::File(f) = t { add(f.clone()); } }
+        if let Some(Tab::File(f)) = &g.preview { add(f.clone()); }
+    }
+    for c in &s.file_tabs.closed { if let Tab::File(f) = &c.tab { add(f.clone()); } }
+    for list in s.file_tabs.mru.values() { for t in list { if let Tab::File(f) = t { add(f.clone()); } } }
+    for buf in s.editor.bufs.values() { add(buf.file.clone()); }
+    for old in refs {
+        if let Some(new) = map(&old) {
+            if new != old { remap_file_ref(s, &old, &new); }
+        }
+    }
+}
+
+/// Rename or move a workspace path: every open file at or below `from` follows to `to`.
+pub fn remap_workspace_paths(s: &mut State, project: &str, root: &str, from: &str, to: &str) {
+    let (project, root, from, to) = (project.to_owned(), root.to_owned(), from.to_owned(), to.to_owned());
+    remap_refs(s, |f| {
+        if f.project != project || f.root.trim_end_matches('/') != root.trim_end_matches('/') || f.project.is_empty() { return None; }
+        let path = crate::explorer::remap_path(&f.path, &from, &to)?;
+        Some(FileRef { project: f.project.clone(), root: f.root.clone(), path })
+    });
+}
+
+/// Rename or move a host path: every open host file at or below `from` follows to `to`.
+pub fn remap_host_paths(s: &mut State, from: &str, to: &str) {
+    let (from, to) = (from.to_owned(), to.to_owned());
+    remap_refs(s, |f| {
+        if !crate::open_path::is_host(f) { return None; }
+        let abs = crate::open_path::absolute(f);
+        let next = crate::explorer::remap_path(&abs, &from, &to)?;
+        let (root, path) = crate::explorer::host_parts(&next);
+        Some(FileRef { project: crate::open_path::HOST_PROJECT.into(), root, path })
+    });
+}
+
 /// A dragged tab dropped on a strip (`index`) or a body (`zone`); the layout then follows its new focus.
 pub fn drop_tab(s: &mut State, drag: &TabDrag, to: u32, at: Result<usize, Zone>, copy: bool) {
     let done = match at {

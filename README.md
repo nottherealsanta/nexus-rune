@@ -178,6 +178,15 @@ On macOS, **⌘O** opens the system file picker. Pick a file anywhere on this Ma
 workspace. **⌘S** saves edited text to the selected file; if it changed on disk, compare your changes
 before reloading. This is a local operation, not a request for access to a remote Core's filesystem.
 
+The Files sidebar creates and renames entries inline in the tree (Enter commits, Esc cancels, blur commits only a
+changed valid name; F2 renames and preserves the extension), deletes to the Trash after confirmation, duplicates,
+copies relative paths, collapses all folders, opens a workspace folder or a file's folder in an integrated terminal,
+and moves tree entries by drag and drop (file moves at once with an Undo notice, folder moves confirm, hover expands
+after 700 ms, Finder drops are ignored). Settings > Editor > **Reveal active file in Files** (default off) expands
+and scrolls to the active tab without taking focus. **Open Folder…** adds an outside folder as a session-scoped
+section through `/api/fs/list` and `/api/fs/mutate`, with host-file tabs and no search, watcher or Git badges; see
+[docs/files.md](../docs/files.md#explorer-rune).
+
 In a text tab, use **⌘F** to find, **⌥⌘F** to focus replacement, or **⌃G** to jump to `line` or
 `line:column`. The source footer shows the one-based cursor position; click it to jump. Search and
 line navigation use Markdown source so matches include markup.

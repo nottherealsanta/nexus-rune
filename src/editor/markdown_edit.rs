@@ -830,6 +830,16 @@ pub fn set_pref(s: &mut AppState, mode: PreviewMode) {
     }
 }
 
+/// Follow a renamed or moved file, keeping its Markdown view.
+pub fn remap(s: &mut AppState, old: &str, new: &str) {
+    if old == new { return; }
+    if let Some(v) = s.editor.markdown.modes.remove(old) { s.editor.markdown.modes.insert(new.to_owned(), v); }
+    if let Some(v) = s.editor.markdown.live.remove(old) { s.editor.markdown.live.insert(new.to_owned(), v); }
+    if let Some(v) = s.editor.markdown.rich.remove(old) { s.editor.markdown.rich.insert(new.to_owned(), v); }
+    if let Some(v) = s.editor.markdown.rich_sources.remove(old) { s.editor.markdown.rich_sources.insert(new.to_owned(), v); }
+    if let Some(v) = s.editor.markdown.live_widths.remove(old) { s.editor.markdown.live_widths.insert(new.to_owned(), v); }
+}
+
 /// Drop every per-file Markdown editing view (file closed or reloaded).
 pub fn forget(s: &mut AppState, id: &str) {
     s.editor.markdown.modes.remove(id);

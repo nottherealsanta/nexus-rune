@@ -501,6 +501,21 @@ fn refresh_git_docs(s: &mut State, buffer_id: &str) {
     }
 }
 
+/// Follow a renamed or moved working buffer, keeping active block edits.
+pub fn remap(s: &mut State, old: &str, new: &str) {
+    if old == new { return; }
+    for key in s.diff_edit.edits.keys().cloned().collect::<Vec<_>>() {
+        if key == format!("buffer:{old}") {
+            if let Some(mut e) = s.diff_edit.edits.remove(&key) {
+                e.buffer_id = new.to_owned();
+                s.diff_edit.edits.insert(format!("buffer:{new}"), e);
+            }
+        }
+    }
+    for p in s.diff_edit.pending.values_mut() { if p.buffer_id == old { p.buffer_id = new.to_owned(); } }
+    if let Some(v) = s.diff_edit.publish.remove(old) { s.diff_edit.publish.insert(new.to_owned(), v); }
+}
+
 /// Keep working buffers alive while a file, compare or Git diff tab shows them, plus every dirty
 /// buffer as a safety net: forget_unused never drops unsaved text without an explicit discard.
 pub fn retain_buffers(s: &State, mut open: std::collections::HashSet<String>) -> std::collections::HashSet<String> {
