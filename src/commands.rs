@@ -756,6 +756,7 @@ pub fn binding_for(context: &str, ev: &KeyEvent) -> Option<&'static Cmd> {
 /// Whole-UI zoom commands act before focus, overlays and fields, so they work everywhere (and the
 /// web bridge consumes the key instead of applying browser zoom).
 pub fn zoom_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::media_view::image_zoom_key(s, ev, tx) { return true; }
     let Some(c) = binding_for("global", ev).filter(|c| c.id.starts_with("view.zoom_")) else { return false };
     if !implemented(&c.id) { return false; }
     let id = c.id.clone();
