@@ -47,6 +47,7 @@ struct ClientPrefs {
     scrollbar: Option<bool>,
     anchor_prompt: Option<bool>,
     zoom: Option<f32>,
+    auto_save: Option<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -109,6 +110,7 @@ pub fn restore_prefs(s: &mut State) {
         s.scrollbar_on = p.scrollbar.unwrap_or(s.scrollbar_on);
         s.anchor_prompt_on = p.anchor_prompt.unwrap_or(s.anchor_prompt_on);
         s.zoom = crate::zoom::normalize(p.zoom.unwrap_or(s.zoom));
+        s.file_tabs.auto_save = p.auto_save.as_deref().map(crate::editor::tabs::AutoSave::parse).unwrap_or_default();
     }
     s.saved_prefs = prefs_json(s);
 }
@@ -124,6 +126,7 @@ fn prefs_json(s: &State) -> String {
         wake_sensitivity: s.wake.settings.sensitivity.clone(),
         turn_rail: Some(s.rail_on), scrollbar: Some(s.scrollbar_on), anchor_prompt: Some(s.anchor_prompt_on),
         zoom: Some(s.zoom),
+        auto_save: Some(s.file_tabs.auto_save.key().to_owned()),
     };
     serde_json::to_string(&p).unwrap_or_default()
 }
@@ -1157,6 +1160,7 @@ fn current(s: &State, id: &str, options: &[String]) -> Option<String> {
         "appearance.turn_rail" => on_off(s.rail_on),
         "appearance.scrollbar" => on_off(s.scrollbar_on),
         "appearance.anchor_prompt" => on_off(s.anchor_prompt_on),
+        "editor.auto_save" => s.file_tabs.auto_save.key().to_owned(),
         "appearance.session_scope" => if s.phone.all_projects { "all projects" } else { "this project" }.to_owned(),
         "appearance.animations" => on_off(!config_value(s, "ui.reduced_motion").and_then(Value::as_bool).unwrap_or(false)),
         "workers.antigravity" => if config_value(s, "workers.antigravity").and_then(Value::as_bool).unwrap_or(false) { "ACP" } else { "off" }.to_owned(),
@@ -1207,6 +1211,7 @@ fn set(s: &mut State, id: &str, value: &str) {
             s.model.bump();
         }
         "appearance.session_scope" => { s.phone.all_projects = value == "all projects"; s.model.bump(); }
+        "editor.auto_save" => { s.file_tabs.auto_save = crate::editor::tabs::AutoSave::parse(value); }
         "appearance.timeline_detail" => { s.detail = value.to_owned(); s.toggled.clear(); s.ui_version += 1; app::set_config(s, "ui.detail", json!(value)); }
         "appearance.animations" => app::set_config(s, "ui.reduced_motion", json!(value == "off")),
         "workers.antigravity" => app::set_config(s, "workers.antigravity", json!(value == "ACP")),
@@ -1225,7 +1230,7 @@ fn set(s: &mut State, id: &str, value: &str) {
 /// Rows Rune can change; the rest show their state and note but say they are not wired.
 fn wired(id: &str) -> bool {
     matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.session_scope" | "appearance.show_archived" | "appearance.show_automation_runs" | "appearance.animations"
-        | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.anchor_prompt" | "appearance.timeline_detail" | "appearance.time_format" | "tools.default_permission" | "tools.defaults"
+        | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.anchor_prompt" | "appearance.timeline_detail" | "appearance.time_format" | "editor.auto_save" | "tools.default_permission" | "tools.defaults"
         | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "browser.open_links" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.duplex_url" | "manager.live_warm" | "manager.effort" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
@@ -2136,6 +2141,7 @@ pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
 fn section_icon(id: &str) -> &'static Icon {
     match id {
         "appearance" => &crate::icons::PALETTE,
+        "editor" => &crate::icons::FILES,
         "providers" => &crate::icons::SERVER,
         "agents" => &crate::icons::SPARKLES,
         "tools" => &crate::icons::WRENCH,
@@ -2573,6 +2579,7 @@ mod tests {
             option_key: Some(false), notification_sounds: Some(false),
             wake: Some(true), wake_nexus: Some(false), wake_hey_nexus: Some(true), wake_sensitivity: Some("high".into()),
             turn_rail: Some(false), scrollbar: Some(true), anchor_prompt: Some(true), zoom: Some(1.25),
+            auto_save: Some("after delay".into()),
         };
         assert_eq!(serde_json::from_str::<ClientPrefs>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
         assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());

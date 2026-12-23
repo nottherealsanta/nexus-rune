@@ -121,6 +121,8 @@ pub struct State {
     /// Tab groups (session, file and diff tabs), the focused one owning the composer.
     pub layout: crate::layout::Layout,
     pub layout_store: crate::layout_store::LayoutStore,
+    /// Preview tabs, closed-tab stack, MRU order, tab menu and auto-save scheduling.
+    pub file_tabs: crate::editor::tabs::TabState,
     /// Files and diffs the tabs show; sessions shown in groups that are not focused.
     pub docs: crate::layout::Docs,
     pub peers: HashMap<String, crate::model::View>,
@@ -441,6 +443,7 @@ impl State {
             left_tab: LeftTab::Sessions,
             layout: Default::default(),
             layout_store: Default::default(),
+            file_tabs: Default::default(),
             docs: Default::default(),
             peers: HashMap::new(),
             terms: crate::terminal::Terms::new(),
@@ -793,6 +796,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let turn_details = s.turn_details.poll(clock, tx);
     crate::settings::save_changed_prefs(s);
     crate::layout_store::save(s);
+    let tabs_changed = crate::editor::tabs::poll(s, clock, tx);
     crate::draft_context::ensure(s);
     crate::compose::load_history(s);
     crate::compose::refresh_mention(s);
@@ -858,9 +862,9 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // Relative times and the footer clock change on the minute, not every second. Only a
         // visible second-level value (a running timer, recording or open usage countdown) needs
         // the once-a-second view rebuild; otherwise this would rebuild the whole timeline at rest.
-        return minute || needs_second_redraw(s) || manager || timers;
+        return minute || needs_second_redraw(s) || manager || timers || tabs_changed;
     }
-    groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos || manager || timers
+    groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos || manager || timers || tabs_changed
 }
 
 fn timer_visible(s: &State, clock: f64) -> bool {

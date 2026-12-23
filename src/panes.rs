@@ -421,9 +421,13 @@ fn file_ref_for_files(s: &State, path: &str) -> crate::layout::FileRef {
     }
 }
 
-fn press_file(s: &mut State, path: String, dir: bool) {
+fn press_file(s: &mut State, path: String, dir: bool, clicks: u32) {
     s.files.selected = Some(path.clone());
-    if !dir { crate::layout::open(s, crate::layout::Tab::File(file_ref_for_files(s, &path))); return; }
+    if !dir {
+        let tab = crate::layout::Tab::File(file_ref_for_files(s, &path));
+        if clicks == 1 { crate::layout::open_preview(s, tab); } else { crate::layout::open(s, tab); }
+        return;
+    }
     if !s.files.expanded.remove(&path) {
         s.files.expanded.insert(path.clone());
         if !s.files.dirs.contains_key(&path) { load_dir(s, path); }
@@ -642,7 +646,7 @@ pub fn files_pane(s: &State, t: &Tokens) -> El {
                     .child(text(entry.name.clone()).font(if entry.dir { BASE_MED } else { BASE })
                         .color(if entry.ignored && !entry.dir { t.faint } else { t.text }).truncate().grow(1.0).shrink().min_w(0.0))
                     .child(el().w(16.0).child(text(status.map(String::from).unwrap_or_default()).font(BASE_MED).color(tone)))
-                    .on_press(move |s: &mut State| press_file(s, p.clone(), d))
+                    .on_press(move |s: &mut State, tx: &mut Tx| press_file(s, p.clone(), d, tx.press_clicks()))
                     .on_secondary_press(move |s: &mut State, press: rune::PointerPress, _: &mut Tx| {
                         open_menu(s, FileMenuTarget::Entry { path: menu_path.clone(), dir: d_key }, (press.x, press.y));
                     })
@@ -1054,7 +1058,11 @@ fn git_folder_rows(mut c: El, section: &str, folder: &GitTreeFolder, depth: usiz
                 el().size(22.0, 22.0)
             })
             .child(el().w(14.0).center().child(text(letter.to_string()).font(BASE_MED).color(git_letter_color(letter, t))))
-            .on_press(move |s: &mut State| { s.git.selected = Some(press_path.clone()); crate::layout::open(s, crate::layout::Tab::Diff(press_path.clone(), s.git.worktree.clone())); });
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.git.selected = Some(press_path.clone());
+                let tab = crate::layout::Tab::Diff(press_path.clone(), s.git.worktree.clone());
+                if tx.press_clicks() == 1 { crate::layout::open_preview(s, tab); } else { crate::layout::open(s, tab); }
+            });
         if selected { row = row.fill(t.row_selected); } else { row = row.hover_fill(t.hover); }
         c = c.child(row);
     }
@@ -1193,6 +1201,23 @@ mod tests {
         assert_eq!((git_letter(&untracked, "Changes"), git_letter(&modified, "Changes"), git_letter(&staged, "Staged Changes")), ('U', 'M', 'A'));
         assert_eq!(git_letter(&change("d.txt", " D", false, true), "Changes"), 'D');
         assert_eq!(git_letter(&change("r.txt", "R ", true, false), "Staged Changes"), 'R');
+    }
+
+    #[test]
+    fn single_click_opens_a_preview_and_double_click_pins_the_file() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.project = Some("p1".into());
+        press_file(&mut s, "a.rs".into(), false, 1);
+        let a = crate::layout::Tab::File(crate::layout::FileRef { project: "p1".into(), root: String::new(), path: "a.rs".into() });
+        assert_eq!(s.layout.focused().preview, Some(a.clone()));
+        press_file(&mut s, "b.rs".into(), false, 1);
+        let b = crate::layout::Tab::File(crate::layout::FileRef { project: "p1".into(), root: String::new(), path: "b.rs".into() });
+        assert_eq!(s.layout.focused().tabs, vec![b.clone()], "the next single click replaces the preview");
+        assert_eq!(s.layout.focused().preview, Some(b.clone()));
+        press_file(&mut s, "b.rs".into(), false, 2);
+        assert_eq!(s.layout.focused().preview, None, "double-click pins the tab");
+        assert_eq!(s.layout.focused().tabs, vec![b]);
     }
 
     #[test]

@@ -152,7 +152,8 @@ fn a_dirty_buffer_turns_stale_and_keeps_its_text() {
     // The Git tab tap is only a Core request after the edit: the fake Core sends `files.changed` when it
     // arrives, so the event cannot overtake the scripted `Z` even when frames fall behind.
     let script = format!(r#"[{OPEN},{{"t":2.8,"type":"tap","key":"editor:README.md","wait_s":10}},{{"t":3.2,"type":"type","text":"Z"}},{{"t":3.4,"type":"tap","key":"Git"}}]"#);
-    let (_, texts) = run("watch-dirty", &script, Some("/api/project/p1/git"));
+    let (tree, texts) = run("watch-dirty", &script, Some("/api/project/p1/git"));
     assert!(texts.iter().any(|t| t.contains("changed on disk · reload")), "stale marker: {texts:?}");
-    assert!(texts.iter().any(|t| t.contains("● README.md")), "dirty tab marker: {texts:?}");
+    assert!(texts.iter().any(|t| t == "README.md"), "file tab title: {texts:?}");
+    assert!(tree["elements"].as_array().unwrap().iter().any(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("tab-dirty:"))), "dirty tab dot: {tree:?}");
 }

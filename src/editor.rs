@@ -18,6 +18,7 @@ use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META, MONO};
 
 pub mod markdown_edit;
+pub mod tabs;
 
 /// One open file: the text being edited and what Core last had.
 pub struct FileBuf {
@@ -495,6 +496,7 @@ fn refresh(s: &mut State, id: &str) {
 }
 
 pub fn save(s: &mut State, id: &str) {
+    crate::editor::tabs::pin_file(s, id);
     #[cfg(target_os = "macos")]
     if crate::local_file::save(s, id) { return; }
     let Some(q) = s.editor.bufs.get(id).filter(|buf| !buf.file.project.is_empty()).map(file_query) else { return };

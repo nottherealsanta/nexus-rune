@@ -64,10 +64,19 @@ pub struct Group {
     pub active: Option<usize>,
     #[serde(skip)]
     pub tab_views: HashMap<String, String>,
+    /// The file/diff tab shown as an italic preview (replaced by the next single click). Not
+    /// persisted: a layout restored from an older version, or after a restart, has no preview, so
+    /// the tab is pinned.
+    #[serde(skip)]
+    pub preview: Option<Tab>,
 }
 
 impl Group {
     pub fn active_tab(&self) -> Option<&Tab> { self.active.and_then(|i| self.tabs.get(i)) }
+    /// Drop a preview flag that no longer names an open tab of this group.
+    fn prune_preview(&mut self) {
+        if self.preview.as_ref().is_some_and(|p| !self.tabs.contains(p)) { self.preview = None; }
+    }
 }
 
 /// The layout tree: a leaf group or a row/column split with children and ratios (summing to 1).
@@ -198,6 +207,7 @@ impl Layout {
             if !self.groups.iter().any(|g| g.id == *id) { self.groups.push(Group { id: *id, ..Group::default() }); }
         }
         self.groups.sort_by_key(|g| ids.iter().position(|x| *x == g.id).unwrap_or(usize::MAX));
+        for g in &mut self.groups { g.prune_preview(); }
         if !self.groups.iter().any(|g| g.id == self.focus) {
             self.focus = self.groups.first().map_or(1, |g| g.id);
         }
@@ -630,21 +640,52 @@ pub fn switch_to_session_project(s: &mut State, id: &str) {
     }
 }
 
-pub fn open(s: &mut State, tab: Tab) {
+pub fn open(s: &mut State, tab: Tab) { open_tab(s, tab, false); }
+
+/// A single click on a file or Git row opens a preview tab (italic; the next single click in the
+/// same group replaces it). Editing, saving, or double-clicking pins it instead (`open`).
+pub fn open_preview(s: &mut State, tab: Tab) { open_tab(s, tab, true); }
+
+fn open_tab(s: &mut State, tab: Tab, preview: bool) {
     if let Tab::Session(id) = &tab { switch_to_session_project(s, id); }
     s.centre = app::Centre::Session;
     let gid = s.layout.focus_id();
+    let preview = preview && crate::editor::tabs::preview_eligible(&tab);
+    let existing = s.layout.group(gid).and_then(|g| g.tabs.iter().position(|t| *t == tab));
+    let preview_at = s.layout.group(gid).and_then(|g| g.preview.as_ref().and_then(|p| g.tabs.iter().position(|t| t == p)));
+    let replaceable = preview_at.filter(|&i| {
+        s.layout.group(gid).and_then(|g| g.tabs.get(i)).is_some_and(|t| !crate::editor::tabs::slot_dirty(s, t))
+    });
     let g = s.layout.focused_mut();
-    let at = match g.tabs.iter().position(|t| *t == tab) {
-        Some(i) => i,
+    let at = match existing {
+        Some(i) => {
+            // Opening a preview tab pinned (double-click or a timeline link) pins it.
+            if !preview && g.preview.as_ref() == Some(&tab) { g.preview = None; }
+            if preview { g.preview = Some(tab.clone()); }
+            g.active = Some(i);
+            i
+        }
         None => {
-            let at = g.active.map_or(g.tabs.len(), |i| i + 1);
-            g.tabs.insert(at, tab);
-            at
+            if preview && let Some(i) = replaceable {
+                if let Tab::Session(root) = &g.tabs[i] { g.tab_views.remove(root); }
+                g.tabs[i] = tab.clone();
+                g.active = Some(i);
+                g.preview = Some(tab.clone());
+                i
+            } else {
+                // A dirty preview is never replaced: it is pinned and the new tab opens beside it.
+                // A pinned open beside a clean preview leaves that preview in place.
+                if preview && preview_at.is_some() { g.preview = None; }
+                let at = g.active.map_or(g.tabs.len(), |i| i + 1);
+                g.tabs.insert(at, tab.clone());
+                g.active = Some(at);
+                if preview { g.preview = Some(tab.clone()); }
+                at
+            }
         }
     };
-    g.active = Some(at);
     s.tab_reveal = Some((gid, at));
+    crate::editor::tabs::note_mru(s, gid, &tab);
     follow(s);
 }
 
@@ -675,9 +716,17 @@ pub fn activate(s: &mut State, group: u32, tab: usize) {
         if g.active != Some(tab) { s.tab_reveal = Some((group, tab)); }
         g.active = Some(tab);
     }
+    let active = s.layout.group(group).and_then(|g| g.tabs.get(tab)).cloned();
     s.layout.focus(group);
+    if let Some(tab) = active { crate::editor::tabs::note_mru(s, group, &tab); }
     s.centre = app::Centre::Session;
     follow(s);
+}
+
+/// Pin the tab at `(group, tab)` (double-click): it is no longer a preview.
+pub fn pin_tab(s: &mut State, group: u32, tab: usize) {
+    crate::editor::tabs::pin_tab(s, group, tab);
+    s.model.bump();
 }
 
 pub fn focus_group(s: &mut State, group: u32) {
@@ -738,6 +787,7 @@ pub(crate) fn follow(s: &mut State) {
     s.peers.retain(|id, _| visible_sessions.iter().any(|v| v == id));
     crate::terminal::sync(s);
     crate::editor::forget_unused(s);
+    crate::editor::tabs::on_active_change(s);
     crate::layout_store::save(s);
 }
 
@@ -770,17 +820,24 @@ pub fn close_file(s: &mut State, id: &str) {
 }
 
 fn close_tab(s: &mut State, group: u32, tab: usize) {
+    if close_tab_no_follow(s, group, tab) { follow(s); }
+}
+
+/// Close one tab, record it for reopen and repair the group without rebuilding the view.
+pub(crate) fn close_tab_no_follow(s: &mut State, group: u32, tab: usize) -> bool {
     if s.layout.group(group).and_then(|g| g.tabs.get(tab)) == Some(&Tab::NewSession) { crate::new_draft::closing(s); }
-    let Some(g) = s.layout.group_mut(group) else { return };
-    if tab >= g.tabs.len() { return; }
+    let Some(g) = s.layout.group_mut(group) else { return false };
+    if tab >= g.tabs.len() { return false; }
     let removed = g.tabs.remove(tab);
-    if let Tab::Session(root) = removed { g.tab_views.remove(&root); }
+    if let Tab::Session(root) = &removed { g.tab_views.remove(root); }
+    g.preview = g.preview.take().filter(|p| g.tabs.contains(p));
     g.active = group_active(g, tab);
     if let Some(at) = g.active { s.tab_reveal = Some((group, at)); }
     if g.tabs.is_empty() && s.layout.groups.len() > 1 {
         s.layout.remove_group(group);
     }
-    follow(s);
+    crate::editor::tabs::record_close(s, group, tab, &removed);
+    true
 }
 
 /// Open a terminal tab; `below` puts it in a new group under the focused one.
