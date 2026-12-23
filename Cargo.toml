@@ -24,7 +24,7 @@ serde = { version = "1", features = ["derive"] }
 nexus-recorder-spool = { git = "https://github.com/nottherealsanta/nexus-recorder-spool", rev = "17c5dd6d90dd60fadf310e288049ea895b4172db" }
 serde_json = "1"
 regex = "1"
-nexus-interface = { git = "https://github.com/nottherealsanta/nexus-interface", rev = "b377a6f0b66ea92bb0e540ce71b3d3fbb34157e8" }
+nexus-interface = { git = "https://github.com/nottherealsanta/nexus-interface", rev = "e2140df465dfbd38a39ce5b909ef1607d48dd670" }
 nexus-annotate = { git = "https://github.com/nottherealsanta/nexus-annotate", rev = "3a0d727f50d8a264504dcc72aa597647786297f5" }
 nexus-vt = { git = "https://github.com/nottherealsanta/nexus-vt", rev = "86e71f403a0f2433e54d2983e93a847a372eb78a" }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
