@@ -632,13 +632,6 @@ fn file_query(buf: &FileBuf) -> String {
     q
 }
 
-/// The raw file route for `file`, resolved through its worktree's session when one exists.
-fn raw_query(file: &FileRef, session: Option<String>) -> String {
-    let mut q = format!("/api/project/{}/file/raw?path={}", crate::panes::encode(&file.project), crate::panes::encode(&file.path));
-    if let Some(sid) = session { q.push_str(&format!("&session={sid}")); }
-    q
-}
-
 /// File images may be larger than timeline attachments; stream up to this and report anything bigger.
 const IMAGE_FILE_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -647,8 +640,7 @@ enum PendingImage { Bytes(Vec<u8>), TooLarge }
 /// A video's text-route 415 or OK answer gives its size and MIME, then the player opens the raw URL.
 pub fn load_video(s: &mut State, file: FileRef, generation: u64) {
     let key = file.id();
-    let mut q = format!("/api/project/{}/file?path={}", crate::panes::encode(&file.project), crate::panes::encode(&file.path));
-    if let Some(sid) = session_for_root(s, &file.project, &file.root) { q.push_str(&format!("&session={sid}")); }
+    let q = crate::open_path::file_url(&file, session_for_root(s, &file.project, &file.root));
     net::send_detailed(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
         if crate::layout_store::generation(s) != generation
             || !s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::File(file.clone()))) { return; }
@@ -656,7 +648,7 @@ pub fn load_video(s: &mut State, file: FileRef, generation: u64) {
             Err(e) if not_text(e) => file_info(e),
             _ => FileInfo { mime: mime_for(&file.path), size: None, reason: "binary".into() },
         };
-        let raw = raw_query(&file, session_for_root(s, &file.project, &file.root));
+        let raw = crate::open_path::raw_url(&file, session_for_root(s, &file.project, &file.root));
         let (url, headers) = match net::media_url(&raw) {
             Ok(v) => v,
             Err(e) => {
@@ -681,7 +673,7 @@ pub fn load_video(s: &mut State, file: FileRef, generation: u64) {
 /// Read a workspace image from Core's raw file route and decode it through Rune's `ImageCache`.
 pub fn load_image(s: &mut State, file: FileRef, generation: u64) {
     let key = file.id();
-    let q = raw_query(&file, session_for_root(s, &file.project, &file.root));
+    let q = crate::open_path::raw_url(&file, session_for_root(s, &file.project, &file.root));
     let mime = mime_for(&file.path);
     let pending = Arc::new(Mutex::new(PendingImage::Bytes(Vec::new())));
     let p = pending.clone();
@@ -735,6 +727,7 @@ pub fn files_changed(s: &mut State, ev: &Value) {
 fn refresh(s: &mut State, id: &str) {
     #[cfg(target_os = "macos")]
     if s.editor.bufs.get(id).is_some_and(|b| crate::local_file::is_local(&b.file)) { return; }
+    if s.editor.bufs.get(id).is_some_and(|b| crate::open_path::is_host(&b.file)) { return; }
     let Some(q) = s.editor.bufs.get(id).map(file_query) else { return };
     let p = id.to_owned();
     net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
@@ -770,6 +763,7 @@ fn refresh(s: &mut State, id: &str) {
 pub fn save(s: &mut State, id: &str) {
     crate::editor::tabs::pin_file(s, id);
     format_before_save(s, id);
+    if crate::open_path::save_host(s, id) { return; }
     #[cfg(target_os = "macos")]
     if crate::local_file::save(s, id) { return; }
     let Some(q) = s.editor.bufs.get(id).filter(|buf| !buf.file.project.is_empty()).map(file_query) else { return };
@@ -808,6 +802,7 @@ pub fn save(s: &mut State, id: &str) {
 
 /// Read the file again, dropping the buffer's text.
 pub fn reload(s: &mut State, id: &str) {
+    if crate::open_path::reload_host(s, id) { return; }
     #[cfg(target_os = "macos")]
     if crate::local_file::reload(s, id) { return; }
     let Some(file) = s.editor.bufs.remove(id).map(|b| b.file) else { return };
@@ -854,9 +849,7 @@ fn button(label: &'static str, enabled: bool, t: &Tokens) -> El {
 }
 
 /// The absolute path of a project file on this machine (the default app opens it).
-fn absolute(file: &FileRef) -> String {
-    format!("{}/{}", file.root.trim_end_matches('/'), file.path.trim_start_matches('/'))
-}
+fn absolute(file: &FileRef) -> String { crate::open_path::absolute(file) }
 
 /// The info card for a binary or oversized file, centered in its tab. Wording is shared with the TUI.
 fn info_view(file: &FileRef, info: &FileInfo, t: &Tokens) -> El {
@@ -875,13 +868,20 @@ fn info_view(file: &FileRef, info: &FileInfo, t: &Tokens) -> El {
     if let Some(note) = large_file_note(&info.reason) {
         card = card.child(text(note).font(META).color(t.secondary).py(2.0));
     }
+    let host = crate::open_path::is_host(file);
     card = card
         .child(row().w_full().justify_center().child(el().h(24.0).px(10.0).center().radius(4.0).fill(t.panel).border(1.0, t.border)
             .hover_fill(t.hover).role("button").label("Open in default app").key("open-default-app")
             .child(text("Open in default app").font(META).color(t.text))
-            .on_press(move |s: &mut State, tx: &mut Tx| match tx.open_path(&path) {
-                Ok(()) => s.notice = Some(format!("Opened {name} in the default app")),
-                Err(e) => s.notice = Some(format!("Could not open the file: {e}")),
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if host {
+                    crate::open_path::open_external(s, &path);
+                    return;
+                }
+                match tx.open_path(&path) {
+                    Ok(()) => s.notice = Some(format!("Opened {name} in the default app")),
+                    Err(e) => s.notice = Some(format!("Could not open the file: {e}")),
+                }
             })));
     col().key("file-info-wrap").w_full().h_full().items_center().justify_center().padding(24.0).child(card)
 }
@@ -1136,7 +1136,12 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
     let show_diff = s.toggled.contains(&diff_key);
     let status = if buf.saving { "saving…" } else if buf.stale { "changed on disk · reload" } else if buf.dirty() { "● modified" } else { "" };
     let mut head = row().key("head").w_full().min_h(36.0).px(12.0).gap(8.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .child(text(path.to_owned()).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0));
+        .child(text(if crate::open_path::is_host(file) { absolute(file) } else { path.to_owned() }).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0));
+    if crate::open_path::is_host(file) {
+        let reveal_path = absolute(file);
+        head = head.child(button("Reveal in Finder", true, t).key("reveal-in-finder")
+            .on_press(move |s: &mut State| crate::open_path::reveal(s, &reveal_path)));
+    }
     if !status.is_empty() { head = head.child(text(status).font(META).color(if buf.stale { t.warning } else { t.muted }).key("status")); }
     let md_controls = if md { Some(markdown_edit::header_controls(s, &id, t)) } else { None };
     if let Some((controls, _)) = &md_controls {
