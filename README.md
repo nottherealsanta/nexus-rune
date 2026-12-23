@@ -140,6 +140,24 @@ In a text tab, use **⌘F** to find, **⌥⌘F** to focus replacement, or **⌃G
 `line:column`. The source footer shows the one-based cursor position; click it to jump. Search and
 line navigation use Markdown source so matches include markup.
 
+The find bar has case, regex (`.*`) and whole-word (`ab`) toggles; an invalid regex shows a quiet
+"Invalid regex" status, and Replace / All honour all three options with `$1` capture groups. The
+editor is multi-cursor: **⌥-click** adds a caret, **⌘D** selects the word then adds the next
+occurrence, **⌥⌘↑/↓** adds a caret above/below, and **Esc** collapses to one caret first. **⌥↑/↓**
+moves lines, **⇧⌥↑/↓** duplicates them, **⌘/** toggles the language's line or block comment (scoped
+to the focused editor, so the global help shortcut still works elsewhere), **Tab/⇧Tab** indents and
+outdents, Enter auto-indents, and brackets/quotes auto-close with matching-bracket highlight. **⌥Z**
+toggles word wrap and **⇧⌥Z** marks spaces/tabs. Editor settings (the gear, or **Open editor
+settings** in the palette) has opt-in "Trim trailing whitespace on save" and "Ensure final newline
+on save", both off by default and remembered for this Rune client.
+
+The extended source footer shows `Ln, Col`, selected count, caret count, language, indentation,
+encoding and line endings. Clicking the language or indentation opens a small picker to override it
+for the file; indentation defaults to detection from content, with Spaces 2/4/8 and Tabs choices.
+Highlighting uses the toolkit's language path table (Rust, Python, TypeScript/TSX, JavaScript/JSX,
+JSON, TOML, YAML, Markdown, HTML, CSS, shell, SQL, Swift, Kotlin, Go, C/C++, Java, Ruby, Dockerfile,
+Makefile, PHP, C#, XML) plus shell dotfiles such as `.zshrc` and `.bashrc`.
+
 Markdown opens in **Rich** by default. Hover over the toolbar icons for their names. **Source** edits the whole file. **Live** renders the document;
 click a block to edit its Markdown while surrounding blocks stay rendered. **Rich** lets you type directly
 in formatted paragraphs and `#` headings. For complex structures such as lists, tables, fenced code and HTML,
@@ -157,7 +175,8 @@ The Files pane opens a file tab for any workspace file. The tab is decided by ex
   seek and mute controls. There is no autoplay; Space toggles playback while the video stage has focus. A player
   that cannot load (an unsupported platform such as iOS, or a broken clip) falls back to the info card below.
 - **Anything else**, or a text file Core answers `415 not_text`, shows the file info card: filename, MIME type,
-  size, "Binary file" or "File too large for the editor (max 1 MiB)", and "Open in default app".
+  size, "Binary file" or "File too large for the editor (max 1 MiB)" with "Files over 1 MiB open in your
+  system editor." and "Open in default app".
 
 The Git pane has VS Code's two sections, "Staged Changes" and "Changes" (unstaged and untracked), each with a
 count and a collapsible nested folder tree. Single-child folder chains are compacted into one row, folders come
