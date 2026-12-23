@@ -375,6 +375,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::panes::file_dialogs(s, k, t, &mut layer);
     crate::compare::dialog(s, k, t, &mut layer);
     crate::git_actions::dialogs(s, k, t, &mut layer);
+    crate::scm::dialogs(s, k, t, &mut layer);
     crate::compose::history_dialog(s, k, t, &mut layer);
     crate::timeline_images::dialog(s, k, &mut layer);
     crate::diagram_view::dialog(s, k, t, (w, h), &mut layer);
@@ -815,7 +816,7 @@ fn left_sidebar(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El
     let pane = match s.left_tab {
         LeftTab::Sessions => sessions_pane(s, k, t, dark),
         LeftTab::Files => crate::panes::files_pane(s, k, t),
-        LeftTab::Git => crate::panes::git_pane(s, t),
+        LeftTab::Git => crate::scm::pane(s, k, t),
         LeftTab::Search => crate::find_files::pane(s, k, t),
     };
     let mut side = col().w(s.left_w).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
@@ -3425,6 +3426,9 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
             .hover_fill(t.hover).role("button").label("Worktree details").help("Worktree details")
             .child(icon(&ic::BRANCH, 13.0).color(t.secondary))
             .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.worktree_info", tx)));
+    }
+    if !manager && s.project.is_some() && s.scm.project == s.project && s.scm.status.is_some() {
+        place_row = place_row.child(crate::scm::branch_sync_controls(s, overlay.as_ref().map(|(k, _)| *k), t));
     }
     // Equal grown sides: the path stays left, the timer right, and the resource chips sit on the row's
     // horizontal middle instead of huddling against the timer.

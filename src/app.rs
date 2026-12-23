@@ -298,7 +298,7 @@ pub struct State {
     /// The session switcher (⌘K), while open.
     pub switcher: Option<crate::panes::Switcher>,
     pub files: crate::panes::Files,
-    pub git: crate::panes::Git,
+    pub scm: crate::scm::Scm,
     pub centre: Centre,
     pub settings_section: String,
     /// `GET /api/config` (values, revision), and what Settings reads besides it.
@@ -574,7 +574,7 @@ impl State {
             now: fmt::now(),
             switcher: None,
             files: Default::default(),
-            git: Default::default(),
+            scm: Default::default(),
             centre: Centre::Session,
             settings_section: "appearance".into(),
             config: None,
@@ -1107,7 +1107,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             }
             if ty == "git.changed" {
                 crate::editor::changes::git_event(s, &v);
-                if s.left_open && s.left_tab == LeftTab::Git { crate::panes::load_git(s); }
+                crate::scm::load(s);
             }
             if ty == "files.watch" { crate::panes::watch_event(s, &v); }
             // A new worktree is not in the cached listing: read it again so the `⌥ branch` labels follow the move.
@@ -1214,6 +1214,7 @@ fn load_catalog(s: &mut State) {
 pub fn refresh_catalog(s: &mut State) { fetch_catalog(s, true); }
 
 fn load_worktrees(s: &mut State, project: &str) {
+    if s.project.as_deref() == Some(project) && s.scm.project.as_deref() != Some(project) { crate::scm::load(s); }
     let pid = project.to_owned();
     net::send(&s.handle, "GET", format!("/api/project/{project}/worktrees"), None, move |s: &mut State, r, _| {
         let v = r.unwrap_or_default();
@@ -1621,7 +1622,7 @@ pub fn show_left(s: &mut State, tab: LeftTab) {
 fn load_left(s: &mut State) {
     match s.left_tab {
         LeftTab::Files => crate::panes::load_dir(s, String::new()),
-        LeftTab::Git => crate::panes::load_git(s),
+        LeftTab::Git => crate::scm::load(s),
         LeftTab::Sessions | LeftTab::Search => {}
     }
 }
@@ -1934,6 +1935,7 @@ fn leader_allowed(s: &State) -> bool {
         && !s.recorder.open && s.manager_ui.consent.is_none() && s.manager_ui.context.is_none() && s.manager_ui.card.is_none() && !s.manager_ui.menu_open
         && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
         && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
+        && !s.scm.output_open && !s.scm.commit_menu && !s.scm.stash_menu && !s.scm.worktree_picker
         && s.editor.goto.is_none() && s.editor.find.is_none() && s.history_search.is_none() && s.worktree_info.is_none()
         && s.context_detail.is_none() && s.text_detail.is_none() && s.subagent_done.is_none()
 }
@@ -2015,6 +2017,11 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             if let Some(file) = crate::editor::active_file(s) { tx.focus(format!("editor:{}", file.path), false); }
             return true;
         }
+        if s.scm.output_open { s.scm.output_open = false; return true; }
+        if s.scm.commit_menu || s.scm.stash_menu || s.scm.worktree_picker {
+            s.scm.commit_menu = false; s.scm.stash_menu = false; s.scm.worktree_picker = false;
+            return true;
+        }
         if s.git_ui.input.take().is_some() || std::mem::take(&mut s.git_ui.picker) { return true; }
         if s.palette.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.picker.is_some() || s.rename.is_some() || s.confirm.is_some() {
             s.palette = None; s.switcher = None; s.turn_picker = None; s.rename = None;
@@ -2059,7 +2066,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
         || s.btw.is_some() || s.automations.open || s.scheduled.open
         || s.scheduled_sidebar.menu.is_some() || s.scheduled_sidebar.confirm.is_some()
-        || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.manager_ui.context.is_some() || s.manager_ui.card.is_some() || s.manager_ui.menu_open;
+        || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.manager_ui.context.is_some() || s.manager_ui.card.is_some() || s.manager_ui.menu_open
+        || s.scm.output_open;
     // A video file tab owns bare Space when no control has focus. The manifest's Space bindings are scoped to
     // a focused turn or Manager card, so a file tab does not collide with them.
     let space = matches!(&ev.key, Key::Text(t) if t == " ") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift;
