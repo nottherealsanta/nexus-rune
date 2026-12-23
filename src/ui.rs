@@ -358,6 +358,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::panes::file_menu_view(s, t, (w, h), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     crate::panes::file_dialogs(s, k, t, &mut layer);
+    crate::compare::dialog(s, k, t, &mut layer);
     crate::git_actions::dialogs(s, k, t, &mut layer);
     crate::compose::history_dialog(s, k, t, &mut layer);
     crate::timeline_images::dialog(s, k, &mut layer);
@@ -1258,8 +1259,8 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
             }
         }
         Some(Tab::File(file)) => crate::editor::view(s, &file, k, t, dark, window_w),
-        Some(Tab::Diff(path, worktree)) => crate::diff_view::git_tab(s, path, worktree.as_deref(), t, window_w),
-        Some(Tab::DiffDoc(id)) => crate::diff_view::doc_tab(s, id, t, window_w),
+        Some(Tab::Diff(path, worktree)) => crate::diff_view::git_tab(s, path, worktree.as_deref(), t, window_w, Some(k)),
+        Some(Tab::DiffDoc(id)) => crate::diff_view::doc_tab(s, id, t, window_w, Some(k)),
         Some(Tab::Terminal(id)) => crate::terminal_ui::view(s, id, k, t, dark),
         Some(Tab::Browser(id)) => crate::browser_pane::view(s, id, k, t, dark),
         None | Some(Tab::NewSession) if focused => {
@@ -1468,7 +1469,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
             }
             Tab::File(f) => (f.path.rsplit('/').next().unwrap_or(&f.path).to_owned(), glyph(&ic::FILES, 12.0, t.muted)),
             Tab::Diff(p, _) => (format!("{} (diff)", p.rsplit('/').next().unwrap_or(p)), glyph(&ic::BRANCH, 12.0, t.muted)),
-            Tab::DiffDoc(id) => (s.diff.docs.get(id).map_or_else(|| "Diff".to_owned(), |d| d.title.rsplit('/').next().unwrap_or(&d.title).to_owned()), glyph(&ic::BRANCH, 12.0, t.muted)),
+            Tab::DiffDoc(id) => (if crate::compare::is_compare(s, id) { crate::compare::title_for(s, id).unwrap_or_else(|| "Compare".into()) } else { s.diff.docs.get(id).map_or_else(|| "Diff".to_owned(), |d| d.title.rsplit('/').next().unwrap_or(&d.title).to_owned()) }, glyph(&ic::BRANCH, 12.0, t.muted)),
             Tab::Terminal(id) => (m_term_title(s, id), terminal_status(s, id, focused && active, t)),
             Tab::Browser(id) => (crate::browser_pane::title(s, id), glyph(&ic::WEB, 12.0, t.muted)),
             Tab::NewSession => ("New session".to_owned(), glyph(&ic::PLUS, 12.0, t.muted)),

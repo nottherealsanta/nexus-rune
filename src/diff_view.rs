@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::ScrollBar;
+use rune_kit::{Kit, ScrollBar};
 use serde_json::Value;
 
 use crate::app::State;
@@ -199,7 +199,7 @@ pub fn refresh_buffer_doc(s: &mut State, id: &str) {
 /// The compact inline preview of a stored patch inside a tool row (the tab uses the full component).
 pub fn inline_patch(s: &State, key: &str, patch: &str, window_w: f32, t: &Tokens) -> El {
     let doc = diff::parse_patch(patch, None);
-    body(s, &format!("preview:{key}"), &doc, window_w, t)
+    body(s, &format!("preview:{key}"), &doc, window_w, t, None)
 }
 
 /// One change block's old/new lines drawn by the shared diff renderer (the editor gutter peek).
@@ -210,7 +210,7 @@ pub fn change_lines(s: &State, key: &str, lines: &[DiffLine], window_w: f32, t: 
     doc.files.push(FileDiff { path: String::new(), old_path: None, added: 0, removed: 0, note: None,
         sections: vec![crate::diff::Section { label: None, note: None, full: true,
             hunks: vec![crate::diff::Hunk { label: None, lines: numbered }] }] });
-    body(s, key, &doc, window_w, t)
+    body(s, key, &doc, window_w, t, None)
 }
 
 /// One monospace cell's advance in points, from the active text system.
@@ -315,6 +315,14 @@ fn header(s: &State, key: &str, title: &str, doc: &DiffDoc, window_w: f32, t: &T
     } else {
         ("Inline".to_owned(), "Switch to side-by-side diff".to_owned())
     };
+    if let Some(target) = crate::diff_edit::editable_for(s, key) {
+        if let Some(buf) = s.editor.bufs.get(&target.buffer_id) {
+            let status = if buf.saving { "saving…" } else if buf.stale { "changed on disk · reload" } else if buf.dirty() { "● modified" } else { "" };
+            if !status.is_empty() {
+                h = h.child(text(status.to_owned()).font(META).color(if buf.stale { t.warning } else { t.muted }).key("diff-buffer-status"));
+            }
+        }
+    }
     h.child(button(style_label, style_help, |s, _| toggle_style(s), t).key("diff-style"))
 }
 
@@ -347,10 +355,40 @@ fn region_row(place_key: &str, key_prefix: &str, hidden: usize, len: usize, t: &
     r
 }
 
+/// The identity of an editable change block, for the Edit button and double-click.
+#[derive(Clone)]
+struct EditStart {
+    key: String,
+    target: crate::diff_edit::EditableTarget,
+    start: usize,
+    count: usize,
+}
+
+fn edit_button(start: EditStart, change: usize, t: &Tokens) -> El {
+    let st = start;
+    button("Edit".to_owned(), "Edit these lines in the working copy (Esc leaves)".to_owned(),
+        move |s, tx| crate::diff_edit::start_block(s, tx, &st.key, &st.target, st.start, st.count), t)
+        .key(format!("diff-edit-button-{change}"))
+}
+
+fn double_click(el: El, start: EditStart) -> El {
+    el.on_press(move |s: &mut State, tx: &mut Tx| {
+        if tx.press_clicks() > 1 {
+            crate::diff_edit::start_block(s, tx, &start.key, &start.target, start.start, start.count);
+        }
+    })
+}
+
+fn diff_edit_range(lines: &[DiffLine], change: Option<usize>) -> Option<(usize, usize)> {
+    crate::diff_edit::range_in_lines(lines, change?)
+}
+
 struct Renderer<'a> {
     s: &'a State,
     key: &'a str,
     t: &'a Tokens,
+    k: Option<&'a Kit>,
+    edit: Option<crate::diff_edit::EditableTarget>,
     split: bool,
     cur: Option<usize>,
     surface: rune::Color,
@@ -358,6 +396,7 @@ struct Renderer<'a> {
     unified_avail: f32,
     shown: usize,
     truncated: bool,
+    rendered_edit: bool,
 }
 
 impl<'a> Renderer<'a> {
@@ -386,20 +425,128 @@ impl<'a> Renderer<'a> {
                 while cursor < end && lines[cursor].kind == LineKind::Del { dels.push(cursor); cursor += 1; }
                 while cursor < end && lines[cursor].kind == LineKind::Add { adds.push(cursor); cursor += 1; }
                 let len = dels.len().max(adds.len());
+                let change = lines[i].change;
+                let action = change.zip(diff_edit_range(lines, change)).zip(self.edit.as_ref()).map(|((_c, (start, count)), target)| EditStart {
+                    key: self.key.to_owned(), target: target.clone(), start, count,
+                });
+                if action.as_ref().is_some_and(|a| crate::diff_edit::editing_block(self.s, self.key, a.start)) {
+                    let editor = self.k.and_then(|k| crate::diff_edit::editor_el(self.s, k, self.t, self.key, self.side_avail + 44.0));
+                    if let Some(ed) = editor {
+                        let mut left_col = col().grow(1.0).shrink().min_w(0.0).items_start();
+                        for line_ix in &dels {
+                            let l = &lines[*line_ix];
+                            left_col = left_col.child(cell(fmt_no(l.old_no), l, tint_for(l.kind, self.surface, self.t), self.t.error,
+                                word_color(LineKind::Del, self.t), self.side_avail, self.t, format!("diff-left-{fi}-{si}-{hi}-{line_ix}"), false));
+                        }
+                        for _ in dels.len()..len {
+                            left_col = left_col.child(empty_cell(self.t, false));
+                        }
+                        out.push_child(row().key(format!("diff-edit-block-{fi}-{si}-{hi}-{change:?}")).w_full().min_h(20.0).items_start()
+                            .child(left_col)
+                            .child(el().w(1.0).self_stretch().fill(self.t.border_strong))
+                            .child(col().grow(1.0).shrink().min_w(0.0).child(ed)));
+                        self.shown += len;
+                        self.rendered_edit = true;
+                        i = cursor;
+                        continue;
+                    }
+                }
                 for k in 0..len {
                     if !self.budget() { return; }
                     let l = dels.get(k).map(|ix| &lines[*ix]);
                     let r = adds.get(k).map(|ix| &lines[*ix]);
-                    let change = l.or(r).and_then(|x| x.change);
                     let current = change.is_some_and(|c| Some(c - 1) == self.cur);
                     let lc = l.map(|line| cell(fmt_no(line.old_no), line, tint_for(line.kind, self.surface, self.t), self.t.error, word_color(LineKind::Del, self.t), self.side_avail, self.t, format!("diff-left-{fi}-{si}-{hi}-{}", i + k), current));
-                    let rc = r.map(|line| cell(fmt_no(line.new_no), line, tint_for(line.kind, self.surface, self.t), self.t.success, word_color(LineKind::Add, self.t), self.side_avail, self.t, format!("diff-right-{fi}-{si}-{hi}-{}", i + k), current));
+                    let mut rc = r.map(|line| cell(fmt_no(line.new_no), line, tint_for(line.kind, self.surface, self.t), self.t.success, word_color(LineKind::Add, self.t), self.side_avail, self.t, format!("diff-right-{fi}-{si}-{hi}-{}", i + k), current));
+                    if k == 0 {
+                        if let (Some(a), Some(c)) = (action.as_ref(), change) {
+                            let btn = edit_button(a.clone(), c, self.t);
+                            rc = Some(match rc { Some(cell_el) => cell_el.child(btn), None => row().grow(1.0).shrink().min_w(0.0).min_h(20.0).self_stretch().fill(self.t.border.alpha(0.08)).items_center().child(btn) });
+                        }
+                    }
+                    if let (Some(a), Some(line)) = (action.as_ref(), r) {
+                        if line.kind == LineKind::Add { rc = rc.map(|el| double_click(el, a.clone())); }
+                    }
                     let row_key = change.filter(|c| keyed.insert(*c)).map(|c| format!("diff-change-{c}"))
                         .unwrap_or_else(|| format!("diff-pair-{fi}-{si}-{hi}-{}", i + k));
                     out.push_child(row().key(row_key).w_full().min_h(20.0)
                         .child(lc.unwrap_or_else(|| empty_cell(self.t, current)))
                         .child(el().w(1.0).self_stretch().fill(self.t.border_strong))
                         .child(rc.unwrap_or_else(|| empty_cell(self.t, current))));
+                    self.shown += 1;
+                }
+                i = cursor;
+                continue;
+            }
+            if !self.split && matches!(line.kind, LineKind::Del | LineKind::Add) {
+                let change = line.change;
+                let mut cursor = i;
+                while cursor < end && lines[cursor].kind != LineKind::Ctx && lines[cursor].change == change { cursor += 1; }
+                let action = change.zip(diff_edit_range(lines, change)).zip(self.edit.as_ref()).map(|((_c, (start, count)), target)| EditStart {
+                    key: self.key.to_owned(), target: target.clone(), start, count,
+                });
+                let editing = action.as_ref().is_some_and(|a| crate::diff_edit::editing_block(self.s, self.key, a.start));
+                if editing {
+                    for ix in i..cursor {
+                        let line = &lines[ix];
+                        if line.kind != LineKind::Del { continue; }
+                        if !self.budget() { return; }
+                        let current = change.is_some_and(|c| Some(c - 1) == self.cur);
+                        let row_key = line.change.filter(|c| keyed.insert(*c)).map(|c| format!("diff-change-{c}"))
+                            .unwrap_or_else(|| format!("diff-line-{fi}-{si}-{hi}-{ix}"));
+                        let body_line = styled_body(line, self.unified_avail, word_color(LineKind::Del, self.t), self.t);
+                        let mut row_el = row().key(row_key.clone()).w_full().min_h(20.0).fill(self.t.del_bg).items_start();
+                        if current { row_el = row_el.child(el().key(format!("{row_key}-current")).w(3.0).self_stretch().fill(self.t.accent)); }
+                        out.push_child(row_el
+                            .child(text(fmt_no(line.old_no)).font(MONO).color(self.t.muted).w(44.0).pr(8.0).align(rune::Align::End))
+                            .child(text("").font(MONO).color(self.t.muted).w(44.0).pr(8.0))
+                            .child(text("-").font(MONO).color(self.t.error).w(18.0).center())
+                            .child(body_line));
+                        self.shown += 1;
+                    }
+                    let editor = self.k.and_then(|k| crate::diff_edit::editor_el(self.s, k, self.t, self.key, self.unified_avail));
+                    if let Some(ed) = editor {
+                        if self.budget() {
+                            let new_no = lines[i..cursor].iter().find_map(|l| l.new_no);
+                            out.push_child(row().key(format!("diff-edit-row-{fi}-{si}-{hi}-{change:?}")).w_full().min_h(20.0).items_start()
+                                .child(text("").font(MONO).w(44.0))
+                                .child(text(fmt_no(new_no)).font(MONO).color(self.t.muted).w(44.0).pr(8.0).align(rune::Align::End))
+                                .child(text("+").font(MONO).color(self.t.success).w(18.0).center())
+                                .child(ed.grow(1.0).shrink().min_w(0.0)));
+                            self.shown += 1;
+                            self.rendered_edit = true;
+                        }
+                    }
+                    i = cursor;
+                    continue;
+                }
+                let mut first = true;
+                for ix in i..cursor {
+                    if !self.budget() { return; }
+                    let line = &lines[ix];
+                    let current = change.is_some_and(|c| Some(c - 1) == self.cur);
+                    let tint = tint_for(line.kind, self.surface, self.t);
+                    let (sign, sign_color, old_no, new_no) = match line.kind {
+                        LineKind::Add => ("+", self.t.success, None, line.new_no),
+                        LineKind::Del => ("-", self.t.error, line.old_no, None),
+                        LineKind::Ctx => (" ", self.t.muted, line.old_no, line.new_no),
+                    };
+                    let row_key = if first { change.filter(|c| keyed.insert(*c)).map(|c| format!("diff-change-{c}")) }
+                        else { None }.unwrap_or_else(|| format!("diff-line-{fi}-{si}-{hi}-{ix}"));
+                    let body_line = styled_body(line, self.unified_avail, word_color(line.kind, self.t), self.t);
+                    let mut row_el = row().key(row_key.clone()).w_full().min_h(20.0).fill(tint).items_start();
+                    if current { row_el = row_el.child(el().key(format!("{row_key}-current")).w(3.0).self_stretch().fill(self.t.accent)); }
+                    row_el = row_el
+                        .child(text(fmt_no(old_no)).font(MONO).color(self.t.muted).w(44.0).pr(8.0).align(rune::Align::End))
+                        .child(text(fmt_no(new_no)).font(MONO).color(self.t.muted).w(44.0).pr(8.0).align(rune::Align::End))
+                        .child(text(sign).font(MONO).color(sign_color).w(18.0).center())
+                        .child(body_line);
+                    if first {
+                        if let (Some(a), Some(c)) = (action.as_ref(), change) { row_el = row_el.child(edit_button(a.clone(), c, self.t)); }
+                        first = false;
+                    }
+                    if let (Some(a), true) = (action.as_ref(), line.kind == LineKind::Add) { row_el = double_click(row_el, a.clone()); }
+                    out.push_child(row_el);
                     self.shown += 1;
                 }
                 i = cursor;
@@ -521,16 +668,16 @@ fn visible_rows(s: &State, key: &str, doc: &DiffDoc, split: bool) -> usize {
     rows
 }
 
-fn body(s: &State, key: &str, doc: &DiffDoc, window_w: f32, t: &Tokens) -> El {
+fn body(s: &State, key: &str, doc: &DiffDoc, window_w: f32, t: &Tokens, k: Option<&Kit>) -> El {
     let split = effective_style(s.diff.style, window_w) == Style::SideBySide;
     let surface = t.panel.mix(t.canvas, 0.5);
     let cur = s.diff.current.get(key).copied().filter(|c| *c < doc.changes);
     let cur = cur.or_else(|| (doc.changes > 0).then_some(0));
     let mut r = Renderer {
-        s, key, t, split, cur, surface,
+        s, key, t, k, edit: crate::diff_edit::editable_for(s, key), split, cur, surface,
         side_avail: ((window_w - 1.0) / 2.0 - 58.0).max(1.0),
         unified_avail: (window_w - 114.0).max(1.0),
-        shown: 0, truncated: false,
+        shown: 0, truncated: false, rendered_edit: false,
     };
     let mut c = col().w_full().radius(4.0).clip_rounded(4.0).fill(surface).py(4.0);
     let multi = doc.files.len() > 1 || doc.title == "Changed files";
@@ -606,19 +753,27 @@ fn body(s: &State, key: &str, doc: &DiffDoc, window_w: f32, t: &Tokens) -> El {
         c = c.child(row().key("diff-capped").w_full().min_h(24.0).px(12.0).center_y()
             .child(text(format!("Diff capped: showing {} of {total} visible rows after collapsing; {hidden} rows hidden (large diff limit).", r.shown)).font(META).color(t.warning)));
     }
+    if r.edit.is_some() && !r.rendered_edit {
+        let editor = r.k.and_then(|k| crate::diff_edit::editor_el(s, k, t, key, (window_w - 60.0).max(80.0)));
+        if let Some(ed) = editor {
+            c = c.child(row().key("diff-edit-orphan").w_full().min_h(20.0).px(12.0).items_start()
+                .child(text("Edit").font(META).color(t.secondary).w(36.0).key("diff-edit-orphan-label"))
+                .child(ed.grow(1.0).shrink().min_w(0.0)));
+        }
+    }
     c
 }
 
-fn view(s: &State, key: &str, title: &str, doc: &DiffDoc, window_w: f32, t: &Tokens) -> El {
+fn view(s: &State, key: &str, title: &str, doc: &DiffDoc, window_w: f32, t: &Tokens, k: Option<&Kit>) -> El {
     col().grow(1.0).min_h(0.0).w_full()
         .child(header(s, key, title, doc, window_w, t).key("diff-header"))
         .child(col().key(format!("diff-scroll:{key}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
-            .child(col().w_full().padding(12.0).child(body(s, key, doc, window_w, t).key(format!("diff-body:{key}"))))
+            .child(col().w_full().padding(12.0).child(body(s, key, doc, window_w, t, k).key(format!("diff-body:{key}"))))
             .scroll_bar_styled(crate::theme::scroll_style(t)))
 }
 
 /// A Git change tab: the same component fed from `s.docs.diffs`, loaded by `layout::load_diff`.
-pub fn git_tab(s: &State, path: &str, worktree: Option<&str>, t: &Tokens, window_w: f32) -> El {
+pub fn git_tab(s: &State, path: &str, worktree: Option<&str>, t: &Tokens, window_w: f32, k: Option<&Kit>) -> El {
     let key = git_key(path, worktree);
     match s.docs.diffs.get(&crate::layout::diff_key(path, worktree)) {
         None => col().grow(1.0).min_h(0.0).w_full()
@@ -627,30 +782,30 @@ pub fn git_tab(s: &State, path: &str, worktree: Option<&str>, t: &Tokens, window
         Some(Err(e)) => col().grow(1.0).min_h(0.0).w_full()
             .child(header(s, &key, path, &DiffDoc::default(), window_w, t).key("diff-header"))
             .child(col().w_full().padding(16.0).child(text(e.clone()).font(BASE).color(t.error).wrap())),
-        Some(Ok(doc)) => view(s, &key, path, doc, window_w, t),
+        Some(Ok(doc)) => view(s, &key, path, doc, window_w, t, k),
     }
 }
 
 /// A tool-edit or changed-files diff tab (`Tab::DiffDoc`).
-pub fn doc_tab(s: &State, id: &str, t: &Tokens, window_w: f32) -> El {
+pub fn doc_tab(s: &State, id: &str, t: &Tokens, window_w: f32, k: Option<&Kit>) -> El {
     let key = format!("doc:{id}");
     let Some(doc) = s.diff.docs.get(id) else {
         return col().grow(1.0).min_h(0.0).w_full()
             .child(header(s, &key, "Diff", &DiffDoc::default(), window_w, t).key("diff-header"))
             .child(col().w_full().padding(16.0).child(text("This diff is no longer available; reopen it from the timeline.").font(BASE).color(t.muted).wrap()));
     };
-    view(s, &key, &doc.title, doc, window_w, t)
+    view(s, &key, &doc.title, doc, window_w, t, k)
 }
 
 /// The buffer diff view inside a file tab (Diff/Text toggle owned by the editor header). Its
 /// document is cached by [`refresh_buffer_doc`], so drawing never computes a diff.
-pub fn buffer_diff(s: &State, path: &str, id: &str, window_w: f32, t: &Tokens) -> El {
+pub fn buffer_diff(s: &State, path: &str, id: &str, window_w: f32, t: &Tokens, k: Option<&Kit>) -> El {
     let key = format!("buffer:{id}");
     let Some(doc) = s.diff.buffers.get(id) else {
         return col().grow(1.0).min_h(0.0).w_full().padding(16.0)
             .child(text("Loading changes…").font(BASE).color(t.muted));
     };
-    view(s, &key, path, doc, window_w, t)
+    view(s, &key, path, doc, window_w, t, k)
 }
 
 #[cfg(test)]
@@ -678,7 +833,7 @@ mod tests {
         state.diff.docs.insert("test".into(), doc);
         state.diff.current.insert(key.into(), 0);
         let render = |s: &State, _: &mut rune::Cx<State>| {
-            col().w(800.0).child(doc_tab(s, "test", crate::theme::tokens(false), 800.0))
+            col().w(800.0).child(doc_tab(s, "test", crate::theme::tokens(false), 800.0, None))
         };
         let mut rt = rune::Runtime::new(state, render, (800.0, 600.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
@@ -700,7 +855,7 @@ mod tests {
         let doc = diff::doc_from_texts("f", "f.rs", &old, &new, None);
         state.diff.docs.insert("big".into(), doc);
         let render = |s: &State, _: &mut rune::Cx<State>| {
-            col().w(1200.0).child(doc_tab(s, "big", crate::theme::tokens(false), 1200.0))
+            col().w(1200.0).child(doc_tab(s, "big", crate::theme::tokens(false), 1200.0, None))
         };
         let mut rt = rune::Runtime::new(state, render, (1200.0, 800.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
@@ -718,7 +873,7 @@ mod tests {
         let doc = parse_patch("@@ -1,2 +1,2 @@\n ctx\n-old\n+new", Some("f.rs"));
         state.diff.docs.insert("c".into(), doc);
         let render = |s: &State, _: &mut rune::Cx<State>| {
-            col().w(1200.0).child(doc_tab(s, "c", crate::theme::tokens(false), 1200.0))
+            col().w(1200.0).child(doc_tab(s, "c", crate::theme::tokens(false), 1200.0, None))
         };
         let mut rt = rune::Runtime::new(state, render, (1200.0, 800.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
@@ -762,7 +917,7 @@ mod tests {
         assert_eq!(doc.changes, 3);
         open_changes(&mut state, "big", doc);
         let render = |s: &State, _: &mut rune::Cx<State>| {
-            col().w(1200.0).child(doc_tab(s, "big", crate::theme::tokens(false), 1200.0))
+            col().w(1200.0).child(doc_tab(s, "big", crate::theme::tokens(false), 1200.0, None))
         };
         let mut rt = rune::Runtime::new(state, render, (1200.0, 800.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
@@ -791,7 +946,7 @@ mod tests {
         let doc = diff::doc_from_texts("capped", "capped.rs", &old, &new, None);
         state.diff.docs.insert("capped".into(), doc);
         let render = |s: &State, _: &mut rune::Cx<State>| {
-            col().w(1200.0).child(doc_tab(s, "capped", crate::theme::tokens(false), 1200.0))
+            col().w(1200.0).child(doc_tab(s, "capped", crate::theme::tokens(false), 1200.0, None))
         };
         let mut rt = rune::Runtime::new(state, render, (1200.0, 800.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
@@ -813,7 +968,7 @@ mod tests {
         let doc = parse_patch("@@ -1,4 +1,4 @@\n a\n-old\n+new\n b\n-c\n+d", Some("f.rs"));
         state.diff.docs.insert("mark".into(), doc);
         let render = |s: &State, _: &mut rune::Cx<State>| {
-            col().w(1200.0).child(doc_tab(s, "mark", crate::theme::tokens(false), 1200.0))
+            col().w(1200.0).child(doc_tab(s, "mark", crate::theme::tokens(false), 1200.0, None))
         };
         let mut rt = rune::Runtime::new(state, render, (1200.0, 800.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
@@ -838,7 +993,7 @@ mod tests {
         state.toggled.insert(format!("diff:{id}"));
         let render = |s: &State, _: &mut rune::Cx<State>| {
             let id = s.editor.bufs.keys().next().cloned().unwrap_or_default();
-            col().w(900.0).child(buffer_diff(s, "a.rs", &id, 900.0, crate::theme::tokens(false)))
+            col().w(900.0).child(buffer_diff(s, "a.rs", &id, 900.0, crate::theme::tokens(false), None))
         };
         let mut rt = rune::Runtime::new(state, render, (900.0, 600.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);

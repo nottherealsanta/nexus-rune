@@ -244,6 +244,22 @@ that block with the `HEAD` lines as one undo step, preserves the buffer's line e
 does not save, and refuses if the block no longer matches the current buffer. **F7** / **⇧F7** step between a
 Source tab's changes too (`diff.next_change` / `diff.prev_change`; in diff tabs they behave as before).
 
+When a diff's right side is the working copy (an unstaged Git change, an untracked file, a buffer diff, or the
+right side of a compare), its change blocks are editable. Each change block has an **Edit** button (and
+double-clicking a right-side changed row enters it too): the block's right cell becomes an inline `CodeEditor`
+over just those buffer lines. Every keystroke is spliced into the same `FileBuf.edit` the file's editor tab uses,
+so the dirty indicator, undo, ⌘S, the stale-save conflict, close guard and auto-save all apply; the diff recomputes
+as you edit (debounced above 2,000 lines). Esc leaves the block. Staged diffs, tool-edit diffs, stored-hunk-only
+diffs and the left side stay read-only; the diff header carries the shared buffer's modified/stale/saving status.
+
+The Files file context menu and the palette (on the active file) offer **Compare with…**, **Compare with HEAD** and
+**Compare with branch or commit…** (`diff.compare_with`, `diff.compare_head`, `diff.compare_ref`). **Compare with…**
+searches workspace files through Core's files search and also accepts an absolute or `~` host path
+(`/api/fs/stat` + `/api/fs/file`, with a short `local_only` reason when the client is not trusted); the ref picker
+lists branches from the Git pane and accepts a typed commit or ref. A compare opens a diff tab whose title names
+both sides (`a ↔ b`), left = the chosen file or ref and right = the clicked file's working copy (editable like
+above), with clear notes for a file missing at that ref, binary, over 1 MiB, or an unknown ref.
+
 ## Notices
 
 An identical notice (same level, session and normalized text) pushed while visible or within 10 s refreshes the

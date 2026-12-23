@@ -12,6 +12,8 @@ const SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"Files","agent":"b
 const FILES: &str = r#"{"path":"","entries":[
     {"name":"short.txt","kind":"file"},
     {"name":"long.txt","kind":"file"},
+    {"name":"edit.txt","kind":"file"},
+    {"name":"stale.txt","kind":"file"},
     {"name":"hero.svg","kind":"file"},
     {"name":"binary.bin","kind":"file"},
     {"name":"big.txt","kind":"file"},
@@ -28,7 +30,9 @@ const GIT: &str = r#"{"worktree":"/tmp/nexus-rune-file-views","branch":"main","c
     {"path":"README.md","status":" D","staged":false,"unstaged":true,"added":0,"removed":9},
     {"path":"docs/guide/intro.md","status":" M","staged":false,"unstaged":true,"added":1,"removed":1},
     {"path":"a/b/c/deep.txt","status":"??","staged":false,"unstaged":true,"added":0,"removed":0}
-],"branches":[],"push_upstream":null}"#;
+],"branches":[{"name":"main","local":true,"current":true}],"push_upstream":null}"#;
+
+static STALE_MOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -40,9 +44,14 @@ fn long_file() -> String {
     text_file(&s)
 }
 
-fn body(path: &str, log: &Log) -> Response {
+fn body(path: &str, raw: &str, log: &Log) -> Response {
     let bare = path.split('?').next().unwrap_or(path);
     let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+    let method = raw.lines().next().and_then(|l| l.split_whitespace().next()).unwrap_or("GET");
+    if method == "PUT" || method == "POST" {
+        let req_body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        log.lock().unwrap().push(format!("BODY {path} {req_body}"));
+    }
     match bare {
         "/api/info" => json(r#"{"pid":4242,"home":"/tmp/nexus-rune-file-views/home"}"#),
         "/api/snapshot" => json(&format!(r#"{{"watermark":{{"generation":"log_fv","head":1,"head_cursor":"log_fv:1","floor":0}},
@@ -55,6 +64,41 @@ fn body(path: &str, log: &Log) -> Response {
         "/api/project/p1/files" => json(FILES),
         "/api/project/p1/git" => json(GIT),
         "/api/project/p1/git/diff" => json(r#"{"staged":"","unstaged":"--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new"}"#),
+        "/api/project/p1/files/search" => {
+            let q = query.split('&').find_map(|p| p.strip_prefix("q=")).unwrap_or("");
+            let paths: Vec<&str> = if q.is_empty() { vec!["short.txt", "long.txt", "edit.txt", "stale.txt"] }
+                else { vec!["short.txt", "long.txt", "edit.txt", "stale.txt"].into_iter().filter(|p| p.contains(q)).collect() };
+            json(&format!(r#"{{"query":"{q}","paths":{}}}"#, serde_json::json!(paths)))
+        }
+        "/api/project/p1/git/file" => {
+            let path_q = query.split('&').find_map(|p| p.strip_prefix("path=")).unwrap_or("").replace("%2F", "/");
+            let ref_q = query.split('&').find_map(|p| p.strip_prefix("ref=")).unwrap_or("HEAD").replace("%3A", ":");
+            let text = |t: &str| json(&serde_json::json!({"path": path_q, "ref": ref_q, "exists": true, "text": t, "reason": null}).to_string());
+            if path_q == "binary.bin" { json(r#"{"path":"binary.bin","exists":true,"text":null,"reason":"binary"}"#) }
+            else if path_q == "big.txt" { json(r#"{"path":"big.txt","exists":true,"text":null,"reason":"too_large"}"#) }
+            else if path_q == "edit.txt" { text(if ref_q == "main" { "one\nbranch\nthree\n" } else if ref_q == "abc123" { "one\ncommit\nthree\n" } else { "one\nold\nthree\n" }) }
+            else if path_q == "stale.txt" { text("old\n") }
+            else if path_q == "short.txt" {
+                match ref_q.as_str() {
+                    "HEAD" => text("fn main() {\n    println!(\"HEAD\");\n}\n"),
+                    "main" => text("fn main() {\n    println!(\"branch\");\n}\n"),
+                    "abc123" => text("fn main() {\n    println!(\"commit\");\n}\n"),
+                    "missing" => json(r#"{"path":"short.txt","exists":false,"text":null,"reason":"not_found"}"#),
+                    "binaryref" => json(r#"{"path":"short.txt","exists":true,"text":null,"reason":"binary"}"#),
+                    "largeref" => json(r#"{"path":"short.txt","exists":true,"text":null,"reason":"too_large"}"#),
+                    other => Response::status(400, &serde_json::json!({"error": format!("unknown ref: {other}")}).to_string()),
+                }
+            }
+            else { json(r#"{"path":"none","exists":false,"text":null,"reason":"not_found"}"#) }
+        }
+        "/api/fs/stat" => {
+            if query.contains("secret") { Response::status(403, r#"{"error":"local client only","code":"local_only"}"#) }
+            else { json(r#"{"path":"/tmp/host.txt","requested":"/tmp/host.txt","kind":"file","size":12,"editable":true,"too_large":false}"#) }
+        }
+        "/api/fs/file" => {
+            if query.contains("secret") { Response::status(403, r#"{"error":"local client only","code":"local_only"}"#) }
+            else { json(r#"{"path":"/tmp/host.txt","requested":"/tmp/host.txt","content":"host text\n","revision":"h1"}"#) }
+        }
         "/api/terminal" | "/api/kernel" | "/api/bash" => json("[]"),
         "/api/browser/tabs" => json(r#"{"tabs":[]}"#),
         "/api/session/s1/open" => json(&format!(r#"{{"session":{SESSION},"messages":[],"messages_more":false,"turns":[],"starting":null}}"#)),
@@ -72,6 +116,16 @@ fn body(path: &str, log: &Log) -> Response {
         "/api/project/p1/file/raw" if query.contains("broken.mp4") => Response::ok("video/mp4", b"not a movie".to_vec()),
         "/api/project/p1/file" if query.contains("short.txt") => json(&text_file("fn main() {\n    println!(\"hi\");\n}\n")),
         "/api/project/p1/file" if query.contains("long.txt") => json(&long_file()),
+        "/api/project/p1/file" if query.contains("edit.txt") && method == "PUT" => json(r#"{"path":"edit.txt","requested":"edit.txt","revision":"rev2","bytes":1}"#),
+        "/api/project/p1/file" if query.contains("stale.txt") && method == "PUT" => {
+            STALE_MOVED.store(true, std::sync::atomic::Ordering::SeqCst);
+            Response::status(409, r#"{"error":"file changed on disk","code":"stale_file","current_revision":"rev2"}"#)
+        }
+        "/api/project/p1/file" if query.contains("edit.txt") => json(&text_file("one\nnew\nthree\n")),
+        "/api/project/p1/file" if query.contains("stale.txt") => {
+            let rev = if STALE_MOVED.load(std::sync::atomic::Ordering::SeqCst) { "rev2" } else { "rev1" };
+            json(&format!(r#"{{"content":"new\n","revision":"{rev}"}}"#))
+        }
         "/api/project/p1/file" if query.contains("binary.bin") => Response::status(415,
             r#"{"error":"file is binary","code":"not_text","mime":"application/octet-stream","size":2048,"reason":"binary"}"#),
         "/api/project/p1/file" if query.contains("big.txt") => Response::status(415,
@@ -113,7 +167,7 @@ fn answer(mut stream: TcpStream, log: Log) {
         for _ in 0..60 { thread::sleep(std::time::Duration::from_millis(100)); if stream.write_all(b": keepalive\n\n").is_err() { break; } }
         return;
     }
-    let mut r = body(path, &log);
+    let mut r = body(path, &raw, &log);
     let mut extra = String::new();
     if let Some(spec) = raw.lines().find_map(|l| l.strip_prefix("range:").or_else(|| l.strip_prefix("Range:"))) {
         if let Some((a, b)) = spec.trim().strip_prefix("bytes=").and_then(|v| v.split_once('-')) {
@@ -253,5 +307,119 @@ fn the_git_pane_is_a_nested_tree_with_staged_and_changes_sections() {
     let (els, reqs) = run("git-untracked-diff", script, "3.2");
     assert!(reqs.iter().any(|r| r.starts_with("/api/project/p1/git/diff?path=src%2Fcore%2Fengine.rs")), "{reqs:?}");
     let t = texts(&els);
-    assert!(t.iter().any(|s| s.contains("src/core/engine.rs · diff")), "the diff tab opens: {t:?}");
+    assert!(t.iter().any(|s| s.contains("engine.rs (diff)")), "the diff tab opens: {t:?}");
+}
+
+#[test]
+fn the_files_file_menu_offers_compare_with_head_and_ref() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"secondary-click","key":"short.txt"}]"#;
+    let (els, _) = run("compare-menu", script, "2.8");
+    for key in ["diff.compare_with", "diff.compare_head", "diff.compare_ref"] { assert!(has(&els, key), "{key} is in the file menu"); }
+    let t = texts(&els);
+    assert!(t.contains(&"Compare with…") && t.contains(&"Compare with HEAD") && t.contains(&"Compare with branch or commit…"), "{t:?}");
+
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"secondary-click","key":"short.txt"},
+        {"t":2.6,"type":"tap","key":"diff.compare_head"}]"#;
+    let (els, reqs) = run("compare-head", script, "4.0");
+    assert!(reqs.iter().any(|r| r.starts_with("/api/project/p1/git/file?path=short.txt&ref=HEAD&worktree=")), "{reqs:?}");
+    let t = texts(&els);
+    assert!(t.iter().any(|s| s.contains("short.txt @ HEAD ↔ short.txt")), "the compare header names both sides: {t:?}");
+    assert!(t.iter().any(|s| s.contains("println!(\"HEAD\")")), "left is HEAD: {t:?}");
+    assert!(t.iter().any(|s| s.contains("println!(\"hi\")")), "right is the working copy: {t:?}");
+}
+
+#[test]
+fn compare_with_branch_and_commit_uses_the_ref_picker_and_clear_states() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"secondary-click","key":"short.txt"},
+        {"t":2.6,"type":"tap","key":"diff.compare_ref"}]"#;
+    let (els, _) = run("compare-ref-picker", script, "3.6");
+    assert!(has(&els, "compare-picker-dialog") && has(&els, "compare-choice:ref:main"), "branches come from Git data: {:?}", texts(&els));
+
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"secondary-click","key":"short.txt"},
+        {"t":2.6,"type":"tap","key":"diff.compare_ref"},{"t":3.2,"type":"tap","key":"compare-choice:ref:main"}]"#;
+    let (els, reqs) = run("compare-branch", script, "4.6");
+    assert!(reqs.iter().any(|r| r.contains("/api/project/p1/git/file") && r.contains("ref=main")), "{reqs:?}");
+    let t = texts(&els);
+    assert!(t.iter().any(|s| s.contains("short.txt @ main ↔ short.txt")), "{t:?}");
+    assert!(t.iter().any(|s| s.contains("println!(\"branch\")")), "{t:?}");
+
+    for (typed, expected) in [("abc123", "println!(\"commit\")"), ("binaryref", "is binary"), ("largeref", "larger than 1 MiB"), ("missing", "does not exist at missing"), ("nosuchref", "Unknown ref “nosuchref”")] {
+        let script = format!(r#"[{{"t":1.2,"type":"tap","key":"Files"}},{{"t":2.0,"type":"secondary-click","key":"short.txt"}},
+            {{"t":2.6,"type":"tap","key":"diff.compare_ref"}},{{"t":3.2,"type":"type","text":"{typed}"}},{{"t":3.8,"type":"tap","key":"compare-choice:ref-text"}}]"#);
+        let (els, _) = run(&format!("compare-ref-{typed}"), &script, "5.2");
+        let t = texts(&els);
+        assert!(t.iter().any(|s| s.contains(expected)), "{typed}: expected {expected:?} in {t:?}");
+        if typed == "abc123" {
+            assert!(t.iter().any(|s| s.contains("short.txt @ abc123 ↔ short.txt")), "{t:?}");
+        }
+    }
+}
+
+#[test]
+fn compare_with_another_workspace_file_an_absolute_path_and_local_only() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"secondary-click","key":"short.txt"},
+        {"t":2.6,"type":"tap","key":"diff.compare_with"},{"t":3.2,"type":"type","text":"long"},
+        {"t":3.8,"type":"tap","key":"compare-choice:file:long.txt"}]"#;
+    let (els, reqs) = run("compare-file", script, "5.2");
+    assert!(reqs.iter().any(|r| r.starts_with("/api/project/p1/files/search?q=long")), "{reqs:?}");
+    assert!(reqs.iter().any(|r| r.contains("/api/project/p1/file?path=long.txt")), "{reqs:?}");
+    let t = texts(&els);
+    assert!(t.iter().any(|s| s.contains("long.txt ↔ short.txt")), "{t:?}");
+    assert!(t.iter().any(|s| s.contains("line 001")), "{t:?}");
+
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"secondary-click","key":"short.txt"},
+        {"t":2.6,"type":"tap","key":"diff.compare_with"},{"t":3.2,"type":"type","text":"/tmp/host.txt"},
+        {"t":3.8,"type":"tap","key":"compare-choice:absolute"}]"#;
+    let (els, reqs) = run("compare-abs", script, "5.4");
+    assert!(reqs.iter().any(|r| r.starts_with("/api/fs/stat?path=%2Ftmp%2Fhost.txt")), "{reqs:?}");
+    assert!(reqs.iter().any(|r| r.starts_with("/api/fs/file?path=%2Ftmp%2Fhost.txt")), "{reqs:?}");
+    let t = texts(&els);
+    assert!(t.iter().any(|s| s.contains("/tmp/host.txt ↔ short.txt")), "{t:?}");
+    assert!(t.iter().any(|s| s.contains("host text")), "{t:?}");
+
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"secondary-click","key":"short.txt"},
+        {"t":2.6,"type":"tap","key":"diff.compare_with"},{"t":3.2,"type":"type","text":"/tmp/secret.txt"},
+        {"t":3.8,"type":"tap","key":"compare-choice:absolute"}]"#;
+    let (els, reqs) = run("compare-403", script, "5.0");
+    assert!(reqs.iter().any(|r| r.starts_with("/api/fs/stat?path=%2Ftmp%2Fsecret.txt")), "{reqs:?}");
+    assert!(has(&els, "compare-picker-dialog"), "the picker stays open with the reason");
+    assert!(texts(&els).iter().any(|s| s.contains("local_only")), "403 local_only is named: {:?}", texts(&els));
+}
+
+#[test]
+fn editing_in_a_diff_edits_the_shared_buffer_and_cmd_s_saves_or_reports_a_stale_conflict() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"secondary-click","key":"edit.txt"},
+        {"t":2.6,"type":"tap","key":"diff.compare_head"},{"t":4.0,"type":"tap","key":"diff-edit-button-1"},
+        {"t":4.6,"type":"type","text":"X"}]"#;
+    let (els, _) = run("edit-diff", script, "5.4");
+    let t = texts(&els);
+    assert!(has(&els, "diff-buffer-status") && t.contains(&"● modified"), "the shared buffer is dirty: {t:?}");
+    assert!(t.iter().any(|s| s.contains("diff-edit-row") || s.contains("Xnew")) || has(&els, "diff-edit-orphan") || els.iter().any(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("diff-edit:"))), "the inline block editor is drawn: {t:?}");
+
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"secondary-click","key":"edit.txt"},
+        {"t":2.6,"type":"tap","key":"diff.compare_head"},{"t":4.0,"type":"tap","key":"diff-edit-button-1"},
+        {"t":4.6,"type":"type","text":"X"},{"t":5.2,"type":"key","name":"s","cmd":true}]"#;
+    let (_, reqs) = run("edit-diff-save", script, "6.4");
+    let put = reqs.iter().find(|r| r.starts_with("BODY /api/project/p1/file?path=edit.txt")).expect("save sent a PUT body");
+    assert!(put.contains("\"expected_revision\":\"rev1\""), "the stale-save guard carries the buffer revision: {put}");
+    assert!(put.contains("newX"), "the edited block text is saved: {put}");
+
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"secondary-click","key":"stale.txt"},
+        {"t":2.6,"type":"tap","key":"diff.compare_head"},{"t":4.0,"type":"tap","key":"diff-edit-button-1"},
+        {"t":4.6,"type":"type","text":"X"},{"t":5.2,"type":"key","name":"s","cmd":true}]"#;
+    let (els, reqs) = run("edit-diff-stale", script, "7.0");
+    assert!(reqs.iter().any(|r| r.starts_with("BODY /api/project/p1/file?path=stale.txt")), "the save reached Core: {reqs:?}");
+    let t = texts(&els);
+    assert!(t.contains(&"changed on disk · reload"), "a stale-save conflict marks the shared buffer: {t:?}");
+}
+
+#[test]
+fn the_palette_runs_compare_with_head_for_the_active_file() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"edit.txt"},
+        {"t":3.2,"type":"key","name":"p","cmd":true},{"t":3.8,"type":"type","text":"Compare with HEAD"},
+        {"t":4.4,"type":"key","name":"Enter"}]"#;
+    let (els, reqs) = run("palette-compare", script, "5.8");
+    assert!(reqs.iter().any(|r| r.starts_with("/api/project/p1/git/file?path=edit.txt&ref=HEAD&worktree=")), "{reqs:?}");
+    let t = texts(&els);
+    assert!(t.iter().any(|s| s.contains("edit.txt @ HEAD ↔ edit.txt")), "the compare tab opens from the palette: {t:?}");
 }

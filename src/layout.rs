@@ -1122,6 +1122,9 @@ fn finish_diff_load(s: &mut State, key: &str, load_gen: u64) {
         Err(e) => Err(e),
     };
     s.docs.diffs.insert(key.to_owned(), result);
+    let (wt, path) = key.split_once('\0').unwrap_or(("", key));
+    let gkey = crate::diff_view::git_key(path, (!wt.is_empty()).then_some(wt));
+    if let Some(target) = crate::diff_edit::editable_for(s, &gkey) { crate::diff_edit::ensure_buffer(s, target.file); }
     s.model.bump();
 }
 

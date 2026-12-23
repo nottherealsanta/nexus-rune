@@ -233,6 +233,9 @@ pub fn availability(s: &State, c: &Cmd) -> Result<(), String> {
         _ => {}
     }
     if !implemented(&c.id) { return Err("Not in the Rune client yet.".into()); }
+    if matches!(c.id.as_str(), "diff.compare_with" | "diff.compare_head" | "diff.compare_ref") && !crate::compare::has_target(s) {
+        return Err(c.reason.clone().unwrap_or_else(|| "Open a file first.".into()));
+    }
     let ok = when_ok(&c.when, |w| term(s, w));
     if ok { Ok(()) } else { Err(c.reason.clone().unwrap_or_else(|| "Not available here.".into())) }
 }
@@ -277,6 +280,7 @@ const IMPLEMENTED: &[&str] = &[
     "project.add", "project.remove", "project.overview", "project.open", "session.open", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
     "git.stage", "git.unstage", "git.open_diff", "diff.next_change", "diff.prev_change", "diff.toggle_style",
+    "diff.compare_with", "diff.compare_head", "diff.compare_ref",
     #[cfg(target_os = "macos")]
     "file.open_local",
     "editor.save", "editor.save_all", "editor.find", "editor.replace", "editor.goto_line", "editor.find_in_files", "editor.preview", "editor.reload", "editor.close",
@@ -393,7 +397,10 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
                 crate::layout::activate(s, g, next);
             }
         }
-        "editor.save" => if let Some(f) = crate::editor::active_file(s) { crate::editor::save(s, &f.id()) },
+        "editor.save" => {
+            if let Some(f) = crate::editor::active_file(s) { crate::editor::save(s, &f.id()); }
+            else if let Some(id) = crate::diff_edit::active_buffer_id(s) { crate::editor::save(s, &id); }
+        }
         "editor.save_all" => crate::editor::tabs::save_all(s),
         "layout.tab_close_others" => { let g = s.layout.focus_id(); if let Some(t) = s.layout.focused().active { crate::editor::tabs::close_others(s, g, t); } }
         "layout.tab_close_right" => { let g = s.layout.focus_id(); if let Some(t) = s.layout.focused().active { crate::editor::tabs::close_right(s, g, t); } }
@@ -606,6 +613,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             }
         }
         "diff.toggle_style" => crate::diff_view::toggle_style(s),
+        "diff.compare_with" | "diff.compare_head" | "diff.compare_ref" => crate::compare::command(s, id, tx),
         "project.status.current" | "project.status.passive" | "project.status.inactive" => if let Some(p) = s.project.clone().filter(|_| !s.general) {
             let status = id.rsplit('.').next().unwrap_or("current");
             net::send(&s.handle, "PATCH", format!("/api/project/{p}"), Some(json!({"status": status})), report);
@@ -1107,7 +1115,8 @@ fn palette_catalogue(q: &str) -> Vec<(&'static Cmd, i32, usize)> {
             | "editor.move_line_up" | "editor.move_line_down" | "editor.duplicate_line_up" | "editor.duplicate_line_down"
             | "editor.toggle_comment" | "editor.toggle_word_wrap" | "editor.toggle_whitespace"
             | "editor.indent" | "editor.outdent" | "editor.settings"
-            | "diff.next_change" | "diff.prev_change" | "diff.toggle_style") && implemented(&c.id);
+            | "diff.next_change" | "diff.prev_change" | "diff.toggle_style"
+            | "diff.compare_with" | "diff.compare_head" | "diff.compare_ref") && implemented(&c.id);
         if (c.clients == "nsh" && !desktop_editor) || c.context == "escape_chain" || c.context == "dialog" || c.id == "palette.open" {
             return None;
         }
@@ -1540,7 +1549,8 @@ mod tests {
     #[test]
     fn palette_builds_the_same_catalogue_and_group_order_as_the_tui() {
         let catalogue = palette_catalogue("");
-        let editor_commands = 25 + usize::from(cfg!(target_os = "macos"));
+        // +3: the Rune-only compare commands (diff.compare_with/head/ref).
+        let editor_commands = 25 + 3 + usize::from(cfg!(target_os = "macos"));
         assert_eq!(catalogue.len(), 251 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));

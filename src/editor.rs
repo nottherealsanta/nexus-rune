@@ -825,7 +825,7 @@ pub fn may_close(s: &mut State, id: &str) -> bool {
 
 /// A file tab is gone: forget its buffer (unless another group still shows it).
 pub fn forget_unused(s: &mut State) {
-    let open: std::collections::HashSet<String> = s.layout.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::File(f) => Some(f.id()), _ => None }).collect();
+    let open: std::collections::HashSet<String> = crate::diff_edit::retain_buffers(s, s.layout.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::File(f) => Some(f.id()), _ => None }).collect());
     s.editor.bufs.retain(|id, _| open.contains(id));
     s.diff.buffers.retain(|id, _| open.contains(id));
     changes::retain_open(s, &open);
@@ -1204,7 +1204,7 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
     let body = if preview && !show_diff {
         markdown_edit::view(s, file, buf, k, t, dark)
     } else if show_diff {
-        crate::diff_view::buffer_diff(s, path, &id, window_w, t)
+        crate::diff_view::buffer_diff(s, path, &id, window_w, t, Some(k))
     } else {
         let p = id.clone();
         let key_id = id.clone();
@@ -1224,7 +1224,10 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
             .scroll_bar_styled(crate::theme::scroll_style(t))
             .on_edit(move |s: &mut State| &mut s.editor.bufs.get_mut(&p).expect("file open").edit)
             .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| editor_key(s, &key_id, ev, tx))
-            .on_change(move |s: &mut State, tx: &mut Tx| changes::edited(s, &change_id, crate::fmt::now(), Some(tx)));
+            .on_change(move |s: &mut State, tx: &mut Tx| {
+                changes::edited(s, &change_id, crate::fmt::now(), Some(tx));
+                crate::diff_edit::refresh_for_buffer(s, &change_id);
+            });
         if let Some(handle) = changes::layout_handle(s, &id) { ed = ed.layout_handle(&handle); }
         let gutter = changes::gutter(s, &id, t);
         if gutter.lanes > 0 { ed = ed.gutter_marker_lanes(gutter.lanes); }

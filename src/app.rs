@@ -129,6 +129,10 @@ pub struct State {
     pub docs: crate::layout::Docs,
     /// Diff view state: remembered layout, tool-edit docs, collapsed regions and change index.
     pub diff: crate::diff_view::DiffState,
+    /// Inline editing of a diff's working-copy right side.
+    pub diff_edit: crate::diff_edit::EditState,
+    /// Compare pickers and compare tabs.
+    pub compare: crate::compare::CompareState,
     pub peers: HashMap<String, crate::model::View>,
     /// Terminal tabs' attachments and screens (docs/terminals.md).
     pub terms: crate::terminal::Terms,
@@ -618,6 +622,8 @@ impl State {
             context_detail: None,
             learn: None,
             editor: Default::default(),
+            diff_edit: Default::default(),
+            compare: Default::default(),
             #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
             local_files: Default::default(),
             git_ui: Default::default(),
