@@ -162,10 +162,16 @@ editor is multi-cursor: **⌥-click** adds a caret, **⌘D** selects the word th
 occurrence, **⌥⌘↑/↓** adds a caret above/below, and **Esc** collapses to one caret first. **⌥↑/↓**
 moves lines, **⇧⌥↑/↓** duplicates them, **⌘/** toggles the language's line or block comment (scoped
 to the focused editor, so the global help shortcut still works elsewhere), **Tab/⇧Tab** indents and
-outdents, Enter auto-indents, and brackets/quotes auto-close with matching-bracket highlight. **⌥Z**
-toggles word wrap and **⇧⌥Z** marks spaces/tabs. Editor settings (the gear, or **Open editor
-settings** in the palette) has opt-in "Trim trailing whitespace on save" and "Ensure final newline
-on save", both off by default and remembered for this Rune client.
+outdents: with an empty caret or a selection on one line, **Tab** inserts to the next tab stop at
+each caret (a tab character with Tab indentation, replacing a same-line selection), while a
+multi-line selection indents its lines; **⇧Tab** outdents each caret's line, and the palette's
+Indent selection / Outdent selection commands stay line-based. Enter auto-indents, and
+brackets/quotes auto-close with matching-bracket highlight. **⌥Z** toggles word wrap and
+**⇧⌥Z** marks spaces/tabs; subtle indentation guides are on by default at leading-whitespace
+indentation stops. **Settings › Editor** holds **Auto-save**, **Trim trailing whitespace on save**
+and **Final newline on save** (both off by default), **Indentation guides** and **Default Markdown
+view**; the editor's gear strip (or **Open editor settings** in the palette) is a shortcut to the
+same settings, stays in sync with Settings, and is remembered for this Rune client.
 
 The extended source footer shows `Ln, Col`, selected count, caret count, language, indentation,
 encoding and line endings. Clicking the language or indentation opens a small picker to override it
@@ -177,7 +183,8 @@ Makefile, PHP, C#, XML) plus shell dotfiles such as `.zshrc` and `.bashrc`.
 Markdown opens in **Rich** by default. Hover over the toolbar icons for their names. **Source** edits the whole file. **Live** renders the document;
 click a block to edit its Markdown while surrounding blocks stay rendered. The active block shows the current buffer's source line numbers in a quiet margin gutter (one number per physical line), uses prose typography for prose, and grows or shrinks to fit its wrapped text. **Rich** lets you type directly
 in formatted paragraphs and `#` headings. For complex structures such as lists, tables, fenced code and HTML,
-switch to Live or Source. **Editor settings → Default Markdown view** remembers Live or Rich on this client.
+switch to Live or Source. **Settings › Editor → Default Markdown view** (also in the editor's gear
+strip) remembers Live or Rich on this client.
 
 The Files pane opens a file tab for any workspace file. The tab is decided by extension:
 

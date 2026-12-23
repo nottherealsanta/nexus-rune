@@ -706,6 +706,62 @@ pub fn indent_selection(text: &str, carets: &[Caret], indent: Indent) -> (String
     apply_line_prefix(text, carets, indent, true)
 }
 
+/// Tab at the carets, VS Code style: an empty caret or a same-line selection inserts to the next
+/// tab stop (one tab character with tab indentation; a same-line selection is replaced), while a
+/// selection spanning lines indents those lines. Every caret acts independently.
+pub fn indent_tab(text: &str, carets: &[Caret], indent: Indent) -> (String, Vec<Caret>) {
+    let lines = split_lines(text);
+    let starts = line_starts(&lines);
+    let unit = indent.unit();
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut line_inserts: Vec<usize> = Vec::new();
+    for c in carets {
+        let (a, b) = c.range();
+        let (la, col_a) = locate(&lines, &starts, a);
+        let (lb, col_b) = locate(&lines, &starts, b);
+        if b > a && lb > la {
+            let end = if col_b == 0 { lb - 1 } else { lb };
+            for i in la..=end {
+                if !line_inserts.contains(&i) { line_inserts.push(i); }
+            }
+            continue;
+        }
+        let insert = match indent {
+            Indent::Tabs => unit.clone(),
+            Indent::Spaces(_) => {
+                let tab_w = indent.width();
+                let mut col = 0usize;
+                for ch in lines[la].text[..col_a.min(lines[la].text.len())].chars() {
+                    if ch == '\t' { col += tab_w - (col % tab_w); } else { col += 1; }
+                }
+                " ".repeat(tab_w - (col % tab_w))
+            }
+        };
+        edits.push((a, b, insert));
+    }
+    for i in line_inserts { edits.push((starts[i], starts[i], unit.clone())); }
+    if edits.is_empty() { return (text.to_owned(), carets.to_vec()); }
+    edits.sort_by_key(|e| (e.0, e.1));
+    let map = |pos: usize| -> usize {
+        let mut delta = 0isize;
+        for (s, e, ins) in &edits {
+            if pos < *s { break; }
+            if s == e {
+                delta += ins.len() as isize;
+            } else if pos < *e {
+                return (*s as isize + delta + ins.len() as isize).max(0) as usize;
+            } else {
+                delta += ins.len() as isize - (*e - *s) as isize;
+            }
+        }
+        (pos as isize + delta).max(0) as usize
+    };
+    let out = carets.iter().map(|c| Caret::selection(map(c.anchor), map(c.focus))).collect();
+    let mut new_text = text.to_owned();
+    for (s, e, ins) in edits.iter().rev() { new_text.replace_range(*s..*e, ins); }
+    (new_text, out)
+}
+
 pub fn outdent_selection(text: &str, carets: &[Caret], indent: Indent) -> (String, Vec<Caret>) {
     apply_line_prefix(text, carets, indent, false)
 }
@@ -905,6 +961,26 @@ mod tests {
         assert_eq!(i, "f    oo");
         // Outdent removes at most the unit from a line with fewer spaces.
         assert_eq!(outdent_selection(" a", &[caret(1)], Indent::Spaces(4)).0, "a");
+    }
+
+    #[test]
+    fn indent_tab_inserts_to_the_tab_stop_at_each_caret() {
+        // Empty carets advance to the next stop from the caret's visual column.
+        assert_eq!(indent_tab("foo", &[caret(0)], Indent::Spaces(4)).0, "    foo");
+        assert_eq!(indent_tab("foo", &[caret(1)], Indent::Spaces(4)).0, "f   oo");
+        assert_eq!(indent_tab("  foo", &[caret(1)], Indent::Spaces(4)), ("     foo".to_owned(), vec![caret(4)]));
+        assert_eq!(indent_tab("foo", &[caret(1)], Indent::Tabs).0, "f\too");
+        // A same-line selection is replaced to the next stop from its start.
+        assert_eq!(indent_tab("foo bar", &[sel(0, 3)], Indent::Spaces(4)), ("     bar".to_owned(), vec![sel(4, 4)]));
+        assert_eq!(indent_tab("  let a", &[sel(2, 5)], Indent::Spaces(4)), ("     a".to_owned(), vec![sel(4, 4)]));
+        // A selection spanning lines indents those lines.
+        assert_eq!(indent_tab("a\nb\n", &[sel(0, 3)], Indent::Spaces(2)).0, "  a\n  b\n");
+        // Every caret acts independently, including a caret in leading whitespace.
+        let (t, c) = indent_tab("  a\n  b", &[caret(1), caret(5)], Indent::Spaces(4));
+        assert_eq!(t, "     a\n     b");
+        assert_eq!(c, [caret(4), caret(11)]);
+        // Outdent removes from each caret's line.
+        assert_eq!(outdent_selection("  a\n  b", &[caret(1), caret(5)], Indent::Spaces(4)).0, "a\nb");
     }
 
     #[test]

@@ -1161,6 +1161,10 @@ fn current(s: &State, id: &str, options: &[String]) -> Option<String> {
         "appearance.scrollbar" => on_off(s.scrollbar_on),
         "appearance.anchor_prompt" => on_off(s.anchor_prompt_on),
         "editor.auto_save" => s.file_tabs.auto_save.key().to_owned(),
+        "editor.trim_trailing_whitespace" => on_off(s.editor.settings.trim_trailing),
+        "editor.final_newline" => on_off(s.editor.settings.final_newline),
+        "editor.indent_guides" => on_off(s.editor.settings.indent_guides),
+        "editor.default_markdown_view" => s.editor.markdown.pref.key().to_owned(),
         "appearance.session_scope" => if s.phone.all_projects { "all projects" } else { "this project" }.to_owned(),
         "appearance.animations" => on_off(!config_value(s, "ui.reduced_motion").and_then(Value::as_bool).unwrap_or(false)),
         "workers.antigravity" => if config_value(s, "workers.antigravity").and_then(Value::as_bool).unwrap_or(false) { "ACP" } else { "off" }.to_owned(),
@@ -1212,6 +1216,10 @@ fn set(s: &mut State, id: &str, value: &str) {
         }
         "appearance.session_scope" => { s.phone.all_projects = value == "all projects"; s.model.bump(); }
         "editor.auto_save" => { s.file_tabs.auto_save = crate::editor::tabs::AutoSave::parse(value); }
+        "editor.trim_trailing_whitespace" => crate::editor::set_trim_trailing(s, value == "on"),
+        "editor.final_newline" => crate::editor::set_final_newline(s, value == "on"),
+        "editor.indent_guides" => crate::editor::set_indent_guides(s, value == "on"),
+        "editor.default_markdown_view" => crate::editor::markdown_edit::set_pref(s, crate::editor::markdown_edit::PreviewMode::from_key(value).unwrap_or_default()),
         "appearance.timeline_detail" => { s.detail = value.to_owned(); s.toggled.clear(); s.ui_version += 1; app::set_config(s, "ui.detail", json!(value)); }
         "appearance.animations" => app::set_config(s, "ui.reduced_motion", json!(value == "off")),
         "workers.antigravity" => app::set_config(s, "workers.antigravity", json!(value == "ACP")),
@@ -1230,7 +1238,9 @@ fn set(s: &mut State, id: &str, value: &str) {
 /// Rows Rune can change; the rest show their state and note but say they are not wired.
 fn wired(id: &str) -> bool {
     matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.session_scope" | "appearance.show_archived" | "appearance.show_automation_runs" | "appearance.animations"
-        | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.anchor_prompt" | "appearance.timeline_detail" | "appearance.time_format" | "editor.auto_save" | "tools.default_permission" | "tools.defaults"
+        | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.anchor_prompt" | "appearance.timeline_detail" | "appearance.time_format"
+        | "editor.auto_save" | "editor.trim_trailing_whitespace" | "editor.final_newline" | "editor.indent_guides" | "editor.default_markdown_view"
+        | "tools.default_permission" | "tools.defaults"
         | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "browser.open_links" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.duplex_url" | "manager.live_warm" | "manager.effort" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
@@ -2569,6 +2579,32 @@ mod tests {
         assert_eq!(row["default"], "Nexus browser");
         assert_eq!(row["options"], json!(["Nexus browser", "System browser"]));
         assert!(wired("browser.open_links"));
+    }
+
+    #[test]
+    fn editor_settings_rows_are_client_local_and_wired() {
+        let rows: Vec<Value> = manifest()["settings"]["section"].as_array().into_iter().flatten()
+            .filter(|sec| sec["id"] == "editor")
+            .flat_map(|sec| sec["row"].as_array().into_iter().flatten()).cloned().collect();
+        let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("missing {id}"));
+        for (id, kind) in [
+            ("editor.auto_save", "choice"),
+            ("editor.trim_trailing_whitespace", "toggle"),
+            ("editor.final_newline", "toggle"),
+            ("editor.indent_guides", "toggle"),
+            ("editor.default_markdown_view", "choice"),
+        ] {
+            let r = row(id);
+            assert_eq!(r["kind"], kind, "{id}");
+            assert_eq!(r["clients"], "nsh", "{id}");
+            assert_eq!(r["scope"], "client", "{id}");
+            assert!(wired(id), "{id} is not wired");
+        }
+        assert_eq!(row("editor.trim_trailing_whitespace")["default"], false);
+        assert_eq!(row("editor.final_newline")["default"], false);
+        assert_eq!(row("editor.indent_guides")["default"], true);
+        assert_eq!(row("editor.default_markdown_view")["default"], "rich");
+        assert_eq!(row("editor.default_markdown_view")["options"], json!(["live", "rich"]));
     }
 
     #[test]
