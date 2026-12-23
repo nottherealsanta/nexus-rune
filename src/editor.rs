@@ -1100,6 +1100,8 @@ fn whitespace_highlights(text: &str, color: rune::Color) -> Vec<TextHighlight> {
     out
 }
 
+const INDENT_GUIDE_MAX_BYTES: usize = 256 * 1024;
+
 fn indent_guide_highlights(text: &str, width: usize, color: rune::Color) -> Vec<TextHighlight> {
     let width = width.clamp(1, 16);
     let mut out = Vec::new();
@@ -1229,13 +1231,16 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
             .indent(indent_style(indent))
             .highlight_active_line(true)
             .highlight_matching_brackets(true)
+            // The tab is the surface: no field hover wash or focus ring around the whole editor.
+            .plain()
             .scroll_bar_styled(crate::theme::scroll_style(t))
             .on_edit(move |s: &mut State| &mut s.editor.bufs.get_mut(&p).expect("file open").edit)
             .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| editor_key(s, &key_id, ev, tx));
         if !spans.is_empty() { ed = ed.spans(spans); }
         let mut marks = Vec::new();
         if s.editor.whitespace { marks.extend(whitespace_highlights(&buf.edit.text, t.border.alpha(0.55))); }
-        if s.editor.settings.indent_guides { marks.extend(indent_guide_highlights(&buf.edit.text, indent.width(), t.border_strong.alpha(0.85))); }
+        // Guides are rebuilt with the view, so very large files go without them.
+        if s.editor.settings.indent_guides && buf.edit.text.len() <= INDENT_GUIDE_MAX_BYTES { marks.extend(indent_guide_highlights(&buf.edit.text, indent.width(), t.border_strong.alpha(0.85))); }
         if !marks.is_empty() { ed = ed.text_highlights(marks); }
         // A real editor fills its tab: measure the body, give the CodeEditor that height (its gutter and text
         // background cover it, a click anywhere places the caret, long files scroll inside), and keep the

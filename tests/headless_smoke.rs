@@ -3597,10 +3597,11 @@ fn left_in_a_child_timeline_returns_to_the_root_session() {
 }
 
 #[test]
-fn command_shift_f_in_the_session_sidebar_opens_the_switcher() {
+fn command_shift_f_in_the_session_sidebar_opens_find_in_files() {
     let script = r#"[{"t":1.5,"type":"key","name":"0","cmd":true,"shift":true},{"t":2.2,"type":"key","name":"f","cmd":true,"shift":true}]"#;
     let r = run_client("keys-search", "1200x800", Some("s1"), Some(script), "3");
-    assert!(r.keyed("switcher-input"), "⌘⇧F opens the sessions switcher");
+    assert!(r.keyed("find-files-input"), "⌘⇧F opens Find in Files");
+    assert!(!r.keyed("switcher-input"), "⌘⇧F no longer opens the sessions switcher");
 }
 
 #[test]
