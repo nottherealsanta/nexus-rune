@@ -136,6 +136,7 @@ fn body(path: &str, raw: &str, log: &Log) -> Response {
         "/api/project/p1/file/raw" if query.contains("sound.wav") => Response::ok("audio/wav", WAV.to_vec()),
         "/api/project/p1/file/raw" if query.contains("broken.ogg") => Response::ok("audio/ogg", b"not ogg".to_vec()),
         "/api/project/p1/file" if query.contains("short.txt") => json(&text_file("fn main() {\n    println!(\"hi\");\n}\n")),
+        "/api/project/p1/git/blame" => json(r#"{"path":"short.txt","revision":"rev1","clipped":false,"ranges":[{"start":1,"count":3,"sha":"0123456789abcdef"}],"commits":{"0123456789abcdef":{"author":"Ada","time":1700000000,"subject":"Greet the world"}}}"#),
         "/api/project/p1/file" if query.contains("long.txt") => json(&long_file()),
         "/api/project/p1/file" if query.contains("edit.txt") && method == "PUT" => json(r#"{"path":"edit.txt","requested":"edit.txt","revision":"rev2","bytes":1}"#),
         "/api/project/p1/file" if query.contains("stale.txt") && method == "PUT" => {
@@ -539,6 +540,18 @@ fn editing_in_a_diff_edits_the_shared_buffer_and_cmd_s_saves_or_reports_a_stale_
     assert!(reqs.iter().any(|r| r.starts_with("BODY /api/project/p1/file?path=stale.txt")), "the save reached Core: {reqs:?}");
     let t = texts(&els);
     assert!(t.contains(&"changed on disk · reload"), "a stale-save conflict marks the shared buffer: {t:?}");
+}
+
+#[test]
+fn toggling_blame_labels_the_caret_line() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Files"},{"t":2.0,"type":"tap","key":"short.txt"},
+        {"t":3.0,"type":"key","name":"p","cmd":true,"shift":true},{"t":3.6,"type":"type","text":"Toggle line blame"},
+        {"t":4.2,"type":"key","name":"Enter"},{"t":5.0,"type":"tap","key":"editor:short.txt"},
+        {"t":5.6,"type":"key","name":"ArrowUp"},{"t":5.9,"type":"key","name":"ArrowUp"}]"#;
+    let (els, reqs) = run("blame", script, "7.0");
+    assert!(reqs.iter().any(|r| r.starts_with("/api/project/p1/git/blame?path=short.txt")), "{reqs:?}");
+    let label = text_key(&els, "blame-label").unwrap_or_else(|| panic!("no label: {:?}", texts(&els)));
+    assert!(label.starts_with("Ada, ") && label.ends_with(" · Greet the world"), "{label}");
 }
 
 #[test]
