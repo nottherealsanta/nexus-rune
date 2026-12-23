@@ -4323,9 +4323,10 @@ fn draft_worktree_is_between_mcp_and_total() {
     let read = rect(&r, "grid-sw:read");
     let bash = rect(&r, "grid-sw:bash");
     assert!((bash[0] - read[0] - grid[2] / 4.0).abs() < 5.0, "two tools occupy the first two of four tracks: {read:?} {bash:?} {grid:?}");
-    assert!(r.texts().contains(&"Worktree") && r.texts().contains(&"○") && r.texts().contains(&"›"));
+    assert!(r.texts().contains(&"Worktree") && r.texts().contains(&"○"));
     assert_eq!(element(&r, "context-worktree-toggle")["label"], "Worktree off");
-    assert!(r.keyed("context-worktree-info"));
+    assert_eq!(element(&r, "context-worktree-info")["label"], "Worktree details");
+    assert!(rect(&r, "context-worktree-info")[0] > rect(&r, "context-worktree-toggle")[0]);
 }
 
 #[test]
