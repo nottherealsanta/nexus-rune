@@ -17,6 +17,7 @@ pub mod browser_comment;
 pub mod browser_ui;
 pub mod browser_pane;
 pub mod btw;
+pub mod breadcrumbs;
 pub mod commands;
 pub mod compare;
 pub mod compose;

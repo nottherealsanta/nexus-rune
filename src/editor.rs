@@ -991,16 +991,16 @@ fn indent_guide_highlights(text: &str, width: usize, color: rune::Color) -> Vec<
     out
 }
 
-pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
+pub fn view(s: &State, gid: u32, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
     let path = &file.path;
     let id = file.id();
     let Some(buf) = s.editor.bufs.get(&id) else {
         return match s.docs.files.get(&id) {
             Some(FileDoc::Info(info)) => crate::media_view::info_view(file, info, t),
-            Some(FileDoc::Image(doc)) => crate::media_view::image_view(s, file, doc, t),
+            Some(FileDoc::Image(doc)) => crate::media_view::image_view(s, gid, file, doc, t, window_w),
             Some(FileDoc::Video(doc)) if video_failed(&doc.player.state()) => crate::media_view::info_view(file, &doc.info, t),
-            Some(FileDoc::Video(doc)) if is_audio(&file.path) => crate::media_view::audio_view(file, doc, k, t),
-            Some(FileDoc::Video(doc)) => crate::media_view::video_view(file, doc, k, t),
+            Some(FileDoc::Video(doc)) if is_audio(&file.path) => crate::media_view::audio_view(s, gid, file, doc, k, t, window_w),
+            Some(FileDoc::Video(doc)) => crate::media_view::video_view(s, gid, file, doc, k, t, window_w),
             Some(FileDoc::Error(e)) => col().grow(1.0).w_full().padding(16.0).child(text(e.clone()).font(BASE).color(t.error).wrap()),
             _ => col().grow(1.0).w_full().padding(16.0).child(text("Loading…").font(BASE).color(t.muted)),
         };
@@ -1012,7 +1012,7 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
     let show_diff = s.toggled.contains(&diff_key);
     let status = if buf.saving { "saving…" } else if buf.stale { "changed on disk · reload" } else if buf.dirty() { "● modified" } else { "" };
     let mut head = row().key("head").w_full().min_h(36.0).px(12.0).gap(8.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .child(text(if crate::open_path::is_host(file) { crate::open_path::absolute(file) } else { path.to_owned() }).font(MONO).color(t.secondary).truncate_middle().grow(1.0).shrink().min_w(0.0));
+        .child(crate::breadcrumbs::header(s, gid, file, window_w, t));
     if crate::open_path::is_host(file) {
         let reveal_path = crate::open_path::absolute(file);
         head = head.child(button("Reveal in Finder", true, t).key("reveal-in-finder")

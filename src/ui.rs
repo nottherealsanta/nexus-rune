@@ -28,6 +28,8 @@ use crate::rows::{self, Item, Row, Thought, ToolItem, ToolState};
 use crate::theme::{Tokens, agent_color, composer_kit, kit, prose, tokens};
 
 const TOP_H: f32 = 48.0;
+/// The window-button strip above the tabs in zen (macOS only).
+const ZEN_DRAG_H: f32 = 32.0;
 /// A short pause after the last scroll step before re-running the view for rail marks and the bar.
 const SCROLL_SETTLE_S: f64 = 0.12;
 
@@ -322,7 +324,15 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     cx.focus_ring(2.0, 2.0, t.accent);
     let inset = cx.titlebar_inset();
     let mut layer = Vec::new();
-    let base = if s.centre == app::Centre::Settings {
+    let base = if s.zen.is_some() {
+        s.hidden_groups.set(0);
+        // On macOS a bare strip keeps the window buttons clear of the tabs and moves the window.
+        let drag = (inset > 0.0).then(|| row().key("zen-drag").w_full().h(ZEN_DRAG_H).fill(t.sidebar).window_drag());
+        col().key("zen").w_full().h_full().fill(t.canvas)
+            .children(drag)
+            .child(col().key("zen-centre").w_full().grow(1.0).min_h(0.0)
+                .child(group_box(s, s.layout.focus_id(), k, t, dark, w, &mut layer)))
+    } else if s.centre == app::Centre::Settings {
         crate::settings::page_view(s, k, t, (w, h), inset, &mut layer)
     } else {
         let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark, &mut layer).key("rail"));
@@ -337,6 +347,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     };
     crate::quote_selection::overlay(s, cx, t, &mut layer);
     turn_details_layer(s, k, t, &mut layer);
+    zen_indicator(s, t, w, &mut layer);
+    crate::breadcrumbs::dropdown(s, t, (w, h), &mut layer);
     crate::panes::switcher(s, k, t, &mut layer);
     // The recorder is a base modal: the command palette (and the quit confirmation it opens)
     // draws above it, as NSH's dialog stack does.
@@ -383,6 +395,23 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     dialogs_enter_with_scale(&mut layer, reduced);
     if let Some(splash) = s.splash.view(t, w, h) { layer.push(splash); }
     rune_kit::root(base, layer)
+}
+
+/// Small floating pill in zen for approvals or questions hidden by zen; clicking leaves zen and opens
+/// the waiting session.
+fn zen_indicator(s: &State, t: &Tokens, window_w: f32, layer: &mut Vec<El>) {
+    let Some((id, count)) = app::zen_waiting(s) else { return };
+    let label = if count == 1 { "1 item waiting for you. Leave zen and show it.".into() } else { format!("{count} items waiting for you. Leave zen and show the first.") };
+    let words = if count == 1 { "1 waiting".to_owned() } else { format!("{count} waiting") };
+    let pill = row().key("zen-waiting").h(28.0).px(10.0).gap(6.0).center_y().radius(14.0).fill(t.raised)
+        .border(1.0, t.border_strong).hover_fill(t.hover).role("button").label(label.clone()).help(label)
+        .child(text("◆").font(BASE).color(t.accent))
+        .child(text(words).font(BASE).color(t.text))
+        .on_press(move |s: &mut State| {
+            crate::app::exit_zen(s);
+            crate::app::open_session(s, id.clone());
+        });
+    layer.push(el().key("zen-waiting-layer").absolute((window_w - 172.0).max(12.0), 12.0).child(pill));
 }
 
 fn with_splash(s: &State, t: &Tokens, w: f32, h: f32, base: El) -> El {
@@ -1254,7 +1283,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
                 }
             }
         }
-        Some(Tab::File(file)) => crate::editor::view(s, &file, k, t, dark, window_w),
+        Some(Tab::File(file)) => crate::editor::view(s, gid, &file, k, t, dark, window_w),
         Some(Tab::Diff(path, worktree)) => crate::diff_view::git_tab(s, path, worktree.as_deref(), t, window_w, Some(k)),
         Some(Tab::DiffDoc(id)) => crate::diff_view::doc_tab(s, id, t, window_w, Some(k)),
         Some(Tab::Terminal(id)) => crate::terminal_ui::view(s, id, k, t, dark),

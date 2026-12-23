@@ -66,6 +66,14 @@ the timeline (composer, editor, terminal, browser, dialogs) show no button and t
 A selection too large for Rune to collect shows **Selection is too long to quote. Select a smaller part.**
 This is a Rune-only capability (the TUI is unchanged).
 
+## Breadcrumbs, group focus and zen
+
+Source and media headers show the path as breadcrumb segments instead of one path string: the folders from the workspace or worktree root to the file, or from `~` or `/` for host files. Clicking a segment opens a dropdown of the entries beside it (folders first, the current entry marked); choosing a folder shows its contents in the same dropdown, and choosing a file opens it through `open_path` as a preview tab in the same group. Arrows move, Enter chooses and Esc closes; a short header collapses the middle segments into `…` while the file name stays visible. A dropdown lists its folder only when opened and drops stale replies. Diff tabs keep their own header.
+
+Ctrl+1 to Ctrl+4 (`layout.focus_group_1` … `layout.focus_group_4`) focus groups in reading order, left to right then top to bottom, and are unavailable when that group does not exist. Cmd+1 and Cmd+2 still switch sidebar tabs, and a focused terminal keeps Ctrl+1 to Ctrl+4.
+
+Zen mode (`layout.zen`, Ctrl+X then `z`) hides the project rail, both sidebars and the top bar and shows only the focused group. Running it again or pressing Esc when nothing else handles Esc restores the exact previous shell state; it is never persisted. Any hidden approval or question stays as a small waiting pill in the corner, and clicking it leaves zen and opens that session. Palette session and file opens work inside zen.
+
 ## Images in replies
 
 Assistant Markdown images (`![alt](src)`) are drawn scaled to the column width, keeping their aspect ratio. `data:image/...;base64,` sources decode locally; relative, absolute, `~` and `file://` sources are read from Core through the authenticated `GET /api/session/{session_id}/image?src=…` route (up to 64 MiB), cached per session and source. `http(s)://` sources stay as the fallback text, and a source Core cannot provide keeps the broken-image fallback without being fetched again.

@@ -184,6 +184,9 @@ impl Layout {
 
     pub fn root(&self) -> &Node { &self.root }
     pub fn focus_id(&self) -> u32 { self.focus }
+    /// The groups in reading order (left to right, then top to bottom), which is the tree order of
+    /// a guillotine layout. Group numbers 1..N index this list.
+    pub fn reading_order(&self) -> Vec<u32> { groups_of(&self.root) }
     pub fn focused(&self) -> &Group { self.group(self.focus).unwrap_or(&self.groups[0]) }
     pub fn group(&self, id: u32) -> Option<&Group> { self.groups.iter().find(|g| g.id == id) }
     /// The group holding `tab`, if it is open.
@@ -735,6 +738,13 @@ pub fn focus_group(s: &mut State, group: u32) {
     if s.layout.focus(group) { follow(s); }
 }
 
+/// Focus group `number` (1-based, reading order); false when that group does not exist.
+pub fn focus_number(s: &mut State, number: usize) -> bool {
+    let Some(group) = number.checked_sub(1).and_then(|i| s.layout.reading_order().get(i).copied()) else { return false };
+    focus_group(s, group);
+    true
+}
+
 /// The focused tab decides what is selected: a session tab selects its session (and loads it); a
 /// file or diff tab reads its text. A group without tabs is the new-session view.
 pub(crate) fn follow(s: &mut State) {
@@ -1260,6 +1270,29 @@ mod tests {
     }
 
     fn group_ids(l: &Layout) -> Vec<u32> { l.groups.iter().map(|g| g.id).collect() }
+
+    #[test]
+    fn group_numbers_follow_reading_order_in_nested_splits() {
+        let one = || vec![Tab::Terminal("t".into())];
+        let mut l = Layout::default();
+        set_group(&mut l, 1, one(), 0);
+        let right = l.split_with(1, Zone::Right, one()).unwrap();
+        let down_right = l.split_with(right, Zone::Bottom, one()).unwrap();
+        let down_left = l.split_with(1, Zone::Bottom, one()).unwrap();
+        // [ [1, down_left], [right, down_right] ] read left-to-right, then top-to-bottom.
+        assert_eq!(l.reading_order(), [1, down_left, right, down_right]);
+        for (n, id) in [(1, 1), (2, down_left), (3, right), (4, down_right)] {
+            let mut s = crate::app::State::new(rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el())).handle());
+            s.layout = l.clone();
+            assert!(focus_number(&mut s, n));
+            assert_eq!(s.layout.focus_id(), id, "group {n}");
+        }
+        let mut s = crate::app::State::new(rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el())).handle());
+        s.layout = l.clone();
+        s.layout.focus(1);
+        assert!(!focus_number(&mut s, 5));
+        assert_eq!(s.layout.focus_id(), 1, "an unavailable number leaves focus alone");
+    }
 
     #[test]
     fn saved_layout_round_trip_and_prune() {
