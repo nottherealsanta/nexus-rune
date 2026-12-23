@@ -306,6 +306,8 @@ pub struct State {
     pub provider_logins: HashMap<String, Value>,
     pub saved_prefs: String,
     pub palette: Option<crate::commands::Palette>,
+    /// A finished timeline text selection and its session/group (`quote_selection`).
+    pub quote: crate::quote_selection::QuoteSelection,
     /// Quick Open (`files.quick_open`), while open.
     pub quick_open: Option<crate::quick_open::QuickOpen>,
     pub rename: Option<(String, TextEdit)>,
@@ -575,6 +577,7 @@ impl State {
             provider_logins: HashMap::new(),
             saved_prefs: String::new(),
             palette: None,
+            quote: crate::quote_selection::QuoteSelection::default(),
             quick_open: None,
             rename: None,
             project_add: None,
@@ -1409,6 +1412,7 @@ pub(crate) fn leave_timeline(s: &mut State) {
 /// Make a session the selected one (the focused group's session): its history, context and inputs.
 pub fn select_session(s: &mut State, id: String) {
     if s.model.selected() == Some(id.as_str()) { return; }
+    crate::quote_selection::clear(s);
     s.composer_focus_pending = true;
     leave_timeline(s);
     crate::new_draft::leave(s);
@@ -1882,6 +1886,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // An incompatible Core blocks every action; the dialog clears itself when Core changes.
     if matches!(s.conn, Conn::Incompatible { .. }) { return true; }
+    if crate::commands::palette_unfocused_key(s, ev, tx) { return true; }
     // The alert's full text and the retry history are top layers (`alert.dismiss` / `alert.cancel`).
     if let Some(a) = s.alerts.detail.clone() {
         match ev.key {

@@ -335,6 +335,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
             .child(top_bar(s, t, dark, inset, w).key("top"))
             .child(body)
     };
+    crate::quote_selection::overlay(s, cx, t, &mut layer);
     turn_details_layer(s, k, t, &mut layer);
     crate::panes::switcher(s, k, t, &mut layer);
     // The recorder is a base modal: the command palette (and the quit confirmation it opens)
@@ -1793,6 +1794,8 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
     let manual = s.timeline_scrolls.clone();
     let observed_session = view.filter(|v| v.loaded).map(|v| v.session_id.clone());
     let layout_session = observed_session.clone();
+    let selection_session = observed_session.clone();
+    let selection_view = scroll_key.clone();
     let content_identity = observed_session
         .as_deref()
         .unwrap_or("loading")
@@ -1810,6 +1813,9 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
         // composer the keys. Presses on those children never reach this handler.
         .on_press(move |_: &mut State, tx: &mut Tx| { if claims_blank_clicks { tx.focus("composer", false); } })
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "timeline", ev, tx))
+        .on_selection_change(move |s: &mut State, change: &rune::SelectionChange, tx: &mut Tx| {
+            crate::quote_selection::timeline_changed(s, change, selection_session.as_deref(), group, &selection_view, tx);
+        })
         .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
             let m = s.rail.entry(viewport_key.clone()).or_default();
             if (m.view_h - h).abs() < 0.5 && (m.view_y - y).abs() < 0.5 { tx.live_only(); return; }

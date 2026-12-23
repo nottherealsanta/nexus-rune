@@ -721,6 +721,39 @@ pub fn append_draft(s: &mut State, text: &str) {
     s.draft.set_caret(next.len());
 }
 
+/// Quote a selected text block: every line gets `> ` (an empty line inside becomes `>`), outer blank
+/// lines are dropped and line endings are normalised. `None` for a whitespace-only selection.
+pub fn quote_block(text: &str) -> Option<String> {
+    let normalised = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = normalised.split('\n').collect();
+    let start = lines.iter().position(|line| !line.trim().is_empty())?;
+    let end = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    let quoted: Vec<String> = lines[start..=end].iter().map(|line| {
+        if line.trim().is_empty() { ">".to_owned() } else { format!("> {line}") }
+    }).collect();
+    Some(quoted.join("\n"))
+}
+
+/// Append a quoted block at the end of the draft as its own undoable step, with one blank line
+/// before it (none when the draft is empty) and one after, where the caret lands. Returns `false`
+/// for a whitespace-only selection.
+pub fn append_quote(s: &mut State, text: &str) -> bool {
+    let Some(block) = quote_block(text) else { return false };
+    let mut next = s.draft.text.clone();
+    if !next.is_empty() {
+        if !next.ends_with('\n') { next.push_str("\n\n"); }
+        else if !next.ends_with("\n\n") { next.push('\n'); }
+        else { while next.ends_with("\n\n\n") { next.pop(); } }
+    }
+    next.push_str(&block);
+    next.push_str("\n\n");
+    let end = next.len();
+    s.draft.replace_text_recorded(&next);
+    s.draft.set_caret(end);
+    s.model.bump();
+    true
+}
+
 fn normalise(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ")
         .chars().filter(|c| !c.is_control() || *c == '\n').collect()
@@ -2748,6 +2781,69 @@ mod tests {
         s.draft.set_selection(0, len);
         assert!(on_paste(&mut s, &clip(&other), &mut tx));
         assert_eq!(s.pastes.len(), 2);
+    }
+
+    #[test]
+    fn quote_block_formats_lines_and_drops_outer_blank_lines() {
+        assert_eq!(quote_block("one line").as_deref(), Some("> one line"));
+        assert_eq!(quote_block("First paragraph.\n\nSecond paragraph.").as_deref(),
+            Some("> First paragraph.\n>\n> Second paragraph."));
+        assert_eq!(quote_block("    fn main() {\n        go();\n    }").as_deref(),
+            Some(">     fn main() {\n>         go();\n>     }"));
+        assert_eq!(quote_block("> already quoted").as_deref(), Some("> > already quoted"));
+        assert_eq!(quote_block("a\r\nb\rc").as_deref(), Some("> a\n> b\n> c"));
+        assert_eq!(quote_block("\n \nfirst\nsecond\n\n").as_deref(), Some("> first\n> second"));
+        assert_eq!(quote_block(" \n\t\n"), None);
+    }
+
+    #[test]
+    fn append_quote_layout_and_one_undo() {
+        let mut s = paste_state();
+        assert!(append_quote(&mut s, "First paragraph.\n\nSecond paragraph."));
+        assert_eq!(s.draft.text, "> First paragraph.\n>\n> Second paragraph.\n\n");
+        assert_eq!(s.draft.range(), (s.draft.text.len(), s.draft.text.len()));
+        s.draft.undo();
+        assert_eq!(s.draft.text, "", "one undo removes the quote");
+
+        let mut s = paste_state();
+        s.draft.replace_text_recorded("Check this");
+        assert!(append_quote(&mut s, "Quoted."));
+        assert_eq!(s.draft.text, "Check this\n\n> Quoted.\n\n");
+        s.draft.undo();
+        assert_eq!(s.draft.text, "Check this", "one undo removes the quote and keeps the draft");
+    }
+
+    #[test]
+    fn stacked_quotes_have_one_blank_line_between_them() {
+        let mut s = paste_state();
+        assert!(append_quote(&mut s, "One."));
+        assert!(append_quote(&mut s, "Two."));
+        assert_eq!(s.draft.text, "> One.\n\n> Two.\n\n");
+        assert_eq!(s.draft.range(), (s.draft.text.len(), s.draft.text.len()));
+        s.draft.undo();
+        assert_eq!(s.draft.text, "> One.\n\n", "the second quote is one undo step");
+        assert!(!append_quote(&mut s, "  \n "));
+        assert_eq!(s.draft.text, "> One.\n\n", "whitespace adds nothing");
+    }
+
+    #[test]
+    fn quoting_keeps_images_and_collapsed_pastes() {
+        let mut s = paste_state();
+        let mut tx = Tx::default();
+        let big = "x".repeat(600);
+        assert!(on_paste(&mut s, &clip(&big), &mut tx));
+        add_image(&mut s, "shot.png".into(), "image/png", &[1, 2, 3]);
+        assert_eq!(s.images.len(), 1);
+        assert_eq!(s.images[0].name, "Image A");
+        let before = s.draft.text.clone();
+        assert!(before.starts_with("[Pasted ~150 tokens]"), "{before:?}");
+        assert!(append_quote(&mut s, "quoted reply"));
+        assert_eq!(s.draft.text, format!("{before}\n\n> quoted reply\n\n"));
+        assert_eq!(s.pastes.len(), 1, "the collapsed paste survives");
+        assert_eq!(s.pastes[0].marker, "[Pasted ~150 tokens]");
+        assert_eq!(s.images.len(), 1, "the image attachment survives");
+        assert_eq!(s.images[0].name, "Image A");
+        assert_eq!(s.images[0].data_url, "data:image/png;base64,AQID");
     }
 
     #[test]

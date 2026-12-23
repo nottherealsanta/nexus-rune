@@ -160,6 +160,7 @@ fn term(s: &State, t: &str) -> bool {
         "session.child" => ses.is_some_and(|x| x.parent_id.is_some()),
         "timeline.has_older" => m.view.as_ref().is_some_and(|v| v.more),
         "timeline.scrolled_up" => s.rail.get("timeline").is_some_and(|x| x.offset() + x.view_h < x.content_h - 0.5),
+        "timeline.selection" => crate::quote_selection::has_selection(s),
         "composer.has_text" => !s.draft.text.trim().is_empty(),
         "composer.empty" => s.draft.text.trim().is_empty(),
         "has_waiting" => !m.approvals.is_empty() || !m.questions.is_empty(),
@@ -259,7 +260,7 @@ const IMPLEMENTED: &[&str] = &[
     "session.tab_prev", "session.rename", "session.archive", "session.unarchive", "session.delete", "session.copy_id",
     "session.interrupt", "session.continue", "session.handoff", "session.handoff_stop", "session.handoff_remove", "session.open_origin", "session.export",
     "session.worktree_info", "session.send", "composer.steer", "composer.queue", "composer.interrupt_send",
-    "composer.newline", "composer.paste", "waiting.go_to",
+    "composer.newline", "composer.paste", "waiting.go_to", "timeline.quote_selection",
     "session.speak", "session.speak_stop", "model.change", "model.effort", "model.effort_cycle", "agent.change", "agent.cycle",
     "sessions.archived_filter", "sessions.scope_toggle", "sessions.automation_filter", "timeline.detail_cycle", "git.refresh", "project.status.current",
     "tools.configure", "tools.copy_ripgrep", "skills.configure", "mcp.configure", "skills.learn",
@@ -326,7 +327,12 @@ pub fn copy_for(focus: &crate::timeline_menu::Focus, id: &str) -> String {
 /// Run a command by id; an unavailable one only says why.
 pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
     if let Some(c) = by_id(id) {
-        if let Err(why) = availability(s, c) { s.notice = Some(format!("{}: {why}", c.title)); return; }
+        if let Err(why) = availability(s, c) {
+            if id != "timeline.quote_selection" || crate::quote_selection::has_selection(s) {
+                s.notice = Some(format!("{}: {why}", c.title));
+            }
+            return;
+        }
     }
     let sel = s.model.selected().map(str::to_owned);
     if s.is_phone() {
@@ -340,6 +346,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
     }
     match id {
         "palette.open" => open_palette(s, tx),
+        "timeline.quote_selection" => crate::quote_selection::quote(s, tx),
         "files.quick_open" => crate::quick_open::open(s, tx),
         "app.settings" | "app.theme" => app::toggle_settings(s, None),
         "app.sign_in" | "app.sign_out" => {
@@ -1052,6 +1059,9 @@ pub fn turn_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 pub struct Palette {
     pub query: TextEdit,
     pub idx: usize,
+    /// Opened over a timeline selection: focus stays on the selection and this palette takes keys
+    /// from `app::on_key`, so opening it does not drop the selection.
+    pub unfocused: bool,
 }
 
 pub fn open_palette(s: &mut State, tx: &mut Tx) {
@@ -1063,9 +1073,26 @@ pub fn open_palette_with(s: &mut State, tx: &mut Tx, query: &str) {
     let mut edit = TextEdit::new(query);
     edit.anchor = edit.text.len();
     edit.focus = edit.text.len();
-    s.palette = Some(Palette { query: edit, idx: 0 });
+    let unfocused = crate::quote_selection::keep_selection_for_palette(s, tx);
+    s.palette = Some(Palette { query: edit, idx: 0, unfocused });
     tx.instant();
-    tx.focus("palette-input", false);
+    if !unfocused { tx.focus("palette-input", false); }
+}
+
+/// Keys for a palette opened over a timeline selection (its search field is not focused, so
+/// typing edits the query here while the selection stays).
+pub fn palette_unfocused_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !s.palette.as_ref().is_some_and(|p| p.unfocused) { return false; }
+    if tx.focused().is_some_and(|k| k.contains("palette-input")) { return false; }
+    if palette_key(s, ev, tx) { return true; }
+    let Some(p) = s.palette.as_mut() else { return true };
+    let before = p.query.text.clone();
+    p.query.key(ev, None);
+    if p.query.text != before {
+        p.idx = 0;
+        tx.instant();
+    }
+    true
 }
 
 /// Palette grouping, identical to the TUI's `paint::palette_group`.
@@ -1205,6 +1232,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         }
         let id = c.id.clone();
         let mut line = row().key(c.id.clone()).w_full().min_h(30.0).px(12.0).gap(8.0).center_y().radius(3.0).role("button").label(c.title.clone())
+            .keeps_text_selection()
             .child(text(c.title.clone()).font(BASE).color(if avail.is_ok() { t.text } else { t.muted }).truncate().grow(1.0).shrink().min_w(0.0));
         match avail {
             Ok(()) => if let Some(kl) = &c.key { line = line.child(text(key_label(kl)).font(META).color(t.muted)); },
@@ -1218,7 +1246,11 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         text(format!("{count} {}", if count == 1 { "command" } else { "commands" })).font(META).color(t.muted),
     ]);
     let start = layer.len();
-    Dialog::new("palette", "Command palette").open(true).width(620.0).height(PALETTE_HEIGHT)
+    // Over a timeline selection the palette opens non-modal: modal focus would move to the
+    // dialog's close button and clear the selection before the quote command could run.
+    let palette_dialog = Dialog::new("palette", "Command palette").open(true).width(620.0).height(PALETTE_HEIGHT);
+    let palette_dialog = if p.unfocused { palette_dialog.modal(false) } else { palette_dialog };
+    palette_dialog
         .on_close(|s: &mut State| s.palette = None)
         .child(col().w_full().px(16.0).gap(8.0).grow(1.0).shrink().min_h(0.0)
             .child(col().w_full().h(40.0).justify_center().border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(input))
@@ -1567,18 +1599,20 @@ mod tests {
         let catalogue = palette_catalogue("");
         // +3: the Rune-only compare commands (diff.compare_with/head/ref).
         let editor_commands = 25 + 3 + usize::from(cfg!(target_os = "macos"));
-        assert_eq!(catalogue.len(), 253 + editor_commands);
+        // +1: timeline.quote_selection (Rune only).
+        assert_eq!(catalogue.len(), 254 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));
         assert!(catalogue.iter().any(|(c, _, _)| c.id == "session.new"), "commands without a palette placement are listed too");
         assert!(!catalogue.iter().any(|(c, _, _)| c.id == "palette.open" || c.context == "dialog" || c.context == "escape_chain"));
         let mut s = fork_state();
-        s.palette = Some(Palette { query: TextEdit::new(""), idx: 0 });
+        s.palette = Some(Palette { query: TextEdit::new(""), idx: 0, unfocused: false });
         let rows = palette_rows(&s);
-        // 236 = the manifest catalogue this client can run (including the
+        // 237 = the manifest catalogue this client can run (including the
         // timeline's session.handoff_remove; session.handoff_stop is the Esc
-        // rule). Rune-only: app.start_daemon, copy.tool_input, file.open_editor, files.quick_open.
-        assert_eq!(rows.len(), 236 + editor_commands);
+        // rule). Rune-only: app.start_daemon, copy.tool_input, file.open_editor, files.quick_open,
+        // timeline.quote_selection.
+        assert_eq!(rows.len(), 237 + editor_commands);
         assert_eq!(rows.first().map(|(c, _)| palette_group(&c.category)), Some("Session".to_owned()));
         assert!(rows.iter().any(|(c, _)| c.id == "session.new"));
         let ranks: Vec<usize> = rows.iter().map(|(c, _)| palette_group_rank(&c.category)).collect();
@@ -1700,6 +1734,20 @@ mod tests {
         assert!(chord_matches(LEADER_PREFIX, &web_ctrl_x));
         let web_cmd_x = KeyEvent { key: Key::Command('x'), mods: Mods { cmd: true, ..Mods::default() } };
         assert!(!chord_matches(LEADER_PREFIX, &web_cmd_x), "⌘X stays Cut");
+        // Quote selection: the period key and the shifted glyph a browser reports, with Cmd on
+        // macOS or Ctrl as the primary modifier on the web/Linux/Windows.
+        let shift = Mods { cmd: true, shift: true, ..Mods::default() };
+        let web_shift = Mods { cmd: true, ctrl: true, shift: true, ..Mods::default() };
+        for ev in [
+            KeyEvent { key: Key::Command('.'), mods: shift },
+            KeyEvent { key: Key::Command('>'), mods: shift },
+            KeyEvent { key: Key::Text(">".into()), mods: shift },
+            KeyEvent { key: Key::Text(".".into()), mods: web_shift },
+        ] {
+            assert_eq!(binding_for("global", &ev).map(|c| c.id.as_str()), Some("timeline.quote_selection"), "{ev:?}");
+        }
+        assert!(binding_for("global", &KeyEvent { key: Key::Command('.'), mods: Mods { cmd: true, ..Mods::default() } }).is_none(),
+            "the shortcut needs Shift");
     }
 
     #[test]

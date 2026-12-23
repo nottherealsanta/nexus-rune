@@ -46,6 +46,26 @@ A provider error is current status, not permanent history: it goes when the sess
 
 A successful copy (message, turn, table, code block) replaces only the activated control's icon or label with a checkmark (accessible label **Copied**) for 1.5 s and keeps it visible even when the pointer leaves; each control has its own identity, so two identical code blocks never confirm together. A failed clipboard write shows nothing. User messages sit on the neutral panel surface with a rail; the active tab has a 2 px top bar in text colour, and every tab reserves room for its close button, shown on hover (`layout.tab_close` closes the active tab from the keyboard), so titles truncate without moving it.
 
+## Quoting timeline text
+
+Selecting text in the timeline (user message, reply, reasoning, tool output, code or notice) shows a small
+`“` button just above the selection, right-aligned to the first visible selected line; with no room above it
+sits below the last visible line, inside the timeline and clear of the selected text. It is an overlay, so it
+never moves the timeline, and it hides while a drag is still in progress, while the selection is scrolled out
+of view, or while a dialog or palette is open. It has no button when the session has no usable composer.
+
+Clicking the button, pressing **⌘⇧.** (**Ctrl+Shift+.** outside macOS), or running **Quote selection in
+composer** in the command palette appends the selected text to the end of that session's composer as one
+Markdown quote: every line gets `> ` (an empty line inside becomes `>`), line endings are normalised, outer
+blank lines are dropped, indentation is kept and an existing `>` becomes `> >`. Existing draft text, images and
+collapsed pastes stay; there is one blank line before and after the quote, the caret lands below it, the
+composer takes focus, the selection clears and nothing is sent. One undo removes the quote. Opening the palette
+over a selection opens it non-modal so the selection survives while its rows are filtered and run. Quoting works
+while a turn is running and a selection survives text streamed into the reply afterwards. Selections outside
+the timeline (composer, editor, terminal, browser, dialogs) show no button and the shortcut does nothing.
+A selection too large for Rune to collect shows **Selection is too long to quote. Select a smaller part.**
+This is a Rune-only capability (the TUI is unchanged).
+
 ## Images in replies
 
 Assistant Markdown images (`![alt](src)`) are drawn scaled to the column width, keeping their aspect ratio. `data:image/...;base64,` sources decode locally; relative, absolute, `~` and `file://` sources are read from Core through the authenticated `GET /api/session/{session_id}/image?src=…` route (up to 64 MiB), cached per session and source. `http(s)://` sources stay as the fallback text, and a source Core cannot provide keeps the broken-image fallback without being fetched again.

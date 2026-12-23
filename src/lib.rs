@@ -68,6 +68,7 @@ pub mod onboarding_ui;
 pub mod open_path;
 pub mod os_notify;
 pub mod quick_open;
+pub mod quote_selection;
 pub mod panes;
 #[cfg(target_arch = "wasm32")]
 mod paste_web;
