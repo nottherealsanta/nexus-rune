@@ -316,6 +316,7 @@ fn reconcile(s: &mut State, project: &str, generation: u64) {
     for file in files {
         let key = file.id();
         if s.editor.bufs.get(&key).is_some_and(|b| b.dirty()) { continue; }
+        if crate::open_path::load_host(s, file.clone(), generation) { continue; }
         #[cfg(target_os = "macos")]
         if crate::local_file::load(s, file.clone()) { continue; }
         if crate::editor::is_video(&file.path) {
