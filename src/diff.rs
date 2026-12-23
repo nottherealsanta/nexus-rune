@@ -582,6 +582,14 @@ pub fn parse_patch(text: &str, default_path: Option<&str>) -> DiffDoc {
     doc
 }
 
+/// One file of a commit's patch, as a read-only document (the History tab).
+pub fn commit_doc(title: String, path: &str, patch: &str, clipped: bool) -> DiffDoc {
+    let mut doc = parse_patch(patch, Some(path));
+    doc.title = title;
+    if clipped { doc.note = Some("The diff is cut at 1 MiB.".to_owned()); }
+    doc
+}
+
 /// A one-file document from two full texts (Rune's buffer diff and tests).
 pub fn doc_from_texts(title: &str, path: &str, old: &str, new: &str, label: Option<&str>) -> DiffDoc {
     let section = full_section(label, old, new);

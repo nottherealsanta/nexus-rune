@@ -4,14 +4,15 @@
 
 use std::collections::HashMap;
 
-use rune::{Color, El, ScrollSpec, col, el, row, text};
+use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, Spinner};
 use serde_json::Value;
 
 use crate::app::State;
+use crate::diff::DiffDoc;
 use crate::net;
 use crate::theme::Tokens;
-use crate::ui::{BASE, META};
+use crate::ui::{BASE, META, MONO};
 
 const PAGE: usize = 100;
 const MAX_LIMIT: usize = 500;
@@ -249,8 +250,69 @@ fn list(s: &State, tab: &HistoryTab, k: &Kit, t: &Tokens) -> El {
         .virtual_rows_version(h.version))
 }
 
+fn short(sha: &str) -> &str { sha.get(..7).unwrap_or(sha) }
+
+/// Open one file of a commit as a diff tab; a commit never changes, so a read document is kept.
+pub fn open_file(s: &mut State, tab: &HistoryTab, sha: &str, path: &str) {
+    let id = format!("commit:{}:{}:{sha}:{path}", tab.project, tab.root);
+    let title = format!("{path} @ {}", short(sha));
+    let loaded = s.diff.docs.get(&id).is_some_and(|d| !d.files.is_empty());
+    if !loaded {
+        s.diff.docs.insert(id.clone(), DiffDoc { title: title.clone(), note: Some("Loading diff…".to_owned()), ..Default::default() });
+    }
+    crate::layout::open(s, crate::layout::Tab::DiffDoc(id.clone()));
+    if loaded { return; }
+    let url = format!("/api/project/{}/git/commit/diff?{}", tab.project, query(tab, vec![("sha", sha.to_owned()), ("path", path.to_owned())]));
+    let path = path.to_owned();
+    net::send(&s.handle, "GET", url, None, move |s: &mut State, r, _| {
+        let doc = match r {
+            Ok(v) => crate::diff::commit_doc(title, &path, v["diff"].as_str().unwrap_or_default(), v["clipped"].as_bool() == Some(true)),
+            Err(e) => DiffDoc { title, note: Some(format!("Could not read the diff: {e}")), ..Default::default() },
+        };
+        s.diff.docs.insert(id, doc);
+    });
+}
+
+fn detail(s: &State, tab: &HistoryTab, k: &Kit, t: &Tokens) -> Option<El> {
+    let h = s.git_log.tabs.get(tab)?;
+    let sha = h.selected.clone()?;
+    let mut body = col().w_full().px(12.0).py(8.0).gap(4.0);
+    match &h.detail {
+        None => body = body.child(col().w_full().py(16.0).items_center().child(Spinner::new().size(16.0).build(k))),
+        Some(Err(e)) => body = body.child(text(format!("Could not read the commit: {e}")).font(BASE).color(t.error).wrap()),
+        Some(Ok(d)) => {
+            let message = if d.body.is_empty() { d.commit.subject.clone() } else { format!("{}\n\n{}", d.commit.subject, d.body) };
+            let copy = sha.clone();
+            body = body
+                .child(text(message).key("history-message").font(BASE).color(t.text).wrap().selectable(true))
+                .child(text(format!("{} <{}> · {}", d.commit.author, d.commit.email, crate::fmt::ago(d.commit.time, crate::fmt::now()))).font(META).color(t.secondary).wrap())
+                .child(row().w_full().gap(8.0).center_y()
+                    .child(text(sha.clone()).font(MONO).color(t.muted).truncate().shrink().min_w(0.0))
+                    .child(el().key("history-copy").h(22.0).px(6.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Copy")
+                        .child(text("Copy").font(META).color(t.secondary))
+                        .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(copy.clone()))));
+            for f in &d.files {
+                let letter = f.status.get(..1).unwrap_or("M").to_owned();
+                let (tab, sha, path) = (tab.clone(), sha.clone(), f.path.clone());
+                body = body.child(row().key(format!("history-file:{}", f.path)).w_full().h(24.0).px(4.0).gap(8.0).center_y().radius(3.0)
+                    .hover_fill(t.hover).role("button").label(f.path.clone()).focusable(true)
+                    .child(el().w(14.0).center().child(text(letter).font(META).color(t.secondary)))
+                    .child(text(f.path.clone()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+                    .child(text(format!("+{}", f.added)).font(META).color(t.success))
+                    .child(text(format!("−{}", f.removed)).font(META).color(t.error))
+                    .on_press(move |s: &mut State| open_file(s, &tab, &sha, &path)));
+            }
+            if d.clipped { body = body.child(text("More files changed than are listed.").font(META).color(t.warning)); }
+        }
+    }
+    Some(col().key(format!("history-detail:{sha}")).w_full().h(280.0).shrink().scroll(ScrollSpec::default())
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.border).child(body))
+}
+
 pub fn view(s: &State, tab: &HistoryTab, k: &Kit, t: &Tokens) -> El {
-    col().grow(1.0).min_h(0.0).w_full().child(list(s, tab, k, t))
+    let mut root = col().grow(1.0).min_h(0.0).w_full().child(list(s, tab, k, t));
+    if let Some(panel) = detail(s, tab, k, t) { root = root.child(panel); }
+    root
 }
 
 /// `git.changed`: reload the open History tabs of that checkout and forget the closed ones.
