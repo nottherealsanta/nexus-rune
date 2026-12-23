@@ -184,3 +184,16 @@ leaves the live tail, **Jump to latest** resumes following. The scroll bar is a 
 while the pointer is over its gutter or while dragging, fading in and out over 150 ms. Dots are buttons in the
 accessibility tree with their message excerpt; keyboard users can also reach an exact turn with **Go to turn**
 (`turn.go_to`, `⌘G`), which leaves the live tail. Dot hover animation is skipped under reduced motion.
+
+## Stopping manual compaction
+
+A user-started `/compact` (`session.handoff`, reason `user`) shows **Stop** on its timeline entry while it writes
+the summary. Pressing **Stop** or `Esc` in that session cancels it without interrupting a running turn or clearing
+the draft; while cancellation is pending the entry reads **Stopping…** and the disabled button prevents repeat
+requests (a second `Esc` does nothing). Once Core confirms, the entry stays in place reading **Compaction stopped**
+with the same button now **Remove**, which dismisses only that entry (it survives reopening and reconnecting,
+rebuilt from the session JSON). If completion wins the race, the normal completed state replaces it and the
+original `/handoff` request's `409 handoff_stopped` is not an error toast. Each action carries the handoff id drawn
+with the entry, so a stale action cannot affect another run or session. Automatic compaction and older Core
+(only `handing_off`) keep the plain row with no controls or new `Esc` rule; the phone layout shows the running and
+stopped rows without buttons.

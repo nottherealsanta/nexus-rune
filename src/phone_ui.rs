@@ -795,8 +795,13 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
                 .child(text(format!("Continued from {name}")).font(s_label()).color(t.text).wrap())
                 .child(text(preview.join("\n")).font(s_secondary()).color(t.secondary).wrap())
         }
-        Row::Compacting { text: message, .. } => row().w_full().py(6.0).gap(8.0).center_y().key("compacting-row")
-            .child(Spinner::new().size(11.0).color(t.accent).build(k))
+        Row::Compacting { key: row_key, text: message, action } => row().w_full().py(6.0).gap(8.0).center_y()
+            .key(if row_key.starts_with("compacting:") { "compacting-row".to_owned() } else { format!("{row_key}-row") })
+            .child(if matches!(action, Some(rows::CompactionAction::Remove { .. })) {
+                text("✓").font(s_note()).color(t.muted)
+            } else {
+                Spinner::new().size(11.0).color(t.accent).build(k)
+            })
             .child(text(message.clone()).font(s_secondary()).color(t.secondary)),
         Row::Diag { text: d, .. } => row().w_full().py(4.0).gap(8.0).items_start()
             .child(text("Error").font(wt(NOTE, 500.0)).color(t.error))
@@ -1194,6 +1199,38 @@ mod phone_popup_overlay_tests {
             rt.frame(0.5);
             assert_eq!(timeline(&rt), before, "{label}: closing moved the timeline");
         }
+    }
+
+    #[test]
+    fn phone_compaction_rows_show_running_stopping_and_stopped_without_buttons() {
+        let mut rt = runtime(false);
+        let texts = |rt: &rune::Runtime<State>| rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>();
+        let keys = |rt: &rune::Runtime<State>| rt.elements().into_iter().filter_map(|e| e.key).collect::<Vec<_>>();
+        rt.update(|s, _| {
+            let ses = s.model.sessions.get_mut("s").unwrap();
+            ses.handoff = Some(crate::model::Handoff { id: "hnd_1".into(), reason: "user".into(), stopping: false, started_at: 12.0 });
+            ses.handing_off = true;
+            s.model.bump();
+        });
+        rt.frame(0.0);
+        assert!(texts(&rt).iter().any(|t| t == "Compacting · a new session opens soon"), "{:?}", texts(&rt));
+        assert!(!keys(&rt).iter().any(|k| k.starts_with("handoff-stop") || k.starts_with("handoff-remove")));
+        rt.update(|s, _| {
+            s.model.sessions.get_mut("s").unwrap().mark_handoff_stopping("hnd_1", true);
+            s.model.bump();
+        });
+        rt.frame(0.0);
+        assert!(texts(&rt).iter().any(|t| t == "Stopping…"), "{:?}", texts(&rt));
+        assert!(!keys(&rt).iter().any(|k| k.starts_with("handoff-stop") || k.starts_with("handoff-remove")));
+        rt.update(|s, _| {
+            let ses = s.model.sessions.get_mut("s").unwrap();
+            ses.handoff_stopped("hnd_1", 12.0, 13.0);
+            s.model.bump();
+        });
+        rt.frame(0.0);
+        assert!(texts(&rt).iter().any(|t| t == "Compaction stopped"), "{:?}", texts(&rt));
+        assert!(!keys(&rt).iter().any(|k| k.starts_with("handoff-stop") || k.starts_with("handoff-remove")));
+        assert!(!texts(&rt).iter().any(|t| t == "Stop" || t == "Remove"), "{:?}", texts(&rt));
     }
 
     #[test]

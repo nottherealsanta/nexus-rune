@@ -72,6 +72,13 @@ pub struct SubagentNotice {
     pub known: bool,
 }
 
+/// The control a compaction timeline entry offers. The handoff id is captured when drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CompactionAction {
+    Stop { session_id: String, handoff_id: String, stopping: bool },
+    Remove { session_id: String, handoff_id: String },
+}
+
 #[derive(Debug)]
 pub enum Row<'a> {
     /// A user message. `turn` is its turn's fold key; `folded` carries the folded row's summary.
@@ -91,8 +98,8 @@ pub enum Row<'a> {
     /// A diagnostic: a turn's error, a recovery, a live provider error.
     Diag { key: String, text: String, tone: Tone },
     Footer { key: String, text: String, details: Vec<String>, copy: String, copy_all: String },
-    /// A handoff summary is being written; a new session opens soon.
-    Compacting { key: String, text: String },
+    /// A handoff summary is being written, or a stopped user compaction entry; `action` carries the handoff id.
+    Compacting { key: String, text: String, action: Option<CompactionAction> },
     /// Older messages exist before the first loaded one.
     Older { key: String, loading: bool },
 }
@@ -516,14 +523,69 @@ pub fn build_at<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> Str
     let mut turn_start = 0usize;
     let mut hide = false;
     let mut diags = v.diags.iter().peekable();
+    // A running/stopping handoff and the stopped entries sit where their started time falls.
+    struct CompactRow { time: f64, key: String, text: String, action: Option<CompactionAction> }
+    let mut compact_rows: Vec<CompactRow> = Vec::new();
+    if let Some(ses) = model.sessions.get(sid) {
+        let legacy = ses.handing_off && ses.handoff.is_none();
+        if legacy {
+            compact_rows.push(CompactRow { time: 0.0, key: format!("compacting:{sid}"), text: "Compacting · a new session opens soon".to_owned(), action: None });
+        }
+        if let Some(h) = &ses.handoff {
+            let user = h.reason == "user" && !h.id.is_empty();
+            let (text, action) = if user {
+                if h.stopping {
+                    ("Stopping…".to_owned(), Some(CompactionAction::Stop { session_id: sid.to_owned(), handoff_id: h.id.clone(), stopping: true }))
+                } else {
+                    ("Compacting · a new session opens soon".to_owned(), Some(CompactionAction::Stop { session_id: sid.to_owned(), handoff_id: h.id.clone(), stopping: false }))
+                }
+            } else {
+                ("Compacting · a new session opens soon".to_owned(), None)
+            };
+            compact_rows.push(CompactRow { time: h.started_at, key: format!("compacting:{sid}"), text, action });
+        }
+        for h in &ses.stopped_handoffs {
+            compact_rows.push(CompactRow {
+                time: h.started_at,
+                key: format!("stopped-handoff:{sid}:{}", h.id),
+                text: "Compaction stopped".to_owned(),
+                action: Some(CompactionAction::Remove { session_id: sid.to_owned(), handoff_id: h.id.clone() }),
+            });
+        }
+    }
+    compact_rows.sort_by(|a, b| {
+        let ta = if a.time > 0.0 { a.time } else { f64::INFINITY };
+        let tb = if b.time > 0.0 { b.time } else { f64::INFINITY };
+        ta.total_cmp(&tb)
+    });
+    let mut compact_at = 0usize;
+    let emit_compact = |flat: &mut Vec<Row<'a>>, at: &mut usize| {
+        let row = &compact_rows[*at];
+        flat.push(Row::Compacting { key: row.key.clone(), text: row.text.clone(), action: row.action.clone() });
+        *at += 1;
+    };
     // With older messages not loaded, an older diagnostic belongs to the page above.
-    if let (true, Some(first)) = (v.more, msgs.first()) { while diags.next_if(|d| d.time < first.created).is_some() {} }
+    if let (true, Some(first)) = (v.more, msgs.first()) {
+        while diags.next_if(|d| d.time < first.created).is_some() {}
+        while compact_at < compact_rows.len() && compact_rows[compact_at].time > 0.0 && compact_rows[compact_at].time < first.created {
+            emit_compact(&mut flat, &mut compact_at);
+        }
+    }
     for (mi, msg) in msgs.iter().enumerate() {
-        // Stored diagnostics (a directory change) sit where their time falls. A finished child's
+        // Stored diagnostics and compaction entries sit where their time falls. A finished child's
         // diagnostic is redundant: its card already says finished or failed.
-        while let Some(d) = diags.next_if(|d| d.time < msg.created) {
-            if !hide && !is_child_finished_diag(&d.text) {
-                flat.push(Row::Diag { key: format!("ev-{}", d.id), text: d.text.clone(), tone: Tone::Info });
+        loop {
+            let next_compact = compact_rows.get(compact_at).filter(|r| r.time > 0.0).map(|r| r.time);
+            let diag_due = diags.peek().is_some_and(|d| d.time < msg.created);
+            let compact_due = next_compact.is_some_and(|t| t < msg.created);
+            if !diag_due && !compact_due { break; }
+            if compact_due && (!diag_due || next_compact.unwrap() <= diags.peek().unwrap().time) {
+                emit_compact(&mut flat, &mut compact_at);
+            } else {
+                let d = diags.next().unwrap();
+                if !hide && !is_child_finished_diag(&d.text) {
+                    flat.push(Row::Diag { key: format!("ev-{}", d.id), text: d.text.clone(), tone: Tone::Info });
+                }
             }
         }
         if msg.origin.as_deref() == Some("handoff_tail") {
@@ -660,10 +722,28 @@ pub fn build_at<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> Str
             }
         }
     }
+    loop {
+        let next_compact = compact_rows.get(compact_at).filter(|r| r.time > 0.0).map(|r| r.time);
+        match diags.peek() {
+            Some(d) if next_compact.is_none_or(|t| d.time < t) => {
+                let d = diags.next().unwrap();
+                if !hide && !is_child_finished_diag(&d.text) {
+                    flat.push(Row::Diag { key: format!("ev-{}", d.id), text: d.text.clone(), tone: Tone::Info });
+                }
+            }
+            _ => match next_compact {
+                Some(_) => emit_compact(&mut flat, &mut compact_at),
+                None => break,
+            },
+        }
+    }
     for d in diags {
         if !hide && !is_child_finished_diag(&d.text) {
             flat.push(Row::Diag { key: format!("ev-{}", d.id), text: d.text.clone(), tone: Tone::Info });
         }
+    }
+    while compact_at < compact_rows.len() {
+        emit_compact(&mut flat, &mut compact_at);
     }
     if let Some(st) = model.streaming.get(sid) {
         if !st.reasoning.trim().is_empty() {
@@ -680,9 +760,6 @@ pub fn build_at<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> Str
     }
     if let Some((k, m)) = &v.live_error {
         flat.push(Row::Diag { key: format!("live-error:{sid}"), text: error_text(k, m), tone: if k == "interrupted" { Tone::Warning } else { Tone::Error } });
-    }
-    if model.sessions.get(sid).is_some_and(|s| s.handing_off) {
-        flat.push(Row::Compacting { key: format!("compacting:{sid}"), text: "Compacting · a new session opens soon".to_owned() });
     }
     group(flat, busy)
 }
@@ -1675,4 +1752,112 @@ mod run_started_tests {
         // Older Core has no run_started_at: fall back to max(created, last_user_message_at) = 120.
         assert_eq!(meta("child:call_old"), "gpt-6.1-terra · 5.0s");
     }
+    fn scenario(name: &str) -> Value {
+        serde_json::from_str(nexus_interface::scenarios::get(name).unwrap()).unwrap()
+    }
+
+    fn scenario_model(session: Value, messages: Value) -> Model {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation":"g", "head": 1},
+            "projects": [{"id":"prj_1", "name":"demo"}],
+            "sessions": [session],
+            "running": [], "approvals": [], "questions": []
+        }));
+        let id = m.sessions.values().next().unwrap().id.clone();
+        m.select(Some(id.clone()));
+        m.apply_history(&id, &json!({"messages": messages, "turns": []}));
+        m
+    }
+
+    fn compaction_rows<'a>(rows: &'a [Row<'a>]) -> Vec<(&'a str, Option<&'a CompactionAction>)> {
+        rows.iter().filter_map(|r| match r {
+            Row::Compacting { text, action, .. } => Some((text.as_str(), action.as_ref())),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn compaction_rows_show_controls_for_user_runs_only_and_follow_the_shared_scenario() {
+        let running = scenario("compaction-running");
+        let stopped = scenario("compaction-stopped");
+        let labels = &running["labels"];
+        let m = scenario_model(running["session_running"].clone(), running["messages"].clone());
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h");
+        let entries = compaction_rows(&rows);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, labels["running"].as_str().unwrap());
+        assert_eq!(entries[0].1, Some(&CompactionAction::Stop { session_id:"ses_compact".into(), handoff_id:"hnd_compact_1".into(), stopping:false }));
+
+        let m = scenario_model(running["session_stopping"].clone(), running["messages"].clone());
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h");
+        let entries = compaction_rows(&rows);
+        assert_eq!(entries[0].0, labels["stopping"].as_str().unwrap());
+        assert!(matches!(entries[0].1, Some(CompactionAction::Stop { stopping: true, .. })));
+
+        let m = scenario_model(stopped["session_stopped"].clone(), stopped["messages"].clone());
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h");
+        let entries = compaction_rows(&rows);
+        assert_eq!(entries[0].0, labels["stopped"].as_str().unwrap());
+        assert_eq!(entries[0].1, Some(&CompactionAction::Remove { session_id:"ses_compact".into(), handoff_id:"hnd_compact_1".into() }));
+
+        let m = scenario_model(running["session_auto"].clone(), running["messages"].clone());
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h");
+        let entries = compaction_rows(&rows);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, labels["running"].as_str().unwrap());
+        assert_eq!(entries[0].1, None, "automatic compaction never gets controls");
+
+        // Removed: the session JSON has no entries.
+        let m = scenario_model(stopped["session_removed"].clone(), stopped["messages"].clone());
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h");
+        assert!(compaction_rows(&rows).is_empty());
+    }
+
+    #[test]
+    fn compaction_entries_are_placed_by_started_time_among_messages_and_stay_in_place() {
+        let stopped = scenario("compaction-stopped");
+        let messages = json!([
+            {"id":"m1","seq":1,"role":"user","created":100.0,"parts":[{"type":"text","text":"one"}]},
+            {"id":"m2","seq":2,"role":"assistant","created":110.0,"parts":[{"type":"text","text":"two"}]},
+            {"id":"m3","seq":3,"role":"user","created":200.0,"parts":[{"type":"text","text":"three"}]},
+            {"id":"m4","seq":4,"role":"assistant","created":210.0,"parts":[{"type":"text","text":"four"}]}
+        ]);
+        let mut session = stopped["session_stopped"].clone();
+        session["stopped_handoffs"] = json!([{"id":"hnd_compact_1","started_at":150.0,"stopped_at":151.0}]);
+        let m = scenario_model(session, messages.clone());
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h");
+        let keys: Vec<&str> = rows.iter().map(|r| r.key()).collect();
+        let stopped_at = keys.iter().position(|k| k.starts_with("stopped-handoff:")).unwrap();
+        let m2 = keys.iter().position(|k| k.starts_with("m2")).unwrap();
+        let m3 = keys.iter().position(|k| *k == "m3").unwrap();
+        assert!(m2 < stopped_at && stopped_at < m3, "placed by time: {keys:?}");
+        // The same entry stays in place when it turns from running/stopping into stopped.
+        let running = scenario("compaction-running");
+        let mut s_run = running["session_running"].clone();
+        s_run["handoff"]["started_at"] = json!(150.0);
+        let m = scenario_model(s_run, messages.clone());
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h");
+        let keys: Vec<&str> = rows.iter().map(|r| r.key()).collect();
+        assert!(keys.iter().position(|k| *k == "compacting:ses_compact").unwrap() < keys.iter().position(|k| *k == "m3").unwrap());
+        let _ = running;
+        // Two stopped entries are listed oldest first, placed by time.
+        let mut session = stopped["session_stopped"].clone();
+        session["stopped_handoffs"] = json!([
+            {"id":"hnd_a","started_at":150.0,"stopped_at":151.0},
+            {"id":"hnd_b","started_at":250.0,"stopped_at":251.0}
+        ]);
+        let m = scenario_model(session, messages);
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h");
+        let entries = compaction_rows(&rows);
+        assert_eq!(entries.len(), 2);
+        assert!(matches!(entries[0].1, Some(CompactionAction::Remove { handoff_id, .. }) if handoff_id == "hnd_a"));
+        assert!(matches!(entries[1].1, Some(CompactionAction::Remove { handoff_id, .. }) if handoff_id == "hnd_b"));
+        let keys: Vec<&str> = rows.iter().map(|r| r.key()).collect();
+        let at = |id: &str| keys.iter().position(|k| *k == id).unwrap();
+        assert!(keys.iter().position(|k| k.contains("hnd_a")).unwrap() < at("m3"), "oldest entry placed at 150: {keys:?}");
+        assert!(keys.iter().position(|k| k.contains("hnd_b")).unwrap() > keys.iter().position(|k| k.starts_with("m4")).unwrap(), "newer entry placed at 250: {keys:?}");
+    }
+
+
 }

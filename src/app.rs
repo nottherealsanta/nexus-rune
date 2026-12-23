@@ -1590,6 +1590,75 @@ pub fn interrupt(s: &mut State) {
     });
 }
 
+/// Stop a user-started compaction before it creates a new session; Esc in that session does the same.
+/// The id is the one the timeline entry was drawn with, so a stale action never touches another run.
+pub fn stop_handoff(s: &mut State, session_id: String, handoff_id: String) {
+    let Some(ses) = s.model.sessions.get_mut(&session_id) else { return; };
+    if !ses.mark_handoff_stopping(&handoff_id, true) { return; }
+    s.model.bump();
+    let sid = session_id.clone();
+    let hid = handoff_id.clone();
+    let path = format!("/api/session/{sid}/handoff/{hid}/stop");
+    net::send_detailed(&s.handle, "POST", path, Some(json!({})), move |s: &mut State, r, _| {
+        match r {
+            Ok(v) => {
+                match v.get("status").and_then(Value::as_str).unwrap_or("") {
+                    "stopped" => {
+                        let started = s.model.sessions.get(&sid).and_then(|x| x.handoff.as_ref())
+                            .filter(|h| h.id == hid).map(|h| h.started_at).unwrap_or(0.0);
+                        if let Some(ses) = s.model.sessions.get_mut(&sid) {
+                            ses.handoff_stopped(&hid, started, crate::fmt::now());
+                        }
+                    }
+                    "completed" => {
+                        if let Some(ses) = s.model.sessions.get_mut(&sid) { ses.clear_handoff(Some(&hid)); }
+                        if let Some(ses) = v.get("session") {
+                            let new = crate::model::session_of(ses);
+                            if !new.id.is_empty() { s.model.sessions.insert(new.id.clone(), new); }
+                        }
+                        let to = v.get("session").and_then(|x| x.get("id").and_then(Value::as_str).or_else(|| x.as_str()))
+                            .filter(|to| !to.is_empty());
+                        if let Some(to) = to { open_session(s, to.to_owned()); }
+                    }
+                    "failed" => {
+                        if let Some(ses) = s.model.sessions.get_mut(&sid) { ses.clear_handoff(Some(&hid)); }
+                    }
+                    _ => {}
+                }
+                s.model.bump();
+            }
+            Err(e) if e.status == Some(404) => {
+                if let Some(ses) = s.model.sessions.get_mut(&sid) { ses.clear_handoff(Some(&hid)); }
+                s.model.bump();
+            }
+            Err(e) => {
+                if let Some(ses) = s.model.sessions.get_mut(&sid) { ses.mark_handoff_stopping(&hid, false); }
+                s.notice = Some(format!("Could not stop compaction: {}", e.message));
+                s.model.bump();
+            }
+        }
+    });
+}
+
+/// Remove only one stopped compaction entry from the timeline; the id is the one drawn.
+pub fn remove_handoff(s: &mut State, session_id: String, handoff_id: String) {
+    if !s.model.sessions.get(&session_id).is_some_and(|ses| ses.stopped_handoffs.iter().any(|h| h.id == handoff_id)) { return; }
+    let sid = session_id.clone();
+    let hid = handoff_id.clone();
+    let path = format!("/api/session/{sid}/handoff/{hid}/remove");
+    net::send_detailed(&s.handle, "POST", path, Some(json!({})), move |s: &mut State, r, _| match r {
+        Ok(_) => {
+            if let Some(ses) = s.model.sessions.get_mut(&sid) { ses.handoff_removed(&hid); }
+            s.model.bump();
+        }
+        Err(e) if e.status == Some(404) || e.code.as_deref() == Some("handoff_not_stopped") => {
+            if let Some(ses) = s.model.sessions.get_mut(&sid) { ses.handoff_removed(&hid); }
+            s.model.bump();
+        }
+        Err(e) => s.notice = Some(format!("Could not remove compaction entry: {}", e.message)),
+    });
+}
+
 /// A new session's first message while the session is created: its text and attachments.
 struct FirstDraft {
     text: String,
@@ -1851,6 +1920,13 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.centre == Centre::Settings { crate::settings::escape(s); return true; }
         if crate::ask::escape(s, tx) { return true; }
         if crate::compose::cancel_dictation(s) { return true; }
+        if let Some((sid, hid, stopping)) = s.model.selected()
+            .and_then(|id| s.model.sessions.get(id).map(|ses| (id.to_owned(), ses)))
+            .and_then(|(sid, ses)| ses.user_handoff().map(|h| (sid, h.id.clone(), h.stopping)))
+        {
+            if !stopping { stop_handoff(s, sid, hid); }
+            return true;
+        }
         if s.model.selected().and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.parent_id.is_some())
             && !s.model.selected().is_some_and(|id| s.model.busy(id))
         {
@@ -2100,4 +2176,53 @@ mod tests {
         assert_eq!(approval_body("allow", None), json!({"reply": "allow"}));
         assert_eq!(approval_body("allow", Some("session")), json!({"reply": "allow", "scope": "session"}));
     }
+    fn handoff_state() -> (State, Tx) {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply_snapshot(&json!({
+            "watermark": {"generation":"g", "head":1},
+            "projects": [{"id":"p", "path":"/tmp/p"}],
+            "sessions": [
+                {"id":"root", "project_id":"p", "status":"idle", "revision":1,
+                 "handoff": {"id":"hnd_1", "reason":"user", "status":"running", "started_at":12.0}},
+                {"id":"child", "project_id":"p", "parent_id":"root", "status":"busy", "revision":1}
+            ],
+            "running": [{"session_id":"child", "id":"trn_child"}],
+            "approvals": [], "questions": []
+        }));
+        s.model.select(Some("root".into()));
+        s.project = Some("p".into());
+        s.draft = TextEdit::new("keep this draft");
+        (s, Tx::default())
+    }
+
+    #[test]
+    fn esc_stops_a_user_handoff_without_clearing_the_draft_or_other_turns() {
+        let (mut s, mut tx) = handoff_state();
+        assert!(s.model.busy("child"), "child turn is running");
+        assert!(on_key(&mut s, &KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() }, &mut tx));
+        let h = s.model.sessions["root"].user_handoff().unwrap();
+        assert!(h.stopping, "Esc moved the handoff to stopping before any interrupt");
+        assert_eq!(s.draft.text, "keep this draft", "the draft is untouched");
+        assert!(s.model.sessions["child"].status == "busy" && s.model.busy("child"), "the child's turn is not interrupted");
+        // A second Esc while stopping does nothing and still keeps the draft.
+        assert!(on_key(&mut s, &KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() }, &mut tx));
+        assert!(s.model.sessions["root"].user_handoff().unwrap().stopping);
+        assert_eq!(s.draft.text, "keep this draft");
+    }
+
+    #[test]
+    fn automatic_handoff_has_no_escape_stop_rule() {
+        let (mut s, mut tx) = handoff_state();
+        s.model.apply(&json!({"id": 2, "type":"session.handoff_started", "session_id":"root",
+            "data":{"handoff_id":"hnd_auto", "reason":"auto", "started_at":12.0}}));
+        assert!(s.model.sessions["root"].handing_off);
+        assert!(s.model.sessions["root"].user_handoff().is_none());
+        // With the root idle, Esc takes its normal fallback and leaves an automatic handoff untouched.
+        on_key(&mut s, &KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() }, &mut tx);
+        assert!(!s.model.sessions["root"].handoff.as_ref().unwrap().stopping);
+        assert_eq!(s.draft.text, "keep this draft");
+    }
+
+
 }

@@ -2269,9 +2269,39 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
             .child(el().grow(1.0).h(1.0).fill(t.border))
             .child(text(label.clone()).font(META).color(t.muted))
             .child(el().grow(1.0).h(1.0).fill(t.border)),
-        Row::Compacting { text: message, .. } => row().w_full().px(16.0).py(6.0).gap(8.0).center_y().key("compacting-row")
-            .child(Spinner::new().size(11.0).color(t.accent).build(k))
-            .child(text(message.clone()).font(BASE).color(t.secondary).key("compacting-text")),
+        Row::Compacting { key: row_key, text: message, action } => {
+            let active = row_key.starts_with("compacting:");
+            let stopped = matches!(action, Some(rows::CompactionAction::Remove { .. }));
+            let mut line = row().w_full().px(16.0).py(6.0).gap(8.0).center_y()
+                .key(if active { "compacting-row".to_owned() } else { format!("{row_key}-row") });
+            line = line.child(if stopped {
+                text("✓").font(BASE).color(t.muted)
+            } else {
+                Spinner::new().size(11.0).color(t.accent).build(k)
+            });
+            line = line.child(text(message.clone()).font(BASE).color(t.secondary)
+                .key(if active { "compacting-text".to_owned() } else { format!("{row_key}-text") }));
+            match action.clone() {
+                Some(rows::CompactionAction::Stop { session_id, handoff_id, stopping }) => {
+                    let button = el().key(format!("handoff-stop:{handoff_id}")).h(24.0).px(8.0).center().radius(3.0)
+                        .role("button").label(if stopping { "Stopping compaction" } else { "Stop compaction" })
+                        .disabled(stopping).opacity(if stopping { 0.5 } else { 1.0 })
+                        .child(text("Stop").font(META).color(if stopping { t.muted } else { t.secondary }));
+                    let button = if stopping { button } else {
+                        button.hover_fill(t.hover).on_press(move |s: &mut State| crate::app::stop_handoff(s, session_id.clone(), handoff_id.clone()))
+                    };
+                    line = line.child(button);
+                }
+                Some(rows::CompactionAction::Remove { session_id, handoff_id }) => {
+                    line = line.child(el().key(format!("handoff-remove:{handoff_id}")).h(24.0).px(8.0).center().radius(3.0)
+                        .hover_fill(t.hover).role("button").label("Remove stopped compaction")
+                        .child(text("Remove").font(META).color(t.secondary))
+                        .on_press(move |s: &mut State| crate::app::remove_handoff(s, session_id.clone(), handoff_id.clone())));
+                }
+                None => {}
+            }
+            line
+        }
         Row::Diag { text: d, tone, .. } => {
             let c = match tone { rows::Tone::Error => t.error, rows::Tone::Warning => t.warning, rows::Tone::Info => t.info };
             let message = diag_with_child_title(&s.model, d);
