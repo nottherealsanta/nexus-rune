@@ -466,15 +466,50 @@ fn open_link_place(s: &mut State, tx: &mut Tx, url: &str, place: Place) {
     open_path::open(s, tx, target, place);
 }
 
+/// The workspace roots a plain-text link resolves against, built once per tool row or message
+/// rather than for every line of output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkContext {
+    pub root: String,
+    pub roots: Vec<String>,
+    pub phone: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    static ROOT_LIST_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Number of root lists built on this test thread (used to prove a row builds one, not one per line).
+#[cfg(test)]
+pub(crate) fn root_list_builds() -> usize { ROOT_LIST_BUILDS.with(|c| c.get()) }
+
+/// Build the root context for one message or tool row. Phone layouts never attach text links,
+/// so they skip walking the session list entirely.
+pub fn link_context(s: &State) -> LinkContext {
+    let root = link_root(s);
+    if s.is_phone() { return LinkContext { root, roots: Vec::new(), phone: true }; }
+    let roots = roots_for(s, &root);
+    #[cfg(test)]
+    ROOT_LIST_BUILDS.with(|c| c.set(c.get() + 1));
+    LinkContext { root, roots, phone: false }
+}
+
 /// Every known workspace root the client can address: the focused root, the project path and its
-/// sessions' directories.
+/// sessions' directories, deduplicated with a `HashSet`.
 pub fn link_roots(s: &State) -> Vec<String> {
-    let mut roots: Vec<String> = Vec::new();
+    let root = link_root(s);
+    roots_for(s, &root)
+}
+
+fn roots_for(s: &State, root: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut roots = Vec::new();
     let mut add = |root: &str| {
         let root = root.trim_end_matches('/');
-        if !root.is_empty() && !roots.iter().any(|r| r.trim_end_matches('/') == root) { roots.push(root.to_owned()); }
+        if !root.is_empty() && seen.insert(root.to_owned()) { roots.push(root.to_owned()); }
     };
-    add(&link_root(s));
+    add(root);
     if let Some(project) = s.project.as_deref() {
         if let Some(path) = s.model.projects.get(project).map(|p| p.path.as_str()) { add(path); }
         for ses in s.model.sessions.values().filter(|v| v.project_id == project) { add(&ses.directory); }
@@ -501,16 +536,14 @@ pub fn hover_text(url: &str, root: &str, roots: &[String], phone: bool) -> Optio
         (true, true) => "Reveal in Files sidebar",
         (true, false) => "Open in a tab",
         (false, true) => "Open in Finder",
-        (false, false) => "Open in a host tab",
+        (false, false) => "Open in a tab",
     };
     Some(format!("{}\n{action}", target.path))
 }
 
 /// The `link_help` callback for Markdown links and code spans: no state, no stat.
 pub fn link_help_resolver(s: &State) -> impl Fn(&str) -> Option<String> + 'static {
-    let root = link_root(s);
-    let roots = link_roots(s);
-    let phone = s.is_phone();
+    let ctx = link_context(s);
     let configured = configured(s).to_owned();
     move |url| {
         if let Some(sc) = scheme(url)
@@ -519,7 +552,7 @@ pub fn link_help_resolver(s: &State) -> impl Fn(&str) -> Option<String> + 'stati
             let dest = if destination(&configured, false) == "system" { "system browser" } else { "Nexus browser" };
             return Some(format!("{url}\nOpen in the {dest}"));
         }
-        hover_text(url, &root, &roots, phone)
+        hover_text(url, &ctx.root, &ctx.roots, ctx.phone)
     }
 }
 
@@ -530,12 +563,54 @@ pub struct TextLink {
     pub help: Option<String>,
 }
 
+const MAX_TEXT_LINKS: usize = 500;
+const MAX_TEXT_LINK_BYTES: usize = 64 * 1024;
+
+/// Real filesystem top-level directories that make an absolute plain-text candidate a path even
+/// without a known extension. A bare route like `/api/fs/stat` is not one.
+const FILESYSTEM_TOP_LEVEL: &[&str] = &[
+    "Users", "home", "tmp", "private", "var", "etc", "opt", "usr", "Volumes", "Applications", "Library",
+    "mnt", "srv", "root", "System", "bin", "sbin", "dev", "proc", "sys", "Network",
+];
+
+fn last_component(base: &str) -> &str {
+    base.trim_end_matches('/').rsplit('/').next().unwrap_or(base)
+}
+
+fn plain_relative_candidate(candidate: &str) -> bool {
+    let (base, _, _) = parse_line_suffix(candidate);
+    let last = last_component(base);
+    known_extension(last) || dotfile(last)
+}
+
+fn plain_absolute_candidate(candidate: &str) -> bool {
+    let (base, _, _) = parse_line_suffix(candidate);
+    let parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() < 2 { return false; }
+    let last = parts[parts.len() - 1];
+    known_extension(last) || dotfile(last) || FILESYSTEM_TOP_LEVEL.iter().any(|t| *t == parts[0])
+}
+
 /// File links in plain timeline/tool text: absolute paths, `~/...`, `file://` and relative paths.
-pub fn text_links(text: &str, root: &str, roots: &[String]) -> Vec<TextLink> {
-    if root.is_empty() { return Vec::new(); }
+/// Plain text is stricter than Markdown/code spans: relative candidates need a known extension or
+/// dotfile in their last component, and absolute candidates need two components plus a known
+/// extension, a dotfile, or a real filesystem top level. Scanning stops at 500 links or 64 KiB.
+pub fn text_links(text: &str, ctx: &LinkContext) -> Vec<TextLink> {
+    if ctx.root.is_empty() || ctx.phone { return Vec::new(); }
+    let scan_end = if text.len() > MAX_TEXT_LINK_BYTES {
+        let mut end = MAX_TEXT_LINK_BYTES;
+        while end > 0 && !text.is_char_boundary(end) { end -= 1; }
+        if text[end..].chars().next().is_some_and(|c| !c.is_whitespace()) {
+            end = text[..end].rfind(char::is_whitespace).unwrap_or(0);
+        }
+        end
+    } else {
+        text.len()
+    };
+    let text = &text[..scan_end];
     let mut out = Vec::new();
     let mut i = 0;
-    while i < text.len() {
+    while i < text.len() && out.len() < MAX_TEXT_LINKS {
         let mut chars = text[i..].char_indices();
         while let Some((at, c)) = chars.next() {
             if !c.is_whitespace() { break; }
@@ -558,33 +633,51 @@ pub fn text_links(text: &str, root: &str, roots: &[String]) -> Vec<TextLink> {
         let candidate = &trimmed[..right];
         if candidate.starts_with("http://") || candidate.starts_with("https://") || candidate.contains("://") && !candidate.starts_with("file://") { continue; }
         if candidate.starts_with('-') || candidate.contains('=') { continue; }
-        let absolute_like = candidate.starts_with("~/") || candidate.starts_with("file://")
-            || (candidate.starts_with('/') && candidate[1..].contains('/'));
-        let relative_like = !candidate.starts_with('/') && path_like(candidate);
+        let tilde_or_file = candidate.starts_with("~/") || candidate.starts_with("file://");
+        let absolute_like = tilde_or_file
+            || (candidate.starts_with('/') && candidate[1..].contains('/') && plain_absolute_candidate(candidate));
+        let relative_like = !candidate.starts_with('/') && !tilde_or_file && plain_relative_candidate(candidate);
         if !(absolute_like || relative_like) { continue; }
-        if open_path::parse(candidate, Some(root)).is_none() { continue; }
+        if open_path::parse(candidate, Some(&ctx.root)).is_none() { continue; }
         let range = start + left..start + left + right;
-        let help = hover_text(candidate, root, roots, false);
+        let help = hover_text(candidate, &ctx.root, &ctx.roots, false);
         out.push(TextLink { range, url: candidate.to_owned(), help });
     }
     out
 }
 
-/// Give a plain text element file links for absolute, `~/`, `file://` and relative paths.
-pub fn attach_text_links(mut txt: El, s: &State, body: &str, color: rune::Color) -> El {
-    let root = link_root(s);
-    let roots = link_roots(s);
-    let links = text_links(body, &root, &roots);
+/// How a plain-text link looks: user messages keep the present accent at rest, while tool output
+/// keeps the surrounding text colour with no underline until hovered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextLinkLook { Accent, Plain }
+
+fn text_link_rest(range: std::ops::Range<usize>, color: rune::Color, look: TextLinkLook) -> Option<Span> {
+    match look {
+        TextLinkLook::Accent => Some(Span::new(range.start, range.end).color(color).underline(color)),
+        TextLinkLook::Plain => None,
+    }
+}
+
+fn text_link_hover(color: rune::Color) -> LinkPaint {
+    LinkPaint::new().color(color).underline(color)
+}
+
+/// Give a plain text element file links for absolute, `~/`, `file://` and relative paths. The
+/// context is built once per row/message; phone layouts return the element untouched, and the
+/// plain tool look adds no spans so existing spans (error colours, line numbers) are not replaced.
+pub fn attach_text_links(mut txt: El, ctx: &LinkContext, body: &str, color: rune::Color, look: TextLinkLook) -> El {
+    if ctx.phone { return txt; }
+    let links = text_links(body, ctx);
     if links.is_empty() { return txt; }
     let mut spans = Vec::new();
     for l in &links {
-        spans.push(Span::new(l.range.start, l.range.end).color(color).underline(color));
-        let mut link = Link::new(l.range.clone(), l.url.clone())
-            .hover(LinkPaint::new().color(color).underline(color));
+        if let Some(span) = text_link_rest(l.range.clone(), color, look) { spans.push(span); }
+        let mut link = Link::new(l.range.clone(), l.url.clone()).hover(text_link_hover(color));
         if let Some(help) = &l.help { link = link.help(help.clone()); }
         txt = txt.link(link);
     }
-    txt.spans(spans)
+    if !spans.is_empty() { txt = txt.spans(spans); }
+    txt
         .on_link(|s: &mut State, url: &str, tx: &mut Tx| open_link(s, tx, url))
         .on_link_secondary(|s: &mut State, url: &str, p: rune::PointerPress, _: &mut Tx| open_menu(s, url, (p.x, p.y)))
 }
@@ -902,9 +995,9 @@ mod tests {
         let roots = vec!["/work/demo".to_owned()];
         assert_eq!(hover_text("src/a.rs:12:4", "/work/demo", &roots, false).as_deref(), Some("/work/demo/src/a.rs\nOpen in a tab"));
         assert_eq!(hover_text("src/", "/work/demo", &roots, false).as_deref(), Some("/work/demo/src\nReveal in Files sidebar"));
-        assert_eq!(hover_text("/tmp/x.txt", "/work/demo", &roots, false).as_deref(), Some("/tmp/x.txt\nOpen in a host tab"));
+        assert_eq!(hover_text("/tmp/x.txt", "/work/demo", &roots, false).as_deref(), Some("/tmp/x.txt\nOpen in a tab"));
         assert_eq!(hover_text("/tmp/dir/", "/work/demo", &roots, false).as_deref(), Some("/tmp/dir\nOpen in Finder"));
-        assert_eq!(hover_text("~/note.md", "/work/demo", &roots, false).as_deref(), Some("~/note.md\nOpen in a host tab"));
+        assert_eq!(hover_text("~/note.md", "/work/demo", &roots, false).as_deref(), Some("~/note.md\nOpen in a tab"));
         assert_eq!(hover_text("/tmp/x.txt", "/work/demo", &roots, true), None);
     }
 
@@ -930,14 +1023,98 @@ mod tests {
 
     #[test]
     fn plain_text_links_find_absolute_tilde_file_and_relative_paths() {
-        let roots = vec!["/work/demo".to_owned()];
+        let ctx = LinkContext { root: "/work/demo".into(), roots: vec!["/work/demo".to_owned()], phone: false };
         let body = "see /tmp/a.txt:3, ~/notes.md and file:///tmp/b.txt plus src/main.rs:9 (not https://x.test/a or /btw)";
-        let links = text_links(body, "/work/demo", &roots);
+        let links = text_links(body, &ctx);
         let urls: Vec<&str> = links.iter().map(|l| l.url.as_str()).collect();
         assert_eq!(urls, ["/tmp/a.txt:3", "~/notes.md", "file:///tmp/b.txt", "src/main.rs:9"]);
         for l in &links { assert_eq!(&body[l.range.clone()], l.url); }
         assert!(links[0].help.as_deref().unwrap_or_default().contains("/tmp/a.txt"));
         assert!(links[3].help.as_deref().unwrap_or_default().contains("/work/demo/src/main.rs"));
+    }
+
+    #[test]
+    fn plain_text_rejects_routes_slashes_and_years_but_keeps_real_paths() {
+        let ctx = LinkContext { root: "/work/demo".into(), roots: vec!["/work/demo".to_owned()], phone: false };
+        let body = "and/or application/json 2026/12/23 origin/main /api/fs/stat /api/fs/stat.json /tmp/a /Users/santa/repo /var/log /opt/foo/bar.txt /foo/bar /foo/bar.txt src/main.rs:9 src/.env .env ~/notes ~/.bashrc file:///tmp/x";
+        let links = text_links(body, &ctx);
+        let urls: Vec<&str> = links.iter().map(|l| l.url.as_str()).collect();
+        assert_eq!(urls, [
+            "/api/fs/stat.json", "/tmp/a", "/Users/santa/repo", "/var/log", "/opt/foo/bar.txt", "/foo/bar.txt",
+            "src/main.rs:9", "src/.env", ".env", "~/notes", "~/.bashrc", "file:///tmp/x",
+        ]);
+    }
+
+    #[test]
+    fn plain_text_scanning_caps_at_500_links_and_64_kib() {
+        let ctx = LinkContext { root: "/work/demo".into(), roots: vec!["/work/demo".to_owned()], phone: false };
+        let many = "/tmp/a.txt ".repeat(600);
+        assert_eq!(text_links(&many, &ctx).len(), 500);
+
+        let mut body = "/tmp/first.txt\n".to_owned();
+        body.push_str(&"x".repeat(MAX_TEXT_LINK_BYTES));
+        body.push_str("\n/tmp/last.txt\n");
+        let links = text_links(&body, &ctx);
+        let urls: Vec<&str> = links.iter().map(|l| l.url.as_str()).collect();
+        assert_eq!(urls, ["/tmp/first.txt"]);
+
+        // A token cut by the 64 KiB boundary is not turned into a shorter link.
+        let mut cut = "x".repeat(MAX_TEXT_LINK_BYTES - 4);
+        cut.push_str(" /tmp/a.txt");
+        assert!(text_links(&cut, &ctx).is_empty());
+    }
+
+    #[test]
+    fn plain_text_looks_keep_accent_for_users_and_underline_only_on_hover_for_tools() {
+        let accent = rune::Color::WHITE;
+        assert_eq!(text_link_rest(0..4, accent, TextLinkLook::Plain), None);
+        let hover = text_link_hover(accent);
+        assert_eq!(hover.color, Some(accent));
+        assert_eq!(hover.underline, Some(accent));
+        let rest = text_link_rest(0..4, accent, TextLinkLook::Accent).expect("accent rest");
+        assert_eq!(rest.color, Some(accent));
+        assert_eq!(rest.underline, Some(accent));
+    }
+
+    #[test]
+    fn phone_layout_returns_the_text_element_without_attaching_links() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.phone_layout.set(true);
+        s.project = Some("p".into());
+        s.model.projects.insert("p".into(), crate::model::Project { id: "p".into(), path: "/work/demo".into(), ..Default::default() });
+        let builds = root_list_builds();
+        let ctx = link_context(&s);
+        assert!(ctx.phone && ctx.roots.is_empty());
+        assert_eq!(root_list_builds(), builds);
+        const BODY: &str = "see /tmp/a.txt and src/main.rs";
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            let ctx = link_context(s);
+            let txt = text(BODY.to_owned()).key("phone-text").font(rune::TextStyle::new(16.0, 400.0)).color(rune::Color::WHITE).wrap().selectable(true);
+            attach_text_links(txt, &ctx, BODY, rune::Color::BLACK, TextLinkLook::Plain)
+        };
+        let mut rt = rune::Runtime::new(s, render, (390.0, 844.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("/tmp/a.txt").is_none(), "phone text must not get links");
+        assert!(rt.find("src/main.rs").is_none(), "phone text must not get links");
+        let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("phone-text")).expect("text");
+        assert_eq!(e.text.as_deref(), Some(BODY));
+        assert_eq!(e.text_color, Some(rune::Color::WHITE));
+    }
+
+    #[test]
+    fn link_roots_are_deduped_with_a_hash_set() {
+        let mut s = state();
+        s.project = Some("p".into());
+        s.model.projects.insert("p".into(), crate::model::Project { id: "p".into(), path: "/work/demo/".into(), ..Default::default() });
+        for i in 0..100 {
+            let mut ses = crate::model::Session::default();
+            ses.id = format!("s{i}");
+            ses.project_id = "p".into();
+            ses.directory = if i % 2 == 0 { "/work/demo".into() } else { "/work/demo/wt".into() };
+            s.model.sessions.insert(ses.id.clone(), ses);
+        }
+        assert_eq!(link_roots(&s), ["/work/demo", "/work/demo/wt"]);
     }
 
     #[test]

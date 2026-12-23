@@ -1303,3 +1303,26 @@ mod phone_header_tests {
         assert!(!els.iter().any(|e| e.text.as_deref() == Some("·")), "a new session's subtitle has a dangling separator");
     }
 }
+
+#[cfg(test)]
+mod phone_link_rows_tests {
+    use super::*;
+
+    #[test]
+    fn phone_rows_keep_paths_as_plain_text_without_links() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+        let state = State::new(app.handle());
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            let row = crate::rows::Row::User {
+                key: "u", text: "see /tmp/a.txt and src/main.rs".into(), inline: vec![], images: vec![],
+                meta: String::new(), turn: String::new(), folded: None,
+            };
+            row_view(s, &row, "s", false, crate::theme::kit(false), crate::theme::tokens(false), false)
+        };
+        let mut rt = rune::Runtime::new(state, render, (390.0, 844.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("/tmp/a.txt").is_none(), "phone rows have no path links");
+        assert!(rt.find("src/main.rs").is_none(), "phone rows have no path links");
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("see /tmp/a.txt and src/main.rs")));
+    }
+}

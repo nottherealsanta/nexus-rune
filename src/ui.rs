@@ -2028,6 +2028,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
             let big = body.len() > 4096 || body.split('\n').count() > 40;
             let full_key = format!("user:{key}");
             let full = s.toggled.contains(&full_key);
+            let link_ctx = crate::markdown_links::link_context(s);
             if !body.is_empty() {
                 if has_flow {
                     let mut flow = row().w_full().gap(4.0).flex_wrap().items_end();
@@ -2064,7 +2065,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                         paste_text(inline, PROSE, t).key(format!("user-text:{key}"))
                     } else {
                         let txt = text(body.clone()).key(format!("user-text:{key}")).font(PROSE).color(t.text).wrap_anywhere().selectable(true);
-                        crate::markdown_links::attach_text_links(txt, s, body, t.accent)
+                        crate::markdown_links::attach_text_links(txt, &link_ctx, body, t.accent, crate::markdown_links::TextLinkLook::Accent)
                     };
                     if big && !full { txt = txt.max_lines(6); }
                     content = content.child(txt);
@@ -2801,11 +2802,12 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
     let mut c = col().w_full().child(head);
     if open {
         let mut detail = col().w_full().gap(6.0).pl(20.0).pr(16.0).pb(6.0);
+        let link_ctx = crate::markdown_links::link_context(s);
         if raw {
             let body = serde_json::to_string_pretty(&serde_json::json!({"arguments": tool.args, "output": tool.output.unwrap_or_default()})).unwrap_or_default();
             let shown = clip(&body, 40_000);
             let txt = text(shown.clone()).font(MONO).color(t.secondary).wrap().selectable(true);
-            return c.child(detail.child(crate::markdown_links::attach_text_links(txt, s, &shown, t.accent)));
+            return c.child(detail.child(crate::markdown_links::attach_text_links(txt, &link_ctx, &shown, t.accent, crate::markdown_links::TextLinkLook::Plain)));
         }
         let is_edit = matches!(tool.name, "edit" | "patch" | "write");
         if tool.name == "bash" || tool.name == "code" || tool.name == "fork" {
@@ -2846,7 +2848,7 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
                         let txt = text(body.to_owned()).font(MONO).color(color).wrap().selectable(true).grow(1.0).shrink().min_w(0.0).pl(pad);
                         output = output.child(row().w_full().items_start()
                             .child(text(number.to_owned()).font(MONO).color(color).w(58.0))
-                            .child(crate::markdown_links::attach_text_links(txt, s, body, t.accent)));
+                            .child(crate::markdown_links::attach_text_links(txt, &link_ctx, body, t.accent, crate::markdown_links::TextLinkLook::Plain)));
                     } else {
                         output = output.child(text(line.to_owned()).font(MONO).color(color).wrap().selectable(true));
                     }
@@ -2854,7 +2856,7 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
                 detail = detail.child(output);
             } else {
                 let txt = text(shown.clone()).font(MONO).color(color).wrap().selectable(true);
-                detail = detail.child(crate::markdown_links::attach_text_links(txt, s, &shown, t.accent));
+                detail = detail.child(crate::markdown_links::attach_text_links(txt, &link_ctx, &shown, t.accent, crate::markdown_links::TextLinkLook::Plain));
             }
         }
         if let Some(side) = tool.sidechain {
@@ -5281,5 +5283,53 @@ mod footer_details_tests {
         assert!(s.turn_details.is_open("footer:s:1"));
         assert!(s.turn_details.poll(10.65, &mut tx));
         assert!(!s.turn_details.is_open("footer:s:1"));
+    }
+}
+
+#[cfg(test)]
+mod text_link_tests {
+    use super::*;
+
+    fn busy_state() -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.project = Some("p".into());
+        s.model.projects.insert("p".into(), crate::model::Project { id: "p".into(), path: "/work/demo".into(), ..Default::default() });
+        for i in 0..1600 {
+            let mut ses = crate::model::Session::default();
+            ses.id = format!("s{i}");
+            ses.project_id = "p".into();
+            ses.directory = format!("/work/demo/wt/{i}");
+            s.model.sessions.insert(ses.id.clone(), ses);
+        }
+        s.open_tools.insert("read".into());
+        s.toggled.insert("read:all".into());
+        s
+    }
+
+    #[test]
+    fn read_row_builds_the_root_list_once_for_two_thousand_lines() {
+        let s = busy_state();
+        let out = (1..=2000).map(|i| format!("{i:6}\t/tmp/a.txt")).collect::<Vec<_>>().join("\n");
+        let tool = ToolItem { key: "read".into(), id: "id", name: "read", args: "{}", state: ToolState::Done,
+            output: Some(&out), diff: None, media: &[], sidechain: None, duration: None, fork_id: None, live: false };
+        let before = crate::markdown_links::root_list_builds();
+        let _ = tool_row(&s, &tool, 1200.0, crate::theme::kit(false), crate::theme::tokens(false));
+        assert_eq!(crate::markdown_links::root_list_builds(), before + 1, "the root list is built once per row, not once per line");
+    }
+
+    #[test]
+    fn phone_tool_rows_attach_no_text_links() {
+        let mut s = busy_state();
+        s.phone_layout.set(true);
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            let out = "     1\t/tmp/a.txt\n";
+            let tool = ToolItem { key: "read".into(), id: "id", name: "read", args: "{}", state: ToolState::Done,
+                output: Some(out), diff: None, media: &[], sidechain: None, duration: None, fork_id: None, live: false };
+            tool_row(s, &tool, 390.0, crate::theme::kit(false), crate::theme::tokens(false))
+        };
+        let mut rt = rune::Runtime::new(s, render, (390.0, 844.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("/tmp/a.txt").is_none(), "phone rows must not link paths");
     }
 }
