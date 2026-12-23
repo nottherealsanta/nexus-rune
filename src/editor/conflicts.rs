@@ -124,8 +124,8 @@ pub fn overlays(s: &State, id: &str, t: &Tokens) -> Vec<El> {
             r = r.child(button(format!("conflict-{name}:{i}"), label, t)
                 .on_press(move |s: &mut State, tx: &mut Tx| accept(s, &id, &block, choice, tx)));
         }
-        // To the right of the marker text, which stays readable when the row is clamped onto its line.
-        Some(r.absolute(240.0, (y - 18.0).max(0.0)))
+        // On the marker line itself, at its empty right end, so no code is covered.
+        Some(r.pin(None, Some(y), Some(16.0), None))
     }).collect()
 }
 
