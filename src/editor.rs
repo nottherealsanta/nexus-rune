@@ -17,6 +17,7 @@ use crate::net;
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META, MONO};
 
+pub mod changes;
 pub mod markdown_edit;
 pub mod ops;
 pub mod settings;
@@ -78,6 +79,8 @@ pub struct Editor {
     pub heights: HashMap<String, f32>,
     /// Markdown editing views and their persisted Rune-local default.
     pub markdown: markdown_edit::State,
+    /// Gutter change markers and the change peek, cached per open file.
+    pub changes: changes::ChangesState,
     /// Rune-local editor settings (save formatting and indentation guides), saved per client.
     pub settings: settings::EditorSettings,
     /// Whether the non-Markdown Editor settings row is open.
@@ -99,6 +102,7 @@ impl Default for Editor {
             pending_reveal: HashSet::new(),
             heights: HashMap::new(),
             markdown: Default::default(),
+            changes: Default::default(),
             settings: settings::load(),
             settings_open: false,
             wrap: true,
@@ -360,6 +364,7 @@ fn replace_current(s: &mut State) {
         buf.edit.replace_text_recorded(text);
         buf.edit.set_caret(end);
         s.model.bump();
+        changes::edited(s, &id, crate::fmt::now(), None);
     }
 }
 
@@ -373,6 +378,7 @@ fn replace_everything(s: &mut State) {
         buf.edit.replace_text_recorded(t);
         s.notice = Some(format!("Replaced {n}"));
         s.model.bump();
+        changes::edited(s, &id, crate::fmt::now(), None);
     }
 }
 
@@ -412,6 +418,7 @@ pub fn next_occurrence(s: &mut State) {
     let text = buf.edit.text.clone();
     if apply_text_carets(&mut buf.edit, text, carets) { s.model.bump(); }
     s.model.bump();
+    changes::edited(s, &id, crate::fmt::now(), None);
 }
 
 pub fn add_caret_vertical(s: &mut State, down: bool) {
@@ -436,6 +443,7 @@ pub fn move_line(s: &mut State, up: bool) {
     let (text, carets) = if up { ops::move_lines_up(&buf.edit.text, &buf.edit.carets()) } else { ops::move_lines_down(&buf.edit.text, &buf.edit.carets()) };
     apply_text_carets(&mut buf.edit, text, carets);
     s.model.bump();
+    changes::edited(s, &id, crate::fmt::now(), None);
 }
 
 pub fn duplicate_line(s: &mut State, up: bool) {
@@ -444,6 +452,7 @@ pub fn duplicate_line(s: &mut State, up: bool) {
     let (text, carets) = if up { ops::duplicate_lines_up(&buf.edit.text, &buf.edit.carets()) } else { ops::duplicate_lines_down(&buf.edit.text, &buf.edit.carets()) };
     apply_text_carets(&mut buf.edit, text, carets);
     s.model.bump();
+    changes::edited(s, &id, crate::fmt::now(), None);
 }
 
 pub fn toggle_comment(s: &mut State) {
@@ -454,6 +463,7 @@ pub fn toggle_comment(s: &mut State) {
     let (text, carets) = ops::toggle_comment(&buf.edit.text, &buf.edit.carets(), lang.as_deref());
     apply_text_carets(&mut buf.edit, text, carets);
     s.model.bump();
+    changes::edited(s, &id, crate::fmt::now(), None);
 }
 
 pub fn indent_selection(s: &mut State, outdent: bool) {
@@ -463,6 +473,7 @@ pub fn indent_selection(s: &mut State, outdent: bool) {
     let (text, carets) = if outdent { ops::outdent_selection(&buf.edit.text, &buf.edit.carets(), indent) } else { ops::indent_selection(&buf.edit.text, &buf.edit.carets(), indent) };
     apply_text_carets(&mut buf.edit, text, carets);
     s.model.bump();
+    changes::edited(s, &id, crate::fmt::now(), None);
 }
 
 pub fn indent_tab(s: &mut State) {
@@ -472,6 +483,7 @@ pub fn indent_tab(s: &mut State) {
     let (text, carets) = ops::indent_tab(&buf.edit.text, &buf.edit.carets(), indent);
     apply_text_carets(&mut buf.edit, text, carets);
     s.model.bump();
+    changes::edited(s, &id, crate::fmt::now(), None);
 }
 
 pub fn toggle_wrap(s: &mut State) { s.editor.wrap = !s.editor.wrap; s.model.bump(); }
@@ -520,6 +532,7 @@ pub fn editor_key(s: &mut State, id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.editor.bufs.contains_key(id) { return false; }
     let plain = ev.mods == Mods::default();
     if ev.key == Key::Escape && plain {
+        if changes::escape(s) { tx.instant(); return true; }
         if collapse_carets(s) { tx.instant(); return true; }
         return false;
     }
@@ -551,6 +564,10 @@ pub fn editor_key(s: &mut State, id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
         toggle_wrap(s);
     } else if chord("alt+shift+z") {
         toggle_whitespace(s);
+    } else if chord("f7") {
+        changes::step(s, id, true, tx);
+    } else if chord("shift+f7") {
+        changes::step(s, id, false, tx);
     } else {
         return false;
     }
@@ -566,6 +583,7 @@ fn format_before_save(s: &mut State, id: &str) {
     let next = ops::format_on_save(&buf.edit.text, settings.trim_trailing, settings.final_newline);
     if next != buf.edit.text {
         buf.edit.replace_text_recorded(next);
+        changes::edited(s, id, crate::fmt::now(), None);
         s.model.bump();
     }
 }
@@ -589,12 +607,15 @@ pub fn loaded(s: &mut State, file: FileRef, r: &Result<Value, String>) {
             }
             s.editor.bufs.insert(id.clone(), buf);
             crate::diff_view::refresh_buffer_doc(s, &id);
+            let change_file = s.editor.bufs.get(&id).map(|b| b.file.clone());
+            if let Some(f) = change_file { changes::on_load(s, &f); }
         }
         Err(e) => {
             s.editor.bufs.remove(&id);
             s.diff.buffers.remove(&id);
             s.editor.pending_lines.remove(&id);
             s.editor.pending_reveal.remove(&id);
+            changes::forget(s, &id);
             let _ = e;
         }
     }
@@ -736,6 +757,7 @@ fn refresh(s: &mut State, id: &str) {
                 s.model.bump();
             }
         }
+        changes::edited(s, &p, crate::fmt::now(), None);
         crate::diff_view::refresh_buffer_doc(s, &p);
     });
 }
@@ -785,6 +807,7 @@ pub fn reload(s: &mut State, id: &str) {
     if crate::local_file::reload(s, id) { return; }
     let Some(file) = s.editor.bufs.remove(id).map(|b| b.file) else { return };
     s.diff.buffers.remove(id);
+    changes::forget(s, id);
     markdown_edit::forget(s, id);
     s.docs.files.remove(id);
     crate::layout::load_file(s, file);
@@ -805,48 +828,11 @@ pub fn forget_unused(s: &mut State) {
     let open: std::collections::HashSet<String> = s.layout.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::File(f) => Some(f.id()), _ => None }).collect();
     s.editor.bufs.retain(|id, _| open.contains(id));
     s.diff.buffers.retain(|id, _| open.contains(id));
+    changes::retain_open(s, &open);
     markdown_edit::retain_open(s, &open);
     s.docs.files.retain(|id, _| open.contains(id));
     if open.is_empty() { s.editor.find = None; }
     s.editor.goto.take_if(|(id, _)| !open.contains(id));
-}
-
-// ------------------------------------------------------------------------------------------------ diff
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiffKind { Same, Add, Del }
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DiffLine { pub kind: DiffKind, pub text: String }
-
-/// Line diff of the saved text against the buffer, as NSH's Diff view shows it. A large pair falls back to a
-/// whole-file replacement rather than an O(n·m) table.
-pub fn diff_lines(old: &str, new: &str) -> Vec<DiffLine> {
-    let a: Vec<&str> = old.split('\n').collect();
-    let b: Vec<&str> = new.split('\n').collect();
-    if a.len().saturating_mul(b.len()) > 1_000_000 {
-        let mut out: Vec<DiffLine> = a.iter().map(|t| DiffLine { kind: DiffKind::Del, text: (*t).to_owned() }).collect();
-        out.extend(b.iter().map(|t| DiffLine { kind: DiffKind::Add, text: (*t).to_owned() }));
-        return out;
-    }
-    let (n, m) = (a.len(), b.len());
-    let mut lcs = vec![0u32; (n + 1) * (m + 1)];
-    let at = |i: usize, j: usize| i * (m + 1) + j;
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            lcs[at(i, j)] = if a[i] == b[j] { lcs[at(i + 1, j + 1)] + 1 } else { lcs[at(i + 1, j)].max(lcs[at(i, j + 1)]) };
-        }
-    }
-    let mut out = Vec::with_capacity(n.max(m));
-    let (mut i, mut j) = (0, 0);
-    while i < n && j < m {
-        if a[i] == b[j] { out.push(DiffLine { kind: DiffKind::Same, text: a[i].to_owned() }); i += 1; j += 1; }
-        else if lcs[at(i + 1, j)] >= lcs[at(i, j + 1)] { out.push(DiffLine { kind: DiffKind::Del, text: a[i].to_owned() }); i += 1; }
-        else { out.push(DiffLine { kind: DiffKind::Add, text: b[j].to_owned() }); j += 1; }
-    }
-    out.extend(a[i..].iter().map(|t| DiffLine { kind: DiffKind::Del, text: (*t).to_owned() }));
-    out.extend(b[j..].iter().map(|t| DiffLine { kind: DiffKind::Add, text: (*t).to_owned() }));
-    out
 }
 
 // ---------------------------------------------------------------------------------------------- view
@@ -1222,6 +1208,8 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
     } else {
         let p = id.clone();
         let key_id = id.clone();
+        let change_id = id.clone();
+        let marker_file = id.clone();
         let lang = language_for(s, &id, path);
         let indent = effective_indent(s, &id, &buf.edit.text);
         let mut ed = CodeEditor::new(&buf.edit).language_opt(lang).style(MONO).wrap(s.editor.wrap).label(format!("Editing {path}"))
@@ -1235,7 +1223,17 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
             .plain()
             .scroll_bar_styled(crate::theme::scroll_style(t))
             .on_edit(move |s: &mut State| &mut s.editor.bufs.get_mut(&p).expect("file open").edit)
-            .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| editor_key(s, &key_id, ev, tx));
+            .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| editor_key(s, &key_id, ev, tx))
+            .on_change(move |s: &mut State, tx: &mut Tx| changes::edited(s, &change_id, crate::fmt::now(), Some(tx)));
+        if let Some(handle) = changes::layout_handle(s, &id) { ed = ed.layout_handle(&handle); }
+        let gutter = changes::gutter(s, &id, t);
+        if gutter.lanes > 0 { ed = ed.gutter_marker_lanes(gutter.lanes); }
+        if !gutter.fills.is_empty() { ed = ed.gutter_line_fills(gutter.fills); }
+        if !gutter.markers.is_empty() {
+            ed = ed.markers(gutter.markers).on_marker_press(move |s: &mut State, ev: rune_kit::MarkerEvent, tx: &mut Tx| {
+                changes::marker_pressed(s, &marker_file, &ev, tx);
+            });
+        }
         if !spans.is_empty() { ed = ed.spans(spans); }
         let mut marks = Vec::new();
         if s.editor.whitespace { marks.extend(whitespace_highlights(&buf.edit.text, t.border.alpha(0.55))); }
@@ -1264,6 +1262,7 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
                         reveal_line(tx, &reveal_path);
                     }
                 }));
+        if let Some((peek, _, _)) = changes::peek_overlay(s, &id, t, window_w) { body = body.child(peek); }
         body = body.scroll_bar_styled(crate::theme::scroll_style(t));
         body
     };
@@ -1328,14 +1327,6 @@ mod tests {
         assert!(!touches("p1", "/w", "a.txt", "r1", &ev(json!({"project_id": "p1", "workspace": "/other", "path": "a.txt"}))));
         assert!(!touches("p1", "/w", "a.txt", "r1", &ev(json!({"project_id": "p1", "path": "a.txt", "revision": "r1"}))));
         assert!(!touches("p1", "/w", "a.txt", "r1", &ev(json!({"project_id": "p1", "path": "b.txt"}))));
-    }
-
-    #[test]
-    fn a_line_diff_marks_added_removed_and_unchanged_lines() {
-        let d = diff_lines("a\nb\nc\n", "a\nB\nc\nd\n");
-        let got: Vec<(DiffKind, &str)> = d.iter().map(|l| (l.kind, l.text.as_str())).collect();
-        assert_eq!(got, [(DiffKind::Same, "a"), (DiffKind::Del, "b"), (DiffKind::Add, "B"), (DiffKind::Same, "c"), (DiffKind::Add, "d"), (DiffKind::Same, "")]);
-        assert_eq!(diff_lines("", ""), [DiffLine { kind: DiffKind::Same, text: String::new() }]);
     }
 
     #[test]

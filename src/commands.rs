@@ -203,7 +203,7 @@ fn term(s: &State, t: &str) -> bool {
         "editor.dirty" => crate::editor::active_file(s).is_some_and(|f| s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty())),
         "editor.markdown" => crate::editor::active_file(s).is_some_and(|f| crate::editor::is_markdown(&f.path)),
         "focus.git_file" => s.git.selected.is_some(),
-        "panel.diff" => crate::diff_view::active_key(s).is_some(),
+        "panel.diff" => crate::diff_view::active_key(s).is_some() || crate::editor::changes::active_source(s).is_some(),
         "terminal.open" => crate::terminal::any_open(s),
         "terminal.selected" => crate::terminal::active_id(s).is_some(),
         "terminal.controlled" => crate::terminal::active_id(s).is_some_and(|id| s.terms.items.get(&id).is_some_and(|t| t.controlled)),
@@ -597,8 +597,14 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "git.open_diff" => if let Some(path) = s.git.selected.clone() {
             crate::layout::open(s, crate::layout::Tab::Diff(path, s.git.worktree.clone()));
         },
-        "diff.next_change" => { crate::diff_view::step_change(s, tx, true); }
-        "diff.prev_change" => { crate::diff_view::step_change(s, tx, false); }
+        "diff.next_change" | "diff.prev_change" => {
+            let forward = id == "diff.next_change";
+            if crate::diff_view::active_key(s).is_some() {
+                crate::diff_view::step_change(s, tx, forward);
+            } else if let Some(file_id) = crate::editor::changes::active_source(s) {
+                crate::editor::changes::step(s, &file_id, forward, tx);
+            }
+        }
         "diff.toggle_style" => crate::diff_view::toggle_style(s),
         "project.status.current" | "project.status.passive" | "project.status.inactive" => if let Some(p) = s.project.clone().filter(|_| !s.general) {
             let status = id.rsplit('.').next().unwrap_or("current");
@@ -902,7 +908,7 @@ pub fn dispatch_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // In a focused editor its own commands win over a same-key global command (⌘/ toggles a
     // comment here while outside the editor it still opens the help shortcuts).
     let preferred = (in_file && editor_focused).then(|| all().iter().find(|c| c.context == "editor" && keyed(c))).flatten();
-    let in_diff = crate::diff_view::active_key(s).is_some();
+    let in_diff = crate::diff_view::active_key(s).is_some() || crate::editor::changes::active_source(s).is_some();
     let hit = preferred.or_else(|| all().iter().find(|c| {
         (c.context == "global" || (in_diff && c.context == "diff") || (in_file && c.context == "editor" && (!new_editor(&c.id) || editor_focused))) && keyed(c)
     }));

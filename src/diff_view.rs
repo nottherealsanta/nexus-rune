@@ -202,6 +202,17 @@ pub fn inline_patch(s: &State, key: &str, patch: &str, window_w: f32, t: &Tokens
     body(s, &format!("preview:{key}"), &doc, window_w, t)
 }
 
+/// One change block's old/new lines drawn by the shared diff renderer (the editor gutter peek).
+pub fn change_lines(s: &State, key: &str, lines: &[DiffLine], window_w: f32, t: &Tokens) -> El {
+    let mut numbered: Vec<DiffLine> = lines.to_vec();
+    for line in &mut numbered { if line.change.is_some() { line.change = Some(1); } }
+    let mut doc = DiffDoc { changes: 1, ..Default::default() };
+    doc.files.push(FileDiff { path: String::new(), old_path: None, added: 0, removed: 0, note: None,
+        sections: vec![crate::diff::Section { label: None, note: None, full: true,
+            hunks: vec![crate::diff::Hunk { label: None, lines: numbered }] }] });
+    body(s, key, &doc, window_w, t)
+}
+
 /// One monospace cell's advance in points, from the active text system.
 pub(crate) fn mono_advance() -> f32 {
     if let Some((advance, _, _)) = rune::text::ascii_metrics(MONO) {
