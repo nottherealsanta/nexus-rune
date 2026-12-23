@@ -354,6 +354,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::browser_comment::browser_comment_bar::popup(s, t, (w, h), &mut layer);
     crate::browser_pane::more_popup(s, t, (w, h), &mut layer);
     crate::timeline_menu::view(s, t, (w, h), &mut layer);
+    crate::editor::tabs::menu_view(s, t, (w, h), &mut layer);
     crate::panes::file_menu_view(s, t, (w, h), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     crate::panes::file_dialogs(s, k, t, &mut layer);
@@ -1476,10 +1477,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
                     else { text("·").font(BASE).color(t.muted) };
                 (title, st)
             }
-            Tab::File(f) => {
-                let dirty = s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty());
-                (format!("{}{}", if dirty { "● " } else { "" }, f.path.rsplit('/').next().unwrap_or(&f.path)), glyph(&ic::FILES, 12.0, t.muted))
-            }
+            Tab::File(f) => (f.path.rsplit('/').next().unwrap_or(&f.path).to_owned(), glyph(&ic::FILES, 12.0, t.muted)),
             Tab::Diff(p, _) => (format!("{} (diff)", p.rsplit('/').next().unwrap_or(p)), glyph(&ic::BRANCH, 12.0, t.muted)),
             Tab::Terminal(id) => (m_term_title(s, id), terminal_status(s, id, focused && active, t)),
             Tab::Browser(id) => (crate::browser_pane::title(s, id), glyph(&ic::WEB, 12.0, t.muted)),
@@ -1488,9 +1486,12 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         let key = tab_key(tab);
         let tab_key = format!("{gid}:{key}");
         let hover_key = tab_key.clone();
-        let font = if active { BASE_MED } else { BASE };
+        let preview = g.preview.as_ref() == Some(tab);
+        let base_font = if active { BASE_MED } else { BASE };
+        let font = if preview { base_font.italic() } else { base_font };
         let ink = if active { t.text } else { t.muted };
         let close_shown = s.tab_hover.as_deref() == Some(tab_key.as_str());
+        let dirty = matches!(tab, Tab::File(f) if s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty()));
         let title_view = el().shrink().min_w(0.0).h(24.0).center_y().clip_rounded(0.0)
             .child(text(title.clone()).key("tab-title").font(font).color(ink).truncate().shrink().min_w(0.0));
         let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };
@@ -1512,17 +1513,29 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
             .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
             .border_sides(if split_focus { [2.0, 0.0, 2.0, 0.0] } else if active { [2.0, 0.0, 0.0, 0.0] } else { [0.0; 4] },
                 if split_focus { t.accent } else { t.text })
-            .child(row().shrink().min_w(0.0).h_full().pl(12.0).pr(28.0).gap(8.0).center_y().role("tab").label(title.clone()).focus_selected(active)
-                .child(el().w(14.0).center().child(status))
-                .child(col().grow(1.0).shrink().min_w(0.0).h(24.0).child(title_view.w_full()))
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if rename_on_press { crate::commands::run(s, "session.rename", tx); return; }
-                    crate::layout::activate(s, gid, ti);
-                    if let Some(k) = &focus_terminal { tx.focus(k.clone(), false); }
-                    tx.scroll_into_view_in(reveal_scope.clone(), reveal_key.clone());
-                    tx.instant();
-                })
-                .drag_payload(crate::layout::TabDrag { group: drag_group, tab: drag_tab }))
+            .child({
+                let mut inner = row().shrink().min_w(0.0).h_full().pl(12.0).pr(28.0).gap(8.0).center_y().role("tab").label(title.clone()).focus_selected(active)
+                    .child(el().w(14.0).center().child(status));
+                if dirty {
+                    inner = inner.child(if close_shown { el().w(0.0).h(0.0) } else {
+                        el().key(format!("tab-dirty:{gid}:{ti}")).w(7.0).h(7.0).radius(3.5).fill(t.text)
+                    });
+                }
+                inner
+                    .child(col().grow(1.0).shrink().min_w(0.0).h(24.0).child(title_view.w_full()))
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if tx.press_clicks() >= 2 { crate::layout::pin_tab(s, gid, ti); }
+                        if rename_on_press { crate::commands::run(s, "session.rename", tx); return; }
+                        crate::layout::activate(s, gid, ti);
+                        if let Some(k) = &focus_terminal { tx.focus(k.clone(), false); }
+                        tx.scroll_into_view_in(reveal_scope.clone(), reveal_key.clone());
+                        tx.instant();
+                    })
+                    .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
+                        s.file_tabs.menu = Some(crate::editor::tabs::TabMenu { group: gid, tab: ti, at: (p.x, p.y) });
+                    })
+                    .drag_payload(crate::layout::TabDrag { group: drag_group, tab: drag_tab })
+            })
             .child(if close_shown {
                 el().pin(None, Some(0.0), Some(0.0), Some(0.0)).w(28.0).center().role("button").label(format!("Close {title} tab"))
                     .fill(if active { t.canvas } else { t.hover })
@@ -4441,6 +4454,54 @@ mod tests {
         assert_eq!(tab_a[2], 160.0, "a short title takes the minimum width");
         assert_eq!(tab_b[2], 280.0, "a long title stops at the maximum width");
         assert!(tab_b[0] + tab_b[2] >= close_b[0] + close_b[2] - 1.0, "the close control stays on the tab's right edge");
+    }
+
+    #[test]
+    fn a_dirty_file_tab_shows_its_dot_and_hover_swaps_it_for_the_close_control() {
+        fn keyed(rt: &rune::Runtime<State>, key: &str) -> bool { rt.elements().into_iter().any(|e| e.key.as_deref() == Some(key)) }
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        let file = crate::layout::FileRef { project: "p1".into(), root: "/w".into(), path: "main.rs".into() };
+        state.editor.bufs.insert(file.id(), crate::editor::FileBuf {
+            edit: rune::TextEdit::new("changed"), base: "same".into(), revision: "r1".into(),
+            file: file.clone(), session: None, saving: false, stale: false, error: None,
+        });
+        state.layout.focused_mut().tabs = vec![Tab::File(file), Tab::Diff("one.rs".into(), None)];
+        state.layout.focused_mut().active = Some(0);
+        let mut rt = rune::Runtime::new(state, |s: &State, _: &mut rune::Cx<State>| {
+            tab_strip(s, 1, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new())
+        }, (600.0, 100.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        assert!(keyed(&rt, "tab-dirty:1:0"), "a dirty file tab has its dot");
+        assert!(rt.elements().into_iter().filter_map(|e| e.text).all(|t| !t.starts_with("● ")), "the dot is a separate mark, not title text");
+        assert!(!keyed(&rt, "tab-close:1:0"));
+        let tab = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("f:"))).unwrap();
+        rt.pointer_move(tab.rect[0] + 30.0, tab.rect[1] + 10.0);
+        rt.frame(0.1);
+        assert!(keyed(&rt, "tab-close:1:0"), "hover shows the close ×");
+        assert!(!keyed(&rt, "tab-dirty:1:0"), "the × replaces the dot on hover");
+    }
+
+    #[test]
+    fn a_preview_tab_is_italic_and_the_tab_menu_offers_batch_close() {
+        fn keyed(rt: &rune::Runtime<State>, key: &str) -> bool { rt.elements().into_iter().any(|e| e.key.as_deref() == Some(key)) }
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        let file = crate::layout::FileRef { project: "p1".into(), root: "/w".into(), path: "main.rs".into() };
+        state.layout.focused_mut().tabs = vec![Tab::File(file.clone()), Tab::Diff("one.rs".into(), None)];
+        state.layout.focused_mut().active = Some(0);
+        state.layout.focused_mut().preview = Some(Tab::File(file));
+        state.file_tabs.menu = Some(crate::editor::tabs::TabMenu { group: 1, tab: 0, at: (120.0, 40.0) });
+        let mut rt = rune::Runtime::new(state, |s: &State, _: &mut rune::Cx<State>| {
+            let mut layer = Vec::new();
+            crate::editor::tabs::menu_view(s, &crate::theme::tokens(false), (800.0, 600.0), &mut layer);
+            rune_kit::root(tab_strip(s, 1, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new()), layer)
+        }, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        assert_eq!(rt.state.layout.focused().preview, Some(Tab::File(crate::layout::FileRef { project: "p1".into(), root: "/w".into(), path: "main.rs".into() })));
+        for key in ["tab-menu-close", "tab-menu-close-others", "tab-menu-close-right", "tab-menu-reopen"] {
+            assert!(keyed(&rt, key), "the tab context menu has {key}");
+        }
     }
 
     #[test]

@@ -4418,7 +4418,8 @@ fn a_dirty_editor_shows_the_marker_and_the_find_bar_counts_matches() {
     let r = run_client("edit-find", "1200x800", Some("s1"), Some(&script), "6");
     let t = r.texts();
     assert!(t.contains(&"● modified"), "{t:?}");
-    assert!(t.contains(&"● README.md"), "the tab carries the dirty marker: {t:?}");
+    assert!(r.elements.iter().any(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("tab-dirty:"))), "the tab carries the dirty dot: {t:?}");
+    assert!(t.contains(&"README.md"), "the file tab title: {t:?}");
     assert!(r.keyed("file-find"), "the find bar is open");
     assert!(t.contains(&"1 of 2"), "{t:?}");
 }

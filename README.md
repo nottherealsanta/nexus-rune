@@ -162,7 +162,13 @@ The Files pane opens a file tab for any workspace file. The tab is decided by ex
 The Git pane has VS Code's two sections, "Staged Changes" and "Changes" (unstaged and untracked), each with a
 count and a collapsible nested folder tree. Single-child folder chains are compacted into one row, folders come
 before files, and every row ends with its status letter (`M`, `A`, `D`, `R`, `U`) in the shared theme colours.
-Clicking a file opens its diff tab, including an untracked file's new-file diff from Core.
+Clicking a file opens its diff tab, including an untracked file's new-file diff from Core. Single clicks on Files or
+Git rows open an italic preview tab (replaced by the next single click in that group; pinned by editing, saving or a
+double-click, never replacing a dirty tab). Tab right-click and the palette offer Close others and Close to the right
+with one dirty-file confirmation listing the files; ⌘⇧T reopens closed tabs at their old position (20 deep); ⌃Tab /
+⌃⇧Tab walk the focused group's MRU order; ⌥⌘S saves all dirty files. Settings › Editor › Auto-save offers off
+(default), after delay (1 s after the last edit) and on focus change (tab, group or window blur); conflicts stop
+auto-save for that file until resolved and pathless buffers are never saved. Preview is not persisted: a restart pins it.
 
 ## Notices
 

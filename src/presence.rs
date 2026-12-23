@@ -32,9 +32,11 @@ pub(crate) fn active(s: &mut State) {
     crate::net::send(&s.handle, "POST", "/api/presence", Some(serde_json::json!({"client": kind.name(), "active": true})), |_: &mut State, _, _| {});
 }
 
-pub(crate) fn focus(s: &mut State, focused: bool, _: &mut rune::Tx) {
+pub(crate) fn focus(s: &mut State, focused: bool, tx: &mut rune::Tx) {
     if focused { active(s); }
     crate::wake::focus(s, focused);
+    crate::editor::tabs::on_window_focus(s, focused);
+    let _ = tx;
 }
 
 #[cfg(test)]

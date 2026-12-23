@@ -275,7 +275,8 @@ const IMPLEMENTED: &[&str] = &[
     "git.stage", "git.unstage", "git.open_diff",
     #[cfg(target_os = "macos")]
     "file.open_local",
-    "editor.save", "editor.find", "editor.replace", "editor.goto_line", "editor.preview", "editor.reload", "editor.close",
+    "editor.save", "editor.save_all", "editor.find", "editor.replace", "editor.goto_line", "editor.preview", "editor.reload", "editor.close",
+    "layout.tab_close_others", "layout.tab_close_right", "layout.tab_reopen", "layout.tab_mru_next", "layout.tab_mru_prev",
     "app.open_inspector", "session.open_inspector", "tool.open_inspector", "inspector.toggle_panel", "app.onboarding", "onboarding.back",
     "inspector.view_timing", "inspector.view_conversation", "inspector.view_steps", "inspector.view_requests",
     "inspector.view_raw", "inspector.view_questions", "inspector.refresh", "inspector.live_toggle",
@@ -386,6 +387,14 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             }
         }
         "editor.save" => if let Some(f) = crate::editor::active_file(s) { crate::editor::save(s, &f.id()) },
+        "editor.save_all" => crate::editor::tabs::save_all(s),
+        "layout.tab_close_others" => { let g = s.layout.focus_id(); if let Some(t) = s.layout.focused().active { crate::editor::tabs::close_others(s, g, t); } }
+        "layout.tab_close_right" => { let g = s.layout.focus_id(); if let Some(t) = s.layout.focused().active { crate::editor::tabs::close_right(s, g, t); } }
+        "layout.tab_reopen" => crate::editor::tabs::reopen_closed(s),
+        "layout.tab_mru_next" | "layout.tab_mru_prev" => {
+            crate::editor::tabs::mru_switch(s, id == "layout.tab_mru_next");
+            tx.instant();
+        }
         "editor.find" => crate::editor::open_find(s, tx),
         "editor.replace" => crate::editor::open_replace(s, tx),
         "editor.goto_line" => crate::editor::navigation::open(s, tx),
@@ -1035,7 +1044,8 @@ fn palette_score(query: &str, text: &str) -> Option<i32> {
 /// Esc-chain actions, dialog keys and the palette's own opener, as the TUI.
 fn palette_catalogue(q: &str) -> Vec<(&'static Cmd, i32, usize)> {
     all().iter().enumerate().filter_map(|(i, c)| {
-        let desktop_editor = matches!(c.id.as_str(), "file.open_local" | "editor.goto_line" | "editor.replace") && implemented(&c.id);
+        let desktop_editor = matches!(c.id.as_str(), "file.open_local" | "editor.goto_line" | "editor.replace"
+            | "editor.save_all" | "layout.tab_close_others" | "layout.tab_close_right" | "layout.tab_reopen" | "layout.tab_mru_next" | "layout.tab_mru_prev") && implemented(&c.id);
         if (c.clients == "nsh" && !desktop_editor) || c.context == "escape_chain" || c.context == "dialog" || c.id == "palette.open" {
             return None;
         }
@@ -1135,7 +1145,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 // -------------------------------------------------------------------------------- rename / confirm
 
 #[derive(Clone)]
-pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String }, ResumePrompt(String, String), Unarchive(String), ForkMessage { session: String, message_id: String, key: String }, DiscardManagerEdit, DeleteKernel(String) }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), DiscardBatch(Vec<(u32, crate::layout::Tab)>), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String }, ResumePrompt(String, String), Unarchive(String), ForkMessage { session: String, message_id: String, key: String }, DiscardManagerEdit, DeleteKernel(String) }
 
 impl ConfirmRun {
     fn is_resume(&self) -> bool { matches!(self, Self::ResumePrompt(..) | Self::Unarchive(_)) }
@@ -1382,6 +1392,7 @@ fn commit_confirm(s: &mut State, tx: &mut Tx) {
         ConfirmRun::Git(job) => crate::git_actions::run_confirm(s, job, Some(token)),
         ConfirmRun::GitConfirm(action, value) => crate::git_actions::confirm_action_confirm(s, &action, value, Some(token)),
         ConfirmRun::DiscardFile(path) => { crate::layout::close_file(s, &path); s.confirm = None; }
+        ConfirmRun::DiscardBatch(targets) => { crate::editor::tabs::close_targets(s, &targets); s.confirm = None; }
         ConfirmRun::AttachTerminal(payload) => { crate::compose::append_draft(s, &payload); s.confirm = None; }
         ConfirmRun::PasteTerminal(id, text) => { s.confirm = None; crate::terminal::confirm_paste(s, &id, &text); }
         ConfirmRun::FileDelete { project, session, path } => crate::panes::delete_file(s, project, session, path, Some(token)),
@@ -1453,7 +1464,7 @@ mod tests {
     #[test]
     fn palette_builds_the_same_catalogue_and_group_order_as_the_tui() {
         let catalogue = palette_catalogue("");
-        let editor_commands = 2 + usize::from(cfg!(target_os = "macos"));
+        let editor_commands = 8 + usize::from(cfg!(target_os = "macos"));
         assert_eq!(catalogue.len(), 250 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));
