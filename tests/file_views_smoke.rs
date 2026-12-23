@@ -26,6 +26,7 @@ const GIT: &str = r#"{"worktree":"/tmp/nexus-rune-file-views","branch":"main","c
     {"path":"src/ui/button.tsx","status":"M ","staged":true,"unstaged":false,"added":4,"removed":2},
     {"path":"src/ui/tree.rs","status":"A ","staged":true,"unstaged":false,"added":80,"removed":0},
     {"path":"src/main.rs","status":" M","staged":false,"unstaged":true,"added":3,"removed":1},
+    {"path":"edit.txt","status":" M","staged":false,"unstaged":true,"added":1,"removed":1},
     {"path":"src/core/engine.rs","status":"??","staged":false,"unstaged":true,"added":0,"removed":0},
     {"path":"README.md","status":" D","staged":false,"unstaged":true,"added":0,"removed":9},
     {"path":"docs/guide/intro.md","status":" M","staged":false,"unstaged":true,"added":1,"removed":1},
@@ -63,6 +64,7 @@ fn body(path: &str, raw: &str, log: &Log) -> Response {
         "/api/project/p1/worktrees" => json(&format!(r#"{{"worktrees":[{{"path":"{PROJECT}","branch":"main","main":true}}]}}"#)),
         "/api/project/p1/files" => json(FILES),
         "/api/project/p1/git" => json(GIT),
+        "/api/project/p1/git/diff" if query.contains("edit.txt") => json(r#"{"staged":"","unstaged":"--- a/edit.txt\n+++ b/edit.txt\n@@ -1,3 +1,3 @@\n one\n-old\n+new\n three\n"}"#),
         "/api/project/p1/git/diff" => json(r#"{"staged":"","unstaged":"--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new"}"#),
         "/api/project/p1/files/search" => {
             let q = query.split('&').find_map(|p| p.strip_prefix("q=")).unwrap_or("");
@@ -422,4 +424,45 @@ fn the_palette_runs_compare_with_head_for_the_active_file() {
     assert!(reqs.iter().any(|r| r.starts_with("/api/project/p1/git/file?path=edit.txt&ref=HEAD&worktree=")), "{reqs:?}");
     let t = texts(&els);
     assert!(t.iter().any(|s| s.contains("edit.txt @ HEAD ↔ edit.txt")), "the compare tab opens from the palette: {t:?}");
+}
+
+#[test]
+fn editing_a_git_diff_pins_it_when_another_git_row_is_clicked_and_keeps_the_edit() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"Git"},{"t":2.0,"type":"tap","key":"Changes-edit.txt"},
+        {"t":4.0,"type":"tap","key":"diff-edit-button-1"},{"t":4.6,"type":"type","text":"X"},
+        {"t":5.6,"type":"tap","key":"Changes-src/main.rs"},{"t":7.2,"type":"tap","key":"Changes-edit.txt"}]"#;
+    let (els, reqs) = run("git-diff-pin", script, "8.4");
+    let t = texts(&els);
+    assert!(reqs.iter().any(|r| r.starts_with("/api/project/p1/git/diff?path=edit.txt")), "{reqs:?}");
+    assert!(t.iter().any(|s| s.contains("edit.txt (diff)")), "the edited diff tab stays open: {t:?}");
+    assert!(t.iter().any(|s| s.contains("newX")), "the diff edit survives clicking another Git row and returning: {t:?}");
+    assert!(has(&els, "diff-buffer-status") && t.contains(&"● modified"), "the shared buffer is still dirty: {t:?}");
+    assert!(els.iter().any(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("tab-dirty:"))), "the diff tab shows its dirty dot");
+}
+
+#[test]
+fn closing_a_dirty_diff_tab_asks_first_and_cancel_keeps_while_discard_drops_the_edit() {
+    let edit = r#"{"t":1.2,"type":"tap","key":"Git"},{"t":2.0,"type":"tap","key":"Changes-edit.txt"},
+        {"t":4.0,"type":"tap","key":"diff-edit-button-1"},{"t":4.6,"type":"type","text":"X"}"#;
+    let open = format!(r#"{edit},{{"t":5.6,"type":"key","name":"p","cmd":true}},{{"t":6.2,"type":"type","text":"Close tab"}},{{"t":6.8,"type":"key","name":"Enter"}}"#);
+    let (before, _) = run("diff-close-before", &format!(r#"[{edit}]"#), "5.2");
+    assert!(texts(&before).iter().any(|s| s.contains("newX")), "the edit exists before closing: {:?}", texts(&before));
+    let (els, _) = run("diff-close-ask", &format!(r#"[{open}]"#), "7.8");
+    let t = texts(&els);
+    assert!(t.contains(&"Unsaved changes"), "closing a dirty diff opens the confirm dialog: {t:?}");
+    assert!(t.iter().any(|s| s.contains("edit.txt") && s.contains("not saved")), "the dialog names the file: {t:?}");
+    assert!(t.contains(&"cancel") || t.contains(&"Cancel"), "{t:?}");
+    // Cancel keeps the dirty tab and its edit.
+    let (els, reqs) = run("diff-close-cancel", &format!(r#"[{open},{{"t":8.4,"type":"tap","key":"cancel"}}]"#), "9.4");
+    let t = texts(&els);
+    assert!(t.iter().any(|s| s.contains("newX")), "cancel keeps the diff edit: {t:?}");
+    assert!(t.iter().any(|s| s.contains("edit.txt (diff)")), "cancel keeps the diff tab: {t:?}");
+    assert!(t.contains(&"● modified"), "{t:?}");
+    assert!(!reqs.iter().any(|r| r.starts_with("BODY /api/project/p1/file?path=edit.txt")), "nothing is saved or discarded: {reqs:?}");
+    // Discard closes the tab and drops the unsaved text without a save.
+    let (els, reqs) = run("diff-close-discard", &format!(r#"[{open},{{"t":8.4,"type":"tap","key":"ok"}}]"#), "9.4");
+    let t = texts(&els);
+    assert!(!t.iter().any(|s| s.contains("edit.txt (diff)")), "discard closes the diff tab: {t:?}");
+    assert!(!t.iter().any(|s| s.contains("newX")), "discard drops the unsaved edit: {t:?}");
+    assert!(!reqs.iter().any(|r| r.starts_with("BODY /api/project/p1/file?path=edit.txt")), "discard does not save: {reqs:?}");
 }

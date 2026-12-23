@@ -88,8 +88,19 @@ pub struct TabState {
 /// File and diff tabs take part in preview; sessions, terminals, browsers and drafts are unaffected.
 pub fn preview_eligible(tab: &Tab) -> bool { matches!(tab, Tab::File(_) | Tab::Diff(..)) }
 
+/// The working-copy buffer a tab shows on its right side: a file tab's own buffer, a Git diff's
+/// working copy (even while staged or loading), or a compare tab's right file.
+pub fn buffer_of(s: &State, tab: &Tab) -> Option<String> {
+    match tab {
+        Tab::File(f) => Some(f.id()),
+        Tab::Diff(path, worktree) => Some(crate::diff_edit::git_file(s, path, worktree.as_deref())?.id()),
+        Tab::DiffDoc(id) => s.compare.tabs.get(id).map(|t| t.file.id()),
+        _ => None,
+    }
+}
+
 pub fn slot_dirty(s: &State, tab: &Tab) -> bool {
-    matches!(tab, Tab::File(f) if s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty()))
+    buffer_of(s, tab).and_then(|id| s.editor.bufs.get(&id)).is_some_and(|b| b.dirty())
 }
 
 /// The group's MRU order with every open tab present once and the active tab first.
@@ -209,10 +220,13 @@ pub fn pin_tab(s: &mut State, group: u32, tab: usize) {
     }
 }
 
-/// Pin a file's preview tab in every group (editing or saving it).
+/// Pin every preview tab showing this buffer (editing or saving it), file, diff or compare.
 pub fn pin_file(s: &mut State, id: &str) {
-    for g in &mut s.layout.groups {
-        if g.preview.as_ref().is_some_and(|t| matches!(t, Tab::File(f) if f.id() == id)) { g.preview = None; }
+    let pins: Vec<u32> = s.layout.groups.iter()
+        .filter(|g| g.preview.as_ref().is_some_and(|t| buffer_of(s, t).as_deref() == Some(id)))
+        .map(|g| g.id).collect();
+    for gid in pins {
+        if let Some(g) = s.layout.groups.iter_mut().find(|g| g.id == gid) { g.preview = None; }
     }
 }
 
@@ -266,20 +280,20 @@ fn batch_targets(s: &State, group: u32, tab: usize, kind: BatchClose) -> Vec<(u3
     }).collect()
 }
 
-/// Dirty files in a batch whose only tab is in the batch (a file still shown elsewhere keeps its
-/// buffer and needs no prompt). Returns their buffer ids and paths.
+/// Dirty buffers shown by a batch whose last tab is in the batch (a buffer still shown elsewhere
+/// keeps its text and needs no prompt). Returns their buffer ids and paths.
 fn dirty_in_batch(s: &State, targets: &[(u32, Tab)]) -> Vec<(String, String)> {
     let closing: HashSet<(u32, Tab)> = targets.iter().cloned().collect();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for (_, tab) in targets {
-        let Tab::File(f) = tab else { continue };
-        let id = f.id();
+        let Some(id) = buffer_of(s, tab) else { continue };
         if !seen.insert(id.clone()) { continue; }
-        if !s.editor.bufs.get(&id).is_some_and(|b| b.dirty()) { continue; }
+        let Some(buf) = s.editor.bufs.get(&id).filter(|b| b.dirty()) else { continue };
         // A copy of the tab in any group that is not closing keeps the buffer alive.
-        let also_open = s.layout.groups.iter().any(|g| g.tabs.iter().any(|t| *t == Tab::File(f.clone()) && !closing.contains(&(g.id, t.clone()))));
-        if !also_open { out.push((id, f.path.clone())); }
+        let also_open = s.layout.groups.iter().any(|g| g.tabs.iter().any(|t|
+            buffer_of(s, t).as_deref() == Some(id.as_str()) && !closing.contains(&(g.id, t.clone()))));
+        if !also_open { out.push((id, buf.file.path.clone())); }
     }
     out
 }
@@ -304,6 +318,7 @@ pub fn batch_close(s: &mut State, group: u32, tab: usize, kind: BatchClose) {
 
 /// Close confirmed batch tabs (called after the user agreed to discard their unsaved text).
 pub fn close_targets(s: &mut State, targets: &[(u32, Tab)]) -> bool {
+    let candidates: HashSet<String> = targets.iter().filter_map(|(_, t)| buffer_of(s, t)).collect();
     let mut any = false;
     for (gid, tab) in targets {
         while let Some(ti) = s.layout.group(*gid).and_then(|g| g.tabs.iter().position(|t| t == tab)) {
@@ -311,7 +326,16 @@ pub fn close_targets(s: &mut State, targets: &[(u32, Tab)]) -> bool {
             any = true;
         }
     }
-    if any { crate::layout::follow(s); }
+    if any {
+        for id in candidates {
+            let still_shown = s.layout.groups.iter().any(|g| g.tabs.iter().any(|t| buffer_of(s, t).as_deref() == Some(id.as_str())));
+            if !still_shown {
+                s.editor.bufs.remove(&id);
+                s.toggled.remove(&format!("source:{id}"));
+            }
+        }
+        crate::layout::follow(s);
+    }
     any
 }
 
@@ -480,6 +504,127 @@ mod tests {
         s.layout.groups[0].tabs = tabs;
         s.layout.groups[0].active = Some(0);
         s.layout.groups[0].preview = None;
+    }
+
+    fn diff_tab(_s: &State, path: &str) -> Tab {
+        Tab::Diff(path.into(), Some("/w".into()))
+    }
+
+    fn compare_tab(s: &mut State, path: &str) -> Tab {
+        let f = file(path);
+        let id = format!("compare:{}", path);
+        s.compare.tabs.insert(id.clone(), crate::compare::CompareTab {
+            file: f.clone(), left_label: "old".into(), right_label: path.into(), title: format!("old ↔ {path}"),
+            left_text: Some("same\n".into()), left_pending: false, right_pending: false, note: None,
+        });
+        s.diff.docs.insert(id.clone(), crate::diff::doc_from_texts(path, path, "same\n", "changed\n", None));
+        Tab::DiffDoc(id)
+    }
+
+    fn diff_state(path: &str, dirty: bool) -> State {
+        let mut s = state();
+        s.project = Some("p1".into());
+        insert_buf(&mut s, path, dirty, false, None);
+        s
+    }
+
+    #[test]
+    fn dirty_diff_and_compare_tabs_use_the_shared_buffer_and_autosave_save_all_include_it() {
+        let mut s = diff_state("a.rs", true);
+        let diff = diff_tab(&s, "a.rs");
+        group_with(&mut s, vec![diff.clone()]);
+        s.layout.groups[0].preview = Some(diff.clone());
+        let id = file("a.rs").id();
+        assert_eq!(buffer_of(&s, &diff).as_deref(), Some(id.as_str()));
+        assert!(slot_dirty(&s, &diff), "a dirty working buffer makes its Git diff tab dirty");
+        let mut tx = Tx::default();
+        // A dirty preview is pinned by poll; the buffer is the same one the Source tab uses.
+        assert!(poll(&mut s, 0.0, &mut tx));
+        assert_eq!(s.layout.focused().preview, None, "editing pins the diff preview");
+        // Save all includes a dirty buffer shown only by a diff tab.
+        save_all(&mut s);
+        assert!(s.editor.bufs.get(&id).unwrap().saving, "Save all saves the diff buffer");
+        // Auto-save on focus change includes it as well.
+        let mut s = diff_state("a.rs", true);
+        let diff = diff_tab(&s, "a.rs");
+        group_with(&mut s, vec![diff]);
+        s.file_tabs.auto_save = AutoSave::OnFocusChange;
+        on_window_focus(&mut s, false);
+        assert!(s.editor.bufs.get(&file("a.rs").id()).unwrap().saving, "focus-change auto-save saves the diff buffer");
+        // Auto-save after delay saves it once the edit settles.
+        let mut s = diff_state("a.rs", true);
+        let diff = diff_tab(&s, "a.rs");
+        group_with(&mut s, vec![diff]);
+        s.file_tabs.auto_save = AutoSave::AfterDelay;
+        poll(&mut s, 0.0, &mut tx);
+        s.editor.bufs.get_mut(&file("a.rs").id()).unwrap().edit = TextEdit::new("changed again");
+        poll(&mut s, 0.2, &mut tx);
+        poll(&mut s, 0.25, &mut tx);
+        assert!(!s.editor.bufs.get(&file("a.rs").id()).unwrap().saving, "still inside the delay");
+        poll(&mut s, 1.3, &mut tx);
+        assert!(s.editor.bufs.get(&file("a.rs").id()).unwrap().saving, "delay auto-save fires");
+
+        // Compare tabs point at the same right-side buffer.
+        let mut s = diff_state("a.rs", true);
+        let cmp = compare_tab(&mut s, "a.rs");
+        assert_eq!(buffer_of(&s, &cmp).as_deref(), Some(file("a.rs").id().as_str()));
+        assert!(slot_dirty(&s, &cmp));
+    }
+
+    #[test]
+    fn a_dirty_diff_preview_is_pinned_and_never_replaced_by_the_next_git_row() {
+        let mut s = diff_state("a.rs", true);
+        let first = diff_tab(&s, "a.rs");
+        let second = diff_tab(&s, "b.rs");
+        crate::layout::open_preview(&mut s, first.clone());
+        assert_eq!(s.layout.focused().preview, Some(first.clone()));
+        crate::layout::open_preview(&mut s, second.clone());
+        assert_eq!(s.layout.focused().tabs, vec![first.clone(), second.clone()], "the dirty diff stays open");
+        assert_eq!(s.layout.focused().preview, Some(second), "the new Git row opens beside it");
+        assert_eq!(s.editor.bufs.get(&file("a.rs").id()).unwrap().edit.text, "changed", "the edit is still in the shared buffer");
+    }
+
+    #[test]
+    fn batch_close_guards_a_dirty_diff_whose_last_tab_is_closing_and_keeps_shared_buffers() {
+        let mut s = diff_state("a.rs", true);
+        insert_buf(&mut s, "b.rs", true, false, None);
+        let a = diff_tab(&s, "a.rs");
+        let b = diff_tab(&s, "b.rs");
+        group_with(&mut s, vec![a.clone(), b.clone()]);
+        close_right(&mut s, 1, 0);
+        let confirm = s.confirm.as_ref().expect("dirty diff batch asks once");
+        assert!(confirm.body.contains("b.rs") && !confirm.body.contains("a.rs"), "{}", confirm.body);
+        let crate::commands::ConfirmRun::DiscardBatch(targets) = confirm.run.clone() else { unreachable!() };
+        close_targets(&mut s, &targets);
+        assert_eq!(s.layout.focused().tabs, vec![a]);
+        assert!(s.editor.bufs.contains_key(&file("a.rs").id()));
+        assert!(!s.editor.bufs.contains_key(&file("b.rs").id()), "discarded diff buffer is dropped");
+        // Still shown in another group: no prompt and the buffer stays.
+        let mut s = diff_state("a.rs", true);
+        let d = diff_tab(&s, "a.rs");
+        group_with(&mut s, vec![Tab::Session("s1".into()), d.clone()]);
+        s.layout.split_group(false);
+        s.layout.focused_mut().tabs = vec![d.clone()];
+        let first = s.layout.groups[0].id;
+        close_right(&mut s, first, 0);
+        assert!(s.confirm.is_none(), "another tab still shows the buffer");
+        assert!(s.editor.bufs.contains_key(&file("a.rs").id()));
+    }
+
+    #[test]
+    fn forget_unused_keeps_dirty_diff_buffers_and_reopen_restores_their_tab() {
+        let mut s = diff_state("a.rs", true);
+        let d = diff_tab(&s, "a.rs");
+        group_with(&mut s, vec![d.clone()]);
+        let id = file("a.rs").id();
+        crate::layout::close_tab_no_follow(&mut s, 1, 0);
+        crate::editor::forget_unused(&mut s);
+        assert!(s.editor.bufs.contains_key(&id), "a dirty buffer without a tab is kept as a safety net");
+        assert!(s.file_tabs.closed.iter().any(|c| c.tab == d));
+        reopen_closed(&mut s);
+        assert_eq!(s.layout.focused().tabs, vec![d.clone()]);
+        assert_eq!(s.editor.bufs[&id].edit.text, "changed", "reopening finds the dirty text");
+        assert!(slot_dirty(&s, &d));
     }
 
     #[test]

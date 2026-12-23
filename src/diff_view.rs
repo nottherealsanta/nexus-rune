@@ -430,21 +430,26 @@ impl<'a> Renderer<'a> {
                     key: self.key.to_owned(), target: target.clone(), start, count,
                 });
                 if action.as_ref().is_some_and(|a| crate::diff_edit::editing_block(self.s, self.key, a.start)) {
-                    let editor = self.k.and_then(|k| crate::diff_edit::editor_el(self.s, k, self.t, self.key, self.side_avail + 44.0));
+                    let current = change.is_some_and(|c| Some(c - 1) == self.cur);
+                    let editor = self.k.and_then(|k| crate::diff_edit::editor_el(self.s, k, self.t, self.key, self.side_avail, 4.0));
                     if let Some(ed) = editor {
                         let mut left_col = col().grow(1.0).shrink().min_w(0.0).items_start();
                         for line_ix in &dels {
                             let l = &lines[*line_ix];
                             left_col = left_col.child(cell(fmt_no(l.old_no), l, tint_for(l.kind, self.surface, self.t), self.t.error,
-                                word_color(LineKind::Del, self.t), self.side_avail, self.t, format!("diff-left-{fi}-{si}-{hi}-{line_ix}"), false));
+                                word_color(LineKind::Del, self.t), self.side_avail, self.t, format!("diff-left-{fi}-{si}-{hi}-{line_ix}"), current));
                         }
                         for _ in dels.len()..len {
-                            left_col = left_col.child(empty_cell(self.t, false));
+                            left_col = left_col.child(empty_cell(self.t, current));
+                        }
+                        let mut right = row().grow(1.0).shrink().min_w(0.0).min_h(20.0).self_stretch().fill(self.t.add_bg).items_start();
+                        if current {
+                            right = right.child(el().key(format!("diff-edit-accent-{fi}-{si}-{hi}-{change:?}")).w(3.0).self_stretch().fill(self.t.accent));
                         }
                         out.push_child(row().key(format!("diff-edit-block-{fi}-{si}-{hi}-{change:?}")).w_full().min_h(20.0).items_start()
                             .child(left_col)
                             .child(el().w(1.0).self_stretch().fill(self.t.border_strong))
-                            .child(col().grow(1.0).shrink().min_w(0.0).child(ed)));
+                            .child(right.child(ed.grow(1.0).shrink().min_w(0.0))));
                         self.shown += len;
                         self.rendered_edit = true;
                         i = cursor;
@@ -504,14 +509,16 @@ impl<'a> Renderer<'a> {
                             .child(body_line));
                         self.shown += 1;
                     }
-                    let editor = self.k.and_then(|k| crate::diff_edit::editor_el(self.s, k, self.t, self.key, self.unified_avail));
+                    let current = change.is_some_and(|c| Some(c - 1) == self.cur);
+                    let editor = self.k.and_then(|k| crate::diff_edit::editor_el(self.s, k, self.t, self.key, self.unified_avail, 22.0));
                     if let Some(ed) = editor {
                         if self.budget() {
-                            let new_no = lines[i..cursor].iter().find_map(|l| l.new_no);
-                            out.push_child(row().key(format!("diff-edit-row-{fi}-{si}-{hi}-{change:?}")).w_full().min_h(20.0).items_start()
+                            let mut edit_row = row().key(format!("diff-edit-row-{fi}-{si}-{hi}-{change:?}")).w_full().min_h(20.0).fill(self.t.add_bg).items_start();
+                            if current {
+                                edit_row = edit_row.child(el().key(format!("diff-edit-accent-row-{fi}-{si}-{hi}-{change:?}")).w(3.0).self_stretch().fill(self.t.accent));
+                            }
+                            out.push_child(edit_row
                                 .child(text("").font(MONO).w(44.0))
-                                .child(text(fmt_no(new_no)).font(MONO).color(self.t.muted).w(44.0).pr(8.0).align(rune::Align::End))
-                                .child(text("+").font(MONO).color(self.t.success).w(18.0).center())
                                 .child(ed.grow(1.0).shrink().min_w(0.0)));
                             self.shown += 1;
                             self.rendered_edit = true;
@@ -754,7 +761,7 @@ fn body(s: &State, key: &str, doc: &DiffDoc, window_w: f32, t: &Tokens, k: Optio
             .child(text(format!("Diff capped: showing {} of {total} visible rows after collapsing; {hidden} rows hidden (large diff limit).", r.shown)).font(META).color(t.warning)));
     }
     if r.edit.is_some() && !r.rendered_edit {
-        let editor = r.k.and_then(|k| crate::diff_edit::editor_el(s, k, t, key, (window_w - 60.0).max(80.0)));
+        let editor = r.k.and_then(|k| crate::diff_edit::editor_el(s, k, t, key, (window_w - 114.0).max(40.0), 4.0));
         if let Some(ed) = editor {
             c = c.child(row().key("diff-edit-orphan").w_full().min_h(20.0).px(12.0).items_start()
                 .child(text("Edit").font(META).color(t.secondary).w(36.0).key("diff-edit-orphan-label"))

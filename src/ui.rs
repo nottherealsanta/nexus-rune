@@ -1482,7 +1482,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         let font = if preview { base_font.italic() } else { base_font };
         let ink = if active { t.text } else { t.muted };
         let close_shown = s.tab_hover.as_deref() == Some(tab_key.as_str());
-        let dirty = matches!(tab, Tab::File(f) if s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty()));
+        let dirty = crate::editor::tabs::slot_dirty(s, tab);
         let title_view = el().shrink().min_w(0.0).h(24.0).center_y().clip_rounded(0.0)
             .child(text(title.clone()).key("tab-title").font(font).color(ink).truncate().shrink().min_w(0.0));
         let focus_terminal = match tab { Tab::Terminal(id) => Some(crate::terminal::key_of(id)), _ => None };

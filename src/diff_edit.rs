@@ -13,7 +13,9 @@ use crate::app::State;
 use crate::diff::{DiffDoc, DiffLine, LineKind};
 use crate::layout::FileRef;
 use crate::theme::Tokens;
-use crate::ui::MONO;
+
+const EDIT_STYLE: rune::TextStyle = rune::TextStyle::new(12.0, 400.0).lh(20.0).mono();
+const GUTTER_W: f32 = 46.0;
 
 /// Files above this many lines debounce the diff recompute while typing.
 pub const DEBOUNCE_LINES: usize = 2000;
@@ -72,9 +74,7 @@ pub fn editable_for(s: &State, key: &str) -> Option<EditableTarget> {
         let doc = s.docs.diffs.get(dkey)?.as_ref().ok()?;
         let (fi, si) = unstaged_full_section(doc)?;
         let (wt, path) = dkey.split_once('\0')?;
-        let project = s.project.clone()?;
-        let root = if wt.is_empty() { s.model.projects.get(&project).map(|p| p.path.clone()).unwrap_or_default() } else { wt.to_owned() };
-        let file = FileRef { project, root, path: path.to_owned() };
+        let file = git_file(s, path, (!wt.is_empty()).then_some(wt))?;
         return Some(EditableTarget { buffer_id: file.id(), file, kind: EditKind::Git { dkey: dkey.to_owned(), fi, si } });
     }
     if let Some(id) = key.strip_prefix("doc:") {
@@ -85,6 +85,14 @@ pub fn editable_for(s: &State, key: &str) -> Option<EditableTarget> {
         return Some(EditableTarget { buffer_id: tab.file.id(), file: tab.file.clone(), kind: EditKind::Compare { id: id.to_owned() } });
     }
     None
+}
+
+/// The working-copy file behind a Git diff tab, independent of whether its document is loaded or
+/// its right side is currently editable (a staged or failed load still belongs to the same file).
+pub fn git_file(s: &State, path: &str, worktree: Option<&str>) -> Option<FileRef> {
+    let project = s.project.clone()?;
+    let root = worktree.map(str::to_owned).unwrap_or_else(|| s.model.projects.get(&project).map(|p| p.path.clone()).unwrap_or_default());
+    Some(FileRef { project, root, path: path.to_owned() })
 }
 
 /// The full section labelled "Unstaged" in a Git diff, when it exists (staged, tool and
@@ -190,6 +198,10 @@ pub fn commit_block(s: &mut State, key: &str) {
     let full = buf.edit.text.clone();
     let Some((new_full, new_count)) = replace_line_range(&full, start, count, &block) else { return };
     if new_full != full { buf.edit.amend_text(new_full.clone()); }
+    if new_full != full {
+        crate::editor::tabs::pin_file(s, &buffer_id);
+        crate::editor::changes::edited(s, &buffer_id, crate::fmt::now(), None);
+    }
     let baseline = block_text_of(&new_full, start, new_count);
     if let Some(e) = s.diff_edit.edits.get_mut(key) { e.count = new_count; e.baseline = baseline; }
     refresh_after_edit(s, &buffer_id);
@@ -215,6 +227,7 @@ pub fn key(s: &mut State, diff_key: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let redo = chord("cmd+shift+z");
         let Some(buf) = s.editor.bufs.get_mut(&buffer_id) else { return false };
         if redo { buf.edit.redo(); } else { buf.edit.undo(); }
+        crate::editor::changes::edited(s, &buffer_id, crate::fmt::now(), None);
         refresh_after_edit(s, &buffer_id);
         resync_edit(s, diff_key);
         tx.instant();
@@ -314,11 +327,13 @@ pub fn range_in_lines(lines: &[DiffLine], change: usize) -> Option<(usize, usize
     None
 }
 
-/// One monospace block editor element over the active edit, sized to its wrapped text.
-pub fn editor_el(s: &State, k: &Kit, t: &Tokens, key: &str, width: f32) -> Option<El> {
+/// One monospace block editor element over the active edit, sized to its wrapped text. `text_width`
+/// is the same text column as the surrounding right-side diff rows; `pad_x` positions the code
+/// beside the editor's own line-number gutter so the column and text start line up with them.
+pub fn editor_el(s: &State, k: &Kit, t: &Tokens, key: &str, text_width: f32, pad_x: f32) -> Option<El> {
     let edit = s.diff_edit.edits.get(key)?;
-    let style = MONO;
-    let width = width.max(80.0);
+    let style = EDIT_STYLE;
+    let width = text_width.max(40.0);
     let snap = CodeLayoutSnapshot::build(&edit.edit.text, &[], CodeLayoutOptions {
         style,
         first_line: edit.start_line + 1,
@@ -334,8 +349,9 @@ pub fn editor_el(s: &State, k: &Kit, t: &Tokens, key: &str, width: f32) -> Optio
     let k3 = key.to_owned();
     let ed = CodeEditor::new(&edit.edit).language_opt(None).style(style).wrap(true).wrap_anywhere(true)
         .wrap_width(Some(width))
-        .line_numbers(false).plain().internal_scroll(false).height(height)
-        .padding(0.0, 0.0).highlight_active_line(true)
+        .line_numbers(true).first_line(edit.start_line + 1).gutter_width(GUTTER_W)
+        .plain().internal_scroll(false).height(height)
+        .padding(pad_x, 0.0).highlight_active_line(true)
         .label(format!("Editing diff block in {} line {}", edit.start_line + 1, edit.count))
         .on_edit(move |s: &mut State| &mut s.diff_edit.edits.get_mut(&k1).expect("diff edit").edit)
         .on_change(move |s: &mut State, _| commit_block(s, &k2))
@@ -485,19 +501,15 @@ fn refresh_git_docs(s: &mut State, buffer_id: &str) {
     }
 }
 
-/// Keep working buffers alive while a compare or Git diff tab still edits them.
+/// Keep working buffers alive while a file, compare or Git diff tab shows them, plus every dirty
+/// buffer as a safety net: forget_unused never drops unsaved text without an explicit discard.
 pub fn retain_buffers(s: &State, mut open: std::collections::HashSet<String>) -> std::collections::HashSet<String> {
     for g in &s.layout.groups {
         for t in &g.tabs {
-            if let crate::layout::Tab::DiffDoc(id) = t {
-                if let Some(tab) = s.compare.tabs.get(id) { open.insert(tab.file.id()); }
-            }
-            if let crate::layout::Tab::Diff(path, worktree) = t {
-                let key = crate::diff_view::git_key(path, worktree.as_deref());
-                if let Some(target) = editable_for(s, &key) { open.insert(target.buffer_id); }
-            }
+            if let Some(id) = crate::editor::tabs::buffer_of(s, t) { open.insert(id); }
         }
     }
+    for (id, buf) in &s.editor.bufs { if buf.dirty() { open.insert(id.clone()); } }
     open
 }
 
@@ -583,6 +595,37 @@ mod tests {
         assert_eq!(doc.files[0].sections[0].label.as_deref(), Some("Unstaged"));
         assert!(doc.files[0].sections[0].hunks[0].lines.iter().any(|l| l.kind == LineKind::Add && l.text == "new"));
         let _ = file;
+    }
+
+    #[test]
+    fn staging_or_failing_to_load_the_git_diff_keeps_the_dirty_working_buffer_and_text() {
+        let (mut s, id, _) = buf_state("a\nbase\nc\n", "a\nold\nc\n");
+        s.project = Some("p1".into());
+        let dkey = crate::layout::diff_key("a.rs", Some("/w"));
+        let mut doc = crate::diff::doc_from_texts("a.rs", "a.rs", "a\nbase\nc\n", "a\nold\nc\n", Some("Unstaged"));
+        doc.files[0].sections[0].label = Some("Unstaged".into());
+        s.docs.diffs.insert(dkey.clone(), Ok(doc));
+        let key = crate::diff_view::git_key("a.rs", Some("/w"));
+        s.layout.groups[0].tabs = vec![crate::layout::Tab::Diff("a.rs".into(), Some("/w".into()))];
+        let target = editable_for(&s, &key).expect("unstaged full section is editable");
+        begin_edit(&mut s, &key, &target, 1, 1);
+        set_block(&mut s, &key, "new");
+        commit_block(&mut s, &key);
+        assert_eq!(s.editor.bufs[&id].edit.text, "a\nnew\nc\n");
+
+        // Staging makes the right side read-only, but the dirty working buffer is still open.
+        let mut staged = crate::diff::doc_from_texts("a.rs", "a.rs", "a\nbase\nc\n", "a\nnew\nc\n", Some("Staged"));
+        staged.files[0].sections[0].label = Some("Staged".into());
+        s.docs.diffs.insert(dkey.clone(), Ok(staged));
+        assert!(editable_for(&s, &key).is_none(), "staged sections are read-only");
+        crate::editor::forget_unused(&mut s);
+        assert_eq!(s.editor.bufs.get(&id).map(|b| b.edit.text.as_str()), Some("a\nnew\nc\n"), "staging keeps the dirty text");
+        assert!(crate::editor::tabs::slot_dirty(&s, &crate::layout::Tab::Diff("a.rs".into(), Some("/w".into()))));
+
+        // A failed Git document load (no document at all) also keeps the dirty text.
+        s.docs.diffs.remove(&dkey);
+        crate::editor::forget_unused(&mut s);
+        assert_eq!(s.editor.bufs.get(&id).map(|b| b.edit.text.as_str()), Some("a\nnew\nc\n"), "a failed diff load keeps the dirty text");
     }
 
     #[test]

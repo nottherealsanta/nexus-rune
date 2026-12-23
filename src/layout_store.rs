@@ -26,8 +26,21 @@ fn key(project: &str, worktree: &str) -> String {
     serde_json::to_string(&(project, worktree)).unwrap_or_default()
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    static TEST_LAYOUTS_PATH: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Points this test thread's layout store at `path` (unit tests keep it out of the real home).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub fn set_test_layouts_path(path: Option<std::path::PathBuf>) {
+    TEST_LAYOUTS_PATH.with(|slot| *slot.borrow_mut() = path);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn path() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    if let Some(p) = TEST_LAYOUTS_PATH.with(|slot| slot.borrow().clone()) { return Some(p); }
     std::env::var_os("NEXUS10_HOME").map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".nexus")))
         .map(|h| h.join("rune-layouts.json"))
@@ -193,14 +206,42 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     let first = !s.layout_store.ever_loaded;
     let no_saved = saved.is_none();
     let dirty_ids: std::collections::HashSet<String> = s.editor.bufs.iter().filter(|(_, b)| b.dirty()).map(|(id, _)| id.clone()).collect();
+    let old_project = s.layout_store.project.clone().unwrap_or_else(|| project.to_owned());
     // As NSH: tabs opened before the first restore stay, and later a worktree swap carries the unsaved files.
-    let carried: Vec<Tab> = s.layout.groups.iter().flat_map(|g| &g.tabs).filter(|t| match t {
-        Tab::File(f) => first || dirty_ids.contains(&f.id()),
-        Tab::Diff(..) => first,
-        Tab::DiffDoc(_) => false,
-        Tab::Session(id) if no_saved => s.model.sessions.get(id).is_some_and(|v| v.project_id == project && !v.archived),
-        _ => false,
-    }).cloned().collect();
+    let old_buffer = |t: &Tab| -> Option<String> {
+        match t {
+            Tab::File(f) => Some(f.id()),
+            Tab::Diff(path, worktree) => {
+                let root = worktree.clone().or_else(|| s.model.projects.get(&old_project).map(|p| p.path.clone())).unwrap_or_default();
+                Some(crate::layout::FileRef { project: old_project.clone(), root, path: path.clone() }.id())
+            }
+            Tab::DiffDoc(id) => s.compare.tabs.get(id).map(|t| t.file.id()),
+            _ => None,
+        }
+    };
+    let mut carried: Vec<Tab> = Vec::new();
+    for t in s.layout.groups.iter().flat_map(|g| &g.tabs) {
+        match t {
+            Tab::File(f) => if first || dirty_ids.contains(&f.id()) { carried.push(t.clone()); },
+            Tab::Diff(..) => {
+                if first { carried.push(t.clone()); continue; }
+                let id = old_buffer(t);
+                if !id.as_ref().is_some_and(|id| dirty_ids.contains(id)) { continue; }
+                if old_project != project {
+                    // A Git diff tab only carries its relative path; keep the dirty working copy
+                    // visible in another project as the file tab that owns its project and root.
+                    if let Some(file) = id.as_ref().and_then(|id| s.editor.bufs.get(id)).map(|b| b.file.clone()) {
+                        carried.push(Tab::File(file));
+                    } else { carried.push(t.clone()); }
+                } else {
+                    carried.push(t.clone());
+                }
+            }
+            Tab::DiffDoc(_) => if old_buffer(t).is_some_and(|id| dirty_ids.contains(&id)) { carried.push(t.clone()); },
+            Tab::Session(id) if no_saved => if s.model.sessions.get(id).is_some_and(|v| v.project_id == project && !v.archived) { carried.push(t.clone()); },
+            _ => {}
+        }
+    }
     let carried_views: HashMap<String, String> = s.layout.groups.iter()
         .flat_map(|g| g.tabs.iter().filter_map(|t| match t {
             Tab::Session(root) if carried.contains(t) => g.tab_views.get(root).map(|view| (root.clone(), view.clone())),
@@ -255,6 +296,7 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
             s.editor.bufs.insert(id, buffer);
         }
     }
+    for id in &dirty_ids { crate::diff_edit::refresh_for_buffer(s, id); }
     s.layout_store.key = Some(next_key.clone());
     s.layout_store.project = Some(project.to_owned());
     crate::new_draft::restore(s, &next_key);
@@ -365,5 +407,50 @@ mod tests {
     fn keys_do_not_alias_projects_and_worktrees() {
         assert_ne!(key("a.b", "c"), key("a", "b.c"));
         assert_ne!(key("p", "main"), key("p", "/tmp/worktree"));
+    }
+
+    #[test]
+    fn switching_layouts_carries_dirty_diff_and_compare_buffers_with_their_tabs() {
+        let dir = std::env::temp_dir().join(format!("rune-layout-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        set_test_layouts_path(Some(dir.join("layouts.json")));
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply_snapshot(&serde_json::json!({"projects":[{"id":"a","path":"/tmp/a"},{"id":"b","path":"/tmp/b"}],"sessions":[]}));
+        for (p, path) in [("a", "/tmp/a"), ("b", "/tmp/b")] {
+            s.worktrees.insert(p.into(), vec![crate::app::Worktree { path: path.into(), branch: None, main: true }]);
+        }
+        s.project = Some("a".into());
+        s.layout_store.key = Some(key("a", "main"));
+        s.layout_store.project = Some("a".into());
+        s.layout_store.ever_loaded = true;
+        let a = crate::layout::FileRef { project: "a".into(), root: "/tmp/a".into(), path: "a.rs".into() };
+        let c = crate::layout::FileRef { project: "a".into(), root: "/tmp/a".into(), path: "b.txt".into() };
+        for f in [&a, &c] {
+            s.editor.bufs.insert(f.id(), crate::editor::FileBuf {
+                edit: rune::TextEdit::new("changed"), base: "same".into(), revision: "r1".into(),
+                file: f.clone(), session: None, saving: false, stale: false, error: None,
+            });
+        }
+        let cid = "compare:1";
+        s.compare.tabs.insert(cid.into(), crate::compare::CompareTab {
+            file: c.clone(), left_label: "same".into(), right_label: "b.txt".into(), title: "same ↔ b.txt".into(),
+            left_text: Some("same\n".into()), left_pending: false, right_pending: false, note: None,
+        });
+        s.layout.groups[0].tabs = vec![Tab::Diff("a.rs".into(), None), Tab::DiffDoc(cid.into())];
+        s.layout.groups[0].active = Some(0);
+        s.project = Some("b".into());
+        assert!(switch(&mut s, "b", "/tmp/b"));
+        let kept = |id: &str| s.editor.bufs.get(id).is_some_and(|b| b.dirty() && b.edit.text == "changed");
+        assert!(kept(&a.id()) && kept(&c.id()), "both dirty working buffers survive the layout switch");
+        assert!(s.layout.groups.iter().flat_map(|g| &g.tabs).any(|t| crate::editor::tabs::buffer_of(&s, t).as_deref() == Some(a.id().as_str())),
+            "the dirty Git diff stays visible as a tab carrying its project and root");
+        assert!(s.layout.groups.iter().flat_map(|g| &g.tabs).any(|t| crate::editor::tabs::buffer_of(&s, t).as_deref() == Some(c.id().as_str())),
+            "the dirty compare tab carries its attached file");
+        assert!(s.diff.docs.get(cid).is_some_and(|d| d.files[0].sections[0].hunks[0].lines.iter().any(|l| l.text == "changed")),
+            "the compare document is rebuilt from the dirty working buffer after the switch");
+        set_test_layouts_path(None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

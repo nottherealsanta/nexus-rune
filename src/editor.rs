@@ -488,6 +488,11 @@ pub fn indent_tab(s: &mut State) {
 
 pub fn toggle_wrap(s: &mut State) { s.editor.wrap = !s.editor.wrap; s.model.bump(); }
 pub fn toggle_whitespace(s: &mut State) { s.editor.whitespace = !s.editor.whitespace; s.model.bump(); }
+/// A Source editor change updates the gutter markers and refreshes any diff of the buffer.
+pub(crate) fn source_changed(s: &mut State, id: &str, tx: &mut Tx) {
+    changes::edited(s, id, crate::fmt::now(), Some(tx));
+    crate::diff_edit::refresh_for_buffer(s, id);
+}
 pub fn toggle_settings(s: &mut State) { s.editor.settings_open = !s.editor.settings_open; s.model.bump(); }
 
 pub fn set_trim_trailing(s: &mut State, on: bool) {
@@ -825,7 +830,7 @@ pub fn may_close(s: &mut State, id: &str) -> bool {
 
 /// A file tab is gone: forget its buffer (unless another group still shows it).
 pub fn forget_unused(s: &mut State) {
-    let open: std::collections::HashSet<String> = crate::diff_edit::retain_buffers(s, s.layout.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::File(f) => Some(f.id()), _ => None }).collect());
+    let open: std::collections::HashSet<String> = crate::diff_edit::retain_buffers(s, std::collections::HashSet::new());
     s.editor.bufs.retain(|id, _| open.contains(id));
     s.diff.buffers.retain(|id, _| open.contains(id));
     changes::retain_open(s, &open);
@@ -1224,10 +1229,7 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
             .scroll_bar_styled(crate::theme::scroll_style(t))
             .on_edit(move |s: &mut State| &mut s.editor.bufs.get_mut(&p).expect("file open").edit)
             .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| editor_key(s, &key_id, ev, tx))
-            .on_change(move |s: &mut State, tx: &mut Tx| {
-                changes::edited(s, &change_id, crate::fmt::now(), Some(tx));
-                crate::diff_edit::refresh_for_buffer(s, &change_id);
-            });
+            .on_change(move |s: &mut State, tx: &mut Tx| source_changed(s, &change_id, tx));
         if let Some(handle) = changes::layout_handle(s, &id) { ed = ed.layout_handle(&handle); }
         let gutter = changes::gutter(s, &id, t);
         if gutter.lanes > 0 { ed = ed.gutter_marker_lanes(gutter.lanes); }

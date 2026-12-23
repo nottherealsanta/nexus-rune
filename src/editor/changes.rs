@@ -685,4 +685,54 @@ mod tests {
         assert_eq!(entry.blocks.len(), 1);
         assert_eq!(entry.blocks[0].kind, ChangeKind::Modified);
     }
+
+    fn state_with_head(head: &str, base: &str, current: &str) -> (State, FileRef) {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        let file = FileRef { project: "p1".into(), root: "/w".into(), path: "a.rs".into() };
+        let id = file.id();
+        s.editor.bufs.insert(id.clone(), crate::editor::FileBuf {
+            edit: rune::TextEdit::new(current), base: base.to_owned(), revision: "r1".into(),
+            file: file.clone(), session: None, saving: false, stale: false, error: None,
+        });
+        let generation = next_gen(&mut s.editor.changes);
+        s.editor.changes.files.insert(id, FileState {
+            generation, head: HeadStatus::Ready(head.to_owned()), blocks: blocks(head, current),
+            pending_at: None, current: None,
+        });
+        (s, file)
+    }
+
+    #[test]
+    fn editing_in_a_diff_updates_the_source_gutter_markers() {
+        let (mut s, file) = state_with_head("a\nb\nc\n", "a\nb\nc\n", "a\nb\nc\n");
+        let id = file.id();
+        s.toggled.insert(format!("diff:{id}"));
+        crate::diff_view::refresh_buffer_doc(&mut s, &id);
+        let key = format!("buffer:{id}");
+        let target = crate::diff_edit::editable_for(&s, &key).expect("buffer diff is editable");
+        let mut tx = rune::Tx::default();
+        crate::diff_edit::start_block(&mut s, &mut tx, &key, &target, 1, 1);
+        s.diff_edit.edits.get_mut(&key).unwrap().edit.replace_text("B\nNEW");
+        crate::diff_edit::commit_block(&mut s, &key);
+        let entry = s.editor.changes.files.get(&id).expect("markers stay cached");
+        assert_eq!(entry.blocks, blocks("a\nb\nc\n", "a\nB\nNEW\nc\n"), "diff edits refresh the Source gutter markers");
+        assert_eq!((entry.blocks.len(), entry.blocks[0].kind), (1, ChangeKind::Modified));
+    }
+
+    #[test]
+    fn editing_in_source_refreshes_the_buffer_diff_and_markers() {
+        let (mut s, file) = state_with_head("a\nb\nc\n", "a\nb\nc\n", "a\nb\nc\n");
+        let id = file.id();
+        s.toggled.insert(format!("diff:{id}"));
+        crate::diff_view::refresh_buffer_doc(&mut s, &id);
+        let mut tx = rune::Tx::default();
+        s.editor.bufs.get_mut(&id).unwrap().edit.replace_text("a\nB\nc\n");
+        crate::editor::source_changed(&mut s, &id, &mut tx);
+        let doc = s.diff.buffers.get(&id).expect("buffer diff refreshed");
+        assert_eq!((doc.added, doc.removed), (1, 1));
+        assert!(doc.files[0].sections[0].hunks[0].lines.iter().any(|l| l.kind == LineKind::Add && l.text == "B"));
+        let entry = s.editor.changes.files.get(&id).expect("markers stay cached");
+        assert_eq!(entry.blocks, blocks("a\nb\nc\n", "a\nB\nc\n"));
+    }
 }

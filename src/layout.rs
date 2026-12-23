@@ -801,25 +801,30 @@ pub fn close(s: &mut State, group: u32, tab: usize) {
         crate::terminal::request_close(s, &id);
         return;
     }
-    if let Some(Tab::File(file)) = s.layout.group(group).and_then(|g| g.tabs.get(tab)).cloned() {
-        // Another group showing the same file keeps its buffer; the last tab asks first when there is unsaved text.
-        let shown_elsewhere = s.layout.groups.iter().any(|g| g.id != group && g.tabs.contains(&Tab::File(file.clone())));
-        if !shown_elsewhere && !crate::editor::may_close(s, &file.id()) { return; }
-        close_tab(s, group, tab);
-        // A Markdown file opens as a preview again, whatever it showed when closed.
-        if !shown_elsewhere { s.toggled.remove(&format!("source:{}", file.id())); }
-        return;
+    let Some(removed) = s.layout.group(group).and_then(|g| g.tabs.get(tab)).cloned() else { return };
+    let buffer = crate::editor::tabs::buffer_of(s, &removed);
+    let last = buffer.as_ref().is_some_and(|id| s.layout.groups.iter().flat_map(|g| g.tabs.iter())
+        .filter(|t| crate::editor::tabs::buffer_of(s, t).as_deref() == Some(id.as_str())).count() <= 1);
+    if let Some(id) = &buffer {
+        // Another tab showing the same working buffer keeps its text; the last tab asks first.
+        if last && !crate::editor::may_close(s, id) { return; }
     }
     close_tab(s, group, tab);
+    if let (Tab::File(_), Some(id)) = (&removed, &buffer) {
+        // A Markdown file opens as a preview again, whatever it showed when closed.
+        if last { s.toggled.remove(&format!("source:{id}")); }
+    }
 }
 
-/// Close every tab of a file once the user agreed to discard its unsaved text.
+/// Close every tab showing this working buffer once the user agreed to discard its unsaved text.
 pub fn close_file(s: &mut State, id: &str) {
-    while let Some((gid, ti)) = s.layout.groups.iter().find_map(|g| g.tabs.iter().position(|t| matches!(t, Tab::File(f) if f.id() == id)).map(|ti| (g.id, ti))) {
+    while let Some((gid, ti)) = s.layout.groups.iter().find_map(|g|
+        g.tabs.iter().position(|t| crate::editor::tabs::buffer_of(s, t).as_deref() == Some(id)).map(|ti| (g.id, ti))) {
         close_tab(s, gid, ti);
     }
     s.toggled.remove(&format!("source:{id}"));
     s.editor.bufs.remove(id);
+    crate::editor::forget_unused(s);
 }
 
 fn close_tab(s: &mut State, group: u32, tab: usize) {
@@ -922,7 +927,14 @@ pub fn split(s: &mut State, column: bool) {
 
 /// Close the focused group; its tabs go away with it (sessions keep running).
 pub fn close_group(s: &mut State) {
-    let dirty = s.layout.focused().tabs.iter().find_map(|t| match t { Tab::File(f) if s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty()) => Some(f.path.clone()), _ => None });
+    let gid = s.layout.focus_id();
+    let dirty = s.layout.group(gid).and_then(|g| g.tabs.iter().find_map(|t| {
+        let id = crate::editor::tabs::buffer_of(s, t)?;
+        let buf = s.editor.bufs.get(&id).filter(|b| b.dirty())?;
+        let shown_elsewhere = s.layout.groups.iter().filter(|o| o.id != gid)
+            .any(|o| o.tabs.iter().any(|ot| crate::editor::tabs::buffer_of(s, ot).as_deref() == Some(id.as_str())));
+        (!shown_elsewhere).then(|| buf.file.path.clone())
+    }));
     if let Some(p) = dirty { s.notice = Some(format!("“{p}” has unsaved changes: save or close it first.")); return; }
     if s.layout.close_focused_group() { follow(s); }
 }
@@ -1124,7 +1136,12 @@ fn finish_diff_load(s: &mut State, key: &str, load_gen: u64) {
     s.docs.diffs.insert(key.to_owned(), result);
     let (wt, path) = key.split_once('\0').unwrap_or(("", key));
     let gkey = crate::diff_view::git_key(path, (!wt.is_empty()).then_some(wt));
-    if let Some(target) = crate::diff_edit::editable_for(s, &gkey) { crate::diff_edit::ensure_buffer(s, target.file); }
+    if let Some(target) = crate::diff_edit::editable_for(s, &gkey) {
+        let already = s.editor.bufs.contains_key(&target.buffer_id);
+        crate::diff_edit::ensure_buffer(s, target.file);
+        // A dirty working buffer carried across a reload or layout switch wins over the disk text.
+        if already { crate::diff_edit::refresh_for_buffer(s, &target.buffer_id); }
+    }
     s.model.bump();
 }
 
@@ -1457,5 +1474,64 @@ mod tests {
         assert!(!texts.contains(&"STALE"));
         assert_eq!(s.diff.current.get(&view_key), Some(&0), "current change survives a reload");
         assert_eq!(s.diff.expansions.get(&exp_key).map(|e| e.top), Some(2), "expansions survive a reload");
+    }
+
+    fn dirty_diff_state() -> (State, FileRef, Tab) {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.project = Some("p1".into());
+        let file = FileRef { project: "p1".into(), root: "/w".into(), path: "a.rs".into() };
+        s.editor.bufs.insert(file.id(), crate::editor::FileBuf {
+            edit: rune::TextEdit::new("changed"), base: "same".into(), revision: "r1".into(),
+            file: file.clone(), session: None, saving: false, stale: false, error: None,
+        });
+        s.layout.groups[0].tabs = vec![Tab::File(FileRef { project: "p1".into(), root: "/w".into(), path: "other.rs".into() })];
+        s.layout.groups[0].active = Some(0);
+        (s, file, Tab::Diff("a.rs".into(), Some("/w".into())))
+    }
+
+    #[test]
+    fn closing_a_dirty_diff_tab_asks_cancel_keeps_and_discard_drops_the_buffer() {
+        let (mut s, file, diff) = dirty_diff_state();
+        s.layout.groups[0].tabs.push(diff.clone());
+        s.layout.groups[0].active = Some(1);
+        close(&mut s, 1, 1);
+        let confirm = s.confirm.as_ref().expect("closing a dirty diff asks first");
+        assert!(confirm.body.contains("a.rs"), "{}", confirm.body);
+        assert!(matches!(confirm.run, crate::commands::ConfirmRun::DiscardFile(ref id) if id == &file.id()));
+        assert_eq!(s.layout.groups[0].tabs.last(), Some(&diff), "cancel-pending close keeps the tab");
+        assert!(s.editor.bufs.contains_key(&file.id()), "cancel-pending close keeps the text");
+        s.confirm = None;
+        assert!(s.layout.groups[0].tabs.contains(&diff) && s.editor.bufs.contains_key(&file.id()), "cancel keeps both");
+        close(&mut s, 1, 1);
+        let mut tx = rune::Tx::default();
+        crate::commands::confirm_current(&mut s, &mut tx);
+        assert!(!s.layout.groups[0].tabs.contains(&diff), "discard closes the diff tab");
+        assert!(!s.editor.bufs.contains_key(&file.id()), "discard drops the dirty working buffer");
+        assert!(s.confirm.is_none());
+        crate::editor::tabs::reopen_closed(&mut s);
+        assert!(s.layout.groups.iter().any(|g| g.tabs.contains(&diff)), "reopen restores the closed diff tab");
+    }
+
+    #[test]
+    fn closing_a_group_refuses_a_dirty_diff_that_is_only_shown_there_and_allows_a_shared_one() {
+        let (mut s, file, diff) = dirty_diff_state();
+        let first = s.layout.groups[0].id;
+        s.layout.groups[0].tabs = vec![diff.clone()];
+        s.layout.groups[0].active = Some(0);
+        s.layout.split_empty(false);
+        s.layout.focus(first);
+        close_group(&mut s);
+        assert!(s.notice.as_deref().is_some_and(|n| n.contains("a.rs")), "dirty diff group close is refused by name: {:?}", s.notice);
+        assert!(s.layout.group(first).is_some(), "the group stays open");
+        assert!(s.editor.bufs.contains_key(&file.id()));
+        // The same buffer is also shown in the other group: closing this group loses no text.
+        let other = s.layout.groups.iter().find(|g| g.id != first).unwrap().id;
+        s.layout.group_mut(other).unwrap().tabs = vec![diff.clone()];
+        s.notice = None;
+        close_group(&mut s);
+        assert!(s.notice.is_none(), "shared dirty buffer needs no refusal");
+        assert!(s.layout.group(first).is_none(), "the focused group closes");
+        assert!(s.editor.bufs.contains_key(&file.id()), "shared dirty buffer stays");
     }
 }
