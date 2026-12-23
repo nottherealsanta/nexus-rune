@@ -11,6 +11,10 @@ pub const WORD_SIMILARITY: f32 = 0.5;
 pub const COLLAPSE_KEEP: usize = 3;
 /// How many lines one up/down expansion step reveals.
 pub const EXPAND_STEP: usize = 20;
+/// Insertions plus deletions above which a full two-text line diff degrades instead of searching
+/// further. Ordinary edits stay far below this; a rewritten file falls back to a region block (or
+/// to Git's own hunks for a Git diff).
+pub const MAX_LINE_EDIT_DISTANCE: usize = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind { Ctx, Add, Del }
@@ -183,50 +187,166 @@ fn pair_words(lines: &mut [DiffLine]) {
     }
 }
 
-/// Line diff of two texts (LCS); a large pair falls back to whole-file replacement.
-pub fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
+/// A line diff and whether the differing region exceeded [`MAX_LINE_EDIT_DISTANCE`] and was shown
+/// as one replacement block (after trimming the common prefix and suffix).
+#[derive(Clone, Debug)]
+pub struct LineDiff {
+    pub lines: Vec<DiffLine>,
+    pub bounded: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Step { Ctx(usize, usize), Del(usize), Add(usize) }
+
+/// Myers O(ND) difference of two line slices, bounded at `max_d` edits. Returns `None` when the
+/// minimal edit distance exceeds the bound. The trace keeps only each shell's diagonal band, so
+/// memory is O(D²) and the search is O((N+M)·D) at worst.
+fn myers(a: &[String], b: &[String], max_d: usize) -> Option<Vec<Step>> {
+    let (n, m) = (a.len(), b.len());
+    let max_d = max_d.min(n + m);
+    let off = max_d as isize + 1;
+    let mut v = vec![0i32; 2 * max_d + 3];
+    let idx = |k: isize| (off + k) as usize;
+    let mut trace: Vec<Vec<i32>> = Vec::new();
+    let mut found = None;
+    for d in 0..=max_d {
+        let di = d as isize;
+        for k in (-di..=di).step_by(2) {
+            let x0 = if k == -di || (k != di && v[idx(k - 1)] < v[idx(k + 1)]) {
+                v[idx(k + 1)] as usize
+            } else {
+                v[idx(k - 1)] as usize + 1
+            };
+            let mut x = x0;
+            let mut y = x as isize - k;
+            while x < n && y >= 0 && (y as usize) < m && a[x] == b[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            v[idx(k)] = x as i32;
+            if x >= n && y >= m as isize && x <= n {
+                found = Some(d);
+                break;
+            }
+        }
+        let lo = (off - di) as usize;
+        let hi = (off + di) as usize;
+        trace.push(v[lo..=hi].to_vec());
+        if found.is_some() { break; }
+    }
+    let total = found?;
+    let mut rev = Vec::with_capacity(n + m);
+    let (mut x, mut y) = (n as isize, m as isize);
+    for d in (0..=total).rev() {
+        let band = &trace[d];
+        let di = d as isize;
+        let get = |k: isize| band[(k + di) as usize] as isize;
+        let k = x - y;
+        let prev_k = if d == 0 {
+            0
+        } else if k == -di || (k != di && get(k - 1) < get(k + 1)) {
+            k + 1
+        } else {
+            k - 1
+        };
+        let prev_x = if d == 0 { 0 } else { get(prev_k) };
+        let prev_y = prev_x - prev_k;
+        while x > prev_x && y > prev_y {
+            x -= 1;
+            y -= 1;
+            rev.push(Step::Ctx(x as usize, y as usize));
+        }
+        if d > 0 {
+            if x == prev_x {
+                y -= 1;
+                rev.push(Step::Add(y as usize));
+            } else {
+                x -= 1;
+                rev.push(Step::Del(x as usize));
+            }
+        }
+        x = prev_x;
+        y = prev_y;
+    }
+    rev.reverse();
+    Some(rev)
+}
+
+fn context_line(old_no: usize, new_no: usize, text: String) -> DiffLine {
+    DiffLine { kind: LineKind::Ctx, old_no: Some(old_no), new_no: Some(new_no), text, words: Vec::new(), change: None }
+}
+
+fn flush_block(out: &mut Vec<DiffLine>, a: &[String], b: &[String], p: usize, dels: &mut Vec<usize>, adds: &mut Vec<usize>) {
+    for ix in dels.drain(..) {
+        out.push(DiffLine { kind: LineKind::Del, old_no: Some(p + ix + 1), new_no: None, text: a[p + ix].clone(), words: Vec::new(), change: None });
+    }
+    for iy in adds.drain(..) {
+        out.push(DiffLine { kind: LineKind::Add, old_no: None, new_no: Some(p + iy + 1), text: b[p + iy].clone(), words: Vec::new(), change: None });
+    }
+}
+
+fn lines_with_context(a: &[String], b: &[String], p: usize, suffix: usize, steps: Option<&[Step]>) -> Vec<DiffLine> {
+    let (n, m) = (a.len(), b.len());
+    let mut out = Vec::new();
+    for i in 0..p { out.push(context_line(i + 1, i + 1, a[i].clone())); }
+    let mut dels = Vec::new();
+    let mut adds = Vec::new();
+    if let Some(steps) = steps {
+        for step in steps {
+            match *step {
+                Step::Ctx(ix, iy) => {
+                    flush_block(&mut out, a, b, p, &mut dels, &mut adds);
+                    out.push(context_line(p + ix + 1, p + iy + 1, a[p + ix].clone()));
+                }
+                Step::Del(ix) => dels.push(ix),
+                Step::Add(iy) => adds.push(iy),
+            }
+        }
+    } else {
+        for ix in 0..(n - p - suffix) { dels.push(ix); }
+        for iy in 0..(m - p - suffix) { adds.push(iy); }
+    }
+    flush_block(&mut out, a, b, p, &mut dels, &mut adds);
+    for j in 0..suffix {
+        out.push(context_line(n - suffix + j + 1, m - suffix + j + 1, a[n - suffix + j].clone()));
+    }
+    out
+}
+
+/// Line diff of two texts: common prefix/suffix trimmed, then Myers O(ND) on the differing
+/// region. When the edit distance exceeds [`MAX_LINE_EDIT_DISTANCE`] the region is shown as a
+/// replacement block (`bounded = true`) instead of searching further; the untouched prefix and
+/// suffix stay context.
+pub fn line_diff_bounded(old: &str, new: &str) -> LineDiff {
     let a = split_text(old);
     let b = split_text(new);
-    let n = a.len();
-    let m = b.len();
-    if n.saturating_mul(m) > 1_000_000 {
-        let mut out: Vec<DiffLine> = (0..n).map(|i| DiffLine { kind: LineKind::Del, old_no: Some(i + 1), new_no: None, text: a[i].clone(), words: Vec::new(), change: None }).collect();
-        out.extend((0..m).map(|j| DiffLine { kind: LineKind::Add, old_no: None, new_no: Some(j + 1), text: b[j].clone(), words: Vec::new(), change: None }));
-        pair_words(&mut out);
-        return out;
-    }
-    let mut lcs = vec![0u32; (n + 1) * (m + 1)];
-    let at = |i: usize, j: usize| i * (m + 1) + j;
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            lcs[at(i, j)] = if a[i] == b[j] { lcs[at(i + 1, j + 1)] + 1 } else { lcs[at(i + 1, j)].max(lcs[at(i, j + 1)]) };
+    let (n, m) = (a.len(), b.len());
+    let mut p = 0;
+    while p < n && p < m && a[p] == b[p] { p += 1; }
+    let mut suffix = 0;
+    while suffix < n - p && suffix < m - p && a[n - 1 - suffix] == b[m - 1 - suffix] { suffix += 1; }
+    let (mid_a, mid_b) = (&a[p..n - suffix], &b[p..m - suffix]);
+    let (steps, bounded) = if mid_a.is_empty() && mid_b.is_empty() {
+        (Some(Vec::new()), false)
+    } else if mid_a.is_empty() {
+        (Some((0..mid_b.len()).map(Step::Add).collect()), false)
+    } else if mid_b.is_empty() {
+        (Some((0..mid_a.len()).map(Step::Del).collect()), false)
+    } else {
+        match myers(mid_a, mid_b, MAX_LINE_EDIT_DISTANCE) {
+            Some(steps) => (Some(steps), false),
+            None => (None, true),
         }
-    }
-    let mut out = Vec::with_capacity(n.max(m));
-    let (mut i, mut j) = (0, 0);
-    let (mut old_no, mut new_no) = (1usize, 1usize);
-    while i < n && j < m {
-        if a[i] == b[j] {
-            out.push(DiffLine { kind: LineKind::Ctx, old_no: Some(old_no), new_no: Some(new_no), text: a[i].clone(), words: Vec::new(), change: None });
-            i += 1; j += 1; old_no += 1; new_no += 1;
-        } else if lcs[at(i + 1, j)] >= lcs[at(i, j + 1)] {
-            out.push(DiffLine { kind: LineKind::Del, old_no: Some(old_no), new_no: None, text: a[i].clone(), words: Vec::new(), change: None });
-            i += 1; old_no += 1;
-        } else {
-            out.push(DiffLine { kind: LineKind::Add, old_no: None, new_no: Some(new_no), text: b[j].clone(), words: Vec::new(), change: None });
-            j += 1; new_no += 1;
-        }
-    }
-    while i < n {
-        out.push(DiffLine { kind: LineKind::Del, old_no: Some(old_no), new_no: None, text: a[i].clone(), words: Vec::new(), change: None });
-        i += 1; old_no += 1;
-    }
-    while j < m {
-        out.push(DiffLine { kind: LineKind::Add, old_no: None, new_no: Some(new_no), text: b[j].clone(), words: Vec::new(), change: None });
-        j += 1; new_no += 1;
-    }
-    pair_words(&mut out);
-    out
+    };
+    let mut lines = lines_with_context(&a, &b, p, suffix, steps.as_deref());
+    if !bounded { pair_words(&mut lines); }
+    LineDiff { lines, bounded }
+}
+
+/// Line diff of two texts for rendering. A region larger than the edit-distance bound is kept as
+/// one replacement block rather than a whole-file phantom change.
+pub fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
+    line_diff_bounded(old, new).lines
 }
 
 fn parse_hunk_numbers(line: &str) -> (Option<usize>, Option<usize>) {
@@ -238,8 +358,14 @@ fn parse_hunk_numbers(line: &str) -> (Option<usize>, Option<usize>) {
 }
 
 fn full_section(label: Option<&str>, old: &str, new: &str) -> Section {
-    let lines = line_diff(old, new);
-    Section { label: label.map(str::to_owned), hunks: vec![Hunk { label: None, lines }], full: true, note: None }
+    let diff = line_diff_bounded(old, new);
+    let note = diff.bounded.then(|| "the texts differ too much for a line-by-line diff; showing the differing region as a block".to_owned());
+    Section { label: label.map(str::to_owned), hunks: vec![Hunk { label: None, lines: diff.lines }], full: true, note }
+}
+
+fn git_full_section(label: Option<&str>, old: &str, new: &str) -> Option<Section> {
+    let diff = line_diff_bounded(old, new);
+    (!diff.bounded).then(|| Section { label: label.map(str::to_owned), hunks: vec![Hunk { label: None, lines: diff.lines }], full: true, note: None })
 }
 
 /// Number every changed block across the document and total added/removed lines.
@@ -477,7 +603,13 @@ pub fn git_doc(path: &str, staged_patch: &str, unstaged_patch: &str, head: &File
         let old = if info.new_file { Some(String::new()) } else { head.text.clone() };
         let new = if info.deleted_file { Some(String::new()) } else { index.text.clone() };
         match (usable, old, new) {
-            (true, Some(o), Some(n)) => sections.push(full_section(Some("Staged"), &o, &n)),
+            (true, Some(o), Some(n)) => if let Some(section) = git_full_section(Some("Staged"), &o, &n) {
+                sections.push(section);
+            } else {
+                let why = "the texts differ too much for a full two-text diff: only the stored hunks are shown".to_owned();
+                note = Some(why.clone());
+                sections.push(patch_section(staged_patch, path, "Staged", why));
+            },
             _ => {
                 let why = if info.binary { "binary file: only the stored hunks are shown".to_owned() }
                     else if info.rename { "renamed file: only the stored hunks are shown".to_owned() }
@@ -496,7 +628,13 @@ pub fn git_doc(path: &str, staged_patch: &str, unstaged_patch: &str, head: &File
         let old = if info.new_file { Some(String::new()) } else { index.text.clone() };
         let new = if info.deleted_file { Some(String::new()) } else { work.text.clone() };
         match (usable, old, new) {
-            (true, Some(o), Some(n)) => sections.push(full_section(Some("Unstaged"), &o, &n)),
+            (true, Some(o), Some(n)) => if let Some(section) = git_full_section(Some("Unstaged"), &o, &n) {
+                sections.push(section);
+            } else {
+                let why = "the texts differ too much for a full two-text diff: only the stored hunks are shown".to_owned();
+                note = Some(why.clone());
+                sections.push(patch_section(unstaged_patch, path, "Unstaged", why));
+            },
             _ => {
                 let why = if info.binary { "binary file: only the stored hunks are shown".to_owned() }
                     else if info.rename { "renamed file: only the stored hunks are shown".to_owned() }
@@ -866,5 +1004,102 @@ mod tests {
         let doc = parse_patch(&text, None);
         assert_eq!(doc.files[0].path, "b.rs");
         assert_eq!(doc.added, 1);
+    }
+
+    #[test]
+    fn twenty_thousand_line_file_with_three_edits_is_exact_and_fast() {
+        let old: String = (0..20_000).map(|i| format!("line {i}\n")).collect();
+        let new: String = (0..20_000).map(|i| {
+            if matches!(i, 3000 | 10_000 | 17_000) { format!("changed {i}\n") } else { format!("line {i}\n") }
+        }).collect();
+        let start = std::time::Instant::now();
+        let diff = line_diff_bounded(&old, &new);
+        let elapsed = start.elapsed();
+        eprintln!("20,000-line diff with 3 edits took {elapsed:?}");
+        assert!(!diff.bounded, "three edits must stay an exact diff");
+        assert!(elapsed < std::time::Duration::from_secs(2), "20,000-line diff took {elapsed:?}");
+        assert_eq!(diff.lines.iter().filter(|l| l.kind == LineKind::Ctx).count(), 19_997);
+        let added: Vec<usize> = diff.lines.iter().filter(|l| l.kind == LineKind::Add).filter_map(|l| l.new_no).collect();
+        let removed: Vec<usize> = diff.lines.iter().filter(|l| l.kind == LineKind::Del).filter_map(|l| l.old_no).collect();
+        assert_eq!(added, [3001, 10_001, 17_001]);
+        assert_eq!(removed, [3001, 10_001, 17_001]);
+        let mut blocks = 0;
+        let mut in_block = false;
+        for line in &diff.lines {
+            if line.kind == LineKind::Ctx { in_block = false; }
+            else if !in_block { in_block = true; blocks += 1; }
+        }
+        assert_eq!(blocks, 3);
+        let doc = doc_from_texts("big", "big.rs", &old, &new, None);
+        assert_eq!((doc.changes, doc.added, doc.removed), (3, 3, 3));
+    }
+
+    #[test]
+    fn very_different_large_texts_are_bounded_and_keep_common_edges() {
+        let head: String = (0..100).map(|i| format!("head {i}\n")).collect();
+        let tail: String = (0..100).map(|i| format!("tail {i}\n")).collect();
+        let old_mid: String = (0..2000).map(|i| format!("old {i}\n")).collect();
+        let new_mid: String = (0..2000).map(|i| format!("new {i}\n")).collect();
+        let old = format!("{head}{old_mid}{tail}");
+        let new = format!("{head}{new_mid}{tail}");
+        let start = std::time::Instant::now();
+        let diff = line_diff_bounded(&old, &new);
+        let elapsed = start.elapsed();
+        eprintln!("very different 4,200-line texts took {elapsed:?}");
+        assert!(diff.bounded, "the changed region exceeds the edit bound");
+        assert!(elapsed < std::time::Duration::from_secs(2), "bounded diff took {elapsed:?}");
+        assert_eq!(diff.lines.iter().filter(|l| l.kind == LineKind::Ctx).count(), 200);
+        assert_eq!(diff.lines.iter().filter(|l| l.kind == LineKind::Del).count(), 2000);
+        assert_eq!(diff.lines.iter().filter(|l| l.kind == LineKind::Add).count(), 2000);
+        assert_eq!(diff.lines.first().map(|l| l.text.as_str()), Some("head 0"));
+        assert_eq!(diff.lines.last().map(|l| l.text.as_str()), Some("tail 99"));
+        let doc = doc_from_texts("big", "big.rs", &old, &new, None);
+        assert!(doc.files[0].sections[0].note.as_deref().unwrap().contains("differ too much"));
+    }
+
+    #[test]
+    fn git_diff_falls_back_to_its_stored_hunks_when_texts_are_too_different() {
+        let old: String = (0..1200).map(|i| format!("old {i}\n")).collect();
+        let new: String = (0..1200).map(|i| format!("new {i}\n")).collect();
+        let patch = "diff --git a/f b/f\n@@ -1 +1 @@\n-old 0\n+new 0\n";
+        let doc = git_doc("f", "", patch, &FileText::missing(),
+                          &FileText { exists: true, text: Some(old), reason: None },
+                          &FileText { exists: true, text: Some(new), reason: None });
+        let section = &doc.files[0].sections[0];
+        assert!(!section.full, "a too-different Git diff uses Git's own hunks");
+        assert!(section.note.as_deref().unwrap().contains("too much"), "{:?}", section.note);
+        assert_eq!(section.hunks.len(), 1);
+        assert_eq!(section.hunks[0].lines.len(), 2);
+        assert!(doc.files[0].note.as_deref().unwrap().contains("too much"));
+        assert_eq!((doc.added, doc.removed, doc.changes), (1, 1, 1), "never a whole-file replacement");
+    }
+
+    #[test]
+    fn myers_matches_the_dynamic_programming_edit_cost_on_small_inputs() {
+        fn cost(a: &[&str], b: &[&str]) -> usize {
+            let mut dp = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+            for (i, row) in dp.iter_mut().enumerate() { row[0] = i; }
+            for j in 0..=b.len() { dp[0][j] = j; }
+            for i in 1..=a.len() {
+                for j in 1..=b.len() {
+                    dp[i][j] = if a[i - 1] == b[j - 1] { dp[i - 1][j - 1] } else { 1 + dp[i - 1][j].min(dp[i][j - 1]) };
+                }
+            }
+            dp[a.len()][b.len()]
+        }
+        let alphabet = ["a", "b", "c", "d"];
+        let mut seed = 0x9e3779b97f4a7c15u64;
+        let mut next = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed as usize) % n };
+        for _ in 0..500 {
+            let alen = 1 + next(14);
+            let blen = 1 + next(14);
+            let a: Vec<&str> = (0..alen).map(|_| alphabet[next(alphabet.len())]).collect();
+            let b: Vec<&str> = (0..blen).map(|_| alphabet[next(alphabet.len())]).collect();
+            let old = format!("{}\n", a.join("\n"));
+            let new = format!("{}\n", b.join("\n"));
+            let lines = line_diff(&old, &new);
+            let changes = lines.iter().filter(|l| l.kind != LineKind::Ctx).count();
+            assert_eq!(changes, cost(&a, &b), "a={a:?} b={b:?} lines={lines:?}");
+        }
     }
 }

@@ -171,9 +171,14 @@ One diff component opens for Git changes, buffer diffs and tool edits. The heade
 change position ("3 of 12") with previous/next buttons; **F7** / **⇧F7** step through changes. A toggle switches
 between side-by-side and inline and is remembered on this client (`rune-diff-style.json`, or browser storage);
 below 1100 px it shows inline and says why. Changed line pairs get word-level highlights (whitespace-aware, with a
-similarity cut-off so unrelated lines are not confetti). Full-text diffs collapse unchanged regions with
-"Expand N lines", plus 20-line up/down steps for larger regions; a diff larger than 2,000 rows stops with a
-stated cap. A tool row for edit/write/patch has **Open diff** for that edit's stored hunks (the full file is never
+similarity cut-off so unrelated lines are not confetti); the current change keeps its red/green lines and gets a
+thin accent bar at the left edge. Full-text diffs use a bounded Myers diff with common prefix/suffix trimmed;
+very different texts degrade to a stated region block (a Git diff falls back to its stored hunks, never a
+whole-file replacement). They collapse unchanged regions with "Expand N lines", plus 20-line up/down
+steps for larger regions; drawing stops at 2,000 visible rows after collapsing and says how many rows are hidden
+(so all changes in a large file remain reachable through F7). Git diff loads drop stale replies and keep the
+previous document while reloading; buffer diffs are cached when loaded or edited, not computed per frame.
+A tool row for edit/write/patch has **Open diff** for that edit's stored hunks (the full file is never
 shown as the old side, and hunks are not expanded); an activity row with edit counts has **Open changes** for its
 stacked, collapsible multi-file diff, with per-file `+N −M`, a total, and `Edit 1`, `Edit 2` in order when one
 file was edited several times.

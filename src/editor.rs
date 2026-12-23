@@ -344,10 +344,12 @@ pub fn loaded(s: &mut State, file: FileRef, r: &Result<Value, String>) {
                 apply_line(&mut buf, line, col);
                 s.editor.pending_reveal.insert(id.clone());
             }
-            s.editor.bufs.insert(id, buf);
+            s.editor.bufs.insert(id.clone(), buf);
+            crate::diff_view::refresh_buffer_doc(s, &id);
         }
         Err(e) => {
             s.editor.bufs.remove(&id);
+            s.diff.buffers.remove(&id);
             s.editor.pending_lines.remove(&id);
             s.editor.pending_reveal.remove(&id);
             let _ = e;
@@ -491,6 +493,7 @@ fn refresh(s: &mut State, id: &str) {
                 s.model.bump();
             }
         }
+        crate::diff_view::refresh_buffer_doc(s, &p);
     });
 }
 
@@ -518,14 +521,16 @@ pub fn save(s: &mut State, id: &str) {
             Err(e) => {
                 buf.error = Some(format!("Save failed: {e}"));
                 // A revision that moved on means the file changed on disk: reload, the text stays unsaved.
+                let p2 = p.clone();
                 net::send(&s.handle, "GET", pq, None, move |s: &mut State, r, _| {
-                    let Some(buf) = s.editor.bufs.get_mut(&p) else { return };
+                    let Some(buf) = s.editor.bufs.get_mut(&p2) else { return };
                     if let Ok(v) = r { if v.get("revision").and_then(Value::as_str).is_some_and(|rev| rev != buf.revision) { buf.stale = true; } }
                     s.model.bump();
                 });
             }
         }
         s.model.bump();
+        crate::diff_view::refresh_buffer_doc(s, &p);
     });
 }
 
@@ -534,6 +539,7 @@ pub fn reload(s: &mut State, id: &str) {
     #[cfg(target_os = "macos")]
     if crate::local_file::reload(s, id) { return; }
     let Some(file) = s.editor.bufs.remove(id).map(|b| b.file) else { return };
+    s.diff.buffers.remove(id);
     markdown_edit::forget(s, id);
     s.docs.files.remove(id);
     crate::layout::load_file(s, file);
@@ -553,6 +559,7 @@ pub fn may_close(s: &mut State, id: &str) -> bool {
 pub fn forget_unused(s: &mut State) {
     let open: std::collections::HashSet<String> = s.layout.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::File(f) => Some(f.id()), _ => None }).collect();
     s.editor.bufs.retain(|id, _| open.contains(id));
+    s.diff.buffers.retain(|id, _| open.contains(id));
     markdown_edit::retain_open(s, &open);
     s.docs.files.retain(|id, _| open.contains(id));
     if open.is_empty() { s.editor.find = None; }
@@ -782,8 +789,9 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
         head = head.child(controls.clone());
     }
     let dk = diff_key.clone();
+    let diff_id = id.clone();
     let actions = row().gap(2.0).center_y()
-        .child(tool(&icons::DIFF, if show_diff { "Hide changes" } else { "Show changes" }, show_diff, t).key("diff").on_press(move |s: &mut State| { s.toggle(&dk); s.editor.find = None; s.editor.goto = None; }));
+        .child(tool(&icons::DIFF, if show_diff { "Hide changes" } else { "Show changes" }, show_diff, t).key("diff").on_press(move |s: &mut State| { s.toggle(&dk); s.editor.find = None; s.editor.goto = None; crate::diff_view::refresh_buffer_doc(s, &diff_id); }));
     let (rp, sp) = (id.clone(), id.clone());
     let actions = actions.child(tool(&icons::REFRESH, "Reload", false, t).key("reload").on_press(move |s: &mut State| reload(s, &rp)));
     let can_save = buf.dirty() && !buf.saving;
@@ -829,7 +837,7 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
     let body = if preview && !show_diff {
         markdown_edit::view(s, file, buf, k, t, dark)
     } else if show_diff {
-        crate::diff_view::buffer_diff(s, path, &id, &buf.base, &buf.edit.text, window_w, t)
+        crate::diff_view::buffer_diff(s, path, &id, window_w, t)
     } else {
         let p = id.clone();
         let mut ed = CodeEditor::new(&buf.edit).language_opt(language(path)).style(MONO).wrap(true).label(format!("Editing {path}"))
