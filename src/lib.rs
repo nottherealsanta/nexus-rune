@@ -26,6 +26,7 @@ pub mod composer_usage;
 pub mod context_detail;
 pub mod diff;
 pub mod diff_edit;
+pub mod diff_stage;
 pub mod diff_view;
 pub mod dialog_footer;
 pub mod diagram_view;

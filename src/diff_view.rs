@@ -68,7 +68,7 @@ fn save_style(style: Style) -> Result<(), String> {
 #[derive(Default)]
 pub struct GitParts {
     pub load_gen: u64,
-    pub patch: Option<Result<(String, String), String>>,
+    pub patch: Option<Result<(String, String, crate::diff::GitDiffIds), String>>,
     pub head: Option<FileText>,
     pub index: Option<FileText>,
     pub work: Option<FileText>,
@@ -94,13 +94,15 @@ pub struct DiffState {
     pub buffers: HashMap<String, DiffDoc>,
     /// Generation for Git diff loads; stale replies from an older load are dropped.
     pub next_load: u64,
+    /// Line-selection and in-flight request state for Git diff line actions.
+    pub stage: crate::diff_stage::StageState,
 }
 
 impl Default for DiffState {
     fn default() -> Self {
         DiffState { style: load_style().unwrap_or_default(), docs: HashMap::new(), loads: HashMap::new(),
             expansions: HashMap::new(), current: HashMap::new(), collapsed: HashSet::new(),
-            buffers: HashMap::new(), next_load: 0 }
+            buffers: HashMap::new(), next_load: 0, stage: Default::default() }
     }
 }
 
@@ -208,7 +210,7 @@ pub fn change_lines(s: &State, key: &str, lines: &[DiffLine], window_w: f32, t: 
     for line in &mut numbered { if line.change.is_some() { line.change = Some(1); } }
     let mut doc = DiffDoc { changes: 1, ..Default::default() };
     doc.files.push(FileDiff { path: String::new(), old_path: None, added: 0, removed: 0, note: None,
-        sections: vec![crate::diff::Section { label: None, note: None, full: true,
+        sections: vec![crate::diff::Section { label: None, note: None, full: true, diff_id: None, area: None, clipped: false,
             hunks: vec![crate::diff::Hunk { label: None, lines: numbered }] }] });
     body(s, key, &doc, window_w, t, None)
 }
@@ -290,6 +292,54 @@ fn button(label: String, help: String, on: impl Fn(&mut State, &mut Tx) + 'stati
     el().h(24.0).px(8.0).radius(3.0).center().role("button").label(label.clone()).help(help).hover_fill(t.hover)
         .child(text(label).font(META).color(t.secondary))
         .on_press(move |s: &mut State, tx: &mut Tx| on(s, tx))
+}
+
+fn stage_action_button(label: String, help: String, key: String, busy: bool, on: impl Fn(&mut State, &mut Tx) + 'static, t: &Tokens) -> El {
+    let b = el().key(key).h(24.0).px(8.0).radius(3.0).center().role("button").label(label.clone()).help(help).hover_fill(t.hover)
+        .child(text(label).font(META).color(t.secondary));
+    if busy { b.opacity(0.5) } else { b.on_press(move |s: &mut State, tx: &mut Tx| on(s, tx)) }
+}
+
+fn hunk_ops_row(key: &str, section: &crate::diff::Section, lines: &[DiffLine], s: &State, t: &Tokens, fi: usize, si: usize, hi: usize) -> Option<El> {
+    let target = crate::diff_stage::hunk_target(key, section, lines)?;
+    let busy = crate::diff_stage::busy(s, key);
+    let mut r = row().w_full().min_h(22.0).px(12.0).gap(8.0).center_y();
+    for op in crate::diff_stage::ops_for(target.area) {
+        let label = match *op { "stage" => "Stage", "discard" => "Discard", "unstage" => "Unstage", _ => *op };
+        let help = match *op {
+            "stage" => "Stage this hunk's changed lines",
+            "discard" => "Discard this hunk's changed lines (asks first)",
+            "unstage" => "Unstage this hunk's changed lines",
+            _ => op,
+        }.to_owned();
+        let target = target.clone();
+        let op = op.to_owned();
+        r = r.child(stage_action_button(label.to_owned(), help, format!("diff-hunk-{op}-{fi}-{si}-{hi}"), busy,
+            move |s, tx| crate::diff_stage::submit(s, tx, target.clone(), &op), t));
+    }
+    Some(r)
+}
+
+fn selection_ops_row(key: &str, section: &crate::diff::Section, s: &State, t: &Tokens, fi: usize, si: usize) -> Option<El> {
+    let target = crate::diff_stage::selection_target(s, key, section)?;
+    let busy = crate::diff_stage::busy(s, key);
+    let n = target.lines.len();
+    let mut r = row().key(format!("diff-selection-{fi}-{si}")).w_full().min_h(28.0).px(12.0).gap(8.0).center_y().fill(t.hover);
+    r = r.child(text(format!("{n} selected")).font(META).color(t.secondary));
+    for op in crate::diff_stage::ops_for(target.area) {
+        let label = crate::diff_stage::op_label(*op, n);
+        let help = match *op {
+            "stage" => "Stage the selected changed lines",
+            "discard" => "Discard the selected changed lines (asks first)",
+            "unstage" => "Unstage the selected changed lines",
+            _ => op,
+        }.to_owned();
+        let target = target.clone();
+        let op = op.to_owned();
+        r = r.child(stage_action_button(label, help, format!("diff-selection-{op}-{fi}-{si}"), busy,
+            move |s, tx| crate::diff_stage::submit(s, tx, target.clone(), &op), t));
+    }
+    Some(r)
 }
 
 fn header(s: &State, key: &str, title: &str, doc: &DiffDoc, window_w: f32, t: &Tokens) -> El {
@@ -404,7 +454,29 @@ impl<'a> Renderer<'a> {
         if self.shown >= MAX_DIFF_ROWS { self.truncated = true; false } else { true }
     }
 
-    fn line_rows(&mut self, fi: usize, si: usize, hi: usize, start: usize, end: usize, lines: &[DiffLine], out: &mut El, keyed: &mut HashSet<usize>) {
+    fn line_tint(&self, line: &DiffLine, select: Option<crate::diff::DiffArea>) -> rune::Color {
+        let tint = tint_for(line.kind, self.surface, self.t);
+        if matches!(line.kind, LineKind::Add | LineKind::Del) {
+            if let (Some(area), Some(dl)) = (select, line.diff_line) {
+                if crate::diff_stage::is_selected(self.s, self.key, area, dl) {
+                    return tint.mix(self.t.accent, 0.3);
+                }
+            }
+        }
+        tint
+    }
+
+    fn clickable(&self, row_el: El, line: &DiffLine, select: Option<crate::diff::DiffArea>) -> El {
+        if let (Some(area), Some(dl)) = (select, line.diff_line) {
+            if matches!(line.kind, LineKind::Add | LineKind::Del) {
+                let view_key = self.key.to_owned();
+                return row_el.on_press(move |s: &mut State| crate::diff_stage::toggle_line(s, &view_key, area, dl));
+            }
+        }
+        row_el
+    }
+
+    fn line_rows(&mut self, fi: usize, si: usize, hi: usize, start: usize, end: usize, lines: &[DiffLine], select: Option<crate::diff::DiffArea>, out: &mut El, keyed: &mut HashSet<usize>) {
         let mut i = start;
         while i < end {
             if !self.budget() { return; }
@@ -461,8 +533,14 @@ impl<'a> Renderer<'a> {
                     let l = dels.get(k).map(|ix| &lines[*ix]);
                     let r = adds.get(k).map(|ix| &lines[*ix]);
                     let current = change.is_some_and(|c| Some(c - 1) == self.cur);
-                    let lc = l.map(|line| cell(fmt_no(line.old_no), line, tint_for(line.kind, self.surface, self.t), self.t.error, word_color(LineKind::Del, self.t), self.side_avail, self.t, format!("diff-left-{fi}-{si}-{hi}-{}", i + k), current));
-                    let mut rc = r.map(|line| cell(fmt_no(line.new_no), line, tint_for(line.kind, self.surface, self.t), self.t.success, word_color(LineKind::Add, self.t), self.side_avail, self.t, format!("diff-right-{fi}-{si}-{hi}-{}", i + k), current));
+                    let lc = l.map(|line| {
+                        let c = cell(fmt_no(line.old_no), line, self.line_tint(line, select), self.t.error, word_color(LineKind::Del, self.t), self.side_avail, self.t, format!("diff-left-{fi}-{si}-{hi}-{}", i + k), current);
+                        self.clickable(c, line, select)
+                    });
+                    let mut rc = r.map(|line| {
+                        let c = cell(fmt_no(line.new_no), line, self.line_tint(line, select), self.t.success, word_color(LineKind::Add, self.t), self.side_avail, self.t, format!("diff-right-{fi}-{si}-{hi}-{}", i + k), current);
+                        self.clickable(c, line, select)
+                    });
                     if k == 0 {
                         if let (Some(a), Some(c)) = (action.as_ref(), change) {
                             let btn = edit_button(a.clone(), c, self.t);
@@ -532,7 +610,7 @@ impl<'a> Renderer<'a> {
                     if !self.budget() { return; }
                     let line = &lines[ix];
                     let current = change.is_some_and(|c| Some(c - 1) == self.cur);
-                    let tint = tint_for(line.kind, self.surface, self.t);
+                    let tint = self.line_tint(line, select);
                     let (sign, sign_color, old_no, new_no) = match line.kind {
                         LineKind::Add => ("+", self.t.success, None, line.new_no),
                         LineKind::Del => ("-", self.t.error, line.old_no, None),
@@ -553,6 +631,7 @@ impl<'a> Renderer<'a> {
                         first = false;
                     }
                     if let (Some(a), true) = (action.as_ref(), line.kind == LineKind::Add) { row_el = double_click(row_el, a.clone()); }
+                    row_el = self.clickable(row_el, line, select);
                     out.push_child(row_el);
                     self.shown += 1;
                 }
@@ -560,7 +639,7 @@ impl<'a> Renderer<'a> {
                 continue;
             }
             let current = line.change.is_some_and(|c| Some(c - 1) == self.cur);
-            let tint = tint_for(line.kind, self.surface, self.t);
+            let tint = self.line_tint(line, select);
             let (sign, sign_color, old_no, new_no) = match line.kind {
                 LineKind::Add => ("+", self.t.success, None, line.new_no),
                 LineKind::Del => ("-", self.t.error, line.old_no, None),
@@ -571,6 +650,7 @@ impl<'a> Renderer<'a> {
             let body = styled_body(line, self.unified_avail, word_color(line.kind, self.t), self.t);
             let mut row_el = row().key(row_key.clone()).w_full().min_h(20.0).fill(tint).items_start();
             if current { row_el = row_el.child(el().key(format!("{row_key}-current")).w(3.0).self_stretch().fill(self.t.accent)); }
+            row_el = self.clickable(row_el, line, select);
             out.push_child(row_el
                 .child(text(fmt_no(old_no)).font(MONO).color(self.t.muted).w(44.0).pr(8.0).align(rune::Align::End))
                 .child(text(fmt_no(new_no)).font(MONO).color(self.t.muted).w(44.0).pr(8.0).align(rune::Align::End))
@@ -581,9 +661,9 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    fn segment(&mut self, fi: usize, si: usize, hi: usize, hunk_lines: &[DiffLine], seg: Segment, out: &mut El, keyed: &mut HashSet<usize>) {
+    fn segment(&mut self, fi: usize, si: usize, hi: usize, hunk_lines: &[DiffLine], seg: Segment, select: Option<crate::diff::DiffArea>, out: &mut El, keyed: &mut HashSet<usize>) {
         match seg {
-            Segment::Lines { start, end } => self.line_rows(fi, si, hi, start, end, hunk_lines, out, keyed),
+            Segment::Lines { start, end } => self.line_rows(fi, si, hi, start, end, hunk_lines, select, out, keyed),
             Segment::Region { region, start, len } => {
                 let place = format!("{}\x1f{fi}\x1f{si}\x1f{hi}\x1f{region}", self.key);
                 let key_prefix = format!("diff-expand-{fi}-{si}-{hi}-{region}");
@@ -594,12 +674,12 @@ impl<'a> Renderer<'a> {
                     let bottom = exp.bottom.min(len.saturating_sub(top));
                     (top, bottom)
                 };
-                if top > 0 { self.line_rows(fi, si, hi, start, start + top, hunk_lines, out, keyed); }
+                if top > 0 { self.line_rows(fi, si, hi, start, start + top, hunk_lines, select, out, keyed); }
                 if hidden > 0 && self.budget() {
                     out.push_child(region_row(&place, &key_prefix, hidden, len, self.t));
                     self.shown += 1;
                 }
-                if bottom > 0 { self.line_rows(fi, si, hi, start + len - bottom, start + len, hunk_lines, out, keyed); }
+                if bottom > 0 { self.line_rows(fi, si, hi, start + len - bottom, start + len, hunk_lines, select, out, keyed); }
             }
         }
     }
@@ -737,16 +817,29 @@ fn body(s: &State, key: &str, doc: &DiffDoc, window_w: f32, t: &Tokens, k: Optio
                     .child(text(note.clone()).font(META).color(t.muted).truncate()));
                 r.shown += 1;
             }
+            if let Some(row_el) = selection_ops_row(key, section, s, t, fi, si) {
+                if !r.budget() { break 'files; }
+                c = c.child(row_el);
+                r.shown += 1;
+            }
+            let select = if section.diff_id.as_deref().is_some_and(|id| !id.is_empty()) && !section.clipped {
+                section.area
+            } else { None };
             for (hi, hunk) in section.hunks.iter().enumerate() {
                 if !r.budget() { break 'files; }
                 if let Some(label) = &hunk.label {
-                    c = c.child(row().w_full().min_h(22.0).px(12.0).center_y()
-                        .child(text(format!("⋯ {label}")).font(META).color(t.muted).truncate()));
+                    let mut hr = row().w_full().min_h(22.0).px(12.0).gap(8.0).center_y()
+                        .child(text(format!("⋯ {label}")).font(META).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0));
+                    if let Some(ops) = hunk_ops_row(key, section, &hunk.lines, s, t, fi, si, hi) {
+                        // The ops row is a row of buttons; flatten its children into the header.
+                        hr = hr.child(ops);
+                    }
+                    c = c.child(hr);
                     r.shown += 1;
                 }
                 let segments = diff::layout_lines(&hunk.lines, diff::can_collapse(section));
                 for seg in segments {
-                    r.segment(fi, si, hi, &hunk.lines, seg, &mut c, &mut keyed);
+                    r.segment(fi, si, hi, &hunk.lines, seg, select, &mut c, &mut keyed);
                     if r.truncated { break; }
                 }
                 if r.truncated { break; }
@@ -772,9 +865,10 @@ fn body(s: &State, key: &str, doc: &DiffDoc, window_w: f32, t: &Tokens, k: Optio
 }
 
 fn view(s: &State, key: &str, title: &str, doc: &DiffDoc, window_w: f32, t: &Tokens, k: Option<&Kit>) -> El {
+    let scroll_cell = crate::diff_stage::scroll_handle(s, key);
     col().grow(1.0).min_h(0.0).w_full()
         .child(header(s, key, title, doc, window_w, t).key("diff-header"))
-        .child(col().key(format!("diff-scroll:{key}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+        .child(col().key(format!("diff-scroll:{key}")).on_scroll_offset(move |p| scroll_cell.set(p.offset[1] as f32)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
             .child(col().w_full().padding(12.0).child(body(s, key, doc, window_w, t, k).key(format!("diff-body:{key}"))))
             .scroll_bar_styled(crate::theme::scroll_style(t)))
 }
@@ -1016,4 +1110,78 @@ mod tests {
             assert_eq!((doc.changes, doc.added, doc.removed), (1, 1, 1));
         });
     }
+    fn git_diff_state(area: crate::diff::DiffArea, clipped: bool) -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 800.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.project = Some("p1".into());
+        state.diff.style = Style::Inline;
+        let patch = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n";
+        let ids = crate::diff::GitDiffIds {
+            staged_id: (area == crate::diff::DiffArea::Staged).then(|| "sha256:s".into()).unwrap_or_default(),
+            unstaged_id: (area == crate::diff::DiffArea::Unstaged).then(|| "sha256:u".into()).unwrap_or_default(),
+            staged_clipped: clipped && area == crate::diff::DiffArea::Staged,
+            unstaged_clipped: clipped && area == crate::diff::DiffArea::Unstaged,
+        };
+        let doc = if area == crate::diff::DiffArea::Staged {
+            crate::diff::git_doc_with_ids("a.rs", patch, "", &crate::diff::FileText::missing(), &crate::diff::FileText::missing(), &crate::diff::FileText::missing(), &ids)
+        } else {
+            crate::diff::git_doc_with_ids("a.rs", "", patch, &crate::diff::FileText::missing(), &crate::diff::FileText::missing(), &crate::diff::FileText::missing(), &ids)
+        };
+        state.docs.diffs.insert(crate::layout::diff_key("a.rs", Some("/w")), Ok(doc));
+        state
+    }
+
+    #[test]
+    fn unstaged_hunk_headers_offer_stage_and_discard_and_selection_offers_line_actions() {
+        let state = git_diff_state(crate::diff::DiffArea::Unstaged, false);
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            col().w(1200.0).child(git_tab(s, "a.rs", Some("/w"), crate::theme::tokens(false), 1200.0, None))
+        };
+        let mut rt = rune::Runtime::new(state, render, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        assert!(keys.iter().any(|k| k == "diff-hunk-stage-0-0-0"), "{keys:?}");
+        assert!(keys.iter().any(|k| k == "diff-hunk-discard-0-0-0"), "{keys:?}");
+        assert!(!keys.iter().any(|k| k.contains("diff-hunk-unstage")), "unstaged has no Unstage");
+        assert!(!keys.iter().any(|k| k.starts_with("diff-selection-")), "no selection row before a line is selected");
+        rt.update(|s, _| {
+            crate::diff_stage::toggle_line(s, "git:/w\0a.rs", crate::diff::DiffArea::Unstaged, 7);
+        });
+        rt.frame(0.1);
+        let els = rt.elements();
+        let keys: Vec<String> = els.iter().filter_map(|e| e.key.clone()).collect();
+        assert!(keys.iter().any(|k| k.starts_with("diff-selection-")), "{keys:?}");
+        let texts: Vec<String> = els.iter().filter_map(|e| e.text.clone()).collect();
+        assert!(texts.iter().any(|t| t == "1 selected"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Stage 1 line"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Discard 1 line"), "{texts:?}");
+        // While a request runs the buttons stay rendered but disabled (no press handler).
+        rt.update(|s, _| { s.diff.stage.running.insert("git:/w\0a.rs".into()); });
+        rt.frame(0.2);
+        let busy_el = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("diff-hunk-stage-0-0-0")).unwrap();
+        assert!(busy_el.opacity < 0.7, "busy button is visibly disabled: {}", busy_el.opacity);
+    }
+
+    #[test]
+    fn staged_hunk_headers_offer_unstage_and_clipped_sections_offer_no_line_actions() {
+        let state = git_diff_state(crate::diff::DiffArea::Staged, false);
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            col().w(1200.0).child(git_tab(s, "a.rs", Some("/w"), crate::theme::tokens(false), 1200.0, None))
+        };
+        let mut rt = rune::Runtime::new(state, render, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        assert!(keys.iter().any(|k| k == "diff-hunk-unstage-0-0-0"), "{keys:?}");
+        assert!(!keys.iter().any(|k| k.starts_with("diff-hunk-stage") || k.starts_with("diff-hunk-discard")));
+
+        let clipped = git_diff_state(crate::diff::DiffArea::Unstaged, true);
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            col().w(1200.0).child(git_tab(s, "a.rs", Some("/w"), crate::theme::tokens(false), 1200.0, None))
+        };
+        let mut rt = rune::Runtime::new(clipped, render, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        assert!(!keys.iter().any(|k| k.starts_with("diff-hunk-stage") || k.starts_with("diff-hunk-discard") || k.starts_with("diff-selection-")), "{keys:?}");
+    }
+
 }

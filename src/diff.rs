@@ -34,6 +34,16 @@ pub struct DiffLine {
     pub words: Vec<WordPart>,
     /// One-based change block number; `None` on unchanged context.
     pub change: Option<usize>,
+    /// Zero-based line number in the original unified diff text, counted by splitting on `\n`
+    /// (headers and hunk headers occupy numbers too). `None` for diffs built from two texts.
+    pub diff_line: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffArea { Staged, Unstaged }
+
+impl DiffArea {
+    pub fn as_str(self) -> &'static str { match self { DiffArea::Staged => "staged", DiffArea::Unstaged => "unstaged" } }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +62,12 @@ pub struct Section {
     pub full: bool,
     /// Honest reason when only stored hunks or no text are available.
     pub note: Option<String>,
+    /// Git diff id (`sha256:…`) of this section's complete diff text; line actions send it back.
+    pub diff_id: Option<String>,
+    /// The index side this Git section applies to, if any.
+    pub area: Option<DiffArea>,
+    /// True when the stored diff text was truncated: line actions are not offered.
+    pub clipped: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -273,15 +289,15 @@ fn myers(a: &[String], b: &[String], max_d: usize) -> Option<Vec<Step>> {
 }
 
 fn context_line(old_no: usize, new_no: usize, text: String) -> DiffLine {
-    DiffLine { kind: LineKind::Ctx, old_no: Some(old_no), new_no: Some(new_no), text, words: Vec::new(), change: None }
+    DiffLine { kind: LineKind::Ctx, old_no: Some(old_no), new_no: Some(new_no), text, words: Vec::new(), change: None, diff_line: None }
 }
 
 fn flush_block(out: &mut Vec<DiffLine>, a: &[String], b: &[String], p: usize, dels: &mut Vec<usize>, adds: &mut Vec<usize>) {
     for ix in dels.drain(..) {
-        out.push(DiffLine { kind: LineKind::Del, old_no: Some(p + ix + 1), new_no: None, text: a[p + ix].clone(), words: Vec::new(), change: None });
+        out.push(DiffLine { kind: LineKind::Del, old_no: Some(p + ix + 1), new_no: None, text: a[p + ix].clone(), words: Vec::new(), change: None, diff_line: None });
     }
     for iy in adds.drain(..) {
-        out.push(DiffLine { kind: LineKind::Add, old_no: None, new_no: Some(p + iy + 1), text: b[p + iy].clone(), words: Vec::new(), change: None });
+        out.push(DiffLine { kind: LineKind::Add, old_no: None, new_no: Some(p + iy + 1), text: b[p + iy].clone(), words: Vec::new(), change: None, diff_line: None });
     }
 }
 
@@ -360,12 +376,12 @@ fn parse_hunk_numbers(line: &str) -> (Option<usize>, Option<usize>) {
 fn full_section(label: Option<&str>, old: &str, new: &str) -> Section {
     let diff = line_diff_bounded(old, new);
     let note = diff.bounded.then(|| "the texts differ too much for a line-by-line diff; showing the differing region as a block".to_owned());
-    Section { label: label.map(str::to_owned), hunks: vec![Hunk { label: None, lines: diff.lines }], full: true, note }
+    Section { label: label.map(str::to_owned), hunks: vec![Hunk { label: None, lines: diff.lines }], full: true, note, diff_id: None, area: None, clipped: false }
 }
 
 fn git_full_section(label: Option<&str>, old: &str, new: &str) -> Option<Section> {
     let diff = line_diff_bounded(old, new);
-    (!diff.bounded).then(|| Section { label: label.map(str::to_owned), hunks: vec![Hunk { label: None, lines: diff.lines }], full: true, note: None })
+    (!diff.bounded).then(|| Section { label: label.map(str::to_owned), hunks: vec![Hunk { label: None, lines: diff.lines }], full: true, note: None, diff_id: None, area: None, clipped: false })
 }
 
 /// The old-side text a full section's lines were diffed from (context and deleted lines in order).
@@ -392,7 +408,11 @@ pub fn refresh_full_section(doc: &mut DiffDoc, fi: usize, si: usize, old: &str, 
     let Some(section) = file.sections.get_mut(si) else { return };
     if !section.full { return; }
     let label = section.label.clone();
+    let (diff_id, area, clipped) = (section.diff_id.clone(), section.area, section.clipped);
     *section = full_section(label.as_deref(), old, new);
+    section.diff_id = diff_id;
+    section.area = area;
+    section.clipped = clipped;
     finalize(doc);
 }
 
@@ -458,7 +478,7 @@ impl Parser {
             let exists = self.files[fi].sections.iter().position(|s| !s.full);
             if let Some(ix) = exists { self.section = Some(ix); }
             else {
-                self.files[fi].sections.push(Section { label: None, hunks: Vec::new(), full: false, note: None });
+                self.files[fi].sections.push(Section { label: None, hunks: Vec::new(), full: false, note: None, diff_id: None, area: None, clipped: false });
                 self.section = Some(self.files[fi].sections.len() - 1);
             }
         }
@@ -482,7 +502,7 @@ impl Parser {
 pub fn parse_patch(text: &str, default_path: Option<&str>) -> DiffDoc {
     let title = default_path.unwrap_or("Diff").to_owned();
     let mut p = Parser::new();
-    for line in text.lines() {
+    for (diff_line, line) in text.lines().enumerate() {
         if let Some(rest) = line.strip_prefix("diff --git ") {
             let (a, b) = match rest.rsplit_once(" b/") {
                 Some((a, b)) => (a.trim_start_matches("a/").to_owned(), b.to_owned()),
@@ -534,20 +554,20 @@ pub fn parse_patch(text: &str, default_path: Option<&str>) -> DiffDoc {
         if line.starts_with('\\') { continue; }
         if let Some(rest) = line.strip_prefix('+') {
             let no = p.new_no;
-            p.current_lines().push(DiffLine { kind: LineKind::Add, old_no: None, new_no: no, text: rest.to_owned(), words: Vec::new(), change: None });
+            p.current_lines().push(DiffLine { kind: LineKind::Add, old_no: None, new_no: no, text: rest.to_owned(), words: Vec::new(), change: None, diff_line: Some(diff_line) });
             if let Some(n) = &mut p.new_no { *n += 1; }
         } else if let Some(rest) = line.strip_prefix('-') {
             let no = p.old_no;
-            p.current_lines().push(DiffLine { kind: LineKind::Del, old_no: no, new_no: None, text: rest.to_owned(), words: Vec::new(), change: None });
+            p.current_lines().push(DiffLine { kind: LineKind::Del, old_no: no, new_no: None, text: rest.to_owned(), words: Vec::new(), change: None, diff_line: Some(diff_line) });
             if let Some(o) = &mut p.old_no { *o += 1; }
         } else if let Some(rest) = line.strip_prefix(' ') {
             let (o, n) = (p.old_no, p.new_no);
-            p.current_lines().push(DiffLine { kind: LineKind::Ctx, old_no: o, new_no: n, text: rest.to_owned(), words: Vec::new(), change: None });
+            p.current_lines().push(DiffLine { kind: LineKind::Ctx, old_no: o, new_no: n, text: rest.to_owned(), words: Vec::new(), change: None, diff_line: Some(diff_line) });
             if let Some(o) = &mut p.old_no { *o += 1; }
             if let Some(n) = &mut p.new_no { *n += 1; }
         } else if line.is_empty() {
             let (o, n) = (p.old_no, p.new_no);
-            p.current_lines().push(DiffLine { kind: LineKind::Ctx, old_no: o, new_no: n, text: String::new(), words: Vec::new(), change: None });
+            p.current_lines().push(DiffLine { kind: LineKind::Ctx, old_no: o, new_no: n, text: String::new(), words: Vec::new(), change: None, diff_line: Some(diff_line) });
             if let Some(o) = &mut p.old_no { *o += 1; }
             if let Some(n) = &mut p.new_no { *n += 1; }
         }
@@ -607,7 +627,7 @@ fn patch_section(patch: &str, path: &str, label: &str, note: String) -> Section 
     for file in parsed.files {
         for section in file.sections { hunks.extend(section.hunks); }
     }
-    Section { label: Some(label.to_owned()), hunks, full: false, note: Some(note) }
+    Section { label: Some(label.to_owned()), hunks, full: false, note: Some(note), diff_id: None, area: None, clipped: false }
 }
 
 fn reason_text(reason: &Option<String>) -> String {
@@ -619,10 +639,60 @@ fn reason_text(reason: &Option<String>) -> String {
     }
 }
 
+/// The complete-diff ids and clipping flags from `GET /api/project/{id}/git/diff`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitDiffIds {
+    pub staged_id: String,
+    pub unstaged_id: String,
+    pub staged_clipped: bool,
+    pub unstaged_clipped: bool,
+}
+
+/// Copy the original diff-text line numbers from a stored patch onto a full two-text section.
+/// Line numbers stay valid across collapsing, word highlights and side-by-side pairing because
+/// they live on the line model itself.
+fn map_patch_lines(section: &mut Section, patch: &str) {
+    let parsed = parse_patch(patch, None);
+    let mut source: Vec<(LineKind, Option<usize>, Option<usize>, String, usize)> = Vec::new();
+    for file in parsed.files {
+        for sec in file.sections {
+            for hunk in sec.hunks {
+                for line in hunk.lines {
+                    if matches!(line.kind, LineKind::Add | LineKind::Del) {
+                        if let Some(diff_line) = line.diff_line {
+                            source.push((line.kind, line.old_no, line.new_no, line.text, diff_line));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut used = vec![false; source.len()];
+    let mut take = |pred: &dyn Fn(&(LineKind, Option<usize>, Option<usize>, String, usize)) -> bool| -> Option<usize> {
+        let at = source.iter().enumerate().position(|(i, item)| !used[i] && pred(item))?;
+        used[at] = true;
+        Some(source[at].4)
+    };
+    for hunk in &mut section.hunks {
+        for line in &mut hunk.lines {
+            if line.diff_line.is_some() || !matches!(line.kind, LineKind::Add | LineKind::Del) { continue; }
+            let (kind, old_no, new_no, text) = (line.kind, line.old_no, line.new_no, line.text.clone());
+            line.diff_line = take(&|item| item.0 == kind && item.1 == old_no && item.2 == new_no && item.3 == text)
+                .or_else(|| take(&|item| item.0 == kind && item.1 == old_no && item.2 == new_no))
+                .or_else(|| take(&|item| item.0 == kind && item.3 == text));
+        }
+    }
+}
+
 /// Build one Git path's document from the stored staged/unstaged patches and the full texts at
 /// HEAD, `:index` and the working file. Full two-sided diffs are used when both texts are readable;
 /// renames, binaries, large files and missing texts fall back to the stored hunks with a reason.
 pub fn git_doc(path: &str, staged_patch: &str, unstaged_patch: &str, head: &FileText, index: &FileText, work: &FileText) -> DiffDoc {
+    git_doc_with_ids(path, staged_patch, unstaged_patch, head, index, work, &GitDiffIds::default())
+}
+
+/// The same document carrying each Git section's complete-diff id, area and clipping flag.
+pub fn git_doc_with_ids(path: &str, staged_patch: &str, unstaged_patch: &str, head: &FileText, index: &FileText, work: &FileText, ids: &GitDiffIds) -> DiffDoc {
     let mut sections = Vec::new();
     let mut note = None;
     if !staged_patch.trim().is_empty() {
@@ -630,13 +700,14 @@ pub fn git_doc(path: &str, staged_patch: &str, unstaged_patch: &str, head: &File
         let usable = !info.binary && !info.rename && !info.clipped;
         let old = if info.new_file { Some(String::new()) } else { head.text.clone() };
         let new = if info.deleted_file { Some(String::new()) } else { index.text.clone() };
-        match (usable, old, new) {
-            (true, Some(o), Some(n)) => if let Some(section) = git_full_section(Some("Staged"), &o, &n) {
-                sections.push(section);
+        let mut section = match (usable, old, new) {
+            (true, Some(o), Some(n)) => if let Some(mut section) = git_full_section(Some("Staged"), &o, &n) {
+                map_patch_lines(&mut section, staged_patch);
+                section
             } else {
                 let why = "the texts differ too much for a full two-text diff: only the stored hunks are shown".to_owned();
                 note = Some(why.clone());
-                sections.push(patch_section(staged_patch, path, "Staged", why));
+                patch_section(staged_patch, path, "Staged", why)
             },
             _ => {
                 let why = if info.binary { "binary file: only the stored hunks are shown".to_owned() }
@@ -646,22 +717,27 @@ pub fn git_doc(path: &str, staged_patch: &str, unstaged_patch: &str, head: &File
                     else if !info.deleted_file && index.text.is_none() { format!("the index is unavailable: {}", reason_text(&index.reason)) }
                     else { "only the stored hunks are shown".to_owned() };
                 note = Some(why.clone());
-                sections.push(patch_section(staged_patch, path, "Staged", why));
+                patch_section(staged_patch, path, "Staged", why)
             }
-        }
+        };
+        section.diff_id = (!ids.staged_id.is_empty()).then(|| ids.staged_id.clone());
+        section.area = Some(DiffArea::Staged);
+        section.clipped = ids.staged_clipped || info.clipped;
+        sections.push(section);
     }
     if !unstaged_patch.trim().is_empty() {
         let info = patch_info(unstaged_patch);
         let usable = !info.binary && !info.rename && !info.clipped;
         let old = if info.new_file { Some(String::new()) } else { index.text.clone() };
         let new = if info.deleted_file { Some(String::new()) } else { work.text.clone() };
-        match (usable, old, new) {
-            (true, Some(o), Some(n)) => if let Some(section) = git_full_section(Some("Unstaged"), &o, &n) {
-                sections.push(section);
+        let mut section = match (usable, old, new) {
+            (true, Some(o), Some(n)) => if let Some(mut section) = git_full_section(Some("Unstaged"), &o, &n) {
+                map_patch_lines(&mut section, unstaged_patch);
+                section
             } else {
                 let why = "the texts differ too much for a full two-text diff: only the stored hunks are shown".to_owned();
                 note = Some(why.clone());
-                sections.push(patch_section(unstaged_patch, path, "Unstaged", why));
+                patch_section(unstaged_patch, path, "Unstaged", why)
             },
             _ => {
                 let why = if info.binary { "binary file: only the stored hunks are shown".to_owned() }
@@ -671,9 +747,13 @@ pub fn git_doc(path: &str, staged_patch: &str, unstaged_patch: &str, head: &File
                     else if !info.deleted_file && work.text.is_none() { format!("the working file is unavailable: {}", reason_text(&work.reason)) }
                     else { "only the stored hunks are shown".to_owned() };
                 note = Some(why.clone());
-                sections.push(patch_section(unstaged_patch, path, "Unstaged", why));
+                patch_section(unstaged_patch, path, "Unstaged", why)
             }
-        }
+        };
+        section.diff_id = (!ids.unstaged_id.is_empty()).then(|| ids.unstaged_id.clone());
+        section.area = Some(DiffArea::Unstaged);
+        section.clipped = ids.unstaged_clipped || info.clipped;
+        sections.push(section);
     }
     let file = FileDiff { path: path.to_owned(), old_path: None, added: 0, removed: 0, sections, note: note.clone() };
     let mut doc = DiffDoc { title: path.to_owned(), files: vec![file], note: None, ..Default::default() };
@@ -1130,4 +1210,51 @@ mod tests {
             assert_eq!(changes, cost(&a, &b), "a={a:?} b={b:?} lines={lines:?}");
         }
     }
+    #[test]
+    fn parsed_patch_lines_keep_their_zero_based_diff_text_numbers() {
+        let patch = "diff --git a/f.txt b/f.txt\nindex 1111111..2222222 100644\n--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n\\ No newline at end of file\n";
+        let doc = parse_patch(patch, Some("f.txt"));
+        let lines: Vec<(LineKind, usize, &str, Option<usize>)> = doc.files[0].sections[0].hunks[0].lines.iter()
+            .map(|l| (l.kind, l.old_no.or(l.new_no).unwrap(), l.text.as_str(), l.diff_line)).collect();
+        assert_eq!(lines, vec![
+            (LineKind::Ctx, 1, "one", Some(5)),
+            (LineKind::Del, 2, "two", Some(6)),
+            (LineKind::Add, 2, "TWO", Some(7)),
+            (LineKind::Ctx, 3, "three", Some(8)),
+        ], "headers and hunk headers occupy line numbers, and the no-newline marker is line 10");
+        // Folding / layout and word pairing never renumber the lines.
+        let mut doc = doc;
+        for hunk in &mut doc.files[0].sections[0].hunks { pair_words(&mut hunk.lines); }
+        let segments = layout_lines(&doc.files[0].sections[0].hunks[0].lines, true);
+        assert!(matches!(segments.first(), Some(Segment::Lines { start: 0, .. })));
+        let again: Vec<Option<usize>> = doc.files[0].sections[0].hunks[0].lines.iter().map(|l| l.diff_line).collect();
+        assert_eq!(again, vec![Some(5), Some(6), Some(7), Some(8)]);
+    }
+
+    #[test]
+    fn git_sections_carry_ids_area_clipped_and_patch_line_numbers_after_full_diff() {
+        let head = FileText { exists: true, text: Some("one\ntwo\nthree\nfour\nfive\n".into()), reason: None };
+        let index = FileText { exists: true, text: Some("one\nTWO\nthree\nfour\nfive\n".into()), reason: None };
+        let work = FileText { exists: true, text: Some("one\nTWO\nthree\n4\nfive\n".into()), reason: None };
+        let staged = "diff --git a/f.txt b/f.txt\nindex 1111111..2222222 100644\n--- a/f.txt\n+++ b/f.txt\n@@ -1,5 +1,5 @@\n one\n-two\n+TWO\n three\n four\n five\n";
+        let unstaged = "diff --git a/f.txt b/f.txt\nindex 2222222..3333333 100644\n--- a/f.txt\n+++ b/f.txt\n@@ -2,4 +2,4 @@\n TWO\n three\n-four\n+4\n five\n";
+        let ids = GitDiffIds { staged_id: "sha256:aaa".into(), unstaged_id: "sha256:bbb".into(), staged_clipped: false, unstaged_clipped: false };
+        let doc = git_doc_with_ids("f.txt", staged, unstaged, &head, &index, &work, &ids);
+        assert_eq!(doc.files[0].sections.len(), 2);
+        let st = &doc.files[0].sections[0];
+        assert_eq!((st.diff_id.as_deref(), st.area, st.clipped), (Some("sha256:aaa"), Some(DiffArea::Staged), false));
+        assert!(st.full);
+        let del = st.hunks[0].lines.iter().find(|l| l.kind == LineKind::Del).unwrap();
+        let add = st.hunks[0].lines.iter().find(|l| l.kind == LineKind::Add).unwrap();
+        assert_eq!((del.diff_line, add.diff_line), (Some(6), Some(7)), "full two-text diff keeps the stored patch's raw line numbers");
+        let un = &doc.files[0].sections[1];
+        assert_eq!((un.diff_id.as_deref(), un.area, un.clipped), (Some("sha256:bbb"), Some(DiffArea::Unstaged), false));
+        let del = un.hunks[0].lines.iter().find(|l| l.kind == LineKind::Del).unwrap();
+        let add = un.hunks[0].lines.iter().find(|l| l.kind == LineKind::Add).unwrap();
+        assert_eq!((del.diff_line, add.diff_line), (Some(7), Some(8)));
+        let clipped = git_doc_with_ids("f.txt", staged, "", &head, &index, &work,
+            &GitDiffIds { staged_id: "sha256:aaa".into(), staged_clipped: true, ..Default::default() });
+        assert!(clipped.files[0].sections[0].clipped, "clipped sections are marked");
+    }
+
 }

@@ -863,9 +863,10 @@ fn change_row(mut c: El, section: &str, ch: &GitChange, depth: usize, s: &State,
         acts = acts.child(el().key(act_key).h(20.0).px(4.0).center().radius(3.0).hover_fill(t.row_selected).role("button").label(act_label).help(act_label)
             .child(text(act_label).font(META).color(t.muted))
             .on_press(move |s: &mut State| git_action(s, action, act_path.clone())));
-        acts = acts.child(el().key(discard_key).h(20.0).px(4.0).center().radius(3.0).hover_fill(t.row_selected).role("button").label("Discard").help("Discard changes")
+        // Core discards unstaged changes only.
+        if action == "stage" { acts = acts.child(el().key(discard_key).h(20.0).px(4.0).center().radius(3.0).hover_fill(t.row_selected).role("button").label("Discard").help("Discard changes")
             .child(text("Discard").font(META).color(t.error))
-            .on_press(move |s: &mut State| crate::git_actions::confirm_discard(s, vec![(discard_path.clone(), untracked)])));
+            .on_press(move |s: &mut State| crate::git_actions::confirm_discard(s, vec![(discard_path.clone(), untracked)]))); }
     }
     let r = row().key(format!("{}-{}", if section == "Staged Changes" { "Staged" } else { "Changes" }, ch.path))
         .w_full().h(28.0).pl(8.0 + depth as f32 * 14.0).pr(4.0).gap(6.0).center_y().radius(3.0)
