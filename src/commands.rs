@@ -300,6 +300,7 @@ const IMPLEMENTED: &[&str] = &[
     "editor.next_occurrence", "editor.add_cursor_above", "editor.add_cursor_below", "editor.move_line_up", "editor.move_line_down",
     "editor.duplicate_line_up", "editor.duplicate_line_down", "editor.toggle_comment", "editor.toggle_word_wrap",
     "editor.toggle_whitespace", "editor.indent", "editor.outdent", "editor.settings",
+    "git.toggle_blame",
     "app.open_inspector", "session.open_inspector", "tool.open_inspector", "inspector.toggle_panel", "app.onboarding", "onboarding.back",
     "inspector.view_timing", "inspector.view_conversation", "inspector.view_steps", "inspector.view_requests",
     "inspector.view_raw", "inspector.view_questions", "inspector.refresh", "inspector.live_toggle",
@@ -446,6 +447,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "editor.duplicate_line_down" => crate::editor::duplicate_line(s, false),
         "editor.toggle_comment" => crate::editor::toggle_comment(s),
         "editor.toggle_word_wrap" => crate::editor::toggle_wrap(s),
+        "git.toggle_blame" => crate::editor::blame::toggle(s),
         "editor.toggle_whitespace" => crate::editor::toggle_whitespace(s),
         "editor.indent" => crate::editor::indent_selection(s, false),
         "editor.outdent" => crate::editor::indent_selection(s, true),
@@ -1628,7 +1630,8 @@ mod tests {
         // collapse all, open terminal, open folder, remove folder), +8 Source Control (commit_amend,
         // stage_all, unstage_all, sync, stash, stash_untracked, output, checkout_remote), +3 diff lines
         // (git.stage_selection, unstage_selection, discard_selection).
-        let editor_commands = 25 + 3 + 6 + 8 + 3 + usize::from(cfg!(target_os = "macos"));
+        // +1: git.toggle_blame.
+        let editor_commands = 25 + 3 + 6 + 8 + 3 + 1 + usize::from(cfg!(target_os = "macos"));
         // +6: Rune-only timeline.quote_selection, layout.focus_group_1..4 and layout.zen.
         assert_eq!(catalogue.len(), 259 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));

@@ -17,6 +17,7 @@ use crate::net;
 use crate::theme::Tokens;
 use crate::ui::{BASE, META, MONO};
 
+pub mod blame;
 pub mod changes;
 pub mod markdown_edit;
 pub mod ops;
@@ -81,6 +82,7 @@ pub struct Editor {
     pub markdown: markdown_edit::State,
     /// Gutter change markers and the change peek, cached per open file.
     pub changes: changes::ChangesState,
+    pub blame: blame::BlameState,
     /// Rune-local editor settings (save formatting and indentation guides), saved per client.
     pub settings: settings::EditorSettings,
     /// Whether the non-Markdown Editor settings row is open.
@@ -103,6 +105,7 @@ impl Default for Editor {
             heights: HashMap::new(),
             markdown: Default::default(),
             changes: Default::default(),
+            blame: Default::default(),
             settings: settings::load(),
             settings_open: false,
             wrap: true,
@@ -1179,6 +1182,7 @@ pub fn view(s: &State, gid: u32, file: &FileRef, k: &Kit, t: &Tokens, dark: bool
                     }
                 }));
         if let Some((peek, _, _)) = changes::peek_overlay(s, &id, t, window_w) { body = body.child(peek); }
+        for child in blame::overlay(s, &id, t) { body = body.child(child); }
         body = body.scroll_bar_styled(crate::theme::scroll_style(t));
         body
     };

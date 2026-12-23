@@ -1165,6 +1165,7 @@ fn current(s: &State, id: &str, options: &[String]) -> Option<String> {
         "editor.final_newline" => on_off(s.editor.settings.final_newline),
         "editor.indent_guides" => on_off(s.editor.settings.indent_guides),
         "editor.auto_reveal" => on_off(s.editor.settings.auto_reveal),
+        "editor.blame" => on_off(s.editor.settings.blame),
         "editor.default_markdown_view" => s.editor.markdown.pref.key().to_owned(),
         "appearance.session_scope" => if s.phone.all_projects { "all projects" } else { "this project" }.to_owned(),
         "appearance.animations" => on_off(!config_value(s, "ui.reduced_motion").and_then(Value::as_bool).unwrap_or(false)),
@@ -1221,6 +1222,7 @@ fn set(s: &mut State, id: &str, value: &str) {
         "editor.final_newline" => crate::editor::set_final_newline(s, value == "on"),
         "editor.indent_guides" => crate::editor::set_indent_guides(s, value == "on"),
         "editor.auto_reveal" => crate::editor::set_auto_reveal(s, value == "on"),
+        "editor.blame" => crate::editor::blame::set(s, value == "on"),
         "editor.default_markdown_view" => crate::editor::markdown_edit::set_pref(s, crate::editor::markdown_edit::PreviewMode::from_key(value).unwrap_or_default()),
         "appearance.timeline_detail" => { s.detail = value.to_owned(); s.toggled.clear(); s.ui_version += 1; app::set_config(s, "ui.detail", json!(value)); }
         "appearance.animations" => app::set_config(s, "ui.reduced_motion", json!(value == "off")),
@@ -1241,7 +1243,7 @@ fn set(s: &mut State, id: &str, value: &str) {
 fn wired(id: &str) -> bool {
     matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.session_scope" | "appearance.show_archived" | "appearance.show_automation_runs" | "appearance.animations"
         | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.anchor_prompt" | "appearance.timeline_detail" | "appearance.time_format"
-        | "editor.auto_save" | "editor.trim_trailing_whitespace" | "editor.final_newline" | "editor.indent_guides" | "editor.default_markdown_view" | "editor.auto_reveal"
+        | "editor.auto_save" | "editor.trim_trailing_whitespace" | "editor.final_newline" | "editor.indent_guides" | "editor.default_markdown_view" | "editor.auto_reveal" | "editor.blame"
         | "tools.default_permission" | "tools.defaults" | "tools.ripgrep_status" | "tools.ripgrep_copy"
         | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "browser.open_links" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
@@ -2646,10 +2648,11 @@ mod tests {
             ("editor.indent_guides", "toggle"),
             ("editor.default_markdown_view", "choice"),
             ("editor.auto_reveal", "toggle"),
+            ("editor.blame", "toggle"),
         ] {
             let r = row(id);
             assert_eq!(r["kind"], kind, "{id}");
-            assert_eq!(r["clients"], if id == "editor.auto_reveal" { "rune" } else { "nsh" }, "{id}");
+            assert_eq!(r["clients"], if matches!(id, "editor.auto_reveal" | "editor.blame") { "rune" } else { "nsh" }, "{id}");
             assert_eq!(r["scope"], "client", "{id}");
             assert!(wired(id), "{id} is not wired");
         }
