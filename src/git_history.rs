@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
+use rune::{Color, El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, Spinner};
 use serde_json::Value;
 
@@ -165,6 +165,21 @@ pub fn select(s: &mut State, tab: &HistoryTab, sha: String) {
     });
 }
 
+/// `git.history` and `git.file_history`: the Source Control checkout, or the open file's.
+pub fn command(s: &mut State, id: &str) {
+    let tab = if id == "git.file_history" {
+        let Some(file) = crate::editor::active_file(s) else { return };
+        HistoryTab { project: file.project, root: file.root, path: Some(file.path) }
+    } else {
+        let Some(project) = s.project.clone() else { return };
+        let root = s.scm.worktree.clone().filter(|_| s.scm.project.as_ref() == Some(&project)).unwrap_or_default();
+        HistoryTab { project, root, path: None }
+    };
+    let loaded = s.git_log.tabs.contains_key(&tab);
+    crate::layout::open(s, crate::layout::Tab::History(tab.clone()));
+    if loaded { reload(s, &tab); }
+}
+
 pub fn title(tab: &HistoryTab) -> String {
     match &tab.path {
         Some(path) => format!("History: {}", path.rsplit('/').next().unwrap_or(path)),
@@ -244,10 +259,10 @@ fn list(s: &State, tab: &HistoryTab, k: &Kit, t: &Tokens) -> El {
     let (key_tab, row_tab, more_tab, colors) = (tab.clone(), tab.clone(), tab.clone(), t.clone());
     area.child(col().key(format!("history-scroll:{}", title(tab))).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
         .on_scroll_tail_gap(600.0, move |s: &mut State, far| if !far { load_more(s, &more_tab) })
-        .virtual_rows(h.commits.len(), ROW_H,
-            move |s: &State, i| s.git_log.tabs.get(&key_tab).and_then(|h| h.commits.get(i)).map(|c| c.sha.clone()).unwrap_or_default().into(),
+        .child(col().key("history-rows").w_full().growth(GrowthSpec::default()).virtual_rows(h.commits.len(), ROW_H,
+            move |s: &State, i| s.git_log.tabs.get(&key_tab).and_then(|h| h.commits.get(i)).map(|c| format!("history:{}", c.sha)).unwrap_or_default().into(),
             move |s: &State, i| commit_row(s, &row_tab, i, &colors))
-        .virtual_rows_version(h.version))
+        .virtual_rows_version(h.version)))
 }
 
 fn short(sha: &str) -> &str { sha.get(..7).unwrap_or(sha) }
