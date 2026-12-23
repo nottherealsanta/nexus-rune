@@ -463,7 +463,7 @@ fn open_link_place(s: &mut State, tx: &mut Tx, url: &str, place: Place) {
         }
         return;
     };
-    open_path::open(s, tx, target, place);
+    open_path::open_link_target(s, tx, target, place, link_is_folder(url));
 }
 
 /// The workspace roots a plain-text link resolves against, built once per tool row or message
