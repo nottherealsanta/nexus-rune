@@ -197,8 +197,9 @@ fn term(s: &State, t: &str) -> bool {
         "manager.listening" => s.manager_ui.listening,
         "manager.card_focused" => s.manager_ui.card.is_some(),
         "manager.last_card" => s.manager_ui.last_card.is_some(),
-        "focus.file" => crate::panes::selected_entry(s).is_some_and(|e| !e.dir),
-        "focus.file_entry" => crate::panes::selected_entry(s).is_some(),
+        "focus.file" => crate::panes::selected_entry(s).is_some_and(|e| !e.dir) || crate::panes::host_selected(s).is_some_and(|e| !e.dir),
+        "focus.file_entry" => crate::panes::selected_entry(s).is_some() || crate::panes::host_selected(s).is_some(),
+        "has_extra_folder" => crate::panes::active_extra(s).is_some(),
         "panel.file" => crate::editor::active_file(s).is_some(),
         "editor.dirty" => crate::editor::active_file(s).is_some_and(|f| s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty())),
         "editor.markdown" => crate::editor::active_file(s).is_some_and(|f| crate::editor::is_markdown(&f.path)),
@@ -268,6 +269,7 @@ const IMPLEMENTED: &[&str] = &[
     "copy.tool_input", "copy.tool_output", "copy.file_path", "overlay.close", "turn.prev", "turn.next", "turn.unfold_all", "turn.load_older",
     "file.open_editor", "file.open_external", "file.insert_mention", "files.open_system", "files.open_location",
     "files.new_file", "files.new_folder", "files.rename", "files.delete", "files.refresh", "files.toggle_ignored", "files.root_toggle",
+    "files.duplicate", "copy.file_relative_path", "files.collapse_all", "files.open_terminal", "files.open_folder", "files.remove_folder",
     "layout.open_to_side",
     "session.resources", "session.subagents", "session.btw", "automations.open", "schedule.open", "scheduled.open",
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
@@ -441,10 +443,16 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "copy.file_path" => crate::panes::copy_path(s, tx),
         "files.open_system" => crate::panes::open_system(s),
         "files.open_location" => crate::panes::reveal_selected(s),
-        "files.new_file" => crate::panes::begin_op(s, "create_file", tx),
-        "files.new_folder" => crate::panes::begin_op(s, "create_dir", tx),
-        "files.rename" => crate::panes::begin_op(s, "rename", tx),
+        "files.new_file" => crate::panes::begin_inline(s, "create_file", tx),
+        "files.new_folder" => crate::panes::begin_inline(s, "create_dir", tx),
+        "files.rename" => crate::panes::begin_inline(s, "rename", tx),
         "files.delete" => crate::panes::ask_delete(s),
+        "files.duplicate" => crate::panes::duplicate_selected(s),
+        "copy.file_relative_path" => crate::panes::copy_relative_path(s, tx),
+        "files.collapse_all" => crate::panes::collapse_all(s),
+        "files.open_terminal" => crate::panes::open_terminal(s, tx),
+        "files.open_folder" => crate::panes::open_folder_command(s, tx),
+        "files.remove_folder" => crate::panes::remove_folder(s),
         "files.refresh" => crate::panes::reload(s),
         "files.toggle_ignored" => crate::panes::toggle_ignored(s),
         "files.root_toggle" => crate::panes::toggle_root(s),
@@ -1231,7 +1239,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 // -------------------------------------------------------------------------------- rename / confirm
 
 #[derive(Clone)]
-pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), DiscardBatch(Vec<(u32, crate::layout::Tab)>), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String }, ResumePrompt(String, String), Unarchive(String), ForkMessage { session: String, message_id: String, key: String }, DiscardManagerEdit, DeleteKernel(String) }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), DiscardBatch(Vec<(u32, crate::layout::Tab)>), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { host: bool, project: String, session: Option<String>, root: String, path: String }, FileMove { host: bool, project: String, session: Option<String>, root: String, from: String, to: String, is_dir: bool }, ResumePrompt(String, String), Unarchive(String), ForkMessage { session: String, message_id: String, key: String }, DiscardManagerEdit, DeleteKernel(String) }
 
 impl ConfirmRun {
     fn is_resume(&self) -> bool { matches!(self, Self::ResumePrompt(..) | Self::Unarchive(_)) }
@@ -1481,7 +1489,8 @@ fn commit_confirm(s: &mut State, tx: &mut Tx) {
         ConfirmRun::DiscardBatch(targets) => { crate::editor::tabs::close_targets(s, &targets); s.confirm = None; }
         ConfirmRun::AttachTerminal(payload) => { crate::compose::append_draft(s, &payload); s.confirm = None; }
         ConfirmRun::PasteTerminal(id, text) => { s.confirm = None; crate::terminal::confirm_paste(s, &id, &text); }
-        ConfirmRun::FileDelete { project, session, path } => crate::panes::delete_file(s, project, session, path, Some(token)),
+        ConfirmRun::FileDelete { host, project, session, root, path } => crate::panes::delete_file(s, host, project, session, root, path, Some(token)),
+        ConfirmRun::FileMove { host, project, session, root, from, to, is_dir } => crate::panes::move_file(s, host, project, session, root, from, to, is_dir, Some(token)),
         ConfirmRun::RestartCore(force) => crate::alerts::post_restart(s, force, Some(token)),
         ConfirmRun::DiscardManagerEdit => { crate::settings::discard_manager_edit(s); s.confirm = None; }
         ConfirmRun::DeleteKernel(id) => crate::resources::delete_kernel(s, &id, Some(token)),
@@ -1566,7 +1575,9 @@ mod tests {
     fn palette_builds_the_same_catalogue_and_group_order_as_the_tui() {
         let catalogue = palette_catalogue("");
         // +3: the Rune-only compare commands (diff.compare_with/head/ref).
-        let editor_commands = 25 + 3 + usize::from(cfg!(target_os = "macos"));
+        // +6: the Rune-only Files commands (duplicate, copy relative path, collapse all,
+        // open terminal, open folder, remove folder).
+        let editor_commands = 25 + 3 + 6 + usize::from(cfg!(target_os = "macos"));
         assert_eq!(catalogue.len(), 253 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));
