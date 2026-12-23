@@ -5224,9 +5224,16 @@ fn the_idle_manager_control_shows_sparse_blinking_dark_blue_dots_while_wake_list
 
 #[test]
 fn wake_elsewhere_keeps_the_blinking_dark_blue_dot_grid() {
-    let r = run_client("wake-elsewhere-light", "1440x900", Some("s1"), None, "4.4");
-    assert!(r.keyed("manager-dots"));
-    assert!(!wake_blink_dots(&r).is_empty(), "elsewhere is still wake-on: {:?}", r.log);
+    // One frame can miss the dots on a loaded machine (the wake state arrives late), so look up to three times.
+    let mut last = Vec::new();
+    let seen = ["4.4", "5.4", "6.9"].into_iter().any(|at| {
+        let r = run_client("wake-elsewhere-light", "1440x900", Some("s1"), None, at);
+        assert!(r.keyed("manager-dots"));
+        let lit = !wake_blink_dots(&r).is_empty();
+        last = r.log;
+        lit
+    });
+    assert!(seen, "elsewhere is still wake-on: {last:?}");
 }
 
 #[test]

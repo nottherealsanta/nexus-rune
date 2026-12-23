@@ -2411,7 +2411,7 @@ mod tests {
         // Opening a file, a session or the palette stays in zen.
         let mut s = zen(true, true);
         crate::layout::open(&mut s, crate::layout::Tab::Session("s2".into()));
-        s.palette = Some(crate::commands::Palette { query: TextEdit::new(""), idx: 0 });
+        s.palette = Some(crate::commands::Palette { query: TextEdit::new(""), idx: 0, unfocused: false });
         end_zen_for_hidden_surface(&mut s);
         assert!(s.zen.is_some());
     }
@@ -2420,7 +2420,7 @@ mod tests {
     fn escape_priority_closes_layers_and_a_dropdown_before_leaving_zen() {
         let mut s = zen_state();
         toggle_zen(&mut s);
-        s.palette = Some(crate::commands::Palette { query: TextEdit::new(""), idx: 0 });
+        s.palette = Some(crate::commands::Palette { query: TextEdit::new(""), idx: 0, unfocused: false });
         let mut tx = Tx::default();
         let esc = KeyEvent { key: Key::Escape, mods: rune::Mods::default() };
         assert!(on_key(&mut s, &esc, &mut tx));
