@@ -803,6 +803,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::settings::save_changed_prefs(s);
     crate::layout_store::save(s);
     let tabs_changed = crate::editor::tabs::poll(s, clock, tx);
+    let changes_changed = crate::editor::changes::poll(s, clock);
     crate::draft_context::ensure(s);
     crate::compose::load_history(s);
     crate::compose::refresh_mention(s);
@@ -868,9 +869,9 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // Relative times and the footer clock change on the minute, not every second. Only a
         // visible second-level value (a running timer, recording or open usage countdown) needs
         // the once-a-second view rebuild; otherwise this would rebuild the whole timeline at rest.
-        return minute || needs_second_redraw(s) || manager || timers || tabs_changed;
+        return minute || needs_second_redraw(s) || manager || timers || tabs_changed || changes_changed;
     }
-    groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos || manager || timers || tabs_changed
+    groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos || manager || timers || tabs_changed || changes_changed
 }
 
 fn timer_visible(s: &State, clock: f64) -> bool {
@@ -1067,7 +1068,12 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             if matches!(ty, "browser.tabs" | "browser.window") { s.live_browser.browser_event(); }
             if ty == "files.changed" {
                 crate::editor::files_changed(s, &v);
+                crate::editor::changes::files_event(s, &v);
                 if s.left_open && s.left_tab == LeftTab::Files { crate::panes::files_changed(s, &v); }
+            }
+            if ty == "git.changed" {
+                crate::editor::changes::git_event(s, &v);
+                if s.left_open && s.left_tab == LeftTab::Git { crate::panes::load_git(s); }
             }
             if ty == "files.watch" { crate::panes::watch_event(s, &v); }
             // A new worktree is not in the cached listing: read it again so the `⌥ branch` labels follow the move.
@@ -1916,6 +1922,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.subagent_done.take().is_some() { return true; }
         if s.text_detail.take().is_some() { return true; }
         if s.worktree_info.take().is_some() { return true; }
+        if crate::editor::changes::escape(s) { return true; }
         if s.editor.goto.take().is_some() || s.editor.find.take().is_some() {
             if let Some(file) = crate::editor::active_file(s) { tx.focus(format!("editor:{}", file.path), false); }
             return true;

@@ -226,6 +226,17 @@ shown as the old side, and hunks are not expanded); an activity row with edit co
 stacked, collapsible multi-file diff, with per-file `+N −M`, a total, and `Edit 1`, `Edit 2` in order when one
 file was edited several times.
 
+In a normal Source tab of a project or worktree file, the gutter marks the current buffer (unsaved edits included)
+against `HEAD`: added lines in green, modified lines in amber, and a small red wedge between lines for a deleted
+block. Untracked files, non-Git folders, local picker files and files whose `HEAD` text is still loading or
+unavailable show no markers. Markers are cached per file on load, HEAD reply and edit (debounced for large files),
+never computed while drawing, and stale `HEAD` replies are dropped. Clicking a marker opens an anchored panel at
+that line (the toolkit's code editor cannot insert a block between rows) showing the change's old/new lines through
+the shared diff renderer, `N of M`, previous/next change, Close (Esc), and **Revert this change**: it replaces only
+that block with the `HEAD` lines as one undo step, preserves the buffer's line endings and final-newline state,
+does not save, and refuses if the block no longer matches the current buffer. **F7** / **⇧F7** step between a
+Source tab's changes too (`diff.next_change` / `diff.prev_change`; in diff tabs they behave as before).
+
 ## Notices
 
 An identical notice (same level, session and normalized text) pushed while visible or within 10 s refreshes the
