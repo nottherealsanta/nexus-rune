@@ -209,6 +209,7 @@ fn term(s: &State, t: &str) -> bool {
         "editor.markdown" => crate::editor::active_file(s).is_some_and(|f| crate::editor::is_markdown(&f.path)),
         "focus.git_file" => s.git.selected.is_some(),
         "panel.diff" => crate::diff_view::active_key(s).is_some() || crate::editor::changes::active_source(s).is_some(),
+        "panel.git_diff" => crate::diff_stage::active_view(s).is_some(),
         "terminal.open" => crate::terminal::any_open(s),
         "terminal.selected" => crate::terminal::active_id(s).is_some(),
         "terminal.controlled" => crate::terminal::active_id(s).is_some_and(|id| s.terms.items.get(&id).is_some_and(|t| t.controlled)),
@@ -288,7 +289,7 @@ const IMPLEMENTED: &[&str] = &[
     "voice.download_stt", "voice.remove_stt", "voice.download_tts", "voice.remove_tts", "voice.test_tts",
     "project.add", "project.remove", "project.overview", "project.open", "session.open", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
     "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
-    "git.stage", "git.unstage", "git.open_diff", "diff.next_change", "diff.prev_change", "diff.toggle_style",
+    "git.stage", "git.unstage", "git.open_diff", "git.stage_selection", "git.unstage_selection", "git.discard_selection", "diff.next_change", "diff.prev_change", "diff.toggle_style",
     "diff.compare_with", "diff.compare_head", "diff.compare_ref",
     #[cfg(target_os = "macos")]
     "file.open_local",
@@ -625,6 +626,10 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         },
         "git.open_diff" => if let Some(path) = s.git.selected.clone() {
             crate::layout::open(s, crate::layout::Tab::Diff(path, s.git.worktree.clone()));
+        },
+        "git.stage_selection" | "git.unstage_selection" | "git.discard_selection" => {
+            let op = match id { "git.stage_selection" => "stage", "git.unstage_selection" => "unstage", _ => "discard" };
+            crate::diff_stage::command(s, op, tx);
         },
         "diff.next_change" | "diff.prev_change" => {
             let forward = id == "diff.next_change";
@@ -1275,7 +1280,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 // -------------------------------------------------------------------------------- rename / confirm
 
 #[derive(Clone)]
-pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), DiscardBatch(Vec<(u32, crate::layout::Tab)>), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String }, ResumePrompt(String, String), Unarchive(String), ForkMessage { session: String, message_id: String, key: String }, DiscardManagerEdit, DeleteKernel(String) }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), DiscardBatch(Vec<(u32, crate::layout::Tab)>), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String }, ResumePrompt(String, String), Unarchive(String), ForkMessage { session: String, message_id: String, key: String }, DiscardManagerEdit, DeleteKernel(String), DiscardLines(crate::diff_stage::DiscardJob) }
 
 impl ConfirmRun {
     fn is_resume(&self) -> bool { matches!(self, Self::ResumePrompt(..) | Self::Unarchive(_)) }
@@ -1528,6 +1533,7 @@ fn commit_confirm(s: &mut State, tx: &mut Tx) {
         ConfirmRun::FileDelete { project, session, path } => crate::panes::delete_file(s, project, session, path, Some(token)),
         ConfirmRun::RestartCore(force) => crate::alerts::post_restart(s, force, Some(token)),
         ConfirmRun::DiscardManagerEdit => { crate::settings::discard_manager_edit(s); s.confirm = None; }
+        ConfirmRun::DiscardLines(job) => crate::diff_stage::run_discard_confirm(s, job, Some(token), tx),
         ConfirmRun::DeleteKernel(id) => crate::resources::delete_kernel(s, &id, Some(token)),
         ConfirmRun::ForkMessage { session, message_id, key } => {
             crate::net::call_keyed(
