@@ -18,6 +18,7 @@ use crate::theme::Tokens;
 use crate::ui::{BASE, META, MONO};
 
 pub mod changes;
+pub mod conflicts;
 pub mod markdown_edit;
 pub mod ops;
 pub mod settings;
@@ -618,6 +619,7 @@ pub fn loaded(s: &mut State, file: FileRef, r: &Result<Value, String>) {
             crate::diff_view::refresh_buffer_doc(s, &id);
             let change_file = s.editor.bufs.get(&id).map(|b| b.file.clone());
             if let Some(f) = change_file { changes::on_load(s, &f); }
+            conflicts::loaded(s, &id);
         }
         Err(e) => {
             s.editor.bufs.remove(&id);
@@ -1179,6 +1181,7 @@ pub fn view(s: &State, gid: u32, file: &FileRef, k: &Kit, t: &Tokens, dark: bool
                     }
                 }));
         if let Some((peek, _, _)) = changes::peek_overlay(s, &id, t, window_w) { body = body.child(peek); }
+        for bar in conflicts::overlays(s, &id, t) { body = body.child(bar); }
         body = body.scroll_bar_styled(crate::theme::scroll_style(t));
         body
     };

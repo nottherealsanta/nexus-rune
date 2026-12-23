@@ -57,6 +57,8 @@ fn json(path: &str, mode: &str) -> Option<String> {
         "/api/project/p1/git/output" => r#"{"entries":[{"time":1.0,"action":"sync","command":"git pull --ff-only","exit":1,"duration_ms":12.5,"output":"fatal: not possible to fast-forward","clipped":false}]}"#.into(),
         "/api/project/p1/git/live" => r#"{"working":[{"id":"s3","title":"Needs approval"}],"idle":[]}"#.into(),
         "/api/project/p1/git/action" => "{}".into(),
+        "/api/project/p1/files" if mode == "conflicts" => r#"{"path":"","entries":[{"name":"a.txt","kind":"file"}]}"#.into(),
+        "/api/project/p1/file" if mode == "conflicts" => r#"{"content":"top\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> other\n","revision":"rev1"}"#.into(),
         _ => return None,
     })
 }
@@ -336,6 +338,23 @@ fn stale_stash_refreshes_the_list() {
     assert!(stashes >= 2, "stash refreshed after stale_stash: {stashes}");
     let t = texts(&els).join("\n");
     assert!(t.contains("Stash entry is gone") || t.contains("refreshed"), "{t}");
+}
+
+#[test]
+fn a_conflict_block_offers_accept_and_incoming_edits_then_saves_and_marks_resolved() {
+    let open = r#"{"t":3.0,"type":"tap","key":"Files"},{"t":4.0,"type":"tap","key":"a.txt"}"#;
+    let (els, _) = run("git-conflicts-row", &format!("[{open}]"), "6");
+    for want in ["Accept current", "Accept incoming", "Accept both"] {
+        assert!(texts(&els).contains(&want), "{want}: {:?}", texts(&els));
+    }
+    let script = format!(r#"[{open},{{"t":5.5,"type":"tap","key":"conflict-incoming:0"}},{{"t":6.5,"type":"tap","key":"save"}}]"#);
+    let (els, reqs) = run("git-conflicts-accept", &script, "8");
+    let puts: Vec<_> = reqs.iter().filter(|r| r.0.starts_with("PUT /api/project/p1/file?")).collect();
+    assert_eq!(puts.len(), 1, "only the user's save writes");
+    let put = puts[0];
+    let body: serde_json::Value = serde_json::from_str(&put.2).unwrap();
+    assert_eq!(body["content"], "top\ntheirs\n");
+    assert!(texts(&els).contains(&"Mark resolved") && !texts(&els).contains(&"Accept incoming"), "{:?}", texts(&els));
 }
 
 #[test]
