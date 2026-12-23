@@ -6,12 +6,13 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use rune::Tx;
+use rune::{El, Link, LinkPaint, Span, Tx, col, el, text};
 use serde_json::{Value, json};
 
 use crate::app::State;
 use crate::layout::Tab;
 use crate::net;
+use crate::open_path::{self, Place};
 
 /// The notice when Core cannot open a tab in the Nexus browser and the link goes to the system one.
 pub const NEXUS_UNAVAILABLE: &str = "Nexus browser unavailable — opened in system browser";
@@ -180,7 +181,18 @@ pub fn resolve_code_span(text: &str, project: &str, session: &str, root: &str, c
     if candidate.starts_with("http://") || candidate.starts_with("https://") {
         return (Some(candidate), false);
     }
-    let Some(target) = markdown_file_target(&candidate, Some(root), None) else { return (None, false) };
+    if (candidate.starts_with("~/") || candidate.starts_with("file://"))
+        && open_path::parse(&candidate, Some(root)).is_some()
+    {
+        return (Some(candidate), false);
+    }
+    let Some(target) = markdown_file_target(&candidate, Some(root), None) else {
+        let absolute_like = candidate.starts_with('/') && candidate[1..].contains('/');
+        if absolute_like && open_path::parse(&candidate, Some(root)).is_some() {
+            return (Some(candidate), false);
+        }
+        return (None, false);
+    };
     let key = PathKey { project: project.to_owned(), session: session.to_owned(), path: target.path };
     let (kind, queued) = cache.lookup_or_queue(key);
     let link = match kind {
@@ -425,6 +437,10 @@ pub fn folder_unavailable_message(path: &str) -> String {
 /// as a file tab (Cmd/Ctrl-click on a local Core opens it with the system app). The phone has no
 /// file tabs, so it returns for file links (as NSH does).
 pub fn open_link(s: &mut State, tx: &mut Tx, url: &str) {
+    open_link_place(s, tx, url, if alternate_click(tx) { Place::Side } else { Place::Tab });
+}
+
+fn open_link_place(s: &mut State, tx: &mut Tx, url: &str, place: Place) {
     if let Some(sc) = scheme(url)
         && sc != "file"
     {
@@ -441,29 +457,243 @@ pub fn open_link(s: &mut State, tx: &mut Tx, url: &str) {
     }
     if s.is_phone() { return; }
     let root = link_root(s);
-    let Some(target) = markdown_file_target(url, Some(&root), None) else {
+    let Some(target) = open_path::parse(url, Some(&root)) else {
         if !url.is_empty() && !url.starts_with('#') {
             s.notice = Some(link_outside_message(url));
         }
         return;
     };
-    let folder_link = link_is_folder(url);
-    let file = crate::editor::file_ref(s, &target.path);
-    if alternate_click(tx) {
-        open_file_system(s, tx, &file, target.line, target.col);
-    } else if target.line.is_some() || s.project.is_none() {
-        open_file_tab(s, tx, &file, target.line, target.col);
-    } else {
-        crate::panes::probe_link_directory(s, target.path.clone(), move |s, is_dir, tx| {
-            if is_dir {
-                crate::panes::reveal_link_directory(s, target.path);
-            } else if folder_link {
-                s.notice = Some(folder_unavailable_message(&target.path));
-            } else {
-                open_file_tab(s, tx, &file, target.line, target.col);
-            }
-        });
+    open_path::open(s, tx, target, place);
+}
+
+/// Every known workspace root the client can address: the focused root, the project path and its
+/// sessions' directories.
+pub fn link_roots(s: &State) -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
+    let mut add = |root: &str| {
+        let root = root.trim_end_matches('/');
+        if !root.is_empty() && !roots.iter().any(|r| r.trim_end_matches('/') == root) { roots.push(root.to_owned()); }
+    };
+    add(&link_root(s));
+    if let Some(project) = s.project.as_deref() {
+        if let Some(path) = s.model.projects.get(project).map(|p| p.path.as_str()) { add(path); }
+        for ses in s.model.sessions.values().filter(|v| v.project_id == project) { add(&ses.directory); }
     }
+    roots
+}
+
+fn under_root(path: &str, root: &str) -> Option<String> {
+    let root = root.trim_end_matches('/');
+    if root.is_empty() { return None; }
+    let rest = path.strip_prefix(root)?.strip_prefix('/')?;
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
+
+/// Hover text for a path link, classified from known roots without stat: the resolved path and
+/// which action a click will take.
+pub fn hover_text(url: &str, root: &str, roots: &[String], phone: bool) -> Option<String> {
+    if phone { return None; }
+    let target = open_path::parse(url, Some(root))?;
+    let inside = under_root(&target.path, root).is_some()
+        || roots.iter().any(|r| under_root(&target.path, r).is_some());
+    let folder = link_is_folder(url);
+    let action = match (inside, folder) {
+        (true, true) => "Reveal in Files sidebar",
+        (true, false) => "Open in a tab",
+        (false, true) => "Open in Finder",
+        (false, false) => "Open in a host tab",
+    };
+    Some(format!("{}\n{action}", target.path))
+}
+
+/// The `link_help` callback for Markdown links and code spans: no state, no stat.
+pub fn link_help_resolver(s: &State) -> impl Fn(&str) -> Option<String> + 'static {
+    let root = link_root(s);
+    let roots = link_roots(s);
+    let phone = s.is_phone();
+    let configured = configured(s).to_owned();
+    move |url| {
+        if let Some(sc) = scheme(url)
+            && (sc.eq_ignore_ascii_case("http") || sc.eq_ignore_ascii_case("https"))
+        {
+            let dest = if destination(&configured, false) == "system" { "system browser" } else { "Nexus browser" };
+            return Some(format!("{url}\nOpen in the {dest}"));
+        }
+        hover_text(url, &root, &roots, phone)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextLink {
+    pub range: std::ops::Range<usize>,
+    pub url: String,
+    pub help: Option<String>,
+}
+
+/// File links in plain timeline/tool text: absolute paths, `~/...`, `file://` and relative paths.
+pub fn text_links(text: &str, root: &str, roots: &[String]) -> Vec<TextLink> {
+    if root.is_empty() { return Vec::new(); }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        let mut chars = text[i..].char_indices();
+        while let Some((at, c)) = chars.next() {
+            if !c.is_whitespace() { break; }
+            i += at + c.len_utf8();
+        }
+        if i >= text.len() { break; }
+        let start = i;
+        for (at, c) in text[i..].char_indices() {
+            if c.is_whitespace() {
+                i += at;
+                break;
+            }
+            if at + c.len_utf8() == text.len() - i { i = text.len(); }
+        }
+        let raw = &text[start..i];
+        let left = raw.len() - raw.trim_start_matches(|c: char| "([{<\"'`".contains(c)).len();
+        let trimmed = raw.trim_start_matches(|c: char| "([{<\"'`".contains(c));
+        let right = trimmed.trim_end_matches(|c: char| ".,;:!?)]}>\"'`".contains(c)).len();
+        if right == 0 { continue; }
+        let candidate = &trimmed[..right];
+        if candidate.starts_with("http://") || candidate.starts_with("https://") || candidate.contains("://") && !candidate.starts_with("file://") { continue; }
+        if candidate.starts_with('-') || candidate.contains('=') { continue; }
+        let absolute_like = candidate.starts_with("~/") || candidate.starts_with("file://")
+            || (candidate.starts_with('/') && candidate[1..].contains('/'));
+        let relative_like = !candidate.starts_with('/') && path_like(candidate);
+        if !(absolute_like || relative_like) { continue; }
+        if open_path::parse(candidate, Some(root)).is_none() { continue; }
+        let range = start + left..start + left + right;
+        let help = hover_text(candidate, root, roots, false);
+        out.push(TextLink { range, url: candidate.to_owned(), help });
+    }
+    out
+}
+
+/// Give a plain text element file links for absolute, `~/`, `file://` and relative paths.
+pub fn attach_text_links(mut txt: El, s: &State, body: &str, color: rune::Color) -> El {
+    let root = link_root(s);
+    let roots = link_roots(s);
+    let links = text_links(body, &root, &roots);
+    if links.is_empty() { return txt; }
+    let mut spans = Vec::new();
+    for l in &links {
+        spans.push(Span::new(l.range.start, l.range.end).color(color).underline(color));
+        let mut link = Link::new(l.range.clone(), l.url.clone())
+            .hover(LinkPaint::new().color(color).underline(color));
+        if let Some(help) = &l.help { link = link.help(help.clone()); }
+        txt = txt.link(link);
+    }
+    txt.spans(spans)
+        .on_link(|s: &mut State, url: &str, tx: &mut Tx| open_link(s, tx, url))
+        .on_link_secondary(|s: &mut State, url: &str, p: rune::PointerPress, _: &mut Tx| open_menu(s, url, (p.x, p.y)))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkMenu {
+    pub url: String,
+    pub at: (f32, f32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkMenuAction {
+    Open,
+    OpenSide,
+    RevealWorkspace { path: String, folder: bool },
+    RevealHost(String),
+    CopyPath(String),
+}
+
+/// Open the link context menu at `at` (desktop clients; the phone keeps its unchanged behaviour).
+pub fn open_menu(s: &mut State, url: &str, at: (f32, f32)) {
+    if s.is_phone() || url.is_empty() { return; }
+    s.link_menu = Some(LinkMenu { url: url.to_owned(), at });
+}
+
+fn is_web(url: &str) -> bool {
+    scheme(url).is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
+}
+
+/// The context menu entries for a link, in order.
+pub fn menu_entries(s: &State, url: &str) -> Vec<(String, LinkMenuAction)> {
+    if is_web(url) {
+        return vec![
+            ("Open".into(), LinkMenuAction::Open),
+            ("Open to the side".into(), LinkMenuAction::OpenSide),
+            ("Copy link".into(), LinkMenuAction::CopyPath(url.to_owned())),
+        ];
+    }
+    let root = link_root(s);
+    let Some(target) = open_path::parse(url, Some(&root)) else { return Vec::new(); };
+    let roots = link_roots(s);
+    let focused_root = crate::panes::files_root(s).unwrap_or_else(|| root.clone());
+    let rel_focused = under_root(&target.path, &focused_root);
+    let workspace = rel_focused.is_some() || roots.iter().any(|r| under_root(&target.path, r).is_some());
+    let folder = link_is_folder(url);
+    let mut out = vec![
+        ("Open".into(), LinkMenuAction::Open),
+        ("Open to the side".into(), LinkMenuAction::OpenSide),
+    ];
+    if workspace && let Some(rel) = rel_focused {
+        out.push(("Reveal in sidebar".into(), LinkMenuAction::RevealWorkspace { path: rel, folder }));
+    } else if workspace && folder {
+        out.push(("Reveal in Finder".into(), LinkMenuAction::RevealHost(target.path.clone())));
+    } else {
+        out.push(("Reveal in Finder".into(), LinkMenuAction::RevealHost(target.path.clone())));
+    }
+    out.push(("Copy path".into(), LinkMenuAction::CopyPath(target.path)));
+    out
+}
+
+fn run_menu_action(s: &mut State, tx: &mut Tx, url: &str, action: &LinkMenuAction) {
+    match action {
+        LinkMenuAction::Open => open_link_place(s, tx, url, Place::Tab),
+        LinkMenuAction::OpenSide => open_link_place(s, tx, url, Place::Side),
+        LinkMenuAction::RevealWorkspace { path, folder } => {
+            if *folder {
+                crate::panes::reveal_link_directory(s, path.clone());
+            } else {
+                crate::panes::reveal_link_entry(s, path.clone());
+            }
+        }
+        LinkMenuAction::RevealHost(path) => open_path::reveal(s, path),
+        LinkMenuAction::CopyPath(path) => {
+            tx.copy(path.clone());
+            s.notice = Some("Copied path".into());
+        }
+    }
+}
+
+const MENU_WIDTH: f32 = 220.0;
+const MENU_ITEM_H: f32 = 30.0;
+
+/// The link context menu overlay, drawn beside the other popovers.
+pub fn menu_view(s: &State, t: &crate::theme::Tokens, window: (f32, f32), layer: &mut Vec<El>) {
+    let Some(menu) = &s.link_menu else { return };
+    let entries = menu_entries(s, &menu.url);
+    if entries.is_empty() { return; }
+    let mut list = col().key("link-menu").gap(1.0).padding(4.0).radius(4.0).fill(t.raised).border(1.0, t.border_strong);
+    for (i, (label, action)) in entries.into_iter().enumerate() {
+        let url = menu.url.clone();
+        list = list.child(el().key(format!("link-menu-{i}")).w_full().h(MENU_ITEM_H).px(10.0).center_y().radius(3.0)
+            .role("button").label(label.clone()).hover_fill(t.hover)
+            .child(text(label).font(crate::ui::BASE).color(t.text))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.link_menu = None;
+                run_menu_action(s, tx, &url, &action);
+            }));
+    }
+    let height = entries_len(&menu.url, s) as f32 * (MENU_ITEM_H + 1.0) + 8.0;
+    let x = menu.at.0.min(window.0 - MENU_WIDTH - 8.0).max(8.0);
+    let y = menu.at.1.min(window.1 - height - 8.0).max(8.0);
+    layer.push(el().key("link-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .on_press(|s: &mut State| s.link_menu = None)
+        .on_secondary_press(|s: &mut State, _, _| s.link_menu = None)
+        .child(list.w(MENU_WIDTH).absolute(x, y)));
+}
+
+fn entries_len(url: &str, s: &State) -> usize {
+    menu_entries(s, url).len()
 }
 
 #[cfg(test)]
@@ -660,5 +890,61 @@ mod tests {
         assert_eq!(span.underline, Some(color));
         assert_eq!(hover.color, Some(color));
         assert_eq!(hover.underline, Some(color));
+    }
+
+    fn state() -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        State::new(app.handle())
+    }
+
+    #[test]
+    fn hover_names_the_resolved_path_and_the_action_from_known_roots() {
+        let roots = vec!["/work/demo".to_owned()];
+        assert_eq!(hover_text("src/a.rs:12:4", "/work/demo", &roots, false).as_deref(), Some("/work/demo/src/a.rs\nOpen in a tab"));
+        assert_eq!(hover_text("src/", "/work/demo", &roots, false).as_deref(), Some("/work/demo/src\nReveal in Files sidebar"));
+        assert_eq!(hover_text("/tmp/x.txt", "/work/demo", &roots, false).as_deref(), Some("/tmp/x.txt\nOpen in a host tab"));
+        assert_eq!(hover_text("/tmp/dir/", "/work/demo", &roots, false).as_deref(), Some("/tmp/dir\nOpen in Finder"));
+        assert_eq!(hover_text("~/note.md", "/work/demo", &roots, false).as_deref(), Some("~/note.md\nOpen in a host tab"));
+        assert_eq!(hover_text("/tmp/x.txt", "/work/demo", &roots, true), None);
+    }
+
+    #[test]
+    fn context_menu_offers_open_side_reveal_and_copy_path() {
+        let mut s = state();
+        s.project = Some("p1".into());
+        s.model.projects.insert("p1".into(), crate::model::Project {
+            id: "p1".into(), name: "demo".into(), path: "/work/demo".into(), position: 0, status: "current".into(), created: 1.0,
+        });
+        let entries = menu_entries(&s, "src/a.rs:12");
+        let labels: Vec<&str> = entries.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels, ["Open", "Open to the side", "Reveal in sidebar", "Copy path"]);
+        assert_eq!(entries[2].1, LinkMenuAction::RevealWorkspace { path: "src/a.rs".into(), folder: false });
+        assert_eq!(entries[3].1, LinkMenuAction::CopyPath("/work/demo/src/a.rs".into()));
+
+        let entries = menu_entries(&s, "/tmp/dir/");
+        assert_eq!(entries[2], ("Reveal in Finder".into(), LinkMenuAction::RevealHost("/tmp/dir".into())));
+        let entries = menu_entries(&s, "https://example.test/docs");
+        assert_eq!(entries[0].0, "Open");
+        assert_eq!(entries[2], ("Copy link".into(), LinkMenuAction::CopyPath("https://example.test/docs".into())));
+    }
+
+    #[test]
+    fn plain_text_links_find_absolute_tilde_file_and_relative_paths() {
+        let roots = vec!["/work/demo".to_owned()];
+        let body = "see /tmp/a.txt:3, ~/notes.md and file:///tmp/b.txt plus src/main.rs:9 (not https://x.test/a or /btw)";
+        let links = text_links(body, "/work/demo", &roots);
+        let urls: Vec<&str> = links.iter().map(|l| l.url.as_str()).collect();
+        assert_eq!(urls, ["/tmp/a.txt:3", "~/notes.md", "file:///tmp/b.txt", "src/main.rs:9"]);
+        for l in &links { assert_eq!(&body[l.range.clone()], l.url); }
+        assert!(links[0].help.as_deref().unwrap_or_default().contains("/tmp/a.txt"));
+        assert!(links[3].help.as_deref().unwrap_or_default().contains("/work/demo/src/main.rs"));
+    }
+
+    #[test]
+    fn absolute_code_spans_are_links_without_an_existence_request() {
+        let cache = PathCache::default();
+        assert_eq!(resolve_code_span("/tmp/a.txt", "p", "s", "/work/demo", &cache), (Some("/tmp/a.txt".into()), false));
+        assert_eq!(resolve_code_span("~/a.txt:2", "p", "s", "/work/demo", &cache), (Some("~/a.txt:2".into()), false));
+        assert!(cache.take_requests().is_empty());
     }
 }

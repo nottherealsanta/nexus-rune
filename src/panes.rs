@@ -365,6 +365,18 @@ pub fn reveal_link_directory(s: &mut State, path: String) {
     for dir in dirs { load_dir(s, dir); }
 }
 
+/// Reveal a workspace file or folder in the Files sidebar, expanding its parent and selecting it.
+pub fn reveal_link_entry(s: &mut State, path: String) {
+    let parent = path.rsplit_once('/').map(|(p, _)| p.to_owned()).unwrap_or_default();
+    reveal_link_directory(s, parent);
+    if !path.is_empty() {
+        if s.files.selected.as_deref() != Some(path.as_str()) {
+            s.files.selected = Some(path);
+            s.model.bump();
+        }
+    }
+}
+
 pub fn load_dir(s: &mut State, dir: String) {
     let Some(project) = s.project.clone() else { return };
     let root = files_root(s).unwrap_or_default();

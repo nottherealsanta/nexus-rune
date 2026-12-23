@@ -373,6 +373,8 @@ pub struct State {
     pub row_menu: Option<crate::row_menu::RowMenu>,
     /// The timeline row menu (right-click) and the last focused row's copy actions.
     pub timeline_menu: Option<crate::timeline_menu::Menu>,
+    /// The link context menu (right-click on a timeline or tool-output link).
+    pub link_menu: Option<crate::markdown_links::LinkMenu>,
     pub row_focus: Option<crate::timeline_menu::Focus>,
     /// Persistent timeline copy controls confirmed by the clipboard backend, keyed per control.
     pub copy_feedback: HashMap<String, u64>,
@@ -610,6 +612,7 @@ impl State {
             anchor_prompt_on: true,
             row_menu: None,
             timeline_menu: None,
+            link_menu: None,
             row_focus: None,
             copy_feedback: HashMap::new(),
             copy_feedback_seq: 0,
@@ -1925,6 +1928,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; return true; }
         if s.manager_ui.menu_open { crate::manager::close_menu(s); return true; }
         if s.row_menu.take().is_some() { return true; }
+        if s.link_menu.take().is_some() { return true; }
         if s.subagent_done.take().is_some() { return true; }
         if s.text_detail.take().is_some() { return true; }
         if s.worktree_info.take().is_some() { return true; }

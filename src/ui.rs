@@ -354,6 +354,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::browser_comment::browser_comment_bar::popup(s, t, (w, h), &mut layer);
     crate::browser_pane::more_popup(s, t, (w, h), &mut layer);
     crate::timeline_menu::view(s, t, (w, h), &mut layer);
+    crate::markdown_links::menu_view(s, t, (w, h), &mut layer);
     crate::editor::tabs::menu_view(s, t, (w, h), &mut layer);
     crate::panes::file_menu_view(s, t, (w, h), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
@@ -2062,7 +2063,8 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                     let mut txt = if inline.iter().any(|part| part.paste) {
                         paste_text(inline, PROSE, t).key(format!("user-text:{key}"))
                     } else {
-                        text(body.clone()).key(format!("user-text:{key}")).font(PROSE).color(t.text).wrap_anywhere().selectable(true)
+                        let txt = text(body.clone()).key(format!("user-text:{key}")).font(PROSE).color(t.text).wrap_anywhere().selectable(true);
+                        crate::markdown_links::attach_text_links(txt, s, body, t.accent)
                     };
                     if big && !full { txt = txt.max_lines(6); }
                     content = content.child(txt);
@@ -2408,6 +2410,7 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
     let code_index = std::cell::Cell::new(0usize);
     let feedback = s.copy_feedback.clone();
     let scope = scope.to_owned();
+    let link_help = crate::markdown_links::link_help_resolver(s);
     crate::theme::flat_diagrams(Markdown::new(body.to_owned()), dark)
         .style(prose(dark).clone())
         .selectable(true)
@@ -2416,6 +2419,8 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
         .streaming(live)
         .images(move |src| pictures.get(src).cloned())
         .on_link_tx(|s: &mut State, url, tx: &mut Tx| crate::markdown_links::open_link(s, tx, url))
+        .on_link_secondary(|s: &mut State, url, p: rune::PointerPress, _: &mut Tx| crate::markdown_links::open_menu(s, url, (p.x, p.y)))
+        .link_help(link_help)
         .link_style(crate::markdown_links::text_link_style(t.text))
         .code_link(t.text, crate::markdown_links::code_span_resolver(s))
         .code_frame(move |card, c| {
@@ -2797,7 +2802,9 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
         let mut detail = col().w_full().gap(6.0).pl(20.0).pr(16.0).pb(6.0);
         if raw {
             let body = serde_json::to_string_pretty(&serde_json::json!({"arguments": tool.args, "output": tool.output.unwrap_or_default()})).unwrap_or_default();
-            return c.child(detail.child(text(clip(&body, 40_000)).font(MONO).color(t.secondary).wrap().selectable(true)));
+            let shown = clip(&body, 40_000);
+            let txt = text(shown.clone()).font(MONO).color(t.secondary).wrap().selectable(true);
+            return c.child(detail.child(crate::markdown_links::attach_text_links(txt, s, &shown, t.accent)));
         }
         let is_edit = matches!(tool.name, "edit" | "patch" | "write");
         if tool.name == "bash" || tool.name == "code" || tool.name == "fork" {
@@ -2835,16 +2842,18 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
                     if let Some((number, body)) = read_numbered_line(line) {
                         let body = body.replace('\t', "    ");
                         let (pad, body) = crate::diff_view::hang_indent(&body, (window_w - 58.0).max(1.0));
+                        let txt = text(body.to_owned()).font(MONO).color(color).wrap().selectable(true).grow(1.0).shrink().min_w(0.0).pl(pad);
                         output = output.child(row().w_full().items_start()
                             .child(text(number.to_owned()).font(MONO).color(color).w(58.0))
-                            .child(text(body.to_owned()).font(MONO).color(color).wrap().selectable(true).grow(1.0).shrink().min_w(0.0).pl(pad)));
+                            .child(crate::markdown_links::attach_text_links(txt, s, body, t.accent)));
                     } else {
                         output = output.child(text(line.to_owned()).font(MONO).color(color).wrap().selectable(true));
                     }
                 }
                 detail = detail.child(output);
             } else {
-                detail = detail.child(text(shown).font(MONO).color(color).wrap().selectable(true));
+                let txt = text(shown.clone()).font(MONO).color(color).wrap().selectable(true);
+                detail = detail.child(crate::markdown_links::attach_text_links(txt, s, &shown, t.accent));
             }
         }
         if let Some(side) = tool.sidechain {
