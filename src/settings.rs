@@ -1240,7 +1240,7 @@ fn wired(id: &str) -> bool {
     matches!(id, "appearance.theme" | "appearance.sidebar" | "appearance.details" | "appearance.session_scope" | "appearance.show_archived" | "appearance.show_automation_runs" | "appearance.animations"
         | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.anchor_prompt" | "appearance.timeline_detail" | "appearance.time_format"
         | "editor.auto_save" | "editor.trim_trailing_whitespace" | "editor.final_newline" | "editor.indent_guides" | "editor.default_markdown_view"
-        | "tools.default_permission" | "tools.defaults"
+        | "tools.default_permission" | "tools.defaults" | "tools.ripgrep_status" | "tools.ripgrep_copy"
         | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "browser.open_links" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.duplex_url" | "manager.live_warm" | "manager.effort" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
@@ -1316,6 +1316,7 @@ fn info_tone(id: &str, value: &str, s: &State) -> Option<rune::Color> {
         "browser.chromium" => Some(if v.starts_with("installed") { t.success } else if v.starts_with("broken") { t.error } else { t.muted }),
         "browser.status" => Some(if v.starts_with("ready") { t.success } else if v.contains("not ready") { t.warning } else { t.muted }),
         "dictation.stt_model" | "dictation.tts_model" => Some(if v.contains("absent") || v.contains("missing") || v.contains("reading") { t.muted } else { t.success }),
+        "tools.ripgrep_status" => Some(if v.starts_with("ripgrep") { t.success } else { t.muted }),
         "tools.search_status" => Some(if v.starts_with("running") || v.starts_with("ready") { t.success } else if v.starts_with("failed") { t.error } else { t.muted }),
         "tools.pwa_status" => None,
         _ => None,
@@ -1357,6 +1358,7 @@ fn number_bounds(id: &str) -> (i64, i64, i64) {
 fn info(s: &State, id: &str) -> String {
     let d = |k: &str| s.settings_data.get(k);
     match id {
+        "tools.ripgrep_status" => ripgrep_status_text(s).unwrap_or_else(|| "reading…".into()),
         "tools.search_status" => d("services").and_then(|v| v["services"].as_array()?.iter().find(|x| x["id"] == "search").cloned())
             .map(|x| format!("{}{}", display_option(x["state"].as_str().unwrap_or("unknown")), x["detail"].as_str().map(|d| format!(" · {d}")).unwrap_or_default()))
             .unwrap_or_else(|| "reading…".into()),
@@ -1384,6 +1386,49 @@ fn info(s: &State, id: &str) -> String {
         "manager.duplex_url" => config_path(id).and_then(|p| config_value(s, p)).and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(DEFAULT_DUPLEX_URL).to_owned(),
         _ => String::new(),
     }
+}
+
+fn ripgrep_row(s: &State) -> Option<&Value> {
+    s.settings_data.get("services")?["services"].as_array()?.iter().find(|x| x["id"] == "ripgrep")
+}
+
+fn ripgrep_status_text(s: &State) -> Option<String> {
+    let row = ripgrep_row(s)?;
+    if row["found"].as_bool() == Some(true) {
+        let path = row["path"].as_str().unwrap_or("");
+        let version = row["version"].as_str().filter(|v| !v.is_empty());
+        return Some(match version {
+            Some(version) => format!("ripgrep {version} · {path}"),
+            None => format!("ripgrep · {path}"),
+        });
+    }
+    Some("Not installed · using the slower built-in search".into())
+}
+
+fn ripgrep_missing(s: &State) -> bool {
+    ripgrep_row(s).and_then(|row| row["found"].as_bool()) == Some(false)
+}
+
+pub fn ripgrep_copy_reason(s: &State) -> Option<String> {
+    let Some(row) = ripgrep_row(s) else {
+        return Some("ripgrep status is loading; open Settings to refresh it.".into());
+    };
+    if row["found"].as_bool() == Some(true) {
+        return Some("ripgrep is already installed.".into());
+    }
+    row["install_command"].as_str().filter(|command| !command.is_empty())
+        .map(|_| None).unwrap_or_else(|| Some("No install command is available.".into()))
+}
+
+pub fn ripgrep_install_command(s: &State) -> Option<String> {
+    ripgrep_row(s).filter(|row| row["found"].as_bool() == Some(false))
+        .and_then(|row| row["install_command"].as_str()).filter(|command| !command.is_empty()).map(str::to_owned)
+}
+
+pub fn copy_ripgrep_install(s: &mut State, tx: &mut Tx) {
+    let Some(command) = ripgrep_install_command(s) else { return };
+    tx.copy(command);
+    s.notice = Some("Install command copied".into());
 }
 
 /// The phone app's row: Core's `pwa` service state, its address while running, and its error.
@@ -2121,7 +2166,7 @@ pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
     if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().key("note")); }
     if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, id, k, t).key("page")); }
     let mut rows: Vec<El> = Vec::new();
-    for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_available(r) && crate::phone::mobile_row(r["id"].as_str().unwrap_or_default())) {
+    for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_visible(s, r) && crate::phone::mobile_row(r["id"].as_str().unwrap_or_default())) {
         let rid = r["id"].as_str().unwrap_or_default();
         // The phone's session list is the one place the scope applies.
         let ok = wired(rid) || rid == "appearance.session_scope";
@@ -2172,7 +2217,7 @@ fn section_icon(id: &str) -> &'static Icon {
 /// not as one word per line beside its note, and status values and the keymap table are full-width.
 fn wide_control(id: &str) -> bool {
     matches!(id,
-        "tools.defaults" | "keybindings.list" | "tools.search_status" | "tools.pwa_status"
+        "tools.defaults" | "keybindings.list" | "tools.ripgrep_status" | "tools.search_status" | "tools.pwa_status"
         | "browser.chromium" | "browser.status" | "dictation.stt_model" | "dictation.tts_model"
         | "about.versions" | "about.daemon")
 }
@@ -2217,6 +2262,11 @@ fn row_available(row: &Value) -> bool {
     !id.starts_with("dictation.wake") || crate::wake::AVAILABLE
 }
 
+fn row_visible(s: &State, row: &Value) -> bool {
+    let id = row["id"].as_str().unwrap_or_default();
+    row_available(row) && (id != "tools.ripgrep_copy" || ripgrep_missing(s))
+}
+
 fn row_matches(q: &str, row: &Value) -> bool {
     contains(q, row["label"].as_str().unwrap_or_default()) || contains(q, row["note"].as_str().unwrap_or_default())
         || contains(q, row["id"].as_str().unwrap_or_default())
@@ -2237,7 +2287,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
     if !query.is_empty() {
         for sec in m["settings"]["section"].as_array().into_iter().flatten() {
             let all = section_matches(&query, sec);
-            for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_available(r)) {
+            for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_visible(s, r)) {
                 if all || row_matches(&query, r) { results.push((sec, r)); }
             }
         }
@@ -2343,7 +2393,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                     .child(section_head("Defaults", Some("Defaults for new sessions."), t)));
             }
             let rows: Vec<&Value> = if current_id == "keybindings" { Vec::new() } else {
-                sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_available(r)).collect()
+                sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_visible(s, r)).collect()
             };
             let mut card = group(t);
             let mut first = true;
@@ -2729,6 +2779,31 @@ mod tests {
         assert_eq!(row["default"], false);
         assert_eq!(config_path("tools.pwa"), Some("pwa.enabled"));
         assert!(wired("tools.pwa") && wired("tools.pwa_status"));
+    }
+
+    #[test]
+    fn ripgrep_setting_shows_status_copy_only_when_missing_and_copies_the_install_command() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        let status_row = json!({"id":"tools.ripgrep_status","kind":"info","clients":"both"});
+        let copy_row = json!({"id":"tools.ripgrep_copy","kind":"action","clients":"both"});
+        assert!(row_visible(&s, &status_row) && !row_visible(&s, &copy_row));
+        assert_eq!(info(&s, "tools.ripgrep_status"), "reading…");
+        s.settings_data.insert("services", json!({"services":[
+            {"id":"ripgrep","found":true,"path":"/opt/homebrew/bin/rg","version":"16.0.0","install_command":"brew install ripgrep"}
+        ]}));
+        assert_eq!(info(&s, "tools.ripgrep_status"), "ripgrep 16.0.0 · /opt/homebrew/bin/rg");
+        assert!(!row_visible(&s, &copy_row));
+        assert!(ripgrep_install_command(&s).is_none());
+        assert!(ripgrep_copy_reason(&s).is_some());
+        s.settings_data.insert("services", json!({"services":[
+            {"id":"ripgrep","found":false,"path":null,"version":null,"install_command":"brew install ripgrep"}
+        ]}));
+        assert_eq!(info(&s, "tools.ripgrep_status"), "Not installed · using the slower built-in search");
+        assert!(row_visible(&s, &copy_row));
+        assert!(ripgrep_copy_reason(&s).is_none());
+        assert_eq!(ripgrep_install_command(&s).as_deref(), Some("brew install ripgrep"));
+        assert!(wired("tools.ripgrep_status") && wired("tools.ripgrep_copy"));
     }
 
     #[test]
