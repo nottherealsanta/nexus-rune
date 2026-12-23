@@ -8,14 +8,14 @@ use std::ops::Range;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rune::{Block, El, Mark, MarkRange, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
-use rune_kit::{CodeEditor, Kit, Markdown, ScrollBar};
+use rune_kit::{CodeEditor, CodeLayoutOptions, CodeLayoutSnapshot, Kit, Markdown, ScrollBar};
 use serde_json::{Value, json};
 
 use crate::app::State as AppState;
 use crate::editor::FileBuf;
 use crate::layout::FileRef;
 use crate::theme::Tokens;
-use crate::ui::{BASE, META, MONO};
+use crate::ui::{BASE, META};
 
 const MD_OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH).union(Options::ENABLE_TASKLISTS);
 
@@ -700,11 +700,13 @@ pub struct State {
     pub live: HashMap<String, LiveEdit>,
     pub rich: HashMap<String, Vec<RichBlock>>,
     rich_sources: HashMap<String, String>,
+    /// Measured content width of each Markdown file's preview column, for Live block wrapping.
+    live_widths: HashMap<String, f32>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { pref: load_pref().unwrap_or_default(), settings_open: false, modes: HashMap::new(), live: HashMap::new(), rich: HashMap::new(), rich_sources: HashMap::new() }
+        State { pref: load_pref().unwrap_or_default(), settings_open: false, modes: HashMap::new(), live: HashMap::new(), rich: HashMap::new(), rich_sources: HashMap::new(), live_widths: HashMap::new() }
     }
 }
 
@@ -972,6 +974,112 @@ fn visible_editor_style(kind: &BlockKind, dark: bool) -> TextStyle {
     }
 }
 
+const LIVE_PAD: f32 = 4.0;
+const LIVE_CUE_GAP: f32 = 6.0;
+const LIVE_INSET: f32 = 32.0;
+
+fn digit_count(n: usize) -> usize {
+    if n < 10 { 1 } else { (n.ilog10() as usize) + 1 }
+}
+
+fn live_gutter_width(digits: usize) -> f32 {
+    ((digits as f32) * 6.8 + 2.0).ceil()
+}
+
+/// One-based source line of `byte` in the current buffer text.
+pub fn source_line_at(full: &str, byte: usize) -> usize {
+    let at = byte.min(full.len());
+    1 + full.as_bytes()[..at].iter().filter(|&&b| b == b'\n').count()
+}
+
+/// One-based source line where a Live block begins in the current buffer.
+pub fn live_first_line(full: &str, range: &Range<usize>) -> usize {
+    source_line_at(full, range.start)
+}
+
+/// The live editor's typography: prose at reading size for paragraphs, headings and lists, and
+/// monospace for code fences and tables.
+pub fn live_editor_style(kind: &BlockKind, dark: bool) -> TextStyle {
+    match kind {
+        BlockKind::Paragraph => crate::theme::prose(dark).body_text_style(),
+        BlockKind::Heading(level) => crate::theme::prose_heading(*level),
+        BlockKind::Unsupported("code block" | "table") => TextStyle::new(14.0, 400.0).lh(22.0).mono(),
+        BlockKind::Unsupported(_) => crate::theme::prose(dark).body_text_style(),
+    }
+}
+
+/// Measured layout of a Live block's text at `width` points in `style`.
+pub fn live_snapshot(text: &str, style: TextStyle, first_line: usize, width: f32) -> CodeLayoutSnapshot {
+    CodeLayoutSnapshot::build(text, &[], CodeLayoutOptions {
+        style,
+        first_line,
+        pad_y: 0.0,
+        wrap_width: Some(width.max(1.0)),
+        wrap_anywhere: true,
+        line_starts: None,
+    })
+}
+
+/// Line-number gutter text: each physical line once, wrapped continuation rows blank.
+fn live_gutter_text(snap: &CodeLayoutSnapshot, first_line: usize) -> String {
+    let lines = snap.visible_lines();
+    if lines.is_empty() { return first_line.to_string(); }
+    let mut out = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 { out.push('\n'); }
+        out.push_str(&line.line_number.to_string());
+        for _ in 1..line.visual_row_count { out.push('\n'); }
+    }
+    out
+}
+
+/// Colour only Markdown syntax delimiters muted; ordinary prose keeps its normal ink.
+fn markdown_syntax_spans(source: &str, muted: rune::Color) -> Vec<rune::Span> {
+    let mut spans = Vec::new();
+    let bytes = source.as_bytes();
+    let mut line_start = 0usize;
+    while line_start <= source.len() {
+        let line_end = source[line_start..].find('\n').map_or(source.len(), |i| line_start + i);
+        let line = &source[line_start..line_end];
+        let trimmed = line.trim_start();
+        let lead = line.len() - trimmed.len();
+        // Heading / blockquote / list markers at line start.
+        let marker_len = if trimmed.starts_with('#') {
+            trimmed.bytes().take_while(|&b| b == b'#').count()
+        } else if trimmed.starts_with('>') {
+            1
+        } else if trimmed.starts_with('-') || trimmed.starts_with('+') || trimmed.starts_with('*') {
+            usize::from(lead + 1 < line.len() && line.as_bytes()[lead + 1] == b' ')
+        } else {
+            trimmed.bytes().take_while(|b| b.is_ascii_digit()).count()
+                * usize::from(
+                    !trimmed.is_empty()
+                        && trimmed.bytes().take_while(|b| b.is_ascii_digit()).count() > 0
+                        && trimmed.bytes().nth(trimmed.bytes().take_while(|b| b.is_ascii_digit()).count()).is_some_and(|b| b == b'.' || b == b')'),
+                )
+        };
+        if marker_len > 0 {
+            let start = line_start + lead;
+            spans.push(rune::Span::new(start, (start + marker_len).min(line_end)).color(muted));
+        }
+        // Inline delimiters and table pipes.
+        let mut i = line_start;
+        while i < line_end {
+            let b = bytes[i];
+            if matches!(b, b'*' | b'_' | b'`' | b'~' | b'|') {
+                let run = bytes[i..line_end].iter().take_while(|&&c| c == b).count();
+                spans.push(rune::Span::new(i, i + run).color(muted));
+                i += run;
+            } else {
+                i += 1;
+            }
+        }
+        if line_end == source.len() { break; }
+        line_start = line_end + 1;
+    }
+    spans
+}
+
 // -------------------------------------------------------------------------------------------- view
 
 fn md_button(label: &'static str, key: &'static str, active: bool, t: &Tokens) -> El {
@@ -1032,17 +1140,60 @@ pub fn view(s: &AppState, file: &FileRef, buf: &FileBuf, k: &Kit, t: &Tokens, da
                     let lid = id.clone();
                     let lid2 = id.clone();
                     let focus_key = format!("md-live:{path}:{idx}");
-                    let rows = live.edit.text.split('\n').map(|line| line.chars().count().div_ceil(72).max(1)).sum::<usize>();
-                    let edit = CodeEditor::new(&live.edit).language_opt(Some("markdown".into())).style(MONO).wrap(true)
-                        .height((rows.min(14) as f32 * 22.0) + 20.0)
+                    let first_line = source_line_at(&full_text, live.range.start);
+                    let style = live_editor_style(&b.kind, dark);
+                    let avail = s.editor.markdown.live_widths.get(&id).copied()
+                        .filter(|w| w.is_finite() && *w > 0.0)
+                        .unwrap_or(crate::ui::COLUMN - LIVE_PAD * 2.0);
+                    let kind_digits = {
+                        let lines = live.edit.text.matches('\n').count() + 1;
+                        digit_count(first_line.saturating_add(lines - 1)).max(2)
+                    };
+                    let gutter_w = live_gutter_width(kind_digits);
+                    // Put the quiet gutter in the page margin beside the 32 px preview inset plus our
+                    // own 4 px block inset. Only very wide line numbers fall back inline.
+                    let margin_ok = gutter_w + LIVE_CUE_GAP <= LIVE_INSET + LIVE_PAD;
+                    let text_width = if margin_ok { avail } else { (avail - gutter_w - LIVE_CUE_GAP).max(80.0) };
+                    let snap = live_snapshot(&live.edit.text, style, first_line, text_width);
+                    let inner_h = snap.total_height().max(style.line_px());
+                    let gutter_font = TextStyle::new(11.0, 400.0).lh(style.line_px()).mono();
+                    let gutter_text = live_gutter_text(&snap, first_line);
+                    let gutter = text(gutter_text).key("md-live-gutter").font(gutter_font)
+                        .color(t.muted).align(rune::Align::End).w(gutter_w).min_h(inner_h).a11y_hidden();
+                    let muted = t.muted;
+                    let edit = CodeEditor::new(&live.edit).language_opt(None).style(style).wrap(true).wrap_anywhere(true)
+                        .wrap_width(Some(text_width))
+                        .line_numbers(false).plain().internal_scroll(false).height(inner_h)
+                        .padding(0.0, 0.0).highlight_active_line(false)
+                        .highlight_spans(move |source: &str| markdown_syntax_spans(source, muted))
                         .label(format!("Editing Markdown block in {path}"))
                         .on_edit(move |s: &mut AppState| &mut s.editor.markdown.live.get_mut(&lid).expect("live block").edit)
                         .on_change(move |s: &mut AppState, _| sync_live(s, &lid2))
                         .build(k)
                         .key(focus_key)
                         .w_full();
-                    body = body.child(el().key(format!("md-block-wrap:{path}:{idx}")).w_full().padding(4.0).radius(4.0).fill(t.panel).border(1.0, t.accent)
-                        .child(edit));
+                    let cue = el().key("md-live-cue").absolute(0.0, LIVE_PAD).w(2.0).h(inner_h)
+                        .fill(t.accent.alpha(0.7)).radius(1.0).inert().a11y_hidden();
+                    let mut block = col().key(format!("md-block-wrap:{path}:{idx}")).w_full().padding(LIVE_PAD);
+                    if margin_ok {
+                        block = block
+                            .child(cue)
+                            .child(gutter.absolute(-(gutter_w + LIVE_CUE_GAP), LIVE_PAD))
+                            .child(edit);
+                    } else {
+                        block = block.child(row().w_full().items_start().gap(LIVE_CUE_GAP)
+                            .child(gutter)
+                            .child(col().grow(1.0).min_w(0.0).child(cue.absolute(0.0, 0.0)).child(edit)));
+                    }
+                    let measure_id = id.clone();
+                    body = body.child(block.on_layout(move |s: &mut AppState, rect: [f32; 4]| {
+                        let w = rect[2] - LIVE_PAD * 2.0;
+                        let changed = w > 0.0 && s.editor.markdown.live_widths.get(&measure_id).is_none_or(|old| (old - w).abs() > 0.5);
+                        if changed {
+                            s.editor.markdown.live_widths.insert(measure_id.clone(), w);
+                            s.model.bump();
+                        }
+                    }));
                 } else {
                     let bid = id.clone();
                     let focus_key = format!("md-live:{path}:{idx}");
@@ -1410,4 +1561,72 @@ mod tests {
         assert_eq!(out, "**plain** words");
         assert_eq!(build_projection(&out, &p.kind).unwrap().visible, "plain words");
     }
+
+    fn block_line(doc: &str, needle: &str) -> usize {
+        let b = top_blocks(doc).into_iter().find(|b| b.source.contains(needle)).expect("block");
+        live_first_line(doc, &b.range)
+    }
+
+    #[test]
+    fn live_source_lines_follow_edits_above_wrapped_paragraph_and_multiline_block() {
+        let doc = "# Title\n\nIntro.\n\n```rs\nfn main() {}\nlet x = 1;\n```\n\n- one\n- two\n\nThe current screenshots show several entry points to the same wait, a composer whose actions change while work runs, and a phone session with both tool and child rows.\n";
+        assert_eq!(block_line(doc, "The current screenshots"), 13);
+        assert_eq!(block_line(doc, "- one"), 10);
+        // Insert two lines and a blank line above every block: each line shifts by 3.
+        let inserted = format!("Intro added.\n\nMore added.\n\n{doc}");
+        assert_eq!(block_line(&inserted, "The current screenshots"), 17);
+        assert_eq!(block_line(&inserted, "- one"), 14);
+        // Delete more lines above than were inserted: each line shifts back past the original.
+        let deleted = inserted.replacen("Intro added.\n\nMore added.\n\n# Title\n\nIntro.\n\n", "", 1);
+        assert_eq!(block_line(&deleted, "The current screenshots"), 9);
+        assert_eq!(block_line(&deleted, "- one"), 6);
+        // A block spliced with more physical lines updates its own following source lines in the buffer.
+        let full = top_blocks(doc).into_iter().find(|b| b.source.starts_with("- one")).unwrap();
+        let (new_doc, _) = splice_block(doc, &full.range, "- one\n  wrapped\n- two\n- three").unwrap();
+        assert_eq!(block_line(&new_doc, "The current screenshots"), 15);
+        assert_eq!(block_line(&new_doc, "- one"), 10);
+    }
+
+    #[test]
+    fn live_height_follows_wrapping_text_and_width_and_gutter_counts_physical_lines_once() {
+        let style = live_editor_style(&BlockKind::Paragraph, false);
+        assert!(!matches!(style.family, rune::Family::Mono));
+        assert!(matches!(live_editor_style(&BlockKind::Unsupported("code block"), false).family, rune::Family::Mono));
+        assert!(matches!(live_editor_style(&BlockKind::Unsupported("table"), false).family, rune::Family::Mono));
+        let text = "The current screenshots show several entry points to the same wait, a composer whose actions change while work runs, and a phone session with both tool and child rows.";
+        let wide = live_snapshot(text, style, 11, 2000.0);
+        let narrow = live_snapshot(text, style, 11, 300.0);
+        assert_eq!(live_gutter_text(&wide, 11).lines().count(), 1, "one physical line numbered once");
+        let narrow_gutter = live_gutter_text(&narrow, 11);
+        assert_eq!(narrow_gutter.lines().filter(|l| *l == "11").count(), 1, "wrapped rows are not numbered");
+        assert_eq!(narrow_gutter.split('\n').count(), narrow.visual_row_count());
+        assert!(narrow.total_height() > wide.total_height(), "narrow width wraps and grows the block");
+        assert_eq!(wide.total_height(), style.line_px());
+        // Growth and shrink with text, and with a multiline block.
+        let short = live_snapshot("one line", style, 11, 300.0);
+        let long = live_snapshot("one line\ntwo lines\nthree lines", style, 11, 300.0);
+        assert!(long.total_height() > short.total_height());
+        assert_eq!(short.total_height(), style.line_px());
+        assert_eq!(long.total_height(), 3.0 * style.line_px());
+        let multi = "- one\n- two";
+        let tall = live_snapshot(multi, style, 9, 300.0);
+        let short_multi = live_snapshot("- one", style, 9, 300.0);
+        assert!(tall.total_height() > short_multi.total_height());
+        assert_eq!(live_gutter_text(&tall, 9), "9\n10");
+    }
+
+    #[test]
+    fn live_syntax_spans_mute_only_markdown_markers_and_leave_prose_unhighlighted() {
+        let src = "## Heading **bold** and `code` and a plain sentence.";
+        let muted = rune::Color::BLACK;
+        let spans = markdown_syntax_spans(src, muted);
+        let marked: String = spans.iter().map(|s| &src[s.start as usize..s.end as usize]).collect();
+        assert!(marked.contains("##"));
+        assert!(marked.contains("**"));
+        assert!(marked.contains("`"));
+        assert!(!spans.iter().any(|s| s.start as usize <= 3 && (s.end as usize) > 3), "heading words are not highlighted");
+        assert!(!marked.contains("plain"), "ordinary prose stays normal ink: {marked:?}");
+        assert!(spans.iter().all(|s| s.color == Some(muted)));
+    }
+
 }

@@ -141,7 +141,7 @@ In a text tab, use **⌘F** to find, **⌥⌘F** to focus replacement, or **⌃G
 line navigation use Markdown source so matches include markup.
 
 Markdown opens in **Rich** by default. Hover over the toolbar icons for their names. **Source** edits the whole file. **Live** renders the document;
-click a block to edit its Markdown while surrounding blocks stay rendered. **Rich** lets you type directly
+click a block to edit its Markdown while surrounding blocks stay rendered. The active block shows the current buffer's source line numbers in a quiet margin gutter (one number per physical line), uses prose typography for prose, and grows or shrinks to fit its wrapped text. **Rich** lets you type directly
 in formatted paragraphs and `#` headings. For complex structures such as lists, tables, fenced code and HTML,
 switch to Live or Source. **Editor settings → Default Markdown view** remembers Live or Rich on this client.
 
