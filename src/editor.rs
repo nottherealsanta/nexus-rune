@@ -829,28 +829,7 @@ pub fn view(s: &State, file: &FileRef, k: &Kit, t: &Tokens, dark: bool, window_w
     let body = if preview && !show_diff {
         markdown_edit::view(s, file, buf, k, t, dark)
     } else if show_diff {
-        let mut items = Vec::new();
-        let (mut old_no, mut new_no) = (1usize, 1usize);
-        for l in diff_lines(&buf.base, &buf.edit.text) {
-            match l.kind {
-                DiffKind::Same => {
-                    items.push(crate::ui::DiffItem { kind: crate::ui::DiffItemKind::Ctx, old_no: Some(old_no), new_no: Some(new_no), text: l.text });
-                    old_no += 1;
-                    new_no += 1;
-                }
-                DiffKind::Del => {
-                    items.push(crate::ui::DiffItem { kind: crate::ui::DiffItemKind::Del, old_no: Some(old_no), new_no: None, text: l.text });
-                    old_no += 1;
-                }
-                DiffKind::Add => {
-                    items.push(crate::ui::DiffItem { kind: crate::ui::DiffItemKind::Add, old_no: None, new_no: Some(new_no), text: l.text });
-                    new_no += 1;
-                }
-            }
-        }
-        let lines = crate::ui::diff_items_view(&items, window_w, t).key("file-diff-view");
-        col().key(format!("file:{path}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
-            .child(col().w_full().padding(12.0).child(lines)).scroll_bar_styled(crate::theme::scroll_style(t))
+        crate::diff_view::buffer_diff(s, path, &id, &buf.base, &buf.edit.text, window_w, t)
     } else {
         let p = id.clone();
         let mut ed = CodeEditor::new(&buf.edit).language_opt(language(path)).style(MONO).wrap(true).label(format!("Editing {path}"))

@@ -22,6 +22,8 @@ pub mod compose;
 pub mod connect_ui;
 pub mod composer_usage;
 pub mod context_detail;
+pub mod diff;
+pub mod diff_view;
 pub mod dialog_footer;
 pub mod diagram_view;
 pub use nexus_interface::dictation_fx;

@@ -162,7 +162,21 @@ The Files pane opens a file tab for any workspace file. The tab is decided by ex
 The Git pane has VS Code's two sections, "Staged Changes" and "Changes" (unstaged and untracked), each with a
 count and a collapsible nested folder tree. Single-child folder chains are compacted into one row, folders come
 before files, and every row ends with its status letter (`M`, `A`, `D`, `R`, `U`) in the shared theme colours.
-Clicking a file opens its diff tab, including an untracked file's new-file diff from Core.
+Clicking a file opens its diff tab, including an untracked file's new-file diff from Core (empty against the
+working file). Git diffs are full two-sided diffs (staged HEAD vs index, unstaged index vs working file) from
+`GET /api/project/{id}/git/file`, with stored hunks as the fallback when a side is binary, large, renamed or
+unavailable.
+
+One diff component opens for Git changes, buffer diffs and tool edits. The header shows the path, `+N −M` and the
+change position ("3 of 12") with previous/next buttons; **F7** / **⇧F7** step through changes. A toggle switches
+between side-by-side and inline and is remembered on this client (`rune-diff-style.json`, or browser storage);
+below 1100 px it shows inline and says why. Changed line pairs get word-level highlights (whitespace-aware, with a
+similarity cut-off so unrelated lines are not confetti). Full-text diffs collapse unchanged regions with
+"Expand N lines", plus 20-line up/down steps for larger regions; a diff larger than 2,000 rows stops with a
+stated cap. A tool row for edit/write/patch has **Open diff** for that edit's stored hunks (the full file is never
+shown as the old side, and hunks are not expanded); an activity row with edit counts has **Open changes** for its
+stacked, collapsible multi-file diff, with per-file `+N −M`, a total, and `Edit 1`, `Edit 2` in order when one
+file was edited several times.
 
 ## Notices
 

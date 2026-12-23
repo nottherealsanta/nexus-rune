@@ -49,6 +49,8 @@ pub enum Tab {
     File(FileRef),
     /// A Git change, by path.
     Diff(String, Option<String>),
+    /// A tool-edit or changed-files diff kept in `s.diff.docs`, by id (Rune only).
+    DiffDoc(String),
     /// A Core terminal (docs/terminals.md), by id.
     Terminal(String),
     /// An agent browser tab (`GET /api/browser/tabs`), by id: its preview and controls.
@@ -617,7 +619,7 @@ pub struct FileInfo {
 #[derive(Default)]
 pub struct Docs {
     pub files: HashMap<String, FileDoc>,
-    pub diffs: HashMap<String, Result<(String, String), String>>,
+    pub diffs: HashMap<String, Result<crate::diff::DiffDoc, String>>,
 }
 
 /// Open a tab in the focused group (or show it where it already is there) and make it active.
@@ -700,6 +702,7 @@ pub(crate) fn follow(s: &mut State) {
             if !s.docs.files.contains_key(&id) { load_file(s, file); }
         }
         Some(Tab::Diff(path, worktree)) => load_diff(s, path, worktree),
+        Some(Tab::DiffDoc(_)) => {}
         Some(Tab::Terminal(_)) => {}
         Some(Tab::Browser(_)) => {}
         Some(Tab::NewSession) => {
@@ -951,13 +954,92 @@ pub fn diff_key(path: &str, worktree: Option<&str>) -> String { format!("{}\0{pa
 
 pub fn load_diff(s: &mut State, path: String, worktree: Option<String>) {
     let Some(project) = s.project.clone() else { return };
-    let mut q = format!("/api/project/{project}/git/diff?path={}", crate::panes::encode(&path));
-    if let Some(w) = &worktree { q.push_str(&format!("&worktree={}", crate::panes::encode(w))); }
+    let key = diff_key(&path, worktree.as_deref());
+    s.diff.loads.insert(key.clone(), crate::diff_view::GitParts::default());
+    let encoded = crate::panes::encode(&path);
+    let tree = worktree.as_ref().map(|w| format!("&worktree={}", crate::panes::encode(w))).unwrap_or_default();
+    let q_patch = format!("/api/project/{project}/git/diff?path={encoded}{tree}");
+    let q_head = format!("/api/project/{project}/git/file?path={encoded}&ref=HEAD{tree}");
+    let q_index = format!("/api/project/{project}/git/file?path={encoded}&ref={}{tree}", crate::panes::encode(":index"));
+    let file_text = |r: Result<Value, net::ApiError>| match r {
+        Ok(v) => crate::diff::FileText {
+            exists: v.get("exists").and_then(Value::as_bool).unwrap_or(false),
+            text: v.get("text").and_then(Value::as_str).map(str::to_owned),
+            reason: v.get("reason").and_then(Value::as_str).map(str::to_owned),
+        },
+        Err(e) => crate::diff::FileText {
+            exists: false,
+            text: None,
+            reason: e.body.as_ref().and_then(|b| b.get("reason").and_then(Value::as_str)).map(str::to_owned)
+                .or_else(|| e.code.clone()).or_else(|| Some(e.message)),
+        },
+    };
+    let (k, q) = (key.clone(), q_patch);
     net::send(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
-        let st = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
-        s.docs.diffs.insert(diff_key(&path, worktree.as_deref()), r.map(|v| (st(&v, "staged"), st(&v, "unstaged"))));
-        s.model.bump();
+        let st = |v: &Value, field: &str| v.get(field).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let patch = r.map(|v| (st(&v, "staged"), st(&v, "unstaged")));
+        s.diff.loads.entry(k.clone()).or_default().patch = Some(patch);
+        finish_diff_load(s, &k);
     });
+    for (q, which) in [(q_head, 1u8), (q_index, 2u8)] {
+        let k = key.clone();
+        net::send_detailed(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
+            let ft = file_text(r);
+            let parts = s.diff.loads.entry(k.clone()).or_default();
+            if which == 1 { parts.head = Some(ft); } else { parts.index = Some(ft); }
+            finish_diff_load(s, &k);
+        });
+    }
+    // The working copy: no text for a binary/oversized file, and a worktree without a session
+    // leaves the stored hunks as the honest fallback.
+    let session = worktree.as_ref().and_then(|w| crate::editor::session_for_root(s, &project, w));
+    let mode = if worktree.is_some() && session.is_none() { None } else { Some(session) };
+    let k = key.clone();
+    match mode {
+        None => {
+            s.diff.loads.entry(k.clone()).or_default().work = Some(crate::diff::FileText { exists: false, text: None, reason: Some("worktree working copy is unavailable outside a session".to_owned()) });
+            finish_diff_load(s, &k);
+        }
+        Some(sid) => {
+            let mut q = format!("/api/project/{project}/file?path={encoded}");
+            if let Some(sid) = sid { q.push_str(&format!("&session={sid}")); }
+            net::send_detailed(&s.handle, "GET", q, None, move |s: &mut State, r, _| {
+                let ft = match r {
+                    Ok(v) => crate::diff::FileText {
+                        exists: true,
+                        text: v.get("content").and_then(Value::as_str).map(str::to_owned),
+                        reason: None,
+                    },
+                    Err(e) => crate::diff::FileText {
+                        exists: false,
+                        text: None,
+                        reason: e.body.as_ref().and_then(|b| b.get("reason").and_then(Value::as_str)).map(str::to_owned)
+                            .or_else(|| e.code.clone()).or_else(|| Some(e.message)),
+                    },
+                };
+                s.diff.loads.entry(k.clone()).or_default().work = Some(ft);
+                finish_diff_load(s, &k);
+            });
+        }
+    }
+}
+
+fn finish_diff_load(s: &mut State, key: &str) {
+    if !s.diff.loads.get(key).is_some_and(|p| p.complete()) { return; }
+    let Some(parts) = s.diff.loads.remove(key) else { return };
+    let path = key.split_once('\0').map_or("", |(_, p)| p).to_owned();
+    let result = match parts.patch.unwrap_or_else(|| Ok((String::new(), String::new()))) {
+        Ok((staged, unstaged)) => {
+            let empty = crate::diff::FileText::missing();
+            let doc = crate::diff::git_doc(&path, &staged, &unstaged,
+                parts.head.as_ref().unwrap_or(&empty), parts.index.as_ref().unwrap_or(&empty),
+                parts.work.as_ref().unwrap_or(&empty));
+            Ok(doc)
+        }
+        Err(e) => Err(e),
+    };
+    s.docs.diffs.insert(key.to_owned(), result);
+    s.model.bump();
 }
 
 #[cfg(test)]
