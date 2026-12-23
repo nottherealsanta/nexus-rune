@@ -29,6 +29,7 @@ pub mod draft_context;
 pub mod editor;
 pub mod entry_list;
 pub mod file_export;
+pub mod find_files;
 pub mod settings;
 pub mod splash;
 pub mod fmt;

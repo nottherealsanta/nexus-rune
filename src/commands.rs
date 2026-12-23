@@ -275,7 +275,7 @@ const IMPLEMENTED: &[&str] = &[
     "git.stage", "git.unstage", "git.open_diff",
     #[cfg(target_os = "macos")]
     "file.open_local",
-    "editor.save", "editor.find", "editor.replace", "editor.goto_line", "editor.preview", "editor.reload", "editor.close",
+    "editor.save", "editor.find", "editor.replace", "editor.goto_line", "editor.find_in_files", "editor.preview", "editor.reload", "editor.close",
     "app.open_inspector", "session.open_inspector", "tool.open_inspector", "inspector.toggle_panel", "app.onboarding", "onboarding.back",
     "inspector.view_timing", "inspector.view_conversation", "inspector.view_steps", "inspector.view_requests",
     "inspector.view_raw", "inspector.view_questions", "inspector.refresh", "inspector.live_toggle",
@@ -389,6 +389,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "editor.find" => crate::editor::open_find(s, tx),
         "editor.replace" => crate::editor::open_replace(s, tx),
         "editor.goto_line" => crate::editor::navigation::open(s, tx),
+        "editor.find_in_files" => crate::find_files::open(s, tx),
         #[cfg(target_os = "macos")]
         "file.open_local" => crate::local_file::pick(s, tx),
         "editor.reload" => if let Some(f) = crate::editor::active_file(s) { crate::editor::reload(s, &f.id()) },
@@ -1035,7 +1036,7 @@ fn palette_score(query: &str, text: &str) -> Option<i32> {
 /// Esc-chain actions, dialog keys and the palette's own opener, as the TUI.
 fn palette_catalogue(q: &str) -> Vec<(&'static Cmd, i32, usize)> {
     all().iter().enumerate().filter_map(|(i, c)| {
-        let desktop_editor = matches!(c.id.as_str(), "file.open_local" | "editor.goto_line" | "editor.replace") && implemented(&c.id);
+        let desktop_editor = matches!(c.id.as_str(), "file.open_local" | "editor.goto_line" | "editor.replace" | "editor.find_in_files") && implemented(&c.id);
         if (c.clients == "nsh" && !desktop_editor) || c.context == "escape_chain" || c.context == "dialog" || c.id == "palette.open" {
             return None;
         }
@@ -1442,7 +1443,7 @@ mod tests {
 
     #[test]
     fn desktop_editor_shortcuts_use_the_rune_manifest() {
-        for (context, id, chord) in [("global", "file.open_local", "cmd+o"), ("editor", "editor.goto_line", "ctrl+g"), ("editor", "editor.replace", "cmd+alt+f")] {
+        for (context, id, chord) in [("global", "file.open_local", "cmd+o"), ("editor", "editor.goto_line", "ctrl+g"), ("editor", "editor.replace", "cmd+alt+f"), ("global", "editor.find_in_files", "cmd+shift+f")] {
             let cmd = all().iter().find(|c| c.id == id).unwrap();
             assert_eq!(cmd.context, context);
             assert_eq!(cmd.key.as_deref(), Some(chord));
@@ -1453,7 +1454,7 @@ mod tests {
     #[test]
     fn palette_builds_the_same_catalogue_and_group_order_as_the_tui() {
         let catalogue = palette_catalogue("");
-        let editor_commands = 2 + usize::from(cfg!(target_os = "macos"));
+        let editor_commands = 3 + usize::from(cfg!(target_os = "macos"));
         assert_eq!(catalogue.len(), 250 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
         assert_eq!(catalogue.first().map(|(c, _, _)| c.id.as_str()), Some("app.help_keys"));
