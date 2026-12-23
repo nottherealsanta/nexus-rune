@@ -70,7 +70,7 @@ pub fn command(s: &mut State, id: &str, tx: &mut Tx) {
         "diff.compare_with" => crate::quick_open::open_compare(s, tx, right),
         "diff.compare_head" => start_ref(s, right, "HEAD"),
         "diff.compare_ref" => {
-            if s.git.branches.is_empty() { crate::panes::load_git(s); }
+            if s.scm.branches.is_empty() { crate::scm::load(s); }
             open_picker(s, tx, PickerKind::Ref, right);
         }
         _ => {}
@@ -157,7 +157,7 @@ fn rows_for(s: &State) -> Vec<PickRow> {
             }
         }
         PickerKind::Ref => {
-            let branches: Vec<&crate::git_actions::Branch> = s.git.branches.iter().filter(|b| q.is_empty() || crate::panes::fuzzy(&q, &b.name)).collect();
+            let branches: Vec<&crate::git_actions::Branch> = s.scm.branches.iter().filter(|b| q.is_empty() || crate::panes::fuzzy(&q, &b.name)).collect();
             for b in branches {
                 out.push(PickRow {
                     key: format!("compare-choice:ref:{}", b.name), label: b.name.clone(),
@@ -165,7 +165,7 @@ fn rows_for(s: &State) -> Vec<PickRow> {
                     choice: PickChoice::Ref(b.name.clone()),
                 });
             }
-            if !q.is_empty() && !s.git.branches.iter().any(|b| b.name == q) {
+            if !q.is_empty() && !s.scm.branches.iter().any(|b| b.name == q) {
                 out.push(PickRow { key: "compare-choice:ref-text".into(), label: format!("Compare with commit “{q}”"), hint: "commit, tag or ref".into(), choice: PickChoice::Ref(q.clone()) });
             }
         }

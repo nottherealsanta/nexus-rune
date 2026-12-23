@@ -1494,7 +1494,7 @@ pub fn new_tab(s: &mut State, tx: &mut Tx) {
     create(s, tx, below);
 }
 
-fn create(s: &mut State, _tx: &mut Tx, below: bool) {
+fn create(s: &mut State, tx: &mut Tx, below: bool) {
     let Some(project) = s.project.clone() else {
         return;
     };
@@ -1511,15 +1511,21 @@ fn create(s: &mut State, _tx: &mut Tx, below: bool) {
         s.notice = Some("No workspace selected.".into());
         return;
     };
+    let session = ses.map(|x| x.id.clone());
+    start_in(s, tx, &project, workspace, session, below);
+}
+
+/// `files.open_terminal`: start a terminal tab in an existing workspace subfolder. The caller
+/// resolves the folder and chooses the session only when the folder belongs to its worktree.
+pub fn open_in_folder(s: &mut State, tx: &mut Tx, workspace: String, session: Option<String>) {
+    let Some(project) = s.project.clone() else { return };
+    let below = !s.layout.focused().tabs.iter().any(|t| matches!(t, Tab::Terminal(_)));
+    start_in(s, tx, &project, workspace, session, below);
+}
+
+fn start_in(s: &mut State, _tx: &mut Tx, project: &str, workspace: String, session: Option<String>, below: bool) {
     let (rows, cols) = s.terms.fit.unwrap_or((24, 80));
-    let body = create_body(
-        &project,
-        &workspace,
-        ses.map(|x| x.id.as_str()),
-        &s.terms.client_id,
-        rows,
-        cols,
-    );
+    let body = create_body(project, &workspace, session.as_deref(), &s.terms.client_id, rows, cols);
     net::send(
         &s.handle,
         "POST",

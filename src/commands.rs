@@ -202,13 +202,15 @@ fn term(s: &State, t: &str) -> bool {
         "manager.listening" => s.manager_ui.listening,
         "manager.card_focused" => s.manager_ui.card.is_some(),
         "manager.last_card" => s.manager_ui.last_card.is_some(),
-        "focus.file" => crate::panes::selected_entry(s).is_some_and(|e| !e.dir),
-        "focus.file_entry" => crate::panes::selected_entry(s).is_some(),
+        "focus.file" => crate::panes::selected_entry(s).is_some_and(|e| !e.dir) || crate::panes::host_selected(s).is_some_and(|e| !e.dir),
+        "focus.file_entry" => crate::panes::selected_entry(s).is_some() || crate::panes::host_selected(s).is_some(),
+        "has_extra_folder" => crate::panes::active_extra(s).is_some(),
         "panel.file" => crate::editor::active_file(s).is_some(),
         "editor.dirty" => crate::editor::active_file(s).is_some_and(|f| s.editor.bufs.get(&f.id()).is_some_and(|b| b.dirty())),
         "editor.markdown" => crate::editor::active_file(s).is_some_and(|f| crate::editor::is_markdown(&f.path)),
-        "focus.git_file" => s.git.selected.is_some(),
+        "focus.git_file" => s.scm.selected.is_some(),
         "panel.diff" => crate::diff_view::active_key(s).is_some() || crate::editor::changes::active_source(s).is_some(),
+        "panel.git_diff" => crate::diff_stage::active_view(s).is_some(),
         "terminal.open" => crate::terminal::any_open(s),
         "terminal.selected" => crate::terminal::active_id(s).is_some(),
         "terminal.controlled" => crate::terminal::active_id(s).is_some_and(|id| s.terms.items.get(&id).is_some_and(|t| t.controlled)),
@@ -273,6 +275,7 @@ const IMPLEMENTED: &[&str] = &[
     "copy.tool_input", "copy.tool_output", "copy.file_path", "overlay.close", "turn.prev", "turn.next", "turn.unfold_all", "turn.load_older",
     "file.open_editor", "file.open_external", "file.insert_mention", "files.open_system", "files.open_location",
     "files.new_file", "files.new_folder", "files.rename", "files.delete", "files.refresh", "files.toggle_ignored", "files.root_toggle",
+    "files.duplicate", "copy.file_relative_path", "files.collapse_all", "files.open_terminal", "files.open_folder", "files.remove_folder",
     "layout.open_to_side",
     "session.resources", "session.subagents", "session.btw", "automations.open", "schedule.open", "scheduled.open",
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
@@ -287,8 +290,8 @@ const IMPLEMENTED: &[&str] = &[
     "recorder.open", "recorder.start", "recorder.stop", "recorder.minimize", "recorder.copy_transcript", "recorder.back", "recorder.recent", "recorder.recover", "recorder.retry", "recorder.delete", "recorder.seek_back", "recorder.seek_forward", "recorder.toggle_playback", "app.quit", "app.usage", "voice.dictate",
     "voice.download_stt", "voice.remove_stt", "voice.download_tts", "voice.remove_tts", "voice.test_tts",
     "project.add", "project.remove", "project.overview", "project.open", "session.open", "terminal.open", "terminal.new", "terminal.rename", "terminal.close",
-    "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
-    "git.stage", "git.unstage", "git.open_diff", "diff.next_change", "diff.prev_change", "diff.toggle_style",
+    "terminal.acquire", "terminal.release", "terminal.copy", "terminal.attach", "browser.download", "browser.clear", "git.commit", "git.commit_amend", "git.stage_all", "git.unstage_all", "git.sync", "git.stash", "git.stash_untracked", "git.output", "git.checkout_remote", "git.switch", "git.branch_create", "git.branch_delete", "git.branch_delete_force", "git.fetch", "git.pull", "git.push", "git.discard",
+    "git.stage", "git.unstage", "git.open_diff", "git.stage_selection", "git.unstage_selection", "git.discard_selection", "diff.next_change", "diff.prev_change", "diff.toggle_style",
     "diff.compare_with", "diff.compare_head", "diff.compare_ref",
     #[cfg(target_os = "macos")]
     "file.open_local",
@@ -453,10 +456,16 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "copy.file_path" => crate::panes::copy_path(s, tx),
         "files.open_system" => crate::panes::open_system(s),
         "files.open_location" => crate::panes::reveal_selected(s),
-        "files.new_file" => crate::panes::begin_op(s, "create_file", tx),
-        "files.new_folder" => crate::panes::begin_op(s, "create_dir", tx),
-        "files.rename" => crate::panes::begin_op(s, "rename", tx),
+        "files.new_file" => crate::panes::begin_inline(s, "create_file", tx),
+        "files.new_folder" => crate::panes::begin_inline(s, "create_dir", tx),
+        "files.rename" => crate::panes::begin_inline(s, "rename", tx),
         "files.delete" => crate::panes::ask_delete(s),
+        "files.duplicate" => crate::panes::duplicate_selected(s),
+        "copy.file_relative_path" => crate::panes::copy_relative_path(s, tx),
+        "files.collapse_all" => crate::panes::collapse_all(s),
+        "files.open_terminal" => crate::panes::open_terminal(s, tx),
+        "files.open_folder" => crate::panes::open_folder_command(s, tx),
+        "files.remove_folder" => crate::panes::remove_folder(s),
         "files.refresh" => crate::panes::reload(s),
         "files.toggle_ignored" => crate::panes::toggle_ignored(s),
         "files.root_toggle" => crate::panes::toggle_root(s),
@@ -618,13 +627,17 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             s.toggled.clear();
             s.ui_version += 1;
         }
-        "git.refresh" => crate::panes::load_git(s),
-        "git.commit" | "git.switch" | "git.branch_create" | "git.branch_delete" | "git.branch_delete_force" | "git.fetch" | "git.pull" | "git.push" | "git.discard" => crate::git_actions::command(s, id, tx),
-        "git.stage" | "git.unstage" => if let Some(path) = s.git.selected.clone() {
-            crate::panes::git_action(s, if id == "git.stage" { "stage" } else { "unstage" }, path);
+        "git.refresh" => crate::scm::load(s),
+        "git.commit" | "git.commit_amend" | "git.stage_all" | "git.unstage_all" | "git.sync" | "git.stash" | "git.stash_untracked" | "git.output" | "git.checkout_remote" | "git.switch" | "git.branch_create" | "git.branch_delete" | "git.branch_delete_force" | "git.fetch" | "git.pull" | "git.push" | "git.discard" => crate::git_actions::command(s, id, tx),
+        "git.stage" | "git.unstage" => if let Some(path) = s.scm.selected.clone() {
+            crate::scm::git_action(s, if id == "git.stage" { "stage" } else { "unstage" }, path);
         },
-        "git.open_diff" => if let Some(path) = s.git.selected.clone() {
-            crate::layout::open(s, crate::layout::Tab::Diff(path, s.git.worktree.clone()));
+        "git.open_diff" => if let Some(path) = s.scm.selected.clone() {
+            crate::layout::open(s, crate::layout::Tab::Diff(path, s.scm.worktree.clone()));
+        },
+        "git.stage_selection" | "git.unstage_selection" | "git.discard_selection" => {
+            let op = match id { "git.stage_selection" => "stage", "git.unstage_selection" => "unstage", _ => "discard" };
+            crate::diff_stage::command(s, op, tx);
         },
         "diff.next_change" | "diff.prev_change" => {
             let forward = id == "diff.next_change";
@@ -1275,7 +1288,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 // -------------------------------------------------------------------------------- rename / confirm
 
 #[derive(Clone)]
-pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), DiscardBatch(Vec<(u32, crate::layout::Tab)>), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { project: String, session: Option<String>, path: String }, ResumePrompt(String, String), Unarchive(String), ForkMessage { session: String, message_id: String, key: String }, DiscardManagerEdit, DeleteKernel(String) }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), DiscardBatch(Vec<(u32, crate::layout::Tab)>), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { host: bool, project: String, session: Option<String>, root: String, path: String }, FileMove { host: bool, project: String, session: Option<String>, root: String, from: String, to: String, is_dir: bool }, ResumePrompt(String, String), Unarchive(String), ForkMessage { session: String, message_id: String, key: String }, DiscardManagerEdit, DeleteKernel(String), DiscardLines(crate::diff_stage::DiscardJob) }
 
 impl ConfirmRun {
     fn is_resume(&self) -> bool { matches!(self, Self::ResumePrompt(..) | Self::Unarchive(_)) }
@@ -1525,9 +1538,11 @@ fn commit_confirm(s: &mut State, tx: &mut Tx) {
         ConfirmRun::DiscardBatch(targets) => { crate::editor::tabs::close_targets(s, &targets); s.confirm = None; }
         ConfirmRun::AttachTerminal(payload) => { crate::compose::append_draft(s, &payload); s.confirm = None; }
         ConfirmRun::PasteTerminal(id, text) => { s.confirm = None; crate::terminal::confirm_paste(s, &id, &text); }
-        ConfirmRun::FileDelete { project, session, path } => crate::panes::delete_file(s, project, session, path, Some(token)),
+        ConfirmRun::FileDelete { host, project, session, root, path } => crate::panes::delete_file(s, host, project, session, root, path, Some(token)),
+        ConfirmRun::FileMove { host, project, session, root, from, to, is_dir } => crate::panes::move_file(s, host, project, session, root, from, to, is_dir, Some(token)),
         ConfirmRun::RestartCore(force) => crate::alerts::post_restart(s, force, Some(token)),
         ConfirmRun::DiscardManagerEdit => { crate::settings::discard_manager_edit(s); s.confirm = None; }
+        ConfirmRun::DiscardLines(job) => crate::diff_stage::run_discard_confirm(s, job, Some(token), tx),
         ConfirmRun::DeleteKernel(id) => crate::resources::delete_kernel(s, &id, Some(token)),
         ConfirmRun::ForkMessage { session, message_id, key } => {
             crate::net::call_keyed(
@@ -1609,8 +1624,11 @@ mod tests {
     #[test]
     fn palette_builds_the_same_catalogue_and_group_order_as_the_tui() {
         let catalogue = palette_catalogue("");
-        // +3: the Rune-only compare commands (diff.compare_with/head/ref).
-        let editor_commands = 25 + 3 + usize::from(cfg!(target_os = "macos"));
+        // Rune-only: +3 compare (diff.compare_with/head/ref), +6 Files (duplicate, copy relative path,
+        // collapse all, open terminal, open folder, remove folder), +8 Source Control (commit_amend,
+        // stage_all, unstage_all, sync, stash, stash_untracked, output, checkout_remote), +3 diff lines
+        // (git.stage_selection, unstage_selection, discard_selection).
+        let editor_commands = 25 + 3 + 6 + 8 + 3 + usize::from(cfg!(target_os = "macos"));
         // +6: Rune-only timeline.quote_selection, layout.focus_group_1..4 and layout.zen.
         assert_eq!(catalogue.len(), 259 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));
@@ -1810,7 +1828,8 @@ mod tests {
         assert_eq!(export_url_at("http://127.0.0.1:9/", "s1"), "http://127.0.0.1:9/api/session/s1/export?format=markdown&scope=session");
         for id in ["session.export", "session.handoff", "session.open_origin", "session.worktree_info",
             "waiting.go_to", "session.send", "composer.steer", "composer.queue", "composer.interrupt_send",
-            "composer.newline", "composer.paste", "git.stage", "git.unstage", "git.open_diff"] {
+            "composer.newline", "composer.paste", "git.stage", "git.unstage", "git.open_diff",
+            "git.commit_amend", "git.stage_all", "git.unstage_all", "git.sync", "git.stash", "git.stash_untracked", "git.output", "git.checkout_remote"] {
             assert!(implemented(id), "{id} is not implemented");
         }
     }

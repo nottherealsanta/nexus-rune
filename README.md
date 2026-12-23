@@ -178,6 +178,15 @@ On macOS, **⌘O** opens the system file picker. Pick a file anywhere on this Ma
 workspace. **⌘S** saves edited text to the selected file; if it changed on disk, compare your changes
 before reloading. This is a local operation, not a request for access to a remote Core's filesystem.
 
+The Files sidebar creates and renames entries inline in the tree (Enter commits, Esc cancels, blur commits only a
+changed valid name; F2 renames and preserves the extension), deletes to the Trash after confirmation, duplicates,
+copies relative paths, collapses all folders, opens a workspace folder or a file's folder in an integrated terminal,
+and moves tree entries by drag and drop (file moves at once with an Undo notice, folder moves confirm, hover expands
+after 700 ms, Finder drops are ignored). Settings > Editor > **Reveal active file in Files** (default off) expands
+and scrolls to the active tab without taking focus. **Open Folder…** adds an outside folder as a session-scoped
+section through `/api/fs/list` and `/api/fs/mutate`, with host-file tabs and no search, watcher or Git badges; see
+[docs/files.md](../docs/files.md#explorer-rune).
+
 In a text tab, use **⌘F** to find, **⌥⌘F** to focus replacement, or **⌃G** to jump to `line` or
 `line:column`. The source footer shows the one-based cursor position; click it to jump. Search and
 line navigation use Markdown source so matches include markup.
@@ -250,9 +259,30 @@ The Files pane opens a file tab for any workspace file. The tab is decided by ex
   MIME type, size, "Binary file" or "File too large for the editor (max 1 MiB)" with "Files over 1 MiB open in
   your system editor." and "Open in default app". PDFs have no in-app viewer.
 
-The Git pane has VS Code's two sections, "Staged Changes" and "Changes" (unstaged and untracked), each with a
-count and a collapsible nested folder tree. Single-child folder chains are compacted into one row, folders come
-before files, and every row ends with its status letter (`M`, `A`, `D`, `R`, `U`) in the shared theme colours.
+**Source Control (Git pane).** The left sidebar's Git view is a Source Control panel built from Core's full Git API
+(`docs/git.md`): a commit message box that grows to eight lines, with a **Commit to <branch>** button (short sha when
+detached, branch name on an unborn HEAD) and a menu for Commit, Amend last commit, Sign off (remembered) and Commit
+all. `⌘↩` commits only while the message box is focused; the draft is kept per worktree until a commit succeeds, and
+survives refreshes and failed commits. Amend fills the box with the last commit message when empty and warns when
+that commit is already on the upstream (`ahead` is 0). Commit all is offered only when nothing is staged, says so,
+stages everything and then commits. **Merge Changes** appears only when there are conflicts; **Staged Changes** and
+**Changes** show their file counts and `+N −M` totals from Core's `staged_*`/`unstaged_*` fields. Untracked files show
+`U`. Trees compact single-child folders; a remembered Tree/List toggle switches to a flat list. Hover or keyboard
+focus reveals Stage/Unstage and Discard on each row; section headers offer Stage all, Unstage all and Discard all.
+Every discard asks first, naming the file or the number of files, and says untracked files will be deleted.
+Conflicted rows open the file and offer Accept current, Accept incoming and Mark resolved (`resolve` with `working`,
+reporting `markers_left`). During rebase, cherry-pick, revert or bisect a banner names the operation and says to
+finish or abort it in a terminal; the mutations Core refuses are disabled.
+
+The pane footer and the composer's location line both carry the branch and sync controls: the branch name (or short
+sha when detached) opens the branch picker with Switch, Create branch…, Create from…, Checkout remote branch and the
+worktrees; the sync button shows `↓N ↑M` and runs `sync`, or **Publish** for a single-remote push proposal. A spinner
+shows while the action runs; a failure shows a short error and **Show output**. The Stash menu offers Stash, Stash
+including untracked and the entries with Apply, Pop and Drop (Drop asks); `stale_stash` refreshes the list. The Git
+output dialog lists Core's `/git/output` entries with command, exit code, duration, output and Copy. `git.changed`
+refreshes without losing the draft, selection, scroll, open menu or picker; replies for a previous worktree are
+dropped. Rune-only commands in the palette: `git.commit_amend`, `git.stage_all`, `git.unstage_all`, `git.sync`,
+`git.stash`, `git.stash_untracked`, `git.output`, `git.checkout_remote`.
 Single clicks on Files or
 Git rows open an italic preview tab (replaced by the next single click in that group; pinned by editing, saving or a
 double-click, never replacing a dirty tab). Tab right-click and the palette offer Close others and Close to the right

@@ -422,14 +422,15 @@ fn the_git_pane_is_a_nested_tree_with_staged_and_changes_sections() {
     }
     assert!(!t.iter().any(|s| s.contains("Untracked") || s.contains("Unstaged")), "the old groups are gone: {t:?}");
     assert!(t.contains(&"+4") && t.contains(&"−2"), "per-file line counts show: {t:?}");
-    assert!(!els.iter().any(|e| e.get("key").and_then(|k| k.as_str()) == Some("act")), "the stage action waits for hover/selection");
+    assert!(!has(&els, "unstage:src/ui/button.tsx"), "the stage action waits for hover/selection");
 
     let row = els.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some("Staged-src/ui/button.tsx")).expect("a file row");
     let rect = row["rect"].as_array().expect("row rect");
     let (x, y) = (rect[0].as_f64().unwrap() + 40.0, rect[1].as_f64().unwrap() + rect[3].as_f64().unwrap() / 2.0);
     let script = format!(r#"[{{"t":1.2,"type":"tap","key":"Git"}},{{"t":2.4,"type":"move","x":{x},"y":{y}}}]"#);
     let (els, _) = run("git-hover", &script, "3.2");
-    assert!(els.iter().any(|e| e.get("key").and_then(|k| k.as_str()) == Some("act")), "hovering a file row reveals its stage action");
+    assert!(has(&els, "unstage:src/ui/button.tsx"), "hovering a file row reveals its stage action");
+    assert!(!has(&els, "discard:src/ui/button.tsx"), "a staged file is unstaged first, not discarded");
 
     let script = r#"[{"t":1.2,"type":"tap","key":"Git"},{"t":2.0,"type":"tap","key":"Changes-src/core/engine.rs"}]"#;
     let (els, reqs) = run("git-untracked-diff", script, "3.2");
