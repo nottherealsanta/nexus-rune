@@ -85,7 +85,9 @@ pub fn sync(s: &mut State) {
 /// The new-session view of the current scope takes the composer (`load` puts its stored text and picks in it).
 pub fn enter(s: &mut State, load: bool, force: bool) {
     // Every way into the new-session view comes through here, so no caller can save a question's answer as a draft.
-    if crate::ask::release(s) && s.is_phone() {
+    let staying = !force && s.model.selected().is_none() && s.new_draft_scope.as_ref() == Some(&crate::layout_store::scope(s));
+    let left = !staying && crate::compose::leave_dictation(s);
+    if (crate::ask::release(s) || left) && s.is_phone() {
         // The phone's composer otherwise follows into the new session.
         if let Some(old) = s.model.selected().map(str::to_owned) {
             stash_attach(s, old.clone());
@@ -134,6 +136,7 @@ pub fn leave(s: &mut State) {
 
 /// The layout is about to be swapped for another project's.
 pub fn leaving(s: &mut State) {
+    crate::compose::leave_dictation(s);
     sync(s);
     let scope = crate::layout_store::scope(s);
     if matches!(s.layout.focused().active_tab(), Some(Tab::NewSession)) { s.draft_active.insert(scope); } else { s.draft_active.remove(&scope); }
@@ -240,6 +243,52 @@ mod tests {
     }
 
     fn new_session_view(s: &mut State) { app::start_new(s, &mut Tx::default()); }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    fn record(s: &mut State) -> u64 {
+        let end = s.draft.text.len();
+        crate::compose::dictation_started(s, end);
+        s.voice.recording = Some(crate::voice::Recorder::test_capture(&[0.5; 4_000], 16_000));
+        crate::compose::test_generation(s)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn new_session_and_closing_the_tab_stop_recording_and_keep_the_words_with_the_session() {
+        let _guard = home();
+        for close in [false, true] {
+            let mut s = state();
+            s.draft = TextEdit::new("typed");
+            let generation = record(&mut s);
+            if close {
+                let at = s.layout.focused().tabs.iter().position(|t| *t == Tab::Session("s1".into())).unwrap();
+                crate::layout::close(&mut s, 1, at);
+            } else {
+                new_session_view(&mut s);
+            }
+            assert!(s.voice.recording.is_none() && s.model.selected().is_none());
+            crate::compose::apply_test_final_of(&mut s, generation, Ok("spoken"), &mut Tx::default());
+            assert_eq!(s.draft.text, "");
+            app::open_session(&mut s, "s1".into());
+            assert_eq!(s.draft.text, "typed spoken");
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn a_new_session_dictation_stays_with_the_new_session_draft() {
+        let _guard = home();
+        let mut s = state();
+        new_session_view(&mut s);
+        type_text(&mut s, "fresh");
+        let generation = record(&mut s);
+        app::open_session(&mut s, "s1".into());
+        assert!(s.voice.recording.is_none());
+        crate::compose::apply_test_final_of(&mut s, generation, Ok("spoken"), &mut Tx::default());
+        assert_eq!(s.draft.text, "");
+        new_session_view(&mut s);
+        assert_eq!(s.draft.text, "fresh spoken");
+    }
 
     #[test]
     fn opening_a_new_session_creates_one_draft_tab_at_once() {

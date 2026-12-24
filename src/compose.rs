@@ -37,6 +37,8 @@ pub struct DictationFx {
     final_seconds: f64,
     /// When the microphone became pending (Checking or Requesting), on the frame clock.
     wait_since: Option<f64>,
+    /// Dictations the user left, waiting for their transcript.
+    away: Vec<Away>,
     /// The mic shows a spinner once the microphone has been pending for more than 1 s.
     mic_spinner: bool,
     #[cfg(debug_assertions)]
@@ -53,8 +55,115 @@ impl DictationFx {
     /// Dictation is over: drop everything drawn, and orphan any partial request still in flight.
     fn reset(&mut self) {
         let generation = self.generation.wrapping_add(1);
-        *self = Self { generation, ..Self::default() };
+        let away = std::mem::take(&mut self.away);
+        *self = Self { generation, away, ..Self::default() };
     }
+}
+
+/// A dictation whose composer was left: its transcript still belongs where recording began.
+struct Away {
+    generation: u64,
+    owner: Owner,
+    /// Where the last preview went: `inserted` at `anchor` of the text `base`.
+    anchor: usize,
+    base: String,
+    inserted: String,
+    preview: String,
+    seconds: f64,
+    /// The transcript being delivered carries the voice note.
+    note: bool,
+    /// The final's audio, held while a partial request is still in flight.
+    wav: Option<Vec<u8>>,
+}
+
+enum Owner {
+    Question { id: String, session: String, page: usize },
+    Session(String),
+    NewSession(String),
+}
+
+/// The composer dictation started in is being left: stop the microphone, leave what was heard with
+/// its owner and let the final transcript follow it there, never into the next composer.
+pub(crate) fn leave_dictation(s: &mut State) -> bool {
+    if s.voice.recording.is_none() && s.voice.dictation != crate::voice::DictationPhase::Idle { crate::voice::cancel_dictation(s); }
+    if !dictation_pending(s) { return false; }
+    let fx = &s.dictation_fx;
+    let (generation, anchor, base) = (fx.generation, fx.anchor.unwrap_or(usize::MAX), fx.draft.clone());
+    let preview = fx.preview.clone().unwrap_or_default();
+    let question = s.asks.dictation_question.take().and_then(|id| s.model.questions.get(&id).cloned());
+    let owner = match (&question, s.model.selected()) {
+        (Some(q), _) => Owner::Question { id: q.id.clone(), session: q.session_id.clone(), page: crate::ask::page_of(s, q).min(q.items.len().saturating_sub(1)) },
+        (None, Some(id)) => Owner::Session(id.to_owned()),
+        (None, None) => Owner::NewSession(crate::layout_store::scope(s)),
+    };
+    let mut away = Away { generation, owner, anchor, base, inserted: String::new(), preview: preview.clone(), seconds: 0.0, note: false, wav: None };
+    // The review page's composer adds to the last answer: move it there first.
+    if let Some(q) = question.as_ref().filter(|q| crate::ask::is_review(s, q)) {
+        let last = q.items.len() - 1;
+        let before = crate::ask::pick_of(s, q, last).input.text.trim().len();
+        crate::ask::append_review_details(s, q, last);
+        away.base = crate::ask::pick_of(s, q, last).input.text.clone();
+        away.anchor = away.anchor.saturating_add(if before > 0 { before + 1 } else { 0 });
+    }
+    dictation_stopped(s);
+    away.seconds = s.dictation_fx.final_seconds;
+    away.wav = s.dictation_fx.pending_final.take();
+    s.voice.busy = false;
+    s.voice.option_gesture.reset();
+    s.send_after_dictation = None;
+    deliver(s, &mut away, &preview);
+    s.dictation_fx.reset();
+    s.dictation_fx.away.push(away);
+    s.model.bump();
+    true
+}
+
+/// Put `words` where an away dictation belongs, replacing the preview put there earlier. Text the
+/// user has rewritten since wins.
+fn deliver(s: &mut State, away: &mut Away, words: &str) {
+    let words = words.trim();
+    if words.is_empty() { return; }
+    let edit = match &away.owner {
+        Owner::Question { id, session, .. } if !s.model.questions.contains_key(id) => {
+            let session = session.clone();
+            return return_to_draft(s, &session, words.to_owned(), Vec::new(), Vec::new());
+        }
+        Owner::Question { id, page, .. } => return if let Some(edit) = crate::ask::answer_field(s, id, *page) { splice(edit, away, words) },
+        Owner::Session(id) if s.model.selected() == Some(id.as_str()) => match s.asks.normal_draft.as_mut() {
+            Some(normal) => &mut normal.draft,
+            None => &mut s.draft,
+        },
+        Owner::Session(id) => s.drafts.entry(id.clone()).or_default(),
+        Owner::NewSession(scope) if s.model.selected().is_none() && (s.is_phone() || s.new_draft_scope.as_ref() == Some(scope)) => &mut s.draft,
+        Owner::NewSession(scope) => {
+            let saved = s.new_drafts.entry(scope.clone()).or_default();
+            let mut edit = TextEdit::new(saved.text.clone());
+            splice(&mut edit, away, words);
+            saved.text = edit.text.clone();
+            return;
+        }
+    };
+    splice(edit, away, words);
+}
+
+fn splice(edit: &mut TextEdit, away: &mut Away, words: &str) {
+    let at = map_anchor(away.anchor.min(away.base.len()), &away.base, &edit.text).min(edit.text.len());
+    if !edit.text.get(at..).is_some_and(|rest| rest.starts_with(&away.inserted)) { return; }
+    let end = at + away.inserted.len();
+    let prefix = edit.text[..at].chars().next_back().is_some_and(|c| !c.is_whitespace());
+    let suffix = edit.text[end..].chars().next().is_some_and(|c| !c.is_whitespace());
+    let addition = format!("{}{words}{}", if prefix { " " } else { "" }, if suffix { " " } else { "" });
+    let caret = edit.focus;
+    edit.set_selection(at, end);
+    edit.insert(&addition);
+    edit.set_caret(if caret >= end { caret - end + at + addition.len() } else { caret.min(at) });
+    if away.note && !edit.text.contains(VOICE_NOTE) {
+        let caret = edit.focus;
+        edit.set_selection(0, 0);
+        edit.insert(&format!("{VOICE_NOTE}\n"));
+        edit.set_caret(caret + VOICE_NOTE.len() + 1);
+    }
+    (away.anchor, away.base, away.inserted) = (at, edit.text.clone(), addition);
 }
 
 /// How much new audio a preview needs, and the single in-flight request.
@@ -208,6 +317,14 @@ pub(crate) fn apply_test_final(s: &mut State, text: &str, tx: &mut Tx) {
     apply_final(s, s.dictation_fx.generation, Ok(json!({"text": text})), tx);
 }
 
+#[cfg(test)]
+pub(crate) fn test_generation(s: &State) -> u64 { s.dictation_fx.generation }
+
+#[cfg(test)]
+pub(crate) fn apply_test_final_of(s: &mut State, generation: u64, r: Result<&str, &str>, tx: &mut Tx) {
+    apply_final(s, generation, r.map(|text| json!({"text": text})).map_err(str::to_owned), tx);
+}
+
 /// Recording began at `anchor`: previews and the final transcript land there.
 pub fn dictation_started(s: &mut State, anchor: usize) {
     s.asks.dictation_question = commands::current_question(s).map(|q| q.id);
@@ -263,6 +380,17 @@ fn request_preview(s: &mut State) {
 /// A partial transcript arrived. Returns false when that dictation already ended (typing took over,
 /// an empty recording, a new recording): the answer is dropped, so it can never redraw a preview.
 fn apply_partial(s: &mut State, generation: u64, answer: Option<&Value>) -> bool {
+    if let Some(at) = s.dictation_fx.away.iter().position(|a| a.generation == generation) {
+        let mut away = s.dictation_fx.away.remove(at);
+        if let Some(t) = answer.and_then(|v| v.get("text")).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+            away.preview = t.to_owned();
+            deliver(s, &mut away, t);
+        }
+        if let Some(wav) = away.wav.take() { post_final(s, generation, wav); }
+        s.dictation_fx.away.push(away);
+        s.model.bump();
+        return false;
+    }
     if s.dictation_fx.generation != generation { return false; }
     s.dictation_fx.pacer.finish();
     if let Some(t) = answer.and_then(|v| v.get("text")).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
@@ -282,13 +410,29 @@ fn send_final(s: &mut State) {
     if s.dictation_fx.pacer.in_flight() { return; }
     let Some(wav) = s.dictation_fx.pending_final.take() else { return };
     s.voice.busy = true;
+    post_final(s, s.dictation_fx.generation, wav);
+}
+
+fn post_final(s: &mut State, generation: u64, wav: Vec<u8>) {
     let handle = s.handle.clone();
-    let generation = s.dictation_fx.generation;
     net::send_bytes(&handle, "POST", "/api/voice/transcribe".to_owned(), "audio/wav", wav, move |s: &mut State, r, tx| apply_final(s, generation, r, tx));
 }
 
 /// The final transcript arrived: commit it to the draft once and end the dictation's drawing.
 fn apply_final(s: &mut State, generation: u64, r: Result<Value, String>, tx: &mut Tx) {
+    if let Some(at) = s.dictation_fx.away.iter().position(|a| a.generation == generation) {
+        let mut away = s.dictation_fx.away.remove(at);
+        let mut words = std::mem::take(&mut away.preview);
+        match r {
+            Ok(v) => if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+                (words, away.note) = (t.to_owned(), away.seconds >= 10.0);
+            },
+            Err(e) => s.notice = Some(format!("Transcription failed: {e}")),
+        }
+        deliver(s, &mut away, &words);
+        s.model.bump();
+        return;
+    }
     if s.dictation_fx.generation != generation { return; }
     s.voice.busy = false;
     let orphaned_question = s.asks.dictation_question.as_ref()
@@ -2310,6 +2454,25 @@ mod tests {
         apply_final(&mut s, generation, Ok(partial("spoken")), &mut tx);
         assert_eq!(s.draft.text, "typed spoken");
         assert!(!s.voice.busy);
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn leaving_during_a_partial_request_sends_the_final_after_it() {
+        let (mut s, mut tx) = dictation_state();
+        s.model.select(Some("a".into()));
+        dictation_started(&mut s, 0);
+        s.voice.recording = Some(crate::voice::Recorder::test_capture(&[0.5; 4_000], 16_000));
+        assert!(s.dictation_fx.pacer.begin(0.4));
+        let generation = s.dictation_fx.generation;
+        assert!(leave_dictation(&mut s));
+        assert!(s.voice.recording.is_none() && s.dictation_fx.away[0].wav.is_some());
+        apply_partial(&mut s, generation, Some(&partial("so far")));
+        assert!(s.dictation_fx.away[0].wav.is_none());
+        assert_eq!(s.draft.text, "so far");
+        apply_final(&mut s, generation, Ok(partial("all of it")), &mut tx);
+        assert_eq!(s.draft.text, "all of it");
+        assert!(s.dictation_fx.away.is_empty());
     }
 
     #[test]
