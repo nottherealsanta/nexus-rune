@@ -47,6 +47,8 @@ struct Seen {
 struct Fake {
     fault: Fault,
     approval: bool,
+    /// A conversation long enough to scroll.
+    long: bool,
     seen: Arc<Mutex<Seen>>,
     events: Arc<Mutex<Vec<mpsc::Sender<String>>>>,
 }
@@ -164,7 +166,11 @@ fn answer(mut stream: TcpStream, fake: Fake) {
         }
     }
     let approvals = if fake.approval { vec![approval("a1", "rm -rf build")] } else { vec![] };
-    let open = |id: &str, title: &str| json!({"session": session(id, title, 5.0), "messages": [], "messages_more": false, "turns": [], "starting": null});
+    let messages: Vec<Value> = if fake.long {
+        (0..40).map(|n| json!({"id": format!("m{n}"), "seq": n + 1, "role": if n % 2 == 0 { "user" } else { "assistant" },
+            "created": 2.0 + n as f64, "parts": [{"type": "text", "text": format!("message number {n}")}]})).collect()
+    } else { vec![] };
+    let open = |id: &str, title: &str| json!({"session": session(id, title, 5.0), "messages": messages, "messages_more": false, "turns": [], "starting": null});
     let queue = matches!(fake.fault, Fault::Queue(_));
     let edit = matches!(fake.fault, Fault::Edit(_));
     let origin = || {
@@ -230,7 +236,7 @@ fn run(name: &str, fault: Fault, approval: bool, images: bool, script: &[Value],
 }
 
 fn run_at(size: &str, name: &str, fault: Fault, approval: bool, images: bool, script: &[Value], at: f64) -> Run {
-    let fake = Fake { fault, approval, seen: Arc::default(), events: Arc::default() };
+    let fake = Fake { fault, approval, long: name.starts_with("scroll"), seen: Arc::default(), events: Arc::default() };
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a fake Core");
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = fake.clone();
@@ -251,6 +257,13 @@ fn run_at(size: &str, name: &str, fault: Fault, approval: bool, images: bool, sc
         .arg("--script").arg(dir.join("script.json"))
         .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1");
     if images { cmd.env("NEXUS_RUNE_IMAGES_TEST", "1"); }
+    for theme in ["light", "dark"] {
+        if name.ends_with(theme) { cmd.args(["--theme", theme]); }
+    }
+    if let Ok(keep) = std::env::var("NEXUS_RUNE_SNAP_DIR") {
+        std::fs::create_dir_all(&keep).expect("snapshot dir");
+        cmd.arg("--snap").arg(std::path::Path::new(&keep).join(format!("{name}.png")));
+    }
     let output = cmd.output().expect("run the Rune binary");
     assert!(output.status.success(), "client exited: {}", String::from_utf8_lossy(&output.stderr));
     let tree: Value = serde_json::from_slice(&std::fs::read(dir.join("tree.json")).expect("tree")).expect("tree is JSON");
@@ -298,7 +311,7 @@ fn a_rejected_denial_returns_the_note_to_its_composer() {
     assert_eq!(r.composer(), NOTE);
 }
 
-// The phone layout draws no notices, so their wording is checked on the desktop layout.
+// The desktop layout shows the same wording in its toasts.
 #[test]
 fn a_rejected_decision_says_it_failed() {
     let r = run_at(DESKTOP, "reject-desktop", Fault::Reject(200), true, false, &[tap(2.0, "deny-a1")], 3.5);
@@ -540,4 +553,102 @@ fn a_dropped_send_response_warns_before_a_retry_can_duplicate_it() {
     let r = run_at(DESKTOP, "send-dropped-desktop", Fault::Drop, false, false, &send(), 4.5);
     assert_eq!(r.posts("/prompt").len(), 1, "no automatic resubmission");
     assert!(r.says("may have been sent"), "a retry could duplicate the turn silently: {:?}", r.texts());
+}
+
+// ------------------------------------------------------------------------- the phone's failure line
+
+impl Run {
+    fn element(&self, key: &str) -> Option<&Value> {
+        self.elements.iter().find(|e| e["key"].as_str() == Some(key))
+    }
+    fn rect(&self, key: &str) -> [f64; 4] {
+        let e = self.element(key).unwrap_or_else(|| panic!("no {key}: {:?}", self.texts()));
+        std::array::from_fn(|i| e["rect"][i].as_f64().expect("rect"))
+    }
+    /// The one polite status node saying `text`; its text is inside the line.
+    fn line(&self, text: &str) -> String {
+        let status: Vec<&Value> = self.elements.iter().filter(|e| e["role"].as_str() == Some("status")
+            && e["label"].as_str().is_some_and(|l| l.contains(text))).collect();
+        assert_eq!(status.len(), 1, "one status node for {text:?}: {:?}", self.texts());
+        assert!(self.says(text), "the status is not visible: {:?}", self.texts());
+        assert_eq!(status[0]["key"].as_str(), Some("failure"));
+        status[0]["label"].as_str().unwrap().to_owned()
+    }
+    fn composer_focused(&self) -> bool {
+        self.elements.iter().any(|e| e["path"].as_str().is_some_and(|p| p.ends_with("/composer/scroll/input")) && e["focused"] == true)
+    }
+}
+
+#[test]
+fn a_phone_denial_failure_shows_one_line_above_the_composer() {
+    for name in ["conversation-light", "conversation-dark"] {
+        let r = run(name, Fault::Reject(200), true, false, &deny(), 4.3);
+        assert!(r.line("Reply failed").contains("Core refused"));
+        let [line, card, composer] = ["failure", "approval-a1", "composer-card"].map(|k| r.rect(k));
+        assert!(card[1] + card[3] <= line[1] && line[1] + line[3] <= composer[1], "{card:?} {line:?} {composer:?}");
+        assert!(line[3] <= 64.0, "more than two lines: {line:?}");
+    }
+}
+
+#[test]
+fn a_phone_denial_failure_shows_on_the_sessions_screen() {
+    let script = [tap(1.2, "back"), tap(2.2, "allow-btn")];
+    for name in ["sessions-light", "sessions-dark"] {
+        let r = run(name, Fault::Reject(200), true, false, &script, 4.0);
+        r.line("Reply failed");
+        let [line, tabs] = ["failure", "tabs"].map(|k| r.rect(k));
+        assert!(line[1] + line[3] <= tabs[1] && line[1] > 500.0, "{line:?} {tabs:?}");
+    }
+}
+
+#[test]
+fn a_phone_send_failure_is_shown_and_a_tap_dismisses_it() {
+    let mut script = send();
+    let r = run("line-send", Fault::Reject(200), false, false, &script, 4.3);
+    r.line("Not sent");
+    assert_eq!(r.composer(), PROMPT);
+
+    script.push(tap(4.3, "failure"));
+    let r = run("line-dismiss", Fault::Reject(200), false, false, &script, 5.3);
+    assert!(r.element("failure").is_none() && !r.says("Not sent"), "{:?}", r.texts());
+    assert_eq!(r.composer(), PROMPT);
+}
+
+#[test]
+fn a_phone_lost_response_says_it_may_have_been_sent() {
+    let r = run("line-dropped", Fault::Drop, false, false, &send(), 4.5);
+    r.line("may have been sent");
+}
+
+#[test]
+fn the_phone_failure_line_leaves_focus_and_draft_alone() {
+    let mut script = send();
+    script.extend([tap(3.0, "composer"), typed(3.2, "next thought")]);
+    let draft = format!("next thought\n\n{PROMPT}");
+    let r = run("line-focus", Fault::Reject(2000), false, false, &script, 5.5);
+    r.line("Not sent");
+    assert!(r.composer_focused(), "the line took focus");
+    assert_eq!(r.composer(), draft);
+
+    script.push(tap(5.5, "failure"));
+    let r = run("line-focus-dismiss", Fault::Reject(2000), false, false, &script, 6.5);
+    assert!(r.element("failure").is_none());
+    assert!(r.composer_focused(), "dismissing took focus");
+    assert_eq!(r.composer(), draft);
+}
+
+#[test]
+fn the_phone_failure_line_does_not_move_a_reader_who_scrolled_up() {
+    let script = [json!({"t": 1.2, "type": "scroll", "x": 195, "y": 250, "dy": 600, "dur": 0.2}), tap(1.8, "deny-a1")];
+    let position = |r: &Run| r.elements.iter()
+        .find(|e| e["text"].as_str().is_some_and(|t| t.starts_with("message number")))
+        .map(|e| (e["text"].clone(), e["rect"][1].clone())).expect("a message in view");
+    let before = run("scroll-before", Fault::Reject(2000), true, false, &script, 3.0);
+    assert!(before.element("failure").is_none());
+    let after = run("scroll-after", Fault::Reject(2000), true, false, &script, 5.0);
+    after.line("Reply failed");
+    let last = after.elements.iter().find(|e| e["text"] == "message number 39").map(|e| e["rect"].clone());
+    let composer_top = after.rect("composer-card")[1];
+    assert!(last.as_ref().is_none_or(|r| r[1].as_f64().unwrap() > composer_top), "not scrolled up: {last:?}");
+    assert_eq!(position(&before), position(&after));
 }
