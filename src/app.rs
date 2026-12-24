@@ -1166,11 +1166,14 @@ fn pick_initial(s: &mut State) {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(id) = std::env::var("NEXUS_RUNE_SESSION").ok().filter(|id| s.model.sessions.contains_key(id)) {
         if s.is_phone() { crate::phone::open(s, id); } else { open_session(s, id); }
+        // A launch default, not a request: the saved layout's active tab wins over it.
+        s.pending_open = None;
         return;
     }
     let first = s.model.ordered_projects().into_iter()
         .find_map(|p| s.model.roots_of(&p.id, false).first().map(|x| x.id.clone()));
     if let Some(id) = first { open_session(s, id); }
+    s.pending_open = None;
 }
 
 /// Read `/api/model` and rebuild the catalog. `notice` reports the result (the Providers page's Refresh).
