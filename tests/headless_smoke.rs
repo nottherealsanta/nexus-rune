@@ -4608,7 +4608,8 @@ fn the_activity_modal_marks_live_entries_and_sorts_them_above_idle_ones() {
 #[test]
 fn subagent_rows_name_the_working_agent_first() {
     let script = r#"[{"t":2.0,"type":"tap","key":"location-subagents"}]"#;
-    let r = run_client("resource-activity-subagents", "1200x800", Some("s1"), Some(script), "3.5");
+    // Wide enough that the location line keeps the chip's noun.
+    let r = run_client("resource-activity-subagents", "1440x800", Some("s1"), Some(script), "3.5");
     let t = r.texts();
     assert!(t.iter().any(|x| *x == "Subagents · 1/2"), "{t:?}");
     assert!(!r.keyed("resource-subagents-parent"), "the popover has a parent/back row: {:?}", t);
@@ -6249,8 +6250,10 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
     for width in [1000.0, 1440.0] {
         let name = format!("location-long-{}", width as u32);
         let r = run_client(&name, &format!("{}x900", width as u32), Some("s1"), None, "3.2");
-        assert!(r.texts().iter().any(|t| *t == "2/21 subagents"), "{name}: no 2/21-subagent chip: {:?}", r.texts());
-        assert!(r.texts().iter().any(|t| t.starts_with("Working · 2m ")), "{name}: no long working timer: {:?}", r.texts());
+        // Short of room, the count drops its noun and the timer its word.
+        let (count, timer) = if width < 1200.0 { ("2/21", "2m ") } else { ("2/21 subagents", "Working · 2m ") };
+        assert!(r.texts().iter().any(|t| *t == count), "{name}: no {count} chip: {:?}", r.texts());
+        assert!(r.texts().iter().any(|t| t.starts_with(timer)), "{name}: no long working timer: {:?}", r.texts());
         let place = rect(&r, "place");
         let place_mid = place[1] + place[3] / 2.0;
         let working = rect(&r, "working");
@@ -6269,11 +6272,12 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
             let (a, b) = (pair[0].1, pair[1].1);
             assert!(a[0] + a[2] <= b[0] + 0.5, "{name}: {} overlaps {}", pair[0].0, pair[1].0);
         }
-        // The chips sit on the row's horizontal middle; the timer stays at its right edge.
+        // The chips sit on the row's horizontal middle where both sides fit beside them; the timer stays
+        // at its right edge.
         let card = rect(&r, "composer-surface");
         let card_mid = card[0] + card[2] / 2.0;
         let chips_mid = indicators[0] + indicators[2] / 2.0;
-        assert!((chips_mid - card_mid).abs() <= 1.5, "{name}: chips centre {chips_mid} vs row centre {card_mid}");
+        assert!(width < 1200.0 || (chips_mid - card_mid).abs() <= 1.5, "{name}: chips centre {chips_mid} vs row centre {card_mid}");
         // The timer ends one gap before the 80 pt usage slot at the row's right edge.
         let right = card[0] + card[2] - 21.0 - 80.0 - 8.0;
         assert!((working[0] + working[2] - right).abs() <= 1.5, "{name}: timer right {} vs row right {right}", working[0] + working[2]);

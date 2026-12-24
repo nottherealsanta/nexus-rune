@@ -2439,6 +2439,131 @@ fn elide_middle(s: &str, max: usize) -> String {
     format!("{head}…{tail}")
 }
 
+const COMPOSER_WIDTH: &str = "composer-width";
+
+// Advance estimates, a little over the real faces, for deciding what the composer's rows have room for.
+pub(crate) fn mono_width(s: &str) -> f32 { s.chars().count() as f32 * 7.45 }
+
+fn base_width(s: &str) -> f32 {
+    s.chars().map(|c| match c {
+        'i' | 'l' | 'j' => 3.6,
+        '.' | ',' | ':' | ';' | '!' | '\'' | '|' => 4.0,
+        ' ' | '/' => 4.6,
+        'f' | 't' | 'r' => 5.6,
+        '-' => 6.5,
+        'm' | 'M' | 'w' | 'W' | '@' => 12.7,
+        '…' => 12.2,
+        c if c.is_ascii_uppercase() => 9.4,
+        c if c.is_ascii_digit() => 8.4,
+        c if c.is_ascii() => 8.2,
+        _ => 13.0,
+    }).sum()
+}
+
+fn meta_width(s: &str) -> f32 { base_width(s) * 6.0 / 7.0 }
+
+/// The longest `prefix…` of `text` that `fits`, keeping at least `min` characters; `text` itself if it
+/// fits, `None` if not even the shortest does.
+fn shorten(text: &str, min: usize, fits: impl Fn(&str) -> bool) -> Option<String> {
+    if fits(text) { return Some(text.to_owned()); }
+    let chars: Vec<char> = text.chars().collect();
+    (min..chars.len().saturating_sub(1)).rev()
+        .map(|k| format!("{}…", chars[..k].iter().collect::<String>()))
+        .find(|v| fits(v))
+}
+
+/// What the location line has to show, with the widths of its fixed parts.
+struct FooterItems {
+    head: String,
+    name: String,
+    suffix: String,
+    branch: Option<String>,
+    detached: bool,
+    upstream_label: f32,
+    sync: f32,
+    worktree: bool,
+    chips: [f32; 2],
+    timer: [String; 2],
+    meter: f32,
+}
+
+struct FooterFit {
+    head: String,
+    name: String,
+    suffix: String,
+    branch: Option<String>,
+    upstream_label: bool,
+    sync: bool,
+    worktree: bool,
+    chips: crate::resources_ui::Chips,
+    timer: String,
+    left_w: f32,
+    chips_w: f32,
+    right_w: f32,
+}
+
+/// Items give way whole or shortened to a readable length, never to a fragment, in this order: the
+/// upstream label, the path down to its last folder, the branch down to 8 characters, the branch, the
+/// subagent noun. The last folder, a running timer and the meter always stay.
+fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
+    use crate::resources_ui::Chips;
+    let mut fit = FooterFit {
+        head: items.head.clone(), name: items.name.clone(), suffix: items.suffix.clone(), branch: items.branch.clone(),
+        upstream_label: true, sync: true, worktree: true, chips: Chips::Full, timer: items.timer[0].clone(),
+        left_w: 0.0, chips_w: 0.0, right_w: 0.0,
+    };
+    let fits = |fit: &mut FooterFit| {
+        let mut git = Vec::new();
+        if let Some(branch) = &fit.branch { git.push(16.0 + base_width(branch) + if items.detached { meta_width("detached") } else { 0.0 }); }
+        if fit.upstream_label && items.upstream_label > 0.0 { git.push(items.upstream_label); }
+        if fit.sync && items.sync > 0.0 { git.push(items.sync); }
+        fit.left_w = mono_width(&fit.head) + mono_width(&fit.name) + mono_width(&fit.suffix)
+            + if fit.worktree && items.worktree { 28.0 } else { 0.0 }
+            + if git.is_empty() { 0.0 } else { 6.0 + git.iter().sum::<f32>() + 4.0 * (git.len() - 1) as f32 };
+        fit.chips_w = match fit.chips { Chips::Full => items.chips[0], Chips::Short => items.chips[1], Chips::Hidden => 0.0 };
+        fit.right_w = mono_width(&fit.timer) + items.meter;
+        fit.left_w + fit.chips_w + fit.right_w <= room
+    };
+    if fits(&mut fit) { return fit; }
+    fit.upstream_label = false;
+    if fits(&mut fit) { return fit; }
+    // The suffix repeats the branch button, so it goes first of the path.
+    fit.suffix.clear();
+    if fits(&mut fit) { return fit; }
+    let head: Vec<char> = items.head.chars().collect();
+    for k in (8..head.len().saturating_sub(2)).rev() {
+        fit.head = format!("{}…/", head[..k].iter().collect::<String>());
+        if fits(&mut fit) { return fit; }
+    }
+    fit.head.clear();
+    if fits(&mut fit) { return fit; }
+    if let Some(branch) = &items.branch {
+        let chars: Vec<char> = branch.chars().collect();
+        for k in (8..chars.len().saturating_sub(1)).rev() {
+            fit.branch = Some(format!("{}…", chars[..k].iter().collect::<String>()));
+            if fits(&mut fit) { return fit; }
+        }
+        fit.branch = None;
+        if fits(&mut fit) { return fit; }
+    }
+    fit.chips = Chips::Short;
+    if fits(&mut fit) { return fit; }
+    fit.timer = items.timer[1].clone();
+    if fits(&mut fit) { return fit; }
+    for k in (9..items.name.chars().count()).rev() {
+        fit.name = elide_middle(&items.name, k);
+        if fits(&mut fit) { return fit; }
+    }
+    // Narrower than the order above provides for: the controls go, then the counts.
+    fit.sync = false;
+    if fits(&mut fit) { return fit; }
+    fit.worktree = false;
+    if fits(&mut fit) { return fit; }
+    fit.chips = Chips::Hidden;
+    fits(&mut fit);
+    fit
+}
+
 /// The reply footer without its empty fields (`0 tools`, `0i`, `0o`, `0r`, `0%c`, `0.0s`): a finished
 /// turn says what it used, not how much it did not.
 fn footer_shown(text: &str) -> String {
@@ -3304,40 +3429,80 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let (agent, model_ref, effort) = pickers::current(s);
     let content_inset = crate::compose::composer_text_inset(false);
     let picker_pad = crate::metrics::SPACE_1;
+    // The column as last laid out; unmeasured draws everything. Below 300 px the carets and roomy insets go.
+    let width = if s.is_phone() { f32::MAX } else { s.context_widths.get(COMPOSER_WIDTH).copied().unwrap_or(f32::MAX) };
+    let tight = width < 300.0;
+    let caret_w = if tight { 0.0 } else { crate::metrics::SPACE_1 + 9.0 };
     let pick = |kind: pickers::Kind, label: &str, body: El| {
-        let control = row().h(crate::metrics::HEIGHT_COMPACT).px(picker_pad).gap(crate::metrics::SPACE_1).center_y().radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
+        let mut control = row().h(crate::metrics::HEIGHT_COMPACT).px(picker_pad).gap(crate::metrics::SPACE_1).center_y().radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
             .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT })
-            .hover_fill(t.hover).child(body).child(text("⌄").font(META).color(t.muted))
+            .hover_fill(t.hover).child(body)
             .on_press(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
+        if !tight { control = control.child(text("⌄").font(META).color(t.muted)); }
         // Only the model name gives way; the agent and effort are short words that stay whole.
         keyed(if kind == pickers::Kind::Model { control.shrink().min_w(0.0) } else { control }, s.is_phone())
     };
+    let agent_name = rows::capitalise(&agent);
+    let effort_name = if effort.is_empty() { "default".to_owned() } else { effort };
     let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y().gap(crate::metrics::SPACE_1)
         .child(pick(pickers::Kind::Agent, "Change agent",
-            text(rows::capitalise(&agent)).font(BASE).color(agent_color(t, &agent))).key("agent"));
+            text(agent_name.clone()).font(BASE).color(agent_color(t, &agent))).key("agent"));
+    let question_action = !s.is_phone() && crate::commands::question_locked(s);
+    let labeled = !s.is_phone() && !crate::schedule::mode(s) && id.is_some() && !question_action
+        && !id.is_some_and(|id| m.is_manager(id) && busy);
+    let send_w = if question_action { base_width(crate::ask::composer_action(s)) * 1.07 + 24.0 }
+        else if labeled && crate::compose::has_send_content(s) {
+            let pills: &[&str] = if busy { &["Interrupt", "Queue", "Steer"] } else { &["Send"] };
+            pills.iter().map(|p| base_width(p) * 1.07 + 20.0).sum::<f32>() + 6.0 * (pills.len() - 1) as f32
+        } else if crate::schedule::mode(s) { base_width("Schedule") * 1.07 + 24.0 }
+        else { 30.0 };
+    let (pad_l, pad_r, gap) = if tight { (8.0, 10.0, 4.0) } else { (content_inset - picker_pad, content_inset, 10.0) };
+    // What is left for the model control beside everything else on one row.
+    let chrome = 2.0 * picker_pad + caret_w;
+    let fixed = pad_l + pad_r + 2.0 * chrome + base_width(&agent_name) + base_width(&effort_name)
+        + 2.0 * crate::metrics::SPACE_1 + 32.0 + 2.0 * gap;
+    let icon_w = chrome + 14.0;
+    // Where even the icon leaves no room for the action, it takes a row of its own.
+    let send_below = width - fixed - send_w < icon_w;
+    let model_room = width - fixed - if send_below { 0.0 } else { send_w };
     // The provider rides in the model control as a muted suffix, so the two read as one choice.
+    let mut model_label = "Change model".to_owned();
     let model_body = if model_ref.is_empty() {
         text("Choose model").font(BASE).color(t.accent)
     } else {
         let provider = s.catalog.get(&model_ref).map(|c| c.provider.clone()).unwrap_or_else(|| model_ref.split('/').next().unwrap_or_default().to_owned());
+        let name = s.model_name(&model_ref);
+        // The name and provider whole, else the name alone (shortened to no fewer than 8 characters),
+        // else the provider's mark, with the name in its label.
+        let bare = chrome + if provider.is_empty() { 0.0 } else { 18.0 };
+        let full = bare + base_width(&name) + if provider.is_empty() { 0.0 } else { 13.0 + base_width(&provider) };
+        let (shown, with_provider) = if tight { (None, false) }
+            else if full <= model_room { (Some(name.clone()), !provider.is_empty()) }
+            else { (shorten(&name, 8, |v| bare + base_width(v) <= model_room), false) };
         let mut body = row().gap(4.0).center_y().shrink().min_w(0.0);
-        if !provider.is_empty() {
+        if !provider.is_empty() || shown.is_none() {
             body = body.child(icon(crate::icons::provider_mark(&provider), 14.0).color(t.text).key("model-logo"));
         }
-        body = body.child(text(s.model_name(&model_ref)).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
-        if provider.is_empty() {
-            body
+        if let Some(shown) = shown {
+            body = body.child(text(shown).font(BASE).color(t.text).truncate().shrink().min_w(0.0).key("model-name"));
         } else {
+            model_label = if provider.is_empty() { format!("Change model: {name}") } else { format!("Change model: {name} ({provider})") };
+        }
+        if with_provider {
             body.child(text("·").font(BASE).color(t.muted))
                 .child(text(provider).font(BASE).color(t.muted).truncate().shrink().min_w(0.0).key("provider"))
+        } else {
+            body
         }
     };
+    let mut model_control = pick(pickers::Kind::Model, &model_label, model_body.key("model-body")).key("model");
+    if model_label != "Change model" { model_control = model_control.help(model_label.clone()); }
     selectors = selectors
-        .child(pick(pickers::Kind::Model, "Change model", model_body.key("model-body")).key("model"))
+        .child(model_control)
         .child(pick(pickers::Kind::Effort, "Reasoning effort",
-            text(if effort.is_empty() { "default".to_owned() } else { effort }).font(BASE).color(t.secondary)).key("effort"));
+            text(effort_name.clone()).font(BASE).color(t.secondary)).key("effort"));
     // Keep the picker's hover padding without indenting its label past the draft text.
-    let mut controls = row().w_full().pl(content_inset - picker_pad).pr(content_inset).min_h(32.0).center_y().gap(10.0).child(selectors.key("selectors"));
+    let mut controls = row().w_full().pl(pad_l).pr(pad_r).min_h(32.0).center_y().gap(gap).child(selectors.key("selectors"));
     let usage = match id {
         Some(id) => s.context.get(id).filter(|c| c.0 > 0).map(|&(used, window)| (used, window, s.context_exact.get(id).copied().unwrap_or(true))),
         None => s.draft_ctx.answer.as_ref().and_then(|a| a.get("used").and_then(Value::as_u64)).filter(|used| *used > 0)
@@ -3379,9 +3544,6 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         .on_press(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }), s.is_phone()));
     let quiet = t.panel;
     let strong = if dark { t.raised } else { t.row_selected };
-    let question_action = !s.is_phone() && crate::commands::question_locked(s);
-    let labeled = !s.is_phone() && !crate::schedule::mode(s) && id.is_some() && !crate::commands::question_locked(s)
-        && !id.is_some_and(|id| m.is_manager(id) && busy);
     let send = if question_action {
         let label = crate::ask::composer_action(s);
         let can = crate::compose::can_send(s);
@@ -3429,9 +3591,17 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
             .on_press(app::send_prompt)
     };
-    controls = controls.child(send);
+    let mut send_row = None;
+    if send_below { send_row = Some(row().key("send-row").w_full().pr(pad_r).justify_end().child(send)); }
+    else { controls = controls.child(send); }
 
     let mut card = col().key("composer-surface").w_full().pt(22.0).pb(10.0).corners(crate::compose::composer_corners(s)).fill(card_fill).border(1.0, if focused { t.border } else { rune::Color::TRANSPARENT });
+    if !s.is_phone() {
+        card = card.on_layout_tx(|s: &mut State, [_, _, w, _], tx: &mut Tx| {
+            let old = s.context_widths.insert(COMPOSER_WIDTH.to_owned(), w);
+            if old.is_some_and(|old| (old - w).abs() < 0.5) { tx.live_only(); } else { s.model.bump(); }
+        });
+    }
     let mut content = col().w_full().px(content_inset);
     if let Some(a) = crate::compose::attachments(s, t) { content = content.child(a.key("attachments")); }
     // Dictation lines are out of flow over the input's own first line, so turning dictation on or
@@ -3440,6 +3610,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     if let Some(field) = field { text_slot = text_slot.child(field); }
     if let Some(status) = status { text_slot = text_slot.child(status); }
     card = card.child(content.child(text_slot)).child(el().h(10.0)).child(controls);
+    if let Some(send_row) = send_row { card = card.child(send_row); }
     #[cfg(not(target_arch = "wasm32"))]
     { card = card.on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _| crate::compose::drop_files(s, files)); }
     #[cfg(target_arch = "wasm32")]
@@ -3453,55 +3624,87 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let mut place = if manager { String::new() } else { fmt::home_path(&dir, &s.home) };
     let branch = ses.filter(|_| !manager).and_then(|x| s.branch_of(&x.project_id, &x.directory)).or_else(|| project.filter(|_| !manager).and_then(|p| s.branch_of(&p.id, &p.path)));
     // The path gives way ahead of its last folder, which names the place.
-    // The separator stays with the head, so a head squeezed to it still reads as one path.
-    let last = place.trim_end_matches('/').rfind('/').filter(|at| *at > 0).map(|at| place.split_off(at + 1));
+    // The separator stays with the head, so a shortened head still reads as one path.
+    let (head, name) = match place.trim_end_matches('/').rfind('/').filter(|at| *at > 0) {
+        Some(at) => { let name = place.split_off(at + 1); (place, name) }
+        None => (String::new(), std::mem::take(&mut place)),
+    };
     // The running turn's start, else the last user message (NSH's WorkingRow).
-    // No zero minimum: the meter's slot is never squeezed out from under the readout.
-    let mut status = row().grow(1.0).shrink().center_y().justify_end().key("location-status");
+    let mut timer = [String::new(), String::new()];
     if busy {
         let since = m.view.as_ref().and_then(|v| {
             v.turns.iter().rev().find(|x| x.status == "running").map(|x| x.started)
                 .or_else(|| v.messages.iter().rev().find(|x| x.role == "user").map(|x| x.created))
         });
         let speed = m.view.as_ref().and_then(|v| m.streaming.get(&v.session_id)).and_then(|st| st.speed);
-        let word = working_status(since, speed, s.now);
-        status = status.child(text(word).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key("working"));
+        // Short of room, the timer alone.
+        let short = since.map_or_else(|| "Working".to_owned(), |at| fmt::duration((s.now - at).max(0.0)));
+        timer = [working_status(since, speed, s.now), short];
     }
+    let linked = app::linked_worktree(s);
+    let git = (!manager && s.project.is_some() && s.scm.project == s.project).then(|| s.scm.status.as_ref()).flatten();
+    let ok = git.and_then(|r| r.as_ref().ok());
+    let line_gap = if tight { 4.0 } else { 8.0 };
+    let meter_w = match usage {
+        _ if s.is_phone() => 0.0,
+        Some((used, window, exact)) if tight => 4.0 + meta_width(&crate::composer_usage::meter_label(used, window, exact)),
+        None if tight => 0.0,
+        // The slot is held while empty, so the timer beside it never moves.
+        // Wide enough for a token count with an unknown window, so no readout resizes it.
+        _ => 8.0 + USAGE_SLOT_W,
+    };
+    use crate::resources_ui::{Chips, chips_width};
+    let items = FooterItems {
+        head,
+        name: elide_middle(&name, 24),
+        suffix: branch.map(|b| format!(" ⌥ {b}")).unwrap_or_default(),
+        branch: ok.map(crate::scm::branch_label),
+        detached: ok.is_some_and(|st| st.head.detached),
+        upstream_label: ok.filter(|st| st.upstream.is_none() && s.scm.push_upstream.is_none()).map_or(0.0, |_| 16.0 + meta_width("No upstream")),
+        sync: ok.map_or(0.0, |st| if st.upstream.is_some() { 16.0 + meta_width(&format!("↓{} ↑{}", st.behind.unwrap_or(0), st.ahead.unwrap_or(0))) }
+            else if s.scm.push_upstream.is_some() { 16.0 + meta_width("Publish") } else { 0.0 }),
+        worktree: linked,
+        chips: [chips_width(s, Chips::Full, tight), chips_width(s, Chips::Short, tight)],
+        timer,
+        meter: meter_w,
+    };
+    let room = width - content_inset - 21.0 - 2.0 * line_gap;
+    let fit = fit_footer(room, &items);
+    // No zero minimum: the meter's slot is never squeezed out from under the readout.
+    // Equal grown sides keep the chips on the row's middle; a side that needs more than half takes it.
+    let half = (room - fit.chips_w) / 2.0;
+    let mut status = row().shrink().center_y().justify_end().key("location-status");
+    if fit.left_w <= half && fit.right_w <= half { status = status.grow(1.0); }
+    if !fit.timer.is_empty() { status = status.child(text(fit.timer).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key("working")); }
     let part = |value: String| text(value).font(MONO).color(t.muted);
-    let mut path = row().grow(1.0).shrink().key("place")
-        .child(part(place).truncate().shrink().min_w(0.0));
-    // Never truncated by layout (that would let it shrink to nothing); an outsized name is elided here.
-    if let Some(name) = last {
-        let name = elide_middle(&name, 24);
-        // About one mono cell per character: the floor the last folder keeps.
-        path = path.min_w(name.chars().count() as f32 * 7.5).child(part(name).key("place-name"));
-    }
-    if let Some(b) = branch { path = path.child(part(format!(" ⌥ {b}")).truncate().shrink().min_w(0.0)); }
+    let mut path = row().grow(1.0).shrink().key("place");
+    if !fit.head.is_empty() { path = path.child(part(fit.head).truncate().shrink().min_w(0.0).key("place-head")); }
+    // Never truncated by layout (that would let it shrink to nothing); it is elided to fit above.
+    path = path.min_w(mono_width(&fit.name)).child(part(fit.name).key("place-name"));
+    if !fit.suffix.is_empty() { path = path.child(part(fit.suffix).truncate().shrink().min_w(0.0).key("place-branch")); }
     let mut place_row = row().grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().clip_rounded(0.0).key("place-row")
         .child(path);
-    if app::linked_worktree(s) {
+    if linked && fit.worktree {
         place_row = place_row.child(keyed(el().key("place-worktree").size(22.0, 22.0).center().radius(3.0), s.is_phone()).focus_ring(2.0, -2.0, t.accent)
             .hover_fill(t.hover).role("button").label("Worktree details").help("Worktree details")
             .child(icon(&ic::BRANCH, 13.0).color(t.secondary))
             .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.worktree_info", tx)));
     }
-    if !manager && s.project.is_some() && s.scm.project == s.project && s.scm.status.is_some() {
-        place_row = place_row.child(crate::scm::branch_sync_controls(s, overlay.as_ref().map(|(k, _)| *k), t));
+    if git.is_some() {
+        let fit = crate::scm::BranchFit { branch: fit.branch, upstream_label: fit.upstream_label, sync: fit.sync };
+        place_row = place_row.child(crate::scm::branch_sync_controls(s, overlay.as_ref().map(|(k, _)| *k), t, Some(&fit)));
     }
-    // Equal grown sides: the path stays left, the timer right, and the resource chips sit on the row's
-    // horizontal middle instead of huddling against the timer.
     let indicators = match overlay {
-        Some((k, layer)) => crate::resources_ui::indicators_with(s, k, t, layer),
-        None => crate::resources_ui::indicators(s, t),
+        Some((k, layer)) => crate::resources_ui::indicators_with(s, k, t, layer, fit.chips, tight),
+        None => crate::resources_ui::indicators(s, t, fit.chips, tight),
     };
-    // The percentage ends where the context rule under it ends. Its slot is held while empty, so the
-    // timer beside it never moves.
-    // Wide enough for a token count with an unknown window, so no readout resizes it.
-    let mut meter_slot = row().key("usage-slot").w(USAGE_SLOT_W).ml(8.0).justify_end().center_y();
+    // The percentage ends where the context rule under it ends.
+    let mut meter_slot = row().key("usage-slot").justify_end().center_y();
+    meter_slot = if tight { meter_slot.ml(4.0) } else { meter_slot.w(USAGE_SLOT_W).ml(8.0) };
     if let Some(meter) = usage_meter { meter_slot = meter_slot.child(meter); }
     // Inside the right half, so the chips stay on the row's middle.
     let status = status.child(meter_slot);
-    let line = row().w_full().h(22.0).pl(content_inset).pr(21.0).center_y()
+    let line = row().w_full().h(22.0).pl(content_inset).pr(21.0).gap(line_gap).center_y()
         .child(place_row)
         .child(indicators)
         .child(status);
@@ -4218,13 +4421,18 @@ mod tests {
     const LONG_BRANCH: &str = "feature/a-sixty-character-branch-name-for-footer-overlap-xx";
 
     fn footer_runtime(width: f32, busy: bool) -> rune::Runtime<State> {
+        footer_at(width, busy, true, LONG_BRANCH)
+    }
+
+    fn footer_at(width: f32, busy: bool, subagents: bool, branch: &str) -> rune::Runtime<State> {
         let app = rune::App::new(rune::AppSpec::new("Test", (width, 600.0), || unreachable!(), |_, _| rune::el()));
         let mut state = State::new(app.handle());
+        let mut sessions = vec![json!({"id": "s", "project_id": "p", "title": "T", "status": if busy { "busy" } else { "idle" }, "agent": "build", "model": "x/a-rather-long-model-name-here"})];
+        if subagents { sessions.push(json!({"id": "c", "project_id": "p", "parent_id": "s", "title": "child"})); }
         state.model.apply_snapshot(&json!({
             "watermark": {"generation": "g", "head": 1},
             "projects": [{"id": "p", "name": "nexus", "path": "/tmp/a/very/long/project/path/with/many/levels/the-last-folder"}],
-            "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": if busy { "busy" } else { "idle" }, "agent": "build", "model": "x/a-rather-long-model-name-here"},
-                {"id": "c", "project_id": "p", "parent_id": "s", "title": "child"}],
+            "sessions": sessions,
             "running": if busy { json!(["s"]) } else { json!([]) },
         }));
         state.model.select(Some("s".into()));
@@ -4236,9 +4444,10 @@ mod tests {
         state.conn = crate::model::Conn::Live;
         state.project = Some("p".into());
         state.scm.project = Some("p".into());
-        state.scm.status = Some(Ok(crate::scm::Status { branch: LONG_BRANCH.into(), head: crate::scm::Head { branch: Some(LONG_BRANCH.into()), ..Default::default() }, ..Default::default() }));
+        state.scm.status = Some(Ok(crate::scm::Status { branch: branch.into(), head: crate::scm::Head { branch: Some(branch.into()), ..Default::default() }, ..Default::default() }));
         let mut rt = rune::Runtime::new(state, |s, cx: &mut rune::Cx<State>| composer(s, Some("s"), tokens(false), false).w(cx.window_size().0), (width, 600.0), rune::Env::new(false, 1.0));
-        rt.frame(0.0);
+        // The first layout measures the column; the next fits it.
+        for at in [0.0, 1.0, 2.0, 3.0] { rt.frame(at); }
         rt
     }
 
@@ -4254,35 +4463,97 @@ mod tests {
         assert_ne!(s.model.version, shown, "Copied never clears");
     }
 
+    fn natural_width(value: &str, font: TextStyle) -> f32 {
+        let mut rt = rune::Runtime::new((value.to_owned(), font), |x: &(String, TextStyle), _: &mut rune::Cx<(String, TextStyle)>| rune::row().w(2000.0).child(text(x.0.clone()).font(x.1).key("probe")), (2000.0, 100.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.elements().iter().find(|e| e.key.as_deref() == Some("probe")).unwrap().rect[2]
+    }
+
+    /// Composer columns of 1440, 900, 760 and 600 px windows with the sidebar open.
+    const COLUMNS: [(u32, f32); 4] = [(1440, 945.0), (900, 524.0), (760, 384.0), (600, 223.0)];
+
+    fn assert_apart(mut boxes: Vec<(String, [f32; 4])>, width: f32, case: &str) {
+        boxes.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+        for pair in boxes.windows(2) {
+            assert!(pair[0].1[0] + pair[0].1[2] <= pair[1].1[0] + 0.5, "{case}: {pair:?}");
+        }
+        for (_, r) in &boxes { assert!(r[0] >= -0.5 && r[0] + r[2] <= width + 0.5, "{case}: {boxes:?}"); }
+    }
+
     #[test]
-    fn a_long_branch_never_overlaps_the_rest_of_the_footer() {
-        // The columns of a 900 px and of the narrowest (600 px) desktop window, sidebar open.
-        for width in [590.0, 290.0] {
+    fn the_footer_gives_up_whole_items_and_never_draws_a_fragment() {
+        for (window, width) in COLUMNS {
             for busy in [false, true] {
-                let rt = footer_runtime(width, busy);
-                let nodes = rt.elements();
-                let keys = ["place", "branch-name", "git-sync", "location-subagents", "working", "usage"];
-                let mut boxes: Vec<(&str, [f32; 4])> = keys.iter()
-                    .filter_map(|k| nodes.iter().find(|e| e.key.as_deref() == Some(k)).map(|e| (*k, e.rect)))
-                    // The path and branch are clipped to their row, so only that part of them is drawn.
-                    .map(|(k, mut r)| {
-                        if matches!(k, "place" | "branch-name" | "git-sync") {
-                            let row = nodes.iter().find(|e| e.key.as_deref() == Some("place-row")).unwrap().rect;
-                            r[2] = (r[0] + r[2]).min(row[0] + row[2]) - r[0];
+                for subagents in [false, true] {
+                    let case = format!("{window} busy={busy} subagents={subagents}");
+                    let rt = footer_at(width, busy, subagents, LONG_BRANCH);
+                    let nodes = rt.elements();
+                    let texts: Vec<(&str, String, [f32; 4])> = ["place-head", "place-name", "place-branch", "branch-name", "git-sync", "location-subagents-text", "working", "usage"].iter()
+                        .filter_map(|key| {
+                            let at = nodes.iter().position(|e| e.key.as_deref() == Some(*key))?;
+                            // A control's text is its first text descendant.
+                            let e = nodes[at..].iter().find(|e| e.text.is_some())?;
+                            Some((*key, e.text.clone().unwrap(), e.rect))
+                        }).collect();
+                    let get = |key: &str| texts.iter().find(|x| x.0 == key).map(|x| x.1.as_str());
+                    assert_apart(texts.iter().map(|x| (x.0.to_owned(), x.2)).collect(), width, &case);
+                    for (key, value, rect) in &texts {
+                        let font = match *key { "branch-name" => BASE, "git-sync" | "usage" => META, _ => MONO };
+                        assert!(rect[2] + 0.5 >= natural_width(value, font), "{case}: {key} {value:?} is cut: {rect:?}");
+                        assert!(!value.contains("//"), "{case}: {value:?}");
+                        if let Some((kept, _)) = value.split_once('…') {
+                            assert!(kept.chars().count() >= 8 || (*key == "place-name" && value.chars().count() >= 9), "{case}: {value:?}");
                         }
-                        (k, r)
-                    })
-                    .filter(|(_, r)| r[2] > 0.5).collect();
-                assert!(boxes.iter().any(|b| b.0 == "usage") && boxes.iter().any(|b| b.0 == "location-subagents"), "{width} {busy}: {boxes:?}");
-                boxes.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
-                for pair in boxes.windows(2) {
-                    assert!(pair[0].1[0] + pair[0].1[2] <= pair[1].1[0] + 0.5, "{width} busy={busy}: {pair:?}");
+                    }
+                    let name = get("place-name").expect("the last folder");
+                    assert!(name == "the-last-folder" || name.chars().count() >= 9, "{case}: {name}");
+                    assert!(get("usage") == Some("1.2M tok"), "{case}");
+                    assert_eq!(get("working").is_some_and(|w| w.contains("15m")), busy, "{case}: {:?}", get("working"));
+                    assert!(get("git-sync").is_none_or(|v| v == "No upstream"), "{case}");
+                    if window == 1440 { assert!(name == "the-last-folder" && get("branch-name").is_some_and(|b| b.chars().count() > 50), "{case}"); }
+                    if window > 600 {
+                        assert_eq!(name, "the-last-folder", "{case}");
+                        if subagents { assert!(get("location-subagents-text").is_some(), "{case}"); }
+                    }
+                    if window == 600 { assert_eq!((get("branch-name"), get("git-sync")), (None, None), "{case}"); }
                 }
-                let last = boxes.last().unwrap().1;
-                assert!(last[0] + last[2] <= width + 0.5, "{width} busy={busy}: {boxes:?}");
+            }
+        }
+        // Short of room for the word, the count stays.
+        let rt = footer_at(223.0, false, true, LONG_BRANCH);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("0/1")), "the count keeps its number");
+    }
+
+    #[test]
+    fn the_controls_row_never_overlaps_and_the_narrowest_one_shows_the_model_mark() {
+        for (window, width) in COLUMNS {
+            for (busy, draft) in [(false, ""), (false, "hello"), (true, ""), (true, "hello")] {
+                let case = format!("{window} busy={busy} draft={draft:?}");
+                let mut rt = footer_at(width, busy, true, LONG_BRANCH);
+                rt.state.draft = rune::TextEdit::new(draft);
+                rt.frame(0.1);
+                let nodes = rt.elements();
+                let boxes: Vec<(String, [f32; 4])> = ["agent", "model", "effort", "mic", "send", "stop", "interrupt", "queue", "steer"].iter()
+                    .filter_map(|k| nodes.iter().find(|e| e.key.as_deref() == Some(*k)).map(|e| (k.to_string(), e.rect))).collect();
+                assert!(boxes.len() >= 5, "{case}: {boxes:?}");
+                // Actions that do not fit sit on a row of their own.
+                let top = boxes[0].1[1] + boxes[0].1[3];
+                let (first, second): (Vec<_>, Vec<_>) = boxes.into_iter().partition(|b| b.1[1] < top);
+                assert_apart(first, width, &case);
+                assert_apart(second, width, &case);
+                let model = nodes.iter().find(|e| e.key.as_deref() == Some("model")).unwrap();
+                if window == 600 {
+                    assert!(!nodes.iter().any(|e| matches!(e.key.as_deref(), Some("model-name" | "provider"))), "{case}");
+                    assert_eq!(model.label.as_deref(), Some("Change model: a-rather-long-model-name-here (x)"), "{case}");
+                } else if let Some(e) = nodes.iter().find(|e| e.key.as_deref() == Some("model-name")) {
+                    let value = e.text.as_deref().unwrap();
+                    assert!(value.trim_end_matches('…').chars().count() >= 8, "{case}: {value}");
+                    assert!(e.rect[2] + 0.5 >= natural_width(value, BASE), "{case}: {value} is cut");
+                }
             }
         }
     }
+
 
     #[test]
     fn the_folder_name_and_agent_survive_a_narrow_composer() {

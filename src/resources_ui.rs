@@ -20,13 +20,49 @@ use crate::resources::{self, BrowserTab, Kind, SubagentEntry, TabState};
 use crate::theme::{Tokens, agent_color};
 use crate::ui::{BASE, BASE_MED, META, MONO};
 
-fn chip(label: String, key: &'static str, mark: &'static Icon, live: bool, t: &Tokens, kind: Kind, active: bool) -> El {
+/// How the location line draws its counts as width runs out: in full, without the subagent noun, or not at all.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Chips { Full, Short, Hidden }
+
+/// The counts the location line shows, in order.
+fn chip_list(s: &State) -> Vec<(Kind, String, &'static str, &'static Icon, bool)> {
+    let (kernels, shells, tabs) = resources::counts(s);
+    let kernel_live = resources::view_kernels(s).iter().any(|k| resources::kernel_active(k));
+    let tab_live = resources::view_tabs(s).iter().any(|tab| resources::tab_state(s, tab) != TabState::Background);
+    let mut list = Vec::new();
+    if kernels > 0 { list.push((Kind::Kernels, "kernel".into(), "location-resources", &ic::CODE, kernel_live)); }
+    if shells > 0 { list.push((Kind::Shells, format!("{shells} shell"), "location-background-shell", &ic::SHELL, true)); }
+    if tabs > 0 { list.push((Kind::Browser, format!("{tabs} {}", if tabs == 1 { "tab" } else { "tabs" }), "location-browser-tabs", &ic::WEB, tab_live)); }
+    let (working, children) = resources::child_counts(s);
+    if children > 0 {
+        list.push((Kind::Subagents, format!("{working}/{children} {}", if children == 1 { "subagent" } else { "subagents" }), "location-subagents", &ic::BRANCH, working > 0));
+    }
+    list
+}
+
+/// The text a chip draws; its accessible label stays the full one.
+fn chip_text(label: &str, kind: Kind, chips: Chips) -> &str {
+    if chips == Chips::Short && kind == Kind::Subagents { label.split(' ').next().unwrap_or(label) } else { label }
+}
+
+/// The width the counts take, for the location line's fit.
+pub fn chips_width(s: &State, chips: Chips, tight: bool) -> f32 {
+    if chips == Chips::Hidden { return 0.0; }
+    let pad = if tight { 6.0 } else { 14.0 };
+    let widths: Vec<f32> = chip_list(s).iter()
+        .map(|(kind, label, _, _, live)| pad + 17.0 + crate::ui::mono_width(chip_text(label, *kind, chips)) + if *live { 10.0 } else { 0.0 })
+        .collect();
+    widths.iter().sum::<f32>() + 6.0 * widths.len().saturating_sub(1) as f32
+}
+
+#[allow(clippy::too_many_arguments)]
+fn chip(label: String, shown: String, pad: f32, key: &'static str, mark: &'static Icon, live: bool, t: &Tokens, kind: Kind, active: bool) -> El {
     let tone = if live { t.text } else { t.muted };
     let mut body = row().gap(5.0).center_y().shrink().min_w(0.0)
         .child(icon(mark, 12.0).color(if live { t.secondary } else { t.muted }))
-        .child(text(label.clone()).font(MONO).color(tone).truncate().shrink().min_w(0.0).key(format!("{key}-text")));
+        .child(text(shown).font(MONO).color(tone).truncate().shrink().min_w(0.0).key(format!("{key}-text")));
     if live { body = body.child(el().size(5.0, 5.0).radius(2.5).fill(t.accent)); }
-    el().key(key).h(20.0).px(7.0).radius(3.0).center().shrink().min_w(0.0)
+    el().key(key).h(20.0).px(pad).radius(3.0).center().shrink().min_w(0.0)
         .fill(if active { t.row_selected } else { t.raised }).hover_fill(t.hover)
         .role("button").label(label.clone())
         .child(body)
@@ -72,24 +108,22 @@ const DIALOG_W: f32 = 760.0;
 
 /// The location line's counts; empty when the tree has none. Each chip carries its section's icon
 /// and an accent dot while that section has live work.
-pub fn indicators(s: &State, t: &Tokens) -> El {
-    indicators_inner(s, t, None, None)
+pub fn indicators(s: &State, t: &Tokens, chips: Chips, tight: bool) -> El {
+    indicators_inner(s, t, None, None, chips, tight)
 }
 
 /// The location line's counts with the chip popover mounted into the root layer.
-pub fn indicators_with(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
-    indicators_inner(s, t, Some(k), Some(layer))
+pub fn indicators_with(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>, chips: Chips, tight: bool) -> El {
+    indicators_inner(s, t, Some(k), Some(layer), chips, tight)
 }
 
-fn indicators_inner(s: &State, t: &Tokens, k: Option<&Kit>, mut layer: Option<&mut Vec<El>>) -> El {
-    let (kernels, shells, tabs) = resources::counts(s);
-    let kernel_live = resources::view_kernels(s).iter().any(|k| resources::kernel_active(k));
-    let tab_live = resources::view_tabs(s).iter().any(|tab| resources::tab_state(s, tab) != TabState::Background);
+fn indicators_inner(s: &State, t: &Tokens, k: Option<&Kit>, mut layer: Option<&mut Vec<El>>, chips: Chips, tight: bool) -> El {
     let mut line = row().gap(6.0).center_y().shrink().min_w(0.0).key("location-indicators");
     let mut anchored_shown = false;
     let mut add = |line: El, label: String, key: &'static str, mark: &'static Icon, live: bool, kind: Kind| -> El {
         let active = s.resources.open && s.resources.anchored && s.resources.kind == kind;
-        let chip = crate::ui::keyed(chip(label, key, mark, live, t, kind, active), s.is_phone()).focus_ring(2.0, -2.0, t.accent);
+        let shown = chip_text(&label, kind, chips).to_owned();
+        let chip = crate::ui::keyed(chip(label, shown, if tight { 3.0 } else { 7.0 }, key, mark, live, t, kind, active), s.is_phone()).focus_ring(2.0, -2.0, t.accent);
         let open = active;
         if open { anchored_shown = true; }
         match (k, layer.as_deref_mut()) {
@@ -104,12 +138,8 @@ fn indicators_inner(s: &State, t: &Tokens, k: Option<&Kit>, mut layer: Option<&m
             _ => line.child(chip),
         }
     };
-    if kernels > 0 { line = add(line, "kernel".into(), "location-resources", &ic::CODE, kernel_live, Kind::Kernels); }
-    if shells > 0 { line = add(line, format!("{shells} shell"), "location-background-shell", &ic::SHELL, true, Kind::Shells); }
-    if tabs > 0 { line = add(line, format!("{tabs} {}", if tabs == 1 { "tab" } else { "tabs" }), "location-browser-tabs", &ic::WEB, tab_live, Kind::Browser); }
-    let (working, children) = resources::child_counts(s);
-    if children > 0 {
-        line = add(line, format!("{working}/{children} {}", if children == 1 { "subagent" } else { "subagents" }), "location-subagents", &ic::BRANCH, working > 0, Kind::Subagents);
+    if chips != Chips::Hidden {
+        for (kind, label, key, mark, live) in chip_list(s) { line = add(line, label, key, mark, live, kind); }
     }
     // Stopping the last running shell (or the last subagent finishing) removes its chip while the
     // popover stays open: keep it anchored to the indicators row instead, so its entries remain reachable.

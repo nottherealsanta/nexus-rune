@@ -769,9 +769,17 @@ fn error_view(s: &State, e: &str, t: &Tokens) -> El {
     box_
 }
 
+pub struct BranchFit {
+    /// The branch as drawn, `None` to leave it out.
+    pub branch: Option<String>,
+    pub upstream_label: bool,
+    pub sync: bool,
+}
+
 /// The branch picker button and sync/publish button, shared by the pane footer and the composer's
-/// status area. `k` is optional so the status area can draw it without a kit in tests.
-pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens) -> El {
+/// status area. `k` is optional so the status area can draw it without a kit in tests. `fit` is what
+/// the composer's narrow location line has room for; `None` draws everything.
+pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens, fit: Option<&BranchFit>) -> El {
     let mut r = row().key("scm-branch-sync").gap(4.0).center_y().shrink().min_w(0.0).clip_rounded(0.0);
     let Some(Ok(st)) = &s.scm.status else {
         let Some(Err(_)) = &s.scm.status else {
@@ -782,10 +790,13 @@ pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens) -> El {
     let blocked = refused_by_operation(st, "refresh_block");
     let _ = blocked;
     let branch = branch_label(st);
-    let mut b = row().key("branch-name").h(24.0).px(8.0).center_y().shrink().min_w(0.0).radius(3.0).hover_fill(t.hover).role("button").label(format!("Branch: {branch}"))
-        .child(text(branch.clone()).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
-    if st.head.detached { b = b.child(text("detached").font(META).color(t.muted)); }
-    r = r.child(crate::ui::keyed(b, s.is_phone()).focus_ring(2.0, -2.0, t.accent).on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx)));
+    if let Some(shown) = fit.map_or_else(|| Some(branch.clone()), |f| f.branch.clone()) {
+        let mut b = row().key("branch-name").h(24.0).px(8.0).center_y().shrink().min_w(0.0).radius(3.0).hover_fill(t.hover).role("button").label(format!("Branch: {branch}"))
+            .child(text(shown).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
+        if st.head.detached { b = b.child(text("detached").font(META).color(t.muted)); }
+        r = r.child(crate::ui::keyed(b, s.is_phone()).focus_ring(2.0, -2.0, t.accent).on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx)));
+    }
+    if fit.is_some_and(|f| !f.sync) { return r; }
     // Rings inside these: the footer row clips, and would cut an outer one to a sliver.
     let inside = |el: El| el.focus_ring(2.0, -2.0, t.accent);
     if let Some(up) = &st.upstream {
@@ -809,7 +820,7 @@ pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens) -> El {
             } else { text("Publish").font(META).color(if disabled { t.muted } else { t.secondary }) });
         if !disabled { publish = inside(crate::ui::keyed(publish, s.is_phone())).hover_fill(t.hover).on_press(|s: &mut State| confirm_action(s, "push", None)); }
         r = r.child(publish);
-    } else {
+    } else if fit.is_none_or(|f| f.upstream_label) {
         r = r.child(row().key("git-sync").h(24.0).px(8.0).center_y().shrink().min_w(0.0).clip_rounded(0.0).radius(3.0).label("No upstream")
             .child(text("No upstream").font(META).color(t.muted).truncate().shrink().min_w(0.0)));
     }
@@ -1132,7 +1143,7 @@ pub fn pane(s: &State, k: &Kit, t: &Tokens) -> El {
     }
     if s.scm.stash_menu { bottom.push(stash_panel(s, t)); }
     let mut footer = row().key("scm-footer").w_full().px(8.0).py(4.0).gap(6.0).center_y()
-        .child(branch_sync_controls(s, Some(k), t).grow(1.0).min_w(0.0));
+        .child(branch_sync_controls(s, Some(k), t, None).grow(1.0).min_w(0.0));
     let delta = if s.scm.stash_count() > 0 { format!("Stash {}", s.scm.stash_count()) } else { "Stash".to_owned() };
     footer = footer.child(el().key("stash-menu").h(24.0).px(8.0).center_y().radius(3.0).hover_fill(t.hover).role("button").label("Stash menu")
         .child(text(format!("{delta} ▾")).font(META).color(t.secondary))
