@@ -1717,6 +1717,14 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                         if !first { tx.live_only(); }
                     });
                 }
+                // 16 px separate the answer from the request or the work above it; work rows sit 8 px apart.
+                if matches!(r, Row::Text { .. }) && i > 0 && matches!(rows[i - 1], Row::User { .. } | Row::Activity { .. } | Row::Child { .. } | Row::Thought(_)) {
+                    let gap = el().key(format!("answer-gap:{}", r.key())).w_full().h(8.0);
+                    match section {
+                        Some(ref mut current) => *current = std::mem::replace(current, col()).child(gap),
+                        None => c = c.child(gap),
+                    }
+                }
                 if let Some(ref mut current) = section {
                     *current = std::mem::replace(current, col()).child(element);
                     if let Row::User { key, text: body, meta, .. } = r {
@@ -2132,7 +2140,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                     crate::timeline_menu::open(s, menu_items.clone(), (p.x, p.y));
                 })
-                .child(row().key(format!("user-band:{key}")).w_full().fill(t.panel)
+                .child(row().key(format!("user-band:{key}")).w_full().fill(t.sidebar)
                     .child(el().w(2.0).self_stretch().fill(t.secondary))
                     .child(row_reverse().grow(1.0).min_w(0.0).flex_wrap().pl(14.0).pr(16.0).py(10.0).gap(12.0).items_start()
                         .child(row().shrink().center_y().child(text(meta.clone()).font(META).color(t.muted).group_opacity(1.0, 0.0).key(format!("user-meta:{key}"))))
@@ -2210,7 +2218,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
         Row::Text { key, text: body, live } => {
             let focus = crate::timeline_menu::Focus::assistant((*body).to_owned());
             let menu = vec![crate::timeline_menu::Item::new("Copy message", crate::timeline_menu::Action::Copy((*body).to_owned()))];
-            col().w_full().px(16.0).py(6.0)
+            col().w_full().px(16.0).py(4.0)
                 .focusable(true)
                 .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| if on { s.row_focus = Some(focus.clone()); })
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
@@ -2233,7 +2241,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                 rows::ChildState::Idle => text("·").font(BASE).color(t.muted),
             };
             let agent_text_color = if *stale { t.muted } else { agent_color(t, agent) };
-            let title_color = if *stale { t.muted } else { t.secondary };
+            let title_color = if *stale { t.muted } else { t.text };
             let mut line1 = row().w_full().gap(6.0).center_y()
                 .child(el().w(14.0).center().child(mark))
                 .child(text(rows::capitalise(agent)).font(BASE_MED).color(agent_text_color))
@@ -2244,7 +2252,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                         .child(text("Background").font(MONO).color(t.secondary))
                 );
             }
-            let mut inner = col().w_full().gap(2.0).child(line1);
+            let mut inner = col().w_full().gap(4.0).child(line1);
             if !meta.is_empty() {
                 let mut meta_line = row().gap(4.0).center_y();
                 if let Some(provider) = provider {
@@ -2261,7 +2269,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                 card = card.key(format!("{key}:open")).role("button").label(format!("{} {}", rows::capitalise(agent), title))
                     .on_press(move |s: &mut State| { crate::layout::focus_group(s, group); app::open_session(s, id.clone()); });
             }
-            col().w_full().px(16.0).py(4.0).child(card)
+            col().w_full().px(16.0).child(card)
         }
         Row::Handoff { key, from, summary, time, origin, omitted } => {
             let open_key = format!("handoff:{key}");
@@ -2376,7 +2384,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
             let hover_key = footer_key.clone();
             let press_key = footer_key.clone();
             let press_details = details.clone();
-            col().w_full().child(row().key(anchor_key).w_full().px(16.0).pt(4.0).pb(8.0).gap(8.0).center_y().hover_group()
+            col().w_full().child(row().key(anchor_key).w_full().px(16.0).pb(8.0).gap(8.0).center_y().hover_group()
                 .child(button("Copy", "turn-copy", format!("turn-reply:{footer_key}"), copy.clone(), enabled))
                 .child(button("Copy all", "turn-copy-all", format!("turn-all:{footer_key}"), copy_all.clone(), !copy_all.is_empty()))
                 .child(el().grow(1.0))
@@ -2555,7 +2563,7 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
     }
     let head = head.on_press(move |s: &mut State| s.toggle(&k2));
     let shape = s.groups.observe(key, open, items.len(), animate);
-    let mut c = col().w_full().px(16.0).py(6.0).instant_changes().child(head);
+    let mut c = col().w_full().px(16.0).py(4.0).instant_changes().child(head);
     if open || shape != crate::group_motion::Shape::Rest {
         // A running group keeps its last five members unless opened on purpose.
         let hidden = if running && !waiting && !s.toggled.contains(key) { items.len().saturating_sub(5) } else { 0 };
@@ -3854,13 +3862,13 @@ mod tests {
         height_after(&mut rt, &mut clock, 3);
         rt.click("group:toggle");
         let open = height_after(&mut rt, &mut clock, 14);
-        assert!(open[0] < 60.0 && open[4] > 60.0 && open.windows(2).all(|w| w[1] >= w[0]), "eases open: {open:?}");
-        assert_eq!(*open.last().unwrap(), 138.0);
-        assert_eq!(open[10], 138.0, "settled within about 150 ms: {open:?}");
+        assert!(open[0] < 56.0 && open[4] > 56.0 && open.windows(2).all(|w| w[1] >= w[0]), "eases open: {open:?}");
+        assert_eq!(*open.last().unwrap(), 134.0);
+        assert_eq!(open[10], 134.0, "settled within about 150 ms: {open:?}");
         rt.click("group:toggle");
         let shut = height_after(&mut rt, &mut clock, 14);
-        assert!(shut.windows(2).all(|w| w[1] <= w[0]) && shut[3] > 40.0, "eases shut: {shut:?}");
-        assert_eq!(*shut.last().unwrap(), 40.0);
+        assert!(shut.windows(2).all(|w| w[1] <= w[0]) && shut[3] > 36.0, "eases shut: {shut:?}");
+        assert_eq!(*shut.last().unwrap(), 36.0);
 
         let mut rt = group_runtime();
         rt.state.system_reduced_motion.set(true);
@@ -3870,7 +3878,7 @@ mod tests {
         let mut clock = 0.0;
         height_after(&mut rt, &mut clock, 3);
         rt.click("group:toggle");
-        assert_eq!(height_after(&mut rt, &mut clock, 2), vec![138.0, 138.0], "reduced motion snaps open");
+        assert_eq!(height_after(&mut rt, &mut clock, 2), vec![134.0, 134.0], "reduced motion snaps open");
     }
 
     #[test]
