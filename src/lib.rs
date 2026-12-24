@@ -1,6 +1,7 @@
 //! Nexus on Rune: an experimental client (plans/64-rune-client.md). One Rust UI, built for the browser
 //! (`nexus rune web`, wasm) and as a native macOS window (`nexus rune macos`).
 
+pub mod accounts;
 pub mod activity;
 pub mod ask;
 pub mod ask_ui;

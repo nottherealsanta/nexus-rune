@@ -138,7 +138,7 @@ pub fn rows(s: &State) -> usize {
 
 pub fn providers(s: &State) -> Vec<&Value> {
     s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten()
-        .filter(|p| p["id"].as_str() != Some("mock")).collect()
+        .filter(|p| p["id"].as_str() != Some("mock") && !crate::accounts::is_pending(p)).collect()
 }
 
 pub fn connected(s: &State) -> bool { providers(s).iter().any(|p| p["connected"] == true) }

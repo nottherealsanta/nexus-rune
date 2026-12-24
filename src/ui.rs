@@ -1344,12 +1344,13 @@ fn subagent_heading(s: &State, id: &str, t: &Tokens, window_w: f32) -> El {
     let Some(ses) = s.model.sessions.get(id) else { return el().h(0.0) };
     let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
     let agent = rows::capitalise(if ses.agent.is_empty() { "subagent" } else { &ses.agent });
-    let model_ref = if ses.model.is_empty() { "default".to_owned() } else { s.model_name(&ses.model) };
+    let model_ref = if ses.model.is_empty() { "default".to_owned() } else { s.plain_model_name(&ses.model) };
     let provider = if ses.model.is_empty() {
         "default".to_owned()
     } else {
-        s.catalog.get(&ses.model).map(|c| c.provider.clone())
-            .unwrap_or_else(|| ses.model.split('/').next().unwrap_or("default").to_owned())
+        let id = s.catalog.get(&ses.model).map(|c| c.provider.clone())
+            .unwrap_or_else(|| ses.model.split('/').next().unwrap_or("default").to_owned());
+        crate::accounts::provider_text(s, &id)
     };
     let effort = if ses.effort.is_empty() { "default".to_owned() } else { ses.effort.clone() };
     // The heading spans the centre minus the docked sidebars; about 7.8 points per cell at BASE.
@@ -1381,12 +1382,14 @@ fn peer_dock(s: &State, gid: u32, id: &str, t: &Tokens) -> El {
     let effort = ses.map(|x| x.effort.clone()).filter(|e| !e.is_empty()).unwrap_or_else(|| "default".to_owned());
     let provider = s.catalog.get(&model_ref).map(|c| c.provider.clone())
         .unwrap_or_else(|| model_ref.split('/').next().unwrap_or_default().to_owned());
+    let width = s.peer_widths.get(&gid).copied().unwrap_or(0.0);
     let (model_name, provider) = if model_ref.is_empty() {
         ("Select a model".to_owned(), String::new())
     } else {
-        (s.model_name(&model_ref), provider)
+        // The provider joins the row only on a wide group; the name carries the account otherwise.
+        let name = if width >= 560.0 { s.plain_model_name(&model_ref) } else { s.model_name(&model_ref) };
+        (name, crate::accounts::provider_text(s, &provider))
     };
-    let width = s.peer_widths.get(&gid).copied().unwrap_or(0.0);
     let dot = || text("·").font(META).color(t.muted.alpha(0.6));
 
     let mut labels = row().grow(1.0).shrink().min_w(0.0).center_y().gap(1.0)
@@ -2269,7 +2272,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
             if !meta.is_empty() {
                 let mut meta_line = row().gap(4.0).center_y();
                 if let Some(provider) = provider {
-                    meta_line = meta_line.child(icon(crate::icons::provider_mark(provider), 12.0).color(t.muted));
+                    meta_line = meta_line.child(icon(crate::icons::provider_mark(&crate::accounts::base(s, provider)), 12.0).color(t.muted));
                 }
                 inner = inner.child(el().pl(20.0).child(meta_line.child(text(meta.clone()).font(BASE).color(t.muted).truncate())));
             }
@@ -3471,17 +3474,25 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         text("Choose model").font(BASE).color(t.accent)
     } else {
         let provider = s.catalog.get(&model_ref).map(|c| c.provider.clone()).unwrap_or_else(|| model_ref.split('/').next().unwrap_or_default().to_owned());
-        let name = s.model_name(&model_ref);
+        let mark = crate::accounts::base(s, &provider);
+        let account = crate::accounts::extra_label(s, &provider);
+        let provider = crate::accounts::provider_text(s, &provider);
+        let name = s.plain_model_name(&model_ref);
         // The name and provider whole, else the name alone (shortened to no fewer than 8 characters),
         // else the provider's mark, with the name in its label.
         let bare = chrome + if provider.is_empty() { 0.0 } else { 18.0 };
         let full = bare + base_width(&name) + if provider.is_empty() { 0.0 } else { 13.0 + base_width(&provider) };
         let (shown, with_provider) = if tight { (None, false) }
             else if full <= model_room { (Some(name.clone()), !provider.is_empty()) }
+            else if let Some(account) = &account {
+                // Without the provider beside it, the name keeps the account; only the model part shortens.
+                let suffixed = |v: &str| format!("{v} · {account}");
+                (shorten(&name, 8, |v| bare + base_width(&suffixed(v)) <= model_room).map(|v| suffixed(&v)), false)
+            }
             else { (shorten(&name, 8, |v| bare + base_width(v) <= model_room), false) };
         let mut body = row().gap(4.0).center_y().shrink().min_w(0.0);
         if !provider.is_empty() || shown.is_none() {
-            body = body.child(icon(crate::icons::provider_mark(&provider), 14.0).color(t.text).key("model-logo"));
+            body = body.child(icon(crate::icons::provider_mark(&mark), 14.0).color(t.text).key("model-logo"));
         }
         if let Some(shown) = shown {
             body = body.child(text(shown).font(BASE).color(t.text).truncate().shrink().min_w(0.0).key("model-name"));

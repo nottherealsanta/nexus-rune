@@ -314,6 +314,20 @@ fn clock(at: &Value, format: &str) -> String {
 }
 
 /// Everything shown when an automation's entry opens (the TUI's `automation_details`).
+/// The same data with extra accounts' refs named by their label.
+fn named_models(s: &State, summary: &Value, detail: Option<&Value>) -> (Value, Option<Value>) {
+    let name = |v: &mut Value| if let Some(r) = v.as_str() { *v = Value::from(crate::accounts::ref_text(s, r)); };
+    let mut summary = summary.clone();
+    if let Some(model) = summary.get_mut("model") { name(model); }
+    let mut detail = detail.cloned();
+    for firing in detail.iter_mut().flat_map(|d| d["firings"].as_array_mut()).flatten() {
+        for key in ["check", "grouping"] {
+            if let Some(model) = firing.get_mut("data").and_then(|d| d.get_mut(key)).and_then(|r| r.get_mut("model")) { name(model); }
+        }
+    }
+    (summary, detail)
+}
+
 pub fn details_text(summary: &Value, detail: Option<&Value>, format: &str) -> String {
     if let Some(error) = summary["error"].as_str() {
         return format!("Error: {error}\nFile: {}", summary["path"].as_str().unwrap_or(""));
@@ -468,7 +482,8 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         list = list.child(r);
         if s.automations.opened == Some(i) {
             let detail = a["id"].as_str().and_then(|id| s.automations.details.get(id));
-            let body = details_text(a, detail, s.time_format());
+            let (summary, detail) = named_models(s, a, detail);
+                let body = details_text(&summary, detail.as_ref(), s.time_format());
             list = list.child(col().key(format!("automation-details-{id}")).w_full().px(10.0).py(8.0).mb(4.0)
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
                 .child(text(body).font(MONO).color(t.secondary).wrap()));

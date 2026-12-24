@@ -107,6 +107,8 @@ line, above the usage bar: the share of the window (`23%`) when it is known, oth
 `~` marking estimates. Its slot has a fixed width, so Send, Stop, the mic and the timer never move as it changes.
 Collapsed activity groups keep failed members visible with their own `failed` mark; the group header does not count failures.
 
+A connected provider's details add another account of it ("Claude 2"), which can be renamed or removed there (not on the phone). Models and usage of an extra account carry its name.
+
 Open provider usage with Ctrl+U, Cmd+Shift+U, `/usage`, or the Provider usage rail button.
 
 Click the context meter for occupancy, remaining tokens, price tiers when known, cached-input

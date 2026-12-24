@@ -318,6 +318,7 @@ pub struct State {
     pub provider_key: TextEdit,
     pub provider_keying: bool,
     pub provider_logins: HashMap<String, Value>,
+    pub account_ui: crate::accounts::Ui,
     pub saved_prefs: String,
     pub palette: Option<crate::commands::Palette>,
     /// A finished timeline text selection and its session/group (`quote_selection`).
@@ -594,6 +595,7 @@ impl State {
             provider_key: TextEdit::new(""),
             provider_keying: false,
             provider_logins: HashMap::new(),
+            account_ui: Default::default(),
             saved_prefs: String::new(),
             palette: None,
             quote: crate::quote_selection::QuoteSelection::default(),
@@ -686,6 +688,15 @@ impl State {
 
     /// A model ref's display name from the catalog, else its bare id.
     pub fn model_name(&self, r: &str) -> String {
+        let name = self.plain_model_name(r);
+        match crate::accounts::ref_account(self, r) {
+            Some(account) => format!("{name} · {account}"),
+            None => name,
+        }
+    }
+
+    /// The model's name alone, for places that show its provider beside it.
+    pub fn plain_model_name(&self, r: &str) -> String {
         let bare = r.rsplit('/').next().unwrap_or(r);
         self.catalog.get(r).or_else(|| self.catalog.values().find(|m| m.name == bare))
             .map(|m| m.name.clone()).unwrap_or_else(|| bare.to_owned())
@@ -1122,6 +1133,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 if let Some(p) = owner.and_then(|id| s.model.sessions.get(id)).map(|x| x.project_id.clone()) { load_worktrees(s, &p); }
             }
             if ty == "provider.login" { crate::settings::provider_event(s, &v); }
+            if ty == "provider.account" { crate::accounts::event(s, &v); }
             if ty.starts_with("mcp.") { crate::settings::mcp_event(s, &v); }
             if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); if s.right_open && s.right_inspector { crate::inspector::load_panel(s); } else if s.right_open { load_context_breakdown(s); } }
             // Sessions shown in other groups follow their messages too.
@@ -1184,6 +1196,7 @@ fn fetch_catalog(s: &mut State, notice: bool) {
             Err(e) => { if notice { s.notice = Some(format!("Model catalog: {e}")); } return; }
         };
         s.catalog_order.clear();
+        s.account_ui.models.clear();
         s.catalog_source = v["source"].as_str().unwrap_or_default().to_owned();
         for m in v["models"].as_array().into_iter().flatten() {
             let r = m.get("ref").and_then(Value::as_str).unwrap_or_default();
@@ -1195,6 +1208,9 @@ fn fetch_catalog(s: &mut State, notice: bool) {
             let efforts = m["efforts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
             let zmx = m.get("zmx").is_some_and(|z| !z.is_null() && z != &Value::Bool(false));
             let cost = |k: &str| m.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+            if let (Some(base), Some(label)) = (m["provider_base"].as_str(), m["provider_label"].as_str()) {
+                s.account_ui.models.insert(provider.clone(), (base.to_owned(), label.to_owned()));
+            }
             s.catalog.insert(r.to_owned(), CatalogModel {
                 name, provider, context, efforts, zmx,
                 input_cost: cost("input_cost"),
@@ -1211,6 +1227,7 @@ fn fetch_catalog(s: &mut State, notice: bool) {
 
 fn load_catalog(s: &mut State) {
     fetch_catalog(s, false);
+    crate::accounts::load(s);
     #[cfg(target_arch = "wasm32")]
     net::send(&s.handle, "GET", "/api/info", None, |s: &mut State, r, _| {
         // Core's home is `~/.nexus` (or `$NEXUS10_HOME`); its parent is the user's home.
@@ -1222,6 +1239,9 @@ fn load_catalog(s: &mut State) {
 
 /// Refresh the catalog from the Providers page.
 pub fn refresh_catalog(s: &mut State) { fetch_catalog(s, true); }
+
+/// The same read without its notice.
+pub fn reload_catalog(s: &mut State) { fetch_catalog(s, false); }
 
 fn load_worktrees(s: &mut State, project: &str) {
     if s.project.as_deref() == Some(project) && s.scm.project.as_deref() != Some(project) { crate::scm::load(s); }
@@ -2041,6 +2061,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.inspector.is_some() { crate::inspector::close(s); return true; }
         if s.settings_data.remove("mcp_ui").is_some() || s.settings_data.remove("agent_picker").is_some() { s.settings_confirm = None; return true; }
         if s.provider_connect_picker { s.provider_connect_picker = false; return true; }
+        if crate::accounts::cancel_rename(s) { return true; }
         if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; return true; }
         if s.manager_ui.menu_open { crate::manager::close_menu(s); return true; }
         if s.row_menu.take().is_some() { return true; }

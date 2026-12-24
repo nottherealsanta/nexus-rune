@@ -204,6 +204,7 @@ pub fn rows(usage: &Value, now: f64) -> Vec<Row> {
     let mut out = Vec::new();
     for p in usage["providers"].as_array().into_iter().flatten() {
         let id = p["id"].as_str().unwrap_or_default();
+        let base = p["base"].as_str().unwrap_or(id);
         if out.is_empty() {
             out.push(Row::Header);
         } else {
@@ -229,7 +230,7 @@ pub fn rows(usage: &Value, now: f64) -> Vec<Row> {
             .filter(|w| {
                 let label = w["label"].as_str().unwrap_or_default();
                 !hidden_window(w)
-                    && (id != "copilot"
+                    && (base != "copilot"
                         || !(label == "Chat (monthly)" || label == "Completions (monthly)"))
             })
             .collect();
@@ -248,7 +249,7 @@ pub fn rows(usage: &Value, now: f64) -> Vec<Row> {
                 expires: duration(reset, now),
             });
         }
-        let notes = notes(p, id);
+        let notes = notes(p, base);
         if windows.is_empty() && notes.is_empty() {
             out.push(Row::Note("No limit windows reported.".into()));
         }

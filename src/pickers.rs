@@ -110,7 +110,7 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
                 p.items.push(PickItem {
                     id: r.clone(),
                     label: c.name.clone(),
-                    hint: c.provider.clone(),
+                    hint: crate::accounts::provider_text(s, &c.provider),
                     current: *r == model,
                     detail: Vec::new(),
                     favorite: favs.contains(r),
@@ -348,7 +348,7 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
         let provider_row = p.kind == Kind::Model && !it.hint.is_empty();
         let mut body = row().gap(6.0).grow(1.0).shrink().min_w(0.0).center_y();
         if p.kind == Kind::Model {
-            body = body.child(icon(crate::icons::provider_mark(&it.hint), 16.0).color(t.text)
+            body = body.child(icon(crate::icons::provider_mark(&crate::accounts::base(s, it.id.split('/').next().unwrap_or_default())), 16.0).color(t.text)
                 .key(format!("item-logo-{}", it.id)));
         }
         body = body.child(text(it.label.clone()).font(if on { BASE_MED } else { BASE }).color(t.text).truncate().shrink().min_w(0.0)

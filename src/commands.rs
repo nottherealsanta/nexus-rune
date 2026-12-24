@@ -1318,7 +1318,7 @@ pub fn palette(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 // -------------------------------------------------------------------------------- rename / confirm
 
 #[derive(Clone)]
-pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), DiscardBatch(Vec<(u32, crate::layout::Tab)>), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { host: bool, project: String, session: Option<String>, root: String, path: String }, FileMove { host: bool, project: String, session: Option<String>, root: String, from: String, to: String, is_dir: bool }, ResumePrompt(String, String), Unarchive(String), ForkMessage { session: String, message_id: String, key: String }, DiscardManagerEdit, DeleteKernel(String), DiscardLines(crate::diff_stage::DiscardJob) }
+pub enum ConfirmRun { Git(crate::git_actions::Job), GitConfirm(String, Option<String>), DeleteSession(String), RemoveProject(String), CloseTerminal(String), Switch(Kind, String), DiscardFile(String), DiscardBatch(Vec<(u32, crate::layout::Tab)>), AttachTerminal(String), PasteTerminal(String, String), BrowserDownload, BrowserClear, RestartCore(bool), VoiceDownload(String), VoiceRemove(String), FileDelete { host: bool, project: String, session: Option<String>, root: String, path: String }, FileMove { host: bool, project: String, session: Option<String>, root: String, from: String, to: String, is_dir: bool }, ResumePrompt(String, String), Unarchive(String), ForkMessage { session: String, message_id: String, key: String }, DiscardManagerEdit, DeleteKernel(String), DiscardLines(crate::diff_stage::DiscardJob), RemoveAccount(String) }
 
 impl ConfirmRun {
     fn is_resume(&self) -> bool { matches!(self, Self::ResumePrompt(..) | Self::Unarchive(_)) }
@@ -1572,6 +1572,7 @@ fn commit_confirm(s: &mut State, tx: &mut Tx) {
         ConfirmRun::FileMove { host, project, session, root, from, to, is_dir } => crate::panes::move_file(s, host, project, session, root, from, to, is_dir, Some(token)),
         ConfirmRun::RestartCore(force) => crate::alerts::post_restart(s, force, Some(token)),
         ConfirmRun::DiscardManagerEdit => { crate::settings::discard_manager_edit(s); s.confirm = None; }
+        ConfirmRun::RemoveAccount(id) => crate::accounts::remove(s, id, token),
         ConfirmRun::DiscardLines(job) => crate::diff_stage::run_discard_confirm(s, job, Some(token), tx),
         ConfirmRun::DeleteKernel(id) => crate::resources::delete_kernel(s, &id, Some(token)),
         ConfirmRun::ForkMessage { session, message_id, key } => {

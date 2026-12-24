@@ -1213,7 +1213,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     let agent_pill = pick(crate::pickers::Kind::Agent, &format!("Agent: {full_agent}"), agent_body).key("agent");
     // The phone drops the provider name (the mark still carries it) so the model label has room.
     let mut model_body = row().shrink().min_w(0.0).gap(4.0).center_y();
-    if !provider.is_empty() { model_body = model_body.child(icon(crate::icons::provider_mark(&provider), 13.0).color(t.text).key("model-logo")); }
+    if !provider.is_empty() { model_body = model_body.child(icon(crate::icons::provider_mark(&crate::accounts::base(s, &provider)), 13.0).color(t.text).key("model-logo")); }
     model_body = model_body.child(text(model_name.clone()).font(small)
         .color(if model_ref.is_empty() { t.accent } else { t.text }).truncate_middle().shrink().min_w(0.0));
     let model_pill = pick(crate::pickers::Kind::Model, &format!("Model: {model_name}"), model_body).key("model").max_w(model_max).min_w(0.0);

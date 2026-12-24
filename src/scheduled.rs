@@ -333,7 +333,7 @@ pub fn row_view(s: &State, t: &Tokens, r: &Value, index: usize, selected: usize,
     let failed = is_failed(r);
     let now = crate::fmt::now() as i64;
     let when = crate::schedule::label(deliver_at(r), now, &crate::schedule::utc_offset, s.time_format());
-    let choice = [r["agent"].as_str(), r["model"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let choice = [r["agent"].as_str().map(str::to_owned), r["model"].as_str().map(|m| crate::accounts::ref_text(s, m))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     let project = project_name(s, r);
     let mut line = row().key(format!("{prefix}-{id}")).w_full().min_h(30.0).px(10.0).py(3.0).gap(10.0).center_y().radius(3.0)
         .role("button").label(format!("Scheduled {when}"))

@@ -516,6 +516,7 @@ fn reload_providers(s: &mut State) {
         if let Ok(v) = r {
             s.settings_data.insert("provider", v);
             crate::app::refresh_catalog(s);
+            crate::accounts::refresh_usage(s);
         }
     });
 }
@@ -554,7 +555,17 @@ fn provider_login(s: &mut State, id: &str, method: &str, key: Option<String>) {
 fn provider_disconnect(s: &mut State, id: &str) {
     let id = id.to_owned();
     net::send(&s.handle, "DELETE", format!("/api/provider/{id}/login"), None, move |s: &mut State, r, _| {
-        match r { Ok(_) => { s.provider_logins.remove(&id); reload_providers(s); }, Err(e) => s.notice = Some(e) }
+        match r {
+            Ok(_) => {
+                s.provider_logins.remove(&id);
+                // Core drops an account whose first sign-in is cancelled.
+                if crate::accounts::row_of(s, &id).is_some_and(crate::accounts::is_pending) && s.provider_detail.as_ref() == Some(&id) {
+                    s.provider_detail = None;
+                }
+                reload_providers(s);
+            }
+            Err(e) => s.notice = Some(e),
+        }
     });
 }
 
@@ -562,6 +573,8 @@ pub fn open_provider(s: &mut State, id: String) {
     s.provider_detail = Some(id.clone());
     s.provider_keying = false;
     s.provider_key = rune::TextEdit::new("");
+    s.account_ui.rename = None;
+    s.account_ui.error = None;
     net::send(&s.handle, "GET", format!("/api/provider/{id}/login"), None, move |s: &mut State, r, _| {
         if let Ok(v) = r { s.provider_logins.insert(id, v); }
     });
@@ -596,7 +609,7 @@ fn secondary_button_tx(label: String, key: String, t: &Tokens, on: impl Fn(&mut 
         .child(text(label).font(BASE).color(t.text)).on_press(on)
 }
 
-fn secondary_action(label: String, key: String, t: &Tokens, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+pub(crate) fn secondary_action(label: String, key: String, t: &Tokens, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     let b = el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0).gap(6.0)
         .fill(t.panel).border(1.0, t.border).hover_fill(t.raised).role("button").label(label.clone())
         .child(text(label).font(BASE).color(t.text));
@@ -647,13 +660,14 @@ fn provider_row_status(s: &State, p: &Value) -> String {
     match s.provider_logins.get(id).and_then(|v| v["status"].as_str()) {
         Some("pending") => "Sign-in pending · open".to_owned(),
         Some("failed") => "Sign-in failed · open".to_owned(),
+        _ if crate::accounts::is_pending(p) => "Sign-in not finished".to_owned(),
         _ => provider_status(s, p),
     }
 }
 
 fn providers_in(s: &State, connected: bool) -> Vec<Value> {
     s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten()
-        .filter(|p| p["id"] != "mock" && (p["connected"].as_bool() == Some(true)) == connected)
+        .filter(|p| p["id"] != "mock" && (p["connected"].as_bool() == Some(true) || crate::accounts::is_pending(p)) == connected)
         .cloned().collect()
 }
 
@@ -664,8 +678,9 @@ fn provider_detail(s: &State, p: &Value, _k: &Kit, t: &Tokens) -> El {
     let failed = login.and_then(|v| v["status"].as_str()) == Some("failed");
     let status = if pending { "Sign-in pending · waiting for you".to_owned() }
         else if failed { "Sign-in failed · open".to_owned() }
+        else if crate::accounts::is_pending(p) { "Sign-in not finished".to_owned() }
         else { provider_status(s, p) };
-    let tone = if failed { t.error } else if pending { t.warning } else if p["connected"] == true { t.success } else { t.muted };
+    let tone = if failed { t.error } else if pending || crate::accounts::is_pending(p) { t.warning } else if p["connected"] == true { t.success } else { t.muted };
     let mut c = col().w_full().gap(10.0).px(16.0).py(14.0)
         .child(status_line(status, Some(tone), t));
     if let Some(note) = p["note"].as_str() { c = c.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
@@ -739,6 +754,7 @@ fn provider_detail(s: &State, p: &Value, _k: &Kit, t: &Tokens) -> El {
         if let Some(hint) = p["key_hint"].as_str() { c = c.child(text(hint.to_owned()).font(META).color(t.muted).wrap()); }
     }
     if !actions.is_empty() { c = c.child(col().w_full().gap(6.0).items_start().children(actions)); }
+    if let Some(actions) = crate::accounts::detail(s, p, t) { c = c.child(actions); }
     c.child(row().w_full().pt(4.0).child(secondary_button("Close".into(), "provider-close".into(), t, |s| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); })))
 }
 
@@ -747,7 +763,7 @@ pub fn provider_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let Some(p) = s.settings_data.get("provider").and_then(Value::as_array).into_iter().flatten().find(|p| p["id"] == *id) else { return };
     let title = p["label"].as_str().unwrap_or(id).to_owned();
     rune_kit::Dialog::new("provider-detail", title).open(true).width(560.0).fit()
-        .on_close(|s: &mut State| { s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; })
+        .on_close(|s: &mut State| { if crate::accounts::cancel_rename(s) { return; } s.provider_detail = None; s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); s.settings_confirm = None; })
         .child(col().w_full().px(8.0).pb(12.0).max_h(580.0).scroll(ScrollSpec::default())
             .child(provider_detail(s, p, k, t)).scroll_bar_styled(crate::theme::scroll_style(t)))
         .build(k, layer);
@@ -859,8 +875,9 @@ fn model_parts(model: &str) -> (String, String) {
     }
 }
 
-fn model_cell(model: &str, t: &Tokens) -> El {
+fn model_cell(s: &State, model: &str, t: &Tokens) -> El {
     let (provider, name) = model_parts(model);
+    let provider = crate::accounts::provider_text(s, &provider);
     let mut c = col().grow(1.0).shrink().min_w(0.0).gap(1.0)
         .child(text(name).font(BASE).color(t.text).truncate());
     if !provider.is_empty() {
@@ -895,7 +912,7 @@ fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
             .and_then(|agents| agents.iter().find(|a| a["name"] == name));
         let default = agent.filter(|a| a["subagent"]["effective"]["source"] == "agent")
             .and_then(|a| a["subagent"]["effective"]["model"].as_str())
-            .map(|m| format!("{m} (agent file)")).unwrap_or_else(|| "the parent session's model".into());
+            .map(|m| format!("{} (agent file)", crate::accounts::ref_text(s, m))).unwrap_or_else(|| "the parent session's model".into());
         list = list.child(row().w_full().px(16.0).py(12.0)
             .child(text(format!("None: uses {default}.")).font(META).color(t.muted).wrap()));
         list = list.child(divider(t));
@@ -909,7 +926,7 @@ fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
         if !models {
             line = line.child(col().w(20.0).child(text(format!("{}.", i + 1)).font(META).color(t.muted)));
         }
-        line = line.child(model_cell(model, t));
+        line = line.child(model_cell(s, model, t));
         if models {
             let odds = if connected && eligible > 0 {
                 let value = 100.0 / eligible as f64;
@@ -1028,9 +1045,9 @@ fn agent_picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
             .key(format!("agent-pick-{model}")).role("button").label(format!("{} · {}", model, info.name))
             .child(text(if favs.contains(&model) { "★" } else { "" }).font(BASE).color(t.accent).w(14.0))
             .child(row().gap(6.0).grow(1.0).shrink().min_w(0.0).center_y()
-                .child(icon(crate::icons::provider_mark(&info.provider), 16.0).color(t.text))
+                .child(icon(crate::icons::provider_mark(&crate::accounts::base(s, &info.provider)), 16.0).color(t.text))
                 .child(text(info.name.clone()).font(if on { BASE_MED } else { BASE }).color(t.text).truncate().shrink().min_w(0.0))
-                .child(text(info.provider.clone()).font(META).color(t.muted).truncate().shrink().min_w(0.0)));
+                .child(text(crate::accounts::provider_text(s, &info.provider)).font(META).color(t.muted).truncate().shrink().min_w(0.0)));
         let row_el = row_el.on_press(move |s: &mut State| agent_pick_choose(s, &kind_s, &n, &model));
         list = list.child(if on { row_el.fill(t.row_selected) } else { row_el.hover_fill(t.hover) });
     }
@@ -1053,7 +1070,8 @@ fn agent_pick_matches(s: &State, kind: &str, name: &str) -> Vec<String> {
     let favs = crate::pickers::favorites(s);
     let mut v: Vec<String> = s.catalog_order.iter().filter(|m| {
         let Some(info) = s.catalog.get(*m) else { return false };
-        !have.contains(m) && (crate::panes::fuzzy(&query.text, m) || crate::panes::fuzzy(&query.text, &info.name))
+        !have.contains(m) && (crate::panes::fuzzy(&query.text, m) || crate::panes::fuzzy(&query.text, &info.name)
+            || crate::accounts::extra_label(s, &info.provider).is_some_and(|l| crate::panes::fuzzy(&query.text, &l)))
     }).cloned().collect();
     v.sort_by_key(|m| !favs.contains(m));
     v
@@ -1893,7 +1911,11 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
         (_, "number") => stepper(s, id, t),
         (_, "text") if matches!(id, "context.title_models" | "dictation.wake_acknowledgements" | "manager.model" | "manager.duplex_url" | "browser.user_browser_path" | "browser.user_browser_profile") => {
             let Some(edit) = s.settings_text.get(id) else { return loading_status(s, t) };
-            text_row(edit, id, r["label"].as_str().unwrap_or_default(), s, t, field_kit)
+            let field = text_row(edit, id, r["label"].as_str().unwrap_or_default(), s, t, field_kit);
+            match crate::accounts::ref_account(s, &edit.text).filter(|_| id == "manager.model") {
+                Some(account) => col().gap(4.0).child(field).child(text(format!("Account: {account}")).font(META).color(t.muted).key("manager-model-account")),
+                None => field,
+            }
         }
         ("tools.pwa_status", _) => {
             let Some(services) = s.settings_data.get("services") else { return loading_status(s, t) };
@@ -2068,7 +2090,7 @@ fn agent_summary(s: &State, name: &str) -> String {
     let skipped = pool.iter().chain(&fallbacks).filter(|m| !agent_connected(s, m)).count();
     let mut summary = match pool.len() {
         0 => "Uses the parent's model".to_owned(),
-        1 => pool[0].clone(),
+        1 => crate::accounts::ref_text(s, &pool[0]),
         n => format!("{n} models"),
     };
     if !fallbacks.is_empty() {
@@ -2112,7 +2134,7 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                 first = false;
                 group = group.child(row().key(id.clone()).w_full().min_h(52.0).px(16.0).py(12.0).gap(12.0).center_y().role("button").label(format!("{} connection", p["label"].as_str().unwrap_or_default()))
                     .hover_fill(t.hover)
-                    .child(status_dot(Some(t.success), 8.0))
+                    .child(status_dot(Some(if crate::accounts::is_pending(&p) { t.warning } else { t.success }), 8.0))
                     .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
                         .child(text(p["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(t.text))
                         .child(text(status).font(META).color(t.muted).truncate()))
@@ -2199,7 +2221,7 @@ pub fn section_label(id: &str) -> String {
 pub fn phone_value(s: &State, id: &str) -> Option<String> {
     match id {
         "appearance" => current(s, "appearance.theme", &[]).map(|v| display_option(&v)),
-        "providers" => s.settings_data.get("provider").map(|_| format!("{} connected", providers_in(s, true).len())),
+        "providers" => s.settings_data.get("provider").map(|_| format!("{} connected", providers_in(s, true).iter().filter(|p| !crate::accounts::is_pending(p)).count())),
         "manager" => s.manager.as_ref().and_then(|v| v["enabled"].as_bool()).map(|on| display_option(&on_off(on))),
         "notifications" if s.phone.push.pwa => match s.phone.push.phase() { "on" => Some("On".into()), "off" => Some("Off".into()), _ => None },
         // Core's version is the one Nexus is known by; the client crate's own number would read as it.
@@ -2598,6 +2620,7 @@ pub fn escape(s: &mut State) {
     if s.settings_confirm.take().is_some() { return; }
     if s.provider_keying { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); return; }
     if s.provider_connect_picker { s.provider_connect_picker = false; return; }
+    if crate::accounts::cancel_rename(s) { return; }
     if s.provider_detail.take().is_some() { s.provider_keying = false; s.provider_key = rune::TextEdit::new(""); return; }
     if manager_editor_doc(s).is_some() { request_manager_back(s); return; }
     if s.settings_data.remove("agent_detail").is_some() { return; }
