@@ -399,30 +399,51 @@ fn a_passage_below_an_expanded_group_stays_put_when_history_loads() {
     load_older_above(&Fake { long: true, expanded: true, ..plain() }, &mut vec![wheel(20000.0), wheel(-20.0)]);
 }
 
+/// Scrolled up, through every step of the detail cycle twice: high, low (collapse), medium, high
+/// (expand). The first passage in view is held: a reply just under the pinned prompt, then a
+/// prompt with its group and reply below it.
 #[test]
-#[ignore = "open: cycling detail moves the passage being read by the collapsed height; cause not established (src/commands.rs:625, src/ui.rs:1836)"]
-fn a_passage_stays_put_when_the_groups_above_it_collapse() {
+fn a_passage_stays_put_through_the_detail_cycle() {
+    for (below_top, passage) in [(28.0, "r11-0"), (200.0, "u11")] {
+        let fake = Fake { long: true, expanded: true, ..plain() };
+        let mut steps = vec![wheel(20000.0), wheel(-20.0)];
+        let loaded = load_older_above(&fake, &mut steps);
+        let height = |r: &Run| rect(r.find("group:tool:c10-0").expect("the group"))[3];
+
+        // Read on until that group is above the view, so nothing in sight is what was activated.
+        let top = rect(loaded.visible("timeline"))[1];
+        steps.push(wheel(top + below_top - rect(loaded.find("r11-0").expect("the next passage"))[1]));
+        let reading = run(&fake, &steps, 1.5);
+        let group = rect(reading.find("group:tool:c10-0").expect("the group"));
+        assert!(group[1] + group[3] <= top, "the group is still in view: {group:?}");
+        let before = rect(reading.visible(passage))[1];
+        let mut heights = vec![height(&reading)];
+        for step in 1..=6 {
+            steps.push(json!({"type":"key","name":"d","alt":true}));
+            let r = run(&fake, &steps, 1.5);
+            heights.push(height(&r));
+            let after = rect(r.visible(passage))[1];
+            assert!((after - before).abs() < 1.0, "step {step} from {below_top} moved {passage}: {before} -> {after}");
+        }
+        assert!(heights[1] + 20.0 < heights[0] && heights[3] > heights[2] + 20.0, "the group did not collapse and expand: {heights:?}");
+    }
+}
+
+#[test]
+fn a_reader_at_the_bottom_stays_there_through_the_detail_cycle() {
     let fake = Fake { long: true, expanded: true, ..plain() };
-    let mut steps = vec![wheel(20000.0), wheel(-20.0)];
-    let loaded = load_older_above(&fake, &mut steps);
-    let height = |r: &Run| rect(r.find("group:tool:c10-0").expect("the group"))[3];
-
-    // Read on until that group is above the view, then collapse the groups with the detail key,
-    // so nothing the reader can see is what was activated.
-    let top = rect(loaded.visible("timeline"))[1];
-    steps.push(wheel(top + 28.0 - rect(loaded.find("r11-0").expect("the next passage"))[1]));
-    let reading = run(&fake, &steps, 1.5);
-    let view = rect(reading.visible("timeline"));
-    let group = rect(reading.find("group:tool:c10-0").expect("the group"));
-    assert!(group[1] + group[3] <= view[1], "the group is still in view: {group:?} {view:?}");
-    let before = rect(reading.visible("r11-0"))[1];
-
-    // Detail cycles high -> low.
-    steps.push(json!({"type":"key","name":"d","alt":true}));
-    let collapsed = run(&fake, &steps, 1.5);
-    assert!(height(&collapsed) + 20.0 < height(&reading), "the group did not collapse: {} -> {}", height(&reading), height(&collapsed));
-    let after = rect(collapsed.find("r11-0").expect("the passage"))[1];
-    assert!((after - before).abs() < 1.0, "collapsing moved the passage: {before} -> {after}");
+    let mut steps = vec![tap("composer")];
+    let start = run(&fake, &steps, 1.5);
+    let end = |r: &Run| {
+        let e = rect(r.visible("r21-0"));
+        e[1] + e[3]
+    };
+    let before = end(&start);
+    for step in 1..=3 {
+        steps.push(json!({"type":"key","name":"d","alt":true}));
+        let r = run(&fake, &steps, 1.5);
+        assert!((end(&r) - before).abs() < 1.0, "step {step} left the bottom: {before} -> {}", end(&r));
+    }
 }
 
 /// Clicking the toggle holds the toggle under the pointer, so what is below it closes up.

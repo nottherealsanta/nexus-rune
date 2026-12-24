@@ -333,6 +333,21 @@ pub fn copy_for(focus: &crate::timeline_menu::Focus, id: &str) -> String {
     }
 }
 
+/// The first timeline row a scrolled-up reader can read below the pinned prompt, to hold while the
+/// detail level changes: Rune's own anchor may be a tool row that the change removes. Groups change
+/// height themselves; a reader at the bottom keeps following.
+fn passage_to_hold(elements: &[rune::ElementInfo]) -> Option<String> {
+    let timeline = elements.iter().find(|e| e.key.as_deref() == Some("timeline"))?.rect;
+    let content = elements.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("timeline-content:")))?;
+    if content.rect[1] + content.rect[3] <= timeline[1] + timeline[3] + 1.0 { return None; }
+    elements.iter().find(|e| {
+        let Some((parent, key)) = e.path.rsplit_once('/') else { return false };
+        e.path.starts_with(&content.path) && parent.rsplit('/').next().is_some_and(|p| p.starts_with("section:"))
+            && !key.starts_with("group:") && !key.starts_with("sticky:")
+            && e.rect[1] + e.rect[3] > timeline[1] + 28.0 && e.rect[1] < timeline[1] + timeline[3]
+    }).and_then(|e| e.key.clone())
+}
+
 /// Run a command by id; an unavailable one only says why.
 pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
     if let Some(c) = by_id(id) {
@@ -622,13 +637,17 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "sessions.archived_filter" => { s.show_archived = !s.show_archived; s.model.bump(); }
         "sessions.scope_toggle" => { s.phone.all_projects = !s.phone.all_projects; s.model.bump(); }
         "sessions.automation_filter" => { s.show_automation_runs = !s.show_automation_runs; s.model.bump(); }
-        "timeline.detail_cycle" => {
+        // The last frame's rows are read first, to pick the one to hold.
+        "timeline.detail_cycle" => tx.read_elements(|s: &mut State, elements, tx| {
+            // Forgetting the groups' open state skips their ease: Rune keeps a row only through
+            // its first commit, and each frame of the ease would anchor elsewhere.
+            if let Some(key) = passage_to_hold(elements) { tx.keep_on_screen(key); s.groups = Default::default(); }
             let next = match s.detail.as_str() { "low" => "medium", "medium" => "high", _ => "low" };
             app::set_config(s, "ui.timeline_detail", json!(next));
             s.detail = next.into();
             s.toggled.clear();
             s.ui_version += 1;
-        }
+        }),
         "git.refresh" => crate::scm::load(s),
         "git.history" | "git.file_history" => crate::git_history::command(s, id),
         "git.commit" | "git.commit_amend" | "git.stage_all" | "git.unstage_all" | "git.sync" | "git.stash" | "git.stash_untracked" | "git.output" | "git.checkout_remote" | "git.switch" | "git.branch_create" | "git.branch_delete" | "git.branch_delete_force" | "git.fetch" | "git.pull" | "git.push" | "git.discard" => crate::git_actions::command(s, id, tx),
