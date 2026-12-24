@@ -62,6 +62,28 @@ pub(crate) fn restore_normal_composer(s: &mut State) {
 }
 
 /// Why `Enter` on a page of `item` is not ready to go on, if it is not.
+/// Before the selected session changes: if a question holds the composer, move its text into that
+/// question's answer and give the session its own draft and attachments back, so neither is stashed
+/// or collected under the other's owner. A dictation in flight still targets the live composer.
+pub(crate) fn release(s: &mut State) {
+    if crate::compose::dictation_pending(s) || crate::compose::dictation_listening(s) { return; }
+    let Some(qid) = s.asks.seen.take() else { return };
+    // A reply in flight has already moved its answer out of the composer.
+    if let Some(q) = question(s, &qid).filter(|_| !s.answering.contains(&qid)) {
+        let at = page_of(s, &q);
+        if at < q.items.len() {
+            let mut input = std::mem::take(&mut s.draft);
+            input.focused = false;
+            draft_mut(s, &q).picks[at].input = input;
+        } else {
+            append_review_details(s, &q, q.items.len() - 1);
+        }
+    }
+    s.draft.clear();
+    s.asks.dictation_question = None;
+    restore_normal_composer(s);
+}
+
 pub fn problem(item: &QuestionItem, pick: &Pick) -> Option<&'static str> {
     let selected = pick.chosen.iter().filter(|i| **i < item.options.len()).count();
     let typed = !pick.input.text.trim().is_empty();
@@ -586,6 +608,32 @@ mod tests {
         assert_eq!(pick_text(&it, &pick_with(&[0, 1], "")).as_deref(), Some("X, Y"));
         assert_eq!(pick_text(&it, &pick_with(&[1], "soon")).as_deref(), Some("Y, \"soon\""));
         assert_eq!(pick_text(&it, &pick_with(&[], "soon")).as_deref(), Some("soon"));
+    }
+
+    #[test]
+    fn a_session_switch_keeps_pastes_and_caret_with_their_draft_and_answer() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.questions.insert("q".into(), Question {
+            id: "q".into(), session_id: "b".into(), call_id: String::new(), items: vec![item("why", false, &[])],
+        });
+        s.model.select(Some("b".into()));
+        // B's question holds the composer, with B's own draft parked.
+        s.asks.seen = Some("q".into());
+        s.asks.normal_draft = Some(NormalComposer {
+            draft: TextEdit::new("b draft"),
+            pastes: vec![crate::compose::Paste { marker: "[Pasted]".into(), text: "long".into() }],
+            images: Vec::new(),
+        });
+        s.draft = TextEdit::new("partial");
+        s.draft.set_caret(3);
+        crate::app::select_session(&mut s, "a".into());
+        assert!(s.draft.text.is_empty() && s.pastes.is_empty() && s.asks.normal_draft.is_none());
+        let answer = &s.asks.drafts["q"].picks[0].input;
+        assert_eq!((answer.text.as_str(), answer.focus), ("partial", 3));
+        crate::app::select_session(&mut s, "b".into());
+        assert_eq!(s.draft.text, "b draft");
+        assert_eq!(s.pastes.len(), 1);
     }
 
     #[test]
