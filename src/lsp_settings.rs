@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::Kit;
 use serde_json::{Value, json};
+use serde_json::Map;
 
 use crate::app::{self, Centre, State};
 use crate::net;
@@ -27,6 +28,13 @@ pub struct Lsp {
     /// Moves when an action starts or ends, so a read that crossed it is dropped.
     generation: u64,
     busy: HashSet<String>,
+    /// Language switches in flight: Core rewrites config.toml for each, so the revision read is stale.
+    patching: HashSet<String>,
+    /// The read after the latest of them, until it answers.
+    reread: Option<u64>,
+    rereads: u64,
+    /// Config writes waiting for that revision.
+    held: Map<String, Value>,
     fetched: f64,
     error: Option<String>,
 }
@@ -80,8 +88,11 @@ fn enabled(s: &State) -> bool {
 /// Whether the rows under the global switch show: it is on, or this Core cannot list them.
 pub fn rows_shown(s: &State) -> bool { s.lsp.missing || enabled(s) }
 
+/// This Core has no language servers to switch.
+pub fn missing(s: &State) -> bool { s.lsp.missing }
+
 /// The global switch cannot be pressed.
-pub fn switch_blocked(s: &State) -> bool { s.lsp.missing || s.lsp.busy.contains(GLOBAL) }
+pub fn switch_blocked(s: &State) -> bool { s.lsp.busy.contains(GLOBAL) }
 
 /// Settings opened: forget an older Core's answer and read again.
 pub fn open(s: &mut State) {
@@ -130,19 +141,73 @@ fn start(s: &mut State, key: &str) -> bool {
 }
 
 /// An action answered: show its payload, or say why it failed and read the actual state back.
-fn finished(s: &mut State, key: &str, r: Result<Value, String>) {
+/// Returns a held config write that can now go.
+fn finished(s: &mut State, key: &str, r: Result<Value, String>) -> Option<Value> {
     s.lsp.busy.remove(key);
     s.lsp.generation += 1;
+    let switched = s.lsp.patching.remove(key);
     match r {
-        Ok(v) => { s.lsp.data = Some(v); s.lsp.error = None; }
+        Ok(v) => {
+            s.lsp.data = Some(v);
+            s.lsp.error = None;
+            if switched { reread(s); }
+        }
         Err(e) => { s.notice = Some(format!("Language servers: {e}")); load(s); }
     }
+    release(s)
+}
+
+fn reread(s: &mut State) {
+    s.lsp.rereads += 1;
+    let id = s.lsp.rereads;
+    s.lsp.reread = Some(id);
+    app::load_config_then(s, move |s| {
+        let body = config_read(s, id);
+        send_config(s, body);
+    });
+}
+
+fn config_read(s: &mut State, id: u64) -> Option<Value> {
+    if s.lsp.reread == Some(id) { s.lsp.reread = None; }
+    release(s)
+}
+
+fn config_body(s: &State, set: Map<String, Value>) -> Value {
+    let revision = s.config.as_ref().and_then(|c| c.get("revision").cloned()).unwrap_or(Value::Null);
+    json!({"expected_revision": revision, "set": set, "unset": []})
+}
+
+fn stale(s: &State) -> bool { !s.lsp.patching.is_empty() || s.lsp.reread.is_some() }
+
+/// The `PATCH /api/config` body to send now, or `None` while the write has to wait for the revision.
+pub fn write_config(s: &mut State, path: &str, value: Value) -> Option<Value> {
+    s.lsp.held.insert(path.to_owned(), value);
+    release(s)
+}
+
+/// Held writes go as one request, so they cannot conflict with each other.
+fn release(s: &mut State) -> Option<Value> {
+    if stale(s) || s.lsp.held.is_empty() { return None; }
+    let set = std::mem::take(&mut s.lsp.held);
+    Some(config_body(s, set))
+}
+
+pub fn send_config(s: &mut State, body: Option<Value>) {
+    let Some(body) = body else { return };
+    let global = body["set"].get("lsp.enabled").is_some();
+    net::send(&s.handle, "PATCH", "/api/config", Some(body), move |s: &mut State, r, _| {
+        if global { switched(s, r) } else { app::config_written(s, r) }
+    });
 }
 
 fn request(s: &mut State, language: &str, method: &'static str, path: String, body: Value) {
     if !start(s, language) { return; }
+    if method == "PATCH" { s.lsp.patching.insert(language.to_owned()); }
     let language = language.to_owned();
-    net::send(&s.handle, method, path, Some(body), move |s: &mut State, r, _| finished(s, &language, r));
+    net::send(&s.handle, method, path, Some(body), move |s: &mut State, r, _| {
+        let body = finished(s, &language, r);
+        send_config(s, body);
+    });
 }
 
 fn switch_server(s: &mut State, language: &str, on: bool) {
@@ -156,9 +221,8 @@ fn stop_server(s: &mut State, language: &str) {
 /// The global switch: `lsp.enabled`, then the rows again.
 pub fn set_enabled(s: &mut State, on: bool) {
     if !start(s, GLOBAL) { return; }
-    let revision = s.config.as_ref().and_then(|c| c.get("revision").cloned()).unwrap_or(Value::Null);
-    let body = json!({"expected_revision": revision, "set": {"lsp.enabled": on}, "unset": []});
-    net::send(&s.handle, "PATCH", "/api/config", Some(body), |s: &mut State, r, _| switched(s, r));
+    let body = write_config(s, "lsp.enabled", json!(on));
+    send_config(s, body);
 }
 
 fn switched(s: &mut State, r: Result<Value, String>) {
@@ -459,12 +523,79 @@ mod tests {
         let mut s = state();
         load(&mut s);
         loaded(&mut s, 0, Err(net::ApiError { status: Some(404), code: None, message: "Not Found".into(), body: None }));
-        assert!(rows_shown(&s) && switch_blocked(&s));
+        assert!(rows_shown(&s));
         assert!(!due(&s, f64::MAX));
         load(&mut s);
         assert!(!s.lsp.loading);
         assert_eq!(s.notice, None);
+        let row = |id: &str| crate::settings::row_visible(&s, &json!({"id": id}));
+        assert!(!row("lsp.enabled") && row("tools.lsp_servers"));
         let mut rt = view(s);
-        rt.update(|s, _| assert!(s.lsp.missing));
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("lsp-missing")));
+        let shown = format!("{:?}", rt.accessibility_tree());
+        assert!(shown.contains("Restart Core to see language servers"), "{shown}");
+        assert!(!nodes(&mut rt).iter().any(|n| matches!(n.0, Role::Switch | Role::Button)));
+    }
+
+    /// A language switch in flight, as `request` leaves it.
+    fn switching(s: &mut State) {
+        start(s, "python");
+        s.lsp.patching.insert("python".into());
+    }
+
+    fn config(revision: u64) -> Value { json!({"revision": revision, "values": {"lsp": {"enabled": true}}}) }
+
+    #[test]
+    fn the_global_switch_after_a_language_switch_sends_the_new_revision() {
+        let mut s = state();
+        switching(&mut s);
+        assert_eq!(finished(&mut s, "python", Ok(json!({"servers": []}))), None);
+        assert!(!s.lsp.loading, "the config read starts no rows read");
+        set_enabled(&mut s, false);
+        assert!(switch_blocked(&s) && !s.lsp.held.is_empty(), "held until the revision arrives");
+        s.config = Some(config(2));
+        let body = config_read(&mut s, 1).expect("the held write goes");
+        assert_eq!(body, json!({"expected_revision": 2, "set": {"lsp.enabled": false}, "unset": []}));
+        switched(&mut s, Ok(json!({"revision": 3, "values": {"lsp": {"enabled": false}}})));
+        assert!(!switch_blocked(&s) && !rows_shown(&s));
+        assert_eq!(s.notice, None);
+    }
+
+    #[test]
+    fn another_setting_waits_for_the_new_revision_too() {
+        let mut s = state();
+        switching(&mut s);
+        assert_eq!(write_config(&mut s, "ui.detail", json!("high")), None, "during the switch");
+        finished(&mut s, "python", Ok(json!({"servers": []})));
+        assert_eq!(write_config(&mut s, "ui.reduced_motion", json!(true)), None, "during the read");
+        s.config = Some(config(2));
+        let body = config_read(&mut s, 1).expect("both go as one write");
+        assert_eq!(body["expected_revision"], 2);
+        assert_eq!(body["set"], json!({"ui.detail": "high", "ui.reduced_motion": true}));
+        app::config_written(&mut s, Ok(config(3)));
+        assert_eq!(write_config(&mut s, "ui.detail", json!("low")).expect("nothing to wait for")["expected_revision"], 3);
+    }
+
+    #[test]
+    fn only_the_read_after_the_latest_language_switch_releases_writes() {
+        let mut s = state();
+        for _ in 0..2 {
+            switching(&mut s);
+            finished(&mut s, "python", Ok(json!({"servers": []})));
+        }
+        write_config(&mut s, "ui.detail", json!("high"));
+        assert_eq!(config_read(&mut s, 1), None);
+        assert!(config_read(&mut s, 2).is_some());
+    }
+
+    #[test]
+    fn a_failed_language_switch_holds_nothing() {
+        let mut s = state();
+        switching(&mut s);
+        write_config(&mut s, "ui.detail", json!("high"));
+        let body = finished(&mut s, "python", Err("no".into())).expect("the held write goes");
+        assert_eq!(body["expected_revision"], 1);
+        assert!(s.lsp.reread.is_none() && s.lsp.busy.is_empty());
+        assert!(write_config(&mut s, "ui.detail", json!("low")).is_some());
     }
 }

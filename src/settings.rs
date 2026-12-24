@@ -2362,10 +2362,11 @@ fn row_available(row: &Value) -> bool {
     !id.starts_with("dictation.wake") || crate::wake::AVAILABLE
 }
 
-fn row_visible(s: &State, row: &Value) -> bool {
+pub(crate) fn row_visible(s: &State, row: &Value) -> bool {
     let id = row["id"].as_str().unwrap_or_default();
     row_available(row) && (id != "tools.ripgrep_copy" || ripgrep_missing(s))
         && (id != "tools.lsp_servers" || crate::lsp_settings::rows_shown(s))
+        && (id != "lsp.enabled" || !crate::lsp_settings::missing(s))
 }
 
 fn row_matches(q: &str, row: &Value) -> bool {

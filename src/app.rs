@@ -1617,7 +1617,12 @@ pub fn load_manager(s: &mut State) {
 }
 
 pub fn load_config(s: &mut State) {
-    net::send(&s.handle, "GET", "/api/config", None, |s: &mut State, r, _| {
+    load_config_then(s, |_| {});
+}
+
+/// [`load_config`], then `done` once Core has answered, whether or not the read worked.
+pub fn load_config_then(s: &mut State, done: impl FnOnce(&mut State) + Send + 'static) {
+    net::send(&s.handle, "GET", "/api/config", None, move |s: &mut State, r, _| {
         if let Ok(v) = r {
             if let Some(d) = v.pointer("/values/ui/detail").and_then(Value::as_str) { s.detail = d.to_owned(); }
             let lsp = |c: &Value| c.pointer("/values/lsp/enabled").and_then(Value::as_bool);
@@ -1628,17 +1633,21 @@ pub fn load_config(s: &mut State) {
             crate::onboarding::maybe_offer(s);
             s.model.bump();
         }
+        done(s);
     });
 }
 
 /// Set one Core config value (`PATCH /api/config` at the revision read).
 pub fn set_config(s: &mut State, path: &str, value: Value) {
-    let rev = s.config.as_ref().and_then(|c| c.get("revision").cloned()).unwrap_or(Value::Null);
-    let body = json!({"expected_revision": rev, "set": {path: value}, "unset": []});
-    net::send(&s.handle, "PATCH", "/api/config", Some(body), |s: &mut State, r, _| match r {
+    let body = crate::lsp_settings::write_config(s, path, value);
+    crate::lsp_settings::send_config(s, body);
+}
+
+pub fn config_written(s: &mut State, r: Result<Value, String>) {
+    match r {
         Ok(v) => { s.config = Some(v); s.model.bump(); }
         Err(e) => { s.notice = Some(e); load_config(s); }
-    });
+    }
 }
 
 /// The page of messages before the first loaded one (`turn.load_older`).
