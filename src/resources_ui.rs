@@ -89,7 +89,7 @@ fn indicators_inner(s: &State, t: &Tokens, k: Option<&Kit>, mut layer: Option<&m
     let mut anchored_shown = false;
     let mut add = |line: El, label: String, key: &'static str, mark: &'static Icon, live: bool, kind: Kind| -> El {
         let active = s.resources.open && s.resources.anchored && s.resources.kind == kind;
-        let chip = chip(label, key, mark, live, t, kind, active);
+        let chip = crate::ui::keyed(chip(label, key, mark, live, t, kind, active), s.is_phone()).focus_ring(2.0, -2.0, t.accent);
         let open = active;
         if open { anchored_shown = true; }
         match (k, layer.as_deref_mut()) {

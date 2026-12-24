@@ -4319,7 +4319,7 @@ mod tests {
         let order = |send: bool| {
             let mut want = vec!["Message", "Change agent", "Change model", "Reasoning effort", "Dictate into composer"];
             if send { want.push("Send"); }
-            want.extend([branch.as_str(), "1.2M tok"]);
+            want.extend([branch.as_str(), "0/1 subagent", "1.2M tok"]);
             want.iter().map(|x| x.to_string()).collect::<Vec<_>>()
         };
         let cycle = |mut seen: Vec<String>| {
@@ -4341,7 +4341,7 @@ mod tests {
         let (x, y) = centre(&rt, "Message");
         rt.pointer_down(x, y); rt.pointer_up(x, y); rt.frame(0.1);
         assert_eq!(focused(&rt).as_deref(), Some("Message"));
-        for label in ["Dictate into composer", "1.2M tok"] {
+        for label in ["Dictate into composer", "0/1 subagent", "1.2M tok"] {
             let (x, y) = centre(&rt, label);
             rt.pointer_down(x, y); rt.pointer_up(x, y); rt.frame(0.2);
             assert_eq!(focused(&rt).as_deref(), Some("Message"), "a press on {label} took the draft's focus");
