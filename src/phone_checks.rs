@@ -253,6 +253,45 @@ fn arrive(rt: &mut Rt, tag: &str, what: &str) {
 const CARDS: [(&str, &str); 4] = [("approval card", "approval-per-{tag}1"), ("question card", "question-q"), ("failure line", "failure"), ("needs-you strip", "other-waiting")];
 
 #[test]
+fn a_finger_leaves_no_hover_fill_behind() {
+    let _seen = fake_core();
+    // The phone's controls that do have a hover fill; its list and sheet rows have only a press fill.
+    let cases: [(&str, Page, fn(&mut State)); 4] = [
+        ("phone-new", Page::Sessions, |_| {}),
+        ("session-menu", Page::Conversation, |_| {}),
+        ("back", Page::Settings, |s| s.phone.settings_page = Some("dictation".into())),
+        ("setting-model-refresh", Page::Settings, |s| s.phone.settings_page = Some("providers".into())),
+    ];
+    for (key, page, set) in cases {
+        let mut rt = runtime("hover-", page, vec![]);
+        let open = move |rt: &mut Rt| {
+            rt.update(move |s, tx| {
+                s.phone.page = page;
+                s.model.select((page == Page::Conversation).then(|| "hover-1".into()));
+                s.row_menu = None;
+                set(s);
+                tx.animated();
+            });
+            wait(rt, 1.0);
+        };
+        let fill = |rt: &Rt| {
+            let i = rt.elements().iter().position(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} missing"));
+            format!("{:?}", rt.core().effective_surface_fill(i))
+        };
+        open(&mut rt);
+        let resting = fill(&rt);
+        let spot = at(&rt, key);
+        tap(&mut rt, spot);
+        // Whatever the tap did, the same control comes back under the same point.
+        open(&mut rt);
+        assert_eq!(fill(&rt), resting, "{key}");
+        rt.pointer_move(spot.0, spot.1);
+        wait(&mut rt, 1.0);
+        assert_ne!(fill(&rt), resting, "{key}: a mouse does fill it, so the reading above can tell");
+    }
+}
+
+#[test]
 fn the_root_titles_share_one_line() {
     let title = |page: Page, set: fn(&mut State)| {
         let _seen = fake_core();
