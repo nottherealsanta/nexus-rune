@@ -37,6 +37,8 @@ pub struct DictationFx {
     final_seconds: f64,
     /// When the microphone became pending (Checking or Requesting), on the frame clock.
     wait_since: Option<f64>,
+    /// Dictations the user left, waiting for their transcript.
+    away: Vec<Away>,
     /// The mic shows a spinner once the microphone has been pending for more than 1 s.
     mic_spinner: bool,
     #[cfg(debug_assertions)]
@@ -53,8 +55,115 @@ impl DictationFx {
     /// Dictation is over: drop everything drawn, and orphan any partial request still in flight.
     fn reset(&mut self) {
         let generation = self.generation.wrapping_add(1);
-        *self = Self { generation, ..Self::default() };
+        let away = std::mem::take(&mut self.away);
+        *self = Self { generation, away, ..Self::default() };
     }
+}
+
+/// A dictation whose composer was left: its transcript still belongs where recording began.
+struct Away {
+    generation: u64,
+    owner: Owner,
+    /// Where the last preview went: `inserted` at `anchor` of the text `base`.
+    anchor: usize,
+    base: String,
+    inserted: String,
+    preview: String,
+    seconds: f64,
+    /// The transcript being delivered carries the voice note.
+    note: bool,
+    /// The final's audio, held while a partial request is still in flight.
+    wav: Option<Vec<u8>>,
+}
+
+enum Owner {
+    Question { id: String, session: String, page: usize },
+    Session(String),
+    NewSession(String),
+}
+
+/// The composer dictation started in is being left: stop the microphone, leave what was heard with
+/// its owner and let the final transcript follow it there, never into the next composer.
+pub(crate) fn leave_dictation(s: &mut State) -> bool {
+    if s.voice.recording.is_none() && s.voice.dictation != crate::voice::DictationPhase::Idle { crate::voice::cancel_dictation(s); }
+    if !dictation_pending(s) { return false; }
+    let fx = &s.dictation_fx;
+    let (generation, anchor, base) = (fx.generation, fx.anchor.unwrap_or(usize::MAX), fx.draft.clone());
+    let preview = fx.preview.clone().unwrap_or_default();
+    let question = s.asks.dictation_question.take().and_then(|id| s.model.questions.get(&id).cloned());
+    let owner = match (&question, s.model.selected()) {
+        (Some(q), _) => Owner::Question { id: q.id.clone(), session: q.session_id.clone(), page: crate::ask::page_of(s, q).min(q.items.len().saturating_sub(1)) },
+        (None, Some(id)) => Owner::Session(id.to_owned()),
+        (None, None) => Owner::NewSession(crate::layout_store::scope(s)),
+    };
+    let mut away = Away { generation, owner, anchor, base, inserted: String::new(), preview: preview.clone(), seconds: 0.0, note: false, wav: None };
+    // The review page's composer adds to the last answer: move it there first.
+    if let Some(q) = question.as_ref().filter(|q| crate::ask::is_review(s, q)) {
+        let last = q.items.len() - 1;
+        let before = crate::ask::pick_of(s, q, last).input.text.trim().len();
+        crate::ask::append_review_details(s, q, last);
+        away.base = crate::ask::pick_of(s, q, last).input.text.clone();
+        away.anchor = away.anchor.saturating_add(if before > 0 { before + 1 } else { 0 });
+    }
+    dictation_stopped(s);
+    away.seconds = s.dictation_fx.final_seconds;
+    away.wav = s.dictation_fx.pending_final.take();
+    s.voice.busy = false;
+    s.voice.option_gesture.reset();
+    s.send_after_dictation = None;
+    deliver(s, &mut away, &preview);
+    s.dictation_fx.reset();
+    s.dictation_fx.away.push(away);
+    s.model.bump();
+    true
+}
+
+/// Put `words` where an away dictation belongs, replacing the preview put there earlier. Text the
+/// user has rewritten since wins.
+fn deliver(s: &mut State, away: &mut Away, words: &str) {
+    let words = words.trim();
+    if words.is_empty() { return; }
+    let edit = match &away.owner {
+        Owner::Question { id, session, .. } if !s.model.questions.contains_key(id) => {
+            let session = session.clone();
+            return return_to_draft(s, &session, words.to_owned(), Vec::new(), Vec::new());
+        }
+        Owner::Question { id, page, .. } => return if let Some(edit) = crate::ask::answer_field(s, id, *page) { splice(edit, away, words) },
+        Owner::Session(id) if s.model.selected() == Some(id.as_str()) => match s.asks.normal_draft.as_mut() {
+            Some(normal) => &mut normal.draft,
+            None => &mut s.draft,
+        },
+        Owner::Session(id) => s.drafts.entry(id.clone()).or_default(),
+        Owner::NewSession(scope) if s.model.selected().is_none() && (s.is_phone() || s.new_draft_scope.as_ref() == Some(scope)) => &mut s.draft,
+        Owner::NewSession(scope) => {
+            let saved = s.new_drafts.entry(scope.clone()).or_default();
+            let mut edit = TextEdit::new(saved.text.clone());
+            splice(&mut edit, away, words);
+            saved.text = edit.text.clone();
+            return;
+        }
+    };
+    splice(edit, away, words);
+}
+
+fn splice(edit: &mut TextEdit, away: &mut Away, words: &str) {
+    let at = map_anchor(away.anchor.min(away.base.len()), &away.base, &edit.text).min(edit.text.len());
+    if !edit.text.get(at..).is_some_and(|rest| rest.starts_with(&away.inserted)) { return; }
+    let end = at + away.inserted.len();
+    let prefix = edit.text[..at].chars().next_back().is_some_and(|c| !c.is_whitespace());
+    let suffix = edit.text[end..].chars().next().is_some_and(|c| !c.is_whitespace());
+    let addition = format!("{}{words}{}", if prefix { " " } else { "" }, if suffix { " " } else { "" });
+    let caret = edit.focus;
+    edit.set_selection(at, end);
+    edit.insert(&addition);
+    edit.set_caret(if caret >= end { caret - end + at + addition.len() } else { caret.min(at) });
+    if away.note && !edit.text.contains(VOICE_NOTE) {
+        let caret = edit.focus;
+        edit.set_selection(0, 0);
+        edit.insert(&format!("{VOICE_NOTE}\n"));
+        edit.set_caret(caret + VOICE_NOTE.len() + 1);
+    }
+    (away.anchor, away.base, away.inserted) = (at, edit.text.clone(), addition);
 }
 
 /// How much new audio a preview needs, and the single in-flight request.
@@ -91,6 +200,8 @@ impl PreviewPacer {
 
 /// Called from the app's existing poll; wakes only while an effect is visible.
 pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
+    // Every end of a queued-input edit (save, cancel, dispatch, session switch) is seen here.
+    release_held(s);
     #[cfg(debug_assertions)]
     if s.dictation_fx.fixture_images > 0 && s.model.view.is_some() {
         let png = include_bytes!("../assets/fixtures/clipboard.png");
@@ -206,6 +317,14 @@ pub(crate) fn apply_test_final(s: &mut State, text: &str, tx: &mut Tx) {
     apply_final(s, s.dictation_fx.generation, Ok(json!({"text": text})), tx);
 }
 
+#[cfg(test)]
+pub(crate) fn test_generation(s: &State) -> u64 { s.dictation_fx.generation }
+
+#[cfg(test)]
+pub(crate) fn apply_test_final_of(s: &mut State, generation: u64, r: Result<&str, &str>, tx: &mut Tx) {
+    apply_final(s, generation, r.map(|text| json!({"text": text})).map_err(str::to_owned), tx);
+}
+
 /// Recording began at `anchor`: previews and the final transcript land there.
 pub fn dictation_started(s: &mut State, anchor: usize) {
     s.asks.dictation_question = commands::current_question(s).map(|q| q.id);
@@ -261,6 +380,17 @@ fn request_preview(s: &mut State) {
 /// A partial transcript arrived. Returns false when that dictation already ended (typing took over,
 /// an empty recording, a new recording): the answer is dropped, so it can never redraw a preview.
 fn apply_partial(s: &mut State, generation: u64, answer: Option<&Value>) -> bool {
+    if let Some(at) = s.dictation_fx.away.iter().position(|a| a.generation == generation) {
+        let mut away = s.dictation_fx.away.remove(at);
+        if let Some(t) = answer.and_then(|v| v.get("text")).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+            away.preview = t.to_owned();
+            deliver(s, &mut away, t);
+        }
+        if let Some(wav) = away.wav.take() { post_final(s, generation, wav); }
+        s.dictation_fx.away.push(away);
+        s.model.bump();
+        return false;
+    }
     if s.dictation_fx.generation != generation { return false; }
     s.dictation_fx.pacer.finish();
     if let Some(t) = answer.and_then(|v| v.get("text")).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
@@ -280,13 +410,29 @@ fn send_final(s: &mut State) {
     if s.dictation_fx.pacer.in_flight() { return; }
     let Some(wav) = s.dictation_fx.pending_final.take() else { return };
     s.voice.busy = true;
+    post_final(s, s.dictation_fx.generation, wav);
+}
+
+fn post_final(s: &mut State, generation: u64, wav: Vec<u8>) {
     let handle = s.handle.clone();
-    let generation = s.dictation_fx.generation;
     net::send_bytes(&handle, "POST", "/api/voice/transcribe".to_owned(), "audio/wav", wav, move |s: &mut State, r, tx| apply_final(s, generation, r, tx));
 }
 
 /// The final transcript arrived: commit it to the draft once and end the dictation's drawing.
 fn apply_final(s: &mut State, generation: u64, r: Result<Value, String>, tx: &mut Tx) {
+    if let Some(at) = s.dictation_fx.away.iter().position(|a| a.generation == generation) {
+        let mut away = s.dictation_fx.away.remove(at);
+        let mut words = std::mem::take(&mut away.preview);
+        match r {
+            Ok(v) => if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+                (words, away.note) = (t.to_owned(), away.seconds >= 10.0);
+            },
+            Err(e) => s.notice = Some(format!("Transcription failed: {e}")),
+        }
+        deliver(s, &mut away, &words);
+        s.model.bump();
+        return;
+    }
     if s.dictation_fx.generation != generation { return; }
     s.voice.busy = false;
     let orphaned_question = s.asks.dictation_question.as_ref()
@@ -1186,8 +1332,76 @@ fn send_with_resume(s: &mut State, mode: &str, confirmed: Option<&str>, tx: &mut
     post_prompt(s, id, unarchive, body, draft, kept_pastes, kept_images, pending_key);
 }
 
-/// The POST was refused: drop the local row, say why, and give the draft and attachments back when
-/// the composer is still empty (the scenario's `restore_if_empty`).
+/// No answer from Core (or only a proxy's): the request may or may not have been accepted.
+pub(crate) fn outcome_unknown(e: &net::ApiError) -> bool { matches!(e.status, None | Some(502..=504)) }
+
+const HELD: &str = "held:";
+
+/// Bring back what was held aside while a queued input of its session was being edited.
+fn release_held(s: &mut State) {
+    let ended: Vec<String> = s.drafts.keys().filter_map(|k| k.strip_prefix(HELD))
+        .filter(|id| s.editing.as_ref().is_none_or(|e| e.session != *id)).map(str::to_owned).collect();
+    for id in ended {
+        let key = format!("{HELD}{id}");
+        let text = s.drafts.remove(&key).unwrap_or_default().text.clone();
+        let (pastes, images) = s.draft_attach.remove(&key).unwrap_or_default();
+        return_to_draft(s, &id, text, pastes, images);
+    }
+}
+
+/// Give text and attachments back to the ordinary draft of `id`: its composer, the draft a question
+/// has parked, or its saved draft when another session is in view. While a queued input of `id` is
+/// being edited they are held aside, so saving or cancelling the edit cannot take them. Anything typed there since stays first; markers that would clash are renamed.
+pub(crate) fn return_to_draft(s: &mut State, id: &str, mut text: String, mut pastes: Vec<Paste>, mut images: Vec<Image>) {
+    let id = &if s.editing.as_ref().is_some_and(|e| e.session == id) { format!("{HELD}{id}") } else { id.to_owned() };
+    let visible = s.model.selected() == Some(id.as_str());
+    let parked = if visible { s.asks.normal_draft.take() } else { None };
+    let asking = parked.is_some();
+    let (mut draft, mut held_pastes, mut held_images) = if let Some(n) = parked {
+        (n.draft, n.pastes, n.images)
+    } else if visible {
+        (std::mem::take(&mut s.draft), std::mem::take(&mut s.pastes), std::mem::take(&mut s.images))
+    } else {
+        let (p, i) = s.draft_attach.remove(id).unwrap_or_default();
+        (s.drafts.remove(id).unwrap_or_default(), p, i)
+    };
+    for paste in &mut pastes {
+        let base = paste.marker.clone();
+        let mut n = 2;
+        let mut marker = base.clone();
+        while held_pastes.iter().any(|p| p.marker == marker) {
+            marker = format!("{} #{n}]", &base[..base.len() - 1]);
+            n += 1;
+        }
+        text = text.replace(&base, &marker);
+        paste.marker = marker;
+    }
+    // Last first: a new name is never earlier than the old one, so no marker is renamed twice.
+    for (n, image) in images.iter_mut().enumerate().rev() {
+        let name = image_name(held_images.len() + n);
+        text = text.replacen(&format!("[{}]", image.name), &format!("[{name}]"), 1);
+        image.name = name;
+        while held_images.iter().any(|h| h.id == image.id) { image.id.push('r'); }
+    }
+    if draft.text.is_empty() {
+        draft = TextEdit::new(text);
+    } else if !text.is_empty() {
+        draft.replace_text(format!("{}\n\n{text}", draft.text));
+    }
+    held_pastes.append(&mut pastes);
+    held_images.append(&mut images);
+    if asking {
+        s.asks.normal_draft = Some(crate::ask::NormalComposer { draft, pastes: held_pastes, images: held_images });
+    } else if visible {
+        (s.draft, s.pastes, s.images) = (draft, held_pastes, held_images);
+    } else {
+        s.drafts.insert(id.to_owned(), draft);
+        if !held_pastes.is_empty() || !held_images.is_empty() { s.draft_attach.insert(id.to_owned(), (held_pastes, held_images)); }
+    }
+    s.model.bump();
+}
+
+/// The POST failed: drop the local row, say why, and give the draft and attachments back.
 fn restore_failed_send(s: &mut State, id: &str, pending_key: &str, draft: String, kept_pastes: Vec<Paste>, kept_images: Vec<Image>, error: &str) {
     remove_pending_key(s, pending_key);
     s.pending.remove(id);
@@ -1200,9 +1414,8 @@ fn restore_failed_send(s: &mut State, id: &str, pending_key: &str, draft: String
             m.first_motion = None;
         }
     }
-    s.notice = Some(if error.starts_with("Not sent:") { error.to_owned() } else { format!("Not sent: {error}") });
-    if s.draft.text.is_empty() { s.draft = TextEdit::new(draft); s.pastes = kept_pastes; s.images = kept_images; }
-    s.model.bump();
+    s.notice = Some(if error.starts_with("Not sent:") || error.starts_with("Delivery unknown:") { error.to_owned() } else { format!("Not sent: {error}") });
+    return_to_draft(s, id, draft, kept_pastes, kept_images);
 }
 
 fn post_prompt(s: &mut State, id: String, unarchive: Option<String>, body: Value, draft: String, kept_pastes: Vec<Paste>, kept_images: Vec<Image>, pending_key: String) {
@@ -1216,11 +1429,18 @@ fn post_prompt(s: &mut State, id: String, unarchive: Option<String>, body: Value
         });
         return;
     }
-    net::send(&s.handle, "POST", format!("/api/session/{id}/prompt"), Some(body), move |s: &mut State, r, _| {
+    net::send_detailed(&s.handle, "POST", format!("/api/session/{id}/prompt"), Some(body), move |s: &mut State, r, _| {
         s.sending = false;
         match r {
             Ok(_) => {},
-            Err(e) => restore_failed_send(s, &id, &pending_key, draft, kept_pastes, kept_images, &e.to_string()),
+            Err(e) => {
+                let why = if outcome_unknown(&e) {
+                    format!("Delivery unknown: the message may have been sent. Check the timeline before sending again. ({})", e.message)
+                } else {
+                    e.message
+                };
+                restore_failed_send(s, &id, &pending_key, draft, kept_pastes, kept_images, &why);
+            }
         }
     });
 }
@@ -1889,8 +2109,18 @@ pub fn reclaim_pending(s: &mut State, id: &str) {
 fn take_pending(s: &mut State, sid: &str, ids: Vec<String>, at: usize, parts: Vec<Value>, tx: &mut Tx) {
     if at >= ids.len() {
         if !parts.is_empty() {
-            restore_pending_parts(s, &parts);
-            tx.focus("composer", true);
+            let ordinary = s.asks.normal_draft.is_none() && s.editing.as_ref().is_none_or(|e| e.session != sid);
+            if s.model.selected() == Some(sid) && ordinary {
+                restore_pending_parts(s, &parts);
+                tx.focus("composer", true);
+            } else {
+                // Build the message in an empty composer, then file it with its own session.
+                let view = (std::mem::take(&mut s.draft), std::mem::take(&mut s.pastes), std::mem::take(&mut s.images));
+                restore_pending_parts(s, &parts);
+                let (draft, pastes, images) = (std::mem::take(&mut s.draft), std::mem::take(&mut s.pastes), std::mem::take(&mut s.images));
+                (s.draft, s.pastes, s.images) = view;
+                return_to_draft(s, sid, draft.text.clone(), pastes, images);
+            }
         }
         load_inputs(s, sid);
         return;
@@ -1899,7 +2129,16 @@ fn take_pending(s: &mut State, sid: &str, ids: Vec<String>, at: usize, parts: Ve
     net::send(&s.handle, "DELETE", format!("/api/session/{sid}/input/{}", ids[at]), None, move |s: &mut State, r, tx| {
         let mut parts = parts;
         if let Ok(v) = r {
-            if let Some(p) = v["parts"].as_array() { parts.extend(p.iter().cloned()); }
+            if let Some(p) = v["parts"].as_array() {
+                parts.extend(p.iter().cloned());
+                // An input with images and no words has only their label parts, which are dropped on
+                // restore: write the markers out, or the next send would drop the images.
+                if p.iter().all(|x| x["type"] != "text" || x["text"].as_str().is_some_and(is_image_marker)) {
+                    let markers: String = p.iter().filter(|x| x["type"] == "image")
+                        .filter_map(|x| x["name"].as_str()).map(|n| format!("[{n}] ")).collect();
+                    if !markers.is_empty() { parts.push(json!({"type": "text", "text": markers})); }
+                }
+            }
         }
         take_pending(s, &owner, ids, at + 1, parts, tx);
     });
@@ -2215,6 +2454,25 @@ mod tests {
         apply_final(&mut s, generation, Ok(partial("spoken")), &mut tx);
         assert_eq!(s.draft.text, "typed spoken");
         assert!(!s.voice.busy);
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn leaving_during_a_partial_request_sends_the_final_after_it() {
+        let (mut s, mut tx) = dictation_state();
+        s.model.select(Some("a".into()));
+        dictation_started(&mut s, 0);
+        s.voice.recording = Some(crate::voice::Recorder::test_capture(&[0.5; 4_000], 16_000));
+        assert!(s.dictation_fx.pacer.begin(0.4));
+        let generation = s.dictation_fx.generation;
+        assert!(leave_dictation(&mut s));
+        assert!(s.voice.recording.is_none() && s.dictation_fx.away[0].wav.is_some());
+        apply_partial(&mut s, generation, Some(&partial("so far")));
+        assert!(s.dictation_fx.away[0].wav.is_none());
+        assert_eq!(s.draft.text, "so far");
+        apply_final(&mut s, generation, Ok(partial("all of it")), &mut tx);
+        assert_eq!(s.draft.text, "all of it");
+        assert!(s.dictation_fx.away.is_empty());
     }
 
     #[test]
@@ -2992,10 +3250,10 @@ mod tests {
         assert_eq!(s.images.len(), 1, "the attachments return too");
         assert_eq!(s.notice.as_deref(), Some(failure["error"].as_str().unwrap()), "the existing error notice shows");
 
-        // A composer that is no longer empty keeps what the user typed.
+        // A composer that is no longer empty keeps what the user typed, then gets the failed text.
         s.draft = TextEdit::new("typed since");
         restore_failed_send(&mut s, session, "missing", "old".into(), Vec::new(), Vec::new(), "offline");
-        assert_eq!(s.draft.text, "typed since");
+        assert_eq!(s.draft.text, "typed since\n\nold", "newer text stays first and the failed text is kept");
     }
 
     #[test]

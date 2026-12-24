@@ -597,6 +597,7 @@ pub fn back(s: &mut State) {
     match parent {
         Some(p) => open(s, p),
         None => {
+            crate::compose::leave_dictation(s);
             crate::app::leave_timeline(s);
             s.phone.page = Page::Sessions;
         }
@@ -613,6 +614,7 @@ pub fn new_session(s: &mut State, tx: &mut rune::Tx) {
 pub fn goto(s: &mut State, page: Page) {
     if s.phone.page != page { crate::phone_device::selection(); }
     if s.phone.page == Page::Conversation && page != Page::Conversation {
+        crate::compose::leave_dictation(s);
         crate::app::leave_timeline(s);
     }
     s.phone.page = page;
@@ -890,6 +892,59 @@ mod tests {
 
     fn approval(tool: &str, args: Value, reason: Option<&str>) -> Approval {
         Approval { id: "a".into(), session_id: "s".into(), call_id: String::new(), tool: tool.into(), title: None, reason: reason.map(str::to_owned), args, grantable: true }
+    }
+
+    /// A conversation with a draft and a running recording that has shown the preview "heard".
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    fn dictating() -> (State, rune::Tx, u64) {
+        let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.conn = crate::model::Conn::Live;
+        s.model.apply_snapshot(&serde_json::json!({"sessions":[{"id":"a"}]}));
+        open(&mut s, "a".into());
+        s.draft = rune::TextEdit::new("typed");
+        crate::compose::dictation_started(&mut s, 5);
+        s.voice.recording = Some(crate::voice::Recorder::test_capture(&[0.5; 4_000], 16_000));
+        crate::compose::set_test_preview(&mut s, 5, "heard");
+        let generation = crate::compose::test_generation(&s);
+        (s, rune::Tx::default(), generation)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn back_stops_dictation_and_returns_the_words_once() { leaving_stops_dictation(&[None]); }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn a_tab_change_stops_dictation_and_returns_the_words_once() { leaving_stops_dictation(&[Some(Page::Manager), Some(Page::Settings)]); }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    fn leaving_stops_dictation(ways: &[Option<Page>]) {
+        for &tab in ways {
+            for final_on_return in [false, true] {
+                let (mut s, mut tx, generation) = dictating();
+                s.manager_ui.call = Some("call".into());
+                match tab { Some(page) => goto(&mut s, page), None => back(&mut s) }
+                assert!(s.voice.recording.is_none() && !crate::compose::dictation_pending(&s), "{tab:?}: still recording");
+                assert_eq!(s.manager_ui.call.as_deref(), Some("call"), "the Manager's call is another capture");
+                if final_on_return { open(&mut s, "a".into()); }
+                crate::compose::apply_test_final_of(&mut s, generation, Ok("spoken"), &mut tx);
+                open(&mut s, "a".into());
+                assert_eq!(s.draft.text, "typed spoken", "{tab:?}");
+            }
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn overlays_inside_the_conversation_keep_recording() {
+        let (mut s, mut tx, _) = dictating();
+        crate::pickers::open(&mut s, crate::pickers::Kind::Model, &mut tx);
+        assert!(s.picker.is_some() && s.voice.recording.is_some());
+        open_files(&mut s);
+        assert!(s.phone.files.open);
+        back(&mut s);
+        assert!(!s.phone.files.open && s.voice.recording.is_some());
     }
 
     #[test]
