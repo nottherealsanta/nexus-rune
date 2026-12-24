@@ -308,6 +308,7 @@ pub struct State {
     /// `GET /api/config` (values, revision), and what Settings reads besides it.
     pub config: Option<Value>,
     pub settings_data: HashMap<&'static str, Value>,
+    pub lsp: crate::lsp_settings::Lsp,
     pub settings_text: HashMap<String, TextEdit>,
     /// Settings' search field and the picker row whose menu is open.
     pub settings_search: TextEdit,
@@ -586,6 +587,7 @@ impl State {
             settings_section: "appearance".into(),
             config: None,
             settings_data: HashMap::new(),
+            lsp: Default::default(),
             settings_text: HashMap::new(),
             settings_search: TextEdit::new(""),
             settings_select: None,
@@ -917,6 +919,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         let minute = (n / 60.0).floor() != (s.now / 60.0).floor();
         s.now = n;
         crate::settings::poll_provider(s);
+        crate::lsp_settings::poll(s);
         // Relative times and the footer clock change on the minute, not every second. Only a
         // visible second-level value (a running timer, recording or open usage countdown) needs
         // the once-a-second view rebuild; otherwise this would rebuild the whole timeline at rest.
@@ -1617,7 +1620,10 @@ pub fn load_config(s: &mut State) {
     net::send(&s.handle, "GET", "/api/config", None, |s: &mut State, r, _| {
         if let Ok(v) = r {
             if let Some(d) = v.pointer("/values/ui/detail").and_then(Value::as_str) { s.detail = d.to_owned(); }
+            let lsp = |c: &Value| c.pointer("/values/lsp/enabled").and_then(Value::as_bool);
+            let lsp_changed = s.config.as_ref().is_some_and(|c| lsp(c) != lsp(&v));
             s.config = Some(v);
+            if lsp_changed { crate::lsp_settings::load(s); }
             crate::settings::init_text(s);
             crate::onboarding::maybe_offer(s);
             s.model.bump();

@@ -151,6 +151,7 @@ fn config_path(id: &str) -> Option<&'static str> {
         "tools.default_permission" => "defaults.permission",
         "tools.defaults" => "tools.disabled",
         "tools.pwa" => "pwa.enabled",
+        "lsp.enabled" => "lsp.enabled",
         "workers.antigravity" => "workers.antigravity",
         "browser.always_allow_user" => "browser.always_allow_user",
         "browser.show_window" => "browser.show_window",
@@ -178,7 +179,7 @@ fn config_path(id: &str) -> Option<&'static str> {
     })
 }
 
-fn config_value<'a>(s: &'a State, path: &str) -> Option<&'a Value> {
+pub(crate) fn config_value<'a>(s: &'a State, path: &str) -> Option<&'a Value> {
     let c = s.config.as_ref()?;
     path.split('.').try_fold(&c["values"], |v, k| v.get(k))
 }
@@ -279,6 +280,7 @@ pub fn load(s: &mut State) {
     let project = s.project.clone().unwrap_or_default();
     load_mcp(s);
     net::send(&s.handle, "GET", format!("/api/agent?project={project}"), None, |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert("agents", v); } });
+    if !s.is_phone() { crate::lsp_settings::open(s); }
     for key in ["manager.memory", "manager.soul"] {
         let doc = if key == "manager.soul" { "soul" } else { "memory" };
         net::send(&s.handle, "GET", format!("/api/manager/{doc}"), None, move |s: &mut State, r, _| {
@@ -1252,6 +1254,7 @@ fn set(s: &mut State, id: &str, value: &str) {
         "editor.default_markdown_view" => crate::editor::markdown_edit::set_pref(s, crate::editor::markdown_edit::PreviewMode::from_key(value).unwrap_or_default()),
         "appearance.timeline_detail" => { s.detail = value.to_owned(); s.toggled.clear(); s.ui_version += 1; app::set_config(s, "ui.detail", json!(value)); }
         "appearance.animations" => app::set_config(s, "ui.reduced_motion", json!(value == "off")),
+        "lsp.enabled" => crate::lsp_settings::set_enabled(s, value == "on"),
         "workers.antigravity" => app::set_config(s, "workers.antigravity", json!(value == "ACP")),
         "browser.open_links" => app::set_config(s, "links.open_in", json!(if value == "System browser" { "system" } else { "nexus" })),
         "agents.default_root" | "agents.default_effort" => {
@@ -1271,6 +1274,7 @@ fn wired(id: &str) -> bool {
         | "appearance.turn_rail" | "appearance.scrollbar" | "appearance.anchor_prompt" | "appearance.timeline_detail" | "appearance.time_format"
         | "editor.auto_save" | "editor.trim_trailing_whitespace" | "editor.final_newline" | "editor.indent_guides" | "editor.default_markdown_view" | "editor.auto_reveal" | "editor.blame"
         | "tools.default_permission" | "tools.defaults" | "tools.ripgrep_status" | "tools.ripgrep_copy"
+        | "lsp.enabled" | "tools.lsp_servers"
         | "workers.antigravity" | "browser.always_allow_user" | "browser.show_window" | "browser.engine" | "browser.open_links" | "mcp.full_definitions"
         | "mcp.max_listed_tools" | "context.usage_refresh_minutes" | "context.handoff_percent" | "agents.default_root"
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.duplex_url" | "manager.live_warm" | "manager.effort" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
@@ -1293,9 +1297,13 @@ fn switch_control(s: &State, id: &str, label: &str, default: Option<bool>, k: &K
     neutral.c.knob_on = t.canvas;
     if !s.resolved_dark.get() { neutral.c.layer_04 = t.border_strong; }
     neutral.metrics.switch_look = settings_kit(s.resolved_dark.get()).metrics.switch_look.clone();
-    Switch::new(on).flat().label(label).hide_label()
-        .on_toggle(move |s: &mut State| set(s, &rid, if on { "off" } else { "on" }))
-        .build(&neutral).key(format!("{id}-switch"))
+    let switch = Switch::new(on).flat().label(label).hide_label();
+    let switch = if id == "lsp.enabled" && crate::lsp_settings::switch_blocked(s) {
+        switch.state(rune_kit::State::Disabled)
+    } else {
+        switch.on_toggle(move |s: &mut State| set(s, &rid, if on { "off" } else { "on" }))
+    };
+    switch.build(&neutral).key(format!("{id}-switch"))
 }
 
 /// Two or three options as one segmented field: a bordered panel with a raised selected segment.
@@ -2357,6 +2365,7 @@ fn row_available(row: &Value) -> bool {
 fn row_visible(s: &State, row: &Value) -> bool {
     let id = row["id"].as_str().unwrap_or_default();
     row_available(row) && (id != "tools.ripgrep_copy" || ripgrep_missing(s))
+        && (id != "tools.lsp_servers" || crate::lsp_settings::rows_shown(s))
 }
 
 fn row_matches(q: &str, row: &Value) -> bool {
@@ -2452,6 +2461,10 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
             let id = r["id"].as_str().unwrap_or_default();
             let ok = wired(id);
             let note = r["note"].as_str().map(|n| format!("{} · {n}", sec["label"].as_str().unwrap_or_default()));
+            if id == "tools.lsp_servers" {
+                card = crate::lsp_settings::rows(s, card, &mut first, k, t);
+                continue;
+            }
             let mut right = control(s, r, k, t, Some(&mut *popups));
             if !ok { right = col().gap(3.0).opacity(0.6).child(right)
                 .child(text("Not editable in the Rune client yet.").font(META).color(t.faint)); }
@@ -2512,6 +2525,10 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                 }
                 let ok = wired(id);
                 let note = r["note"].as_str().map(str::to_owned);
+                if id == "tools.lsp_servers" {
+                    card = crate::lsp_settings::rows(s, card, &mut first, k, t);
+                    continue;
+                }
                 let right = control(s, r, k, t, Some(&mut *popups));
                 let right = if ok { right } else { col().gap(3.0).opacity(0.6).child(right)
                     .child(text("Not editable in the Rune client yet.").font(META).color(t.faint)) };

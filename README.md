@@ -141,6 +141,13 @@ Typing, attaching an image, or starting dictation switches it to Send. Sending d
 final transcript before delivering the message. Switching sessions, opening New session or closing the tab (on the phone,
 also leaving the conversation) stops recording; the transcript goes to the draft or question answer where dictation started, unsent.
 
+## Language servers
+
+On desktop and web, Settings › Tools has a **Language servers** switch and, while it is on, one row per
+language from Core: its switch, its state, **Copy install command** when it is not installed and **Stop**
+while it is running or indexing. The rows refresh every five seconds while the page shows. The phone has no
+language server rows.
+
 ## Wake word
 
 On native macOS, Settings › Voice and speech has an offline wake word (off by default): listen for
