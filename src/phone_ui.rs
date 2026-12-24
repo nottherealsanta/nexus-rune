@@ -955,9 +955,16 @@ fn approval_card(a: &Approval, _k: &Kit, t: &Tokens, w: f32) -> El {
     let mut card = col().key(format!("approval-{}", a.id)).w_full().gap(10.0).padding(14.0).radius(4.0).fill(t.raised)
         .border(1.0, t.border).border_sides([0.0, 0.0, 0.0, 3.0], t.accent)
         .child(row().gap(8.0).center_y().child(text("◆").font(BASE).color(t.accent)).child(text(title).font(wt(BODY, 500.0)).color(t.text).truncate()));
-    // The summary (Core's reason, or how many files a patch touches) stays apart from the arguments themselves.
-    let files = if a.tool == "patch" { phone::approval_literal(a).lines().count() } else { 0 };
-    if let Some(summary) = phone::approval_reason(a).or_else(|| (files > 1).then(|| format!("Changes {files} files"))) {
+    // The summary (Core's reason, or the files a patch touches) stays apart from the arguments themselves.
+    let files = if a.tool == "patch" { phone::approval_literal(a) } else { String::new() };
+    let count = files.lines().count();
+    let listed = (count > 1).then(|| {
+        let mut lines = vec![format!("Changes {count} files")];
+        lines.extend(files.lines().take(3).map(str::to_owned));
+        if count > 3 { lines.push(format!("+{} more", count - 3)); }
+        lines.join("\n")
+    });
+    if let Some(summary) = phone::approval_reason(a).or(listed) {
         card = card.child(text(summary).font(s_body()).color(t.text).wrap_anywhere().w_full().key("summary"));
     }
     let arguments = phone::approval_arguments(a);
