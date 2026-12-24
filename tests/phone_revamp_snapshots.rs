@@ -245,6 +245,8 @@ fn phone_polish_snapshots() {
     for theme in ["light", "dark"] {
         let ten = run_fixture(&format!("phone-sessions-ten-390-{theme}"), "390x844", theme, None, Some(all_projects), None, false, "3.0", "ten");
         assert!(has_key(&ten, "allow-btn"), "ten running: the waiting request is not on screen");
+        let end = r#"[{"t":1.0,"type":"tap","key":"project"},{"t":1.7,"type":"tap","key":"all"},{"t":2.3,"type":"scroll","x":195,"y":500,"dy":-2000,"dur":0.2}]"#;
+        run_fixture(&format!("phone-sessions-ten-end-390-{theme}"), "390x844", theme, None, Some(end), None, false, "3.5", "ten");
         let said = run_fixture(&format!("phone-manager-populated-390-{theme}"), "390x844", theme, None, Some(manager_said), None, false, "4.5", "captions");
         assert!(texts(&said).contains("What is waiting on me?"), "the message was not said");
         let mut cards = Vec::new();

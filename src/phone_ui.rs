@@ -201,7 +201,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
             .child(text(body).font(s_secondary()).color(t.muted).wrap()));
     }
     for g in &groups {
-        list = list.child(row().key(format!("h-{}", g.id)).w_full().px(12.0).pt(24.0).pb(4.0).gap(8.0).center_y()
+        list = list.child(row().key(format!("h-{}", g.id)).w_full().px(16.0).pt(24.0).pb(4.0).gap(8.0).center_y()
             .label(format!("{}, {}", g.title, g.items.len()))
             .child(text(g.title.to_uppercase()).font(s_section()).color(t.muted))
             .child(text(g.items.len().to_string()).font(wt(NOTE, 500.0)).color(t.muted)));
@@ -261,8 +261,9 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens, w: f32) -> El {
     let oid = id.to_owned();
     let state = if waiting { "needs your input" } else if m.failed.contains(id) { "failed" }
         else if busy { "running" } else if m.unread.contains(id) { "finished" } else { "idle" };
-    // Line two is the desktop row's detail line: state or branch, the time at the end, then the child count.
+    // The time and the child count share the title's line, at the trailing edge; line two is state and branch.
     let mut line2 = row().w_full().min_h(20.0).gap(4.0).center_y();
+    let has_detail = !state_line.is_empty() || ((waiting || busy) && branch.is_some());
     if !state_line.is_empty() {
         line2 = line2.child(text(state_line).font(s_note()).color(state_color).truncate().shrink().min_w(0.0));
     }
@@ -270,21 +271,23 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens, w: f32) -> El {
         line2 = line2.child(text("·").font(s_note()).color(t.muted))
             .child(text(branch.unwrap()).font(s_note()).color(t.muted).truncate().shrink().min_w(0.0));
     }
-    line2 = line2.child(el().grow(1.0))
-        .child(text(fmt::rel_time(ses.updated, s.now)).font(s_note()).color(t.muted));
+    let mut line1 = row().w_full().min_h(22.0).gap(4.0).center_y()
+        .child(text(title.clone()).font(s_label()).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+        .child(el().w(4.0))
+        .child(text(fmt::rel_time(ses.updated, s.now)).font(s_note()).color(t.muted).key("time"));
     if kids > 0 {
-        line2 = line2.child(text(format!("· {kids}")).font(s_note()).color(t.muted))
-            .child(glyph(&ic::SESSION, 12.0, t.muted)).key("subagents");
+        line1 = line1.child(row().gap(4.0).center_y().key("subagents")
+            .child(text(format!("· {kids}")).font(s_note()).color(t.muted))
+            .child(glyph(&ic::SESSION, 12.0, t.muted)));
     }
+    let mut words = col().grow(1.0).shrink().min_w(0.0).child(line1);
+    if has_detail { words = words.child(line2); }
     let header = row().key("open").w_full().min_h(TARGET).gap(8.0).center_y().role("button").label(format!("{title}, {state}"))
         .child(el().w(16.0).center().child(lead))
-        .child(col().grow(1.0).shrink().min_w(0.0)
-            .child(row().w_full().min_h(22.0).center_y()
-                .child(text(title.clone()).font(s_label()).color(t.text).truncate().grow(1.0).shrink().min_w(0.0)))
-            .child(line2))
+        .child(words)
         .on_press(move |s: &mut State| phone::open(s, oid.clone()))
         .on_secondary_press({ let mid = id.to_owned(); move |s: &mut State, _, _: &mut Tx| crate::row_menu::open_session(s, mid.clone(), (0.0, 0.0)) });
-    let mut r = col().key(id.to_owned()).w_full().px(12.0).py(4.0).child(header);
+    let mut r = col().key(id.to_owned()).w_full().px(16.0).py(4.0).child(header);
     if let Some(a) = ask {
         let open_id = id.to_owned();
         let a2 = a.clone();
@@ -296,7 +299,7 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens, w: f32) -> El {
         if !literal.is_empty() {
             let mono = sz(MONO, 14.0);
             // The row's padding, the indent under the title and the inset's own padding.
-            let cols = ((w - 68.0) / (mono.size * 0.62)).max(8.0) as usize;
+            let cols = ((w - 76.0) / (mono.size * 0.62)).max(8.0) as usize;
             let (shown, hidden) = phone::clip_lines(&literal, cols, 3);
             let mut inset = col().key("command").w_full().px(10.0).py(8.0).gap(4.0).radius(6.0).fill(t.panel)
                 .child(text(shown).font(mono).color(t.text).wrap_anywhere().w_full());
