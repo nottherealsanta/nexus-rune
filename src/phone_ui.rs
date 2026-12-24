@@ -187,11 +187,15 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
     let mut head = col().w_full().px(GUTTER).gap(4.0).child(large_title("Sessions", t)).child(search).child(row().w_full().child(chip));
     if s.phone.project_menu {
         let mut menu = style::card(t, dark).key("project-menu").py(4.0);
+        let mut listed = 0;
         let mut opt = |key: String, label: String, on: bool, all: bool, general: bool, pid: Option<String>| {
-            menu = std::mem::replace(&mut menu, col()).child(row().key(key).w_full().min_h(TARGET).px(14.0).gap(10.0).center_y().role("button").label(label.clone())
-                .child(text(if on { "✓" } else { " " }).font(s_body()).color(t.accent).w(16.0))
-                .child(text(label).font(s_body()).color(t.text).truncate().shrink().min_w(0.0))
-                .press_fill(style::inset(t, dark))
+            let mut card = std::mem::replace(&mut menu, col());
+            if listed > 0 { card = card.child(row().key(format!("divider-{key}")).w_full().pl(16.0).child(el().grow(1.0).h(1.0).fill(t.border))); }
+            listed += 1;
+            menu = card.child(row().key(key).w_full().min_h(52.0).px(16.0).gap(10.0).center_y().role("button").label(label.clone())
+                .child(text(label).font(s_body()).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+                .child(text(if on { "✓" } else { " " }).font(s_label()).color(t.text).w(16.0))
+                .press_fill(style::pressed(t, style::raised(t, dark)))
                 .on_press(move |s: &mut State| {
                     s.general = general;
                     if !general { s.phone.all_projects = all; }
@@ -199,7 +203,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
                     s.phone.project_menu = false;
                 }));
         };
-        opt("general".into(), "◆ General".into(), s.general, false, true, None);
+        opt("general".into(), "General".into(), s.general, false, true, None);
         opt("all".into(), "All projects".into(), !s.general && s.phone.all_projects, true, false, None);
         for p in m.ordered_projects() {
             opt(p.id.clone(), p.name.clone(), !s.general && !s.phone.all_projects && s.project.as_deref() == Some(p.id.as_str()), false, false, Some(p.id.clone()));
@@ -649,6 +653,8 @@ fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
 
 fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     let m = &s.model;
+    // A user's turn brings its own top margin, so the first one sits the same distance under the header.
+    let mut first_user = false;
     let body = match m.view.as_ref() {
         None => empty_state(s, t),
         Some(v) if !v.loaded => col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)),
@@ -663,6 +669,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
             let mut after_work = false;
             let base = (m.version, s.ui_version, dark, w as u32, waiting, s.markdown_images.version);
             for r in rows.iter().filter(|r| phone::keeps(r)) {
+                if !any { first_user = matches!(r, Row::User { .. }); }
                 any = true;
                 // The answer starts further from the work rows than they sit from each other.
                 if after_work && matches!(r, Row::Text { .. }) {
@@ -733,7 +740,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
                 .key(format!("phone-timeline-content:{identity}"))
                 .w_full()
                 .px(16.0)
-                .pt(12.0)
+                .pt(if first_user { 0.0 } else { 16.0 })
                 .pb(16.0)
                 .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
                     if let Some(id) = &session {
@@ -970,7 +977,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     // there, so opening, filtering or closing one never moves the conversation (see `completion_overlay`).
     let mut anchor = col().key("composer-anchor").w_full().h(0.0);
     if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "picker", 8.0, reduced)); }
-    if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "slash", 8.0, reduced)); }
+    if let Some(p) = crate::compose::slash_view(s, t).map(|p| style::lift(p.radius(CARD), t, dark)) { anchor = anchor.child(crate::ui::completion_overlay(p, "slash", 8.0, reduced)); }
     let mut card = composer(s, id.as_deref(), t, dark, w).key("composer-card").paint_order(1);
     if joined { card = card.corners([0.0, 0.0, DOCK, DOCK]); }
     // The anchor sits directly on the composer's top edge (no gap between the two).
@@ -1052,10 +1059,9 @@ fn approval_card(a: &Approval, _k: &Kit, t: &Tokens, w: f32, dark: bool) -> El {
                     crate::phone_device::outcome(crate::phone_device::Outcome::Success);
                     app::reply_approval(s, &a2, "allow", Some("session"));
                 }))
-            .child(text("Allow for session covers this session only.").font(s_note()).color(t.muted).wrap().key("note")));
+            .child(text("Matching calls in this session only").font(s_note()).color(t.muted).wrap().key("note")));
     }
-    card.child(text("Or tell it what to do instead in the message box, then Deny.").font(s_note()).color(t.muted).wrap()
-        .align(rune::Align::Center).key("instead"))
+    card
 }
 
 fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> El {
@@ -1120,9 +1126,10 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     let chip_w = |label: &str| text_width_guess(label, 14.0) * 0.94 + if tight { 17.0 } else { 30.0 };
     // The identity dot beside the agent.
     let dot = 11.0;
-    let send_w = if question_action { text_width_guess(crate::ask::composer_action(s), 15.0) + 24.0 } else { TARGET };
-    // The dock's and the card's padding and the gaps between the controls.
-    let room = (w - send_w - 62.0).max(0.0);
+    let send_w = if question_action { (text_width_guess(crate::ask::composer_action(s), 14.0) + 20.0).max(TARGET) } else { TARGET };
+    // The dock's and the card's padding and the gaps between the controls. The labels are chosen as if Send
+    // held its place, so a wider Answer button never moves them; only the model gives up width to it.
+    let room = (w - TARGET - 62.0).max(0.0);
     // The model name is read whole where it can be: the two labels give up their full forms first.
     let need_model = (chip_w(&model_name) + 17.0).min(150.0);
     // The desktop's context meter, where it fits beside a whole model name.
@@ -1130,13 +1137,14 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
         crate::composer_usage::meter_label(used, window, s.context_exact.get(id).copied().unwrap_or(true))));
     let usage_w = usage.as_ref().map_or(0.0, |label| text_width_guess(label, 12.0) + 4.0);
     let chips = |agent: &str, effort: &str| dot + chip_w(agent) + chip_w(effort);
-    let forms = [(full_agent.as_str(), full_effort.as_str()), (full_agent.as_str(), short_effort.as_str()), (short_agent.as_str(), short_effort.as_str())];
+    // Effort is always abbreviated, so it never changes with the meter.
+    let forms = [(full_agent.as_str(), short_effort.as_str()), (short_agent.as_str(), short_effort.as_str())];
     let fits = |extra: f32| forms.iter().copied().find(|(a, e)| chips(a, e) + need_model + extra <= room);
     let with_meter = usage.is_some().then(|| fits(usage_w)).flatten();
     let meter_fits = with_meter.is_some();
-    let (agent_name, effort_name) = with_meter.or_else(|| fits(0.0)).unwrap_or(forms[2]);
+    let (agent_name, effort_name) = with_meter.or_else(|| fits(0.0)).unwrap_or(forms[1]);
     let (agent_name, effort_name) = (agent_name.to_owned(), effort_name.to_owned());
-    let model_max = (room - chips(&agent_name, &effort_name)).max(80.0);
+    let model_max = (room - (send_w - TARGET) - chips(&agent_name, &effort_name)).max(60.0);
     let small = sz(BODY, 14.0);
     let agent_body = row().shrink().min_w(0.0).gap(5.0).center_y()
         .child(el().size(6.0, 6.0).radius(3.0).fill(agent_color(t, &agent)))
@@ -1151,7 +1159,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     let effort_pill = pick(crate::pickers::Kind::Effort, &format!("Reasoning effort: {full_effort}"),
         text(effort_name.clone()).font(small).color(t.secondary).truncate().shrink().min_w(0.0)).key("effort");
 
-    let meter = usage.filter(|_| meter_fits).map(|label| row().key("composer-meter").h(TARGET).px(2.0).center_y().role("button").label(label.clone())
+    let meter = usage.filter(|_| meter_fits && (send_w <= TARGET || room - (send_w - TARGET) - chips(&agent_name, &effort_name) >= need_model + usage_w)).map(|label| row().key("composer-meter").h(TARGET).px(2.0).center_y().role("button").label(label.clone())
         .child(text(label).font(sz(NOTE, 12.0)).color(t.muted).key("usage")));
 
     // Send and Stop are the same square in the same place: strong when it acts, clearly flat when it cannot.
@@ -1159,13 +1167,13 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     let send = if question_action {
         let label = crate::ask::composer_action(s);
         let can = crate::compose::can_send(s);
-        el().key("send").min_h(TARGET).px(12.0).radius(INSET).center().role("button").label(label)
-            .child(text(label).font(s_body()).color(if can { t.canvas } else { t.muted }))
-            .disabled(!can).fill(if can { t.text } else { style::inset(t, dark) }).press_scale(0.98)
+        el().key("send").min_h(TARGET).min_w(TARGET).center().role("button").label(label).disabled(!can).press_scale(0.98)
+            .child(el().h(34.0).px(10.0).radius(INSET).center().fill(if can { t.text } else { style::inset(t, dark) })
+                .child(text(label).font(sz(LABEL, 14.0)).color(if can { t.canvas } else { t.muted })))
             .on_press(app::send_prompt)
     } else if busy && !crate::compose::has_send_content(s) {
         el().key("stop").size(TARGET, TARGET).center().role("button").label("Interrupt").press_scale(0.98)
-            .child(square(t.text, el().size(11.0, 11.0).radius(2.0).fill(t.canvas)))
+            .child(square(style::inset(t, dark), el().size(12.0, 12.0).radius(2.0).fill(t.text)))
             .on_press(|s: &mut State| app::interrupt(s))
     } else {
         let can = crate::compose::has_send_content(s) && !s.sending && s.send_after_dictation.is_none();
