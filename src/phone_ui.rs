@@ -983,7 +983,8 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             .child(text("Error").font(wt(NOTE, 500.0)).color(t.error))
             .child(text(d.clone()).font(s_secondary()).color(t.secondary).wrap().shrink().min_w(0.0).selectable(true)),
         Row::Older { loading, .. } => row().w_full().pb(8.0).justify_center()
-            .child(if *loading { text("Loading older messages…").font(s_note()).color(t.muted) } else {
+            // Loading keeps the button's height, so the request starting moves nothing.
+            .child(if *loading { el().h(TARGET).center().child(text("Loading older messages…").font(s_note()).color(t.muted)) } else {
                 el().key("load-older").h(TARGET).px(16.0).center().radius(8.0).border(1.0, t.border).role("button").label("Load older messages")
                     .child(text("Load older messages").font(s_secondary()).color(t.secondary))
                     .on_press(|s: &mut State| app::load_older(s))
@@ -1536,6 +1537,10 @@ mod phone_popup_overlay_tests {
 }
 
 #[cfg(test)]
+#[path = "phone_checks.rs"]
+mod phone_checks;
+
+#[cfg(test)]
 mod phone_motion_tests {
     use super::*;
     use rune::TouchPhase;
@@ -1697,25 +1702,10 @@ mod phone_approval_scroll_tests {
     use super::*;
     use rune::TouchPhase;
     use serde_json::{Value, json};
-    use std::io::{Read, Write};
+    use super::phone_checks::fake_core;
     use std::sync::{Arc, Mutex};
 
     type Seen = Arc<Mutex<Vec<String>>>;
-
-    /// Records the request lines sent to Core, so an activated approval button cannot go unnoticed.
-    fn fake_core() -> Seen {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        crate::net::set_core_override(&format!("http://{}", listener.local_addr().unwrap()), None);
-        let seen: Seen = Arc::default();
-        let log = seen.clone();
-        std::thread::spawn(move || for mut c in listener.incoming().flatten() {
-            let mut buf = [0u8; 4096];
-            let n = c.read(&mut buf).unwrap_or(0);
-            log.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_owned());
-            let _ = c.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
-        });
-        seen
-    }
 
     fn replies(seen: &Seen, id: &str) -> usize {
         std::thread::sleep(std::time::Duration::from_millis(300));
