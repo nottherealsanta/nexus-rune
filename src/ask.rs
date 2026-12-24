@@ -61,13 +61,12 @@ pub(crate) fn restore_normal_composer(s: &mut State) {
     }
 }
 
-/// Why `Enter` on a page of `item` is not ready to go on, if it is not.
 /// Before the selected session changes: if a question holds the composer, move its text into that
 /// question's answer and give the session its own draft and attachments back, so neither is stashed
 /// or collected under the other's owner. A dictation in flight still targets the live composer.
-pub(crate) fn release(s: &mut State) {
-    if crate::compose::dictation_pending(s) || crate::compose::dictation_listening(s) { return; }
-    let Some(qid) = s.asks.seen.take() else { return };
+pub(crate) fn release(s: &mut State) -> bool {
+    if crate::compose::dictation_pending(s) || crate::compose::dictation_listening(s) { return false; }
+    let Some(qid) = s.asks.seen.take() else { return false };
     // A reply in flight has already moved its answer out of the composer.
     if let Some(q) = question(s, &qid).filter(|_| !s.answering.contains(&qid)) {
         let at = page_of(s, &q);
@@ -82,8 +81,10 @@ pub(crate) fn release(s: &mut State) {
     s.draft.clear();
     s.asks.dictation_question = None;
     restore_normal_composer(s);
+    true
 }
 
+/// Why `Enter` on a page of `item` is not ready to go on, if it is not.
 pub fn problem(item: &QuestionItem, pick: &Pick) -> Option<&'static str> {
     let selected = pick.chosen.iter().filter(|i| **i < item.options.len()).count();
     let typed = !pick.input.text.trim().is_empty();
@@ -634,6 +635,49 @@ mod tests {
         crate::app::select_session(&mut s, "b".into());
         assert_eq!(s.draft.text, "b draft");
         assert_eq!(s.pastes.len(), 1);
+    }
+
+    /// A on screen with a draft, B waiting with a question; dictation starts in `from` and its
+    /// transcript arrives after switching to `to`.
+    fn dictate_across_a_switch(from: &str, to: &str) -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.conn = crate::model::Conn::Live;
+        s.model.apply_snapshot(&json!({"sessions":[{"id":"a"},{"id":"b"}]}));
+        s.model.questions.insert("q".into(), Question {
+            id: "q".into(), session_id: "b".into(), call_id: String::new(), items: vec![item("why", false, &[])],
+        });
+        let mut tx = Tx::default();
+        crate::app::select_session(&mut s, "a".into());
+        s.draft = TextEdit::new("a draft");
+        if from == "b" { crate::app::select_session(&mut s, "b".into()); }
+        sync(&mut s, &mut tx);
+        crate::compose::set_test_listening(&mut s, true);
+        let end = s.draft.text.len();
+        crate::compose::dictation_started(&mut s, end);
+        crate::app::select_session(&mut s, to.into());
+        sync(&mut s, &mut tx);
+        crate::compose::set_test_listening(&mut s, false);
+        crate::compose::apply_test_final(&mut s, "spoken", &mut tx);
+        sync(&mut s, &mut tx);
+        s
+    }
+
+    #[test]
+    #[ignore = "open: a dictation in flight follows the visible composer across a session switch"]
+    fn a_dictated_answer_stays_with_its_question() {
+        let s = dictate_across_a_switch("b", "a");
+        assert_eq!(s.draft.text, "a draft");
+        assert_eq!(s.asks.drafts["q"].picks[0].input.text, "spoken");
+    }
+
+    #[test]
+    #[ignore = "open: a dictation in flight follows the visible composer across a session switch"]
+    fn a_dictated_draft_stays_with_its_session() {
+        let mut s = dictate_across_a_switch("a", "b");
+        assert_eq!(s.draft.text, "");
+        crate::app::select_session(&mut s, "a".into());
+        assert_eq!(s.draft.text, "a draft spoken");
     }
 
     #[test]

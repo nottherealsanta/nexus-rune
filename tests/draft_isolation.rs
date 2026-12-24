@@ -14,19 +14,27 @@ use serde_json::{Value, json};
 
 const A: &str = "draftalpha";
 const B: &str = "answerbeta";
+const C: &str = "bdraftgamma";
 
 #[derive(Clone, Copy)]
 struct Fake {
     question: bool,
+    /// Ask B's question this long after the event stream opens, instead of having it from the start.
+    ask_after: Option<u64>,
     /// Resolve B's question this long after the event stream opens.
     resolve_after: Option<u64>,
+    start: &'static str,
 }
 
-const ASKING: Fake = Fake { question: true, resolve_after: None };
+const ASKING: Fake = Fake { question: true, ask_after: None, resolve_after: None, start: "s1" };
 
 fn session(id: &str, title: &str) -> Value {
     json!({"id":id,"project_id":"p1","title":title,"agent":"build","model":"copilot/gpt-6-luna",
         "status":"idle","revision":1,"created":1.0,"updated":2.0,"archived":false,"directory":"/tmp/nexus-rune-smoke"})
+}
+
+fn question() -> Value {
+    json!({"id":"q2","session_id":"s2","questions":[{"id":"why","question":"Why?","options":[]}]})
 }
 
 fn body(path: &str, fake: Fake) -> Option<String> {
@@ -40,7 +48,7 @@ fn body(path: &str, fake: Fake) -> Option<String> {
             "projects":[{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}],
             "sessions":[session("s1", "Session A"), session("s2", "Session B")],
             "running":[],"approvals":[],
-            "questions": if fake.question { json!([{"id":"q2","session_id":"s2","questions":[{"id":"why","question":"Why?","options":[]}]}]) } else { json!([]) }}),
+            "questions": if fake.question && fake.ask_after.is_none() { json!([question()]) } else { json!([]) }}),
         "/api/model" => json!({"models":[{"ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":1050000,"efforts":["low"]}]}),
         "/api/config" => json!({"values":{},"revision":"rev1"}),
         "/api/manager" => json!({"enabled":false}),
@@ -67,12 +75,18 @@ fn answer(mut stream: TcpStream, fake: Fake, log: Arc<Mutex<Vec<String>>>) {
     log.lock().unwrap().push(format!("{method} {path}"));
     if path.starts_with("/api/event") {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"s\"}\n\n");
-        if let Some(ms) = fake.resolve_after {
-            thread::sleep(Duration::from_millis(ms));
-            let event = json!({"id":2,"cursor":"log_drafts:2","seq":2,"time":3.0,"type":"question.replied","session_id":"s2","data":{"id":"q2"}});
-            let _ = write!(stream, "event: question.replied\ndata: {event}\n\n");
-        }
         let _ = stream.flush();
+        let events = [(fake.ask_after, "question.asked", question()), (fake.resolve_after, "question.replied", json!({"id":"q2"}))];
+        let mut now = 0;
+        for (seq, (at, kind, data)) in events.into_iter().enumerate() {
+            let Some(at) = at else { continue };
+            thread::sleep(Duration::from_millis(at - now));
+            now = at;
+            let seq = seq + 2;
+            let event = json!({"id":seq,"cursor":format!("log_drafts:{seq}"),"seq":seq,"time":3.0,"type":kind,"session_id":"s2","data":data});
+            let _ = write!(stream, "event: {kind}\ndata: {event}\n\n");
+            let _ = stream.flush();
+        }
         thread::sleep(Duration::from_secs(30));
         return;
     }
@@ -129,7 +143,7 @@ fn run(fake: Fake, size: &str, steps: &[Value], images: bool) -> Run {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexus-rune"));
     cmd.args(["--realtime", "--at", &at, "--size", size, "--tree"]).arg(dir.join("tree.json"))
         .arg("--script").arg(dir.join("script.json"))
-        .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1");
+        .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", fake.start);
     if images { cmd.env("NEXUS_RUNE_IMAGES_TEST", "1"); }
     let output = cmd.output().expect("run the Rune binary");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -148,7 +162,7 @@ fn check(fake: Fake, size: &str, steps: &[Value], stops: &[(usize, &[&str])]) {
     for (upto, expected) in stops {
         let r = run(fake, size, &steps[..*upto], false);
         let composer = r.composer();
-        for marker in [A, B] {
+        for marker in [A, B, C] {
             assert_eq!(composer.contains(marker), expected.contains(&marker),
                 "after step {upto}, {marker}: {composer}");
         }
@@ -210,6 +224,55 @@ fn an_attached_image_stays_with_its_draft() {
         let r = run(ASKING, "1200x800", &steps[..upto], true);
         assert_eq!(has_image(&r), expected, "after step {upto}: {}", r.composer());
     }
+}
+
+fn command(title: &str) -> [Value; 3] {
+    [json!({"type":"key","name":"p","cmd":true,"shift":true}), text(title), json!({"type":"key","name":"Enter"})]
+}
+
+/// B gets its own draft, then its question arrives and gets a partial answer.
+fn drafted_then_asked() -> Vec<Value> {
+    vec![tap("composer"), text(C), wait(), wait(), wait(), tap("composer"), text(B)]
+}
+
+/// Leave B with `away`, return to it, then let the question resolve.
+fn leave_and_return(size: &str, mut steps: Vec<Value>, away: &[Value], ask: u64, resolve: u64) {
+    let fake = Fake { ask_after: Some(ask), resolve_after: Some(resolve), start: "s2", ..ASKING };
+    let asked = steps.len();
+    steps.extend_from_slice(away);
+    let left = steps.len();
+    // The phone has no sidebar: its way back goes through the session list.
+    if size.starts_with("390") { steps.push(tap("back")); }
+    steps.push(tap("s2"));
+    let back = steps.len();
+    while (1900 + 600 * steps.len() as u64) < resolve + 1000 { steps.push(wait()); }
+    check(fake, size, &steps, &[(asked, &[B]), (left, &[]), (back, &[B]), (steps.len(), &[C])]);
+    assert!(run(fake, size, &steps[..left], false).element("question-q2").is_none());
+    assert!(run(fake, size, &steps[..back], false).element("question-q2").is_some());
+}
+
+#[test]
+fn a_new_session_takes_neither_the_answer_nor_the_parked_draft() {
+    leave_and_return("1200x800", drafted_then_asked(), &command("New session"), 3000, 14000);
+}
+
+#[test]
+fn an_existing_new_session_tab_takes_neither() {
+    let mut steps = command("New session").to_vec();
+    steps.push(tap("s2"));
+    steps.extend(drafted_then_asked());
+    leave_and_return("1200x800", steps.clone(), &command("New session"), 5500, 16000);
+    leave_and_return("1200x800", steps, &command("Close tab"), 5500, 16000);
+}
+
+#[test]
+fn closing_the_only_tab_leaves_both_with_their_owners() {
+    leave_and_return("1200x800", drafted_then_asked(), &command("Close tab"), 3000, 14000);
+}
+
+#[test]
+fn a_phone_new_session_takes_neither() {
+    leave_and_return("390x844", drafted_then_asked(), &[tap("back"), tap("phone-new")], 3000, 14000);
 }
 
 #[test]

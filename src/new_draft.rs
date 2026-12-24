@@ -84,6 +84,15 @@ pub fn sync(s: &mut State) {
 
 /// The new-session view of the current scope takes the composer (`load` puts its stored text and picks in it).
 pub fn enter(s: &mut State, load: bool, force: bool) {
+    // Every way into the new-session view comes through here, so no caller can save a question's answer as a draft.
+    if crate::ask::release(s) && s.is_phone() {
+        // The phone's composer otherwise follows into the new session.
+        if let Some(old) = s.model.selected().map(str::to_owned) {
+            stash_attach(s, old.clone());
+            let draft = std::mem::take(&mut s.draft);
+            s.drafts.insert(old, draft);
+        }
+    }
     if s.is_phone() { return; }
     let scope = crate::layout_store::scope(s);
     if !force && s.model.selected().is_none() && s.new_draft_scope.as_ref() == Some(&scope) { return; }

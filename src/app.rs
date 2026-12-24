@@ -1434,7 +1434,7 @@ pub fn select_session(s: &mut State, id: String) {
     crate::quote_selection::clear(s);
     s.composer_focus_pending = true;
     leave_timeline(s);
-    crate::ask::release(s);
+    let _ = crate::ask::release(s);
     crate::new_draft::leave(s);
     if let Some(old) = s.model.selected().map(str::to_owned) {
         crate::new_draft::stash_attach(s, old.clone());
