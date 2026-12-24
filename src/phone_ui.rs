@@ -504,13 +504,9 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
         else if m.call.is_some() { t.secondary }
         else { t.muted };
     let under = enabled && !m.lines.is_empty() && s.phone.under.manager;
-    let mut title = row().key("title").w_full().pt(top + 6.0).pl(GUTTER).pr(12.0).pb(8.0).min_h(56.0 + top).gap(12.0).center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
-        .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
-            .child(text("Manager").font(scaled(LARGE)).color(t.text).truncate())
-            .child(row().key("manager-state").gap(6.0).center_y()
-                .child(el().size(6.0, 6.0).radius(3.0).fill(state_color))
-                .child(text(state_line).font(s_note()).color(state_color).key("manager-status-line"))));
+    // A fixed-height row, so the wave and End overhang it rather than move the title.
+    let mut title = row().key("large-title").w_full().h(scaled(LARGE).line_height).gap(12.0).center_y()
+        .child(row().grow(1.0).shrink().min_w(0.0).child(text("Manager").font(scaled(LARGE)).color(t.text).truncate()));
 
     // The desktop header's dot matrix as the phone Manager page's central visual, at a touch size.
     let field = |width: f32, dot: f32, gap: f32| {
@@ -632,7 +628,14 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
             })
             .child(log)
     };
-    let mut page = col().key("manager").w_full().h_full().child(title);
+    // The bar the other roots leave empty, so all three large titles sit on one line.
+    let head = col().key("title").w_full().pt(top + TARGET).pl(GUTTER).pr(12.0).pb(8.0).gap(2.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
+        .child(title)
+        .child(row().key("manager-state").gap(6.0).center_y()
+            .child(el().size(6.0, 6.0).radius(3.0).fill(state_color))
+            .child(text(state_line).font(s_note()).color(state_color).key("manager-status-line")));
+    let mut page = col().key("manager").w_full().h_full().child(head);
     if enabled && !quiet && !idle_intro && !compact { page = page.child(hero(22.0, 4.0)); }
     page.child(scroll_body).child(input)
 }
