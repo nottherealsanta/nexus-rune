@@ -136,8 +136,8 @@ The left sidebar groups sessions under **Today**, **Yesterday** and **Earlier** 
 
 While a session is working, the composer shows Interrupt only when it has no message or active dictation.
 Typing, attaching an image, or starting dictation switches it to Send. Sending during dictation waits for the
-final transcript before delivering the message. Switching sessions, opening New session or closing the tab stops
-recording; the transcript goes to the draft or question answer where dictation started, unsent.
+final transcript before delivering the message. Switching sessions, opening New session or closing the tab (on the phone,
+also leaving the conversation) stops recording; the transcript goes to the draft or question answer where dictation started, unsent.
 
 ## Wake word
 
