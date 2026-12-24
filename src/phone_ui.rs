@@ -340,12 +340,13 @@ fn settings_page(s: &State, t: &Tokens, top: f32) -> El {
     for (i, id) in ids.iter().enumerate() {
         let sid = id.clone();
         let label = crate::settings::section_label(id);
-        let mut r = row().key(id.clone()).w_full().min_h(52.0).px(16.0).gap(10.0).center_y().role("button").label(label.clone()).hover_fill(t.hover)
+        let r = row().key(id.clone()).w_full().min_h(52.0).px(16.0).gap(10.0).center_y().role("button").label(label.clone()).hover_fill(t.hover)
             .child(text(label).font(s_body()).color(t.text).grow(1.0))
             .child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted))
             .on_press(move |s: &mut State| s.phone.settings_page = Some(sid.clone()));
-        if i + 1 < ids.len() { r = r.border_sides([0.0, 0.0, 1.0, 0.0], t.border); }
         card = card.child(r);
+        // The divider starts at the label's edge.
+        if i + 1 < ids.len() { card = card.child(row().key(format!("divider-{id}")).w_full().pl(16.0).child(el().grow(1.0).h(1.0).fill(t.border))); }
     }
     let core = crate::net::current_core_url().unwrap_or_else(|| "No address configured".into());
     let core_name = crate::phone_connect::host_label(&core);
@@ -355,8 +356,9 @@ fn settings_page(s: &State, t: &Tokens, top: f32) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
         .child(col().grow(1.0).shrink().min_w(0.0)
             .child(text("Core connection").font(s_body()).color(t.text))
-            .child(text(format!("{core_name} · {transport}")).font(s_note()).color(t.muted).truncate()))
-        .child(text("Change").font(s_secondary()).color(t.info))
+            .child(text(format!("{transport} · {core_name}")).font(s_note()).color(t.muted).truncate()))
+        // The right padding puts the word's edge on the chevrons' drawn edge, inside their 16 pt box.
+        .child(el().pr(5.0).child(text("Change").font(s_secondary()).color(t.info)))
         .on_press(|s: &mut State| crate::phone_connect::open(s, true));
     let connected = col().w_full().radius(12.0).clip_rounded(12.0).fill(t.panel).child(connection);
     col().w_full().h_full().child(title_row("Settings", top, t, None))
