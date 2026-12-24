@@ -2440,12 +2440,13 @@ fn ask_child_is_visible_in_parent_and_child_on_desktop_and_phone() {
         assert!(r.keyed("question-q1"), "{name}: {:?}", r.texts());
         assert!(r.texts().contains(&"Which features?"));
         assert!(r.texts().contains(&"Alpha"));
-        assert!(r.texts().iter().any(|t| t.contains("question 1 of 2")), "{name}: one question per page: {:?}", r.texts());
+        assert!(r.texts().iter().any(|t| t.contains(if name == "ask-phone" { "Question 1 of 2" } else { "question 1 of 2" })), "{name}: one question per page: {:?}", r.texts());
         assert!(!r.texts().contains(&"Why?"), "{name}: the second question waits for its page");
         assert!(r.keyed("composer-card"), "{name}: question composer is present");
         assert!(!r.keyed("question-composer-hint"), "{name}: no separate hint strip");
         assert!(!r.keyed("answer-q1-features"), "{name}: one answer input, the composer");
-        assert_eq!(r.texts().contains(&"in child: Child session"), session == "s1", "{name}: {:?}", r.texts());
+        let child = if name == "ask-phone" { "In child: Child session" } else { "in child: Child session" };
+        assert_eq!(r.texts().contains(&child), session == "s1", "{name}: {:?}", r.texts());
     }
 }
 
@@ -3159,8 +3160,8 @@ fn a_phone_conversation_hides_the_tab_bar_and_shows_only_the_cut_down_timeline()
     assert!(t.iter().any(|x| x.contains("1 read") && x.contains("1 command")), "{t:?}");
     assert!(t.contains(&"Scout child") || t.contains(&"Scan the repo"), "{t:?}");
     assert!(!t.iter().any(|x| x.contains("thinking about it") || x.contains("tools ·")), "context leaked: {t:?}");
-    // At 390 the full agent/effort names fit; the provider name is left to the mark.
-    assert!(t.contains(&"Build") && t.contains(&"medium") && t.contains(&"GPT-6 Luna"), "{t:?}");
+    // At 390 the full agent name fits, the effort is abbreviated, and the provider name is left to the mark.
+    assert!(t.contains(&"Build") && t.contains(&"med") && t.contains(&"GPT-6 Luna"), "{t:?}");
     assert!(!t.contains(&"copilot"), "the phone composer drops the provider name: {t:?}");
 }
 
