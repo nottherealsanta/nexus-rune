@@ -336,6 +336,7 @@ pub fn connection_banner_shown(s: &State) -> bool { banners(s).first().is_some_a
 pub fn banner_view(s: &State, t: &Tokens) -> Option<El> {
     let list = banners(s);
     let b = list.first()?;
+    if b.key == "other-waits" { return Some(waits_line(b, list.len() - 1, t)); }
     let word = b.level.word();
     let mut right = row().gap(8.0).center_y();
     if list.len() > 1 { right = right.child(text(format!("+{}", list.len() - 1)).font(META).color(t.muted)); }
@@ -364,6 +365,20 @@ pub fn banner_view(s: &State, t: &Tokens) -> Option<El> {
     Some(row().key("banner").w_full().fill(t.card).border_sides([0.0, 0.0, 1.0, 0.0], t.border).role("alert")
         .label(format!("{word}: {}{}", b.text, if b.sub.is_empty() { String::new() } else { format!(". {}", b.sub) }))
         .child(body.child(right)))
+}
+
+/// Waiting elsewhere is one quiet line on the conversation column, its action beside the words.
+fn waits_line(b: &Banner, more: usize, t: &Tokens) -> El {
+    let mut line = row().w_full().max_w(crate::ui::COLUMN).pl(16.0).gap(8.0).center_y()
+        .child(text("◆").font(BASE).color(t.accent))
+        .child(text(b.text.clone()).font(BASE).color(t.secondary).key("banner-text").truncate().shrink().min_w(0.0));
+    for &(_, cmd, key) in &b.actions {
+        line = line.child(el().key(key).h(24.0).px(8.0).ml(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Go")
+            .child(text("Go →").font(BASE_MED).color(t.text))
+            .on_press(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx)));
+    }
+    if more > 0 { line = line.child(text(format!("+{more}")).font(META).color(t.muted)); }
+    row().key("banner").w_full().h(36.0).px(32.0).pt(12.0).center().role("alert").label(b.text.clone()).child(line)
 }
 
 // ----------------------------------------------------------------------------------------- toasts

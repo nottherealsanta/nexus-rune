@@ -48,6 +48,7 @@ fn sticky_opacity(key: &str) -> rune::Live<f32> {
 }
 const RAIL_W: f32 = 40.0;
 const STRIP_H: f32 = 32.0;
+const USAGE_SLOT_W: f32 = 80.0;
 pub const DEFAULT_LEFT_W: f32 = 272.0;
 pub const DEFAULT_RIGHT_W: f32 = 300.0;
 pub const LEFT_MIN_W: f32 = 200.0;
@@ -636,7 +637,7 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
     }
     right = right.child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, s.right_open, t).key("right")
         .on_press(|s: &mut State| app::set_details_open(s, !s.right_open)));
-    let mut bar = row().w_full().h(TOP_H).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border).window_drag()
+    let mut bar = row().w_full().h(TOP_H).center_y().fill(t.sidebar).window_drag()
         .pl(if inset > 0.0 { inset + 8.0 } else { 0.0 })
         .child(left.key("left"))
         .child(el().grow(1.0).key("gap"))
@@ -1472,9 +1473,9 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     let Some(g) = s.layout.group(gid) else { return row(); };
     let focused = s.layout.is_focused(gid);
     let scope = format!("tab-strip-{gid}");
-    let mut list = row().gap(0.0).center_y().h(STRIP_H).w_fit().justify_start();
+    let mut list = row().gap(0.0).items_start().h(STRIP_H + 1.0).w_fit().justify_start();
     let marker = |gid: u32, at: usize, t: &Tokens| {
-        if s.strip_hint == Some((gid, at)) { el().key("drop-marker").w(2.0).h(24.0).radius(1.0).fill(t.accent) } else { el().w(0.0).h(0.0) }
+        if s.strip_hint == Some((gid, at)) { el().key("drop-marker").mt(4.0).w(2.0).h(24.0).radius(1.0).fill(t.accent) } else { el().w(0.0).h(0.0) }
     };
     if g.tabs.is_empty() || (focused && m.selected().is_none() && g.active.is_none()) {
         list = list.child(row().key("new-tab").w(220.0).h(STRIP_H).px(10.0).center_y().fill(t.canvas)
@@ -1483,7 +1484,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     for (ti, tab) in g.tabs.iter().enumerate() {
         list = list.child(marker(gid, ti, t));
         if ti > 0 {
-            list = list.child(el().w(1.0).h(18.0).fill(t.border));
+            list = list.child(el().mt(7.0).w(1.0).h(18.0).fill(t.border));
         }
         let active = g.active == Some(ti);
         let (title, status) = match tab {
@@ -1520,7 +1521,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         let split_focus = active && focused && s.layout.groups.len() > 1;
         let reveal_key = key.clone();
         let reveal_scope = scope.clone();
-        let tab_el = row().key(key).w_fit().min_w(160.0).max_w(280.0).h(STRIP_H).center_y().focusable(true)
+        let tab_el = row().key(key).w_fit().min_w(160.0).max_w(280.0).h(if active { STRIP_H + 1.0 } else { STRIP_H }).center_y().focusable(true)
             .instant_changes()
             .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
                 if inside {
@@ -1581,7 +1582,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         list = list.child(tab_el);
     }
     list = list.child(marker(gid, g.tabs.len(), t));
-    let viewport = row().key(scope.clone()).grow(1.0).shrink().min_w(0.0).h(STRIP_H).scroll_x()
+    let viewport = row().key(scope.clone()).grow(1.0).shrink().min_w(0.0).h(STRIP_H + 1.0).scroll_x()
         .scroll_edge_fade(16.0).child(list);
     let mut tabs = row().gap(0.0).center_y().grow(1.0).shrink().min_w(0.0).child(viewport);
     tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("New session")
@@ -1617,7 +1618,10 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         .on_close(move |s: &mut State| { if s.group_menu == Some(gid) { s.group_menu = None; } })
         .child(group_menu_body(s, t))
         .build(k, layer);
-    row().w_full().h(STRIP_H + 1.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+    // The rule is drawn under the tabs, not as the strip's border, so the taller active tab covers it
+    // and joins the canvas.
+    row().w_full().h(STRIP_H + 1.0).center_y().fill(t.sidebar)
+        .child(el().key("strip-rule").pin(Some(0.0), None, Some(0.0), Some(0.0)).h(1.0).fill(t.border))
         .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, _: &mut Tx| {
             if h.phase() == rune::PayloadHoverPhase::Leave && s.strip_hint.is_some_and(|(g, _)| g == end_gid) { s.strip_hint = None; }
         })
@@ -1716,6 +1720,14 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                         // The anchored row also determines the spacer; other rows need only live rail updates.
                         if !first { tx.live_only(); }
                     });
+                }
+                // 16 px separate the answer from the request or the work above it; work rows sit 8 px apart.
+                if matches!(r, Row::Text { .. }) && i > 0 && matches!(rows[i - 1], Row::User { .. } | Row::Activity { .. } | Row::Child { .. } | Row::Thought(_)) {
+                    let gap = el().key(format!("answer-gap:{}", r.key())).w_full().h(8.0);
+                    match section {
+                        Some(ref mut current) => *current = std::mem::replace(current, col()).child(gap),
+                        None => c = c.child(gap),
+                    }
                 }
                 if let Some(ref mut current) = section {
                     *current = std::mem::replace(current, col()).child(element);
@@ -1854,7 +1866,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             m.view_y = y;
             m.view_h = h;
         })
-        .child(col().key(format!("timeline-content:{content_identity}")).w_full().items_center().px(32.0).pt(16.0).pb(24.0)
+        .child(col().key(format!("timeline-content:{content_identity}")).w_full().items_center().px(32.0).pt(12.0).pb(24.0)
             .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
                 let now = fmt::now();
                 let scope = content_key.clone();
@@ -2132,7 +2144,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                     crate::timeline_menu::open(s, menu_items.clone(), (p.x, p.y));
                 })
-                .child(row().key(format!("user-band:{key}")).w_full().fill(t.panel)
+                .child(row().key(format!("user-band:{key}")).w_full().fill(t.sidebar.mix(t.panel, 0.5))
                     .child(el().w(2.0).self_stretch().fill(t.secondary))
                     .child(row_reverse().grow(1.0).min_w(0.0).flex_wrap().pl(14.0).pr(16.0).py(10.0).gap(12.0).items_start()
                         .child(row().shrink().center_y().child(text(meta.clone()).font(META).color(t.muted).group_opacity(1.0, 0.0).key(format!("user-meta:{key}"))))
@@ -2210,7 +2222,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
         Row::Text { key, text: body, live } => {
             let focus = crate::timeline_menu::Focus::assistant((*body).to_owned());
             let menu = vec![crate::timeline_menu::Item::new("Copy message", crate::timeline_menu::Action::Copy((*body).to_owned()))];
-            col().w_full().px(16.0).py(6.0)
+            col().w_full().px(16.0).py(4.0)
                 .focusable(true)
                 .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| if on { s.row_focus = Some(focus.clone()); })
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
@@ -2233,7 +2245,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                 rows::ChildState::Idle => text("·").font(BASE).color(t.muted),
             };
             let agent_text_color = if *stale { t.muted } else { agent_color(t, agent) };
-            let title_color = if *stale { t.muted } else { t.secondary };
+            let title_color = if *stale { t.muted } else { t.text };
             let mut line1 = row().w_full().gap(6.0).center_y()
                 .child(el().w(14.0).center().child(mark))
                 .child(text(rows::capitalise(agent)).font(BASE_MED).color(agent_text_color))
@@ -2244,7 +2256,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                         .child(text("Background").font(MONO).color(t.secondary))
                 );
             }
-            let mut inner = col().w_full().gap(2.0).child(line1);
+            let mut inner = col().w_full().gap(4.0).child(line1);
             if !meta.is_empty() {
                 let mut meta_line = row().gap(4.0).center_y();
                 if let Some(provider) = provider {
@@ -2261,7 +2273,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                 card = card.key(format!("{key}:open")).role("button").label(format!("{} {}", rows::capitalise(agent), title))
                     .on_press(move |s: &mut State| { crate::layout::focus_group(s, group); app::open_session(s, id.clone()); });
             }
-            col().w_full().px(16.0).py(4.0).child(card)
+            col().w_full().px(16.0).child(card)
         }
         Row::Handoff { key, from, summary, time, origin, omitted } => {
             let open_key = format!("handoff:{key}");
@@ -2376,7 +2388,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
             let hover_key = footer_key.clone();
             let press_key = footer_key.clone();
             let press_details = details.clone();
-            col().w_full().child(row().key(anchor_key).w_full().px(16.0).pt(4.0).pb(8.0).gap(8.0).center_y().hover_group()
+            col().w_full().child(row().key(anchor_key).w_full().px(16.0).pb(8.0).gap(8.0).center_y().hover_group()
                 .child(button("Copy", "turn-copy", format!("turn-reply:{footer_key}"), copy.clone(), enabled))
                 .child(button("Copy all", "turn-copy-all", format!("turn-all:{footer_key}"), copy_all.clone(), !copy_all.is_empty()))
                 .child(el().grow(1.0))
@@ -2448,6 +2460,7 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
     let tt = *t;
     let pictures = pictures.clone();
     let code_index = std::cell::Cell::new(0usize);
+    let phone = s.is_phone();
     let feedback = s.copy_feedback.clone();
     let scope = scope.to_owned();
     let link_help = crate::markdown_links::link_help_resolver(s);
@@ -2475,9 +2488,12 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
             let card = card.focusable(true).on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| {
                 if on { s.row_focus = Some(crate::timeline_menu::Focus::code(focus_source.clone())); }
             });
-            col().w_full().my(4.0).gap(2.0)
-                .child(row().w_full().h(24.0).gap(6.0).center_y()
-                    .child(text(language).font(META).color(tt.muted).grow(1.0).truncate().shrink().min_w(0.0))
+            // One surface on desktop: the header sits inside the block it names.
+            let (head_h, head_px, surface) = if phone { (24.0, 0.0, rune::Color::TRANSPARENT) } else { (28.0, 12.0, tt.panel) };
+            let card = if phone { card } else { card.pt(6.0) };
+            col().w_full().my(4.0).gap(if phone { 2.0 } else { 0.0 }).radius(6.0).fill(surface)
+                .child(row().w_full().h(head_h).pl(head_px).pr(head_px / 2.0).gap(6.0).center_y()
+                    .child(text(language).font(META).color(if phone { tt.muted } else { tt.secondary }).grow(1.0).truncate().shrink().min_w(0.0))
                     .child(el().key(format!("code-copy:{copy_id}")).h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(tt.hover).focusable(true).press_on_return()
                         .role("button").label(if copied { "Copied" } else { "Copy code" })
                         .child(if copied { checkmark(tt.muted) } else { glyph(&ic::COPY, 12.0, tt.muted) })
@@ -2485,7 +2501,7 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
                         .on_press(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), source.clone()))))
                 .child(card)
         })
-        .code_frame_key((dark, live, s.copy_feedback_seq, s.copy_feedback.len()))
+        .code_frame_key((dark, live, s.copy_feedback_seq, s.copy_feedback.len(), phone))
         .build(k)
         .w_full()
 }
@@ -2555,7 +2571,7 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
     }
     let head = head.on_press(move |s: &mut State| s.toggle(&k2));
     let shape = s.groups.observe(key, open, items.len(), animate);
-    let mut c = col().w_full().px(16.0).py(6.0).instant_changes().child(head);
+    let mut c = col().w_full().px(16.0).py(4.0).instant_changes().child(head);
     if open || shape != crate::group_motion::Shape::Rest {
         // A running group keeps its last five members unless opened on purpose.
         let hidden = if running && !waiting && !s.toggled.contains(key) { items.len().saturating_sub(5) } else { 0 };
@@ -3300,18 +3316,18 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         None => s.draft_ctx.answer.as_ref().and_then(|a| a.get("used").and_then(Value::as_u64)).filter(|used| *used > 0)
             .map(|used| (used, s.draft_ctx.answer.as_ref().and_then(|a| a.get("window").and_then(Value::as_u64)).unwrap_or(0), false)),
     };
+    let mut usage_meter = None;
     if let Some((used, window, exact)) = usage {
         let label = crate::composer_usage::meter_label(used, window, exact);
-        // The digits sit high inside their line box; lower the ink by one point, not the hit target.
-        let mut meter = el().key("composer-meter").px(2.0).pt(2.0).h(28.0).center_y().role("button").label(label.clone())
-            .child(text(label).font(META).color(t.faint).key("usage"));
+        let mut meter = el().key("composer-meter").h(22.0).center_y().role("button").label(label.clone())
+            .child(text(label).font(META).color(t.muted).key("usage"));
         let meter_id = id.map(str::to_owned);
         meter = meter.on_press(move |s: &mut State| {
             s.context_popover = !s.context_popover || s.context_popover_session != meter_id;
             s.context_popover_session = meter_id.clone();
             s.model.bump();
         });
-        controls = controls.child(meter);
+        usage_meter = Some(meter);
     }
     // Dictation: press to record, press again to stop and insert the transcript.
     let recording = s.voice.recording.is_some() || crate::compose::dictation_listening(s);
@@ -3438,6 +3454,13 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         Some((k, layer)) => crate::resources_ui::indicators_with(s, k, t, layer),
         None => crate::resources_ui::indicators(s, t),
     };
+    // The percentage ends where the context rule under it ends. Its slot is held while empty, so the
+    // timer beside it never moves.
+    // Wide enough for a token count with an unknown window, so no readout resizes it.
+    let mut meter_slot = row().key("usage-slot").w(USAGE_SLOT_W).ml(8.0).justify_end().center_y();
+    if let Some(meter) = usage_meter { meter_slot = meter_slot.child(meter); }
+    // Inside the right half, so the chips stay on the row's middle.
+    let status = status.child(meter_slot);
     let line = row().w_full().h(22.0).pl(content_inset).pr(21.0).center_y()
         .child(place_row)
         .child(indicators)
@@ -3688,6 +3711,53 @@ mod tests {
     }
 
     #[test]
+    fn usage_and_elapsed_changes_never_move_send_stop_mic_or_timer() {
+        type Right = Vec<(&'static str, f32, f32)>;
+        fn right_edges(width: f32, used: u64, window: u64, elapsed: f64, draft: &str) -> (Right, String) {
+            let app = rune::App::new(rune::AppSpec::new("Test", (width, 600.0), || unreachable!(), |_, _| rune::el()));
+            let mut state = State::new(app.handle());
+            state.model.apply_snapshot(&json!({
+                "watermark": {"generation": "g", "head": 1},
+                "projects": [{"id": "p", "name": "nexus", "path": "/tmp/a/rather/long/project/folder/name"}],
+                "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": "busy", "agent": "build"}],
+                "running": ["s"]
+            }));
+            state.model.select(Some("s".into()));
+            state.model.apply_history("s", &json!({"messages": [], "turns": [{"id": "t", "status": "running", "started": 1000.0}]}));
+            state.context.insert("s".into(), (used, window));
+            state.now = 1000.0 + elapsed;
+            state.draft = rune::TextEdit::new(draft);
+            let mut rt = rune::Runtime::new(state, |s, _| composer(s, Some("s"), tokens(false), false), (width, 600.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            let nodes = rt.elements();
+            let find = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect);
+            let slot = find("usage-slot").expect("the usage slot");
+            let usage = find("usage").expect("the usage readout");
+            assert!(usage[0] >= slot[0] - 0.5 && usage[0] + usage[2] <= slot[0] + slot[2] + 0.5, "{used}/{window}: usage {usage:?} overflows {slot:?}");
+            // The timer's left edge follows its own text; its right edge is what must hold.
+            let right = ["send", "queue", "steer", "interrupt", "stop", "mic", "working"].into_iter()
+                .filter_map(|key| find(key).map(|r| (key, r[0] + r[2], r[1]))).collect();
+            let label = nodes.iter().find(|e| e.key.as_deref() == Some("usage")).and_then(|e| e.text.clone()).unwrap_or_default();
+            (right, label)
+        }
+        for width in [560.0, 1000.0] {
+            for draft in ["", "next"] {
+                let (base, label) = right_edges(width, 9, 100, 59.0, draft);
+                assert_eq!(label, "9%");
+                let keys: Vec<&str> = base.iter().map(|r| r.0).collect();
+                for key in [if draft.is_empty() { "stop" } else { "send" }, "mic", "working"] {
+                    let key = if key == "send" { "steer" } else { key };
+                    assert!(keys.contains(&key), "{key} missing: {keys:?}");
+                }
+                for (used, window, elapsed) in [(10, 100, 59.0), (100, 100, 59.0), (999_900, 0, 59.0), (9, 100, 60.0), (100, 100, 3600.0)] {
+                    let (got, _) = right_edges(width, used, window, elapsed, draft);
+                    assert_eq!(got, base, "{width} {draft:?} {used}/{window} at {elapsed}s moved the right edge");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn dictation_lines_never_move_the_input_text_line() {
         fn build() -> State {
             let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 800.0), || unreachable!(), |_, _| rune::el()));
@@ -3854,13 +3924,13 @@ mod tests {
         height_after(&mut rt, &mut clock, 3);
         rt.click("group:toggle");
         let open = height_after(&mut rt, &mut clock, 14);
-        assert!(open[0] < 60.0 && open[4] > 60.0 && open.windows(2).all(|w| w[1] >= w[0]), "eases open: {open:?}");
-        assert_eq!(*open.last().unwrap(), 138.0);
-        assert_eq!(open[10], 138.0, "settled within about 150 ms: {open:?}");
+        assert!(open[0] < 56.0 && open[4] > 56.0 && open.windows(2).all(|w| w[1] >= w[0]), "eases open: {open:?}");
+        assert_eq!(*open.last().unwrap(), 134.0);
+        assert_eq!(open[10], 134.0, "settled within about 150 ms: {open:?}");
         rt.click("group:toggle");
         let shut = height_after(&mut rt, &mut clock, 14);
-        assert!(shut.windows(2).all(|w| w[1] <= w[0]) && shut[3] > 40.0, "eases shut: {shut:?}");
-        assert_eq!(*shut.last().unwrap(), 40.0);
+        assert!(shut.windows(2).all(|w| w[1] <= w[0]) && shut[3] > 36.0, "eases shut: {shut:?}");
+        assert_eq!(*shut.last().unwrap(), 36.0);
 
         let mut rt = group_runtime();
         rt.state.system_reduced_motion.set(true);
@@ -3870,7 +3940,7 @@ mod tests {
         let mut clock = 0.0;
         height_after(&mut rt, &mut clock, 3);
         rt.click("group:toggle");
-        assert_eq!(height_after(&mut rt, &mut clock, 2), vec![138.0, 138.0], "reduced motion snaps open");
+        assert_eq!(height_after(&mut rt, &mut clock, 2), vec![134.0, 134.0], "reduced motion snaps open");
     }
 
     #[test]
