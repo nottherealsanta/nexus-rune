@@ -140,8 +140,10 @@ fn v2(path: &str, fixture: &str) -> Option<String> {
             child["parent_id"] = json!("run");
             child["parent_call_id"] = json!("c1");
             sessions.push(child);
-            let approvals = if fixture == "v2-question" { json!([]) } else { json!([{"id":"per1","session_id":"s3","tool":"bash","reason":"Clean the generated files","args":{"command":"rm -rf build dist\nnpm ci"},"grantable":true}]) };
-            let questions = if fixture == "v2-question" { json!([{"id":"q1","session_id":"ask","call_id":"ask-call","questions":[{"id":"cache","question":"Which cache should the client use?","options":[{"id":"a","label":"In memory only"},{"id":"b","label":"On disk, cleared on upgrade"}]}]}]) } else { json!([]) };
+            let approvals = if fixture == "v2-question" || fixture == "v2-multi" { json!([]) } else { json!([{"id":"per1","session_id":"s3","tool":"bash","reason":"Clean the generated files","args":{"command":"rm -rf build dist\nnpm ci"},"grantable":true}]) };
+            let questions = if fixture == "v2-question" { json!([{"id":"q1","session_id":"ask","call_id":"ask-call","questions":[{"id":"cache","question":"Which cache should the client use?","options":[{"id":"a","label":"In memory only"},{"id":"b","label":"On disk, cleared on upgrade"}]}]}]) } else if fixture == "v2-multi" { json!([{"id":"q1","session_id":"ask","call_id":"ask-call","questions":[
+                {"id":"keep","question":"What should the cache keep?","multiple":true,"options":[{"id":"a","label":"Session titles"},{"id":"b","label":"Last messages","preview":"The newest twenty per session"},{"id":"c","label":"Usage numbers"}]},
+                {"id":"when","question":"When should it be cleared?","options":[{"id":"a","label":"On every upgrade"},{"id":"b","label":"Only when the format changes"}]}]}]) } else { json!([]) };
             let (sessions, running, approvals) = if fixture == "v2-empty" { (vec![], json!([]), json!([])) } else { (sessions, json!(["s3","run","run2","kid"]), approvals) };
             json!({"watermark":{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0},
                 "projects":[{"id":"p1","name":"nexus","path":"/tmp/nexus-rune-phone","position":0,"status":"current","created":1.0},{"id":"p2","name":"rune","path":"/tmp/rune","position":1,"status":"current","created":2.0}],
@@ -172,8 +174,64 @@ fn v2(path: &str, fixture: &str) -> Option<String> {
         p if p.starts_with("/api/session/") && p.ends_with("/input") => r#"{"inputs":[],"held":false}"#.into(),
         p if p.starts_with("/api/session/") && p.ends_with("/seen") => String::new(),
         "/api/model" => r#"{"models":[{"ref":"copilot/gpt-6-luna","context":1050000,"efforts":["low","medium","high"]},{"ref":"copilot/gpt-6-terra","context":1050000,"efforts":["low","medium","high"]},{"ref":"copilot/claude-opus-5","context":400000,"efforts":["medium","high"]}]}"#.into(),
+        "/api/info" => r#"{"url":"http://127.0.0.1:4747","pid":4242,"home":"~/.nexus","version":"0.10.0","api_version":{"major":1,"minor":8}}"#.into(),
+        "/api/config" => r#"{"values":{"manager":{"enabled":true,"mode":"cascade","model":"copilot/gpt-6-luna"},"notifications":{"sound":true}},"revision":"rev1"}"#.into(),
+        "/api/session/ask/question/q1" => "{}".into(),
+        "/api/provider" => r#"[{"id":"copilot","label":"GitHub Copilot","connected":true},{"id":"codex","label":"Codex","connected":true},{"id":"anthropic","label":"Anthropic","connected":false}]"#.into(),
+        "/api/voice" => r#"{"stt":{"repo":"nvidia/parakeet-tdt-0.6b","state":"ready","size":2400000000},"tts":{"repo":"hexgrad/Kokoro-82M","state":"absent","size":330000000}}"#.into(),
+        "/api/project/p1/files" => r#"{"entries":[{"name":"src","kind":"directory"},{"name":"tests","kind":"directory"},{"name":"Cargo.toml","kind":"file"},{"name":"Cargo.lock","kind":"file"},{"name":"README.md","kind":"file"}]}"#.into(),
+        "/api/project/p1/file" => r#"{"content":"[package]\nname = \"nexus-rune\"\nedition = \"2024\"\n\n[profile.release]\nlto = \"thin\"\ncodegen-units = 16\n"}"#.into(),
         _ => return None,
     })
+}
+
+#[test]
+fn phone_v2_pass2_snapshots() {
+    let tap = |keys: &[&str]| {
+        let steps: Vec<Value> = keys.iter().enumerate().map(|(i, k)| json!({"t": 1.0 + 0.7 * i as f64, "type": "tap", "key": k})).collect();
+        Value::Array(steps).to_string()
+    };
+    let said = r#"[{"t":1.0,"type":"tap","key":"Manager"},{"t":1.7,"type":"tap","key":"Manager"},{"t":2.2,"type":"tap","key":"manager-field"},{"t":2.6,"type":"type","text":"What is waiting on me?"},{"t":3.2,"type":"tap","key":"send"}]"#;
+    let shot = |name: &str, size: &str, theme: &str, session: Option<&str>, script: String, mock: Option<&str>, fixture: &'static str| {
+        let script = (!script.is_empty()).then_some(script);
+        let at = 2.0 + script.as_deref().map_or(0.0, |s| s.matches("\"t\"").count() as f64 * 0.7);
+        let els = run_fixture(&format!("{name}-{theme}"), size, theme, session, script.as_deref(), mock, false, &format!("{at:.1}"), fixture);
+        assert!(has_key(&els, "phone"), "{name}: not the phone layout");
+        els
+    };
+    let manager = ["Manager", "Manager"];
+    let settings = ["Settings", "Settings"];
+    let call = ["Manager", "Manager", "manager-voice-connect"];
+    for (tag, size, theme) in [("390", "390x844", "light"), ("390", "390x844", "dark"), ("320", "320x568", "light")] {
+        let small = tag == "320";
+        let ask = Some("ask");
+        assert!(has_key(&shot(&format!("question-{tag}"), size, theme, ask, String::new(), None, "v2-question"), "question-q1"));
+        // A lone single choice sends at once, so a resting radio choice is one that was gone back to.
+        shot(&format!("question-review-{tag}"), size, theme, ask, tap(&["opt-q1-keep-a", "send", "opt-q1-when-b"]), None, "v2-multi");
+        shot(&format!("question-selected-{tag}"), size, theme, ask, tap(&["opt-q1-keep-a", "send", "opt-q1-when-b", "prev-q1"]), None, "v2-multi");
+        shot(&format!("question-multi-{tag}"), size, theme, ask, tap(&["opt-q1-keep-a", "opt-q1-keep-b"]), None, "v2-multi");
+        let second = shot(&format!("question-page2-{tag}"), size, theme, ask, tap(&["opt-q1-keep-a", "send"]), None, "v2-multi");
+        assert!(has_key(&second, "prev-q1"), "the second page has no Back");
+        shot(&format!("manager-idle-{tag}"), size, theme, None, tap(&manager), None, "v2");
+        shot(&format!("settings-{tag}"), size, theme, None, tap(&settings), None, "v2");
+        if small {
+            shot(&format!("manager-transcript-{tag}"), size, theme, None, said.to_owned(), None, "v2-talk");
+            continue;
+        }
+        shot(&format!("manager-listening-{tag}"), size, theme, None, tap(&call), Some("mic"), "v2");
+        shot(&format!("manager-speaking-{tag}"), size, theme, None, tap(&call), Some("speaking"), "v2");
+        shot(&format!("manager-transcript-{tag}"), size, theme, None, said.to_owned(), None, "v2-talk");
+        for page in ["appearance", "providers", "dictation", "manager", "notifications", "about"] {
+            // The tab and the section share a key on the Manager page only by name; tap the row by its list key.
+            shot(&format!("settings-{page}-{tag}"), size, theme, None, tap(&["Settings", "Settings", page]), None, "v2");
+        }
+        shot(&format!("project-menu-{tag}"), size, theme, None, tap(&["project"]), None, "v2");
+        shot(&format!("files-{tag}"), size, theme, Some("s1"), tap(&["files"]), None, "v2");
+        shot(&format!("file-viewer-{tag}"), size, theme, Some("s1"), tap(&["files", "f:Cargo.toml"]), None, "v2");
+        assert!(has_key(&shot(&format!("session-menu-{tag}"), size, theme, Some("s1"), tap(&["session-menu"]), None, "v2"), "row-menu"));
+        shot(&format!("new-session-{tag}"), size, theme, None, tap(&["phone-new"]), None, "v2");
+        assert!(has_key(&shot(&format!("pairing-{tag}"), size, theme, None, tap(&["Settings", "Settings", "core-connect"]), None, "v2"), "phone-connect"));
+    }
 }
 
 #[test]
@@ -246,7 +304,7 @@ fn answer(mut stream: TcpStream, log: Log, thinking: bool, fixture: &str) {
             let _ = write!(stream, "event: message.added\ndata: {ev}\n\n");
             let _ = stream.flush();
         }
-        if fixture == "captions" {
+        if fixture == "captions" || fixture == "v2-talk" {
             // Captions count only for the client's own call, so send them after its typed message.
             while !log.lock().unwrap().iter().any(|l| l.starts_with("POST /api/manager/say")) { thread::sleep(std::time::Duration::from_millis(50)); }
             thread::sleep(std::time::Duration::from_millis(150));
