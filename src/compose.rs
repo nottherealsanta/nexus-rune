@@ -1186,8 +1186,54 @@ fn send_with_resume(s: &mut State, mode: &str, confirmed: Option<&str>, tx: &mut
     post_prompt(s, id, unarchive, body, draft, kept_pastes, kept_images, pending_key);
 }
 
-/// The POST was refused: drop the local row, say why, and give the draft and attachments back when
-/// the composer is still empty (the scenario's `restore_if_empty`).
+/// No answer from Core (or only a proxy's): the request may or may not have been accepted.
+pub(crate) fn outcome_unknown(e: &net::ApiError) -> bool { matches!(e.status, None | Some(502..=504)) }
+
+/// Give failed text and attachments back to the composer of `id`, or to its saved draft when another
+/// session is in view. Anything typed there since stays first; markers that would clash are renamed.
+pub(crate) fn return_to_draft(s: &mut State, id: &str, mut text: String, mut pastes: Vec<Paste>, mut images: Vec<Image>) {
+    let visible = s.model.selected() == Some(id);
+    let (mut draft, mut held_pastes, mut held_images) = if visible {
+        (std::mem::take(&mut s.draft), std::mem::take(&mut s.pastes), std::mem::take(&mut s.images))
+    } else {
+        let (p, i) = s.draft_attach.remove(id).unwrap_or_default();
+        (s.drafts.remove(id).unwrap_or_default(), p, i)
+    };
+    for paste in &mut pastes {
+        let base = paste.marker.clone();
+        let mut n = 2;
+        let mut marker = base.clone();
+        while held_pastes.iter().any(|p| p.marker == marker) {
+            marker = format!("{} #{n}]", &base[..base.len() - 1]);
+            n += 1;
+        }
+        text = text.replace(&base, &marker);
+        paste.marker = marker;
+    }
+    // Last first: a new name is never earlier than the old one, so no marker is renamed twice.
+    for (n, image) in images.iter_mut().enumerate().rev() {
+        let name = image_name(held_images.len() + n);
+        text = text.replacen(&format!("[{}]", image.name), &format!("[{name}]"), 1);
+        image.name = name;
+        while held_images.iter().any(|h| h.id == image.id) { image.id.push('r'); }
+    }
+    if draft.text.is_empty() {
+        draft = TextEdit::new(text);
+    } else if !text.is_empty() {
+        draft.replace_text(format!("{}\n\n{text}", draft.text));
+    }
+    held_pastes.append(&mut pastes);
+    held_images.append(&mut images);
+    if visible {
+        (s.draft, s.pastes, s.images) = (draft, held_pastes, held_images);
+    } else {
+        s.drafts.insert(id.to_owned(), draft);
+        if !held_pastes.is_empty() || !held_images.is_empty() { s.draft_attach.insert(id.to_owned(), (held_pastes, held_images)); }
+    }
+    s.model.bump();
+}
+
+/// The POST failed: drop the local row, say why, and give the draft and attachments back.
 fn restore_failed_send(s: &mut State, id: &str, pending_key: &str, draft: String, kept_pastes: Vec<Paste>, kept_images: Vec<Image>, error: &str) {
     remove_pending_key(s, pending_key);
     s.pending.remove(id);
@@ -1200,9 +1246,8 @@ fn restore_failed_send(s: &mut State, id: &str, pending_key: &str, draft: String
             m.first_motion = None;
         }
     }
-    s.notice = Some(if error.starts_with("Not sent:") { error.to_owned() } else { format!("Not sent: {error}") });
-    if s.draft.text.is_empty() { s.draft = TextEdit::new(draft); s.pastes = kept_pastes; s.images = kept_images; }
-    s.model.bump();
+    s.notice = Some(if error.starts_with("Not sent:") || error.starts_with("Delivery unknown:") { error.to_owned() } else { format!("Not sent: {error}") });
+    return_to_draft(s, id, draft, kept_pastes, kept_images);
 }
 
 fn post_prompt(s: &mut State, id: String, unarchive: Option<String>, body: Value, draft: String, kept_pastes: Vec<Paste>, kept_images: Vec<Image>, pending_key: String) {
@@ -1216,11 +1261,18 @@ fn post_prompt(s: &mut State, id: String, unarchive: Option<String>, body: Value
         });
         return;
     }
-    net::send(&s.handle, "POST", format!("/api/session/{id}/prompt"), Some(body), move |s: &mut State, r, _| {
+    net::send_detailed(&s.handle, "POST", format!("/api/session/{id}/prompt"), Some(body), move |s: &mut State, r, _| {
         s.sending = false;
         match r {
             Ok(_) => {},
-            Err(e) => restore_failed_send(s, &id, &pending_key, draft, kept_pastes, kept_images, &e.to_string()),
+            Err(e) => {
+                let why = if outcome_unknown(&e) {
+                    format!("Delivery unknown: the message may have been sent. Check the timeline before sending again. ({})", e.message)
+                } else {
+                    e.message
+                };
+                restore_failed_send(s, &id, &pending_key, draft, kept_pastes, kept_images, &why);
+            }
         }
     });
 }
@@ -2992,10 +3044,10 @@ mod tests {
         assert_eq!(s.images.len(), 1, "the attachments return too");
         assert_eq!(s.notice.as_deref(), Some(failure["error"].as_str().unwrap()), "the existing error notice shows");
 
-        // A composer that is no longer empty keeps what the user typed.
+        // A composer that is no longer empty keeps what the user typed, then gets the failed text.
         s.draft = TextEdit::new("typed since");
         restore_failed_send(&mut s, session, "missing", "old".into(), Vec::new(), Vec::new(), "offline");
-        assert_eq!(s.draft.text, "typed since");
+        assert_eq!(s.draft.text, "typed since\n\nold", "newer text stays first and the failed text is kept");
     }
 
     #[test]

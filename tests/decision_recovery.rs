@@ -1,0 +1,325 @@
+//! A failed denial or a failed send never loses the user's text and never puts it in another
+//! session's composer. The built binary runs against a fake Core.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::Command;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+#[derive(Clone, Copy)]
+enum Fault {
+    /// Core refuses after `.0` milliseconds.
+    Reject(u64),
+    /// Core takes the request, then the connection closes without a response.
+    Drop,
+    /// The request was resolved elsewhere and a similar one is waiting; its card arrives late.
+    Stale,
+}
+
+#[derive(Default)]
+struct Seen {
+    /// `(path, headers, body)` of every POST.
+    posts: Vec<(String, String, String)>,
+}
+
+#[derive(Clone)]
+struct Fake {
+    fault: Fault,
+    approval: bool,
+    seen: Arc<Mutex<Seen>>,
+    events: Arc<Mutex<Vec<mpsc::Sender<String>>>>,
+}
+
+impl Fake {
+    fn publish(&self, seq: u32, kind: &str, data: Value) {
+        let event = json!({"seq": seq, "time": 3.0, "type": kind, "session_id": "s1", "data": data, "id": null});
+        for stream in self.events.lock().unwrap().iter() {
+            let _ = stream.send(format!("event: {kind}\ndata: {event}\n\n"));
+        }
+    }
+}
+
+fn approval(id: &str, command: &str) -> Value {
+    json!({"id": id, "session_id": "s1", "call_id": format!("call-{id}"), "tool": "bash", "args": {"command": command}})
+}
+
+fn session(id: &str, title: &str, updated: f64) -> Value {
+    json!({"id": id, "project_id": "p1", "title": title, "agent": "build", "model": "copilot/gpt-6-luna",
+        "status": "idle", "revision": 1, "created": 1.0, "updated": updated, "archived": false})
+}
+
+fn reply(stream: &mut TcpStream, status: &str, body: &str) {
+    let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+}
+
+fn answer(mut stream: TcpStream, fake: Fake) {
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let (head, body) = loop {
+        let Ok(n) = stream.read(&mut chunk) else { return };
+        if n == 0 { return }
+        raw.extend_from_slice(&chunk[..n]);
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+        let length = head.lines()
+            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+            .unwrap_or(0);
+        if body.len() >= length { break (head.to_owned(), body.to_owned()) }
+    };
+    let mut words = head.split_whitespace();
+    let method = words.next().unwrap_or_default().to_owned();
+    let path = words.next().unwrap_or_default().split('?').next().unwrap_or_default().to_owned();
+    if method == "POST" {
+        fake.seen.lock().unwrap().posts.push((path.clone(), head.to_ascii_lowercase(), body.clone()));
+    }
+    if method == "POST" && (path.contains("/permission/") || path.ends_with("/prompt")) {
+        match fake.fault {
+            Fault::Reject(ms) => {
+                thread::sleep(Duration::from_millis(ms));
+                reply(&mut stream, "500 Internal Server Error", r#"{"error":"Core refused"}"#);
+            }
+            Fault::Drop => {
+                if path.contains("/permission/") {
+                    fake.publish(2, "permission.replied", json!({"id": "a1", "session_id": "s1", "outcome": "denied", "allow": false}));
+                }
+                thread::sleep(Duration::from_millis(300));
+            }
+            Fault::Stale => {
+                reply(&mut stream, "404 Not Found", r#"{"error":"no pending permission a1"}"#);
+                fake.publish(2, "permission.asked", approval("a2", "rm -rf build"));
+            }
+        }
+        return;
+    }
+    if path == "/api/event" {
+        let (tx, rx) = mpsc::channel();
+        fake.events.lock().unwrap().push(tx);
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"stream-1\"}\n\n");
+        loop {
+            let next = rx.recv_timeout(Duration::from_millis(200)).unwrap_or_else(|_| ": keepalive\n\n".to_owned());
+            if stream.write_all(next.as_bytes()).is_err() { return }
+        }
+    }
+    let approvals = if fake.approval { vec![approval("a1", "rm -rf build")] } else { vec![] };
+    let open = |id: &str, title: &str| json!({"session": session(id, title, 5.0), "messages": [], "messages_more": false, "turns": [], "starting": null});
+    let body = match path.as_str() {
+        "/api/info" => json!({"pid": 1, "home": "/tmp/h", "version": "0.10.0", "api_version": {"major": 1, "minor": 7}}),
+        "/api/snapshot" => json!({
+            "watermark": {"generation": "log_d", "head": 1, "head_cursor": "log_d:1", "floor": 0},
+            "projects": [{"id": "p1", "name": "smoke", "path": "/tmp/p", "position": 0, "status": "current", "created": 1.0}],
+            "sessions": [session("s1", "Origin session", 5.0), session("s2", "Other session", 9.0)],
+            "running": [], "approvals": approvals, "questions": []}),
+        "/api/model" => json!({"models": [{"ref": "copilot/gpt-6-luna", "name": "GPT-6 Luna", "context": 1000, "efforts": []}]}),
+        "/api/config" => json!({"values": {}, "revision": "r"}),
+        "/api/session/s1/open" => open("s1", "Origin session"),
+        "/api/session/s2/open" => open("s2", "Other session"),
+        "/api/session/s1/input" | "/api/session/s2/input" => json!({"inputs": [], "held": false}),
+        _ => return reply(&mut stream, "404 Not Found", ""),
+    };
+    reply(&mut stream, "200 OK", &body.to_string());
+}
+
+struct Run {
+    elements: Vec<Value>,
+    seen: Arc<Mutex<Seen>>,
+}
+
+impl Run {
+    fn keyed(&self, key: &str) -> bool {
+        self.elements.iter().any(|e| e["key"].as_str() == Some(key))
+    }
+    fn composer(&self) -> String {
+        let field = self.elements.iter().find(|e| e["path"].as_str().is_some_and(|p| p.ends_with("/composer/scroll/input")))
+            .unwrap_or_else(|| panic!("no composer: {:?}", self.texts()));
+        field["text"].as_str().unwrap_or_default().to_owned()
+    }
+    fn texts(&self) -> Vec<&str> {
+        self.elements.iter().filter_map(|e| e["text"].as_str()).collect()
+    }
+    fn says(&self, needle: &str) -> bool {
+        self.texts().iter().any(|t| t.contains(needle))
+    }
+    fn posts(&self, part: &str) -> Vec<(String, String, String)> {
+        self.seen.lock().unwrap().posts.iter().filter(|p| p.0.contains(part)).cloned().collect()
+    }
+}
+
+const PHONE: &str = "390x844";
+const DESKTOP: &str = "1200x800";
+
+fn run(name: &str, fault: Fault, approval: bool, images: bool, script: &[Value], at: f64) -> Run {
+    run_at(PHONE, name, fault, approval, images, script, at)
+}
+
+fn run_at(size: &str, name: &str, fault: Fault, approval: bool, images: bool, script: &[Value], at: f64) -> Run {
+    let fake = Fake { fault, approval, seen: Arc::default(), events: Arc::default() };
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a fake Core");
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = fake.clone();
+    thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let fake = server.clone();
+            thread::spawn(move || answer(conn, fake));
+        }
+    });
+    static RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("nexus-rune-decision-{name}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(dir.join("script.json"), Value::from(script.to_vec()).to_string()).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexus-rune"));
+    cmd.args(["--realtime", "--size", size, "--at", &at.to_string(), "--tree"]).arg(dir.join("tree.json"))
+        .arg("--script").arg(dir.join("script.json"))
+        .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1");
+    if images { cmd.env("NEXUS_RUNE_IMAGES_TEST", "1"); }
+    let output = cmd.output().expect("run the Rune binary");
+    assert!(output.status.success(), "client exited: {}", String::from_utf8_lossy(&output.stderr));
+    let tree: Value = serde_json::from_slice(&std::fs::read(dir.join("tree.json")).expect("tree")).expect("tree is JSON");
+    let _ = std::fs::remove_dir_all(&dir);
+    Run { elements: tree["elements"].as_array().expect("elements").clone(), seen: fake.seen }
+}
+
+fn tap(t: f64, key: &str) -> Value { json!({"t": t, "type": "tap", "key": key}) }
+fn typed(t: f64, text: &str) -> Value { json!({"t": t, "type": "type", "text": text}) }
+
+const NOTE: &str = "use the staging folder instead";
+const PROMPT: &str = "ship the release";
+
+fn deny() -> Vec<Value> {
+    vec![tap(1.2, "composer"), typed(1.5, NOTE), tap(2.8, "deny-a1")]
+}
+
+fn send() -> Vec<Value> {
+    vec![tap(1.2, "composer"), typed(1.5, PROMPT), tap(2.6, "send")]
+}
+
+/// Back to the session list, then the row titled `title` (by its place: every row's button has the
+/// same key, and the list's order follows what the run did before).
+fn switch(t: f64, approval: bool, title: &str) -> Vec<Value> {
+    switch_from(&[], t, approval, false, title)
+}
+
+fn switch_from(before: &[Value], t: f64, approval: bool, images: bool, title: &str) -> Vec<Value> {
+    let mut probe = before.to_vec();
+    let back = if before.is_empty() { 1.2 } else { t };
+    probe.push(tap(back, "back"));
+    let list = run("rows", Fault::Reject(2000), approval, images, &probe, back + 1.0);
+    let row = list.elements.iter().find(|e| e["text"].as_str() == Some(title))
+        .unwrap_or_else(|| panic!("no {title} row: {:?}", list.texts()));
+    let at = |i: usize| row["rect"][i].as_f64().expect("rect");
+    vec![tap(t, "back"), json!({"t": t + 0.8, "type": "tap", "x": at(0) + at(2) / 2.0, "y": at(1) + at(3) / 2.0})]
+}
+
+#[test]
+fn a_rejected_denial_returns_the_note_to_its_composer() {
+    let r = run("reject", Fault::Reject(200), true, false, &deny(), 4.3);
+    assert_eq!(r.posts("/permission/").len(), 1);
+    assert_eq!(r.composer(), NOTE);
+}
+
+// The phone layout draws no notices, so their wording is checked on the desktop layout.
+#[test]
+fn a_rejected_decision_says_it_failed() {
+    let r = run_at(DESKTOP, "reject-desktop", Fault::Reject(200), true, false, &[tap(2.0, "deny-a1")], 3.5);
+    assert!(r.says("Reply failed"), "{:?}", r.texts());
+}
+
+#[test]
+fn a_rejected_denial_keeps_newer_text_first() {
+    let mut script = deny();
+    script.extend([tap(3.1, "composer"), typed(3.3, "newer thought")]);
+    let r = run("newer", Fault::Reject(2000), true, false, &script, 6.0);
+    assert_eq!(r.composer(), format!("newer thought\n\n{NOTE}"));
+}
+
+#[test]
+fn a_rejected_denial_leaves_the_other_session_alone() {
+    let mut script = deny();
+    script.extend(switch(3.0, true, "Other session"));
+    let r = run("away", Fault::Reject(2000), true, false, &script, 6.0);
+    assert!(r.says("Other session"), "{:?}", r.texts());
+    assert_eq!(r.composer(), "");
+
+    script.extend(switch_from(&script, 5.6, true, false, "Origin session"));
+    let r = run("return", Fault::Reject(2000), true, false, &script, 7.6);
+    assert!(r.says("Origin session"), "{:?}", r.texts());
+    assert_eq!(r.composer(), NOTE);
+}
+
+#[test]
+fn a_dropped_denial_response_is_not_resent_or_called_a_failure() {
+    let r = run("dropped", Fault::Drop, true, false, &deny(), 4.5);
+    assert_eq!(r.posts("/permission/").len(), 1, "no automatic resubmission");
+    assert!(!r.keyed("approval-a1"), "the event settles the card");
+    assert_eq!(r.composer(), NOTE);
+
+    let r = run_at(DESKTOP, "dropped-desktop", Fault::Drop, true, false, &[tap(2.0, "deny-a1")], 4.0);
+    assert_eq!(r.posts("/permission/").len(), 1, "no automatic resubmission");
+    assert!(!r.says("Reply failed"), "{:?}", r.texts());
+    assert!(r.says("may have"), "{:?}", r.texts());
+}
+
+#[test]
+fn a_stale_card_replies_to_its_own_request_and_goes_away() {
+    let r = run("stale", Fault::Stale, true, false, &[tap(2.0, "deny-a1")], 3.5);
+    let posts = r.posts("/permission/");
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].0.ends_with("/permission/a1"), "{posts:?}");
+    assert!(!r.keyed("approval-a1"), "the stale card stays: {:?}", r.texts());
+    assert!(r.keyed("approval-a2"), "the new request is untouched: {:?}", r.texts());
+}
+
+#[test]
+fn a_failed_send_returns_to_its_own_session_with_attachments() {
+    let mut script = send();
+    script.extend(switch(2.9, false, "Other session"));
+    let r = run("send-away", Fault::Reject(2000), false, true, &script, 6.0);
+    assert!(r.says("Other session"), "{:?}", r.texts());
+    assert_eq!(r.composer(), "");
+    assert!(!r.says("Image A"), "{:?}", r.texts());
+
+    script.extend(switch_from(&script, 5.6, false, true, "Origin session"));
+    let r = run("send-return", Fault::Reject(2000), false, true, &script, 7.6);
+    assert!(r.composer().contains(PROMPT), "{:?}", r.texts());
+    assert!(r.composer().contains("[Image A]"), "{:?}", r.composer());
+    let posts = r.posts("/prompt");
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].2.contains("data:image/png"), "the image was sent");
+}
+
+#[test]
+fn a_failed_send_keeps_newer_text_and_both_pastes() {
+    let paste = |t: f64, c: &str| json!({"t": t, "type": "paste", "text": c.repeat(4000)});
+    let script = [tap(1.2, "composer"), paste(1.5, "a"), tap(2.0, "send"), tap(2.4, "composer"), paste(2.6, "b"), tap(5.0, "send")];
+    let r = run("send-newer", Fault::Reject(1500), false, false, &script, 7.5);
+    let posts = r.posts("/prompt");
+    assert_eq!(posts.len(), 2);
+    let second: Value = serde_json::from_str(&posts[1].2).unwrap();
+    let pastes = second["pastes"].as_array().unwrap();
+    assert_eq!(pastes.len(), 2, "{}", second["text"]);
+    assert_ne!(pastes[0]["marker"], pastes[1]["marker"]);
+    let text = second["text"].as_str().unwrap();
+    let at = |c: char| {
+        let paste = pastes.iter().find(|p| p["text"].as_str().unwrap().starts_with(c)).unwrap();
+        text.find(paste["marker"].as_str().unwrap()).unwrap()
+    };
+    assert!(at('b') < at('a') && text.contains("\n\n"), "newer first: {text}");
+}
+
+#[test]
+fn a_dropped_send_response_warns_before_a_retry_can_duplicate_it() {
+    let r = run("send-dropped", Fault::Drop, false, false, &send(), 4.5);
+    let posts = r.posts("/prompt");
+    assert_eq!(posts.len(), 1, "no automatic resubmission");
+    assert_eq!(r.composer(), PROMPT);
+    eprintln!("prompt request key: {:?}", posts[0].1.lines().find(|l| l.starts_with("idempotency-key:")));
+
+    let r = run_at(DESKTOP, "send-dropped-desktop", Fault::Drop, false, false, &send(), 4.5);
+    assert_eq!(r.posts("/prompt").len(), 1, "no automatic resubmission");
+    assert!(r.says("may have been sent"), "a retry could duplicate the turn silently: {:?}", r.texts());
+}

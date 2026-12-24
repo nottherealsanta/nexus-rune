@@ -1814,9 +1814,22 @@ fn approval_body(reply: &str, scope: Option<&str>) -> Value {
 
 pub fn reply_approval(s: &mut State, a: &Approval, reply: &'static str, scope: Option<&'static str>) {
     let body = approval_body(reply, scope);
-    let path = format!("/api/session/{}/permission/{}", a.session_id, a.id);
-    net::send(&s.handle, "POST", path, Some(body), |s: &mut State, r, _| {
-        if let Err(e) = r { s.notice = Some(format!("Reply failed: {e}")); }
+    send_approval(s, a, body, String::new());
+}
+
+/// Post one decision, once. A failure gives the note back to the session that asked.
+fn send_approval(s: &mut State, a: &Approval, body: Value, note: String) {
+    let (session, id) = (a.session_id.clone(), a.id.clone());
+    let path = format!("/api/session/{session}/permission/{id}");
+    net::send_detailed(&s.handle, "POST", path, Some(body), move |s: &mut State, r, _| {
+        let Err(e) = r else { return };
+        if !note.trim().is_empty() { crate::compose::return_to_draft(s, &session, note, Vec::new(), Vec::new()); }
+        if matches!(e.status, Some(404 | 409)) && s.model.approvals.remove(&id).is_some() { s.model.bump(); }
+        s.notice = Some(if crate::compose::outcome_unknown(&e) {
+            format!("Couldn't confirm the reply; it may have reached Core: {}", e.message)
+        } else {
+            format!("Reply failed: {}", e.message)
+        });
     });
 }
 
@@ -1824,10 +1837,7 @@ pub fn reply_approval(s: &mut State, a: &Approval, reply: &'static str, scope: O
 pub fn reply_approval_note(s: &mut State, a: &Approval, note: &str) {
     let mut body = approval_body("deny", None);
     if !note.trim().is_empty() { body["note"] = json!(note.trim()); }
-    let path = format!("/api/session/{}/permission/{}", a.session_id, a.id);
-    net::send(&s.handle, "POST", path, Some(body), |s: &mut State, r, _| {
-        if let Err(e) = r { s.notice = Some(format!("Reply failed: {e}")); }
-    });
+    send_approval(s, a, body, note.to_owned());
 }
 
 pub fn toggle_zen(s: &mut State) {
