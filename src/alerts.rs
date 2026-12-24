@@ -374,6 +374,7 @@ fn waits_line(b: &Banner, more: usize, t: &Tokens) -> El {
         .child(text(b.text.clone()).font(BASE).color(t.secondary).key("banner-text").truncate().shrink().min_w(0.0));
     for &(_, cmd, key) in &b.actions {
         line = line.child(el().key(key).h(24.0).px(8.0).ml(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Go")
+            .focusable(true).press_on_return()
             .child(text("Go →").font(BASE_MED).color(t.text))
             .on_press(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx)));
     }

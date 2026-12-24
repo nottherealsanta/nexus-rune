@@ -1586,6 +1586,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         .scroll_edge_fade(16.0).child(list);
     let mut tabs = row().gap(0.0).center_y().grow(1.0).shrink().min_w(0.0).child(viewport);
     tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("New session")
+        .focusable(true).press_on_return()
         .child(glyph(&ic::PLUS, 14.0, t.muted))
         .on_press(move |s: &mut State, tx: &mut Tx| { s.layout.focus(gid); app::start_new(s, tx); }));
     if s.hidden_groups.get() > 0 && focused {
@@ -1601,6 +1602,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     let (end_gid, end_at) = (gid, g.tabs.len());
     let open = s.group_menu == Some(gid);
     let more = el().size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("Group menu")
+        .focusable(true).press_on_return()
         .fill(if open { t.row_selected } else { rune::Color::TRANSPARENT })
         .child(text("⋯").font(BASE).color(t.muted))
         .on_press(move |s: &mut State| { s.layout.focus(gid); s.group_menu = if s.group_menu == Some(gid) { None } else { Some(gid) }; });
@@ -3320,6 +3322,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     if let Some((used, window, exact)) = usage {
         let label = crate::composer_usage::meter_label(used, window, exact);
         let mut meter = el().key("composer-meter").h(22.0).center_y().role("button").label(label.clone())
+            .radius(3.0).hover_fill(t.hover).focusable(true).press_on_return()
             .child(text(label).font(META).color(t.muted).key("usage"));
         let meter_id = id.map(str::to_owned);
         meter = meter.on_press(move |s: &mut State| {
@@ -4141,6 +4144,38 @@ mod tests {
         rt.frame(0.15);
         assert_eq!(label_of(&rt, "code-copy:code:reply:0:1").as_deref(), Some("Copied"));
         assert_eq!(label_of(&rt, "code-copy:code:reply:0:0").as_deref(), Some("Copy code"));
+    }
+
+    #[test]
+    fn tab_reaches_go_the_header_buttons_and_the_context_meter() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "path": "/tmp/nexus"}],
+            "sessions": [{"id": "s", "project_id": "p", "title": "A"}, {"id": "o", "project_id": "p", "title": "B"}],
+            "questions": [{"id": "q", "session_id": "o", "questions": []}],
+        }));
+        state.model.select(Some("s".into()));
+        state.context.insert("s".into(), (9, 100));
+        state.conn = crate::model::Conn::Live;
+        state.alerts.dismissed.insert("b-api_unreported".into());
+        let mut rt = rune::Runtime::new(state, |s, _| {
+            let (k, t, mut layer) = (crate::theme::kit(false), tokens(false), Vec::new());
+            let strip = tab_strip(s, s.layout.focused().id, k, &t, &mut layer);
+            col().w(1200.0).child(crate::alerts::banner_view(s, &t).unwrap_or_else(el)).child(strip)
+                .child(composer(s, Some("s"), tokens(false), false))
+        }, (1200.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..20 {
+            rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() });
+            rt.frame(0.05);
+            seen.extend(rt.elements().iter().filter(|e| e.focused).filter_map(|e| e.label.clone().or_else(|| e.key.clone())));
+        }
+        for name in ["Go", "New session", "Group menu", "9%"] {
+            assert!(seen.iter().any(|k| k == name), "Tab never reaches {name}: {seen:?}");
+        }
     }
 
     #[test]
