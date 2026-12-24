@@ -307,7 +307,8 @@ pub fn view(s: &State, t: &Tokens) -> El {
     let p = &s.phone.push;
     if !p.pwa { return col().key("phone-push").w_full(); }
     let control = p.control();
-    let mut card = col().key("phone-push").w_full().gap(2.0)
+    let dark = std::ptr::eq(t, crate::theme::tokens(true));
+    let mut card = crate::phone_style::card(t, dark).key("phone-push").px(16.0).py(14.0).gap(3.0)
         .child(text("Push notifications").font(TITLE).color(t.text))
         .child(text(status_text(p.phase())).font(META).color(t.muted).key("phone-push-status"));
     if let Some(hint) = control.hint { card = card.child(text(hint.to_owned()).font(META).color(t.muted).key("phone-push-hint")); }
@@ -326,10 +327,12 @@ pub fn view(s: &State, t: &Tokens) -> El {
 }
 
 fn push_row(label: &str, key: &str, disabled: bool, t: &Tokens) -> El {
-    el().key(key).w_full().min_h(ROW).px(4.0).gap(8.0).center_y().role("button").label(label.to_owned()).disabled(disabled)
-        .hover_fill(t.hover).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+    let dark = std::ptr::eq(t, crate::theme::tokens(true));
+    el().key(key).w_full().min_h(ROW).gap(8.0).center_y().role("button").label(label.to_owned()).disabled(disabled)
+        .opacity(if disabled { 0.45 } else { 1.0 })
+        .press_fill(crate::phone_style::pressed(t, crate::phone_style::raised(t, dark))).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(text(label.to_owned()).font(TITLE).color(t.text).grow(1.0))
-        .child(text(">").font(META).color(t.muted))
+        .child(rune::icon(&crate::icons::CHEVRON_RIGHT, 16.0).color(t.muted))
 }
 
 #[cfg(test)]

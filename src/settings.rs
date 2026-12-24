@@ -11,6 +11,7 @@ use crate::app::{self, State};
 use crate::commands::{self, all, key_label, manifest};
 use crate::metrics as metrics;
 use crate::net;
+use crate::phone_style;
 use crate::theme::{Tokens, settings_editor_kit, settings_kit};
 use crate::ui::{BASE, BASE_MED, META, MONO};
 
@@ -252,10 +253,17 @@ fn text_row(edit: &rune::TextEdit, id: &str, label: &str, s: &State, t: &Tokens,
             let differs = s.settings_text.get(&revert_id).is_some_and(|e| e.text != saved);
             if differs { revert_text(s, &revert_id); true } else { false }
         })
-        .build(k).w(260.0);
+        .build(k);
+    let phone = s.is_phone();
+    let field = if phone { field.grow(1.0).shrink().min_w(0.0).min_h(44.0) } else { field.w(260.0) };
     let mut r = row().w_full().gap(8.0).center_y().child(field);
     if dirty {
-        r = r.child(secondary_button("Save".into(), format!("{id}-save"), t, move |s: &mut State| save_text(s, &button_id)));
+        let key = format!("{id}-save");
+        r = r.child(if phone {
+            phone_button("Save", &key, phone_style::Kind::Filled, t, s).on_press(move |s: &mut State| save_text(s, &button_id))
+        } else {
+            secondary_button("Save".into(), key, t, move |s: &mut State| save_text(s, &button_id))
+        });
     }
     r
 }
@@ -1276,15 +1284,18 @@ fn switch_control(s: &State, id: &str, label: &str, default: Option<bool>, k: &K
 fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
     let cur = current(s, id, options);
     let phone = s.is_phone();
-    let (h, inner) = if phone { (42.0, 36.0) } else { (CONTROL_H, CONTROL_H - 4.0) };
-    let mut r = row().key(id.to_owned()).h(h).padding(2.0).gap(2.0).radius(8.0)
-        .fill(t.panel).border(1.0, t.border).role("radiogroup").label(id.to_owned());
+    let dark = s.resolved_dark.get();
+    let (h, inner) = if phone { (48.0, 44.0) } else { (CONTROL_H, CONTROL_H - 4.0) };
+    let mut r = row().key(id.to_owned()).h(h).padding(2.0).gap(2.0).radius(if phone { phone_style::BUTTON_RADIUS } else { 8.0 })
+        .fill(if phone { phone_style::inset(t, dark) } else { t.panel }).role("radiogroup").label(id.to_owned());
+    if !phone { r = r.border(1.0, t.border); }
+    let picked = if phone && dark { t.row_selected } else { t.raised };
     for o in options {
         let on = cur.as_deref() == Some(o.as_str());
         let (rid, val) = (id.to_owned(), o.clone());
         let label = display_option(o);
-        r = r.child(el().key(o.clone()).h(inner).px(12.0).center().radius(6.0).role("radio").checked(on).label(label.clone())
-            .fill(if on { t.raised } else { rune::Color::TRANSPARENT }).hover_fill(if on { t.raised } else { t.hover })
+        r = r.child(el().key(o.clone()).h(inner).min_w(if phone { 56.0 } else { 0.0 }).px(12.0).center().radius(if phone { phone_style::INSET } else { 6.0 }).role("radio").checked(on).label(label.clone())
+            .fill(if on { picked } else { rune::Color::TRANSPARENT }).hover_fill(if on { picked } else { t.hover })
             .child(text(label).font(if on { BASE_MED } else { BASE }).color(if on { t.text } else { t.secondary }))
             .on_press(move |s: &mut State| set(s, &rid, &val)));
     }
@@ -1849,6 +1860,17 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
             };
             if action_request(id).is_some() {
                 let rid = id.to_owned();
+                if s.is_phone() {
+                    if s.settings_confirm.as_deref() != Some(id) {
+                        return phone_button(label, &format!("{id}-action"), phone_style::Kind::Outlined, t, s)
+                            .on_press(move |s: &mut State| s.settings_confirm = Some(rid.clone()));
+                    }
+                    let question = if id.ends_with("remove") { "Remove this model from Core's Hugging Face cache?" } else { "Download this model to Core's Hugging Face cache?" };
+                    return col().gap(10.0).child(text(question).font(crate::phone_ui::s_note()).color(t.secondary).wrap())
+                        .child(row().gap(10.0)
+                            .child(phone_button("Cancel", "settings-cancel", phone_style::Kind::Outlined, t, s).on_press(|s: &mut State| s.settings_confirm = None))
+                            .child(phone_button("Confirm", "settings-confirm", phone_style::Kind::Filled, t, s).on_press(move |s: &mut State| perform_action(s, &rid, None))));
+                }
                 if s.settings_confirm.as_deref() == Some(id) {
                     let confirm_id = rid.clone();
                     let confirm_label = if id == "browser.clear" { "Delete the Nexus browser's sign-ins, cookies and history?" } else if id == "browser.download" { "Download about 200 MB to Core's machine?" } else if id.ends_with("remove") { "Remove this model from Core's Hugging Face cache?" } else { "Download this model to Core's Hugging Face cache?" };
@@ -2070,7 +2092,9 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
             }
             let source = if s.catalog_source.is_empty() { "models.dev".to_owned() } else { s.catalog_source.clone() };
             let source = if source.starts_with("cache") { display_option(&source) } else { source };
-            let mut group = self::group(t).key("providers-connected-card");
+            // The phone's groups are its raised cards.
+            let surface = || if s.is_phone() { phone_style::card(t, s.resolved_dark.get()).clip_rounded(phone_style::CARD) } else { self::group(t) };
+            let mut group = surface().key("providers-connected-card");
             let providers = providers_in(s, true);
             let mut first = true;
             if s.settings_data.contains_key("provider") && providers.is_empty() {
@@ -2094,14 +2118,22 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
             }
             if !first { group = group.child(divider(t)); }
             group = group.child(row().key("provider-connect-row").w_full().px(16.0).py(10.0)
-                .child(secondary_button("+ Connect provider".into(), "provider-connect".into(), t, |s: &mut State| { s.provider_connect_picker = true; })));
+                .child(if s.is_phone() {
+                    phone_button("+ Connect provider", "provider-connect", phone_style::Kind::Outlined, t, s).on_press(|s: &mut State| { s.provider_connect_picker = true; })
+                } else {
+                    secondary_button("+ Connect provider".into(), "provider-connect".into(), t, |s: &mut State| { s.provider_connect_picker = true; })
+                }));
             c = c.child(col().w_full().gap(8.0).child(section_head("Connected", None, t)).child(group));
-            let catalog = self::group(t)
+            let catalog = surface()
                 .child(row().key("model-catalog").w_full().min_h(52.0).px(16.0).py(12.0).gap(12.0).center_y()
                     .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
                         .child(text("Model catalog").font(BASE_MED).color(t.text))
                         .child(text(source).font(META).color(t.muted).key("model-catalog-source")))
-                    .child(secondary_button("Refresh models".into(), "setting-model-refresh".into(), t, crate::app::refresh_catalog)));
+                    .child(if s.is_phone() {
+                        phone_button("Refresh", "setting-model-refresh", phone_style::Kind::Outlined, t, s).label("Refresh models").on_press(crate::app::refresh_catalog)
+                    } else {
+                        secondary_button("Refresh models".into(), "setting-model-refresh".into(), t, crate::app::refresh_catalog)
+                    }));
             c = c.child(col().w_full().gap(8.0).child(section_head("Catalog", None, t)).child(catalog));
         }
         "agents" => {
@@ -2160,34 +2192,64 @@ pub fn section_label(id: &str) -> String {
         .and_then(|x| x["label"].as_str()).unwrap_or(id).to_owned()
 }
 
-/// One section as a phone's pushed page: a stacked list of the rows the manifest's mobile scope keeps (a page
+/// The current value a phone's Settings list shows beside a section, only where the client already holds it.
+pub fn phone_value(s: &State, id: &str) -> Option<String> {
+    match id {
+        "appearance" => current(s, "appearance.theme", &[]).map(|v| display_option(&v)),
+        "providers" => s.settings_data.get("provider").map(|_| format!("{} connected", providers_in(s, true).len())),
+        "manager" => s.manager.as_ref().and_then(|v| v["enabled"].as_bool()).map(|on| display_option(&on_off(on))),
+        "notifications" if s.phone.push.pwa => match s.phone.push.phase() { "on" => Some("On".into()), "off" => Some("Off".into()), _ => None },
+        "about" => Some(env!("CARGO_PKG_VERSION").to_owned()),
+        _ => None,
+    }
+}
+
+fn phone_button(label: &str, key: &str, kind: phone_style::Kind, t: &Tokens, s: &State) -> El {
+    phone_style::button(key, label, crate::phone_ui::s_label(), kind, t, s.resolved_dark.get()).min_h(44.0).px(16.0).w_fit()
+}
+
+/// One section as a phone's pushed page: raised cards of the rows the manifest's mobile scope keeps (a page
 /// section such as Providers shows whole).
 pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
     let k = crate::theme::settings_kit(s.resolved_dark.get());
+    let dark = s.resolved_dark.get();
     let sec = manifest()["settings"]["section"].as_array().into_iter().flatten().find(|x| x["id"] == id);
-    let mut pane = col().w_full().px(16.0).pb(24.0).gap(12.0);
+    let mut pane = col().w_full().px(phone_style::GUTTER).pb(24.0).gap(12.0);
     let Some(sec) = sec else { return pane };
-    if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(META).color(t.muted).wrap().key("note")); }
+    let (body, note_style) = (crate::phone_ui::s_body(), crate::phone_ui::s_note());
+    if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(note_style).color(t.muted).wrap().key("note")); }
     if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, id, k, t).key("page")); }
-    let mut rows: Vec<El> = Vec::new();
+    let mut card = phone_style::card(t, dark).key("settings-card").clip_rounded(phone_style::CARD);
+    let mut listed = 0;
     for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_visible(s, r) && crate::phone::mobile_row(r["id"].as_str().unwrap_or_default())) {
         let rid = r["id"].as_str().unwrap_or_default();
         // The phone's session list is the one place the scope applies.
         let ok = wired(rid) || rid == "appearance.session_scope";
-        let mut b = col().key(rid.to_owned()).w_full().min_h(52.0).px(14.0).py(12.0).gap(10.0)
-            .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(BASE_MED).color(if ok { t.text } else { t.muted }));
-        if let Some(note) = r["note"].as_str() { b = b.child(text(note.to_owned()).font(META).color(t.muted).wrap()); }
-        if !ok { b = b.child(text("Not editable in the Rune client yet.").font(META).color(t.faint)); }
-        rows.push(b.child(row().w_full().opacity(if ok { 1.0 } else { 0.6 }).child(control(s, r, k, t, None))));
+        let mut words = col().shrink().min_w(0.0).gap(3.0)
+            .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(body).color(if ok { t.text } else { t.muted }));
+        if let Some(note) = r["note"].as_str() { words = words.child(text(note.to_owned()).font(note_style).color(t.muted).wrap()); }
+        if !ok { words = words.child(text("Not editable in the Rune client yet.").font(note_style).color(t.muted)); }
+        let dim = if ok { 1.0 } else { 0.6 };
+        let base = |b: El| b.key(rid.to_owned()).w_full().min_h(52.0).px(16.0).py(12.0);
+        // A switch sits at the trailing edge and the whole row flips it; other controls take their own line.
+        let row_el = if r["kind"] == "toggle" {
+            let on = current(s, rid, &["off".into(), "on".into()]).or_else(|| r["default"].as_bool().map(on_off)).as_deref() == Some("on");
+            let b = base(row()).gap(12.0).center_y().child(words.grow(1.0)).child(el().opacity(dim).child(control(s, r, k, t, None)));
+            if ok {
+                let flip = rid.to_owned();
+                b.press_fill(phone_style::pressed(t, phone_style::raised(t, dark)))
+                    .on_press(move |s: &mut State| set(s, &flip, if on { "off" } else { "on" }))
+            } else { b }
+        } else {
+            let mut b = base(col()).gap(10.0).child(words.w_full());
+            if rid != "manager.privacy" { b = b.child(row().w_full().opacity(dim).child(control(s, r, k, t, None))); }
+            b
+        };
+        if listed > 0 { card = card.child(row().w_full().pl(16.0).child(el().grow(1.0).h(1.0).fill(t.border))); }
+        listed += 1;
+        card = card.child(row_el);
     }
-    if !rows.is_empty() {
-        let mut panel = group(t);
-        for (i, row) in rows.into_iter().enumerate() {
-            if i > 0 { panel = panel.child(divider(t)); }
-            panel = panel.child(row);
-        }
-        pane = pane.child(panel);
-    }
+    if listed > 0 { pane = pane.child(card); }
     if id == "providers" {
         let mut layer = Vec::new();
         provider_dialog(s, k, t, &mut layer);

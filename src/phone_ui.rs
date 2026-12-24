@@ -35,10 +35,10 @@ fn scaled(mut s: TextStyle) -> TextStyle {
     s
 }
 fn s_title() -> TextStyle { scaled(TITLE) }
-fn s_body() -> TextStyle { scaled(BODY) }
-fn s_label() -> TextStyle { scaled(LABEL) }
+pub(crate) fn s_body() -> TextStyle { scaled(BODY) }
+pub(crate) fn s_label() -> TextStyle { scaled(LABEL) }
 fn s_secondary() -> TextStyle { scaled(SECONDARY) }
-fn s_note() -> TextStyle { scaled(NOTE) }
+pub(crate) fn s_note() -> TextStyle { scaled(NOTE) }
 fn s_prose() -> TextStyle { scaled(PROSE) }
 
 fn wt(mut s: TextStyle, weight: f32) -> TextStyle { s.weight = weight; scaled(s) }
@@ -370,52 +370,85 @@ fn more_lines(n: usize) -> String { format!("+{n} more line{}", if n == 1 { "" }
 // -------------------------------------------------------------------------------------------- settings
 
 fn settings_page(s: &State, t: &Tokens, top: f32) -> El {
+    let dark = dark_of(t);
+    let under = s.phone.under.settings;
+    let watch = |s: &mut State, pos: rune::ScrollPos, tx: &mut Tx| {
+        let under = pos.offset[1] > if s.phone.settings_page.is_some() { 1.0 } else { 36.0 };
+        if s.phone.under.settings != under { s.phone.under.settings = under } else { tx.live_only() }
+    };
     if let Some(id) = &s.phone.settings_page {
-        let head = row().key("head").w_full().pt(top + 2.0).pl(4.0).pr(16.0).pb(6.0).gap(4.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-            .child(icon_target(&ic::CHEVRON_LEFT, "Back to Settings", 28.0, t).key("back").on_press(|s: &mut State| s.phone.settings_page = None))
-            .child(text(crate::settings::section_label(id)).font(s_title()).color(t.text).truncate().grow(1.0));
-        let mut body = col().key("body").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).pt(12.0)
+        // A pushed page: the compact title between Back and its balancing space.
+        let head = row().key("head").w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(4.0).center_y()
+            .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
+            .child(icon_target(&ic::CHEVRON_LEFT, "Back to Settings", 28.0, t).key("back").on_press(|s: &mut State| {
+                s.phone.settings_page = None;
+                s.phone.under.settings = false;
+            }))
+            .child(col().grow(1.0).shrink().min_w(0.0).items_center()
+                .child(text(crate::settings::section_label(id)).font(wt(TITLE, 600.0)).color(t.text).truncate()))
+            .child(el().w(TARGET));
+        let mut body = col().key(format!("body-{id}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+            .on_scroll_offset_state(watch).pt(8.0)
             .child(crate::settings::phone_section(s, id, t));
         if id == "notifications" {
-            body = body.child(col().w_full().px(16.0).pb(24.0).gap(10.0).child(crate::phone_push::view(s, t)));
+            body = body.child(col().w_full().px(GUTTER).pb(24.0).child(crate::phone_push::view(s, t)));
         }
         return col().w_full().h_full().child(head).child(body);
     }
-    let mut card = style::lift(col().w_full().radius(CARD).clip_rounded(CARD), t, dark_of(t));
-    let ids = phone::mobile_sections();
-    for (i, id) in ids.iter().enumerate() {
-        let sid = id.clone();
-        let label = crate::settings::section_label(id);
-        let r = row().key(id.clone()).w_full().min_h(52.0).px(16.0).gap(10.0).center_y().role("button").label(label.clone()).hover_fill(t.hover)
-            .child(text(label).font(s_body()).color(t.text).grow(1.0))
-            .child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted))
-            .on_press(move |s: &mut State| s.phone.settings_page = Some(sid.clone()));
-        card = card.child(r);
-        // The divider starts at the label's edge.
-        if i + 1 < ids.len() { card = card.child(row().key(format!("divider-{id}")).w_full().pl(16.0).child(el().grow(1.0).h(1.0).fill(t.border))); }
-    }
+    let row_line = |key: String| row().key(key).w_full().pl(16.0).child(el().grow(1.0).h(1.0).fill(t.border));
+    let press = style::pressed(t, style::raised(t, dark));
     let core = crate::net::current_core_url().unwrap_or_else(|| "No address configured".into());
     let core_name = crate::phone_connect::host_label(&core);
     let transport = crate::phone_connect::transport_of(&core).label();
-    let connection = row().key("core-connect").w_full().min_h(60.0).px(16.0).gap(10.0).center_y().role("button")
-        .label("Change Core address").hover_fill(t.hover)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .child(col().grow(1.0).shrink().min_w(0.0)
-            .child(text("Core connection").font(s_body()).color(t.text))
-            .child(text(format!("{transport} · {core_name}")).font(s_note()).color(t.muted).truncate()))
-        // The right padding puts the word's edge on the chevrons' drawn edge, inside their 16 pt box.
-        .child(el().pr(5.0).child(text("Change").font(s_secondary()).color(t.info)))
+    // A mark and a word, so the state never rests on colour.
+    let (mark, word, tone) = match s.connection_status() {
+        None => ("●", "Connected", t.success),
+        Some(("connecting", _)) => ("○", "Connecting", t.warning),
+        Some(("reconnecting", _)) => ("○", "Reconnecting", t.warning),
+        Some(("incompatible", _)) => ("✕", "Incompatible", t.error),
+        Some(_) => ("✕", "Offline", t.error),
+    };
+    let connection = row().key("core-connect").w_full().min_h(72.0).px(16.0).py(12.0).gap(10.0).center_y().role("button")
+        .label(format!("Change Core address. {core_name}, {word}")).press_fill(press)
+        .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
+            .child(text(core_name).font(wt(TITLE, 600.0)).color(t.text).truncate())
+            .child(row().w_full().gap(6.0).center_y()
+                .child(text(mark).font(s_note()).color(tone))
+                .child(text(word).font(s_note()).color(tone).key("core-state"))
+                .child(text(format!("· {transport}")).font(s_note()).color(t.muted).truncate().shrink().min_w(0.0))))
+        .child(text("Change").font(s_label()).color(t.info))
         .on_press(|s: &mut State| crate::phone_connect::open(s, true));
-    let dark = dark_of(t);
-    let connected = style::lift(col().w_full().radius(CARD).clip_rounded(CARD), t, dark).child(connection);
-    col().w_full().h_full().child(root_bar("Settings", s.phone.under.settings, top, t, None))
-        .child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
-            .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| {
-                let under = pos.offset[1] > 36.0;
-                if s.phone.under.settings != under { s.phone.under.settings = under } else { tx.live_only() }
-            })
-            .px(GUTTER).pb(16.0).gap(14.0)
-            .child(large_title("Settings", t)).child(connected).child(card))
+    let mut list = col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+        .on_scroll_offset_state(watch)
+        .px(GUTTER).pb(16.0).gap(20.0)
+        .child(large_title("Settings", t).mb(-12.0))
+        .child(style::card(t, dark).clip_rounded(CARD).child(connection));
+    // Grouped by what they are about; a section the manifest adds later joins the last group.
+    let ids = phone::mobile_sections();
+    let groups: [&[&str]; 3] = [&["appearance", "notifications"], &["providers", "dictation", "manager"], &["about"]];
+    let place = |id: &str| groups.iter().position(|g| g.contains(&id)).unwrap_or(2);
+    for (n, group) in groups.iter().enumerate() {
+        let mut members: Vec<&String> = ids.iter().filter(|id| place(id) == n).collect();
+        members.sort_by_key(|id| group.iter().position(|x| x == id).unwrap_or(group.len()));
+        if members.is_empty() { continue; }
+        let mut card = style::card(t, dark).key(format!("group-{n}")).clip_rounded(CARD);
+        for (i, id) in members.into_iter().enumerate() {
+            let sid = id.clone();
+            let label = crate::settings::section_label(id);
+            if i > 0 { card = card.child(row_line(format!("divider-{id}"))); }
+            let mut r = row().key(id.clone()).w_full().min_h(52.0).px(16.0).gap(10.0).center_y().role("button").label(label.clone()).press_fill(press)
+                .child(text(label).font(s_body()).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
+            if let Some(value) = crate::settings::phone_value(s, id) {
+                r = r.child(text(value).font(s_body()).color(t.muted).key(format!("value-{id}")));
+            }
+            card = card.child(r.child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted)).on_press(move |s: &mut State| {
+                s.phone.settings_page = Some(sid.clone());
+                s.phone.under.settings = false;
+            }));
+        }
+        list = list.child(card);
+    }
+    col().w_full().h_full().child(root_bar("Settings", under, top, t, None)).child(list)
 }
 
 // --------------------------------------------------------------------------------------------- Manager
