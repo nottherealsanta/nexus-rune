@@ -256,12 +256,13 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
             }
         }));
     col().w_full().h_full()
-        .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
-            if d.phase == Phase::Up && !d.cancelled() && d.start_y < 60.0 && d.dy > 60.0 && d.dx.abs() < d.dy.abs() {
-                phone::refresh_sessions(s, tx.clock());
-            }
-        })
-        .child(root_bar("Sessions", s.phone.under.sessions, top, t, Some(add)))
+        // The pull from the top lives on the bar: on the whole page it claims the list's vertical drags too.
+        .child(root_bar("Sessions", s.phone.under.sessions, top, t, Some(add))
+            .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
+                if d.phase == Phase::Up && !d.cancelled() && d.start_y < 60.0 && d.dy > 60.0 && d.dx.abs() < d.dy.abs() {
+                    phone::refresh_sessions(s, tx.clock());
+                }
+            }))
         .child(body)
         // An approval answered from this list fails here, above the tab bar.
         .children(failure_line(s, t).map(|line| el().w_full().px(GUTTER).pb(8.0).child(line)))
@@ -1526,6 +1527,138 @@ mod phone_popup_overlay_tests {
         let l = list(&rt);
         assert!((l.rect[1] - first).abs() < 0.5, "the slash popup animated: first {first}, settled {:?}", l.rect);
         assert!(l.visible[1] + l.visible[3] <= top + 0.5, "the popup does not land inside the composer edge: {:?}", l.visible);
+    }
+}
+
+#[cfg(test)]
+mod phone_motion_tests {
+    use super::*;
+    use rune::TouchPhase;
+    use serde_json::json;
+
+    fn runtime(reduced: bool, page: Page) -> rune::Runtime<State> {
+        let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.system_reduced_motion.set(reduced);
+        let sessions: Vec<_> = (0..14).map(|i| json!({"id": format!("s{i}"), "project_id": "p", "title": format!("Session {i}"), "status": "idle", "model": "x/m", "agent": "build"})).collect();
+        state.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+            "sessions": sessions, "running": [], "approvals": [], "questions": []
+        }));
+        state.project = Some("p".into());
+        state.model.select(Some("s0".into()));
+        state.model.apply_history("s0", &json!({"messages": [{"id": "m", "seq": 1, "role": "user", "created": 1.0, "parts": [{"type": "text", "text": "hello"}]}], "turns": []}));
+        state.phone.page = page;
+        let mut rt = rune::Runtime::new(state, |s, cx| view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
+        rt.set_system_reduced_motion(reduced);
+        rt.frame(0.0);
+        rt.frame(1.0);
+        rt
+    }
+
+    fn has(rt: &rune::Runtime<State>, key: &str) -> bool { rt.elements().iter().any(|e| e.key.as_deref() == Some(key)) }
+
+    /// Steps 60 Hz frames until nothing animates; the number of frames that took, at most one second's.
+    fn settle(rt: &mut rune::Runtime<State>, what: &str) -> usize {
+        for n in 0..60 {
+            rt.frame(1.0 / 60.0);
+            if !rt.animating() { return n; }
+        }
+        panic!("{what} never settled");
+    }
+
+    #[test]
+    fn an_idle_sessions_page_asks_for_no_frames() {
+        let mut rt = runtime(false, Page::Sessions);
+        for _ in 0..30 { rt.frame(1.0 / 60.0); }
+        assert!(!rt.animating(), "something animates on an idle page");
+        assert_eq!(rt.next_wake(), None, "an idle page asked to be woken");
+    }
+
+    /// A real finger, not a wheel: the list under it must move and collapse the title.
+    #[test]
+    fn the_header_collapse_settles() {
+        for reduced in [false, true] {
+            let mut rt = runtime(reduced, Page::Sessions);
+            assert!(!has(&rt, "compact-title"));
+            let mut clock = rt.clock();
+            rt.touch(1, TouchPhase::Started, 200.0, 600.0, clock);
+            for i in 1..=10 {
+                clock += 1.0 / 60.0;
+                rt.touch(1, TouchPhase::Moved, 200.0, 600.0 - 30.0 * i as f32, clock);
+                rt.frame(1.0 / 60.0);
+            }
+            rt.touch(1, TouchPhase::Ended, 200.0, 300.0, clock);
+            // Scroll momentum runs out first.
+            for _ in 0..600 { rt.frame(1.0 / 60.0); }
+            assert!(has(&rt, "compact-title"), "reduced={reduced}: the title did not collapse");
+            assert!(!rt.animating(), "reduced={reduced}: the collapsed header keeps animating");
+        }
+    }
+
+    #[test]
+    fn a_finger_scrolls_the_timeline() {
+        let mut rt = runtime(false, Page::Conversation);
+        rt.update(|s, _| {
+            let messages: Vec<_> = (0..30).map(|i| json!({"id": format!("m{i}"), "seq": i + 1, "role": if i % 2 == 0 { "user" } else { "assistant" },
+                "created": i as f64, "parts": [{"type": "text", "text": format!("message number {i}")}]})).collect();
+            s.model.apply_history("s0", &json!({"messages": messages, "turns": []}));
+        });
+        for _ in 0..60 { rt.frame(1.0 / 60.0); }
+        let line = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.text.as_deref() == Some("message number 28")).expect("row").rect[1];
+        let before = line(&rt);
+        let mut clock = rt.clock();
+        rt.touch(1, TouchPhase::Started, 200.0, 300.0, clock);
+        for i in 1..=10 {
+            clock += 1.0 / 60.0;
+            rt.touch(1, TouchPhase::Moved, 200.0, 300.0 + 20.0 * i as f32, clock);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.touch(1, TouchPhase::Ended, 200.0, 500.0, clock);
+        assert!(line(&rt) > before + 100.0, "the timeline did not follow the finger: {before} {}", line(&rt));
+    }
+
+    #[test]
+    fn press_feedback_shrinks_and_settles_but_never_shrinks_under_reduced_motion() {
+        for reduced in [false, true] {
+            let mut rt = runtime(reduced, Page::Sessions);
+            let chip = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("project")).expect("project");
+            let r = chip(&rt).rect;
+            let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+            rt.touch(1, TouchPhase::Started, x, y, rt.clock());
+            for _ in 0..30 { rt.frame(1.0 / 60.0); }
+            assert_eq!(chip(&rt).scale < 1.0, !reduced, "held, reduced={reduced}");
+            rt.touch(1, TouchPhase::Cancelled, x, y, rt.clock());
+            settle(&mut rt, "the released press");
+            assert_eq!(chip(&rt).scale, 1.0);
+        }
+    }
+
+    #[test]
+    fn an_approval_card_arrives_and_leaves_then_rests() {
+        for reduced in [false, true] {
+            let mut rt = runtime(reduced, Page::Conversation);
+            let card = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("approval-a"));
+            rt.update(|s, tx| {
+                s.model.approvals.insert("a".into(), Approval { id: "a".into(), session_id: "s0".into(), tool: "bash".into(), call_id: "c".into(), title: None, reason: None, args: json!({"command": "ls"}), grantable: true });
+                s.model.bump();
+                tx.animated();
+            });
+            rt.frame(1.0 / 60.0);
+            let first = card(&rt).expect("card").opacity;
+            assert_eq!(first < 1.0, !reduced, "arrival opacity {first}, reduced={reduced}");
+            settle(&mut rt, "the arriving card");
+            assert_eq!(card(&rt).expect("card").opacity, 1.0);
+            rt.update(|s, tx| { s.model.approvals.remove("a"); s.model.bump(); tx.animated(); });
+            rt.frame(1.0 / 60.0);
+            // A leaving card lingers only while it fades.
+            assert_eq!(card(&rt).is_some(), !reduced, "departure, reduced={reduced}");
+            settle(&mut rt, "the leaving card");
+            for _ in 0..30 { rt.frame(1.0 / 60.0); }
+            assert!(card(&rt).is_none());
+            assert!(!rt.animating());
+        }
     }
 }
 
