@@ -1586,7 +1586,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         .scroll_edge_fade(16.0).child(list);
     let mut tabs = row().gap(0.0).center_y().grow(1.0).shrink().min_w(0.0).child(viewport);
     tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("New session")
-        .focusable(true).press_on_return()
+        .focusable(true).press_on_return().preserve_focus_on_press(true)
         .child(glyph(&ic::PLUS, 14.0, t.muted))
         .on_press(move |s: &mut State, tx: &mut Tx| { s.layout.focus(gid); app::start_new(s, tx); }));
     if s.hidden_groups.get() > 0 && focused {
@@ -1602,7 +1602,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     let (end_gid, end_at) = (gid, g.tabs.len());
     let open = s.group_menu == Some(gid);
     let more = el().size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("Group menu")
-        .focusable(true).press_on_return()
+        .focusable(true).press_on_return().preserve_focus_on_press(true)
         .fill(if open { t.row_selected } else { rune::Color::TRANSPARENT })
         .child(text("⋯").font(BASE).color(t.muted))
         .on_press(move |s: &mut State| { s.layout.focus(gid); s.group_menu = if s.group_menu == Some(gid) { None } else { Some(gid) }; });
@@ -2416,6 +2416,12 @@ fn diag_with_child_title(m: &crate::model::Model, text: &str) -> String {
         Some(ses) if !ses.title.is_empty() => format!("child finished: {}", ses.title),
         _ => text.to_owned(),
     }
+}
+
+/// A desktop button the keyboard reaches and a mouse press leaves focus where it was, so a click never
+/// takes it from the draft. The phone has no Tab order and keeps its elements as they are.
+pub(crate) fn keyed(el: El, phone: bool) -> El {
+    if phone { el } else { el.focusable(true).press_on_return().preserve_focus_on_press(true) }
 }
 
 fn elide_middle(s: &str, max: usize) -> String {
@@ -3297,7 +3303,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
             .hover_fill(t.hover).child(body).child(text("⌄").font(META).color(t.muted))
             .on_press(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
         // Only the model name gives way; the agent and effort are short words that stay whole.
-        if kind == pickers::Kind::Model { control.shrink().min_w(0.0) } else { control }
+        keyed(if kind == pickers::Kind::Model { control.shrink().min_w(0.0) } else { control }, s.is_phone())
     };
     let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y().gap(crate::metrics::SPACE_1)
         .child(pick(pickers::Kind::Agent, "Change agent",
@@ -3334,7 +3340,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     if let Some((used, window, exact)) = usage {
         let label = crate::composer_usage::meter_label(used, window, exact);
         let mut meter = el().key("composer-meter").h(22.0).center_y().role("button").label(label.clone())
-            .radius(3.0).hover_fill(t.hover).focusable(true).press_on_return()
+            .radius(3.0).hover_fill(t.hover)
             .child(text(label).font(META).color(t.muted).key("usage"));
         let meter_id = id.map(str::to_owned);
         meter = meter.on_press(move |s: &mut State| {
@@ -3342,7 +3348,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
             s.context_popover_session = meter_id.clone();
             s.model.bump();
         });
-        usage_meter = Some(meter);
+        usage_meter = Some(keyed(meter, s.is_phone()));
     }
     // Dictation: press to record, press again to stop and insert the transcript.
     let recording = s.voice.recording.is_some() || crate::compose::dictation_listening(s);
@@ -3359,11 +3365,11 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     } else {
         glyph(&ic::MIC, 17.0, mic_color).key("mic-glyph")
     };
-    controls = controls.child(el().key("mic").size(32.0, 32.0).radius(8.0).center().role("button").label(mic_label)
+    controls = controls.child(keyed(el().key("mic").size(32.0, 32.0).radius(8.0).center().role("button").label(mic_label)
         .fill(if recording { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
         .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
         .child(mic_child)
-        .on_press(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }));
+        .on_press(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }), s.is_phone()));
     let quiet = t.panel;
     let strong = if dark { t.raised } else { t.row_selected };
     let question_action = !s.is_phone() && crate::commands::question_locked(s);
@@ -3372,7 +3378,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let send = if question_action {
         let label = crate::ask::composer_action(s);
         let can = crate::compose::can_send(s);
-        el().key("send").h(30.0).px(12.0).radius(8.0).center().role("button").label(label)
+        keyed(el().key("send").h(30.0).px(12.0).radius(8.0).center().role("button").label(label), s.is_phone())
             .child(text(label).font(BASE_MED).color(if can { t.text } else { t.muted }))
             .disabled(!can).fill(if can { strong } else { quiet }).hover_fill(t.hover)
             .on_press(|s: &mut State, tx: &mut Tx| crate::compose::send(s, "send", tx))
@@ -3383,7 +3389,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         let pill = |key: &'static str, label: &'static str, command: &'static str, mode: &'static str| {
             let tip = crate::commands::by_id(command).and_then(|c| c.key.as_deref().map(crate::commands::key_label))
                 .map_or_else(|| label.to_owned(), |k| format!("{label} ({k})"));
-            el().key(key).h(30.0).px(10.0).radius(8.0).center().role("button").label(label).help(tip)
+            keyed(el().key(key).h(30.0).px(10.0).radius(8.0).center().role("button").label(label).help(tip), s.is_phone())
                 .child(text(label).font(BASE_MED).color(if can { t.text } else { t.muted }))
                 .disabled(!can).fill(if can { strong } else { quiet }).hover_fill(t.hover)
                 .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
@@ -3398,7 +3404,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
             row().key("send-actions").child(pill("send", "Send", "session.send", "send"))
         }
     } else if busy && !crate::compose::has_send_content(s) {
-        el().key("stop").size(30.0, 30.0).radius(8.0).center().role("button").label("Interrupt")
+        keyed(el().key("stop").size(30.0, 30.0).radius(8.0).center().role("button").label("Interrupt"), s.is_phone())
             .fill(strong).child(el().size(9.0, 9.0).radius(2.0).fill(t.text))
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
             .on_press(|s: &mut State| app::interrupt(s))
@@ -3412,7 +3418,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
             el().key("send").size(30.0, 30.0).radius(8.0).center().role("button").label("Send message")
                 .child(glyph(&ic::ARROW_UP, 15.0, if can { t.text } else { t.muted }))
         };
-        button.disabled(!can).fill(if can { strong } else { quiet })
+        keyed(button, s.is_phone()).disabled(!can).fill(if can { strong } else { quiet })
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
             .on_press(app::send_prompt)
     };
@@ -3466,7 +3472,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let mut place_row = row().grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().clip_rounded(0.0).key("place-row")
         .child(path);
     if app::linked_worktree(s) {
-        place_row = place_row.child(el().key("place-worktree").size(22.0, 22.0).center().radius(3.0)
+        place_row = place_row.child(keyed(el().key("place-worktree").size(22.0, 22.0).center().radius(3.0), s.is_phone())
             .hover_fill(t.hover).role("button").label("Worktree details").help("Worktree details")
             .child(icon(&ic::BRANCH, 13.0).color(t.secondary))
             .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.worktree_info", tx)));
@@ -4219,6 +4225,7 @@ mod tests {
             state.now = 1900.0;
         }
         state.context.insert("s".into(), (1_200_000, 0));
+        state.conn = crate::model::Conn::Live;
         state.project = Some("p".into());
         state.scm.project = Some("p".into());
         state.scm.status = Some(Ok(crate::scm::Status { branch: LONG_BRANCH.into(), head: crate::scm::Head { branch: Some(LONG_BRANCH.into()), ..Default::default() }, ..Default::default() }));
@@ -4270,6 +4277,67 @@ mod tests {
         let agent = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.text.as_deref() == Some("Build")).unwrap().rect[2];
         let wide = agent(&footer_runtime(1200.0, false));
         assert_eq!(agent(&footer_runtime(420.0, false)), wide);
+    }
+
+    #[test]
+    fn the_composer_controls_take_tab_in_order_and_never_a_mouse_press() {
+        let labels = |draft: &str| {
+            let mut rt = footer_runtime(900.0, false);
+            rt.state.draft = rune::TextEdit::new(draft);
+            rt.frame(0.05);
+            let mut seen: Vec<String> = Vec::new();
+            for _ in 0..12 {
+                rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() });
+                rt.frame(0.1);
+                if let Some(label) = rt.elements().iter().find(|e| e.focused).and_then(|e| e.label.clone()) {
+                    if !seen.contains(&label) { seen.push(label); }
+                }
+            }
+            seen
+        };
+        let branch = format!("Branch: {LONG_BRANCH}");
+        let order = |send: bool| {
+            let mut want = vec!["Message", "Change agent", "Change model", "Reasoning effort", "Dictate into composer"];
+            if send { want.push("Send"); }
+            want.extend([branch.as_str(), "1.2M tok"]);
+            want.iter().map(|x| x.to_string()).collect::<Vec<_>>()
+        };
+        let cycle = |mut seen: Vec<String>| {
+            let at = seen.iter().position(|x| x == "Message").unwrap_or_else(|| panic!("{seen:?}"));
+            seen.rotate_left(at);
+            seen
+        };
+        assert_eq!(cycle(labels("hello")), order(true));
+        assert_eq!(cycle(labels("")), order(false), "a disabled Send is skipped");
+
+        let mut rt = footer_runtime(900.0, false);
+        rt.state.draft = rune::TextEdit::new("hello");
+        rt.frame(0.05);
+        let focused = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.focused).and_then(|e| e.label.clone());
+        let centre = |rt: &rune::Runtime<State>, label: &str| {
+            let r = rt.elements().iter().find(|e| e.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("{label}")).rect;
+            (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+        };
+        let (x, y) = centre(&rt, "Message");
+        rt.pointer_down(x, y); rt.pointer_up(x, y); rt.frame(0.1);
+        assert_eq!(focused(&rt).as_deref(), Some("Message"));
+        for label in ["Dictate into composer", "1.2M tok"] {
+            let (x, y) = centre(&rt, label);
+            rt.pointer_down(x, y); rt.pointer_up(x, y); rt.frame(0.2);
+            assert_eq!(focused(&rt).as_deref(), Some("Message"), "a press on {label} took the draft's focus");
+        }
+        // Enter and Space both press the focused control.
+        for key in [rune::Key::Enter, rune::Key::Text(" ".into())] {
+            for _ in 0..12 {
+                if focused(&rt).as_deref() == Some("1.2M tok") { break; }
+                rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() });
+                rt.frame(0.3);
+            }
+            let before = rt.state.context_popover;
+            rt.key(rune::KeyEvent { key: key.clone(), mods: rune::Mods::default() });
+            rt.frame(0.4);
+            assert_ne!(rt.state.context_popover, before, "{key:?}");
+        }
     }
 
     #[test]
