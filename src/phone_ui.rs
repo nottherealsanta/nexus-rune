@@ -5,6 +5,7 @@
 use rune::{Cx, Drag, El, Icon, Phase, ScrollSpec, SwipeEdge, TextStyle, Tx, col, el, icon, memo, row, text};
 use rune_kit::{Kit, Markdown, Spinner, TextArea, TextInput};
 
+use crate::alerts::{Level, Toast};
 use crate::app::{self, State};
 use crate::fmt;
 use crate::icons as ic;
@@ -232,6 +233,8 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         .child(title_row("Sessions", top, t, Some(add)))
         .child(head.key("head"))
         .child(body)
+        // An approval answered from this list fails here, above the tab bar.
+        .children(failure_line(s, t).map(|line| el().w_full().px(12.0).pb(8.0).child(line)))
 }
 
 fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
@@ -840,9 +843,9 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
         for a in m.approvals.values().filter(|a| &a.session_id == id) { c = c.child(approval_card(a, k, t)); }
         for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { c = c.child(question_card(s, q, id, k, t)); }
     }
-    if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
     if s.phone.send_choice { c = c.child(send_choice(t)); }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p); }
+    if let Some(line) = failure_line(s, t) { c = c.child(line); }
     if id.as_deref().is_some_and(|id| m.is_archived_manager(id)) {
         return c.child(row().key("manager-note").w_full().min_h(TARGET).px(4.0).center_y().label(crate::compose::ARCHIVED_MANAGER_NOTE)
             .child(text(crate::compose::ARCHIVED_MANAGER_NOTE).font(s_secondary()).color(t.muted)));
@@ -856,6 +859,22 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     let card = composer(s, id.as_deref(), t, dark, w).key("composer-card").paint_order(1);
     // The anchor sits directly on the composer's top edge (no gap between the two).
     c.child(col().w_full().child(anchor).child(card))
+}
+
+/// The newest failure among the live notices, on one line. The phone draws no toasts, so this is where
+/// their failures show; they expire and replace each other as the desktop's do, and a tap dismisses.
+fn failure_line(s: &State, t: &Tokens) -> Option<El> {
+    // Notices are levelled by their wording, which reads an unconfirmed delivery as plain information.
+    let failed = |x: &&Toast| x.level == Level::Error
+        || x.text.starts_with("Delivery unknown:") || x.text.starts_with("Couldn't confirm");
+    let toast = s.alerts.toasts.iter().filter(failed).max_by(|a, b| a.born.total_cmp(&b.born))?;
+    let level = if toast.level == Level::Error { Level::Error } else { Level::Warning };
+    let id = toast.id;
+    Some(row().key("failure").w_full().min_h(TARGET).px(12.0).py(6.0).gap(8.0).center_y().radius(4.0).fill(t.panel)
+        .role("status").label(toast.text.clone()).preserve_focus_on_press(true)
+        .child(text(level.glyph()).font(s_secondary()).color(level.color(t)))
+        .child(text(toast.text.clone()).font(s_secondary()).color(t.text).wrap().max_lines(2).grow(1.0).shrink().min_w(0.0))
+        .on_press(move |s: &mut State| s.alerts.dismiss(id)))
 }
 
 fn pill(key: &str, label: &str, fill: rune::Color, fg: rune::Color, weight: f32) -> El {

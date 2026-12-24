@@ -61,6 +61,29 @@ pub(crate) fn restore_normal_composer(s: &mut State) {
     }
 }
 
+/// Before the selected session changes: if a question holds the composer, move its text into that
+/// question's answer and give the session its own draft and attachments back, so neither is stashed
+/// or collected under the other's owner. A dictation in flight still targets the live composer.
+pub(crate) fn release(s: &mut State) -> bool {
+    if crate::compose::dictation_pending(s) || crate::compose::dictation_listening(s) { return false; }
+    let Some(qid) = s.asks.seen.take() else { return false };
+    // A reply in flight has already moved its answer out of the composer.
+    if let Some(q) = question(s, &qid).filter(|_| !s.answering.contains(&qid)) {
+        let at = page_of(s, &q);
+        if at < q.items.len() {
+            let mut input = std::mem::take(&mut s.draft);
+            input.focused = false;
+            draft_mut(s, &q).picks[at].input = input;
+        } else {
+            append_review_details(s, &q, q.items.len() - 1);
+        }
+    }
+    s.draft.clear();
+    s.asks.dictation_question = None;
+    restore_normal_composer(s);
+    true
+}
+
 /// Why `Enter` on a page of `item` is not ready to go on, if it is not.
 pub fn problem(item: &QuestionItem, pick: &Pick) -> Option<&'static str> {
     let selected = pick.chosen.iter().filter(|i| **i < item.options.len()).count();
@@ -273,7 +296,7 @@ fn add_composer_details(s: &mut State, q: &Question, at: usize) {
     s.draft.clear();
 }
 
-fn append_review_details(s: &mut State, q: &Question, at: usize) {
+pub(crate) fn append_review_details(s: &mut State, q: &Question, at: usize) {
     let details = s.draft.text.trim().to_owned();
     if details.is_empty() { return; }
     let picks = &mut draft_mut(s, q).picks;
@@ -282,6 +305,13 @@ fn append_review_details(s: &mut State, q: &Question, at: usize) {
     let combined = if existing.is_empty() { details.to_owned() } else { format!("{existing}\n{details}") };
     pick.input.replace_text(combined);
     s.draft.clear();
+}
+
+/// The field holding this page's answer: the composer while its card is there, else the saved pick.
+pub(crate) fn answer_field<'a>(s: &'a mut State, qid: &str, page: usize) -> Option<&'a mut TextEdit> {
+    let q = question(s, qid)?;
+    if s.asks.seen.as_deref() == Some(qid) && page_of(s, &q) == page { return Some(&mut s.draft); }
+    draft_mut(s, &q).picks.get_mut(page).map(|p| &mut p.input)
 }
 
 /// The composer's send action continues the current question rather than sending a prompt.
@@ -586,6 +616,137 @@ mod tests {
         assert_eq!(pick_text(&it, &pick_with(&[0, 1], "")).as_deref(), Some("X, Y"));
         assert_eq!(pick_text(&it, &pick_with(&[1], "soon")).as_deref(), Some("Y, \"soon\""));
         assert_eq!(pick_text(&it, &pick_with(&[], "soon")).as_deref(), Some("soon"));
+    }
+
+    #[test]
+    fn a_session_switch_keeps_pastes_and_caret_with_their_draft_and_answer() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.questions.insert("q".into(), Question {
+            id: "q".into(), session_id: "b".into(), call_id: String::new(), items: vec![item("why", false, &[])],
+        });
+        s.model.select(Some("b".into()));
+        // B's question holds the composer, with B's own draft parked.
+        s.asks.seen = Some("q".into());
+        s.asks.normal_draft = Some(NormalComposer {
+            draft: TextEdit::new("b draft"),
+            pastes: vec![crate::compose::Paste { marker: "[Pasted]".into(), text: "long".into() }],
+            images: Vec::new(),
+        });
+        s.draft = TextEdit::new("partial");
+        s.draft.set_caret(3);
+        crate::app::select_session(&mut s, "a".into());
+        assert!(s.draft.text.is_empty() && s.pastes.is_empty() && s.asks.normal_draft.is_none());
+        let answer = &s.asks.drafts["q"].picks[0].input;
+        assert_eq!((answer.text.as_str(), answer.focus), ("partial", 3));
+        crate::app::select_session(&mut s, "b".into());
+        assert_eq!(s.draft.text, "b draft");
+        assert_eq!(s.pastes.len(), 1);
+    }
+
+    /// A has a draft and B waits with a question. Recording starts in `from`, a preview "heard" is
+    /// shown, and the user switches to `to`. Returns the recording's generation for its final.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    fn dictate_and_switch(from: &str, to: &str, before: impl FnOnce(&mut State)) -> (State, Tx, u64) {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.conn = crate::model::Conn::Live;
+        s.model.apply_snapshot(&json!({"sessions":[{"id":"a"},{"id":"b"}]}));
+        s.model.questions.insert("q".into(), Question {
+            id: "q".into(), session_id: "b".into(), call_id: String::new(), items: vec![item("why", false, &[])],
+        });
+        let mut tx = Tx::default();
+        crate::app::select_session(&mut s, "a".into());
+        s.draft = TextEdit::new("a draft");
+        if from == "b" { crate::app::select_session(&mut s, "b".into()); }
+        sync(&mut s, &mut tx);
+        let end = s.draft.text.len();
+        crate::compose::dictation_started(&mut s, end);
+        s.voice.recording = Some(crate::voice::Recorder::test_capture(&[0.5; 4_000], 16_000));
+        crate::compose::set_test_preview(&mut s, end, "heard");
+        let generation = crate::compose::test_generation(&s);
+        before(&mut s);
+        crate::app::select_session(&mut s, to.into());
+        sync(&mut s, &mut tx);
+        assert!(s.voice.recording.is_none() && !crate::compose::dictation_pending(&s), "still recording");
+        assert!(crate::compose::dictation_display(&s).text == s.draft.text, "a preview is drawn elsewhere");
+        (s, tx, generation)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    fn finish(s: &mut State, tx: &mut Tx, generation: u64, result: Result<&str, &str>) {
+        let visible = s.draft.text.clone();
+        crate::compose::apply_test_final_of(s, generation, result, tx);
+        sync(s, tx);
+        assert_eq!(s.draft.text, visible, "the visible composer changed");
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn a_dictated_answer_stays_with_its_question() {
+        let (mut s, mut tx, generation) = dictate_and_switch("b", "a", |_| {});
+        assert_eq!(s.draft.text, "a draft");
+        assert_eq!(s.asks.drafts["q"].picks[0].input.text, "heard");
+        finish(&mut s, &mut tx, generation, Ok("spoken"));
+        assert_eq!(s.asks.drafts["q"].picks[0].input.text, "spoken");
+        crate::app::select_session(&mut s, "b".into());
+        sync(&mut s, &mut tx);
+        assert_eq!(s.draft.text, "spoken");
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn a_dictated_draft_stays_with_its_session() {
+        let (mut s, mut tx, generation) = dictate_and_switch("a", "b", |_| {});
+        assert_eq!(s.draft.text, "");
+        finish(&mut s, &mut tx, generation, Ok("spoken"));
+        crate::app::select_session(&mut s, "a".into());
+        sync(&mut s, &mut tx);
+        assert_eq!(s.draft.text, "a draft spoken");
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn a_late_final_keeps_what_was_typed_since() {
+        for (typed, after) in [("a draft heard typed", "a draft spoken typed"), ("a draft retyped", "a draft retyped")] {
+            let (mut s, mut tx, generation) = dictate_and_switch("a", "b", |_| {});
+            crate::app::select_session(&mut s, "a".into());
+            sync(&mut s, &mut tx);
+            assert_eq!(s.draft.text, "a draft heard");
+            s.draft = TextEdit::new(typed);
+            crate::compose::apply_test_final_of(&mut s, generation, Ok("spoken"), &mut tx);
+            assert_eq!(s.draft.text, after);
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn a_failed_final_leaves_the_preview_with_its_owner() {
+        let (mut s, mut tx, generation) = dictate_and_switch("a", "b", |_| {});
+        finish(&mut s, &mut tx, generation, Err("boom"));
+        assert_eq!(s.drafts["a"].text, "a draft heard");
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn a_resolved_questions_dictation_goes_to_its_sessions_draft() {
+        for result in [Ok("spoken"), Err("boom")] {
+            let (mut s, mut tx, generation) = dictate_and_switch("b", "a", |_| {});
+            s.model.questions.remove("q");
+            sync(&mut s, &mut tx);
+            finish(&mut s, &mut tx, generation, result);
+            assert_eq!(s.drafts["b"].text, if result.is_ok() { "spoken" } else { "heard" });
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[test]
+    fn a_send_pressed_before_the_switch_is_dropped_and_the_transcript_stays_unsent() {
+        let (mut s, mut tx, generation) = dictate_and_switch("a", "b", |s| s.send_after_dictation = Some("send".into()));
+        assert!(s.send_after_dictation.is_none());
+        finish(&mut s, &mut tx, generation, Ok("spoken"));
+        assert!(!s.sending);
+        assert_eq!(s.drafts["a"].text, "a draft spoken");
     }
 
     #[test]
