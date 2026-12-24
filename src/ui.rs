@@ -1522,6 +1522,8 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         let reveal_key = key.clone();
         let reveal_scope = scope.clone();
         let tab_el = row().key(key).w_fit().min_w(160.0).max_w(280.0).h(if active { STRIP_H + 1.0 } else { STRIP_H }).center_y().focusable(true)
+            // Inside the tab: the strip clips anything drawn around it.
+            .focus_ring(2.0, -2.0, t.accent)
             .instant_changes()
             .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
                 if inside {
@@ -1587,6 +1589,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     let mut tabs = row().gap(0.0).center_y().grow(1.0).shrink().min_w(0.0).child(viewport);
     tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("New session")
         .focusable(true).press_on_return().preserve_focus_on_press(true)
+        .focus_ring(2.0, -2.0, t.accent)
         .child(glyph(&ic::PLUS, 14.0, t.muted))
         .on_press(move |s: &mut State, tx: &mut Tx| { s.layout.focus(gid); app::start_new(s, tx); }));
     if s.hidden_groups.get() > 0 && focused {
@@ -3446,7 +3449,8 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let mut place = if manager { String::new() } else { fmt::home_path(&dir, &s.home) };
     let branch = ses.filter(|_| !manager).and_then(|x| s.branch_of(&x.project_id, &x.directory)).or_else(|| project.filter(|_| !manager).and_then(|p| s.branch_of(&p.id, &p.path)));
     // The path gives way ahead of its last folder, which names the place.
-    let last = place.trim_end_matches('/').rfind('/').filter(|at| *at > 0).map(|at| place.split_off(at));
+    // The separator stays with the head, so a head squeezed to it still reads as one path.
+    let last = place.trim_end_matches('/').rfind('/').filter(|at| *at > 0).map(|at| place.split_off(at + 1));
     // The running turn's start, else the last user message (NSH's WorkingRow).
     // No zero minimum: the meter's slot is never squeezed out from under the readout.
     let mut status = row().grow(1.0).shrink().center_y().justify_end().key("location-status");
@@ -4270,9 +4274,9 @@ mod tests {
         let nodes = rt.elements();
         let find = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}"));
         let name = find("place-name");
-        assert_eq!(name.text.as_deref(), Some("/the-last-folder"));
+        assert_eq!(name.text.as_deref(), Some("the-last-folder"));
         let place = find("place").rect;
-        assert!(name.rect[2] > 90.0 && name.rect[0] + name.rect[2] <= place[0] + place[2] + 0.5, "{:?} in {place:?}", name.rect);
+        assert!(name.rect[2] > 85.0 && name.rect[0] + name.rect[2] <= place[0] + place[2] + 0.5, "{:?} in {place:?}", name.rect);
         // "Build" keeps the width it has with room to spare; the model name gives way.
         let agent = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.text.as_deref() == Some("Build")).unwrap().rect[2];
         let wide = agent(&footer_runtime(1200.0, false));
