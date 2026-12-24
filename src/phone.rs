@@ -220,6 +220,11 @@ fn one_line(s: &str) -> String {
 pub fn compact_approval(a: &Approval) -> String {
     let reason = a.reason.as_deref().unwrap_or_default().trim();
     if !reason.is_empty() { return one_line(reason); }
+    one_line(&primary_argument(a))
+}
+
+/// The argument that says what the tool acts on: the command, the patch's first file, a path and so on.
+fn primary_argument(a: &Approval) -> String {
     let arg = |keys: &[&str]| keys.iter().find_map(|k| a.args.get(*k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned));
     let line = match a.tool.as_str() {
         "bash" => arg(&["command", "cmd"]),
@@ -233,7 +238,38 @@ pub fn compact_approval(a: &Approval) -> String {
         Some(Value::Null) | None => String::new(),
         Some(v) => v.to_string(),
     });
-    one_line(&line)
+    line
+}
+
+/// Core's reason for asking, on one line.
+pub fn approval_reason(a: &Approval) -> Option<String> {
+    Some(one_line(a.reason.as_deref().unwrap_or_default())).filter(|r| !r.is_empty())
+}
+
+/// What is literally being authorized, never the reason: the whole command, every file a patch touches, or the
+/// primary argument.
+pub fn approval_literal(a: &Approval) -> String {
+    if a.tool == "patch" {
+        let files: Vec<String> = a.args.get("patch").and_then(Value::as_str).unwrap_or_default().lines()
+            .filter_map(|l| l.strip_prefix("*** ").and_then(|l| l.split_once(" File: ")).map(|(op, f)| format!("{op} {}", f.trim())))
+            .collect();
+        if !files.is_empty() { return files.join("\n"); }
+    }
+    primary_argument(a).trim_end().to_owned()
+}
+
+/// The first `max` screen lines of monospace `text` at `cols` characters a line, and how many lines are left out.
+pub fn clip_lines(text: &str, cols: usize, max: usize) -> (String, usize) {
+    let cols = cols.max(1);
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let chars: Vec<char> = line.chars().collect();
+        if chars.is_empty() { lines.push(String::new()); }
+        lines.extend(chars.chunks(cols).map(|c| c.iter().collect::<String>()));
+    }
+    let hidden = lines.len().saturating_sub(max);
+    lines.truncate(max);
+    (lines.join("\n"), hidden)
 }
 
 /// The composer's agent: its first three letters (`Bui`).
@@ -907,6 +943,17 @@ mod tests {
         assert_eq!(subagents_text(0, 0), "");
         assert_eq!(subagents_text(1, 0), "1 subagent");
         assert_eq!(subagents_text(3, 1), "3 subagents · 1 running");
+    }
+
+    #[test]
+    fn the_approval_literal_is_never_the_reason_and_clipping_is_counted() {
+        let a = approval("bash", json!({"command": "cd web\nrm -rf x"}), Some("Clean up"));
+        assert_eq!(approval_reason(&a).as_deref(), Some("Clean up"));
+        assert_eq!(approval_literal(&a), "cd web\nrm -rf x");
+        let p = approval("patch", json!({"patch": "*** Update File: a.rs\n@@\n*** Delete File: b.rs"}), None);
+        assert_eq!(approval_literal(&p), "Update a.rs\nDelete b.rs");
+        assert_eq!(clip_lines("abcdef\ng\nh", 3, 2), ("abc\ndef".to_owned(), 2));
+        assert_eq!(clip_lines("ls", 30, 3), ("ls".to_owned(), 0));
     }
 
     #[test]

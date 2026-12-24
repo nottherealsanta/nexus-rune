@@ -69,7 +69,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     }
     let page = s.phone.page;
     let body = match page {
-        Page::Sessions => sessions_page(s, k, t, top),
+        Page::Sessions => sessions_page(s, k, t, top, w),
         Page::Manager => manager_page(s, t, dark, top, w),
         Page::Settings => settings_page(s, t, top),
         Page::Conversation if s.phone.files.open => files_page(s, k, t, top, bottom),
@@ -149,7 +149,7 @@ fn title_row(title: &str, top: f32, t: &Tokens, trailing: Option<El>) -> El {
     r
 }
 
-fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
+fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
     let m = &s.model;
     let add = icon_target(&ic::PLUS, "New session", 22.0, t).key("phone-new").on_press(|s: &mut State, tx: &mut Tx| phone::new_session(s, tx));
     let proj_name = if s.general { "General".to_owned() } else if s.phone.all_projects { "All projects".to_owned() } else {
@@ -207,7 +207,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
             .child(text(g.items.len().to_string()).font(wt(NOTE, 500.0)).color(t.muted)));
         // Flat rows, not cards: the desktop session list's shape.
         let mut rows = col().key(format!("c-{}", g.id)).w_full();
-        for id in &g.items { rows = rows.child(session_row(s, id, k, t)); }
+        for id in &g.items { rows = rows.child(session_row(s, id, k, t, w)); }
         list = list.child(rows);
     }
     let mut body = col().w_full().grow(1.0).min_h(0.0);
@@ -234,7 +234,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         .child(body)
 }
 
-fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
+fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens, w: f32) -> El {
     let m = &s.model;
     let Some(ses) = m.sessions.get(id) else { return el().key(id.to_owned()) };
     let waiting = m.attention(id);
@@ -288,18 +288,35 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     if let Some(a) = ask {
         let open_id = id.to_owned();
         let a2 = a.clone();
-        r = r.child(text(phone::compact_approval(a)).font(sz(MONO, 13.0)).color(t.secondary).truncate().pl(24.0).pt(2.0).key("ask"))
-            .child(row().w_full().gap(8.0).pt(8.0).pb(4.0).pl(24.0)
-                .child(el().key("open-btn").grow(1.0).h(TARGET).radius(8.0).center().fill(t.raised).border(1.0, t.border).role("button").label(format!("Open {title}"))
-                    .child(text("Open").font(s_label()).color(t.text))
+        let mut asked = col().key("ask").w_full().gap(6.0).pl(24.0).pt(4.0);
+        if let Some(reason) = phone::approval_reason(a) {
+            asked = asked.child(text(reason).font(s_body()).color(t.text).wrap_anywhere().max_lines(3).key("reason"));
+        }
+        let literal = phone::approval_literal(a);
+        if !literal.is_empty() {
+            let mono = sz(MONO, 14.0);
+            // The row's padding, the indent under the title and the inset's own padding.
+            let cols = ((w - 68.0) / (mono.size * 0.62)).max(8.0) as usize;
+            let (shown, hidden) = phone::clip_lines(&literal, cols, 3);
+            let mut inset = col().key("command").w_full().px(10.0).py(8.0).gap(4.0).radius(6.0).fill(t.panel)
+                .child(text(shown).font(mono).color(t.text).wrap_anywhere().w_full());
+            if hidden > 0 { inset = inset.child(text(more_lines(hidden)).font(s_note()).color(t.secondary).key("clipped")); }
+            asked = asked.child(inset);
+        }
+        r = r.child(asked)
+            .child(row().w_full().gap(12.0).pt(10.0).pb(4.0).pl(24.0)
+                .child(el().key("open-btn").grow(1.0).h(TARGET).radius(8.0).center().fill(t.text).role("button").label(format!("Open {title}"))
+                    .child(text("Open").font(s_label()).color(t.canvas))
                     .on_press(move |s: &mut State| phone::open(s, open_id.clone())))
-                .child(el().key("allow-btn").grow(1.0).h(TARGET).radius(8.0).center().fill(t.text).role("button")
+                .child(el().key("allow-btn").grow(1.0).h(TARGET).radius(8.0).center().border(1.0, t.faint).role("button")
                     .label(format!("Allow once: {}", phone::compact_approval(a)))
-                    .child(text("Allow once").font(wt(LABEL, 500.0)).color(t.canvas))
+                    .child(text("Allow once").font(wt(LABEL, 500.0)).color(t.text))
                     .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", None))));
     }
     r
 }
+
+fn more_lines(n: usize) -> String { format!("+{n} more line{}", if n == 1 { "" } else { "s" }) }
 
 // -------------------------------------------------------------------------------------------- settings
 
