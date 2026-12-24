@@ -785,7 +785,9 @@ pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens) -> El {
     let mut b = row().key("branch-name").h(24.0).px(8.0).center_y().shrink().min_w(0.0).radius(3.0).hover_fill(t.hover).role("button").label(format!("Branch: {branch}"))
         .child(text(branch.clone()).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
     if st.head.detached { b = b.child(text("detached").font(META).color(t.muted)); }
-    r = r.child(crate::ui::keyed(b, s.is_phone()).on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx)));
+    r = r.child(crate::ui::keyed(b, s.is_phone()).focus_ring(2.0, -2.0, t.accent).on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx)));
+    // Rings inside these: the footer row clips, and would cut an outer one to a sliver.
+    let inside = |el: El| el.focus_ring(2.0, -2.0, t.accent);
     if let Some(up) = &st.upstream {
         let behind = st.behind.unwrap_or(0);
         let ahead = st.ahead.unwrap_or(0);
@@ -796,7 +798,7 @@ pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens) -> El {
             .child(if s.scm.running {
                 match k { Some(k) => Spinner::new().size(11.0).color(t.secondary).build(k), None => text("…").font(META).color(t.secondary) }
             } else { text(format!("↓{behind} ↑{ahead}")).font(META).color(if disabled { t.muted } else { t.secondary }) });
-        if !disabled { sync = crate::ui::keyed(sync, s.is_phone()).hover_fill(t.hover).on_press(|s: &mut State| confirm_action(s, "sync", None)); }
+        if !disabled { sync = inside(crate::ui::keyed(sync, s.is_phone())).hover_fill(t.hover).on_press(|s: &mut State| confirm_action(s, "sync", None)); }
         r = r.child(sync);
     } else if s.scm.push_upstream.is_some() {
         let disabled = refused_by_operation(st, "push");
@@ -805,7 +807,7 @@ pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens) -> El {
             .child(if s.scm.running {
                 match k { Some(k) => Spinner::new().size(11.0).color(t.secondary).build(k), None => text("…").font(META).color(t.secondary) }
             } else { text("Publish").font(META).color(if disabled { t.muted } else { t.secondary }) });
-        if !disabled { publish = crate::ui::keyed(publish, s.is_phone()).hover_fill(t.hover).on_press(|s: &mut State| confirm_action(s, "push", None)); }
+        if !disabled { publish = inside(crate::ui::keyed(publish, s.is_phone())).hover_fill(t.hover).on_press(|s: &mut State| confirm_action(s, "push", None)); }
         r = r.child(publish);
     } else {
         r = r.child(row().key("git-sync").h(24.0).px(8.0).center_y().shrink().min_w(0.0).clip_rounded(0.0).radius(3.0).label("No upstream")
