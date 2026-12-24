@@ -91,6 +91,8 @@ impl PreviewPacer {
 
 /// Called from the app's existing poll; wakes only while an effect is visible.
 pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
+    // Every end of a queued-input edit (save, cancel, dispatch, session switch) is seen here.
+    release_held(s);
     #[cfg(debug_assertions)]
     if s.dictation_fx.fixture_images > 0 && s.model.view.is_some() {
         let png = include_bytes!("../assets/fixtures/clipboard.png");
@@ -1189,10 +1191,26 @@ fn send_with_resume(s: &mut State, mode: &str, confirmed: Option<&str>, tx: &mut
 /// No answer from Core (or only a proxy's): the request may or may not have been accepted.
 pub(crate) fn outcome_unknown(e: &net::ApiError) -> bool { matches!(e.status, None | Some(502..=504)) }
 
+const HELD: &str = "held:";
+
+/// Bring back what was held aside while a queued input of its session was being edited.
+fn release_held(s: &mut State) {
+    let ended: Vec<String> = s.drafts.keys().filter_map(|k| k.strip_prefix(HELD))
+        .filter(|id| s.editing.as_ref().is_none_or(|e| e.session != *id)).map(str::to_owned).collect();
+    for id in ended {
+        let key = format!("{HELD}{id}");
+        let text = s.drafts.remove(&key).unwrap_or_default().text.clone();
+        let (pastes, images) = s.draft_attach.remove(&key).unwrap_or_default();
+        return_to_draft(s, &id, text, pastes, images);
+    }
+}
+
 /// Give text and attachments back to the ordinary draft of `id`: its composer, the draft a question
-/// has parked, or its saved draft when another session is in view. Anything typed there since stays first; markers that would clash are renamed.
+/// has parked, or its saved draft when another session is in view. While a queued input of `id` is
+/// being edited they are held aside, so saving or cancelling the edit cannot take them. Anything typed there since stays first; markers that would clash are renamed.
 pub(crate) fn return_to_draft(s: &mut State, id: &str, mut text: String, mut pastes: Vec<Paste>, mut images: Vec<Image>) {
-    let visible = s.model.selected() == Some(id);
+    let id = &if s.editing.as_ref().is_some_and(|e| e.session == id) { format!("{HELD}{id}") } else { id.to_owned() };
+    let visible = s.model.selected() == Some(id.as_str());
     let parked = if visible { s.asks.normal_draft.take() } else { None };
     let asking = parked.is_some();
     let (mut draft, mut held_pastes, mut held_images) = if let Some(n) = parked {
@@ -1947,7 +1965,8 @@ pub fn reclaim_pending(s: &mut State, id: &str) {
 fn take_pending(s: &mut State, sid: &str, ids: Vec<String>, at: usize, parts: Vec<Value>, tx: &mut Tx) {
     if at >= ids.len() {
         if !parts.is_empty() {
-            if s.model.selected() == Some(sid) {
+            let ordinary = s.asks.normal_draft.is_none() && s.editing.as_ref().is_none_or(|e| e.session != sid);
+            if s.model.selected() == Some(sid) && ordinary {
                 restore_pending_parts(s, &parts);
                 tx.focus("composer", true);
             } else {
@@ -1966,7 +1985,16 @@ fn take_pending(s: &mut State, sid: &str, ids: Vec<String>, at: usize, parts: Ve
     net::send(&s.handle, "DELETE", format!("/api/session/{sid}/input/{}", ids[at]), None, move |s: &mut State, r, tx| {
         let mut parts = parts;
         if let Ok(v) = r {
-            if let Some(p) = v["parts"].as_array() { parts.extend(p.iter().cloned()); }
+            if let Some(p) = v["parts"].as_array() {
+                parts.extend(p.iter().cloned());
+                // An input with images and no words has only their label parts, which are dropped on
+                // restore: write the markers out, or the next send would drop the images.
+                if p.iter().all(|x| x["type"] != "text" || x["text"].as_str().is_some_and(is_image_marker)) {
+                    let markers: String = p.iter().filter(|x| x["type"] == "image")
+                        .filter_map(|x| x["name"].as_str()).map(|n| format!("[{n}] ")).collect();
+                    if !markers.is_empty() { parts.push(json!({"type": "text", "text": markers})); }
+                }
+            }
         }
         take_pending(s, &owner, ids, at + 1, parts, tx);
     });

@@ -21,8 +21,20 @@ enum Fault {
     /// A question takes the composer while the request is pending; Core then refuses the request,
     /// and the question is resolved two seconds later.
     Question,
-    /// The first session is busy with two queued inputs, and taking each one back is slow.
-    Queue,
+    /// The first session is busy with queued inputs, and taking each one back is slow.
+    Queue(Reclaim),
+    /// The first session has a queued input to edit; a prompt is refused late, and saving the edit
+    /// answers with this status.
+    Edit(&'static str),
+}
+
+#[derive(Clone, Copy)]
+enum Reclaim {
+    Two,
+    /// As `Two`, with a question taking the composer while they come back.
+    Asked,
+    /// One queued input with an image and this text, in the parts Core stores.
+    Image(&'static str),
 }
 
 #[derive(Default)]
@@ -81,11 +93,29 @@ fn answer(mut stream: TcpStream, fake: Fake) {
     if method == "POST" {
         fake.seen.lock().unwrap().posts.push((path.clone(), head.to_ascii_lowercase(), body.clone()));
     }
-    if let (Fault::Queue, "DELETE", Some(input)) = (fake.fault, method.as_str(), path.strip_prefix("/api/session/s1/input/")) {
+    if let (Fault::Queue(Reclaim::Image(text)), "DELETE") = (fake.fault, method.as_str()) {
+        let parts = json!([{"type": "text", "text": text}, {"type": "text", "text": "[Image A]"},
+            {"type": "image", "name": "Image A", "mime": "image/png", "data_url": PIXEL}]);
+        return reply(&mut stream, "200 OK", &json!({"parts": parts}).to_string());
+    }
+    if let (Fault::Queue(kind), "DELETE", Some(input)) = (fake.fault, method.as_str(), path.strip_prefix("/api/session/s1/input/")) {
+        if matches!(kind, Reclaim::Asked) && input == "i1" {
+            fake.publish(3, "question.asked", json!({"id": "q1", "session_id": "s1", "call_id": "ask",
+                "questions": [{"id": "why", "question": "Why?", "options": []}]}));
+            let fake = fake.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(5000));
+                fake.publish(4, "question.replied", json!({"id": "q1", "session_id": "s1"}));
+            });
+        }
         thread::sleep(Duration::from_millis(1200));
         let mut parts = vec![json!({"type": "text", "text": if input == "i1" { "queued one" } else { "queued two" }})];
         if input == "i2" { parts.push(json!({"type": "image", "name": "queued.png", "data_url": PIXEL})); }
         return reply(&mut stream, "200 OK", &json!({"parts": parts}).to_string());
+    }
+    if let (Fault::Edit(status), "PATCH") = (fake.fault, method.as_str()) {
+        fake.seen.lock().unwrap().posts.push((path, head, body));
+        return reply(&mut stream, status, r#"{"error":"the save answer","parts":[]}"#);
     }
     if method == "POST" && path.ends_with("/interrupt") { return reply(&mut stream, "200 OK", "{}"); }
     if method == "POST" && (path.contains("/permission/") || path.ends_with("/prompt")) {
@@ -112,7 +142,11 @@ fn answer(mut stream: TcpStream, fake: Fake) {
                 thread::sleep(Duration::from_millis(2000));
                 fake.publish(4, "question.replied", json!({"id": "q1", "session_id": "s1"}));
             }
-            Fault::Queue => {}
+            Fault::Queue(_) => {}
+            Fault::Edit(_) => {
+                thread::sleep(Duration::from_millis(2000));
+                reply(&mut stream, "500 Internal Server Error", r#"{"error":"Core refused"}"#);
+            }
             Fault::Stale => {
                 reply(&mut stream, "404 Not Found", r#"{"error":"no pending permission a1"}"#);
                 fake.publish(2, "permission.asked", approval("a2", "rm -rf build"));
@@ -131,14 +165,20 @@ fn answer(mut stream: TcpStream, fake: Fake) {
     }
     let approvals = if fake.approval { vec![approval("a1", "rm -rf build")] } else { vec![] };
     let open = |id: &str, title: &str| json!({"session": session(id, title, 5.0), "messages": [], "messages_more": false, "turns": [], "starting": null});
-    let queue = matches!(fake.fault, Fault::Queue);
+    let queue = matches!(fake.fault, Fault::Queue(_));
+    let edit = matches!(fake.fault, Fault::Edit(_));
     let origin = || {
         let mut s = session("s1", "Origin session", 5.0);
         if queue { s["status"] = json!("busy"); }
         s
     };
     let running = if queue { vec![json!({"session_id": "s1"})] } else { vec![] };
-    let inputs: Vec<Value> = if queue { ["i1", "i2"].iter().map(|id| json!({"id": id, "mode": "queue", "text": "queued"})).collect() } else { vec![] };
+    let ids: &[&str] = match fake.fault {
+        Fault::Queue(Reclaim::Image(_)) | Fault::Edit(_) => &["i1"],
+        Fault::Queue(_) => &["i1", "i2"],
+        _ => &[],
+    };
+    let inputs: Vec<Value> = if edit { vec![json!({"id": "i1", "mode": "queue", "parts": [{"type": "text", "text": "queued"}]})] } else if queue { ids.iter().map(|id| json!({"id": id, "mode": "queue", "text": "queued"})).collect() } else { vec![] };
     let body = match path.as_str() {
         "/api/info" => json!({"pid": 1, "home": "/tmp/h", "version": "0.10.0", "api_version": {"major": 1, "minor": 7}}),
         "/api/snapshot" => json!({
@@ -372,17 +412,121 @@ fn a_denial_failing_behind_a_question_returns_to_the_ordinary_draft() {
 #[test]
 fn queued_inputs_reclaimed_after_a_switch_return_to_their_own_session() {
     let mut script = vec![tap(2.0, "stop")];
-    script.extend(switch_from(Fault::Queue, &[], 2.4, false, false, "Other session"));
-    let r = run("queue-away", Fault::Queue, false, false, &script, 6.5);
+    script.extend(switch_from(Fault::Queue(Reclaim::Two), &[], 2.4, false, false, "Other session"));
+    let r = run("queue-away", Fault::Queue(Reclaim::Two), false, false, &script, 6.5);
     assert_eq!(r.posts("/interrupt").len(), 1);
     assert!(r.says("Other session"), "{:?}", r.texts());
     assert_eq!(r.composer(), "", "{:?}", r.texts());
     assert!(!r.says("Image A"), "{:?}", r.texts());
 
-    script.extend(switch_from(Fault::Queue, &script, 6.0, false, false, "Origin session"));
-    let r = run("queue-return", Fault::Queue, false, false, &script, 8.0);
+    script.extend(switch_from(Fault::Queue(Reclaim::Two), &script, 6.0, false, false, "Origin session"));
+    let r = run("queue-return", Fault::Queue(Reclaim::Two), false, false, &script, 8.0);
     assert!(r.composer().contains("queued one\nqueued two"), "{:?}", r.texts());
     assert!(r.says("Image A") || r.says("queued.png"), "{:?}", r.texts());
+}
+
+/// Send a prompt, then open the queued input for editing before Core refuses the send.
+fn edit_during_a_failing_send() -> Vec<Value> {
+    let mut script = send();
+    script.push(tap(3.2, "Edit"));
+    script
+}
+
+fn held(name: &str, status: &'static str, script: &[Value], at: f64) -> Run {
+    held_at(PHONE, name, status, script, at)
+}
+
+fn held_at(size: &str, name: &str, status: &'static str, script: &[Value], at: f64) -> Run {
+    let r = run_at(size, name, Fault::Edit(status), false, true, script, at);
+    for (_, _, body) in r.posts("/input/i1") {
+        assert!(!body.contains(PROMPT) && !body.contains("Image"), "returned text reached the queued entry: {body}");
+    }
+    r
+}
+
+fn assert_returned(r: &Run, text: &str) {
+    assert_eq!(r.composer(), text, "{:?}", r.texts());
+    assert!(r.says("Image A"), "{:?}", r.texts());
+}
+
+#[test]
+fn a_send_failing_during_a_queue_edit_waits_until_cancel() {
+    let mut script = edit_during_a_failing_send();
+    let r = held("edit-open", "200 OK", &script, 6.0);
+    assert_eq!(r.composer(), "queued", "the edit field changed");
+    assert!(!r.says("Image A"), "{:?}", r.texts());
+
+    // Escape cancels on desktop; the phone composer has no key for it.
+    script.push(json!({"t": 6.0, "type": "key", "name": "Escape"}));
+    assert_returned(&held_at(DESKTOP, "edit-esc", "200 OK", &script, 7.5), &format!("[Image A] {PROMPT}"));
+}
+
+#[test]
+fn a_send_failing_during_a_queue_edit_returns_after_the_save() {
+    let mut script = edit_during_a_failing_send();
+    script.push(tap(6.0, "send"));
+    let r = held("edit-save", "200 OK", &script, 7.5);
+    assert_eq!(r.posts("/input/i1").len(), 1);
+    assert_returned(&r, &format!("[Image A] {PROMPT}"));
+}
+
+#[test]
+fn a_failed_save_keeps_the_edit_and_the_held_text_apart() {
+    let mut script = edit_during_a_failing_send();
+    script.push(tap(6.0, "send"));
+    let r = held("edit-save-failed", "500 Internal Server Error", &script, 7.5);
+    assert_eq!(r.composer(), "queued", "{:?}", r.texts());
+
+    script.extend([tap(6.8, "composer"), json!({"t": 7.2, "type": "key", "name": "Escape"})]);
+    assert_returned(&held_at(DESKTOP, "edit-save-failed-esc", "500 Internal Server Error", &script, 8.5), &format!("[Image A] {PROMPT}"));
+}
+
+#[test]
+fn an_already_dispatched_edit_keeps_its_text_first() {
+    let mut script = edit_during_a_failing_send();
+    script.push(tap(6.0, "send"));
+    assert_returned(&held("edit-gone", "404 Not Found", &script, 7.5), &format!("queued\n\n[Image A] {PROMPT}"));
+}
+
+#[test]
+fn switching_session_during_a_queue_edit_keeps_both_texts() {
+    let mut script = edit_during_a_failing_send();
+    script.extend(switch_from(Fault::Edit("200 OK"), &script, 6.0, false, true, "Other session"));
+    let r = held("edit-away", "200 OK", &script, 8.0);
+    assert!(r.says("Other session"), "{:?}", r.texts());
+    assert_eq!(r.composer(), "", "{:?}", r.texts());
+
+    script.extend(switch_from(Fault::Edit("200 OK"), &script, 8.0, false, true, "Origin session"));
+    assert_returned(&held("edit-back", "200 OK", &script, 10.0), &format!("queued\n\n[Image A] {PROMPT}"));
+}
+
+#[test]
+fn queued_inputs_reclaimed_behind_a_question_go_to_the_ordinary_draft() {
+    let script = [tap(2.0, "stop"), tap(2.8, "composer"), typed(3.0, ANSWER)];
+    let r = run("queue-ask", Fault::Queue(Reclaim::Asked), false, false, &script, 6.0);
+    assert_eq!(r.composer(), ANSWER, "the answer field changed: {:?}", r.texts());
+
+    let r = run("queue-asked", Fault::Queue(Reclaim::Asked), false, false, &script, 9.0);
+    assert!(r.composer().contains("queued one\nqueued two"), "{:?}", r.texts());
+    assert!(!r.composer().contains(ANSWER), "{:?}", r.composer());
+}
+
+fn assert_reclaimed_image_is_sent_again(name: &str, text: &'static str) {
+    let script = [tap(2.0, "stop"), tap(5.0, "send")];
+    let r = run(name, Fault::Queue(Reclaim::Image(text)), false, false, &script, 7.0);
+    let posts = r.posts("/prompt");
+    assert_eq!(posts.len(), 1, "{:?}", r.texts());
+    assert!(posts[0].2.contains("data:image/png"), "the image was lost: {}", posts[0].2);
+}
+
+#[test]
+fn a_reclaimed_input_with_text_and_an_image_keeps_the_image() {
+    assert_reclaimed_image_is_sent_again("reclaim-image", "[Image A] look");
+}
+
+#[test]
+fn a_reclaimed_input_with_only_an_image_keeps_the_image() {
+    assert_reclaimed_image_is_sent_again("reclaim-image-only", "[Image A]");
 }
 
 #[test]
