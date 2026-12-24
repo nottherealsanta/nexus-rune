@@ -319,6 +319,16 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens, w: f32) -> El {
     r
 }
 
+/// A finished group's quiet mark: four of the sub agent mark's dots, muted.
+fn group_mark(t: &Tokens) -> El {
+    let (side, pitch) = (3.0, 4.5);
+    let mut mark = el().key("group-mark").size(pitch + side, pitch + side).pixel_snap(false);
+    for (x, y) in [(0.0, 0.0), (pitch, 0.0), (0.0, pitch), (pitch, pitch)] {
+        mark = mark.child(el().absolute(x, y).size(side, side).radius(side * 0.24).fill(t.muted).a11y_hidden());
+    }
+    mark
+}
+
 fn more_lines(n: usize) -> String { format!("+{n} more line{}", if n == 1 { "" } else { "s" }) }
 
 // -------------------------------------------------------------------------------------------- settings
@@ -779,7 +789,7 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             };
             // A static group mark, not a disclosure: the row does not open on a phone.
             let mut line = row().w_full().min_h(32.0).gap(4.0).center_y().role("group").label(format!("Tool activity: {}. {}.", g.counts, g.word))
-                .child(el().w(16.0).center().child(el().key("group-mark").size(8.0, 8.0).radius(2.0).border(1.5, t.muted)))
+                .child(el().w(16.0).center().child(group_mark(t)))
                 .child(text(g.counts.clone()).font(s_body()).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("counts"));
             if g.add + g.del > 0 {
                 line = line.child(el().w(4.0))
