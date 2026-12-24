@@ -2418,6 +2418,14 @@ fn diag_with_child_title(m: &crate::model::Model, text: &str) -> String {
     }
 }
 
+fn elide_middle(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max { return s.to_owned(); }
+    let head: String = s.chars().take((max - 1) / 2).collect();
+    let tail: String = s.chars().skip(n - max / 2).collect();
+    format!("{head}…{tail}")
+}
+
 /// The reply footer without its empty fields (`0 tools`, `0i`, `0o`, `0r`, `0%c`, `0.0s`): a finished
 /// turn says what it used, not how much it did not.
 fn footer_shown(text: &str) -> String {
@@ -3283,13 +3291,17 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let (agent, model_ref, effort) = pickers::current(s);
     let content_inset = crate::compose::composer_text_inset(false);
     let picker_pad = crate::metrics::SPACE_1;
-    let pick = |kind: pickers::Kind, label: &str, body: El| row().h(crate::metrics::HEIGHT_COMPACT).px(picker_pad).gap(crate::metrics::SPACE_1).center_y().shrink().min_w(0.0).radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
-        .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT })
-        .hover_fill(t.hover).child(body).child(text("⌄").font(META).color(t.muted))
-        .on_press(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
+    let pick = |kind: pickers::Kind, label: &str, body: El| {
+        let control = row().h(crate::metrics::HEIGHT_COMPACT).px(picker_pad).gap(crate::metrics::SPACE_1).center_y().radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
+            .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT })
+            .hover_fill(t.hover).child(body).child(text("⌄").font(META).color(t.muted))
+            .on_press(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
+        // Only the model name gives way; the agent and effort are short words that stay whole.
+        if kind == pickers::Kind::Model { control.shrink().min_w(0.0) } else { control }
+    };
     let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y().gap(crate::metrics::SPACE_1)
         .child(pick(pickers::Kind::Agent, "Change agent",
-            text(rows::capitalise(&agent)).font(BASE).color(agent_color(t, &agent)).truncate().shrink().min_w(0.0)).key("agent"));
+            text(rows::capitalise(&agent)).font(BASE).color(agent_color(t, &agent))).key("agent"));
     // The provider rides in the model control as a muted suffix, so the two read as one choice.
     let model_body = if model_ref.is_empty() {
         text("Choose model").font(BASE).color(t.accent)
@@ -3310,7 +3322,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     selectors = selectors
         .child(pick(pickers::Kind::Model, "Change model", model_body.key("model-body")).key("model"))
         .child(pick(pickers::Kind::Effort, "Reasoning effort",
-            text(if effort.is_empty() { "default".to_owned() } else { effort }).font(BASE).color(t.secondary).truncate().shrink().min_w(0.0)).key("effort"));
+            text(if effort.is_empty() { "default".to_owned() } else { effort }).font(BASE).color(t.secondary)).key("effort"));
     // Keep the picker's hover padding without indenting its label past the draft text.
     let mut controls = row().w_full().pl(content_inset - picker_pad).pr(content_inset).min_h(32.0).center_y().gap(10.0).child(selectors.key("selectors"));
     let usage = match id {
@@ -3426,9 +3438,9 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let manager = id.is_some_and(|id| m.is_manager(id));
     // General has no directory: the Manager's line stays empty.
     let mut place = if manager { String::new() } else { fmt::home_path(&dir, &s.home) };
-    if let Some(b) = ses.filter(|_| !manager).and_then(|x| s.branch_of(&x.project_id, &x.directory)).or_else(|| project.filter(|_| !manager).and_then(|p| s.branch_of(&p.id, &p.path))) {
-        place = format!("{place} ⌥ {b}");
-    }
+    let branch = ses.filter(|_| !manager).and_then(|x| s.branch_of(&x.project_id, &x.directory)).or_else(|| project.filter(|_| !manager).and_then(|p| s.branch_of(&p.id, &p.path)));
+    // The path gives way ahead of its last folder, which names the place.
+    let last = place.trim_end_matches('/').rfind('/').filter(|at| *at > 0).map(|at| place.split_off(at));
     // The running turn's start, else the last user message (NSH's WorkingRow).
     // No zero minimum: the meter's slot is never squeezed out from under the readout.
     let mut status = row().grow(1.0).shrink().center_y().justify_end().key("location-status");
@@ -3441,8 +3453,18 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         let word = working_status(since, speed, s.now);
         status = status.child(text(word).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key("working"));
     }
-    let mut place_row = row().grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().key("place-row")
-        .child(text(place).font(MONO).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0).key("place"));
+    let part = |value: String| text(value).font(MONO).color(t.muted);
+    let mut path = row().grow(1.0).shrink().key("place")
+        .child(part(place).truncate().shrink().min_w(0.0));
+    // Never truncated by layout (that would let it shrink to nothing); an outsized name is elided here.
+    if let Some(name) = last {
+        let name = elide_middle(&name, 24);
+        // About one mono cell per character: the floor the last folder keeps.
+        path = path.min_w(name.chars().count() as f32 * 7.5).child(part(name).key("place-name"));
+    }
+    if let Some(b) = branch { path = path.child(part(format!(" ⌥ {b}")).truncate().shrink().min_w(0.0)); }
+    let mut place_row = row().grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().clip_rounded(0.0).key("place-row")
+        .child(path);
     if app::linked_worktree(s) {
         place_row = place_row.child(el().key("place-worktree").size(22.0, 22.0).center().radius(3.0)
             .hover_fill(t.hover).role("button").label("Worktree details").help("Worktree details")
@@ -4215,6 +4237,14 @@ mod tests {
                 let keys = ["place", "branch-name", "git-sync", "location-subagents", "working", "usage"];
                 let mut boxes: Vec<(&str, [f32; 4])> = keys.iter()
                     .filter_map(|k| nodes.iter().find(|e| e.key.as_deref() == Some(k)).map(|e| (*k, e.rect)))
+                    // The path and branch are clipped to their row, so only that part of them is drawn.
+                    .map(|(k, mut r)| {
+                        if matches!(k, "place" | "branch-name" | "git-sync") {
+                            let row = nodes.iter().find(|e| e.key.as_deref() == Some("place-row")).unwrap().rect;
+                            r[2] = (r[0] + r[2]).min(row[0] + row[2]) - r[0];
+                        }
+                        (k, r)
+                    })
                     .filter(|(_, r)| r[2] > 0.5).collect();
                 assert!(boxes.iter().any(|b| b.0 == "usage") && boxes.iter().any(|b| b.0 == "location-subagents"), "{width} {busy}: {boxes:?}");
                 boxes.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
@@ -4225,6 +4255,21 @@ mod tests {
                 assert!(last[0] + last[2] <= width + 0.5, "{width} busy={busy}: {boxes:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_folder_name_and_agent_survive_a_narrow_composer() {
+        let rt = footer_runtime(590.0, false);
+        let nodes = rt.elements();
+        let find = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}"));
+        let name = find("place-name");
+        assert_eq!(name.text.as_deref(), Some("/the-last-folder"));
+        let place = find("place").rect;
+        assert!(name.rect[2] > 90.0 && name.rect[0] + name.rect[2] <= place[0] + place[2] + 0.5, "{:?} in {place:?}", name.rect);
+        // "Build" keeps the width it has with room to spare; the model name gives way.
+        let agent = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.text.as_deref() == Some("Build")).unwrap().rect[2];
+        let wide = agent(&footer_runtime(1200.0, false));
+        assert_eq!(agent(&footer_runtime(420.0, false)), wide);
     }
 
     #[test]
