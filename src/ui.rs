@@ -488,12 +488,15 @@ fn record_copy_result(s: &mut State, key: String, success: bool) -> Option<u64> 
     s.copy_feedback_seq = s.copy_feedback_seq.wrapping_add(1);
     let seq = s.copy_feedback_seq;
     s.copy_feedback.insert(key, seq);
+    // Timeline rows are memoized on the model's version; without this the mark waits for another change.
+    s.model.bump();
     Some(seq)
 }
 
 fn clear_copy_feedback(s: &mut State, key: &str, seq: u64) -> bool {
     if s.copy_feedback.get(key) != Some(&seq) { return false; }
     s.copy_feedback.remove(key);
+    s.model.bump();
     true
 }
 
@@ -4237,6 +4240,18 @@ mod tests {
         let mut rt = rune::Runtime::new(state, |s, cx: &mut rune::Cx<State>| composer(s, Some("s"), tokens(false), false).w(cx.window_size().0), (width, 600.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn copy_feedback_redraws_the_memoized_timeline_when_it_shows_and_clears() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        let before = s.model.version;
+        let seq = record_copy_result(&mut s, "code:reply:0:0".into(), true).unwrap();
+        assert_ne!(s.model.version, before, "Copied never shows on a memoized row");
+        let shown = s.model.version;
+        assert!(clear_copy_feedback(&mut s, "code:reply:0:0", seq));
+        assert_ne!(s.model.version, shown, "Copied never clears");
     }
 
     #[test]
