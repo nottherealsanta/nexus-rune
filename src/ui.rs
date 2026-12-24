@@ -2456,6 +2456,7 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
     let tt = *t;
     let pictures = pictures.clone();
     let code_index = std::cell::Cell::new(0usize);
+    let phone = s.is_phone();
     let feedback = s.copy_feedback.clone();
     let scope = scope.to_owned();
     let link_help = crate::markdown_links::link_help_resolver(s);
@@ -2483,9 +2484,11 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
             let card = card.focusable(true).on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| {
                 if on { s.row_focus = Some(crate::timeline_menu::Focus::code(focus_source.clone())); }
             });
-            col().w_full().my(4.0).gap(2.0)
-                .child(row().w_full().h(24.0).gap(6.0).center_y()
-                    .child(text(language).font(META).color(tt.muted).grow(1.0).truncate().shrink().min_w(0.0))
+            // One surface on desktop: the header sits inside the block it names.
+            let (head_h, head_px, surface) = if phone { (24.0, 0.0, rune::Color::TRANSPARENT) } else { (28.0, 10.0, tt.panel) };
+            col().w_full().my(4.0).gap(if phone { 2.0 } else { 0.0 }).radius(6.0).fill(surface)
+                .child(row().w_full().h(head_h).pl(head_px).pr(head_px / 2.0).gap(6.0).center_y()
+                    .child(text(language).font(META).color(if phone { tt.muted } else { tt.secondary }).grow(1.0).truncate().shrink().min_w(0.0))
                     .child(el().key(format!("code-copy:{copy_id}")).h(24.0).px(6.0).gap(4.0).center_y().radius(3.0).hover_fill(tt.hover).focusable(true).press_on_return()
                         .role("button").label(if copied { "Copied" } else { "Copy code" })
                         .child(if copied { checkmark(tt.muted) } else { glyph(&ic::COPY, 12.0, tt.muted) })
@@ -2493,7 +2496,7 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
                         .on_press(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), source.clone()))))
                 .child(card)
         })
-        .code_frame_key((dark, live, s.copy_feedback_seq, s.copy_feedback.len()))
+        .code_frame_key((dark, live, s.copy_feedback_seq, s.copy_feedback.len(), phone))
         .build(k)
         .w_full()
 }
