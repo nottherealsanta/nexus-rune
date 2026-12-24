@@ -56,6 +56,8 @@ fn runtime(tag: &str, page: Page, approvals: Vec<Value>) -> Rt {
         "running": [], "questions": [], "approvals": approvals
     }));
     state.project = Some("p".into());
+    // `ui::view` sets this from the window width; these tests draw the phone view directly.
+    state.phone_layout.set(true);
     state.phone.page = page;
     if page == Page::Conversation {
         state.model.select(Some(id(1)));
@@ -193,7 +195,7 @@ fn the_long_press_menu_fires_nothing_when_the_finger_moves_off() {
     let quiet = |rt: &Rt, what: &str| {
         assert!(rt.state.rename.is_none() && rt.state.confirm.is_none(), "{what}: an action ran");
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let writes: Vec<String> = seen.lock().unwrap().iter().filter(|l| l.contains("menu-") && !l.starts_with("GET") && !l.contains("/seen")).cloned().collect();
+        let writes: Vec<String> = seen.lock().unwrap().iter().filter(|l| l.contains("menu-") && !l.starts_with("GET")).cloned().collect();
         assert!(writes.is_empty(), "{what}: wrote {writes:?}");
         assert_eq!(rt.state.phone.page, Page::Sessions, "{what}");
     };
@@ -251,6 +253,83 @@ fn arrive(rt: &mut Rt, tag: &str, what: &str) {
 }
 
 const CARDS: [(&str, &str); 4] = [("approval card", "approval-per-{tag}1"), ("question card", "question-q"), ("failure line", "failure"), ("needs-you strip", "other-waiting")];
+
+#[test]
+fn a_finger_leaves_no_hover_fill_behind() {
+    let _seen = fake_core();
+    // The phone's controls that do have a hover fill; its list and sheet rows have only a press fill.
+    let cases: [(&str, Page, fn(&mut State)); 3] = [
+        ("phone-new", Page::Sessions, |_| {}),
+        ("session-menu", Page::Conversation, |_| {}),
+        ("back", Page::Settings, |s| s.phone.settings_page = Some("dictation".into())),
+    ];
+    for (key, page, set) in cases {
+        let mut rt = runtime("hover-", page, vec![]);
+        let open = move |rt: &mut Rt| {
+            rt.update(move |s, tx| {
+                s.phone.page = page;
+                s.model.select((page == Page::Conversation).then(|| "hover-1".into()));
+                s.row_menu = None;
+                set(s);
+                tx.animated();
+            });
+            wait(rt, 1.0);
+        };
+        let fill = |rt: &Rt| {
+            let i = rt.elements().iter().position(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} missing"));
+            format!("{:?}", rt.core().effective_surface_fill(i))
+        };
+        open(&mut rt);
+        let resting = fill(&rt);
+        let spot = at(&rt, key);
+        tap(&mut rt, spot);
+        // Whatever the tap did, the same control comes back under the same point.
+        open(&mut rt);
+        assert_eq!(fill(&rt), resting, "{key}");
+        rt.pointer_move(spot.0, spot.1);
+        wait(&mut rt, 1.0);
+        assert_ne!(fill(&rt), resting, "{key}: a mouse does fill it, so the reading above can tell");
+    }
+}
+
+#[test]
+fn a_long_press_leaves_the_session_unread_and_its_actions_act_on_it() {
+    let seen = fake_core();
+    let row = "unread-2";
+    for action in ["session.archive", "session.rename", "session.delete"] {
+        let mut rt = runtime("unread-", Page::Sessions, vec![]);
+        rt.update(|s, tx| {
+            // Another session was read last.
+            s.model.select(Some("unread-1".into()));
+            s.model.unread.insert("unread-2".into());
+            s.model.bump();
+            tx.animated();
+        });
+        wait(&mut rt, 0.5);
+        hold_row(&mut rt, row);
+        let p = inside(&rt, row, "open");
+        up(&mut rt, p);
+        assert!(find(&rt, "row-menu").is_some(), "no sheet after a long press");
+        assert!(rt.state.model.unread.contains(row), "{action}: opening the menu cleared the unread mark");
+        assert_eq!(sent(&seen, "/unread-2/seen"), 0, "{action}: opening the menu reported the session seen");
+        let item = at(&rt, action);
+        tap(&mut rt, item);
+        match action {
+            "session.archive" => assert_eq!(sent(&seen, "/session/unread-2/archive"), 1, "archive went elsewhere"),
+            "session.rename" => assert_eq!(rt.state.rename.as_ref().map(|r| r.0.as_str()), Some(row)),
+            _ => assert!(matches!(&rt.state.confirm, Some(c) if matches!(&c.run, crate::commands::ConfirmRun::DeleteSession(id) if id == row)), "delete asks about another session"),
+        }
+        assert!(rt.state.row_menu.is_none());
+    }
+    // Opening the session still reports it seen and clears the mark.
+    let mut rt = runtime("read-", Page::Sessions, vec![]);
+    rt.update(|s, tx| { s.model.unread.insert("read-2".into()); s.model.bump(); tx.animated(); });
+    wait(&mut rt, 0.5);
+    let p = inside(&rt, "read-2", "open");
+    tap(&mut rt, p);
+    assert!(!rt.state.model.unread.contains("read-2"), "opening left the mark");
+    assert_eq!(sent(&seen, "/read-2/seen"), 1);
+}
 
 #[test]
 fn the_root_titles_share_one_line() {
