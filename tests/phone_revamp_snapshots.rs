@@ -61,7 +61,48 @@ fn serve(path: &str, thinking: bool) -> Option<String> {
     })
 }
 
-fn answer(mut stream: TcpStream, log: Log, thinking: bool) {
+/// Plan 25/18 variants of the fake Core: one approval per case, or ten running sessions beside the waiting one.
+fn variant(path: &str, body: String, fixture: &str) -> String {
+    if fixture.is_empty() || path.split('?').next() != Some("/api/snapshot") { return body; }
+    let mut v: Value = serde_json::from_str(&body).expect("snapshot json");
+    let reason = "Clean the generated files";
+    let approval = |args: Value, tool: &str, reason: Option<&str>| {
+        let mut a = json!({"id":"per1","session_id":"s3","tool":tool,"args":args,"grantable":true});
+        if let Some(r) = reason { a["reason"] = json!(r); }
+        json!([a])
+    };
+    match fixture {
+        "captions" => {}
+        "multiline-a" => v["approvals"] = approval(json!({"command":"cd web\nrm -rf build dist\nnpm ci\nnpm run build\nnpm test\nnpm run lint\ngit status --short\ngit diff --stat\necho done"}), "bash", Some(reason)),
+        "multiline-b" => v["approvals"] = approval(json!({"command":"cd web\nrm -rf ~/Documents"}), "bash", Some(reason)),
+        "longline" => v["approvals"] = approval(json!({"command":"find . -type f \\( -name '*.o' -o -name '*.rlib' -o -name '*.rmeta' \\) -newer Cargo.lock -not -path './vendor/*' -print0 | xargs -0 rm -f && cargo build --release --locked --target aarch64-apple-ios --features device,push && du -sh target/aarch64-apple-ios/release"}), "bash", None),
+        "patch" => v["approvals"] = approval(json!({"patch":"*** Begin Patch\n*** Update File: src/phone_ui.rs\n@@\n-    let gap = 8.0;\n+    let gap = 12.0;\n*** Delete File: src/legacy/phone_drawer.rs\n*** End Patch"}), "patch", None),
+        "ten" => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+            v["projects"][0]["name"] = json!("nexus-prime-release-engineering-and-device-qualification");
+            let sessions = v["sessions"].as_array_mut().unwrap();
+            sessions.retain(|s| s["id"] != "s4");
+            for s in sessions.iter_mut() {
+                let ago = if s["id"] == "s3" { 130.0 } else { 86_400.0 };
+                s["updated"] = json!(now - ago);
+                s["last_user_message_at"] = json!(now - ago);
+            }
+            let mut running = vec![json!("s3")];
+            for i in 0..10 {
+                let id = format!("r{i}");
+                let title = if i == 1 { "Investigate why the release build of the phone client stalls".to_owned() } else { format!("Running task {}", i + 1) };
+                let at = now - if i % 2 == 0 { 120.0 } else { 86_400.0 };
+                sessions.push(json!({"id":id,"project_id":"p1","title":title,"agent":"build","model":"copilot/gpt-6-luna","status":"busy","revision":1,"created":3.0,"updated":at,"last_user_message_at":at,"archived":false,"directory":"/tmp/nexus-rune-phone"}));
+                running.push(json!(id));
+            }
+            v["running"] = Value::Array(running);
+        }
+        other => panic!("unknown fixture {other}"),
+    }
+    v.to_string()
+}
+
+fn answer(mut stream: TcpStream, log: Log, thinking: bool, fixture: &str) {
     let mut raw = Vec::new();
     let mut buf = [0u8; 8192];
     let mut data = Vec::new();
@@ -86,6 +127,16 @@ fn answer(mut stream: TcpStream, log: Log, thinking: bool) {
     if path_only == "/api/event" {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"stream-smoke\"}\n\n");
         let _ = stream.flush();
+        if fixture == "captions" {
+            // Captions count only for the client's own call, so send them after its typed message.
+            while !log.lock().unwrap().iter().any(|l| l.starts_with("POST /api/manager/say")) { thread::sleep(std::time::Duration::from_millis(50)); }
+            thread::sleep(std::time::Duration::from_millis(150));
+            for (seq, role, text) in [(2, "user", "What is waiting on me?"), (3, "manager", "One session needs you: Needs approval wants to run a command. Nothing else is blocked.")] {
+                let ev = json!({"seq": seq, "time": 3.0, "type": "manager.caption", "session_id": "mgr1", "data": {"call_id":"call1","role":role,"text":text}});
+                let _ = write!(stream, "event: manager.caption\ndata: {ev}\n\n");
+            }
+            let _ = stream.flush();
+        }
         if thinking {
             for _ in 0..80 {
                 thread::sleep(std::time::Duration::from_millis(150));
@@ -98,7 +149,7 @@ fn answer(mut stream: TcpStream, log: Log, thinking: bool) {
         while stream.write_all(b": keepalive\n\n").is_ok() { thread::sleep(std::time::Duration::from_millis(200)); }
         return;
     }
-    let served = serve(path, thinking);
+    let served = serve(path, thinking).map(|body| variant(path, body, fixture));
     match served {
         Some(json) if json.is_empty() => { let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n"); }
         Some(json) => { let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", json.len(), json); }
@@ -107,13 +158,18 @@ fn answer(mut stream: TcpStream, log: Log, thinking: bool) {
 }
 
 fn run(name: &str, size: &str, theme: &str, session: Option<&str>, script: Option<&str>, live_mock: Option<&str>, thinking: bool, at: &str) -> Vec<Value> {
+    run_fixture(name, size, theme, session, script, live_mock, thinking, at, "")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_fixture(name: &str, size: &str, theme: &str, session: Option<&str>, script: Option<&str>, live_mock: Option<&str>, thinking: bool, at: &str, fixture: &'static str) -> Vec<Value> {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake Core");
     let url = format!("http://{}", listener.local_addr().unwrap());
     let log: Log = Arc::default();
     let seen = log.clone();
     thread::spawn(move || for conn in listener.incoming().flatten() {
         let seen = seen.clone();
-        thread::spawn(move || answer(conn, seen, thinking));
+        thread::spawn(move || answer(conn, seen, thinking, fixture));
     });
     let dir = std::env::temp_dir().join(format!("nexus-rune-phone-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -178,6 +234,31 @@ fn phone_revamp_audit_snapshots() {
         let name = format!("desktop-conversation-{theme_name}");
         let els = run(&name, "1440x900", theme, Some("s1"), None, None, false, "2.6");
         assert!(has_key(&els, "top") && has_key(&els, "manager-dots"), "{name}: desktop header dots missing");
+    }
+}
+
+#[test]
+fn phone_polish_snapshots() {
+    let manager_said = r#"[{"t":1.0,"type":"tap","key":"Manager"},{"t":1.7,"type":"tap","key":"Manager"},{"t":2.2,"type":"tap","key":"manager-field"},{"t":2.6,"type":"type","text":"What is waiting on me?"},{"t":3.2,"type":"tap","key":"send"}]"#;
+    let all_projects = r#"[{"t":1.0,"type":"tap","key":"project"},{"t":1.7,"type":"tap","key":"all"}]"#;
+    let texts = |els: &[Value]| els.iter().filter_map(|e| e.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n");
+    for theme in ["light", "dark"] {
+        let ten = run_fixture(&format!("phone-sessions-ten-390-{theme}"), "390x844", theme, None, Some(all_projects), None, false, "3.0", "ten");
+        assert!(has_key(&ten, "allow-btn"), "ten running: the waiting request is not on screen");
+        let said = run_fixture(&format!("phone-manager-populated-390-{theme}"), "390x844", theme, None, Some(manager_said), None, false, "4.5", "captions");
+        assert!(texts(&said).contains("What is waiting on me?"), "the message was not said");
+        let mut cards = Vec::new();
+        for fixture in ["multiline-a", "multiline-b", "longline", "patch"] {
+            let row = run_fixture(&format!("phone-approval-{fixture}-row-390-{theme}"), "390x844", theme, None, None, None, false, "3.0", fixture);
+            assert!(has_key(&row, "allow-btn"), "{fixture}: no approval row");
+            let card = run_fixture(&format!("phone-approval-{fixture}-card-390-{theme}"), "390x844", theme, Some("s3"), None, None, false, "3.0", fixture);
+            assert!(has_key(&card, "approval-per1"), "{fixture}: no approval card");
+            cards.push(texts(&card));
+        }
+        if std::env::var("NEXUS_RUNE_SNAP_BASELINE").is_err() {
+            assert!(cards[0].contains("npm run build") && cards[1].contains("rm -rf ~/Documents"), "later command lines are missing");
+            assert!(cards[3].contains("Delete File: src/legacy/phone_drawer.rs"), "the second patch file is missing");
+        }
     }
 }
 
