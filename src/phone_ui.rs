@@ -439,9 +439,11 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
     let m = &s.phone.manager;
     let blocker = phone::manager_blocker(s.manager.as_ref());
     let enabled = blocker.is_none();
-    let end = m.call.as_ref().map(|_| el().key("end").h(TARGET).px(12.0).center().radius(8.0).role("button").label("End the Manager call").hover_fill(t.hover)
-        .child(text("End").font(s_body()).color(t.secondary)).on_press(|s: &mut State| phone::manager_stop(s)));
+    let end = m.call.as_ref().map(|_| style::button("end", "End", s_label(), Kind::Outlined, t, dark).min_h(TARGET).px(18.0)
+        .label("End the Manager call").on_press(|s: &mut State| phone::manager_stop(s)));
     let (mode, user_level, mgr_level, working) = phone_manager_mode(s, enabled);
+    let resting = matches!(mode, crate::manager_ui::HeaderMode::WakeOff | crate::manager_ui::HeaderMode::Ending);
+    let in_call = m.live || m.call.is_some();
     let state_line = if blocker.is_some() {
         "Off in Settings"
     } else if m.voice_connecting {
@@ -467,7 +469,7 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
         else if m.live { t.agents[1] }
         else if m.call.is_some() { t.secondary }
         else { t.muted };
-    let under = enabled && !m.lines.is_empty();
+    let under = enabled && !m.lines.is_empty() && s.phone.under.manager;
     let mut title = row().key("title").w_full().pt(top + 6.0).pl(GUTTER).pr(12.0).pb(8.0).min_h(56.0 + top).gap(12.0).center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
         .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
@@ -483,7 +485,9 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
         let cols = crate::manager_ui::fit_cols_at(width.max(0.0), dot, gap).min(crate::manager_ui::DOT_COLS);
         let start = (crate::manager_ui::DOT_COLS - cols) / 2;
         let fill = |c: usize, r: usize| {
-            let mut color = crate::manager_ui::mode_color_full(mode, time, 0.0, reduced, t, dark, c, r, user_level, mgr_level, working, 0.0);
+            let mut color = if resting { resting_dot(t, c, r) } else {
+                crate::manager_ui::mode_color_full(mode, time, 0.0, reduced, t, dark, c, r, user_level, mgr_level, working, 0.0)
+            };
             // A narrow field is a crop of the desktop grid, so it needs its own fade at both ends.
             let edge = (c - start).min((start + cols).saturating_sub(c + 1));
             color.a *= ((edge + 1) as f32 / (cols as f32 / 6.0)).min(1.0);
@@ -491,101 +495,118 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
         };
         crate::manager_ui::dot_field(cols, dot, gap, fill)
     };
-    // Live speech gets a taller envelope than the resting and typed states.
+    // A call and live speech get a taller envelope than the resting and typed states.
     let hero = |pt: f32, pb: f32| {
-        let (dot, gap) = if m.live { (5.0, 3.0) } else { (4.0, 1.2) };
+        let (dot, gap) = if in_call { (6.0, 3.0) } else { (4.0, 1.5) };
         row().key("manager-hero").w_full().justify_center().pt(pt).pb(pb).child(field(w - 32.0, dot, gap))
     };
     // With no transcript the wave and what there is to say sit together; after the first message the wave
-    // moves into the header.
+    // moves into the header, and only while it has something to show.
     let quiet = enabled && m.lines.is_empty() && m.consent.is_none() && m.card.is_empty() && m.error.is_none();
     let compact = enabled && !m.lines.is_empty();
-    if compact { title = title.child(row().key("manager-hero").child(field(132.0, 2.0, 1.0))); }
+    if compact && !resting { title = title.child(row().key("manager-hero").child(field(132.0, 2.0, 1.0))); }
     if let Some(x) = end { title = title.child(x); }
     let idle_intro = blocker.is_none() && m.lines.is_empty() && m.consent.is_none() && !m.live && !m.voice_connecting && !m.audio_requested && m.call.is_none();
 
-    let mut log = col().w_full().px(16.0).pt(8.0).pb(16.0).gap(10.0);
+    let mut log = col().w_full().px(GUTTER).pt(if m.lines.first().is_some_and(|l| l.0) { 0.0 } else { 12.0 }).pb(16.0).gap(4.0);
     if let Some(_why) = blocker {
-        log = col().key("blocked").w_full().grow(1.0).justify_center().items_center().px(24.0).gap(14.0)
+        log = col().key("blocked").w_full().grow(1.0).justify_center().items_center().px(24.0).gap(16.0)
             .child(col().w_full().max_w(300.0).items_center().gap(6.0)
                 .child(text("Manager is off").font(s_title()).color(t.text).align(rune::Align::Center))
                 .child(text("Turn it on in Settings to talk to it here.").font(s_secondary()).color(t.muted).wrap().align(rune::Align::Center)))
-            .child(el().key("open-manager-settings").h(TARGET).px(20.0).radius(8.0).center().fill(t.text).role("button")
+            .child(style::button("open-manager-settings", "Manager settings", wt(LABEL, 600.0), Kind::Filled, t, dark).px(24.0)
                 .label("Open Manager settings")
-                .child(text("Manager settings").font(wt(LABEL, 500.0)).color(t.canvas))
                 .on_press(|s: &mut State| {
                     phone::goto(s, Page::Settings);
                     s.phone.settings_page = Some("manager".to_owned());
                 }));
     } else if quiet || idle_intro {
         // The intro is only the resting state: once a call or the voice is open, the live caption/state takes over.
-        log = col().key(if idle_intro { "hint" } else { "wave-only" }).w_full().grow(1.0).justify_center().items_center().gap(18.0);
+        // The extra bottom padding centres the pair optically.
+        log = col().key(if idle_intro { "hint" } else { "wave-only" }).w_full().grow(1.0).justify_center().items_center().gap(24.0).pb(48.0);
         if enabled { log = log.child(hero(0.0, 0.0)); }
         if idle_intro {
-            log = log.child(col().w_full().px(24.0).items_center().gap(6.0)
+            log = log.child(col().w_full().px(32.0).items_center().gap(6.0)
                 .child(text("Talk to the Manager").font(s_title()).color(t.text).align(rune::Align::Center))
-                .child(text("Type a message. It can tell you what is going on and ask sessions to show you things. Nothing starts until you send.").font(s_secondary()).color(t.muted).wrap().align(rune::Align::Center)));
+                .child(text("Ask what is going on. Nothing starts until you send.").font(s_secondary()).color(t.muted).wrap().align(rune::Align::Center)));
         }
     } else {
+        // The same user block and answer text as a conversation.
         for (i, (user, line)) in m.lines.iter().enumerate() {
+            let said = text(line.clone()).font(s_prose()).color(t.text).wrap().selectable(true);
             log = log.child(if *user {
-                row().key(format!("l{i}")).w_full().justify_end()
-                    .child(col().max_w(320.0).px(12.0).py(9.0).radius(12.0).fill(t.raised).child(text(line.clone()).font(s_prose()).color(t.text).wrap().selectable(true)))
+                col().key(format!("l{i}")).w_full().pt(16.0).pb(6.0).child(style::card(t, dark).px(14.0).py(12.0).child(said))
             } else {
-                row().key(format!("l{i}")).w_full().child(text(line.clone()).font(s_prose()).color(t.text).wrap().selectable(true).shrink().min_w(0.0))
+                col().key(format!("l{i}")).w_full().py(6.0).child(said)
             });
         }
         if !m.card.is_empty() {
-            let mut c = col().key("card").w_full().padding(12.0).gap(4.0).radius(8.0).fill(t.panel).border(1.0, t.border);
+            let mut c = style::card(t, dark).key("card").padding(14.0).gap(4.0);
             for (i, l) in m.card.iter().enumerate() { c = c.child(text(l.clone()).font(s_secondary()).color(t.secondary).wrap().key(format!("cl{i}"))); }
             log = log.child(c);
         }
         if let Some(c) = &m.consent {
-            log = log.child(col().key("consent").w_full().padding(14.0).gap(10.0).radius(8.0).fill(t.panel).border(1.0, t.border)
-                .child(text("Before the Manager starts").font(s_label()).color(t.text))
+            log = log.child(style::card(t, dark).key("consent").padding(16.0).gap(10.0)
+                .child(text("Before the Manager starts").font(wt(LABEL, 600.0)).color(t.text))
                 .child(text(c.notice.clone()).font(s_secondary()).color(t.secondary).wrap())
-                .child(row().w_full().gap(8.0)
-                    .child(el().key("decline").grow(1.0).h(TARGET).radius(8.0).center().fill(t.raised).role("button").label("Not now")
-                        .child(text("Not now").font(s_label()).color(t.text)).on_press(|s: &mut State| phone::manager_consent_answer(s, false)))
-                    .child(el().key("accept").grow(1.0).h(TARGET).radius(8.0).center().fill(t.text).role("button").label("Accept and continue")
-                        .child(text("Accept").font(wt(LABEL, 500.0)).color(t.canvas)).on_press(|s: &mut State| phone::manager_consent_answer(s, true)))));
+                .child(row().w_full().gap(10.0)
+                    .child(style::button("decline", "Not now", wt(LABEL, 600.0), Kind::Outlined, t, dark).grow(1.0).flex_basis(0.0)
+                        .on_press(|s: &mut State| phone::manager_consent_answer(s, false)))
+                    .child(style::button("accept", "Accept", wt(LABEL, 600.0), Kind::Filled, t, dark).grow(1.0).flex_basis(0.0)
+                        .label("Accept and continue").on_press(|s: &mut State| phone::manager_consent_answer(s, true)))));
         }
     }
     if let Some(e) = &m.error { log = log.child(callout(t, t.error, e.clone()).key("error")); }
     let can = enabled && !m.input.text.trim().is_empty() && !m.busy;
+    let square = |fill: rune::Color, mark: El| el().size(34.0, 34.0).radius(INSET).center().fill(fill).child(mark);
     let send = if working && m.input.text.trim().is_empty() {
-        el().key("stop").size(TARGET, TARGET).center().role("button").label("Stop the Manager's turn")
-            .child(el().size(32.0, 32.0).radius(8.0).center().fill(t.text).child(el().size(11.0, 11.0).radius(2.0).fill(t.canvas)))
+        el().key("stop").size(TARGET, TARGET).center().role("button").label("Stop the Manager's turn").press_scale(0.98)
+            .child(square(style::inset(t, dark), el().size(12.0, 12.0).radius(2.0).fill(t.text)))
             .on_press(|s: &mut State| phone::manager_cancel(s))
     } else {
-        el().key("send").size(TARGET, TARGET).center().role("button").label("Send to the Manager").disabled(!can).opacity(if can || enabled { 1.0 } else { 0.4 })
-            .child(el().size(32.0, 32.0).radius(8.0).center().fill(if can { t.text } else { t.raised })
-                .child(glyph(&ic::ARROW_UP, 18.0, if can { t.canvas } else { t.secondary })))
+        el().key("send").size(TARGET, TARGET).center().role("button").label("Send to the Manager").disabled(!can).press_scale(0.98)
+            .child(square(if can { t.text } else { style::inset(t, dark) }, glyph(&ic::ARROW_UP, 18.0, if can { t.canvas } else { t.faint })))
             .on_press(|s: &mut State| phone::manager_say(s))
     };
     let voice_connected = phone::manager_voice_connected(s) || m.voice_connecting;
     let round = |key: &'static str, label: &'static str, glyph_icon: &'static Icon, on: bool, cmd: fn(&mut State)| {
-        el().key(key).size(TARGET, TARGET).center().role("button").label(label).opacity(if on { 1.0 } else { 0.4 }).disabled(!on)
-            .child(el().size(34.0, 34.0).radius(8.0).center().fill(t.raised).child(glyph(glyph_icon, 17.0, t.secondary)))
+        el().key(key).size(TARGET, TARGET).center().role("button").label(label).opacity(if on { 1.0 } else { 0.4 }).disabled(!on).press_scale(0.98)
+            .child(el().size(34.0, 34.0).radius(INSET).center().fill(style::inset(t, dark)).child(glyph(glyph_icon, 17.0, t.secondary)))
             .on_press(move |s: &mut State| cmd(s))
     };
     let mic = &ic::MIC;
     let connect_glyph = if voice_connected { &ic::X } else { &ic::MANAGER };
-    let input = row().key("input-row").w_full().px(12.0).pt(8.0).pb(8.0).gap(4.0).items_end().border_sides([1.0, 0.0, 0.0, 0.0], t.border)
-        .child(col().grow(1.0).shrink().min_w(0.0).px(14.0).py(8.0).radius(14.0).fill(t.card).border(1.0, t.border)
+    // One raised composer: the text on top, the actions inside it at the bottom right.
+    let composer = style::lift(col().key("manager-composer").w_full().radius(DOCK).px(8.0).pt(14.0).pb(4.0).gap(4.0), t, dark)
+        .child(col().w_full().px(8.0)
             .child(TextArea::new(&m.input).plain().placeholder(if enabled { "Message the Manager" } else { "Manager is off" }).read_only(!enabled).auto_grow(1, 5).label("Message the Manager")
                 .on_edit(|s: &mut State| &mut s.phone.manager.input).build(composer_kit(s.dark.unwrap_or(false))).key("manager-field").w_full()))
-        .child(round("manager-voice-mute", if m.muted { "Unmute" } else { "Mute" }, mic, enabled && m.live, phone::manager_voice_mute))
-        .child(round("manager-voice-connect", if voice_connected { "Disconnect" } else { "Connect" }, connect_glyph, enabled, phone::manager_voice_toggle))
-        .child(send);
+        .child(row().w_full().gap(4.0).justify_end().center_y()
+            .child(round("manager-voice-mute", if m.muted { "Unmute" } else { "Mute" }, mic, enabled && m.live, phone::manager_voice_mute))
+            .child(round("manager-voice-connect", if voice_connected { "Disconnect" } else { "Connect" }, connect_glyph, enabled, phone::manager_voice_toggle))
+            .child(send));
+    let input = col().key("input-row").w_full().px(GUTTER).pt(4.0).pb(8.0).child(composer);
     let scroll_body = if blocker.is_some() || quiet {
         col().key("manager-log").w_full().grow(1.0).min_h(0.0).child(log)
     } else {
-        col().key("manager-log").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(log)
+        col().key("manager-log").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true })
+            .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| {
+                let under = pos.offset[1] > 1.0;
+                if s.phone.under.manager != under { s.phone.under.manager = under } else { tx.live_only() }
+            })
+            .child(log)
     };
     let mut page = col().key("manager").w_full().h_full().child(title);
     if enabled && !quiet && !idle_intro && !compact { page = page.child(hero(22.0, 4.0)); }
     page.child(scroll_body).child(input)
+}
+
+/// The idle field: a still, shallow wave. Its centre line holds 3:1 on the page; the swell around it is softer.
+fn resting_dot(t: &Tokens, col: usize, row: usize) -> rune::Color {
+    let mid = (crate::manager_ui::DOT_ROWS / 2) as f32;
+    let swell = ((col as f32 * 0.42).sin() * (col as f32 * 0.13).cos()).abs() * 3.0;
+    let away = (row as f32 - mid).abs();
+    if away == 0.0 { t.faint } else if away <= swell { t.faint.alpha(0.6) } else { rune::Color::TRANSPARENT }
 }
 
 fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {

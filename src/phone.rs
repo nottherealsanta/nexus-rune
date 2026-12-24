@@ -559,7 +559,7 @@ fn web_share(title: &str, text: &str) -> bool {
 
 /// Which pages have content scrolled under their header: only then does the header show its hairline.
 #[derive(Default)]
-pub struct Under { pub sessions: bool, pub settings: bool, pub conversation: bool }
+pub struct Under { pub sessions: bool, pub settings: bool, pub conversation: bool, pub manager: bool, pub files: bool }
 
 #[derive(Default)]
 pub struct Phone {
