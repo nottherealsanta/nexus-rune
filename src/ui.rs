@@ -1606,6 +1606,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     let open = s.group_menu == Some(gid);
     let more = el().size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("Group menu")
         .focusable(true).press_on_return().preserve_focus_on_press(true)
+        .focus_ring(2.0, -2.0, t.accent)
         .fill(if open { t.row_selected } else { rune::Color::TRANSPARENT })
         .child(text("⋯").font(BASE).color(t.muted))
         .on_press(move |s: &mut State| { s.layout.focus(gid); s.group_menu = if s.group_menu == Some(gid) { None } else { Some(gid) }; });
