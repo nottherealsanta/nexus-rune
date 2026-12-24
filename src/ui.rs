@@ -3311,18 +3311,18 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         None => s.draft_ctx.answer.as_ref().and_then(|a| a.get("used").and_then(Value::as_u64)).filter(|used| *used > 0)
             .map(|used| (used, s.draft_ctx.answer.as_ref().and_then(|a| a.get("window").and_then(Value::as_u64)).unwrap_or(0), false)),
     };
+    let mut usage_meter = None;
     if let Some((used, window, exact)) = usage {
         let label = crate::composer_usage::meter_label(used, window, exact);
-        // The digits sit high inside their line box; lower the ink by one point, not the hit target.
-        let mut meter = el().key("composer-meter").px(2.0).pt(2.0).h(28.0).center_y().role("button").label(label.clone())
-            .child(text(label).font(META).color(t.faint).key("usage"));
+        let mut meter = el().key("composer-meter").h(22.0).center_y().role("button").label(label.clone())
+            .child(text(label).font(META).color(t.muted).key("usage"));
         let meter_id = id.map(str::to_owned);
         meter = meter.on_press(move |s: &mut State| {
             s.context_popover = !s.context_popover || s.context_popover_session != meter_id;
             s.context_popover_session = meter_id.clone();
             s.model.bump();
         });
-        controls = controls.child(meter);
+        usage_meter = Some(meter);
     }
     // Dictation: press to record, press again to stop and insert the transcript.
     let recording = s.voice.recording.is_some() || crate::compose::dictation_listening(s);
@@ -3449,6 +3449,12 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         Some((k, layer)) => crate::resources_ui::indicators_with(s, k, t, layer),
         None => crate::resources_ui::indicators(s, t),
     };
+    // The percentage ends where the context rule under it ends. Its slot is held while empty, so the
+    // timer beside it never moves.
+    let mut meter_slot = row().min_w(44.0).ml(8.0).justify_end().center_y().key("usage-slot");
+    if let Some(meter) = usage_meter { meter_slot = meter_slot.child(meter); }
+    // Inside the right half, so the chips stay on the row's middle.
+    let status = status.child(meter_slot);
     let line = row().w_full().h(22.0).pl(content_inset).pr(21.0).center_y()
         .child(place_row)
         .child(indicators)

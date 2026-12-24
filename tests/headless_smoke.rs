@@ -6012,7 +6012,9 @@ fn inside(r: &[f64; 4], e: &serde_json::Value) -> bool {
 #[test]
 fn the_composer_row_orders_agent_model_provider_effort_then_usage_mic_and_send() {
     let r = run_client("composer-row", "1200x800", Some("s1"), None, "3.2");
-    let keys = ["agent", "model", "effort", "usage", "mic", "send"];
+    let keys = ["agent", "model", "effort", "mic", "send"];
+    // The percentage lives in the footer, under the controls.
+    assert!(rect(&r, "usage")[1] > rect(&r, "send")[1] + rect(&r, "send")[3]);
     let xs: Vec<f64> = keys.iter().map(|k| rect(&r, k)[0]).collect();
     assert!(xs.windows(2).all(|w| w[0] < w[1]), "row order {keys:?} is {xs:?}");
     // The provider is part of the model control, not a separate label.
@@ -6260,7 +6262,8 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
         let card_mid = card[0] + card[2] / 2.0;
         let chips_mid = indicators[0] + indicators[2] / 2.0;
         assert!((chips_mid - card_mid).abs() <= 1.5, "{name}: chips centre {chips_mid} vs row centre {card_mid}");
-        let right = card[0] + card[2] - 21.0;
+        // The timer ends one gap before the 44 pt usage slot at the row's right edge.
+        let right = card[0] + card[2] - 21.0 - 44.0 - 8.0;
         assert!((working[0] + working[2] - right).abs() <= 1.5, "{name}: timer right {} vs row right {right}", working[0] + working[2]);
     }
 }
@@ -7467,10 +7470,9 @@ fn composer_picker_hover_is_tight_and_does_not_shift_layout() {
     }
     let busy = run_client("busy-composer-light", "1200x800", Some("s1"), None, "2");
     let usage = rect(&busy, "usage");
-    let agent = rect(&busy, "agent");
+    let place = rect(&busy, "place");
     assert!((usage[3] - 16.0).abs() <= 0.5, "usage text height {} differs from the picker text", usage[3]);
-    // The smaller readout is optically lowered by one point (e362fcd); its box stays on the picker line.
-    assert!((usage[1] + usage[3] / 2.0 - (agent[1] + agent[3] / 2.0)).abs() <= 1.0, "usage is off the picker line: usage {usage:?}, agent {agent:?}");
+    assert!((usage[1] + usage[3] / 2.0 - (place[1] + place[3] / 2.0)).abs() <= 1.0, "usage is off the footer line: usage {usage:?}, place {place:?}");
 }
 
 #[test]
