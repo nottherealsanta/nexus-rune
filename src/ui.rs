@@ -3430,7 +3430,8 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         place = format!("{place} ⌥ {b}");
     }
     // The running turn's start, else the last user message (NSH's WorkingRow).
-    let mut status = row().grow(1.0).shrink().min_w(0.0).center_y().justify_end().key("location-status");
+    // No zero minimum: the meter's slot is never squeezed out from under the readout.
+    let mut status = row().grow(1.0).shrink().center_y().justify_end().key("location-status");
     if busy {
         let since = m.view.as_ref().and_then(|v| {
             v.turns.iter().rev().find(|x| x.status == "running").map(|x| x.started)
@@ -4175,6 +4176,54 @@ mod tests {
         }
         for name in ["Go", "New session", "Group menu", "9%"] {
             assert!(seen.iter().any(|k| k == name), "Tab never reaches {name}: {seen:?}");
+        }
+    }
+
+    const LONG_BRANCH: &str = "feature/a-sixty-character-branch-name-for-footer-overlap-xx";
+
+    fn footer_runtime(width: f32, busy: bool) -> rune::Runtime<State> {
+        let app = rune::App::new(rune::AppSpec::new("Test", (width, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "path": "/tmp/a/very/long/project/path/with/many/levels/the-last-folder"}],
+            "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": if busy { "busy" } else { "idle" }, "agent": "build", "model": "x/a-rather-long-model-name-here"},
+                {"id": "c", "project_id": "p", "parent_id": "s", "title": "child"}],
+            "running": if busy { json!(["s"]) } else { json!([]) },
+        }));
+        state.model.select(Some("s".into()));
+        if busy {
+            state.model.apply_history("s", &json!({"messages": [], "turns": [{"id": "t", "status": "running", "started": 1000.0}]}));
+            state.now = 1900.0;
+        }
+        state.context.insert("s".into(), (1_200_000, 0));
+        state.project = Some("p".into());
+        state.scm.project = Some("p".into());
+        state.scm.status = Some(Ok(crate::scm::Status { branch: LONG_BRANCH.into(), head: crate::scm::Head { branch: Some(LONG_BRANCH.into()), ..Default::default() }, ..Default::default() }));
+        let mut rt = rune::Runtime::new(state, |s, cx: &mut rune::Cx<State>| composer(s, Some("s"), tokens(false), false).w(cx.window_size().0), (width, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn a_long_branch_never_overlaps_the_rest_of_the_footer() {
+        // The columns of a 900 px and of the narrowest (600 px) desktop window, sidebar open.
+        for width in [590.0, 290.0] {
+            for busy in [false, true] {
+                let rt = footer_runtime(width, busy);
+                let nodes = rt.elements();
+                let keys = ["place", "branch-name", "git-sync", "location-subagents", "working", "usage"];
+                let mut boxes: Vec<(&str, [f32; 4])> = keys.iter()
+                    .filter_map(|k| nodes.iter().find(|e| e.key.as_deref() == Some(k)).map(|e| (*k, e.rect)))
+                    .filter(|(_, r)| r[2] > 0.5).collect();
+                assert!(boxes.iter().any(|b| b.0 == "usage") && boxes.iter().any(|b| b.0 == "location-subagents"), "{width} {busy}: {boxes:?}");
+                boxes.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+                for pair in boxes.windows(2) {
+                    assert!(pair[0].1[0] + pair[0].1[2] <= pair[1].1[0] + 0.5, "{width} busy={busy}: {pair:?}");
+                }
+                let last = boxes.last().unwrap().1;
+                assert!(last[0] + last[2] <= width + 0.5, "{width} busy={busy}: {boxes:?}");
+            }
         }
     }
 

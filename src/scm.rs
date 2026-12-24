@@ -772,7 +772,7 @@ fn error_view(s: &State, e: &str, t: &Tokens) -> El {
 /// The branch picker button and sync/publish button, shared by the pane footer and the composer's
 /// status area. `k` is optional so the status area can draw it without a kit in tests.
 pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens) -> El {
-    let mut r = row().key("scm-branch-sync").gap(4.0).center_y().shrink();
+    let mut r = row().key("scm-branch-sync").gap(4.0).center_y().shrink().min_w(0.0).clip_rounded(0.0);
     let Some(Ok(st)) = &s.scm.status else {
         let Some(Err(_)) = &s.scm.status else {
             return r.child(text("Reading Git…").font(META).color(t.muted));
@@ -782,8 +782,8 @@ pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens) -> El {
     let blocked = refused_by_operation(st, "refresh_block");
     let _ = blocked;
     let branch = branch_label(st);
-    let mut b = el().key("branch-name").h(24.0).px(8.0).center_y().radius(3.0).hover_fill(t.hover).role("button").label(format!("Branch: {branch}"))
-        .child(text(branch.clone()).font(BASE).color(t.text).truncate());
+    let mut b = row().key("branch-name").h(24.0).px(8.0).center_y().shrink().min_w(0.0).radius(3.0).hover_fill(t.hover).role("button").label(format!("Branch: {branch}"))
+        .child(text(branch.clone()).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
     if st.head.detached { b = b.child(text("detached").font(META).color(t.muted)); }
     r = r.child(b.on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx)));
     if let Some(up) = &st.upstream {
@@ -808,7 +808,8 @@ pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens) -> El {
         if !disabled { publish = publish.hover_fill(t.hover).on_press(|s: &mut State| confirm_action(s, "push", None)); }
         r = r.child(publish);
     } else {
-        r = r.child(el().key("git-sync").h(24.0).px(8.0).center_y().radius(3.0).label("No upstream").child(text("No upstream").font(META).color(t.muted)));
+        r = r.child(row().key("git-sync").h(24.0).px(8.0).center_y().shrink().min_w(0.0).clip_rounded(0.0).radius(3.0).label("No upstream")
+            .child(text("No upstream").font(META).color(t.muted).truncate().shrink().min_w(0.0)));
     }
     r
 }
