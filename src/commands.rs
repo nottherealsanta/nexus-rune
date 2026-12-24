@@ -883,10 +883,10 @@ pub fn current_question(s: &State) -> Option<crate::model::Question> {
 
 /// Sessions with a waiting approval or question outside the viewed session's tree, for `waiting.go_to`.
 pub fn other_waits(s: &State) -> Vec<String> {
-    let Some(viewed) = s.model.selected() else { return Vec::new() };
+    let viewed = s.model.selected();
     let mut ids: Vec<String> = s.model.approvals.values().map(|a| a.session_id.clone())
         .chain(s.model.questions.values().map(|q| q.session_id.clone()))
-        .filter(|sid| !s.model.in_tree(sid, viewed) && s.model.sessions.contains_key(sid))
+        .filter(|sid| !viewed.is_some_and(|v| s.model.in_tree(sid, v)) && s.model.sessions.contains_key(sid))
         .collect();
     ids.sort();
     ids.dedup();
@@ -1877,6 +1877,9 @@ mod tests {
         s.model.questions.insert("q1".into(), question("q1", "s2"));
         assert!(!question_locked(&s), "a question in another tree does not lock this composer");
         assert_eq!(other_waits(&s), ["s2"], "the other waiting session is reachable");
+        s.model.select(None);
+        assert_eq!(other_waits(&s), ["s2"], "it is reachable from a new-session draft too");
+        s.model.select(Some("s1".into()));
         s.model.questions.insert("q2".into(), question("q2", "s1"));
         s.wait_idx = waits(&s).iter().position(|w| matches!(w, Wait::Question(id) if id == "q2")).unwrap();
         assert!(question_locked(&s));
