@@ -165,7 +165,12 @@ fn phone_card(s: &State, q: &Question, viewed: &str, t: &Tokens, look: &Look) ->
         body = review_page(s, q, look, t);
     } else if let Some(item) = item {
         for i in 0..item.options.len() {
-            if i > 0 { body = body.child(row().w_full().pl(42.0).child(el().grow(1.0).h(1.0).fill(t.border))); }
+            // A selected row's fill already bounds it.
+            if i > 0 {
+                let chosen = &ask::pick_of(s, q, at).chosen;
+                let ink = if chosen.contains(&i) || chosen.contains(&(i - 1)) { rune::Color::TRANSPARENT } else { t.border };
+                body = body.child(row().w_full().pl(42.0).child(el().grow(1.0).h(1.0).fill(ink)));
+            }
             body = body.child(phone_option(s, q, item, at, i, look, t, dark));
         }
     }

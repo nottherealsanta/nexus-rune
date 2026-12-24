@@ -538,7 +538,9 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
     // moves into the header, and only while it has something to show.
     let quiet = enabled && m.lines.is_empty() && m.consent.is_none() && m.card.is_empty() && m.error.is_none();
     let compact = enabled && !m.lines.is_empty();
-    if compact && !resting { title = title.child(row().key("manager-hero").child(field(132.0, 2.0, 1.0))); }
+    // Only voice shows in the header, and only where the title and End leave it room.
+    let room = (w - 270.0).min(132.0);
+    if compact && (m.live || m.voice_connecting || working) && room >= 60.0 { title = title.child(row().key("manager-hero").child(field(room, 2.0, 1.0))); }
     if let Some(x) = end { title = title.child(x); }
     let idle_intro = blocker.is_none() && m.lines.is_empty() && m.consent.is_none() && !m.live && !m.voice_connecting && !m.audio_requested && m.call.is_none();
 

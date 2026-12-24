@@ -2199,7 +2199,8 @@ pub fn phone_value(s: &State, id: &str) -> Option<String> {
         "providers" => s.settings_data.get("provider").map(|_| format!("{} connected", providers_in(s, true).len())),
         "manager" => s.manager.as_ref().and_then(|v| v["enabled"].as_bool()).map(|on| display_option(&on_off(on))),
         "notifications" if s.phone.push.pwa => match s.phone.push.phase() { "on" => Some("On".into()), "off" => Some("Off".into()), _ => None },
-        "about" => Some(env!("CARGO_PKG_VERSION").to_owned()),
+        // Core's version is the one Nexus is known by; the client crate's own number would read as it.
+        "about" => s.settings_data.get("info").and_then(|v| v["version"].as_str()).map(str::to_owned),
         _ => None,
     }
 }
