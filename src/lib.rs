@@ -81,6 +81,7 @@ pub mod phone;
 pub mod phone_connect;
 pub mod phone_device;
 pub mod phone_push;
+pub mod phone_style;
 pub mod phone_ui;
 mod presence;
 pub mod pickers;

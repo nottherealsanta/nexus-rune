@@ -1,0 +1,304 @@
+//! Phone interaction checks with a real finger (`Runtime::touch`): wrong-target releases and the passage
+//! anchor. The desktop's, with history loading and reopening, are in `tests/interaction_checks.rs`.
+
+use super::*;
+use rune::{ElementInfo, TouchPhase};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
+
+type Seen = Arc<Mutex<Vec<String>>>;
+type Rt = rune::Runtime<State>;
+
+/// Records the request lines sent to Core. The override is process-wide, so every test shares one fake
+/// and tells its own requests apart by the ids it uses.
+pub(super) fn fake_core() -> Seen {
+    static CORE: std::sync::OnceLock<Seen> = std::sync::OnceLock::new();
+    CORE.get_or_init(|| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        crate::net::set_core_override(&format!("http://{}", listener.local_addr().unwrap()), None);
+        let seen: Seen = Arc::default();
+        let log = seen.clone();
+        std::thread::spawn(move || for mut c in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = c.read(&mut buf).unwrap_or(0);
+            log.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_owned());
+            let _ = c.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+        });
+        seen
+    }).clone()
+}
+
+/// How many requests naming `part` arrived, after giving them time to.
+fn sent(seen: &Seen, part: &str) -> usize {
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    seen.lock().unwrap().iter().filter(|l| l.contains(part)).count()
+}
+
+fn session(id: &str, at: f64, revision: u64) -> Value {
+    json!({"id": id, "project_id": "p", "title": format!("Session {id}"), "status": "idle", "model": "x/m", "agent": "build",
+        "updated": at, "last_user_message_at": at, "revision": revision})
+}
+
+fn approval(session: &str) -> Value {
+    json!({"id": format!("per-{session}"), "session_id": session, "tool": "bash", "args": {"command": "ls"}, "grantable": true})
+}
+
+/// Sessions `{tag}1..3`, and a long conversation in the first.
+fn runtime(tag: &str, page: Page, approvals: Vec<Value>) -> Rt {
+    let id = |n: u8| format!("{tag}{n}");
+    let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+    let mut state = State::new(app.handle());
+    state.model.apply_snapshot(&json!({
+        "watermark": {"generation": "g", "head": 1},
+        "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+        "sessions": [session(&id(1), 30.0, 1), session(&id(2), 20.0, 1), session(&id(3), 10.0, 1)],
+        "running": [], "questions": [], "approvals": approvals
+    }));
+    state.project = Some("p".into());
+    state.phone.page = page;
+    if page == Page::Conversation {
+        state.model.select(Some(id(1)));
+        let messages: Vec<_> = (0..30).map(|i| json!({"id": format!("m{i}"), "seq": i + 1, "role": if i % 2 == 0 { "user" } else { "assistant" },
+            "created": i as f64, "parts": [{"type": "text", "text": format!("message number {i}")}]})).collect();
+        state.model.apply_history(&id(1), &json!({"messages": messages, "turns": []}));
+    }
+    let mut rt = rune::Runtime::new(state, |s, cx| view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
+    wait(&mut rt, 1.0);
+    rt
+}
+
+fn wait(rt: &mut Rt, secs: f64) {
+    for _ in 0..(secs * 60.0) as usize { rt.frame(1.0 / 60.0); }
+}
+
+fn find(rt: &Rt, key: &str) -> Option<ElementInfo> {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key))
+}
+
+fn centre(r: [f32; 4]) -> (f32, f32) { (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0) }
+
+fn at(rt: &Rt, key: &str) -> (f32, f32) { centre(find(rt, key).unwrap_or_else(|| panic!("{key} missing")).rect) }
+
+/// The `key` drawn inside the element `card`.
+fn inside(rt: &Rt, card: &str, key: &str) -> (f32, f32) {
+    let c = find(rt, card).unwrap_or_else(|| panic!("{card} missing")).rect;
+    let found = rt.elements().into_iter().find(|e| {
+        let (x, y) = centre(e.rect);
+        e.key.as_deref() == Some(key) && x > c[0] && x < c[0] + c[2] && y > c[1] && y < c[1] + c[3]
+    });
+    centre(found.unwrap_or_else(|| panic!("{key} missing in {card}")).rect)
+}
+
+fn down(rt: &mut Rt, p: (f32, f32)) {
+    rt.touch(1, TouchPhase::Started, p.0, p.1, rt.clock());
+    wait(rt, 0.05);
+}
+
+fn drag(rt: &mut Rt, from: (f32, f32), to: (f32, f32)) {
+    let mut clock = rt.clock();
+    for i in 1..=10 {
+        clock += 1.0 / 60.0;
+        let f = i as f32 / 10.0;
+        rt.touch(1, TouchPhase::Moved, from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f, clock);
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn up(rt: &mut Rt, p: (f32, f32)) {
+    rt.touch(1, TouchPhase::Ended, p.0, p.1, rt.clock());
+    wait(rt, 0.5);
+}
+
+fn tap(rt: &mut Rt, p: (f32, f32)) {
+    down(rt, p);
+    up(rt, p);
+}
+
+/// A finger that starts on `from` and lifts on `to`.
+fn swipe(rt: &mut Rt, from: (f32, f32), to: (f32, f32)) {
+    down(rt, from);
+    drag(rt, from, to);
+    up(rt, to);
+}
+
+#[test]
+fn a_reorder_between_press_and_release_never_opens_or_approves_another_session() {
+    for target in ["allow-btn", "open-btn", "open"] {
+        let seen = fake_core();
+        let tag = format!("reorder-{target}-");
+        let (two, three) = (format!("{tag}2"), format!("{tag}3"));
+        let mut rt = runtime(&tag, Page::Sessions, vec![approval(&two), approval(&three)]);
+        assert!(at(&rt, &two).1 < at(&rt, &three).1);
+        let press = inside(&rt, &two, target);
+        down(&mut rt, press);
+        let row = session(&three, 90.0, 2);
+        let moved = three.clone();
+        rt.update(move |s, tx| {
+            s.model.apply(&json!({"id": 2, "cursor": "g:2", "type": "session.updated", "session_id": moved, "data": row}));
+            s.model.bump();
+            tx.animated();
+        });
+        wait(&mut rt, 0.1);
+        assert!(at(&rt, &three).1 < at(&rt, &two).1, "{target}: the list did not reorder");
+        up(&mut rt, press);
+        assert_eq!(sent(&seen, &format!("per-{three}")), 0, "{target}: approved the session that moved under the finger");
+        assert_eq!(sent(&seen, &format!("/session/{three}/")), 0, "{target}: opened the session that moved under the finger");
+        assert_ne!(rt.state.model.selected(), Some(three.as_str()), "{target}");
+    }
+}
+
+#[test]
+fn allow_once_takes_only_a_press_that_starts_and_ends_on_it() {
+    for page in [Page::Sessions, Page::Conversation] {
+        let seen = fake_core();
+        let tag = format!("allow-{page:?}-");
+        let session = format!("{tag}{}", if page == Page::Sessions { 2 } else { 1 });
+        let mut rt = runtime(&tag, page, vec![approval(&session)]);
+        let key = if page == Page::Sessions { "allow-btn".to_owned() } else { format!("allow-per-{session}") };
+        let key = key.as_str();
+        let reply = format!("/permission/per-{session}");
+        let none = |what: &str| assert_eq!(sent(&seen, &reply), 0, "{page:?}: {what} answered");
+        let button = at(&rt, key);
+        swipe(&mut rt, (button.0, button.1 - 150.0), button);
+        none("a press that started elsewhere");
+        let button = at(&rt, key);
+        swipe(&mut rt, button, (button.0 + 170.0, button.1));
+        none("a press that ended elsewhere");
+        let button = at(&rt, key);
+        swipe(&mut rt, button, (button.0, button.1 - 120.0));
+        none("a scroll up");
+        wait(&mut rt, 2.0);
+        let button = at(&rt, key);
+        swipe(&mut rt, button, (button.0, button.1 + 30.0));
+        none("a scroll down");
+        wait(&mut rt, 2.0);
+        let button = at(&rt, key);
+        tap(&mut rt, button);
+        assert_eq!(sent(&seen, &reply), 1, "{page:?}: a clean tap answers once");
+    }
+}
+
+fn hold_row(rt: &mut Rt, row: &str) {
+    let p = inside(rt, row, "open");
+    down(rt, p);
+    wait(rt, 0.8);
+}
+
+#[test]
+fn the_long_press_menu_fires_nothing_when_the_finger_moves_off() {
+    let seen = fake_core();
+    let mut rt = runtime("menu-", Page::Sessions, vec![]);
+    let row = "menu-2";
+    let quiet = |rt: &Rt, what: &str| {
+        assert!(rt.state.rename.is_none() && rt.state.confirm.is_none(), "{what}: an action ran");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let writes: Vec<String> = seen.lock().unwrap().iter().filter(|l| l.contains("menu-") && !l.starts_with("GET") && !l.contains("/seen")).cloned().collect();
+        assert!(writes.is_empty(), "{what}: wrote {writes:?}");
+        assert_eq!(rt.state.phone.page, Page::Sessions, "{what}");
+    };
+    // The finger that opened the sheet lifts over one of its actions.
+    hold_row(&mut rt, row);
+    assert!(find(&rt, "row-menu").is_some(), "no sheet after a long press");
+    let over = at(&rt, "session.archive");
+    let from = inside(&rt, row, "open");
+    drag(&mut rt, from, over);
+    up(&mut rt, over);
+    quiet(&rt, "lifting the opening finger over Archive");
+    // A press inside the sheet that leaves its action, onto another action or out of the sheet.
+    for to in ["session.delete", "outside"] {
+        if find(&rt, "row-menu").is_none() {
+            hold_row(&mut rt, row);
+            let p = inside(&rt, row, "open");
+            up(&mut rt, p);
+        }
+        let from = at(&rt, "session.archive");
+        let to_at = if to == "outside" { (from.0, 100.0) } else { at(&rt, to) };
+        swipe(&mut rt, from, to_at);
+        quiet(&rt, to);
+    }
+    // The same actions do answer a clean tap.
+    if find(&rt, "row-menu").is_none() {
+        hold_row(&mut rt, row);
+        let p = inside(&rt, row, "open");
+        up(&mut rt, p);
+    }
+    let delete = at(&rt, "session.delete");
+    tap(&mut rt, delete);
+    assert!(rt.state.confirm.is_some(), "a tap on Delete asks first");
+}
+
+/// Where a message's text is drawn, and the timeline's lower edge.
+fn line(rt: &Rt, n: usize) -> Option<[f32; 4]> {
+    let want = format!("message number {n}");
+    rt.elements().into_iter().find(|e| e.text.as_deref() == Some(want.as_str())).map(|e| e.rect)
+}
+
+fn arrive(rt: &mut Rt, tag: &str, what: &str) {
+    let (tag, what) = (tag.to_owned(), what.to_owned());
+    rt.update(move |s, tx| {
+        let id = &format!("{tag}{}", if what == "needs-you strip" { 2 } else { 1 });
+        match what.as_str() {
+            "question card" => { s.model.apply(&json!({"id": 2, "cursor": "g:2", "type": "question.asked", "session_id": id, "data": {"id": "q", "session_id": id, "call_id": "c",
+                "questions": [{"id": "a", "question": "Which one?", "options": [{"id": "x", "label": "This"}, {"id": "y", "label": "That"}]}]}})); }
+            "failure line" => { s.alerts.push(crate::alerts::Level::Error, "The request failed", None, s.now); }
+            _ => { s.model.apply(&json!({"id": 2, "cursor": "g:2", "type": "permission.asked", "session_id": id, "data": approval(id)})); }
+        }
+        s.model.bump();
+        tx.animated();
+    });
+    wait(rt, 1.0);
+}
+
+const CARDS: [(&str, &str); 4] = [("approval card", "approval-per-{tag}1"), ("question card", "question-q"), ("failure line", "failure"), ("needs-you strip", "other-waiting")];
+
+#[test]
+fn the_root_titles_share_one_line() {
+    let title = |page: Page, set: fn(&mut State)| {
+        let _seen = fake_core();
+        let mut rt = runtime("title-", page, vec![]);
+        rt.update(move |s, tx| { set(s); tx.animated(); });
+        wait(&mut rt, 1.0);
+        let r = find(&rt, "large-title").expect("large title").rect;
+        // Their tops: the Sessions and Settings rows carry padding under the text.
+        r[1]
+    };
+    let home = title(Page::Sessions, |_| {});
+    assert_eq!(title(Page::Settings, |_| {}), home, "Settings");
+    assert_eq!(title(Page::Manager, |_| {}), home, "Manager, idle");
+    assert_eq!(title(Page::Manager, |s| s.phone.manager.call = Some(Default::default())), home, "Manager, in a call");
+    assert_eq!(title(Page::Manager, |s| s.phone.manager.lines.push((true, "Hello".into()))), home, "Manager, transcript");
+}
+
+#[test]
+fn a_scrolled_up_reader_keeps_their_passage_when_something_arrives() {
+    for (what, key) in CARDS {
+        let _seen = fake_core();
+        let (tag, key) = ("up-", key.replace("{tag}", "up-"));
+        let mut rt = runtime(tag, Page::Conversation, vec![]);
+        swipe(&mut rt, (200.0, 250.0), (200.0, 550.0));
+        wait(&mut rt, 3.0);
+        let n = (0..30).find(|&n| line(&rt, n).is_some_and(|r| r[1] > 120.0)).expect("a passage on screen");
+        assert!(line(&rt, 29).is_none_or(|r| r[1] > 700.0), "{what}: not scrolled up");
+        let before = line(&rt, n).unwrap()[1];
+        arrive(&mut rt, tag, what);
+        assert!(find(&rt, &key).is_some(), "{what} did not appear");
+        let after = line(&rt, n).expect("the passage left the screen")[1];
+        assert!((after - before).abs() <= 1.0, "{what}: the passage moved {before} -> {after}");
+    }
+}
+
+#[test]
+fn a_reader_at_the_bottom_still_sees_the_last_line_when_something_arrives() {
+    for (what, key) in CARDS {
+        let _seen = fake_core();
+        let (tag, key) = ("end-", key.replace("{tag}", "end-"));
+        let mut rt = runtime(tag, Page::Conversation, vec![]);
+        arrive(&mut rt, tag, what);
+        assert!(find(&rt, &key).is_some(), "{what} did not appear");
+        wait(&mut rt, 1.0);
+        let last = line(&rt, 29).unwrap_or_else(|| panic!("{what}: the last line is gone"));
+        let view = find(&rt, "timeline").expect("timeline").rect;
+        assert!(last[1] >= view[1] && last[1] + last[3] <= view[1] + view[3] + 1.0, "{what}: the last line is out of view {last:?} in {view:?}");
+    }
+}

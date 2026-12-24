@@ -220,6 +220,11 @@ fn one_line(s: &str) -> String {
 pub fn compact_approval(a: &Approval) -> String {
     let reason = a.reason.as_deref().unwrap_or_default().trim();
     if !reason.is_empty() { return one_line(reason); }
+    one_line(&primary_argument(a))
+}
+
+/// The argument that says what the tool acts on: the command, the patch's first file, a path and so on.
+fn primary_argument(a: &Approval) -> String {
     let arg = |keys: &[&str]| keys.iter().find_map(|k| a.args.get(*k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned));
     let line = match a.tool.as_str() {
         "bash" => arg(&["command", "cmd"]),
@@ -233,7 +238,55 @@ pub fn compact_approval(a: &Approval) -> String {
         Some(Value::Null) | None => String::new(),
         Some(v) => v.to_string(),
     });
-    one_line(&line)
+    line
+}
+
+/// Core's reason for asking, on one line.
+pub fn approval_reason(a: &Approval) -> Option<String> {
+    Some(one_line(a.reason.as_deref().unwrap_or_default())).filter(|r| !r.is_empty())
+}
+
+/// What is literally being authorized, never the reason: the whole command, every file a patch touches, or the
+/// primary argument.
+pub fn approval_literal(a: &Approval) -> String {
+    if a.tool == "patch" {
+        let files: Vec<String> = a.args.get("patch").and_then(Value::as_str).unwrap_or_default().lines()
+            .filter_map(|l| l.strip_prefix("*** ").and_then(|l| l.split_once(" File: ")).map(|(op, f)| format!("{op} {}", f.trim())))
+            .collect();
+        if !files.is_empty() { return files.join("\n"); }
+    }
+    primary_argument(a).trim_end().to_owned()
+}
+
+/// Every argument the client holds for an approval: the command or patch as written, then any others by name.
+pub fn approval_arguments(a: &Approval) -> String {
+    let show = |v: &Value| v.as_str().map_or_else(|| v.to_string(), |s| s.trim_end().to_owned());
+    let Some(args) = a.args.as_object() else { return if a.args.is_null() { String::new() } else { show(&a.args) } };
+    let main = match a.tool.as_str() { "bash" => ["command", "cmd"].iter().find(|k| args.contains_key(**k)).copied(), "patch" => Some("patch"), _ => None };
+    let main = main.filter(|k| args.contains_key(*k));
+    let mut lines: Vec<String> = main.map(|k| show(&args[k])).into_iter().collect();
+    lines.extend(args.iter().filter(|(k, _)| Some(k.as_str()) != main).map(|(k, v)| format!("{k}: {}", show(v))));
+    lines.join("\n")
+}
+
+/// The first `max` screen lines of monospace `text` at `cols` characters a line, and how many lines are left out.
+pub fn clip_lines(text: &str, cols: usize, max: usize) -> (String, usize) {
+    let cols = cols.max(1);
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let chars: Vec<char> = line.chars().collect();
+        let mut rest = &chars[..];
+        // Break after a space where there is one, so a word is split only when it is longer than a line.
+        while rest.len() > cols {
+            let cut = rest[..cols].iter().rposition(|c| *c == ' ').map_or(cols, |i| i + 1);
+            lines.push(rest[..cut].iter().collect::<String>());
+            rest = &rest[cut..];
+        }
+        lines.push(rest.iter().collect());
+    }
+    let hidden = lines.len().saturating_sub(max);
+    lines.truncate(max);
+    (lines.join("\n"), hidden)
 }
 
 /// The composer's agent: its first three letters (`Bui`).
@@ -504,8 +557,13 @@ fn web_share(title: &str, text: &str) -> bool {
 
 // -------------------------------------------------------------------------------------------- state
 
+/// Which pages have content scrolled under their header: only then does the header show its hairline.
+#[derive(Default)]
+pub struct Under { pub sessions: bool, pub settings: bool, pub conversation: bool, pub manager: bool, pub files: bool }
+
 #[derive(Default)]
 pub struct Phone {
+    pub under: Under,
     pub page: Page,
     /// Settings drilled into one section (a pushed page).
     pub settings_page: Option<String>,
@@ -962,6 +1020,20 @@ mod tests {
         assert_eq!(subagents_text(0, 0), "");
         assert_eq!(subagents_text(1, 0), "1 subagent");
         assert_eq!(subagents_text(3, 1), "3 subagents · 1 running");
+    }
+
+    #[test]
+    fn the_approval_literal_is_never_the_reason_and_clipping_is_counted() {
+        let a = approval("bash", json!({"command": "cd web\nrm -rf x"}), Some("Clean up"));
+        assert_eq!(approval_reason(&a).as_deref(), Some("Clean up"));
+        assert_eq!(approval_literal(&a), "cd web\nrm -rf x");
+        let p = approval("patch", json!({"patch": "*** Update File: a.rs\n@@\n*** Delete File: b.rs"}), None);
+        assert_eq!(approval_literal(&p), "Update a.rs\nDelete b.rs");
+        assert_eq!(clip_lines("abcdef\ng\nh", 3, 2), ("abc\ndef".to_owned(), 2));
+        assert_eq!(clip_lines("ls", 30, 3), ("ls".to_owned(), 0));
+        assert_eq!(approval_arguments(&a), "cd web\nrm -rf x");
+        let b = approval("bash", json!({"command": "ls", "cwd": "/tmp", "timeout": 5}), None);
+        assert_eq!(approval_arguments(&b), "ls\ncwd: /tmp\ntimeout: 5");
     }
 
     #[test]

@@ -35,6 +35,8 @@ struct Fake {
     /// Keep what `PATCH /api/config` saves, for the runs of the same `Fake` to come (a restart).
     /// Off elsewhere: each prefix of a journey has to start from the same settings.
     persists: bool,
+    /// Phone width, where the client draws its cut-down shell.
+    phone: bool,
     saved: Arc<Mutex<serde_json::Map<String, Value>>>,
 }
 
@@ -248,6 +250,7 @@ fn run(fake: &Fake, steps: &[Value], tail: f64) -> Run {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let log: Arc<Log> = Arc::default();
+    let size = if fake.phone { "390x844" } else { "1200x800" };
     let (fake, seen) = (Arc::new(fake.clone()), log.clone());
     thread::spawn(move || {
         for conn in listener.incoming().flatten() {
@@ -267,7 +270,7 @@ fn run(fake: &Fake, steps: &[Value], tail: f64) -> Run {
     }).collect();
     std::fs::write(dir.join("script.json"), Value::from(script).to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
-        .args(["--realtime", "--size", "1200x800", "--at", &(t + tail).to_string(), "--tree"]).arg(dir.join("tree.json"))
+        .args(["--realtime", "--size", size, "--at", &(t + tail).to_string(), "--tree"]).arg(dir.join("tree.json"))
         .arg("--script").arg(dir.join("script.json"))
         .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env("NEXUS_RUNE_SESSION", "s1")
         .output().expect("run the Rune binary");
@@ -693,4 +696,50 @@ fn an_old_session_load_that_arrives_first_is_not_shown() {
     let r = run(&Fake { holds: vec![a, b], ..plain() }, &switch(), 1.0);
     assert!(r.at("sent /api/session/s2/open") < r.at("sent /api/session/s3/open"));
     assert_session_three(&r);
+}
+
+// ------------------------------------------------------------------------------------------- 5. phone
+// The finger checks (wrong-target releases, arriving cards) are in `src/phone_checks.rs`.
+
+fn phone_wheel(dy: f64) -> Value { json!({"type":"wheel","x":200,"y":350,"dy":dy}) }
+
+#[test]
+fn a_phone_passage_stays_put_when_history_loads_beside_a_live_update() {
+    let mut live = message("live".into(), 200, "assistant", words("Live line.".into()));
+    live["session_id"] = json!("s1");
+    let quiet = Fake { long: true, phone: true, ..plain() };
+    let mut steps = vec![phone_wheel(20000.0), phone_wheel(-20.0)];
+    let idle = run(&quiet, &steps, 1.5);
+    idle.visible("load-older");
+    let start = passage_y(&idle);
+
+    steps.push(tap("load-older"));
+    // The update lands as the older page is asked for.
+        let fake = Fake { events: vec![(2000, "message.added", live)], ..quiet };
+    let r = run(&fake, &steps, 2.5);
+    r.at("event message.added");
+    r.at("/api/session/s1/message?");
+    assert!(r.find("u9").is_some(), "the older page did not arrive: {:?}", r.keys());
+    assert!(r.texts().contains("Live line."), "the live update is missing: {}", r.texts());
+    let after = passage_y(&r);
+    assert!((after - start).abs() <= 1.0, "the passage moved: {start} -> {after}");
+}
+
+#[test]
+fn a_phone_draft_scroll_place_and_search_survive_a_visit_to_the_list() {
+    let fake = Fake { long: true, phone: true, ..plain() };
+    let mut steps = vec![tap("composer"), text("keep me"), phone_wheel(20000.0), phone_wheel(-300.0)];
+    let left = run(&fake, &steps, 1.5);
+    let y = |r: &Run| rect(r.visible("r11-0"))[1];
+    let before = y(&left);
+
+    steps.extend([tap("back"), tap("search-input"), text("Session"), tap("s1")]);
+    let back = run(&fake, &steps, 1.5);
+    let after = y(&back);
+    assert!((after - before).abs() <= 1.0, "the scroll place moved: {before} -> {after}");
+    assert_eq!(back.composer_value(), "keep me");
+
+    steps.push(tap("back"));
+    let list = run(&fake, &steps, 1.5);
+    assert_eq!(list.under("/search/"), "Session", "{}", list.texts());
 }
