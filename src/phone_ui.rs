@@ -1394,6 +1394,124 @@ mod phone_header_tests {
 }
 
 #[cfg(test)]
+mod phone_approval_scroll_tests {
+    use super::*;
+    use rune::TouchPhase;
+    use serde_json::{Value, json};
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    type Seen = Arc<Mutex<Vec<String>>>;
+
+    /// Records the request lines sent to Core, so an activated approval button cannot go unnoticed.
+    fn fake_core() -> Seen {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        crate::net::set_core_override(&format!("http://{}", listener.local_addr().unwrap()), None);
+        let seen: Seen = Arc::default();
+        let log = seen.clone();
+        std::thread::spawn(move || for mut c in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = c.read(&mut buf).unwrap_or(0);
+            log.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_owned());
+            let _ = c.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+        });
+        seen
+    }
+
+    fn replies(seen: &Seen, id: &str) -> usize {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        seen.lock().unwrap().iter().filter(|l| l.contains(&format!("/permission/{id}"))).count()
+    }
+
+    fn runtime(id: &str, tool: &str, args: Value) -> rune::Runtime<State> {
+        let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+            "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": "busy", "model": "x/m", "agent": "build"}],
+            "running": ["s"], "questions": [],
+            "approvals": [{"id": id, "session_id": "s", "tool": tool, "args": args, "grantable": true}]
+        }));
+        state.model.select(Some("s".into()));
+        state.phone.page = Page::Conversation;
+        let messages: Vec<_> = (0..30).map(|i| json!({"id": format!("m{i}"), "seq": i + 1, "role": if i % 2 == 0 { "user" } else { "assistant" },
+            "created": i as f64, "parts": [{"type": "text", "text": format!("message number {i}")}]})).collect();
+        state.model.apply_history("s", &json!({"messages": messages, "turns": []}));
+        let mut rt = rune::Runtime::new(state, |s, cx| view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.5);
+        rt
+    }
+
+    fn info(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} missing"))
+    }
+
+    fn centre(r: [f32; 4]) -> (f32, f32) { (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0) }
+
+    fn swipe(rt: &mut rune::Runtime<State>, clock: &mut f64, from: (f32, f32), by: (f32, f32), secs: f64) {
+        rt.touch(1, TouchPhase::Started, from.0, from.1, *clock);
+        for step in 1..=8 {
+            let p = step as f32 / 8.0;
+            *clock += secs / 8.0;
+            rt.touch(1, TouchPhase::Moved, from.0 + by.0 * p, from.1 + by.1 * p, *clock);
+            rt.frame(*clock);
+        }
+        rt.touch(1, TouchPhase::Ended, from.0 + by.0, from.1 + by.1, *clock);
+        for _ in 0..90 { *clock += 1.0 / 60.0; rt.frame(*clock); }
+    }
+
+    fn check(id: &str, tool: &str, args: Value, last: &str) {
+        let seen = fake_core();
+        let mut rt = runtime(id, tool, args);
+        let mut clock = 1.0;
+        let key = format!("arguments-{id}");
+        let text = |rt: &rune::Runtime<State>| rt.elements().into_iter()
+            .find(|e| e.text.as_deref().is_some_and(|t| t.contains(last) && t.contains('\n'))).expect("arguments text").rect;
+        let bottom = |r: [f32; 4]| r[1] + r[3];
+        let area = info(&rt, &key).rect;
+        // Where the conversation's content sits: it starts at the bottom, so it has room to move.
+        let position = |rt: &rune::Runtime<State>| info(rt, "phone-timeline-content:s").rect;
+        let timeline = position(&rt);
+        assert!(timeline[1] < 0.0, "the conversation must be able to scroll: {timeline:?}");
+        assert!(bottom(text(&rt)) > bottom(area) + 1.0, "the last line starts out of sight");
+
+        for _ in 0..6 {
+            swipe(&mut rt, &mut clock, (centre(area).0, bottom(area) - 6.0), (0.0, -(area[3] - 12.0)), 0.2);
+            assert_eq!(position(&rt), timeline, "scrolling the box moved the conversation");
+        }
+        assert!(bottom(text(&rt)) <= bottom(area) + 0.5, "the last line is not visible: text {:?} box {area:?}", text(&rt));
+
+        // Drags from inside the box onto each button, past both ends of the text, quick and slow.
+        for button in [format!("allow-{id}"), format!("grant-{id}"), format!("deny-{id}")] {
+            let target = centre(info(&rt, &button).rect);
+            for from in [(centre(area).0, centre(area).1), (target.0, bottom(area) - 4.0), (target.0, area[1] + 4.0)] {
+                for secs in [0.08, 0.4] {
+                    swipe(&mut rt, &mut clock, from, (target.0 - from.0, target.1 - from.1), secs);
+                    swipe(&mut rt, &mut clock, from, (0.0, 200.0), secs);
+                    assert_eq!(position(&rt), timeline, "a drag from the box moved the conversation");
+                }
+            }
+        }
+        assert_eq!(replies(&seen, id), 0, "a drag from the box answered the approval: {:?}", seen.lock().unwrap());
+
+        // The control: a tap on the button is seen.
+        let at = centre(info(&rt, &format!("allow-{id}")).rect);
+        swipe(&mut rt, &mut clock, at, (0.0, 0.0), 0.05);
+        assert_eq!(replies(&seen, id), 1, "a tap on Allow once was not seen: {:?}", seen.lock().unwrap());
+    }
+
+    #[test]
+    fn phone_approval_arguments_scroll_to_the_end_without_moving_or_answering() {
+        let patch = "*** Begin Patch\n*** Update File: src/phone_ui.rs\n@@\n-    let gap = 8.0;\n+    let gap = 12.0;\n*** Delete File: src/legacy/phone_drawer.rs\n*** End Patch";
+        check("per-patch", "patch", json!({"patch": patch}), "*** End Patch");
+        let command = (1..=20).map(|i| format!("echo step {i}")).collect::<Vec<_>>().join("\n");
+        check("per-command", "bash", json!({"command": command}), "echo step 20");
+    }
+}
+
+#[cfg(test)]
 mod phone_link_rows_tests {
     use super::*;
 
