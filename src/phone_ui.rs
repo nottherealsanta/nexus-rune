@@ -64,7 +64,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     let (w, _) = cx.window_size();
     if s.phone.connect.open {
         let connect = crate::phone_connect::view(s, t, top, bottom + keyboard);
-        let base = col().key("phone").w_full().h_full().fill(t.canvas).pl(left).pr(right).child(connect);
+        let base = col().key("phone").w_full().h_full().fill(style::page(t, dark)).pl(left).pr(right).child(connect);
         return rune_kit::root(base, Vec::new());
     }
     let page = s.phone.page;
@@ -1252,11 +1252,12 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
 
 // ------------------------------------------------------------------------------------------------ Files
 
-fn header_bar(title: String, sub: Option<String>, back_label: &str, action: Option<El>, top: f32, t: &Tokens) -> El {
+fn header_bar(title: String, sub: Option<String>, back_label: &str, action: Option<El>, under: bool, top: f32, t: &Tokens) -> El {
     let mut mid = col().grow(1.0).shrink().min_w(0.0).px(4.0).child(text(title).font(s_title()).color(t.text).truncate_middle().key("title"));
     if let Some(sub) = sub { mid = mid.child(text(sub).font(s_note()).color(t.muted).truncate()); }
-    let mut r = row().key("files-header").w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(2.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .child(icon_target(&ic::CHEVRON_LEFT, back_label, 28.0, t).key("back").on_press(|s: &mut State| phone::back(s)))
+    let mut r = row().key("files-header").w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(2.0).center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
+        .child(icon_target(&ic::CHEVRON_LEFT, back_label, 28.0, t).key("back").on_press(|s: &mut State| { s.phone.under.files = false; phone::back(s) }))
         .child(mid);
     if let Some(a) = action { r = r.child(a); }
     r
@@ -1276,7 +1277,7 @@ fn files_page(s: &State, k: &Kit, t: &Tokens, top: f32, bottom: f32) -> El {
         let p = path.clone();
         let mut r = row().key(format!("{}{path}", if dir { "d:" } else { "f:" })).w_full().min_h(56.0).px(16.0).gap(12.0).center_y().role("button")
             .label(format!("{path}{}{}", if dir { ", folder" } else { "" }, if mark { ", changed in this session" } else { "" }))
-            .hover_fill(t.hover).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .press_fill(style::pressed(t, style::raised(t, dark_of(t))))
             .child(glyph(if dir { &ic::FILES } else { &ic::READ }, 18.0, t.secondary))
             .child(match sub {
                 Some(sub) => col().grow(1.0).shrink().min_w(0.0).child(text(name).font(s_body()).color(t.text).truncate_middle())
@@ -1286,39 +1287,56 @@ fn files_page(s: &State, k: &Kit, t: &Tokens, top: f32, bottom: f32) -> El {
         if mark { r = r.child(el().key("dot").size(8.0, 8.0).radius(4.0).fill(t.accent)); }
         if dir { r = r.child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted)); }
         r.on_press(move |s: &mut State| {
+            s.phone.under.files = false;
             if dir { s.phone.files.dir = p.clone(); s.phone.files.query.clear(); phone::load_dir(s, p.clone()); } else { phone::open_file(s, p.clone()); }
         })
     };
-    let mut list = col().w_full().pb(bottom + 16.0);
+    // The entries are one raised card, hairlines starting at the names.
+    let group = |rows: Vec<El>| {
+        let mut card = style::card(t, dark_of(t)).key("files-card").clip_rounded(CARD);
+        for (i, r) in rows.into_iter().enumerate() {
+            if i > 0 { card = card.child(row().key(format!("divider-{i}")).w_full().pl(46.0).child(el().grow(1.0).h(1.0).fill(t.border))); }
+            card = card.child(r);
+        }
+        card
+    };
+    let note = |words: String, color: rune::Color, key: &'static str| text(words).font(s_note()).color(color).wrap().px(4.0).pt(16.0).key(key);
+    let mut list = col().w_full().px(GUTTER).pt(4.0).pb(bottom + 16.0);
     if q.is_empty() {
         match f.listing.get(&(sid.clone(), f.dir.clone())) {
-            None => list = list.child(text("Loading…").font(s_note()).color(t.muted).px(20.0).pt(24.0).key("loading")),
-            Some(Err(e)) => list = list.child(text(e.clone()).font(s_secondary()).color(t.error).wrap().px(20.0).pt(24.0).key("error")),
-            Some(Ok(entries)) if entries.is_empty() => list = list.child(text("This folder is empty.").font(s_note()).color(t.muted).px(20.0).pt(24.0).key("empty")),
-            Some(Ok(entries)) => for e in entries { list = list.child(row_for(e.name.clone(), phone::join(&f.dir, &e.name), e.dir, None)); },
+            None => list = list.child(note("Loading…".into(), t.muted, "loading")),
+            Some(Err(e)) => list = list.child(note(e.clone(), t.error, "error")),
+            Some(Ok(entries)) if entries.is_empty() => list = list.child(note("This folder is empty.".into(), t.muted, "empty")),
+            Some(Ok(entries)) => list = list.child(group(entries.iter().map(|e| row_for(e.name.clone(), phone::join(&f.dir, &e.name), e.dir, None)).collect())),
         }
     } else {
         match f.found.get(&(sid.clone(), q.clone())) {
-            None => list = list.child(text("Searching…").font(s_note()).color(t.muted).px(20.0).pt(24.0).key("loading")),
-            Some(Err(e)) => list = list.child(text(e.clone()).font(s_secondary()).color(t.error).wrap().px(20.0).pt(24.0).key("error")),
-            Some(Ok(paths)) if paths.is_empty() => list = list.child(text("No files match.").font(s_note()).color(t.muted).px(20.0).pt(24.0).key("empty")),
-            Some(Ok(paths)) => for p in paths {
+            None => list = list.child(note("Searching…".into(), t.muted, "loading")),
+            Some(Err(e)) => list = list.child(note(e.clone(), t.error, "error")),
+            Some(Ok(paths)) if paths.is_empty() => list = list.child(note("No files match.".into(), t.muted, "empty")),
+            Some(Ok(paths)) => list = list.child(group(paths.iter().map(|p| {
                 let name = p.rsplit('/').next().unwrap_or(p).to_owned();
                 let parent = phone::parent_of(p);
-                list = list.child(row_for(name, p.clone(), false, (!parent.is_empty()).then_some(parent)));
-            },
+                row_for(name, p.clone(), false, (!parent.is_empty()).then_some(parent))
+            }).collect())),
         }
     }
-    let search = row().key("files-search").w_full().h(44.0).px(12.0).gap(8.0).center_y().radius(8.0).fill(t.raised)
+    let search = row().key("files-search").w_full().h(44.0).px(12.0).gap(8.0).center_y().radius(BUTTON_RADIUS)
+        .fill(style::shade(style::page(t, dark_of(t)), t.text, if dark_of(t) { 0.07 } else { 0.04 }))
         .child(glyph(&ic::SEARCH, 16.0, t.muted))
         .child(TextInput::new(&f.query).plain().placeholder("Find a file by path").label("Find a file").text_style(BODY)
             .on_edit(|s: &mut State| &mut s.phone.files.query).on_change(|s: &mut State, _| phone::search_files(s))
             .build(k).key("files-search-input").grow(1.0).shrink().min_w(0.0));
     let (title, sub) = if f.dir.is_empty() { ("Files".to_owned(), Some("Changed files are marked with a dot".to_owned())) } else { (f.dir.clone(), Some("Files".to_owned())) };
-    col().key("files").w_full().h_full().fill(t.canvas)
-        .child(header_bar(title, sub, if f.dir.is_empty() { "Back to session" } else { "Up one folder" }, None, top, t))
-        .child(col().w_full().px(16.0).py(8.0).child(search))
-        .child(col().key("files-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
+    col().key("files").w_full().h_full().fill(style::page(t, dark_of(t)))
+        .child(header_bar(title, sub, if f.dir.is_empty() { "Back to session" } else { "Up one folder" }, None, s.phone.under.files, top, t))
+        .child(col().w_full().px(GUTTER).py(8.0).child(search))
+        .child(col().key("files-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).on_scroll_offset_state(files_under).child(list))
+}
+
+fn files_under(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
+    let under = pos.offset[1] > 1.0;
+    if s.phone.under.files != under { s.phone.under.files = under } else { tx.live_only() }
 }
 
 fn file_viewer(s: &State, sid: &str, path: &str, t: &Tokens, top: f32, bottom: f32) -> El {
@@ -1327,12 +1345,12 @@ fn file_viewer(s: &State, sid: &str, path: &str, t: &Tokens, top: f32, bottom: f
     let share = match content {
         Some(Ok(text_)) => {
             let (p, c) = (path.to_owned(), text_.clone());
-            Some(el().key("share").h(TARGET).px(12.0).center().radius(8.0).role("button").label("Share").hover_fill(t.hover)
+            Some(el().key("share").h(TARGET).px(12.0).center().radius(BUTTON_RADIUS).role("button").label("Share").press_fill(style::inset(t, dark_of(t)))
                 .child(text("Share").font(s_label()).color(t.info)).on_press(move |s: &mut State, tx: &mut Tx| phone::share_file(s, tx, &p, &c)))
         }
         _ => None,
     };
-    let mut body = col().w_full().px(16.0).pt(12.0).pb(bottom + 24.0).gap(8.0);
+    let mut body = col().w_full().px(GUTTER).pt(12.0).pb(bottom + 24.0).gap(10.0);
     match content {
         None => body = body.child(text("Loading…").font(s_note()).color(t.muted).key("loading")),
         Some(Err(e)) => body = body.child(text(e.clone()).font(s_secondary()).color(t.error).wrap().key("error")),
@@ -1340,17 +1358,17 @@ fn file_viewer(s: &State, sid: &str, path: &str, t: &Tokens, top: f32, bottom: f
         Some(Ok(c)) => {
             let lines: Vec<&str> = c.lines().collect();
             let shown = (f.pages.max(1) * phone::VIEW_PAGE_LINES).min(lines.len());
-            body = body.child(text(lines[..shown].join("\n")).font(MONO).color(t.text).selectable(true).key("text"));
+            body = body.child(style::card(t, dark_of(t)).key("code").px(14.0).py(12.0)
+                .child(text(lines[..shown].join("\n")).font(MONO).color(t.text).selectable(true).key("text")));
             if shown < lines.len() {
-                body = body.child(el().key("more").h(TARGET).px(12.0).center().radius(8.0).border(1.0, t.border).role("button").label("Show more")
-                    .child(text(format!("Show more ({} lines left)", lines.len() - shown)).font(s_secondary()).color(t.info))
-                    .on_press(|s: &mut State| s.phone.files.pages += 1));
+                body = body.child(style::button("more", &format!("Show more ({} lines left)", lines.len() - shown), s_secondary(), Kind::Outlined, t, dark_of(t))
+                    .min_h(TARGET).label("Show more").on_press(|s: &mut State| s.phone.files.pages += 1));
             }
         }
     }
-    col().key("file-viewer").w_full().h_full().fill(t.canvas)
-        .child(header_bar(path.to_owned(), None, "Back to Files", share, top, t))
-        .child(col().key("file-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
+    col().key("file-viewer").w_full().h_full().fill(style::page(t, dark_of(t)))
+        .child(header_bar(path.to_owned(), None, "Back to Files", share, s.phone.under.files, top, t))
+        .child(col().key("file-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).on_scroll_offset_state(files_under).child(body))
 }
 
 #[cfg(test)]

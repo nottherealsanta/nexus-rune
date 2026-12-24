@@ -3,11 +3,12 @@
 //! long-press on a session row. Sessions: rename, archive, delete, export, copy id, inspector. Projects: move,
 //! status, remove. The row is selected first, as NSH does, so the commands act on it.
 
-use rune::{El, Tx, col, el, text};
+use rune::{El, Tx, col, el, row, text};
 
 use crate::app::{self, State};
 use crate::commands::{self, Cmd};
 use crate::metrics as m;
+use crate::phone_style as style;
 use crate::theme::Tokens;
 use crate::ui::BASE;
 
@@ -74,7 +75,15 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
     let rows = items(s, &menu.target);
     if rows.is_empty() { return; }
     let phone = s.is_phone();
-    let item_h = if phone { m::HEIGHT_TOUCH } else { m::HEIGHT_ROW };
+    if phone {
+        layer.push(el().key("row-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(rune::Color::BLACK.alpha(0.28))
+            .on_press(|s: &mut State| s.row_menu = None)
+            .on_secondary_press(|s: &mut State, _, _| s.row_menu = None)
+            .child(phone_sheet(&rows, t, window.1)));
+        return;
+    }
+    let item_h = m::HEIGHT_ROW;
     let mut list = col().key("row-menu").gap(1.0).padding(m::POPOVER_PADDING).radius(m::RADIUS_CARD).fill(t.raised).border(1.0, t.border);
     for (c, avail) in &rows {
         let id = c.id.clone();
@@ -88,18 +97,37 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
             if ok { commands::run(s, &id, tx); }
         }));
     }
-    let popup = if phone {
-        list.w_full().pb(sheet_bottom(window.1)).pin(Some(0.0), None, Some(0.0), Some(0.0))
-    } else {
-        let height = rows.len() as f32 * (item_h + 1.0) + m::POPOVER_PADDING * 2.0;
-        let x = menu.at.0.min(window.0 - WIDTH - 8.0).max(8.0);
-        let y = menu.at.1.min(window.1 - height - 8.0).max(8.0);
-        list.w(WIDTH).absolute(x, y)
-    };
+    let height = rows.len() as f32 * (item_h + 1.0) + m::POPOVER_PADDING * 2.0;
+    let x = menu.at.0.min(window.0 - WIDTH - 8.0).max(8.0);
+    let y = menu.at.1.min(window.1 - height - 8.0).max(8.0);
+    let popup = list.w(WIDTH).absolute(x, y);
     layer.push(el().key("row-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .on_press(|s: &mut State| s.row_menu = None)
         .on_secondary_press(|s: &mut State, _, _| s.row_menu = None)
         .child(popup));
+}
+
+/// The phone's menu: a raised sheet from the bottom with the phone's rows and hairlines.
+fn phone_sheet(rows: &[(&'static Cmd, Result<(), String>)], t: &Tokens, inset: f32) -> El {
+    let dark = std::ptr::eq(t, crate::theme::tokens(true));
+    let raised = style::raised(t, dark);
+    let mut list = style::lift(col().key("row-menu").w_full().py(8.0).corners([style::DOCK, style::DOCK, 0.0, 0.0]), t, dark)
+        .pb(sheet_bottom(inset)).pin(Some(0.0), None, Some(0.0), Some(0.0));
+    for (i, (c, avail)) in rows.iter().enumerate() {
+        let id = c.id.clone();
+        let ok = avail.is_ok();
+        let danger = c.id.ends_with("delete") || c.id.ends_with("remove");
+        if i > 0 { list = list.child(row().key(format!("divider-{id}")).w_full().pl(20.0).child(el().grow(1.0).h(1.0).fill(t.border))); }
+        let mut item = row().key(c.id.clone()).w_full().min_h(52.0).px(20.0).center_y().role("button").label(c.title.clone())
+            .opacity(if ok { 1.0 } else { 0.45 })
+            .child(text(c.title.clone()).font(crate::phone_ui::s_body()).color(if danger { t.error } else { t.text }));
+        if ok { item = item.press_fill(style::pressed(t, raised)); } else if let Err(why) = avail { item = item.help(why.clone()); }
+        list = list.child(item.on_press(move |s: &mut State, tx: &mut Tx| {
+            s.row_menu = None;
+            if ok { commands::run(s, &id, tx); }
+        }));
+    }
+    list
 }
 
 #[cfg(test)]

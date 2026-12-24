@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::State;
 use crate::net;
+use crate::phone_style as style;
 use crate::theme::Tokens;
 
 const DISPLAY: TextStyle = TextStyle::new(28.0, 500.0).lh(34.0);
@@ -282,20 +283,23 @@ pub(crate) fn save_recent(list: &[RecentCore]) {
 fn step(n: usize, title: &str, hint: Option<&str>, t: &Tokens) -> El {
     let mut body = col().grow(1.0).shrink().min_w(0.0).gap(3.0)
         .child(text(title.to_owned()).font(BODY_MED).color(t.text));
-    if let Some(h) = hint { body = body.child(el().self_start().px(10.0).py(3.0).radius(4.0).fill(t.card).border(1.0, t.border).child(text(h.to_owned()).font(MONO).color(t.text))); }
+    if let Some(h) = hint { body = body.child(el().self_start().px(10.0).py(4.0).radius(style::INSET).fill(style::inset(t, dark(t))).child(text(h.to_owned()).font(MONO).color(t.text))); }
     row().key(format!("connect-step-{n}")).w_full().gap(12.0)
         .child(el().size(28.0, 28.0).radius(14.0).center().fill(t.panel).child(text(n.to_string()).font(SECONDARY).color(t.text)))
         .child(body)
 }
 
+fn dark(t: &Tokens) -> bool { std::ptr::eq(t, crate::theme::tokens(true)) }
+
 fn primary(label: &str, key: &str, enabled: bool, t: &Tokens) -> El {
-    el().key(key).w_full().h(TARGET + 8.0).center().radius(6.0).role("button").label(label.to_owned()).disabled(!enabled)
-        .fill(if enabled { t.text } else { t.raised })
+    let fill = if enabled { t.text } else { style::inset(t, dark(t)) };
+    style::press(el().key(key).w_full().h(style::BUTTON).center().radius(style::BUTTON_RADIUS).role("button").label(label.to_owned()).disabled(!enabled).fill(fill), t, fill)
         .child(text(label.to_owned()).font(BODY_MED).color(if enabled { t.canvas } else { t.secondary }))
 }
 
 fn quiet(label: &str, key: &str, t: &Tokens) -> El {
-    el().key(key).w_full().h(TARGET).center().radius(6.0).role("button").label(label.to_owned()).hover_fill(t.hover)
+    el().key(key).w_full().h(style::BUTTON).center().radius(style::BUTTON_RADIUS).role("button").label(label.to_owned()).hover_fill(t.hover)
+        .press_fill(style::inset(t, dark(t)))
         .child(text(label.to_owned()).font(BODY).color(if key == "connect-cancel" { t.secondary } else { t.text }))
 }
 
@@ -312,7 +316,7 @@ pub fn view(s: &State, t: &Tokens, top: f32, bottom: f32) -> El {
             let raw = if s.phone.connect.last.is_empty() { s.phone.connect.manual.text.clone() } else { s.phone.connect.last.clone() };
             submit(s, &raw);
         });
-        body = body.child(col().key("connect-error").w_full().gap(8.0).px(16.0).py(14.0).radius(6.0).fill(t.error.alpha(0.10))
+        body = body.child(col().key("connect-error").w_full().gap(8.0).px(16.0).py(14.0).radius(style::CARD).fill(t.error.alpha(0.10))
             .child(text(p.title.clone()).font(BODY_MED).color(t.error))
             .child(text(p.body.clone()).font(SECONDARY).color(t.secondary).wrap())
             .child(retry));
@@ -329,16 +333,20 @@ pub fn view(s: &State, t: &Tokens, top: f32, bottom: f32) -> El {
         .text_style(BODY).on_edit(|s: &mut State| &mut s.phone.connect.link)
         .on_submit(|s: &mut State, _| { let raw = s.phone.connect.link.text.clone(); submit(s, &raw); })
         .build(&k).key("connect-link").grow(1.0).shrink().min_w(0.0);
-    let link_button = el().key("connect-submit").w_full().h(TARGET + 4.0).px(16.0).center().radius(6.0).role("button").label("Connect")
-        .fill(if c.link.text.trim().is_empty() { t.raised } else { t.text })
-        .child(text("Connect").font(BODY_MED).color(if c.link.text.trim().is_empty() { t.secondary } else { t.canvas }))
+    // A field is a raised box around the plain input.
+    let field = |input: El| style::lift(row().w_full().h(style::BUTTON).px(14.0).center_y().radius(style::BUTTON_RADIUS), t, dark(t)).child(input);
+    let empty = c.link.text.trim().is_empty();
+    let link_fill = if empty { style::inset(t, dark(t)) } else { t.text };
+    let link_button = style::press(el().key("connect-submit").w_full().h(style::BUTTON).px(16.0).center().radius(style::BUTTON_RADIUS).role("button").label("Connect").fill(link_fill), t, link_fill)
+        .child(text("Connect").font(BODY_MED).color(if empty { t.secondary } else { t.canvas }))
         .on_press(|s: &mut State| { let raw = s.phone.connect.link.text.clone(); submit(s, &raw); });
     body = body.child(col().gap(10.0).child(paste)
-        .child(link_input.w_full()).child(link_button.w_full()));
+        .child(field(link_input)).child(link_button));
 
     let toggle = row().key("connect-manual-toggle").w_full().h(TARGET).gap(8.0).center_y().role("button")
         .label("Enter a server manually").hover_fill(t.hover)
-        .child(text(if c.manual_open { "v" } else { ">" }).font(SECONDARY).color(t.muted))
+        .press_fill(style::inset(t, dark(t))).radius(style::INSET)
+        .child(rune::icon(if c.manual_open { &crate::icons::CHEVRON_DOWN } else { &crate::icons::CHEVRON_RIGHT }, 16.0).color(t.muted))
         .child(text("Enter a server manually").font(BODY).color(t.secondary))
         .on_press(|s: &mut State| s.phone.connect.manual_open = !s.phone.connect.manual_open);
     body = body.child(toggle);
@@ -347,19 +355,19 @@ pub fn view(s: &State, t: &Tokens, top: f32, bottom: f32) -> El {
             .text_style(BODY).on_edit(|s: &mut State| &mut s.phone.connect.manual)
             .on_submit(|s: &mut State, _| { let raw = s.phone.connect.manual.text.clone(); submit(s, &raw); })
             .build(&k).key("connect-address").grow(1.0).shrink().min_w(0.0);
-        let go = el().key("connect-address-submit").w_full().h(TARGET + 4.0).px(16.0).center().radius(6.0).role("button").label("Connect")
-            .fill(t.text).child(text("Connect").font(BODY_MED).color(t.canvas))
+        let go = style::press(el().key("connect-address-submit").w_full().h(style::BUTTON).px(16.0).center().radius(style::BUTTON_RADIUS).role("button").label("Connect")
+            .fill(t.text), t, t.text).child(text("Connect").font(BODY_MED).color(t.canvas))
             .on_press(|s: &mut State| { let raw = s.phone.connect.manual.text.clone(); submit(s, &raw); });
-        body = body.child(col().gap(10.0).child(manual.w_full()).child(go));
+        body = body.child(col().gap(10.0).child(field(manual)).child(go));
     }
 
     if !c.recent.is_empty() {
-        let mut list = col().w_full().radius(6.0).fill(t.card).border(1.0, t.border);
+        let mut list = style::card(t, dark(t)).clip_rounded(style::CARD);
         for (i, core) in c.recent.iter().enumerate() {
             let url = core.url.clone();
             let name = core.name.clone().unwrap_or_else(|| host_label(&core.url));
             list = list.child(row().key(format!("recent-{}", core.url)).w_full().min_h(56.0).px(16.0).gap(12.0).center_y().role("button")
-                .label(format!("Connect to {name}")).hover_fill(t.hover)
+                .label(format!("Connect to {name}")).press_fill(style::pressed(t, style::raised(t, dark(t))))
                 .border_sides([0.0, 0.0, if i + 1 < c.recent.len() { 1.0 } else { 0.0 }, 0.0], t.border)
                 .child(col().grow(1.0).shrink().min_w(0.0)
                     .child(text(name).font(BODY).color(t.text).truncate())
@@ -368,14 +376,14 @@ pub fn view(s: &State, t: &Tokens, top: f32, bottom: f32) -> El {
                 .on_press(move |s: &mut State| submit(s, &url)));
         }
         body = body.child(col().gap(8.0)
-            .child(text("RECENT").font(TextStyle::new(12.0, 500.0).lh(16.0)).color(t.muted))
+            .child(text("Recent").font(TextStyle::new(15.0, 600.0).lh(21.0)).color(t.text))
             .child(list));
     }
 
     if c.cancelable { body = body.child(quiet("Cancel", "connect-cancel", t).on_press(|s: &mut State| close(s))); }
 
     let scroll = col().w_full().h_full().scroll(ScrollSpec::default()).child(body);
-    col().key("phone-connect").w_full().h_full().fill(t.canvas).child(scroll)
+    col().key("phone-connect").w_full().h_full().fill(style::page(t, dark(t))).child(scroll)
 }
 
 #[cfg(test)]
