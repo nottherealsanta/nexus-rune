@@ -32,6 +32,10 @@ struct Fake {
     /// Tool groups start expanded (timeline detail `high`).
     expanded: bool,
     older: Older,
+    /// Keep what `PATCH /api/config` saves, for the runs of the same `Fake` to come (a restart).
+    /// Off elsewhere: each prefix of a journey has to start from the same settings.
+    persists: bool,
+    saved: Arc<Mutex<serde_json::Map<String, Value>>>,
 }
 
 /// How Core answers the request for the older page.
@@ -102,7 +106,13 @@ fn respond(path: &str, fake: &Fake) -> Option<Value> {
         "/api/model" => json!({"models":[
             {"ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":1000000,"efforts":["low","high"]},
             {"ref":"claude/opus-5.5","name":"Claude Opus 5.5","context":200000,"efforts":["low","high"]}]}),
-        "/api/config" => json!({"values":{"ui":{"detail":if fake.expanded { "high" } else { "medium" }}},"revision":"r1"}),
+        "/api/config" => {
+            let mut ui = json!({"detail":if fake.expanded { "high" } else { "medium" }});
+            for (path, value) in fake.saved.lock().unwrap().iter() {
+                if let Some(name) = path.strip_prefix("ui.") { ui[name] = value.clone(); }
+            }
+            json!({"values":{"ui":ui},"revision":"r1"})
+        }
         "/api/manager" => json!({"enabled":false}),
         "/api/project/p1/worktrees" => json!({"worktrees":[{"path":"/tmp/nexus-rune-checks","branch":"main","main":true}]}),
         "/api/project/p1/files/search" => {
@@ -181,6 +191,11 @@ fn serve(mut stream: TcpStream, fake: Arc<Fake>, log: Arc<Log>) {
     if let Some(hold) = fake.holds.iter().find(|h| path.contains(h.path)) {
         log.wait_for(hold.after);
         thread::sleep(Duration::from_millis(hold.then));
+    }
+    if fake.persists && method == "PATCH" && path == "/api/config" {
+        if let Some(set) = serde_json::from_str::<Value>(&body).ok().and_then(|b| b["set"].as_object().cloned()) {
+            fake.saved.lock().unwrap().extend(set);
+        }
     }
     let (status, text) = respond(path, &fake).map_or(("404 Not Found", "{}".to_owned()), |b| ("200 OK", b.to_string()));
     let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
@@ -274,6 +289,9 @@ fn plain() -> Fake {
 fn open_picker() -> Value { json!({"type":"key","name":"m","cmd":true,"shift":true}) }
 fn wheel(dy: f64) -> Value { json!({"type":"wheel","x":700,"y":350,"dy":dy}) }
 fn pointer(kind: &str, at: (f64, f64)) -> Value { json!({"type":kind,"x":at.0,"y":at.1}) }
+/// Alt+D cycles detail from the timeline; in the composer it is a text editing key.
+fn focus_timeline() -> Value { json!({"focus_key":"timeline","t":1.5}) }
+fn detail_key() -> Value { json!({"type":"key","name":"d","alt":true}) }
 fn center(e: &Value) -> (f64, f64) {
     let r = rect(e);
     (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
@@ -432,18 +450,23 @@ fn a_passage_stays_put_through_the_detail_cycle() {
 #[test]
 fn a_reader_at_the_bottom_stays_there_through_the_detail_cycle() {
     let fake = Fake { long: true, expanded: true, ..plain() };
-    let mut steps = vec![tap("composer")];
+    let mut steps = vec![focus_timeline()];
     let start = run(&fake, &steps, 1.5);
+    start.assert_focus("/timeline");
     let end = |r: &Run| {
         let e = rect(r.visible("r21-0"));
         e[1] + e[3]
     };
     let before = end(&start);
+    let height = |r: &Run| rect(r.visible("group:tool:c21-0"))[3];
+    let mut heights = vec![height(&start)];
     for step in 1..=3 {
-        steps.push(json!({"type":"key","name":"d","alt":true}));
+        steps.push(detail_key());
         let r = run(&fake, &steps, 1.5);
+        heights.push(height(&r));
         assert!((end(&r) - before).abs() < 1.0, "step {step} left the bottom: {before} -> {}", end(&r));
     }
+    assert!(heights[1] + 20.0 < heights[0] && heights[3] > heights[2] + 20.0, "the detail level did not cycle: {heights:?}");
 }
 
 /// Clicking the toggle holds the toggle under the pointer, so what is below it closes up.
@@ -505,6 +528,19 @@ fn a_reader_at_the_bottom_follows_live_output() {
     let r = rect(last);
     assert!(r[1] >= view[1] && r[1] + r[3] <= view[1] + view[3], "the last live line is out of view: {r:?} in {view:?}");
     assert!(after.find("r21-0").is_none_or(|e| rect(e)[1] < passage[1] - 20.0), "the timeline did not move");
+}
+
+#[test]
+fn the_cycled_detail_level_survives_a_restart() {
+    let fake = Fake { long: true, persists: true, ..plain() };
+    let expanded = |r: &Run| {
+        r.visible("group:tool:c21-0");
+        r.find("tool:c21-0").is_some()
+    };
+    let first = run(&fake, &[focus_timeline(), detail_key()], 1.5);
+    assert!(expanded(&first), "medium did not cycle to high");
+    first.at("PATCH /api/config");
+    assert!(expanded(&run(&fake, &[], 3.0)), "the restart lost the level; saved {:?}", fake.saved.lock().unwrap());
 }
 
 // ------------------------------------------------------------------------------------ 3. wrong target

@@ -643,7 +643,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             // its first commit, and each frame of the ease would anchor elsewhere.
             if let Some(key) = passage_to_hold(elements) { tx.keep_on_screen(key); s.groups = Default::default(); }
             let next = match s.detail.as_str() { "low" => "medium", "medium" => "high", _ => "low" };
-            app::set_config(s, "ui.timeline_detail", json!(next));
+            app::set_config(s, "ui.detail", json!(next));
             s.detail = next.into();
             s.toggled.clear();
             s.ui_version += 1;
