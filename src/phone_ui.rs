@@ -420,19 +420,34 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
             .child(row().key("manager-state").gap(6.0).center_y()
                 .child(el().size(6.0, 6.0).radius(3.0).fill(state_color))
                 .child(text(state_line).font(s_note()).color(state_color).key("manager-status-line"))));
-    if let Some(x) = end { title = title.child(x); }
 
     // The desktop header's dot matrix as the phone Manager page's central visual, at a touch size.
-    let hero = |pt: f32, pb: f32| {
+    let field = |width: f32, dot: f32, gap: f32| {
         let reduced = crate::manager_ui::reduced_motion(s);
         let time = s.manager_ui.wave_t;
-        let dot = 4.0_f32;
-        let gap = 1.2_f32;
-        let cols = crate::manager_ui::fit_cols_at((w - 32.0).max(0.0), dot, gap);
-        let fill = |c: usize, r: usize| crate::manager_ui::mode_color_full(mode, time, 0.0, reduced, t, dark, c, r, user_level, mgr_level, working, 0.0);
-        row().key("manager-hero").w_full().justify_center().pt(pt).pb(pb)
-            .child(crate::manager_ui::dot_field(cols, dot, gap, fill))
+        let cols = crate::manager_ui::fit_cols_at(width.max(0.0), dot, gap).min(crate::manager_ui::DOT_COLS);
+        let start = (crate::manager_ui::DOT_COLS - cols) / 2;
+        let fill = |c: usize, r: usize| {
+            let mut color = crate::manager_ui::mode_color_full(mode, time, 0.0, reduced, t, dark, c, r, user_level, mgr_level, working, 0.0);
+            // A narrow field is a crop of the desktop grid, so it needs its own fade at both ends.
+            let edge = (c - start).min((start + cols).saturating_sub(c + 1));
+            color.a *= ((edge + 1) as f32 / (cols as f32 / 6.0)).min(1.0);
+            color
+        };
+        crate::manager_ui::dot_field(cols, dot, gap, fill)
     };
+    // Live speech gets a taller envelope than the resting and typed states.
+    let hero = |pt: f32, pb: f32| {
+        let (dot, gap) = if m.live { (5.0, 3.0) } else { (4.0, 1.2) };
+        row().key("manager-hero").w_full().justify_center().pt(pt).pb(pb).child(field(w - 32.0, dot, gap))
+    };
+    // With no transcript the wave and what there is to say sit together; after the first message the wave
+    // moves into the header.
+    let quiet = enabled && m.lines.is_empty() && m.consent.is_none() && m.card.is_empty() && m.error.is_none();
+    let compact = enabled && !m.lines.is_empty();
+    if compact { title = title.child(row().key("manager-hero").child(field(132.0, 2.0, 1.0))); }
+    if let Some(x) = end { title = title.child(x); }
+    let idle_intro = blocker.is_none() && m.lines.is_empty() && m.consent.is_none() && !m.live && !m.voice_connecting && !m.audio_requested && m.call.is_none();
 
     let mut log = col().w_full().px(16.0).pt(8.0).pb(16.0).gap(10.0);
     if let Some(_why) = blocker {
@@ -447,13 +462,15 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
                     phone::goto(s, Page::Settings);
                     s.phone.settings_page = Some("manager".to_owned());
                 }));
-    } else if m.lines.is_empty() && m.consent.is_none() && !m.live && !m.voice_connecting && !m.audio_requested && m.call.is_none() {
+    } else if quiet || idle_intro {
         // The intro is only the resting state: once a call or the voice is open, the live caption/state takes over.
-        log = col().key("hint").w_full().grow(1.0).justify_center().items_center().px(24.0).gap(18.0)
-            .child(hero(0.0, 0.0))
-            .child(col().w_full().items_center().gap(6.0)
+        log = col().key(if idle_intro { "hint" } else { "wave-only" }).w_full().grow(1.0).justify_center().items_center().gap(18.0);
+        if enabled { log = log.child(hero(0.0, 0.0)); }
+        if idle_intro {
+            log = log.child(col().w_full().px(24.0).items_center().gap(6.0)
                 .child(text("Talk to the Manager").font(s_title()).color(t.text).align(rune::Align::Center))
                 .child(text("Type a message. It can tell you what is going on and ask sessions to show you things. Nothing starts until you send.").font(s_secondary()).color(t.muted).wrap().align(rune::Align::Center)));
+        }
     } else {
         for (i, (user, line)) in m.lines.iter().enumerate() {
             log = log.child(if *user {
@@ -506,14 +523,13 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
         .child(round("manager-voice-mute", if m.muted { "Unmute" } else { "Mute" }, mic, enabled && m.live, phone::manager_voice_mute))
         .child(round("manager-voice-connect", if voice_connected { "Disconnect" } else { "Connect" }, connect_glyph, enabled, phone::manager_voice_toggle))
         .child(send);
-    let scroll_body = if blocker.is_some() || (m.lines.is_empty() && m.consent.is_none() && !m.live && !m.voice_connecting && !m.audio_requested && m.call.is_none() && m.error.is_none()) {
+    let scroll_body = if blocker.is_some() || quiet {
         col().key("manager-log").w_full().grow(1.0).min_h(0.0).child(log)
     } else {
         col().key("manager-log").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(log)
     };
-    let idle_intro = blocker.is_none() && m.lines.is_empty() && m.consent.is_none() && !m.live && !m.voice_connecting && !m.audio_requested && m.call.is_none();
     let mut page = col().key("manager").w_full().h_full().child(title);
-    if enabled && !idle_intro { page = page.child(hero(22.0, 4.0)); }
+    if enabled && !quiet && !idle_intro && !compact { page = page.child(hero(22.0, 4.0)); }
     page.child(scroll_body).child(input)
 }
 
