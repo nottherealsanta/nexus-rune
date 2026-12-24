@@ -178,6 +178,8 @@ fn phone_revamp_audit_snapshots() {
         let name = format!("desktop-conversation-{theme_name}");
         let els = run(&name, "1440x900", theme, Some("s1"), None, None, false, "2.6");
         assert!(has_key(&els, "top") && has_key(&els, "manager-dots"), "{name}: desktop header dots missing");
+        let narrow = run(&format!("desktop-narrow-{theme_name}"), "900x900", theme, Some("s1"), None, None, false, "2.6");
+        assert!(!has_key(&narrow, "phone"), "900 px is still the desktop layout");
     }
 }
 

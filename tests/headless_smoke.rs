@@ -6090,6 +6090,23 @@ fn composer_polish_snapshots_render_in_both_themes() {
 }
 
 #[test]
+fn desk_review_stills() {
+    let picker = r#"[{"t":1.5,"type":"tap","key":"model"}]"#;
+    let dirty = format!(r#"[{OPEN_README},{{"t":2.8,"type":"tap","key":"editor:README.md"}},{{"t":3.2,"type":"type","text":"Z"}}]"#);
+    for theme in ["light", "dark"] {
+        let images = run_client(&format!("composer-images-two-{theme}"), "1440x900", Some("s1"), None, "2.4");
+        assert!(images.keyed("attachments"));
+        let open = run_client(&format!("model-picker-current-{theme}"), "1440x900", Some("s1"), Some(picker), "2.6");
+        assert!(open.keyed("model"));
+        let next = r#"[{"t":1.0,"type":"tap","key":"composer"},{"t":1.2,"type":"type","text":"next thought"}]"#;
+        let queued = run_client(&format!("pending-desktop-{theme}"), "1440x900", Some("s1"), Some(next), "2.5");
+        assert!(queued.keyed("send-actions") || queued.keyed("stop"));
+        let tabs = run_client(&format!("edit-two-tabs-{theme}"), "1440x900", Some("s1"), Some(&dirty), "4.5");
+        assert!(tabs.elements.iter().any(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("tab-dirty:"))));
+    }
+}
+
+#[test]
 fn pasted_image_lands_without_composer_motion() {
     let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fixtures/clipboard.png");
     let script = serde_json::json!([
