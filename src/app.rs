@@ -268,6 +268,9 @@ pub struct State {
     pub resolved_dark: std::cell::Cell<bool>,
     /// Core's worktree listing per project, for the sessions' `⌥ branch`.
     pub worktrees: HashMap<String, Vec<Worktree>>,
+    /// A session opened while its project's worktrees were unknown: it is opened again once the saved
+    /// layout can be installed, which would otherwise replace its tab.
+    pending_open: Option<String>,
     /// Model catalog: ref (`provider/id`) to display name and provider.
     pub catalog: HashMap<String, CatalogModel>,
     /// Catalog refs in Core's order (the model picker's order).
@@ -553,6 +556,7 @@ impl State {
             dark: None,
             resolved_dark: std::cell::Cell::new(true),
             worktrees: HashMap::new(),
+            pending_open: None,
             catalog: HashMap::new(),
             catalog_order: Vec::new(),
             catalog_source: String::new(),
@@ -1227,15 +1231,24 @@ fn load_worktrees(s: &mut State, project: &str) {
             main: t.get("main").and_then(Value::as_bool).unwrap_or(false),
         }).collect();
         s.worktrees.insert(pid.clone(), trees);
-        // General is not a project: its Manager sessions open in whichever project layout is showing.
-        if s.project.as_deref() == Some(&pid) && !s.general {
-            let directory = s.model.selected().and_then(|id| s.model.sessions.get(id))
-                .filter(|session| session.project_id == pid).map(|session| session.directory.clone())
-                .filter(|d| !d.is_empty()).or_else(|| s.model.projects.get(&pid).map(|p| p.path.clone())).unwrap_or_default();
-            if crate::layout_store::switch(s, &pid, &directory) { crate::layout::follow(s); }
-        }
+        worktrees_arrived(s, &pid);
         s.model.bump();
     });
+}
+
+fn worktrees_arrived(s: &mut State, pid: &str) {
+    // General is not a project: its Manager sessions open in whichever project layout is showing.
+    if s.project.as_deref() == Some(pid) && !s.general {
+        let directory = s.model.selected().and_then(|id| s.model.sessions.get(id))
+            .filter(|session| session.project_id == pid).map(|session| session.directory.clone())
+            .filter(|d| !d.is_empty()).or_else(|| s.model.projects.get(pid).map(|p| p.path.clone())).unwrap_or_default();
+        if crate::layout_store::switch(s, pid, &directory) {
+            match s.pending_open.take().filter(|id| s.model.selected() == Some(id.as_str())) {
+                Some(id) => open_session(s, id),
+                None => crate::layout::follow(s),
+            }
+        }
+    }
 }
 
 /// Whether the viewed session's directory is a linked worktree rather than the project checkout.
@@ -1388,6 +1401,9 @@ pub fn open_session(s: &mut State, id: String) {
     s.schedule.on = false;
     let root = s.model.root_of(&id).to_owned();
     crate::layout::switch_to_session_project(s, &root);
+    let waiting_for_layout = !s.is_phone() && s.model.sessions.get(&root)
+        .is_some_and(|x| x.kind != "manager" && !s.worktrees.contains_key(&x.project_id));
+    s.pending_open = waiting_for_layout.then(|| id.clone());
     let views = &mut s.layout.focused_mut().tab_views;
     if root != id {
         views.insert(root.clone(), id.clone());
@@ -1515,6 +1531,8 @@ pub fn press_project(s: &mut State, id: String) {
             Some(first) => open_session(s, first),
             None => show_new(s),
         }
+        // A tile press asks for the project, so its saved layout's active tab wins.
+        s.pending_open = None;
     }
 }
 
@@ -2130,6 +2148,49 @@ pub fn option_event(s: &mut State, right: bool, pressed: bool, alone: bool, infe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn opening_a_session_in_a_project_still_loading_keeps_it_shown_beside_the_saved_tabs() {
+        let path = std::env::temp_dir().join(format!("rune-go-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        crate::layout_store::set_test_layouts_path(Some(path.clone()));
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply_snapshot(&json!({
+            "projects": [{"id":"a","path":"/tmp/a"},{"id":"b","path":"/tmp/b"}],
+            "sessions": [{"id":"s1","project_id":"a","directory":"/tmp/a"},
+                {"id":"s2","project_id":"b","directory":"/tmp/b"},{"id":"s3","project_id":"b","directory":"/tmp/b"}]
+        }));
+        let tree = |p: &str| vec![Worktree { path: p.into(), branch: None, main: true }];
+        s.worktrees.insert("a".into(), tree("/tmp/a"));
+        s.worktrees.insert("b".into(), tree("/tmp/b"));
+        s.project = Some("b".into());
+        crate::layout_store::switch(&mut s, "b", "/tmp/b");
+        open_session(&mut s, "s3".into());
+        press_project(&mut s, "a".into());
+        let tabs = |s: &State| s.layout.groups.iter().flat_map(|g| g.tabs.clone()).collect::<Vec<_>>();
+        let session = |id: &str| crate::layout::Tab::Session(id.into());
+
+        // A reloaded page knows nothing of `b`'s worktrees until Core answers.
+        s.worktrees.remove("b");
+        open_session(&mut s, "s2".into());
+        s.worktrees.insert("b".into(), tree("/tmp/b"));
+        worktrees_arrived(&mut s, "b");
+        assert_eq!(s.model.selected(), Some("s2"));
+        assert_eq!(s.layout.focused().active_tab(), Some(&session("s2")));
+        assert!(tabs(&s).contains(&session("s3")), "{:?}", tabs(&s));
+
+        // Pressing the project tile instead still shows the saved layout's own active tab.
+        press_project(&mut s, "a".into());
+        s.worktrees.remove("b");
+        press_project(&mut s, "b".into());
+        s.worktrees.insert("b".into(), tree("/tmp/b"));
+        worktrees_arrived(&mut s, "b");
+        assert_eq!(s.layout.focused().active_tab(), Some(&session("s2")));
+        crate::layout_store::set_test_layouts_path(None);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn escape_in_the_composer_leaves_a_sticky_notice() {
