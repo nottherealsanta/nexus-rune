@@ -31,6 +31,16 @@ struct Fake {
     long: bool,
     /// Tool groups start expanded (timeline detail `high`).
     expanded: bool,
+    older: Older,
+}
+
+/// How Core answers the request for the older page.
+#[derive(Clone, Copy, Debug, Default)]
+enum Older {
+    #[default]
+    Page,
+    Pending,
+    Failed,
 }
 
 #[derive(Default)]
@@ -117,7 +127,10 @@ fn respond(path: &str, fake: &Fake) -> Option<Value> {
                     };
                     json!({"session":row,"messages":messages,"messages_more":fake.long && id == "s1","turns":[],"starting":null})
                 }
-                "message" => json!({"messages":(4..10).flat_map(exchange).collect::<Vec<_>>(),"more":false,"turns":[]}),
+                "message" => match fake.older {
+                    Older::Failed => return None,
+                    _ => json!({"messages":(4..10).flat_map(exchange).collect::<Vec<_>>(),"more":false,"turns":[]}),
+                },
                 "context" => json!({"used":0,"window":0}),
                 "input" => json!({"inputs":[],"held":false}),
                 "switch-cost" => json!({}),
@@ -158,6 +171,10 @@ fn serve(mut stream: TcpStream, fake: Arc<Fake>, log: Arc<Log>) {
             let _ = stream.flush();
             log.push(format!("event {kind}"));
         }
+        thread::sleep(Duration::from_secs(30));
+        return;
+    }
+    if matches!(fake.older, Older::Pending) && path.contains("/message?") {
         thread::sleep(Duration::from_secs(30));
         return;
     }
@@ -424,9 +441,30 @@ fn collapsing_a_group_by_its_toggle_holds_the_toggle() {
 }
 
 #[test]
-#[ignore = "open: at scroll offset 0 the Load older row shrinks 12pt while loading (src/ui.rs:2351)"]
 fn a_passage_stays_put_when_history_loads_at_the_very_top() {
     load_older_above(&Fake { long: true, ..plain() }, &mut expanded_near_top(0.0));
+}
+
+/// The Load older row while its request is pending and after it failed. The row going away with the
+/// last page is the test above (`more` is false there).
+#[test]
+fn the_load_older_row_does_not_move_the_passage_in_any_state() {
+    for older in [Older::Pending, Older::Failed] {
+        let fake = Fake { long: true, older, ..plain() };
+        let mut steps = expanded_near_top(0.0);
+        let idle = run(&fake, &steps, 1.5);
+        idle.visible("load-older");
+        let start = passage_y(&idle);
+        steps.push(tap("load-older"));
+        let r = run(&fake, &steps, 1.5);
+        r.at("GET /api/session/s1/message?");
+        match older {
+            Older::Pending => assert!(r.texts().contains("Loading older messages"), "{}", r.texts()),
+            _ => assert!(r.find("load-older").is_some() && r.texts().contains("Older messages failed"), "{}", r.texts()),
+        }
+        let after = passage_y(&r);
+        assert!((after - start).abs() < 1.0, "{older:?} moved the passage: {start} -> {after}");
+    }
 }
 
 #[test]

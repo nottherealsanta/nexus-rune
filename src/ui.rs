@@ -2349,7 +2349,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                 .child(text(message).font(BASE).color(t.secondary).wrap().shrink().min_w(0.0).selectable(true))
         }
         Row::Older { loading, .. } => row().w_full().px(16.0).pb(10.0).justify_center().no_scroll_anchor()
-            .child(if *loading { text("Loading older messages…").font(META).color(t.muted) } else {
+            .child(if *loading { el().h(28.0).center().child(text("Loading older messages…").font(META).color(t.muted)) } else {
                 el().key("load-older").h(28.0).px(12.0).center().radius(3.0).border(1.0, t.border).hover_fill(t.hover).role("button").label("Load older messages")
                     .child(text("Load older messages").font(BASE).color(t.secondary))
                     .on_press(|s: &mut State| app::load_older(s))
