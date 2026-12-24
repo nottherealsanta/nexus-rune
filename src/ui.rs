@@ -48,6 +48,7 @@ fn sticky_opacity(key: &str) -> rune::Live<f32> {
 }
 const RAIL_W: f32 = 40.0;
 const STRIP_H: f32 = 32.0;
+const USAGE_SLOT_W: f32 = 80.0;
 pub const DEFAULT_LEFT_W: f32 = 272.0;
 pub const DEFAULT_RIGHT_W: f32 = 300.0;
 pub const LEFT_MIN_W: f32 = 200.0;
@@ -1865,7 +1866,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             m.view_y = y;
             m.view_h = h;
         })
-        .child(col().key(format!("timeline-content:{content_identity}")).w_full().items_center().px(32.0).pt(16.0).pb(24.0)
+        .child(col().key(format!("timeline-content:{content_identity}")).w_full().items_center().px(32.0).pt(12.0).pb(24.0)
             .on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
                 let now = fmt::now();
                 let scope = content_key.clone();
@@ -2143,7 +2144,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                     crate::timeline_menu::open(s, menu_items.clone(), (p.x, p.y));
                 })
-                .child(row().key(format!("user-band:{key}")).w_full().fill(t.sidebar)
+                .child(row().key(format!("user-band:{key}")).w_full().fill(t.sidebar.mix(t.panel, 0.5))
                     .child(el().w(2.0).self_stretch().fill(t.secondary))
                     .child(row_reverse().grow(1.0).min_w(0.0).flex_wrap().pl(14.0).pr(16.0).py(10.0).gap(12.0).items_start()
                         .child(row().shrink().center_y().child(text(meta.clone()).font(META).color(t.muted).group_opacity(1.0, 0.0).key(format!("user-meta:{key}"))))
@@ -2488,7 +2489,8 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
                 if on { s.row_focus = Some(crate::timeline_menu::Focus::code(focus_source.clone())); }
             });
             // One surface on desktop: the header sits inside the block it names.
-            let (head_h, head_px, surface) = if phone { (24.0, 0.0, rune::Color::TRANSPARENT) } else { (28.0, 10.0, tt.panel) };
+            let (head_h, head_px, surface) = if phone { (24.0, 0.0, rune::Color::TRANSPARENT) } else { (28.0, 12.0, tt.panel) };
+            let card = if phone { card } else { card.pt(6.0) };
             col().w_full().my(4.0).gap(if phone { 2.0 } else { 0.0 }).radius(6.0).fill(surface)
                 .child(row().w_full().h(head_h).pl(head_px).pr(head_px / 2.0).gap(6.0).center_y()
                     .child(text(language).font(META).color(if phone { tt.muted } else { tt.secondary }).grow(1.0).truncate().shrink().min_w(0.0))
@@ -3454,7 +3456,8 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     };
     // The percentage ends where the context rule under it ends. Its slot is held while empty, so the
     // timer beside it never moves.
-    let mut meter_slot = row().min_w(44.0).ml(8.0).justify_end().center_y().key("usage-slot");
+    // Wide enough for a token count with an unknown window, so no readout resizes it.
+    let mut meter_slot = row().key("usage-slot").w(USAGE_SLOT_W).ml(8.0).justify_end().center_y();
     if let Some(meter) = usage_meter { meter_slot = meter_slot.child(meter); }
     // Inside the right half, so the chips stay on the row's middle.
     let status = status.child(meter_slot);
@@ -3705,6 +3708,53 @@ mod tests {
         let agent_x = nodes.iter().find(|e| e.text.as_deref() == Some("Orchestrate")).unwrap().rect[0];
         assert_eq!(agent_x, x("composer"));
         assert_eq!(agent_x, x("place"));
+    }
+
+    #[test]
+    fn usage_and_elapsed_changes_never_move_send_stop_mic_or_timer() {
+        type Right = Vec<(&'static str, f32, f32)>;
+        fn right_edges(width: f32, used: u64, window: u64, elapsed: f64, draft: &str) -> (Right, String) {
+            let app = rune::App::new(rune::AppSpec::new("Test", (width, 600.0), || unreachable!(), |_, _| rune::el()));
+            let mut state = State::new(app.handle());
+            state.model.apply_snapshot(&json!({
+                "watermark": {"generation": "g", "head": 1},
+                "projects": [{"id": "p", "name": "nexus", "path": "/tmp/a/rather/long/project/folder/name"}],
+                "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": "busy", "agent": "build"}],
+                "running": ["s"]
+            }));
+            state.model.select(Some("s".into()));
+            state.model.apply_history("s", &json!({"messages": [], "turns": [{"id": "t", "status": "running", "started": 1000.0}]}));
+            state.context.insert("s".into(), (used, window));
+            state.now = 1000.0 + elapsed;
+            state.draft = rune::TextEdit::new(draft);
+            let mut rt = rune::Runtime::new(state, |s, _| composer(s, Some("s"), tokens(false), false), (width, 600.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            let nodes = rt.elements();
+            let find = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect);
+            let slot = find("usage-slot").expect("the usage slot");
+            let usage = find("usage").expect("the usage readout");
+            assert!(usage[0] >= slot[0] - 0.5 && usage[0] + usage[2] <= slot[0] + slot[2] + 0.5, "{used}/{window}: usage {usage:?} overflows {slot:?}");
+            // The timer's left edge follows its own text; its right edge is what must hold.
+            let right = ["send", "queue", "steer", "interrupt", "stop", "mic", "working"].into_iter()
+                .filter_map(|key| find(key).map(|r| (key, r[0] + r[2], r[1]))).collect();
+            let label = nodes.iter().find(|e| e.key.as_deref() == Some("usage")).and_then(|e| e.text.clone()).unwrap_or_default();
+            (right, label)
+        }
+        for width in [560.0, 1000.0] {
+            for draft in ["", "next"] {
+                let (base, label) = right_edges(width, 9, 100, 59.0, draft);
+                assert_eq!(label, "9%");
+                let keys: Vec<&str> = base.iter().map(|r| r.0).collect();
+                for key in [if draft.is_empty() { "stop" } else { "send" }, "mic", "working"] {
+                    let key = if key == "send" { "steer" } else { key };
+                    assert!(keys.contains(&key), "{key} missing: {keys:?}");
+                }
+                for (used, window, elapsed) in [(10, 100, 59.0), (100, 100, 59.0), (999_900, 0, 59.0), (9, 100, 60.0), (100, 100, 3600.0)] {
+                    let (got, _) = right_edges(width, used, window, elapsed, draft);
+                    assert_eq!(got, base, "{width} {draft:?} {used}/{window} at {elapsed}s moved the right edge");
+                }
+            }
+        }
     }
 
     #[test]

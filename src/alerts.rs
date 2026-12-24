@@ -373,12 +373,12 @@ fn waits_line(b: &Banner, more: usize, t: &Tokens) -> El {
         .child(text("◆").font(BASE).color(t.accent))
         .child(text(b.text.clone()).font(BASE).color(t.secondary).key("banner-text").truncate().shrink().min_w(0.0));
     for &(_, cmd, key) in &b.actions {
-        line = line.child(el().key(key).h(26.0).px(8.0).ml(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Go")
+        line = line.child(el().key(key).h(24.0).px(8.0).ml(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Go")
             .child(text("Go →").font(BASE_MED).color(t.text))
             .on_press(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx)));
     }
     if more > 0 { line = line.child(text(format!("+{more}")).font(META).color(t.muted)); }
-    row().key("banner").w_full().h(32.0).px(32.0).pt(4.0).center().role("alert").label(b.text.clone()).child(line)
+    row().key("banner").w_full().h(36.0).px(32.0).pt(12.0).center().role("alert").label(b.text.clone()).child(line)
 }
 
 // ----------------------------------------------------------------------------------------- toasts
