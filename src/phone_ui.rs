@@ -591,9 +591,15 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             let waiting = m.waiting(&v.session_id);
             let mut any = false;
+            let mut after_work = false;
             let base = (m.version, s.ui_version, dark, w as u32, waiting, s.markdown_images.version);
             for r in rows.iter().filter(|r| phone::keeps(r)) {
                 any = true;
+                // The answer starts further from the work rows than they sit from each other.
+                if after_work && matches!(r, Row::Text { .. }) {
+                    c = c.child(el().w_full().h(10.0).key(format!("answer-gap-{}", r.key())));
+                }
+                after_work = matches!(r, Row::Activity { .. } | Row::Child { .. });
                 let live = if r.live() { m.stream_version } else { 0 };
                 let tick = if matches!(r, Row::Child { state, stale: false, .. } if matches!(state, ChildState::Running | ChildState::Waiting)) { s.now.floor() as i64 } else { 0 };
                 let element = if let Row::Text { text, live, .. } = r {
@@ -753,9 +759,9 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
                 ("Done", _) if !has_error => t.success,
                 (_, tone) => tone_color(t, tone),
             };
-            // Desktop's collapsed activity header: a quiet disclosure mark, the summary, then the diff.
+            // A static group mark, not a disclosure: the row does not open on a phone.
             let mut line = row().w_full().min_h(32.0).gap(4.0).center_y().role("group").label(format!("Tool activity: {}. {}.", g.counts, g.word))
-                .child(el().w(16.0).center().child(text("⏵").font(META).color(t.muted)))
+                .child(el().w(16.0).center().child(el().key("group-mark").size(8.0, 8.0).radius(2.0).border(1.5, t.muted)))
                 .child(text(g.counts.clone()).font(s_body()).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("counts"));
             if g.add + g.del > 0 {
                 line = line.child(el().w(4.0))
@@ -766,7 +772,8 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             if g.failed > 0 {
                 line = line.child(el().w(4.0)).child(text(format!("✕ {} failed", g.failed)).font(s_note()).color(t.error));
             }
-            line.child(el().w(6.0)).child(text(g.word).font(wt(NOTE, 500.0)).color(c).key("word"))
+            // The trailing space matches the child row's chevron, so the status words share a column.
+            line.child(el().w(6.0)).child(text(g.word).font(wt(NOTE, 500.0)).color(c).key("word")).child(el().w(16.0))
         }
         Row::Child { child, agent, title, state, background, meta, outcome, .. } => {
             let (word, tone) = phone::child_status(*state);
@@ -790,7 +797,8 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
                 head = head.child(el().px(6.0).py(1.0).radius(3.0).fill(t.sidebar)
                     .child(text("Background").font(sz(MONO, 10.0)).color(t.secondary)));
             }
-            head = head.child(el().grow(1.0)).child(text(word).font(wt(NOTE, 500.0)).color(c));
+            head = head.child(el().grow(1.0)).child(text(word).font(wt(NOTE, 500.0)).color(c))
+                .child(el().w(14.0).center().child(glyph(&ic::CHEVRON_RIGHT, 14.0, t.muted)));
             let mut inner = col().w_full().gap(2.0).child(head);
             if !meta.is_empty() {
                 inner = inner.child(el().pl(20.0).child(text(meta.clone()).font(s_note()).color(t.muted).truncate()));
@@ -844,15 +852,18 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     let m = &s.model;
     let id = m.selected().map(str::to_owned);
     let mut c = col().w_full().px(12.0).pb(8.0).pt(4.0).gap(8.0);
+    let mut strip = None;
     if let Some((oid, n)) = phone::other_waiting(s) {
         let title = m.sessions.get(&oid).map(|x| if x.title.is_empty() { "Untitled".to_owned() } else { x.title.clone() }).unwrap_or_default();
-        let more = if n > 1 { format!(" +{}", n - 1) } else { String::new() };
-        // The desktop notice bar's shape: full width, a tinted glyph, square-ish corners, a bottom rule.
-        c = c.child(row().key("other-waiting").w_full().min_h(TARGET).px(12.0).gap(8.0).center_y().radius(4.0).fill(t.card)
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        // A tab on the composer's top edge: the composer's own border is the one seam between them.
+        let mut bar = row().key("other-waiting").w_full().min_h(TARGET).px(16.0).gap(6.0).center_y()
+            .corners([14.0, 14.0, 0.0, 0.0]).fill(t.card).border(1.0, t.border).border_sides([1.0, 1.0, 0.0, 1.0], t.border)
             .role("button").label(format!("Open {title}, which needs you"))
             .child(text("◆").font(s_note()).color(t.warning))
-            .child(text(format!("{title} needs you{more}")).font(wt(SECONDARY, 500.0)).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text("Needs you ·").font(wt(SECONDARY, 500.0)).color(t.text))
+            .child(text(title).font(wt(SECONDARY, 500.0)).color(t.text).truncate().grow(1.0).shrink().min_w(0.0).key("waiting-title"));
+        if n > 1 { bar = bar.child(text(format!("+{}", n - 1)).font(s_note()).color(t.secondary)); }
+        strip = Some(bar
             .child(glyph(&ic::CHEVRON_RIGHT, 14.0, t.muted))
             .on_press(move |s: &mut State| phone::open(s, oid.clone())));
     }
@@ -862,8 +873,13 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     }
     if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
     if s.phone.send_choice { c = c.child(send_choice(t)); }
-    if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p); }
+    let pending = crate::compose::pending_view(s, t);
+    // The pending stack already joins the composer, so the strip goes above it.
+    let joined = strip.is_some() && pending.is_none();
+    if !joined && let Some(bar) = strip.take() { c = c.child(bar); }
+    if let Some(p) = pending { c = c.child(p); }
     if id.as_deref().is_some_and(|id| m.is_archived_manager(id)) {
+        if let Some(bar) = strip { c = c.child(bar); }
         return c.child(row().key("manager-note").w_full().min_h(TARGET).px(4.0).center_y().label(crate::compose::ARCHIVED_MANAGER_NOTE)
             .child(text(crate::compose::ARCHIVED_MANAGER_NOTE).font(s_secondary()).color(t.muted)));
     }
@@ -873,9 +889,12 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     let mut anchor = col().key("composer-anchor").w_full().h(0.0);
     if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "picker", 8.0, reduced)); }
     if let Some(p) = crate::compose::slash_view(s, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "slash", 8.0, reduced)); }
-    let card = composer(s, id.as_deref(), t, dark, w).key("composer-card").paint_order(1);
+    let mut card = composer(s, id.as_deref(), t, dark, w).key("composer-card").paint_order(1);
+    if joined { card = card.corners([0.0, 0.0, 14.0, 14.0]); }
     // The anchor sits directly on the composer's top edge (no gap between the two).
-    c.child(col().w_full().child(anchor).child(card))
+    let mut foot = col().w_full();
+    if let Some(bar) = strip { foot = foot.child(bar); }
+    c.child(foot.child(anchor).child(card))
 }
 
 fn pill(key: &str, label: &str, fill: rune::Color, fg: rune::Color, weight: f32) -> El {
