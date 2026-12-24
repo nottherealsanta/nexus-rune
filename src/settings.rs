@@ -2968,6 +2968,20 @@ mod tests {
         assert!(!wide_control("tools.pwa"));
     }
     #[test]
+    fn the_agent_model_picker_finds_an_account_by_its_label() {
+        let mut s = State::new(rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el())).handle());
+        for id in ["claude", "claude-2"] {
+            let r = format!("{id}/sonnet");
+            s.catalog.insert(r.clone(), crate::app::CatalogModel { name: "Sonnet".into(), provider: id.into(), context: 0, efforts: Vec::new(),
+                zmx: false, input_cost: None, output_cost: None, cache_read_cost: None, tiers: Vec::new() });
+            s.catalog_order.push(r);
+        }
+        s.account_ui.models.insert("claude-2".into(), ("claude".into(), "Work".into()));
+        s.settings_text.insert("agent.query".into(), rune::TextEdit::new("work"));
+        assert_eq!(agent_pick_matches(&s, "models", "build"), ["claude-2/sonnet"]);
+    }
+
+    #[test]
     fn providers_in_separates_connected_from_connectable_and_skips_mock() {
         let mut s = State::new(rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el())).handle());
         s.settings_data.insert("provider", json!([
