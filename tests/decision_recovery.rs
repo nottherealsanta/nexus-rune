@@ -18,6 +18,11 @@ enum Fault {
     Drop,
     /// The request was resolved elsewhere and a similar one is waiting; its card arrives late.
     Stale,
+    /// A question takes the composer while the request is pending; Core then refuses the request,
+    /// and the question is resolved two seconds later.
+    Question,
+    /// The first session is busy with two queued inputs, and taking each one back is slow.
+    Queue,
 }
 
 #[derive(Default)]
@@ -76,6 +81,13 @@ fn answer(mut stream: TcpStream, fake: Fake) {
     if method == "POST" {
         fake.seen.lock().unwrap().posts.push((path.clone(), head.to_ascii_lowercase(), body.clone()));
     }
+    if let (Fault::Queue, "DELETE", Some(input)) = (fake.fault, method.as_str(), path.strip_prefix("/api/session/s1/input/")) {
+        thread::sleep(Duration::from_millis(1200));
+        let mut parts = vec![json!({"type": "text", "text": if input == "i1" { "queued one" } else { "queued two" }})];
+        if input == "i2" { parts.push(json!({"type": "image", "name": "queued.png", "data_url": PIXEL})); }
+        return reply(&mut stream, "200 OK", &json!({"parts": parts}).to_string());
+    }
+    if method == "POST" && path.ends_with("/interrupt") { return reply(&mut stream, "200 OK", "{}"); }
     if method == "POST" && (path.contains("/permission/") || path.ends_with("/prompt")) {
         match fake.fault {
             Fault::Reject(ms) => {
@@ -88,6 +100,19 @@ fn answer(mut stream: TcpStream, fake: Fake) {
                 }
                 thread::sleep(Duration::from_millis(300));
             }
+            Fault::Question => {
+                thread::sleep(Duration::from_millis(200));
+                if path.contains("/permission/") {
+                    fake.publish(2, "permission.replied", json!({"id": "a1", "session_id": "s1", "outcome": "denied", "allow": false}));
+                }
+                fake.publish(3, "question.asked", json!({"id": "q1", "session_id": "s1", "call_id": "ask",
+                    "questions": [{"id": "why", "question": "Why?", "options": []}]}));
+                thread::sleep(Duration::from_millis(2000));
+                reply(&mut stream, "500 Internal Server Error", r#"{"error":"Core refused"}"#);
+                thread::sleep(Duration::from_millis(2000));
+                fake.publish(4, "question.replied", json!({"id": "q1", "session_id": "s1"}));
+            }
+            Fault::Queue => {}
             Fault::Stale => {
                 reply(&mut stream, "404 Not Found", r#"{"error":"no pending permission a1"}"#);
                 fake.publish(2, "permission.asked", approval("a2", "rm -rf build"));
@@ -106,18 +131,27 @@ fn answer(mut stream: TcpStream, fake: Fake) {
     }
     let approvals = if fake.approval { vec![approval("a1", "rm -rf build")] } else { vec![] };
     let open = |id: &str, title: &str| json!({"session": session(id, title, 5.0), "messages": [], "messages_more": false, "turns": [], "starting": null});
+    let queue = matches!(fake.fault, Fault::Queue);
+    let origin = || {
+        let mut s = session("s1", "Origin session", 5.0);
+        if queue { s["status"] = json!("busy"); }
+        s
+    };
+    let running = if queue { vec![json!({"session_id": "s1"})] } else { vec![] };
+    let inputs: Vec<Value> = if queue { ["i1", "i2"].iter().map(|id| json!({"id": id, "mode": "queue", "text": "queued"})).collect() } else { vec![] };
     let body = match path.as_str() {
         "/api/info" => json!({"pid": 1, "home": "/tmp/h", "version": "0.10.0", "api_version": {"major": 1, "minor": 7}}),
         "/api/snapshot" => json!({
             "watermark": {"generation": "log_d", "head": 1, "head_cursor": "log_d:1", "floor": 0},
             "projects": [{"id": "p1", "name": "smoke", "path": "/tmp/p", "position": 0, "status": "current", "created": 1.0}],
-            "sessions": [session("s1", "Origin session", 5.0), session("s2", "Other session", 9.0)],
-            "running": [], "approvals": approvals, "questions": []}),
+            "sessions": [origin(), session("s2", "Other session", 9.0)],
+            "running": running, "approvals": approvals, "questions": []}),
         "/api/model" => json!({"models": [{"ref": "copilot/gpt-6-luna", "name": "GPT-6 Luna", "context": 1000, "efforts": []}]}),
         "/api/config" => json!({"values": {}, "revision": "r"}),
         "/api/session/s1/open" => open("s1", "Origin session"),
         "/api/session/s2/open" => open("s2", "Other session"),
-        "/api/session/s1/input" | "/api/session/s2/input" => json!({"inputs": [], "held": false}),
+        "/api/session/s1/input" => json!({"inputs": inputs, "held": false}),
+        "/api/session/s2/input" => json!({"inputs": [], "held": false}),
         _ => return reply(&mut stream, "404 Not Found", ""),
     };
     reply(&mut stream, "200 OK", &body.to_string());
@@ -189,6 +223,8 @@ fn typed(t: f64, text: &str) -> Value { json!({"t": t, "type": "type", "text": t
 
 const NOTE: &str = "use the staging folder instead";
 const PROMPT: &str = "ship the release";
+const ANSWER: &str = "because";
+const PIXEL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSgAAAABJRU5ErkJggg==";
 
 fn deny() -> Vec<Value> {
     vec![tap(1.2, "composer"), typed(1.5, NOTE), tap(2.8, "deny-a1")]
@@ -201,14 +237,14 @@ fn send() -> Vec<Value> {
 /// Back to the session list, then the row titled `title` (by its place: every row's button has the
 /// same key, and the list's order follows what the run did before).
 fn switch(t: f64, approval: bool, title: &str) -> Vec<Value> {
-    switch_from(&[], t, approval, false, title)
+    switch_from(Fault::Reject(2000), &[], t, approval, false, title)
 }
 
-fn switch_from(before: &[Value], t: f64, approval: bool, images: bool, title: &str) -> Vec<Value> {
+fn switch_from(fault: Fault, before: &[Value], t: f64, approval: bool, images: bool, title: &str) -> Vec<Value> {
     let mut probe = before.to_vec();
     let back = if before.is_empty() { 1.2 } else { t };
     probe.push(tap(back, "back"));
-    let list = run("rows", Fault::Reject(2000), approval, images, &probe, back + 1.0);
+    let list = run("rows", fault, approval, images, &probe, back + 1.0);
     let row = list.elements.iter().find(|e| e["text"].as_str() == Some(title))
         .unwrap_or_else(|| panic!("no {title} row: {:?}", list.texts()));
     let at = |i: usize| row["rect"][i].as_f64().expect("rect");
@@ -245,7 +281,7 @@ fn a_rejected_denial_leaves_the_other_session_alone() {
     assert!(r.says("Other session"), "{:?}", r.texts());
     assert_eq!(r.composer(), "");
 
-    script.extend(switch_from(&script, 5.6, true, false, "Origin session"));
+    script.extend(switch_from(Fault::Reject(2000), &script, 5.6, true, false, "Origin session"));
     let r = run("return", Fault::Reject(2000), true, false, &script, 7.6);
     assert!(r.says("Origin session"), "{:?}", r.texts());
     assert_eq!(r.composer(), NOTE);
@@ -283,7 +319,7 @@ fn a_failed_send_returns_to_its_own_session_with_attachments() {
     assert_eq!(r.composer(), "");
     assert!(!r.says("Image A"), "{:?}", r.texts());
 
-    script.extend(switch_from(&script, 5.6, false, true, "Origin session"));
+    script.extend(switch_from(Fault::Reject(2000), &script, 5.6, false, true, "Origin session"));
     let r = run("send-return", Fault::Reject(2000), false, true, &script, 7.6);
     assert!(r.composer().contains(PROMPT), "{:?}", r.texts());
     assert!(r.composer().contains("[Image A]"), "{:?}", r.composer());
@@ -309,6 +345,44 @@ fn a_failed_send_keeps_newer_text_and_both_pastes() {
         text.find(paste["marker"].as_str().unwrap()).unwrap()
     };
     assert!(at('b') < at('a') && text.contains("\n\n"), "newer first: {text}");
+}
+
+fn assert_failed_text_waits_behind_the_question(name: &str, mut script: Vec<Value>, approval: bool, images: bool, text: &str) {
+    script.extend([tap(3.4, "composer"), typed(3.6, ANSWER)]);
+    let r = run(name, Fault::Question, approval, images, &script, 6.0);
+    assert_eq!(r.composer(), ANSWER, "the answer field changed: {:?}", r.texts());
+    assert!(!r.says("Image A"), "{:?}", r.texts());
+
+    let r = run(&format!("{name}-resolved"), Fault::Question, approval, images, &script, 8.5);
+    assert!(r.composer().contains(text), "{:?}", r.texts());
+    assert!(!r.composer().contains(ANSWER), "{:?}", r.composer());
+    if images { assert!(r.says("Image A") && r.composer().contains("[Image A]"), "{:?}", r.texts()); }
+}
+
+#[test]
+fn a_send_failing_behind_a_question_returns_to_the_ordinary_draft() {
+    assert_failed_text_waits_behind_the_question("ask-send", send(), false, true, PROMPT);
+}
+
+#[test]
+fn a_denial_failing_behind_a_question_returns_to_the_ordinary_draft() {
+    assert_failed_text_waits_behind_the_question("ask-deny", deny(), true, false, NOTE);
+}
+
+#[test]
+fn queued_inputs_reclaimed_after_a_switch_return_to_their_own_session() {
+    let mut script = vec![tap(2.0, "stop")];
+    script.extend(switch_from(Fault::Queue, &[], 2.4, false, false, "Other session"));
+    let r = run("queue-away", Fault::Queue, false, false, &script, 6.5);
+    assert_eq!(r.posts("/interrupt").len(), 1);
+    assert!(r.says("Other session"), "{:?}", r.texts());
+    assert_eq!(r.composer(), "", "{:?}", r.texts());
+    assert!(!r.says("Image A"), "{:?}", r.texts());
+
+    script.extend(switch_from(Fault::Queue, &script, 6.0, false, false, "Origin session"));
+    let r = run("queue-return", Fault::Queue, false, false, &script, 8.0);
+    assert!(r.composer().contains("queued one\nqueued two"), "{:?}", r.texts());
+    assert!(r.says("Image A") || r.says("queued.png"), "{:?}", r.texts());
 }
 
 #[test]

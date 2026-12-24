@@ -1189,11 +1189,15 @@ fn send_with_resume(s: &mut State, mode: &str, confirmed: Option<&str>, tx: &mut
 /// No answer from Core (or only a proxy's): the request may or may not have been accepted.
 pub(crate) fn outcome_unknown(e: &net::ApiError) -> bool { matches!(e.status, None | Some(502..=504)) }
 
-/// Give failed text and attachments back to the composer of `id`, or to its saved draft when another
-/// session is in view. Anything typed there since stays first; markers that would clash are renamed.
+/// Give text and attachments back to the ordinary draft of `id`: its composer, the draft a question
+/// has parked, or its saved draft when another session is in view. Anything typed there since stays first; markers that would clash are renamed.
 pub(crate) fn return_to_draft(s: &mut State, id: &str, mut text: String, mut pastes: Vec<Paste>, mut images: Vec<Image>) {
     let visible = s.model.selected() == Some(id);
-    let (mut draft, mut held_pastes, mut held_images) = if visible {
+    let parked = if visible { s.asks.normal_draft.take() } else { None };
+    let asking = parked.is_some();
+    let (mut draft, mut held_pastes, mut held_images) = if let Some(n) = parked {
+        (n.draft, n.pastes, n.images)
+    } else if visible {
         (std::mem::take(&mut s.draft), std::mem::take(&mut s.pastes), std::mem::take(&mut s.images))
     } else {
         let (p, i) = s.draft_attach.remove(id).unwrap_or_default();
@@ -1224,7 +1228,9 @@ pub(crate) fn return_to_draft(s: &mut State, id: &str, mut text: String, mut pas
     }
     held_pastes.append(&mut pastes);
     held_images.append(&mut images);
-    if visible {
+    if asking {
+        s.asks.normal_draft = Some(crate::ask::NormalComposer { draft, pastes: held_pastes, images: held_images });
+    } else if visible {
         (s.draft, s.pastes, s.images) = (draft, held_pastes, held_images);
     } else {
         s.drafts.insert(id.to_owned(), draft);
@@ -1941,8 +1947,17 @@ pub fn reclaim_pending(s: &mut State, id: &str) {
 fn take_pending(s: &mut State, sid: &str, ids: Vec<String>, at: usize, parts: Vec<Value>, tx: &mut Tx) {
     if at >= ids.len() {
         if !parts.is_empty() {
-            restore_pending_parts(s, &parts);
-            tx.focus("composer", true);
+            if s.model.selected() == Some(sid) {
+                restore_pending_parts(s, &parts);
+                tx.focus("composer", true);
+            } else {
+                // Build the message in an empty composer, then file it with its own session.
+                let view = (std::mem::take(&mut s.draft), std::mem::take(&mut s.pastes), std::mem::take(&mut s.images));
+                restore_pending_parts(s, &parts);
+                let (draft, pastes, images) = (std::mem::take(&mut s.draft), std::mem::take(&mut s.pastes), std::mem::take(&mut s.images));
+                (s.draft, s.pastes, s.images) = view;
+                return_to_draft(s, sid, draft.text.clone(), pastes, images);
+            }
         }
         load_inputs(s, sid);
         return;
