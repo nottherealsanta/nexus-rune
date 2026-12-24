@@ -102,9 +102,9 @@ When a slash-command suggestion is highlighted, Enter runs it and Tab completes 
 Up and Down select a suggestion; modified send shortcuts retain their usual behavior.
 
 On desktop, the composer uses compact agent, model and effort controls. The agent label starts at the
-same left edge as the draft and the folder line below the card. The context meter uses
-smaller type, visually centred beside the mic and send controls: the share of the window (`23%`) when it
-is known, otherwise the token count (`80 tok`), with `~` marking estimates.
+same left edge as the draft and the folder line below the card. The context meter sits at the end of that
+line, above the usage bar: the share of the window (`23%`) when it is known, otherwise the token count (`80 tok`), with
+`~` marking estimates. Its slot has a fixed width, so Send, Stop, the mic and the timer never move as it changes.
 Collapsed activity groups keep failed members visible with their own `failed` mark; the group header does not count failures.
 
 Open provider usage with Ctrl+U, Cmd+Shift+U, `/usage`, or the Provider usage rail button.

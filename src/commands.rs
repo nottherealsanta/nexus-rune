@@ -141,7 +141,6 @@ pub fn leader_action(ev: &KeyEvent, remaining: f64) -> Option<LeaderAction> {
     Some(LeaderAction::Cancel)
 }
 
-/// The `when` terms Rune can tell; a term it cannot is taken as true (the command still checks).
 /// The session the `session.*` commands act on. The phone's long-press sheet names its row without opening it.
 fn subject(s: &State) -> Option<&str> {
     match &s.row_menu {
@@ -150,6 +149,7 @@ fn subject(s: &State) -> Option<&str> {
     }
 }
 
+/// The `when` terms Rune can tell; a term it cannot is taken as true (the command still checks).
 fn term(s: &State, t: &str) -> bool {
     let m = &s.model;
     let ses = subject(s).and_then(|id| m.sessions.get(id));
