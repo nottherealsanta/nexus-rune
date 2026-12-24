@@ -258,14 +258,31 @@ pub fn approval_literal(a: &Approval) -> String {
     primary_argument(a).trim_end().to_owned()
 }
 
+/// Every argument the client holds for an approval: the command or patch as written, then any others by name.
+pub fn approval_arguments(a: &Approval) -> String {
+    let show = |v: &Value| v.as_str().map_or_else(|| v.to_string(), |s| s.trim_end().to_owned());
+    let Some(args) = a.args.as_object() else { return if a.args.is_null() { String::new() } else { show(&a.args) } };
+    let main = match a.tool.as_str() { "bash" => ["command", "cmd"].iter().find(|k| args.contains_key(**k)).copied(), "patch" => Some("patch"), _ => None };
+    let main = main.filter(|k| args.contains_key(*k));
+    let mut lines: Vec<String> = main.map(|k| show(&args[k])).into_iter().collect();
+    lines.extend(args.iter().filter(|(k, _)| Some(k.as_str()) != main).map(|(k, v)| format!("{k}: {}", show(v))));
+    lines.join("\n")
+}
+
 /// The first `max` screen lines of monospace `text` at `cols` characters a line, and how many lines are left out.
 pub fn clip_lines(text: &str, cols: usize, max: usize) -> (String, usize) {
     let cols = cols.max(1);
     let mut lines = Vec::new();
     for line in text.lines() {
         let chars: Vec<char> = line.chars().collect();
-        if chars.is_empty() { lines.push(String::new()); }
-        lines.extend(chars.chunks(cols).map(|c| c.iter().collect::<String>()));
+        let mut rest = &chars[..];
+        // Break after a space where there is one, so a word is split only when it is longer than a line.
+        while rest.len() > cols {
+            let cut = rest[..cols].iter().rposition(|c| *c == ' ').map_or(cols, |i| i + 1);
+            lines.push(rest[..cut].iter().collect::<String>());
+            rest = &rest[cut..];
+        }
+        lines.push(rest.iter().collect());
     }
     let hidden = lines.len().saturating_sub(max);
     lines.truncate(max);
@@ -954,6 +971,9 @@ mod tests {
         assert_eq!(approval_literal(&p), "Update a.rs\nDelete b.rs");
         assert_eq!(clip_lines("abcdef\ng\nh", 3, 2), ("abc\ndef".to_owned(), 2));
         assert_eq!(clip_lines("ls", 30, 3), ("ls".to_owned(), 0));
+        assert_eq!(approval_arguments(&a), "cd web\nrm -rf x");
+        let b = approval("bash", json!({"command": "ls", "cwd": "/tmp", "timeout": 5}), None);
+        assert_eq!(approval_arguments(&b), "ls\ncwd: /tmp\ntimeout: 5");
     }
 
     #[test]

@@ -854,7 +854,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
             .on_press(move |s: &mut State| phone::open(s, oid.clone())));
     }
     if let Some(id) = &id {
-        for a in m.approvals.values().filter(|a| &a.session_id == id) { c = c.child(approval_card(a, k, t)); }
+        for a in m.approvals.values().filter(|a| &a.session_id == id) { c = c.child(approval_card(a, k, t, w)); }
         for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { c = c.child(question_card(s, q, id, k, t)); }
     }
     if let Some(n) = &s.notice { c = c.child(callout(t, t.warning, n.clone()).key("notice")); }
@@ -888,7 +888,7 @@ fn action_button(key: &str, label: &str, fill: rune::Color, fg: rune::Color, out
     b.child(text(label.to_owned()).font(wt(LABEL, 500.0)).color(fg).truncate())
 }
 
-fn approval_card(a: &Approval, _k: &Kit, t: &Tokens) -> El {
+fn approval_card(a: &Approval, _k: &Kit, t: &Tokens, w: f32) -> El {
     let title = a.title.clone().unwrap_or_else(|| format!("Allow {}?", a.tool));
     let (a1, a2, a3) = (a.clone(), a.clone(), a.clone());
     // Desktop's order and variants: Allow once (contrast), Allow for session (outline), Deny (ghost).
@@ -914,9 +914,24 @@ fn approval_card(a: &Approval, _k: &Kit, t: &Tokens) -> El {
         }));
     let mut card = col().key(format!("approval-{}", a.id)).w_full().gap(10.0).padding(14.0).radius(4.0).fill(t.raised)
         .border(1.0, t.border).border_sides([0.0, 0.0, 0.0, 3.0], t.accent)
-        .child(row().gap(8.0).center_y().child(text("◆").font(BASE).color(t.accent)).child(text(title).font(wt(BODY, 500.0)).color(t.text).truncate()))
-        .child(el().w_full().px(10.0).py(10.0).radius(4.0).fill(t.panel)
-            .child(text(phone::compact_approval(a)).font(sz(MONO, 14.0)).color(t.text).wrap().selectable(true).w_full()));
+        .child(row().gap(8.0).center_y().child(text("◆").font(BASE).color(t.accent)).child(text(title).font(wt(BODY, 500.0)).color(t.text).truncate()));
+    // The summary (Core's reason, or how many files a patch touches) stays apart from the arguments themselves.
+    let files = if a.tool == "patch" { phone::approval_literal(a).lines().count() } else { 0 };
+    if let Some(summary) = phone::approval_reason(a).or_else(|| (files > 1).then(|| format!("Changes {files} files"))) {
+        card = card.child(text(summary).font(s_body()).color(t.text).wrap_anywhere().w_full().key("summary"));
+    }
+    let arguments = phone::approval_arguments(a);
+    if !arguments.is_empty() {
+        const LINES: usize = 6;
+        let mono = sz(MONO, 14.0).lh((14.0 * crate::phone_device::text_scale() * 1.4).round());
+        // Dock and card padding, the accent rule and the inset's own padding.
+        let cols = ((w - 76.0) / (mono.size * 0.62)).max(8.0) as usize;
+        let (_, hidden) = phone::clip_lines(&arguments, cols, LINES);
+        card = card.child(col().key("arguments").w_full().px(10.0).py(8.0).radius(4.0).fill(t.panel)
+            .child(col().key(format!("arguments-{}", a.id)).w_full().max_h(mono.line_height * LINES as f32).scroll(ScrollSpec::default())
+                .child(text(arguments).font(mono).color(t.text).wrap_anywhere().selectable(true).w_full())));
+        if hidden > 0 { card = card.child(text(format!("{} · scroll to read", more_lines(hidden))).font(s_note()).color(t.secondary).key("clipped")); }
+    }
     card = card.child(buttons);
     if a.grantable { card = card.child(text("Allow for session covers this session only.").font(s_note()).color(t.muted).wrap().key("note")); }
     card.child(text("Or tell it what to do instead in the message box, then Deny.").font(s_note()).color(t.muted).wrap().key("instead"))
