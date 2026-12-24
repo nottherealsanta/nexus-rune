@@ -636,7 +636,7 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
     }
     right = right.child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, s.right_open, t).key("right")
         .on_press(|s: &mut State| app::set_details_open(s, !s.right_open)));
-    let mut bar = row().w_full().h(TOP_H).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border).window_drag()
+    let mut bar = row().w_full().h(TOP_H).center_y().fill(t.sidebar).window_drag()
         .pl(if inset > 0.0 { inset + 8.0 } else { 0.0 })
         .child(left.key("left"))
         .child(el().grow(1.0).key("gap"))
@@ -1472,9 +1472,9 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     let Some(g) = s.layout.group(gid) else { return row(); };
     let focused = s.layout.is_focused(gid);
     let scope = format!("tab-strip-{gid}");
-    let mut list = row().gap(0.0).center_y().h(STRIP_H).w_fit().justify_start();
+    let mut list = row().gap(0.0).items_start().h(STRIP_H + 1.0).w_fit().justify_start();
     let marker = |gid: u32, at: usize, t: &Tokens| {
-        if s.strip_hint == Some((gid, at)) { el().key("drop-marker").w(2.0).h(24.0).radius(1.0).fill(t.accent) } else { el().w(0.0).h(0.0) }
+        if s.strip_hint == Some((gid, at)) { el().key("drop-marker").mt(4.0).w(2.0).h(24.0).radius(1.0).fill(t.accent) } else { el().w(0.0).h(0.0) }
     };
     if g.tabs.is_empty() || (focused && m.selected().is_none() && g.active.is_none()) {
         list = list.child(row().key("new-tab").w(220.0).h(STRIP_H).px(10.0).center_y().fill(t.canvas)
@@ -1483,7 +1483,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     for (ti, tab) in g.tabs.iter().enumerate() {
         list = list.child(marker(gid, ti, t));
         if ti > 0 {
-            list = list.child(el().w(1.0).h(18.0).fill(t.border));
+            list = list.child(el().mt(7.0).w(1.0).h(18.0).fill(t.border));
         }
         let active = g.active == Some(ti);
         let (title, status) = match tab {
@@ -1520,7 +1520,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         let split_focus = active && focused && s.layout.groups.len() > 1;
         let reveal_key = key.clone();
         let reveal_scope = scope.clone();
-        let tab_el = row().key(key).w_fit().min_w(160.0).max_w(280.0).h(STRIP_H).center_y().focusable(true)
+        let tab_el = row().key(key).w_fit().min_w(160.0).max_w(280.0).h(if active { STRIP_H + 1.0 } else { STRIP_H }).center_y().focusable(true)
             .instant_changes()
             .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
                 if inside {
@@ -1581,7 +1581,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         list = list.child(tab_el);
     }
     list = list.child(marker(gid, g.tabs.len(), t));
-    let viewport = row().key(scope.clone()).grow(1.0).shrink().min_w(0.0).h(STRIP_H).scroll_x()
+    let viewport = row().key(scope.clone()).grow(1.0).shrink().min_w(0.0).h(STRIP_H + 1.0).scroll_x()
         .scroll_edge_fade(16.0).child(list);
     let mut tabs = row().gap(0.0).center_y().grow(1.0).shrink().min_w(0.0).child(viewport);
     tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("New session")
@@ -1617,7 +1617,10 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         .on_close(move |s: &mut State| { if s.group_menu == Some(gid) { s.group_menu = None; } })
         .child(group_menu_body(s, t))
         .build(k, layer);
-    row().w_full().h(STRIP_H + 1.0).center_y().fill(t.sidebar).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+    // The rule is drawn under the tabs, not as the strip's border, so the taller active tab covers it
+    // and joins the canvas.
+    row().w_full().h(STRIP_H + 1.0).center_y().fill(t.sidebar)
+        .child(el().key("strip-rule").pin(Some(0.0), None, Some(0.0), Some(0.0)).h(1.0).fill(t.border))
         .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, _: &mut Tx| {
             if h.phase() == rune::PayloadHoverPhase::Leave && s.strip_hint.is_some_and(|(g, _)| g == end_gid) { s.strip_hint = None; }
         })
