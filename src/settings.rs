@@ -1294,10 +1294,13 @@ fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
         let on = cur.as_deref() == Some(o.as_str());
         let (rid, val) = (id.to_owned(), o.clone());
         let label = display_option(o);
-        r = r.child(el().key(o.clone()).h(inner).min_w(if phone { 56.0 } else { 0.0 }).px(12.0).center().radius(if phone { phone_style::INSET } else { 6.0 }).role("radio").checked(on).label(label.clone())
-            .fill(if on { picked } else { rune::Color::TRANSPARENT }).hover_fill(if on { picked } else { t.hover })
+        let mut segment = el().key(o.clone()).h(inner).min_w(if phone { 56.0 } else { 0.0 }).px(12.0).center().radius(if phone { phone_style::INSET } else { 6.0 }).role("radio").checked(on).label(label.clone())
+            .fill(if on { picked } else { rune::Color::TRANSPARENT }).hover_fill(if on { picked } else if phone { rune::Color::TRANSPARENT } else { t.hover })
             .child(text(label).font(if on { BASE_MED } else { BASE }).color(if on { t.text } else { t.secondary }))
-            .on_press(move |s: &mut State| set(s, &rid, &val)));
+            .on_press(move |s: &mut State| set(s, &rid, &val));
+        // A phone has no pointer to hover with: the last tap would leave a second segment looking chosen.
+        if phone && !on { segment = segment.press_fill(phone_style::pressed(t, phone_style::inset(t, dark))); }
+        r = r.child(segment);
     }
     r
 }
