@@ -46,8 +46,9 @@ pub fn sheet_bottom(inset: f32) -> f32 { inset.max(12.0) }
 
 /// Open the menu on a session row: select it, then show its commands at `at`.
 pub fn open_session(s: &mut State, id: String, at: (f32, f32)) {
-    // The phone stays on its list (no tab); the desktop shows the session in a tab, as a click does.
-    if s.is_phone() { app::select_session(s, id.clone()); } else { app::open_session(s, id.clone()); }
+    // The desktop shows the session in a tab, as a click does. A long press on the phone is not a read:
+    // the menu names the row and nothing is opened or marked seen.
+    if !s.is_phone() { app::open_session(s, id.clone()); }
     s.row_menu = Some(RowMenu { target: Target::Session(id), at });
 }
 
@@ -123,8 +124,9 @@ fn phone_sheet(rows: &[(&'static Cmd, Result<(), String>)], t: &Tokens, inset: f
             .child(text(c.title.clone()).font(crate::phone_ui::s_body()).color(if danger { t.error } else { t.text }));
         if ok { item = item.press_fill(style::pressed(t, raised)); } else if let Err(why) = avail { item = item.help(why.clone()); }
         list = list.child(item.on_press(move |s: &mut State, tx: &mut Tx| {
-            s.row_menu = None;
+            // The command reads its row from the open menu.
             if ok { commands::run(s, &id, tx); }
+            s.row_menu = None;
         }));
     }
     list

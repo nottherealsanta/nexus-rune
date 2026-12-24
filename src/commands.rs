@@ -142,9 +142,17 @@ pub fn leader_action(ev: &KeyEvent, remaining: f64) -> Option<LeaderAction> {
 }
 
 /// The `when` terms Rune can tell; a term it cannot is taken as true (the command still checks).
+/// The session the `session.*` commands act on. The phone's long-press sheet names its row without opening it.
+fn subject(s: &State) -> Option<&str> {
+    match &s.row_menu {
+        Some(crate::row_menu::RowMenu { target: crate::row_menu::Target::Session(id), .. }) if s.is_phone() => Some(id),
+        _ => s.model.selected(),
+    }
+}
+
 fn term(s: &State, t: &str) -> bool {
     let m = &s.model;
-    let ses = m.selected().and_then(|id| m.sessions.get(id));
+    let ses = subject(s).and_then(|id| m.sessions.get(id));
     let busy = ses.is_some_and(|x| m.busy(&x.id));
     match t {
         "always" => true,
@@ -358,7 +366,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             return;
         }
     }
-    let sel = s.model.selected().map(str::to_owned);
+    let sel = subject(s).map(str::to_owned);
     if s.is_phone() {
         // The phone has pages, not panes: Settings, the Manager and Back are its tabs and its back control.
         match id {
