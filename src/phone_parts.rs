@@ -21,7 +21,7 @@ pub fn diamond(t: &Tokens, size: f32) -> El {
     el().size(size, size).radius(2.0).fill(t.warning).rotate(std::f32::consts::FRAC_PI_4)
 }
 
-/// `child` centred on the leading column in a box `h` high, `left` being where the parent's text starts.
+/// `child` centred on the leading column in a box `h` high, `left` being the parent box's own x.
 pub fn lead(child: El, left: f32, top: f32, h: f32) -> El {
     el().absolute(LEAD - 22.0 - left, top).size(44.0, h).center().child(child)
 }

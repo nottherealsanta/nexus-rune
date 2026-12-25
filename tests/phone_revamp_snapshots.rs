@@ -121,7 +121,25 @@ fn v2(path: &str, fixture: &str) -> Option<String> {
         said("r1", 3, "tool", 580.0, json!([done("t1", false), done("t2", true)])),
         said("a2", 4, "assistant", 560.0, json!([{"type":"text","text":answer}])),
     ];
+    let rows_answer = "Done. The release build now links in 52 seconds.\n\n| Step | Before | After |\n|---|---:|---:|\n| Link | 6m 10s | 52s |\n| Icon step | every build | cached |\n| Bundle | 41 MB | 38 MB |\n\n```mermaid\nflowchart LR\n  phone --> core --> provider\n  core --> build[build]\n```\n\nI have not measured the binary size yet.";
     Some(match path {
+        "/api/session/run/input" if fixture == "v2-waiting" => r#"{"inputs":[{"id":"i1","session_id":"run","mode":"queue","parts":[{"type":"text","text":"Then run the full test suite"}]},{"id":"i2","session_id":"run","mode":"steer","parts":[{"type":"text","text":"Check the cache header too"}]}],"held":true}"#.into(),
+        "/api/session/run/open" if fixture == "v2-stopped" => {
+            let mut v: Value = serde_json::from_str(&open(session("run", "p2", "Investigate why the pairing screen loses the address", "idle", 45.0), vec![
+                said("u1", 1, "user", 75.0, json!([{"type":"text","text":"The address I type on the pairing screen disappears when I rotate the phone."}])),
+                said("a1", 2, "assistant", 60.0, json!([call("t1","read",json!({"path":"src/phone_connect.rs"}))])),
+                said("r1", 3, "tool", 55.0, json!([done("t1", false)])),
+                said("a2", 4, "assistant", 50.0, json!([{"type":"text","text":"The pairing screen rebuilds its text field on rotation."}])),
+            ])).expect("json");
+            v["turns"] = json!([{"id":"turn1","session_id":"run","status":"interrupted","created":now - 75.0,"completed":now - 45.0}]);
+            v.to_string()
+        }
+        "/api/session/s1/open" if fixture == "v2-rows" => open(session("s1", "p1", "Speed up the release build", "idle", 540.0), vec![
+            said("u1", 1, "user", 600.0, json!([{"type":"text","text":"Make the change."}])),
+            said("a1", 2, "assistant", 590.0, json!([call("t3","bash",json!({"command":"cargo build"}))])),
+            said("r1", 3, "tool", 580.0, json!([done("t3", false)])),
+            said("a2", 4, "assistant", 560.0, json!([{"type":"text","text":rows_answer}])),
+        ]),
         "/api/snapshot" => {
             let mut sessions = vec![
                 session("s1", "p1", "Speed up the release build", "idle", 540.0),
@@ -144,7 +162,21 @@ fn v2(path: &str, fixture: &str) -> Option<String> {
             let questions = if fixture == "v2-question" { json!([{"id":"q1","session_id":"ask","call_id":"ask-call","questions":[{"id":"cache","question":"Which cache should the client use?","options":[{"id":"a","label":"In memory only"},{"id":"b","label":"On disk, cleared on upgrade"}]}]}]) } else if fixture == "v2-multi" { json!([{"id":"q1","session_id":"ask","call_id":"ask-call","questions":[
                 {"id":"keep","question":"What should the cache keep?","multiple":true,"options":[{"id":"a","label":"Session titles"},{"id":"b","label":"Last messages","preview":"The newest twenty per session"},{"id":"c","label":"Usage numbers"}]},
                 {"id":"when","question":"When should it be cleared?","options":[{"id":"a","label":"On every upgrade"},{"id":"b","label":"Only when the format changes"}]}]}]) } else { json!([]) };
-            let (sessions, running, approvals) = if fixture == "v2-empty" { (vec![], json!([]), json!([])) } else { (sessions, json!(["s3","run","run2","kid"]), approvals) };
+            let (sessions, running, approvals) = if fixture == "v2-five" {
+                let mut five = Vec::new();
+                for (i, (id, title, project, ago, agent)) in [("run", "Investigate why the pairing screen loses the address", "p2", 60.0, "build"), ("run2", "Port the usage meter", "p1", 420.0, "quick"), ("r3", "Audit the recorder spool", "p1", 120.0, "scout"), ("r4", "Rewrite the onboarding copy", "p2", 240.0, "designer"), ("r5", "Profile the startup path", "p1", 720.0, "fork")].into_iter().enumerate() {
+                    let mut x = session(id, project, title, "busy", ago);
+                    x["agent"] = json!(agent);
+                    x["created"] = json!(now - 900.0 - i as f64);
+                    five.push(x);
+                }
+                five.push(session("s1", "p1", "Speed up the release build", "idle", 540.0));
+                five.push(session("ask", "p1", "Choose a cache strategy", "idle", 800.0));
+                (five, json!(["run","run2","r3","r4","r5"]), json!([]))
+            } else if fixture == "v2-stopped" {
+                for x in sessions.iter_mut().filter(|x| x["id"] == "run" || x["id"] == "kid") { x["status"] = json!("idle"); }
+                (sessions, json!(["s3","run2"]), approvals)
+            } else if fixture == "v2-empty" { (vec![], json!([]), json!([])) } else { (sessions, json!(["s3","run","run2","kid"]), approvals) };
             json!({"watermark":{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0},
                 "projects":[{"id":"p1","name":"nexus","path":"/tmp/nexus-rune-phone","position":0,"status":"current","created":1.0},{"id":"p2","name":"rune","path":"/tmp/rune","position":1,"status":"current","created":2.0}],
                 "sessions":sessions,"running":running,"approvals":approvals,"questions":questions}).to_string()
@@ -272,6 +304,39 @@ fn phone_v2_snapshots() {
     shot("project-menu-320", "320x568", "light", None, Some(r#"[{"t":1.0,"type":"tap","key":"project"}]"#), "v2");
 }
 
+/// The open-page design's screens (docs/phone-design.md), each at the size and insets of its reference drawing.
+#[test]
+fn phone_design_snapshots() {
+    let all = r#"[{"t":1.0,"type":"tap","key":"project"},{"t":1.7,"type":"tap","key":"all"}]"#;
+    let scrolled = r#"[{"t":1.0,"type":"tap","key":"project"},{"t":1.7,"type":"tap","key":"all"},{"t":2.6,"type":"scroll","x":195,"y":400,"dy":-240,"dur":0.2}]"#;
+    let up = r#"[{"t":2.0,"type":"scroll","x":195,"y":400,"dy":260,"dur":0.2}]"#;
+    let shot = |name: &str, size: &str, theme: &str, session: Option<&str>, script: Option<&str>, fixture: &'static str| {
+        let els = run_fixture(&format!("design-{name}-{theme}"), size, theme, session, script, None, false, "3.8", fixture);
+        assert!(has_key(&els, "phone"), "{name}: not the phone layout");
+        els
+    };
+    for theme in ["dark", "light"] {
+        let both = [("390", "390x844")];
+        let sizes = [("320", "320x568"), ("430", "430x932")];
+        for (tag, size) in both.into_iter().chain(sizes) {
+            shot(&format!("sessions-{tag}"), size, theme, None, Some(all), "v2");
+            shot(&format!("long-{tag}"), size, theme, Some("s1"), None, "v2-rows");
+        }
+        shot("scrolled-390", "390x844", theme, None, Some(scrolled), "v2");
+        shot("five-390", "390x844", theme, None, Some(all), "v2-five");
+        shot("empty-390", "390x844", theme, None, None, "v2-empty");
+        shot("lost-390", "390x844", theme, None, Some(all), "v2-lost");
+        shot("run-390", "390x844", theme, Some("run"), None, "v2");
+        shot("long-top-390", "390x844", theme, Some("s1"), Some(up), "v2");
+        assert!(has_key(&shot("waiting-390", "390x844", theme, Some("run"), None, "v2-waiting"), "pending"));
+        assert!(has_key(&shot("interrupted-390", "390x844", theme, Some("run"), None, "v2-stopped"), "continue"));
+        assert!(has_key(&shot("approval-390", "390x844", theme, Some("s3"), None, "v2"), "approval-per1"));
+        assert!(has_key(&shot("question-390", "390x844", theme, Some("ask"), Some(r#"[{"t":1.6,"type":"tap","key":"opt-q1-cache-b"}]"#), "v2-question"), "question-q1"));
+        shot("multi-390", "390x844", theme, Some("ask"), Some(r#"[{"t":1.6,"type":"tap","key":"opt-q1-keep-a"},{"t":2.2,"type":"tap","key":"opt-q1-keep-b"}]"#), "v2-multi");
+        shot("review-390", "390x844", theme, Some("ask"), Some(r#"[{"t":1.2,"type":"tap","key":"opt-q1-keep-a"},{"t":1.9,"type":"tap","key":"send"},{"t":2.6,"type":"tap","key":"opt-q1-when-b"},{"t":3.2,"type":"tap","key":"send"}]"#), "v2-multi");
+    }
+}
+
 fn answer(mut stream: TcpStream, log: Log, thinking: bool, fixture: &str) {
     let mut raw = Vec::new();
     let mut buf = [0u8; 8192];
@@ -294,6 +359,11 @@ fn answer(mut stream: TcpStream, log: Log, thinking: bool, fixture: &str) {
     let path = request.split_whitespace().nth(1).unwrap_or("/");
     let path_only = path.split('?').next().unwrap_or(path);
     log.lock().unwrap().push(format!("{method} {path}"));
+    // A Core whose stream drops: the list stays on screen, read-only.
+    if path_only == "/api/event" && fixture == "v2-lost" {
+        let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        return;
+    }
     if path_only == "/api/event" {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"stream-smoke\"}\n\n");
         let _ = stream.flush();
