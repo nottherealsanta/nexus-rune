@@ -452,6 +452,8 @@ pub struct State {
     pub activity: crate::activity::Activity,
     /// The runtime frame clock (seconds), so UI timeouts follow the frame clock in headless runs.
     pub frame_clock: f64,
+    /// The web Mermaid readiness the view was last built for.
+    pub diagram_generation: u64,
     /// When the Ctrl+X leader expires (frame clock seconds), while armed.
     pub leader_until: Option<f64>,
     /// The focused field to hand focus back to after a leader sequence (the web blurs it).
@@ -684,6 +686,7 @@ impl State {
             stream_id: None,
             activity: Default::default(),
             frame_clock: 0.0,
+            diagram_generation: 0,
             leader_until: None,
             leader_focus: None,
         };
@@ -784,6 +787,9 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // when the wall-clock second did not tick (headless catch-up steps the frame clock faster).
     let timers = timer_visible(s, s.frame_clock) != timer_visible(s, clock);
     s.frame_clock = clock;
+    // A diagram laid out off-thread only wakes the app: rebuild, so it is drawn (and within its deadline).
+    let generation = rune_kit::mermaid::web_ready_generation();
+    let diagrams = std::mem::replace(&mut s.diagram_generation, generation) != generation;
     let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
     let selected = s.model.selected();
     let groups_moving = crate::group_motion::step(s, clock, tx);
@@ -934,9 +940,9 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // Relative times and the footer clock change on the minute, not every second. Only a
         // visible second-level value (a running timer, recording or open usage countdown) needs
         // the once-a-second view rebuild; otherwise this would rebuild the whole timeline at rest.
-        return minute || needs_second_redraw(s) || manager || timers || tabs_changed || changes_changed || panes_changed;
+        return minute || needs_second_redraw(s) || manager || timers || tabs_changed || changes_changed || panes_changed || diagrams;
     }
-    groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos || manager || timers || tabs_changed || changes_changed || panes_changed
+    groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos || manager || timers || tabs_changed || changes_changed || panes_changed || diagrams
 }
 
 fn timer_visible(s: &State, clock: f64) -> bool {

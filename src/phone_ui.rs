@@ -727,7 +727,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
             let waiting = m.waiting(&v.session_id);
             let mut any = false;
             let mut after_work = false;
-            let base = (m.version, s.ui_version, dark, w as u32, waiting, s.markdown_images.version);
+            let base = (m.version, s.ui_version, dark, w as u32, waiting, s.markdown_images.version, rune_kit::mermaid::web_ready_generation());
             for r in rows.iter().filter(|r| phone::keeps(r)) {
                 if !any { first_user = matches!(r, Row::User { .. }); }
                 any = true;
@@ -739,7 +739,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
                 let live = if r.live() { m.stream_version } else { 0 };
                 let tick = if matches!(r, Row::Child { state, stale: false, .. } if matches!(state, ChildState::Running | ChildState::Waiting)) { s.now.floor() as i64 } else { 0 };
                 let element = if let Row::Text { text, live, .. } = r {
-                    memo(format!("prow:{}", r.key()), (text.to_string(), *live, s.ui_version, dark, s.markdown_images.version, s.path_links.version()), || row_view(s, r, &v.session_id, waiting, k, t, dark))
+                    memo(format!("prow:{}", r.key()), (text.to_string(), *live, s.ui_version, dark, s.markdown_images.version, s.path_links.version(), rune_kit::mermaid::web_ready_generation()), || row_view(s, r, &v.session_id, waiting, k, t, dark))
                 } else {
                     memo(format!("prow:{}", r.key()), (base, live, tick), || row_view(s, r, &v.session_id, waiting, k, t, dark))
                 };

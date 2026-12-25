@@ -166,6 +166,9 @@ pub fn start() {
         setup: Some(|s, waker| {
             #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
             { s.live_browser.waker = Some(waker.clone()); }
+            // Web diagrams are laid out off-thread: draw again when one is ready.
+            let diagram_ready = waker.clone();
+            rune_kit::mermaid::set_web_waker(move || diagram_ready());
             s.image_cache = Some(rune::ImageCache::new(waker));
         }),
         ..AppSpec::new("Nexus", (1440.0, 900.0), || unreachable!(), view)
