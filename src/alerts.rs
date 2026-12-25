@@ -113,6 +113,8 @@ pub struct Alerts {
     pub auth_failed: bool,
     /// Banners derived from Core state (`daemon_restarted`, `resynced`), by key.
     pub state_banners: Vec<Banner>,
+    /// The web client has a newer build downloaded and ready for a reload.
+    pub update_ready: bool,
     pub info_at: f64,
     next: u64,
 }
@@ -122,7 +124,7 @@ impl Default for Alerts {
         Self {
             toasts: Vec::new(), history: Vec::new(), detail: None, dismissed: HashSet::new(),
             stale: false, pid: None, compat: Compat::Unreported, no_daemon: false, auth_failed: false,
-            state_banners: Vec::new(), info_at: 0.0, next: 0,
+            state_banners: Vec::new(), update_ready: false, info_at: 0.0, next: 0,
         }
     }
 }
@@ -325,6 +327,12 @@ pub fn banners(s: &State) -> Vec<Banner> {
             sub: String::new(), actions: vec![("go", "waiting.go_to", "banner-waits")], dismissible: false,
         });
     }
+    if s.alerts.update_ready {
+        out.push(Banner {
+            key: UPDATE_READY.into(), level: Level::Info, loading: false, text: "Update ready".into(),
+            sub: String::new(), actions: vec![("Reload", RELOAD, "banner-reload")], dismissible: false,
+        });
+    }
     out.retain(|b| !s.alerts.dismissed.contains(&b.key));
     out.sort_by_key(|b| std::cmp::Reverse(b.level.rank()));
     out
@@ -336,7 +344,7 @@ pub fn connection_banner_shown(s: &State) -> bool { banners(s).first().is_some_a
 pub fn banner_view(s: &State, t: &Tokens) -> Option<El> {
     let list = banners(s);
     let b = list.first()?;
-    if b.key == "other-waits" { return Some(waits_line(b, list.len() - 1, s.is_phone(), t)); }
+    if b.key == "other-waits" || b.key == UPDATE_READY { return Some(waits_line(b, list.len() - 1, s.is_phone(), t)); }
     let word = b.level.word();
     let mut right = row().gap(8.0).center_y();
     if list.len() > 1 { right = right.child(text(format!("+{}", list.len() - 1)).font(META).color(t.muted)); }
@@ -367,15 +375,39 @@ pub fn banner_view(s: &State, t: &Tokens) -> Option<El> {
         .child(body.child(right)))
 }
 
-/// Waiting elsewhere is one quiet line on the conversation column, its action beside the words.
+const UPDATE_READY: &str = "update-ready";
+/// The banner's own action, not a command: only the web client ever shows it.
+const RELOAD: &str = "web.reload";
+
+/// Text the user has not sent lives in memory only, so a reload would lose it.
+fn unsent(s: &State) -> bool {
+    !s.draft.text.is_empty() || !s.pastes.is_empty() || !s.images.is_empty()
+        || s.drafts.values().any(|d| !d.text.is_empty())
+        || s.new_drafts.values().any(|d| !d.text.is_empty() || d.images > 0)
+        || s.draft_attach.values().any(|(p, i)| !p.is_empty() || !i.is_empty())
+        || !s.asks.drafts.is_empty()
+        || s.editor.bufs.values().any(|b| b.dirty())
+}
+
+fn reload_for_update(s: &mut State) {
+    if unsent(s) {
+        s.notice = Some("You have unsent text. The update is used the next time you open Nexus.".into());
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    crate::web_shell::reload_for_update();
+}
+
+/// Waiting elsewhere (and a downloaded update) is one quiet line on the conversation column, its action beside the words.
 fn waits_line(b: &Banner, more: usize, phone: bool, t: &Tokens) -> El {
     let mut line = row().w_full().max_w(crate::ui::COLUMN).pl(16.0).gap(8.0).center_y()
         .child(text("◆").font(BASE).color(t.accent))
         .child(text(b.text.clone()).font(BASE).color(t.secondary).key("banner-text").truncate().shrink().min_w(0.0));
-    for &(_, cmd, key) in &b.actions {
-        line = line.child(crate::ui::keyed(el().key(key).h(24.0).px(8.0).ml(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Go"), phone)
-            .child(text("Go →").font(BASE_MED).color(t.text))
-            .on_press(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx)));
+    for &(label, cmd, key) in &b.actions {
+        let (label, shown) = if label == "go" { ("Go", "Go →") } else { (label, label) };
+        line = line.child(crate::ui::keyed(el().key(key).h(24.0).px(8.0).ml(4.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label), phone)
+            .child(text(shown).font(BASE_MED).color(t.text))
+            .on_press(move |s: &mut State, tx: &mut Tx| if cmd == RELOAD { reload_for_update(s) } else { crate::commands::run(s, cmd, tx) }));
     }
     if more > 0 { line = line.child(text(format!("+{more}")).font(META).color(t.muted)); }
     row().key("banner").w_full().h(36.0).px(32.0).pt(12.0).center().role("alert").label(b.text.clone()).child(line)
@@ -657,6 +689,9 @@ pub fn apply_info(s: &mut State, info: &Value) {
     s.alerts.pid = pid;
     s.alerts.stale = info.get("stale").and_then(Value::as_bool).unwrap_or(false);
     s.alerts.compat = compat_of(info.get("api_version"));
+    // A cached web build that Core has outgrown cannot wait for the next start.
+    #[cfg(target_arch = "wasm32")]
+    if matches!(s.alerts.compat, Compat::Incompatible { client_older: true, .. }) { crate::web_shell::update_now(); }
     s.model.bump();
 }
 
@@ -734,5 +769,17 @@ mod notice_tests {
         assert_eq!((a.unread(), a.history.len()), (0, 2));
         a.toast(Level::Info, "one", 1.0);
         assert_eq!(a.unread(), 1);
+    }
+
+    #[test]
+    fn a_downloaded_update_is_one_line_and_an_unsent_draft_holds_its_reload() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.alerts.update_ready = true;
+        assert!(banners(&s).iter().any(|b| b.key == UPDATE_READY && b.actions[0].1 == RELOAD));
+        s.draft = rune::TextEdit::new("half a thought");
+        reload_for_update(&mut s);
+        assert!(s.notice.take().unwrap().starts_with("You have unsent text"));
+        assert_eq!(s.draft.text, "half a thought");
     }
 }

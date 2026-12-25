@@ -46,6 +46,16 @@ swipe back to.
 - The web build keeps the last Sessions list in browser storage (ids, titles, projects, statuses, times and
   waiting marks, at most 128 KB, per Core) and draws it, marked `Updating…`, before Core answers. Nothing on it
   can approve, send or delete until the live snapshot replaces it. A rejected (unauthorised) connection drops it.
+- `pwa-assets.mjs` replaces Rune's page with a loading screen (name, progress of what crosses the network, a plain
+  sentence and **Try again** when nothing arrives for 20 s or loading fails). The page downloads the program once,
+  checks each file against its hash and keeps it in a cache named after the build; the service worker takes it from
+  there.
+- A cached build always starts at once, also when the computer is unreachable. A newer build downloads completely
+  beside it; **Update ready · Reload** then appears, and it is used at the next start anyway. Reload is refused
+  while there is unsent text. If Core is too new for the cached client, the update is downloaded in view and the app
+  restarts into it. The old cache is removed after the new build has started once.
+- Fonts are not waited for on a first visit. The build writes brotli 11 and gzip files beside the originals; the
+  host (`nexus-nsh/scripts/serve.mjs`) sends them as they are.
 
 ## Sending
 
