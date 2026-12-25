@@ -283,6 +283,8 @@ fn a_finger_leaves_no_hover_fill_behind() {
         let resting = fill(&rt);
         let spot = at(&rt, key);
         tap(&mut rt, spot);
+        // A page that Back pops leaves first.
+        wait(&mut rt, 1.0);
         // Whatever the tap did, the same control comes back under the same point.
         open(&mut rt);
         assert_eq!(fill(&rt), resting, "{key}");
