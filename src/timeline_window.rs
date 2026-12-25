@@ -38,9 +38,9 @@ impl Entry {
 /// depend on it until the row is measured.
 pub fn estimate(row: &Row) -> f32 {
     match row {
-        Row::User { .. } | Row::Pending { .. } => 96.0,
-        Row::Text { text, .. } => (text.len() as f32 / 2.6).clamp(48.0, 900.0) + 32.0,
-        Row::Activity { .. } => 36.0,
+        Row::User { text, .. } | Row::Pending { text, .. } => wrapped(text, 26.0),
+        Row::Text { text, .. } => wrapped(text, 27.0).min(900.0),
+        Row::Activity { .. } => 44.0,
         Row::Child { .. } => 56.0,
         Row::Thought(_) => 34.0,
         Row::Footer { .. } => 28.0,
@@ -48,6 +48,11 @@ pub fn estimate(row: &Row) -> f32 {
         Row::Notice { .. } | Row::Diag { .. } | Row::Compacting { .. } => 64.0,
         Row::Handoff { .. } => 120.0,
     }
+}
+
+/// The height of `text` at about 36 characters a line, which fits the narrowest common phone column.
+fn wrapped(text: &str, line: f32) -> f32 {
+    text.lines().map(|l| l.len().div_ceil(36).max(1)).sum::<usize>().max(1) as f32 * line
 }
 
 /// Rows mounted at most, fully, without windowing: short timelines behave exactly as before.
@@ -73,7 +78,7 @@ pub fn settled(scope: &str, version: u64, build: impl FnOnce() -> Vec<Entry>) ->
 /// The entries to mount: the settled ones, followed by the live reply still streaming in. When a
 /// live row could join the last settled group, the whole list is rebuilt so the grouping matches a
 /// full rebuild exactly.
-pub fn with_live(settled: Rc<Vec<Entry>>, live: Vec<Row>, space: f32, answer_extra: f32, full: impl FnOnce() -> Vec<Entry>) -> Rc<Vec<Entry>> {
+pub fn with_live(settled: Rc<Vec<Entry>>, live: Vec<Row>, space: impl Fn(Option<&Row>, &Row) -> f32, full: impl FnOnce() -> Vec<Entry>) -> Rc<Vec<Entry>> {
     if live.is_empty() { return settled; }
     let groupable = |r: &Row| matches!(r, Row::Activity { .. } | Row::Thought(_));
     if settled.last().is_some_and(|e| groupable(&e.row)) && live.first().is_some_and(groupable) {
@@ -83,12 +88,10 @@ pub fn with_live(settled: Rc<Vec<Entry>>, live: Vec<Row>, space: f32, answer_ext
     }
     let mut entries = Vec::with_capacity(settled.len() + live.len());
     entries.extend(settled.iter().cloned());
-    let mut after_work = settled.last().is_some_and(|e| matches!(*e.row, Row::Activity { .. } | Row::Child { .. }));
     for row in live {
-        let extra = if after_work && matches!(row, Row::Text { .. }) { answer_extra } else { 0.0 };
-        after_work = matches!(row, Row::Activity { .. } | Row::Child { .. });
+        let gap = space(entries.last().map(|e| &*e.row), &row);
         let first = entries.is_empty();
-        entries.push(Entry::new(row, space + extra, first));
+        entries.push(Entry::new(row, gap, first));
     }
     Rc::new(entries)
 }

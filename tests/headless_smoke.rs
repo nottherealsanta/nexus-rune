@@ -3144,15 +3144,15 @@ fn unpinned_header_does_not_cover_or_space_the_next_row() {
 #[test]
 fn a_phone_width_window_shows_the_cut_down_phone_client_not_the_desktop_shell() {
     let r = run_client("phone-sessions", "390x844", None, None, "2");
-    for key in ["phone", "tabs", "Sessions", "Manager", "Settings", "h-needs", "h-running", "h-recent", "allow-btn", "open-btn"] {
+    for key in ["phone", "tabs", "Sessions", "Manager", "Settings", "h-running", "h-recent", "allow-btn", "open-btn"] {
         assert!(r.keyed(key), "missing {key}");
     }
     for key in ["top", "rail", "left", "centre"] { assert!(!r.keyed(key), "the desktop shell leaked: {key}"); }
     let t = r.texts();
     assert!(t.contains(&"Wants to run bash"), "{t:?}");
     assert!(t.contains(&"rm -rf build"), "{t:?}");
-    // The desktop row's child count: `· 1` plus the session mark.
-    assert!(t.contains(&"· 1") && r.keyed("subagents"), "{t:?}");
+    // The child count is said once, in words, in the row's meta line.
+    assert!(t.iter().any(|x| x.ends_with("1 agent")), "{t:?}");
     assert!(t.contains(&"Allow once") && t.contains(&"Open"), "{t:?}");
     // The Sessions tab carries the waiting count.
     assert!(r.keyed("badge") && t.contains(&"1"), "{t:?}");
@@ -3338,8 +3338,15 @@ fn a_narrow_pending_row_puts_the_message_above_its_buttons() {
         }
         assert_eq!((text.len(), actions.len()), (3, 3), "{name}");
         let (row, text, actions) = (row[0], text[0], actions[0]);
-        assert!(text[2] >= row[2] - 0.5, "{name}: the message has the full width: {text:?} {row:?}");
+        // The phone's message keeps the page margins; its row spans the screen.
+        let width = if name.contains("phone") { row[2] - 68.0 } else { row[2] };
+        assert!(text[2] >= width - 0.5, "{name}: the message has the full width: {text:?} {row:?}");
         assert!(actions[1] >= text[1] + text[3] - 0.5, "{name}: buttons under the message: {actions:?} {text:?}");
+        // The phone's actions start on the message's text edge rather than ending at the right.
+        if name.contains("phone") {
+            assert!((rects(&r, "Edit")[0][0] - (text[0] - 12.0)).abs() < 1.0, "{name}: {:?} {text:?}", rects(&r, "Edit"));
+            continue;
+        }
         let remove = rects(&r, "Remove")[0];
         assert!((remove[0] + remove[2] - (actions[0] + actions[2])).abs() < 1.0, "{name}: right aligned: {remove:?} {actions:?}");
         assert!(rects(&r, "Edit")[0][0] >= actions[0], "{name}");
@@ -6419,7 +6426,7 @@ fn subagent_rows_render_background_running_done_and_failed_states() {
 
     let p = run_client("subagent-phone", "390x844", Some("s1"), None, "2");
     let pt = p.texts();
-    assert!(pt.contains(&"Background"), "phone background marker missing: {pt:?}");
+    assert!(pt.iter().any(|x| x.ends_with("· Background")), "phone background marker missing: {pt:?}");
     assert!(pt.contains(&"Failed") && pt.contains(&"failed anthropic: HTTP 429."), "phone failed line missing: {pt:?}");
 }
 
@@ -7430,35 +7437,32 @@ fn phone_composer_popups_overlay_the_timeline_without_moving_it() {
 
 #[test]
 fn phone_session_list_marks_a_finished_unviewed_session_and_clears_it_when_opened() {
-    let info = "#2a5fc4";
+    // The unread mark is an 8 pt dot in the Build agent's blue (docs/phone-design.md, section 3).
     let unread = run_client("sidebar-unread-phone-light", "390x844", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"back"}]"#), "3");
-    let mark = el_with_key(&unread, "row-status-s2").expect("s2 row mark");
-    assert_eq!(mark["text"].as_str(), Some("●"), "phone unread mark: {mark:?}");
-    assert!(mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(info))), "phone unread mark must use status.info: {mark:?}");
-    let viewed = el_with_key(&unread, "row-status-s1").expect("s1 row mark");
-    assert_ne!(viewed["text"].as_str(), Some("●"), "phone viewed row must stay unmarked: {viewed:?}");
+    let dot = |r: &Run, key: &str| {
+        let mark = el_with_key(r, key).expect("row mark");
+        mark["rect"][2].as_f64() == Some(8.0) && mark["fill"].as_str() != Some("#00000000")
+    };
+    assert!(dot(&unread, "row-status-s2"), "phone unread mark: {:?}", el_with_key(&unread, "row-status-s2"));
+    assert!(!dot(&unread, "row-status-s1"), "phone viewed row must stay unmarked");
 
     // Opening the finished session marks it seen; back on the list the dot is gone.
     let script = r#"[{"t":1.6,"type":"tap","key":"back"},{"t":2.2,"type":"tap","key":"s2"},{"t":3.2,"type":"tap","key":"back"}]"#;
     let opened = run_client("sidebar-unread-phone-seen-light", "390x844", Some("s1"), Some(script), "3.8");
     assert!(opened.log.iter().any(|l| l == "POST /api/session/s2/seen"), "opening must mark seen: {:?}", opened.log);
-    let mark = el_with_key(&opened, "row-status-s2").expect("s2 row mark after opening");
-    assert!(!(mark["text"].as_str() == Some("●") && mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(info)))),
-        "phone unread mark did not clear: {mark:?}");
+    assert!(!dot(&opened, "row-status-s2"), "phone unread mark did not clear: {:?}", el_with_key(&opened, "row-status-s2"));
 }
 
 #[test]
 fn phone_session_list_marks_a_failed_session_until_it_runs_again() {
-    let error = "#c0283f";
+    // A failed row shows the warning icon and says so.
     let failed = run_client("sidebar-failed-phone-light", "390x844", None, None, "3.2");
     let mark = el_with_key(&failed, "row-status-s2").expect("s2 row mark");
-    assert_eq!(mark["text"].as_str(), Some("●"), "phone failed mark: {mark:?}");
-    assert!(mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(error))), "phone failed mark must use status.error: {mark:?}");
+    assert_eq!(mark["rect"][2].as_f64(), Some(18.0), "phone failed mark: {mark:?}");
+    assert!(failed.texts().contains(&"Failed"), "{:?}", failed.texts());
 
     let running = run_client("sidebar-failed-busy-phone-light", "390x844", None, None, "4.5");
-    let mark = el_with_key(&running, "row-status-s2").expect("s2 row mark");
-    assert!(!(mark["text"].as_str() == Some("●") && mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(error)))),
-        "phone failed mark did not clear when the session ran again: {mark:?}");
+    assert!(!running.texts().contains(&"Failed"), "phone failed mark did not clear when the session ran again: {:?}", running.texts());
 }
 
 #[test]

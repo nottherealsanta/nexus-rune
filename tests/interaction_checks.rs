@@ -746,7 +746,7 @@ fn a_phone_draft_scroll_place_and_search_survive_a_visit_to_the_list() {
     let y = |r: &Run| rect(r.visible("r11-0"))[1];
     let before = y(&left);
 
-    steps.extend([tap("back"), tap("search-input"), text("Session"), tap("s1")]);
+    steps.extend([tap("back"), tap("search-open"), text("Session"), tap("s1")]);
     let back = run(&fake, &steps, 1.5);
     let after = y(&back);
     assert!((after - before).abs() <= 1.0, "the scroll place moved: {before} -> {after}");

@@ -572,6 +572,11 @@ pub struct Phone {
     pub settings_page: Option<String>,
     pub query: TextEdit,
     pub all_projects: bool,
+    /// The Sessions filter line holds the search field.
+    pub search_open: bool,
+    /// A running conversation's title block in the page: its height, and whether it has scrolled under the bar.
+    pub title_h: f32,
+    pub title_gone: bool,
     pub project_menu: bool,
     pub files: Files,
     /// The long-press Send choice (Queue / Interrupt and send) is showing.
@@ -608,7 +613,7 @@ impl Default for Title {
 }
 
 /// The points of scroll over which the large title gives way to the one in the bar.
-const COLLAPSE: f32 = 36.0;
+const COLLAPSE: f32 = 40.0;
 
 /// A root page scrolled: remember where, and move the titles with it. Only the hairline rebuilds the view.
 pub fn root_scrolled(s: &mut State, page: Page, offset: f32, tx: &mut Tx) {

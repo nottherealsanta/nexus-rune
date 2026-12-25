@@ -56,8 +56,9 @@ pub fn text_scale() -> f32 {
         static SCALE: OnceLock<f32> = OnceLock::new();
         *SCALE.get_or_init(|| ios_content_size_category().map_or(1.0, |c| content_size_scale(&c)))
     }
+    // Debug builds only: `NEXUS_RUNE_TEXT_SCALE` gives headless screenshots a larger system text size.
     #[cfg(not(target_os = "ios"))]
-    { 1.0 }
+    { if cfg!(all(debug_assertions, not(target_arch = "wasm32"))) && let Some(k) = std::env::var("NEXUS_RUNE_TEXT_SCALE").ok().and_then(|v| v.parse().ok()) { k } else { 1.0 } }
 }
 
 /// A `UIContentSizeCategory` value as the body-text multiplier (iOS's body sizes over 17 pt).

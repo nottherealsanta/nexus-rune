@@ -650,5 +650,8 @@ fn the_phone_failure_line_does_not_move_a_reader_who_scrolled_up() {
     let last = after.elements.iter().find(|e| e["text"] == "message number 39").map(|e| e["rect"].clone());
     let composer_top = after.rect("composer-card")[1];
     assert!(last.as_ref().is_none_or(|r| r[1].as_f64().unwrap() > composer_top), "not scrolled up: {last:?}");
-    assert_eq!(position(&before), position(&after));
+    // The same message, not the first mounted one: what is mounted beyond the screen may differ.
+    let (message, y) = position(&before);
+    let now = after.elements.iter().find(|e| e["text"] == message).map(|e| e["rect"][1].clone());
+    assert_eq!(now, Some(y));
 }

@@ -256,7 +256,7 @@ fn the_large_title_collapses_with_the_scroll_without_rebuilding() {
     scroll(&mut rt, "list", 6.0);
     let commits = rt.stats.commits;
     let mut last = rt.state.phone.titles[0].large.get();
-    for y in [12.0, 20.0, 28.0, 36.0] {
+    for y in [12.0, 20.0, 28.0, 40.0] {
         scroll(&mut rt, "list", y);
         let large = rt.state.phone.titles[0].large.get();
         assert!(large < last, "{y}: {large} {last}");

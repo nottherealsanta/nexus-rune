@@ -89,6 +89,7 @@ mod paste_web;
 pub mod phone;
 pub mod phone_connect;
 pub mod phone_device;
+pub mod phone_parts;
 pub mod phone_push;
 pub mod phone_style;
 pub mod phone_ui;

@@ -2230,7 +2230,7 @@ fn take_pending(s: &mut State, sid: &str, ids: Vec<String>, at: usize, parts: Ve
     });
 }
 
-fn input_action(s: &mut State, id: &str, action: &str) {
+pub(crate) fn input_action(s: &mut State, id: &str, action: &str) {
     let Some(sid) = s.model.selected().map(str::to_owned) else { return };
     let ids: Vec<String> = s.inputs.by_session.get(&sid).map(|(v, _)| v.iter().filter(|i| i.mode == "queue").map(|i| i.id.clone()).collect()).unwrap_or_default();
     let at = ids.iter().position(|x| x == id);
@@ -2319,39 +2319,30 @@ const PENDING_TEXT_MIN: f32 = 220.0;
 pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
     let sid = s.model.selected()?;
     let (items, held) = s.inputs.by_session.get(sid).filter(|(v, _)| !v.is_empty())?;
-    // On a phone every row and its actions are 44 pt targets, matching NSH's touch sizes; the desktop keeps
-    // its compact 24/30 px stack.
-    let phone = s.is_phone();
-    let target = if phone { 44.0 } else { 24.0 };
-    let row_h = if phone { 44.0 } else { 30.0 };
-    let label_style = if phone {
-        let k = crate::phone_device::text_scale();
-        rune::TextStyle::new((16.0 * k * 2.0).round() / 2.0, 400.0).lh((22.0 * k * 2.0).round() / 2.0)
-    } else { BASE };
-    let left = if phone { 1.0 } else { 4.0 };
-    let gap = if phone { 1.0 } else { 4.0 };
-    let marker_w = composer_text_inset(phone) - left - gap;
+    if s.is_phone() { return crate::phone_parts::pending(s, t); }
+    let (target, row_h, label_style, left, gap) = (24.0, 30.0, BASE, 4.0, 4.0);
+    let marker_w = composer_text_inset(false) - left - gap;
     let mut c = col().key("pending").w_full().radius(PENDING_RADIUS).border(1.0, t.border).fill(t.panel).pl(left).pr(8.0).py(4.0);
     if *held {
-        c = c.child(row().key("held").w_full().justify_end().child(el().key("send-next").h(target).px(if phone { 12.0 } else { 8.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label("Send next")
+        c = c.child(row().key("held").w_full().justify_end().child(el().key("send-next").h(target).px(8.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Send next")
             .child(text("Send next").font(label_style).color(t.text)).on_press(|s: &mut State| input_action(s, "", "next"))));
     }
     let act = |i: &'static rune::Icon, label: &'static str, id: &str, action: &'static str| {
         let id = id.to_owned();
         el().key(label).size(target, target).center().radius(3.0).hover_fill(t.hover).role("button").label(label).help(label)
-            .child(icon(i, if phone { 18.0 } else { 14.0 }).color(t.secondary))
+            .child(icon(i, 14.0).color(t.secondary))
             .on_press(move |s: &mut State| input_action(s, &id, action))
     };
     // The dock reserves space, but a long queue must not consume the conversation viewport.
     let word = |label: &'static str, id: &str, action: &'static str| {
         let id = id.to_owned();
-        el().key(label).h(target).px(if phone { 10.0 } else { 6.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label(label)
+        el().key(label).h(target).px(6.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label)
             .child(text(label).font(label_style).color(t.secondary)).on_press(move |s: &mut State| input_action(s, &id, action))
     };
     // The last laid-out width; unmeasured draws one line per row.
     let width = s.context_widths.get(PENDING_WIDTH).copied().unwrap_or(f32::MAX);
-    let word_w = |label: &str| crate::ui::base_width(label) * label_style.size / BASE.size + if phone { 20.0 } else { 12.0 };
-    let label_h = if phone { 28.0 * label_style.size / 16.0 } else { 22.0 };
+    let word_w = |label: &str| crate::ui::base_width(label) * label_style.size / BASE.size + 12.0;
+    let label_h = 22.0;
     let mut rows = col().w_full();
     let mut heights = Vec::new();
     for i in items {
@@ -2379,7 +2370,7 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
         } else {
             (None, row().key(i.id.clone()).w_full().min_h(row_h).gap(8.0).center_y().child(label.grow(1.0).shrink()))
         };
-        r = r.child(el().key("Edit").h(target).px(if phone { 10.0 } else { 6.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label("Edit")
+        r = r.child(el().key("Edit").h(target).px(6.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Edit")
             .child(text("Edit").font(label_style).color(t.secondary)).on_press({ let id = i.id.clone(); move |s: &mut State| input_action(s, &id, "edit") }));
         if queue {
             r = r.child(act(&ic::ARROW_UP, "Move up", &i.id, "up"))
