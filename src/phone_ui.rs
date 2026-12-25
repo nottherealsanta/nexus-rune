@@ -957,6 +957,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
             }
         })
         .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
+            if selected { phone::timeline_resized(s, h, tx); }
             let view_h = &mut s.rail.entry("timeline".into()).or_default().view_h;
             // A short conversation rests on the composer, so it is laid out again when the room changes (keyboard).
             let resized = anchored && (*view_h - h).abs() > 0.5;
@@ -969,6 +970,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
                 .pr(style::RIGHT)
                 .pb(if anchored { 20.0 } else { 16.0 })
                 .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
+                    if selected { s.rail.entry("timeline-content".into()).or_default().view_h = h; }
                     if let Some(id) = session.as_ref().filter(|_| selected) {
                         if let Some((_, y)) = s.phone.restoring.take_if(|(r, _)| r == id) {
                             s.timeline_scrolls.borrow_mut().show("timeline", id);

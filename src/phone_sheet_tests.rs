@@ -302,3 +302,32 @@ fn pulling_the_conversation_over_the_composer_puts_the_keyboard_away() {
     assert_eq!(focused(&rt), None);
     assert_eq!(rt.state.draft.text, "half a thought");
 }
+
+#[test]
+fn a_reader_brought_to_the_end_by_the_keyboard_closing_follows_it_again() {
+    let mut rt = runtime(390.0, false, 30);
+    rt.set_keyboard_inset(300.0);
+    frames(&mut rt, 30);
+    let at = (195.0, 200.0);
+    pull(&mut rt, at, 150.0, 20);
+    frames(&mut rt, 12);
+    lift(&mut rt, (at.0, at.1 + 150.0));
+    rt.set_keyboard_inset(0.0);
+    frames(&mut rt, 60);
+    let gap = |rt: &Rt| rect(rt, "composer-card")[1] - text_y(rt, "message number 29");
+    let end = gap(&rt);
+    rt.set_keyboard_inset(300.0);
+    frames(&mut rt, 60);
+    assert!((gap(&rt) - end).abs() < 1.0, "{} was {end}", gap(&rt));
+}
+
+#[test]
+fn a_request_that_arrives_from_core_rises() {
+    let mut rt = runtime(390.0, false, 30);
+    rt.update(|s, tx| crate::app::on_sync(s, crate::net::SyncMsg::Event(json!({"id": 2, "cursor": "g:2", "type": "permission.asked", "session_id": "s",
+        "data": {"id": "a", "session_id": "s", "tool": "bash", "args": {"command": "ls"}, "grantable": true}})), tx));
+    frames(&mut rt, 2);
+    let early = rect(&rt, "approval-a")[1];
+    frames(&mut rt, 60);
+    assert!(early > rect(&rt, "approval-a")[1] + 20.0);
+}
