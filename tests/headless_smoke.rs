@@ -1817,6 +1817,16 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
     if method == "PATCH" && path == "/api/config" {
         log.lock().unwrap().push(format!("CONFIG_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
     }
+    if method == "PATCH" && path.starts_with("/api/session/s1/input/p") {
+        let body = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        log.lock().unwrap().push(format!("INPUT_BODY {body}"));
+        // The steer row's Interrupt is refused, so the run can show the error and the kept row.
+        if path.ends_with("/p3") {
+            let body = r#"{"error":"the turn already ended"}"#;
+            let _ = write!(stream, "HTTP/1.1 409 Conflict\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+            return;
+        }
+    }
     if method == "POST" && path == "/api/browser/tabs" {
         log.lock().unwrap().push(format!("BROWSER_TAB_BODY {}", request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")));
         if serve(path, &deleted).as_deref() == Some("unavailable") {
@@ -3217,9 +3227,27 @@ fn the_desktop_pending_stack_shows_edit_on_a_steer_and_promote_on_a_queued_input
         let texts = r.texts();
         assert!(texts.iter().any(|t| t.contains("a pending steer message")), "{theme}: {texts:?}");
         assert_eq!(texts.iter().filter(|t| **t == "Edit").count(), 3, "{theme}: every pending row, steers included, has Edit: {texts:?}");
-        assert_eq!(texts.iter().filter(|t| **t == "Promote to steer").count(), 2, "{theme}: only queued rows promote: {texts:?}");
+        assert!(r.keyed("Steer") && r.keyed("Interrupt"), "{theme}: {texts:?}");
+        assert_eq!(texts.iter().filter(|t| **t == "Interrupt").count(), 1 + usize::from(r.keyed("interrupt")), "{theme}: only the steer row interrupts: {texts:?}");
+        assert!(!texts.contains(&"Promote to steer"), "{theme}: {texts:?}");
         assert!(r.keyed("send-actions") && (r.keyed("send") || r.keyed("steer")), "{theme}: the send control is labeled: {texts:?}");
         assert!(texts.contains(&"Send") || texts.contains(&"Steer"), "{theme}: {texts:?}");
+    }
+}
+
+#[test]
+fn the_pending_row_buttons_patch_the_input_mode() {
+    for (key, id, mode) in [("Steer", "p1", "steer"), ("Interrupt", "p3", "interrupt")] {
+        let script = format!(r#"[{{"t":1.0,"type":"tap","key":"{key}"}}]"#);
+        // The phone draws only failure-worded notices, so the refusal is read on the desktop.
+        let size = if mode == "interrupt" { "1200x800" } else { "390x844" };
+        let r = run_client(&format!("pending-{mode}"), size, Some("s1"), Some(&script), "2.5");
+        assert!(r.log.contains(&format!("PATCH /api/session/s1/input/{id}")), "{:?}", r.log);
+        assert!(r.log.contains(&format!(r#"INPUT_BODY {{"mode":"{mode}"}}"#)), "{:?}", r.log);
+        if mode == "interrupt" {
+            assert!(r.texts().iter().any(|t| t.contains("the turn already ended")), "{:?}", r.texts());
+            assert!(r.texts().iter().any(|t| t.contains("a pending steer message")), "{:?}", r.texts());
+        }
     }
 }
 

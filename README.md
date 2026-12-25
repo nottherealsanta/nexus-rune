@@ -86,7 +86,8 @@ Pending steers and queued messages reserve their own space between the timeline 
 covering the latest timeline rows. Their text aligns with the draft, and the composer’s top corners
 match the pending message panel while it is visible. The list scrolls when it has more than four rows.
 
-Every pending row has a visible **Edit** button, and queued rows also have **Promote to steer**. Edit puts the
+Every pending row has a visible **Edit** button, and queued rows also have **Steer**. Steer rows have
+**Interrupt**, which stops the running turn and starts a new one with that message first. Edit puts the
 text in the composer while the input stays in the stack (Core keeps its id, mode and attachments); Enter saves
 it with a PATCH, never a new send, and Esc cancels. If Core dispatched the input meanwhile, a toast says it was
 already sent and the edited text stays in the composer as an unsent draft; nothing is resent. With text in the

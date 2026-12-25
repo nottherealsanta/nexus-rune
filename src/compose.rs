@@ -2172,6 +2172,7 @@ fn input_action(s: &mut State, id: &str, action: &str) {
             }
         }
         "steer" => net::send(&s.handle, "PATCH", format!("/api/session/{sid}/input/{id}"), Some(json!({"mode": "steer"})), reload),
+        "interrupt" => net::send(&s.handle, "PATCH", format!("/api/session/{sid}/input/{id}"), Some(json!({"mode": "interrupt"})), reload),
         "next" => net::send(&s.handle, "POST", format!("/api/session/{sid}/input/next"), Some(json!({})), reload),
         _ => {}
     }
@@ -2252,6 +2253,11 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
             .on_press(move |s: &mut State| input_action(s, &id, action))
     };
     // The dock reserves space, but a long queue must not consume the conversation viewport.
+    let word = |label: &'static str, id: &str, action: &'static str| {
+        let id = id.to_owned();
+        el().key(label).h(target).px(if phone { 10.0 } else { 6.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label(label)
+            .child(text(label).font(label_style).color(t.secondary)).on_press(move |s: &mut State| input_action(s, &id, action))
+    };
     let mut rows = col().w_full();
     for i in items {
         let queue = i.mode == "queue";
@@ -2274,8 +2280,9 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
         if queue {
             r = r.child(act(&ic::ARROW_UP, "Move up", &i.id, "up"))
                 .child(act(&ic::ARROW_DOWN, "Move down", &i.id, "down"))
-                .child(el().key("Promote to steer").h(target).px(if phone { 10.0 } else { 6.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label("Promote to steer")
-                    .child(text("Promote to steer").font(label_style).color(t.secondary)).on_press({ let id = i.id.clone(); move |s: &mut State| input_action(s, &id, "steer") }));
+                .child(word("Steer", &i.id, "steer"));
+        } else {
+            r = r.child(word("Interrupt", &i.id, "interrupt"));
         }
         r = r.child(act(&ic::X, "Remove", &i.id, "remove"));
         rows = rows.child(if selected { r.fill(t.row_selected) } else { r });
