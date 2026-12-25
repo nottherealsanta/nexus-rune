@@ -240,6 +240,7 @@ pub fn flat_diagrams(md: Markdown, dark: bool) -> Markdown {
         rune::col().key(format!("diagram-{}", d.index)).w_full().my(4.0).gap(2.0).child(head).child(card)
     })
     .diagram_frame_key(("flat-diagram", dark))
+    .input_transform(crate::mermaid_fence::transform())
 }
 
 /// Rail collision colours, in assignment order.

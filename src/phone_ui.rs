@@ -830,6 +830,7 @@ fn phone_markdown(s: &State, body: &str, live: bool, dark: bool, k: &Kit, t: &To
     let tt = *t;
     let pictures = pictures.clone();
     Markdown::new(body.to_owned())
+        .input_transform(crate::mermaid_fence::transform())
         .style(prose(dark).clone())
         .selectable(true)
         .scroll_wide(true)
