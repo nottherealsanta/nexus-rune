@@ -12,9 +12,12 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen(inline_js = r#"
 let installed = false;
 
-export function install(callback, activity) {
+export function install(callback, activity, updateReady) {
   if (installed) return;
   installed = true;
+  // The PWA's start-up script downloads a new build beside the running one and says when it is complete.
+  window.addEventListener('nexus-update', () => updateReady());
+  if (window.__nexusUpdate) updateReady();
   let gap = 0;
   if (new URLSearchParams(location.search).has('perf')) showPerf();
 
@@ -176,10 +179,17 @@ function showPerf() {
     });
   })(window.requestAnimationFrame.bind(window));
 }
+
+export function reloadForUpdate() { if (window.__nexusReload) window.__nexusReload(); else location.reload(); }
+export function updateNow() { window.__nexusUpdateNow?.(); }
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = install)]
-    fn js_install(callback: &js_sys::Function, activity: &js_sys::Function);
+    fn js_install(callback: &js_sys::Function, activity: &js_sys::Function, update: &js_sys::Function);
+    #[wasm_bindgen(js_name = reloadForUpdate)]
+    pub fn reload_for_update();
+    #[wasm_bindgen(js_name = updateNow)]
+    pub fn update_now();
 }
 
 pub fn install(handle: AppHandle<crate::app::State>) {
@@ -190,6 +200,10 @@ pub fn install(handle: AppHandle<crate::app::State>) {
             false
         });
     });
+    let update_handle = handle.clone();
+    let update = Closure::<dyn FnMut()>::new(move || {
+        update_handle.update_if(|s: &mut crate::app::State, _tx: &mut rune::Tx| !std::mem::replace(&mut s.alerts.update_ready, true));
+    });
     let callback = Closure::<dyn FnMut(f32, bool, bool)>::new(move |inset: f32, standalone: bool, resume: bool| {
         if resume { crate::net::resume(); }
         handle.update_if(move |s: &mut crate::app::State, _tx: &mut rune::Tx| {
@@ -199,7 +213,8 @@ pub fn install(handle: AppHandle<crate::app::State>) {
             true
         });
     });
-    js_install(callback.as_ref().unchecked_ref(), activity.as_ref().unchecked_ref());
+    js_install(callback.as_ref().unchecked_ref(), activity.as_ref().unchecked_ref(), update.as_ref().unchecked_ref());
+    update.forget();
     callback.forget();
     activity.forget();
 }

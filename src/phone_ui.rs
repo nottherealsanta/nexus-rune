@@ -109,6 +109,7 @@ struct Shell<'a> { k: &'a Kit, t: &'a Tokens, dark: bool, top: f32, bottom: f32,
 /// One whole page: its body, the tab bar on the sections' pages and the bottom inset.
 fn page_layer(s: &State, route: &Route, keyboard: f32, shell: &Shell) -> El {
     let &Shell { k, t, dark, top, bottom, w, h } = shell;
+    let mut update = crate::alerts::phone_update_line(s, t);
     let (page, body) = match route {
         Route::Root(page @ Page::Manager) => (*page, manager_page(s, t, dark, top, (w, h))),
         Route::Root(page @ Page::Settings) => (*page, settings_page(s, t, top, None)),
@@ -119,13 +120,19 @@ fn page_layer(s: &State, route: &Route, keyboard: f32, shell: &Shell) -> El {
             // A subagent's parent is not loaded any more: it is drawn from the copy taken when the child opened.
             let selected = s.model.selected() == id.as_deref();
             let view = if selected { s.model.view.as_ref() } else { s.phone.parent_view.as_ref().filter(|v| Some(v.session_id.as_str()) == id.as_deref()) };
-            let home = if keyboard > 0.0 { 0.0 } else { bottom };
+            let mut home = if keyboard > 0.0 { 0.0 } else { bottom };
+            // The update line sits under the composer, so it takes the home inset in its place.
+            if home > 0.0 && let Some(line) = update.take() {
+                update = Some(col().key("update-line").w_full().pb(home).child(line));
+                home = 0.0;
+            }
             (Page::Conversation, conversation_page(s, k, t, dark, top, home, (w, h), view, selected))
         }
     };
     // A conversation's composer surface reaches the screen's edge, so it takes the home inset itself.
     let inset = if keyboard > 0.0 { keyboard } else if matches!(route, Route::Conversation(_)) { 0.0 } else { phone::shell_bottom_inset(page, keyboard, bottom) };
     let mut layer = col().w_full().h_full().fill(style::page(t, dark)).pb(inset).child(body.grow(1.0).min_h(0.0).w_full());
+    if let Some(line) = update { layer = layer.child(line); }
     if phone::tab_bar_visible(page) && keyboard <= 0.0 { layer = layer.child(tab_bar(s, t, bottom, page)); }
     layer
 }
