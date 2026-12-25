@@ -291,3 +291,34 @@ fn a_conversation_keeps_its_place_across_files() {
     frames(&mut rt, 10);
     assert!((line(&rt) - was).abs() < 1.0, "{} {was}", line(&rt));
 }
+
+#[test]
+fn a_press_shows_on_touch_down_and_lets_go_when_the_finger_scrolls() {
+    let mut rt = runtime(false, Page::Sessions);
+    let fill = |rt: &Rt| {
+        let i = rt.elements().iter().position(|e| e.key.as_deref() == Some("open")).expect("row");
+        format!("{:?}", rt.core().effective_surface_fill(i))
+    };
+    let r = rect(&rt, "open").unwrap();
+    let at = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let resting = fill(&rt);
+    touch(&mut rt, TouchPhase::Started, at);
+    // Inside a scroll viewport Rune waits 120 ms before showing it, as UIKit does, so a swipe never flashes.
+    frames(&mut rt, 14);
+    assert_ne!(fill(&rt), resting, "no pressed state");
+    for i in 1..=6 { touch(&mut rt, TouchPhase::Moved, (at.0, at.1 - 12.0 * i as f32)); rt.frame(DT); }
+    assert_eq!(fill(&rt), resting, "still pressed while scrolling");
+    touch(&mut rt, TouchPhase::Ended, (at.0, at.1 - 72.0));
+    rt.frame(DT);
+    // A touch that lands on a list still gliding stops it and presses nothing.
+    scroll(&mut rt, "list", 0.0);
+    touch(&mut rt, TouchPhase::Started, (200.0, 600.0));
+    for i in 1..=5 { rt.frame(DT); touch(&mut rt, TouchPhase::Moved, (200.0, 600.0 - 40.0 * i as f32)); }
+    touch(&mut rt, TouchPhase::Ended, (200.0, 400.0));
+    frames(&mut rt, 2);
+    let resting = fill(&rt);
+    touch(&mut rt, TouchPhase::Started, at);
+    rt.frame(DT);
+    assert_eq!(fill(&rt), resting, "a catch of a gliding list flashed");
+    assert_eq!(rt.state.phone.page, Page::Sessions);
+}

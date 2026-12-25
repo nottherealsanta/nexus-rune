@@ -27,6 +27,16 @@ PWA assets are added with `node scripts/pwa-assets.mjs dist-pwa`. The latter fin
 `../interface/brand` (Prime layout) or `../nexus-interface/brand` (sibling checkout); set `NEXUS_BRAND_DIR` to
 override and `NEXUS_NSH_THEME` to read the PWA colours from a generated `nexus-nsh/gen/theme.json`.
 
+## Phone motion
+
+A deeper page (a conversation, a subagent, Files, a file, a Settings section) slides in over the one it came from,
+and Back reverses it. A drag from the left edge moves the page with the finger and completes past 40% of the width
+or with a rightward flick. Reduced motion crossfades instead; the drag still follows. Tab switches, notifications
+and links do not animate. Lists return to where they were scrolled, the active tab or the title bar scrolls to the
+top, and the root titles collapse with the scroll. The motion lives in `src/phone.rs` and draws with live values,
+so a moving page does not rebuild the view. The web app pushes no history entries, leaving the browser nothing to
+swipe back to.
+
 ## Sending
 
 A sent, steered or queued message appears at the end of its session's timeline immediately, dimmed and marked

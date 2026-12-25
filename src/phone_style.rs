@@ -33,8 +33,12 @@ pub fn lift(e: El, t: &Tokens, dark: bool) -> El {
 
 pub fn card(t: &Tokens, dark: bool) -> El { lift(col().w_full().radius(CARD), t, dark) }
 
-/// A button's press feedback: a darker fill and a slight shrink that moves no neighbour.
-pub fn press(e: El, t: &Tokens, fill: Color) -> El { e.press_fill(pressed(t, fill)).press_scale(0.98) }
+/// Every tappable phone element's pressed state, over the `fill` it rests on. Rune shows it on touch-down and
+/// drops it when the finger turns into a scroll.
+pub fn touch(e: El, t: &Tokens, fill: Color) -> El { e.press_fill(pressed(t, fill)) }
+
+/// A button's press feedback: the pressed state and a slight shrink that moves no neighbour.
+pub fn press(e: El, t: &Tokens, fill: Color) -> El { touch(e, t, fill).press_scale(0.98) }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind { Filled, Outlined, Quiet }

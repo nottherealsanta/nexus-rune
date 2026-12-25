@@ -1028,7 +1028,7 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
         Row::Older { loading, .. } => row().w_full().pb(8.0).justify_center()
             // Loading keeps the button's height, so the request starting moves nothing.
             .child(if *loading { el().h(TARGET).center().child(text("Loading older messages…").font(s_note()).color(t.muted)) } else {
-                el().key("load-older").h(TARGET).px(16.0).center().radius(8.0).border(1.0, t.border).role("button").label("Load older messages")
+                style::touch(el().key("load-older"), t, style::page(t, dark)).h(TARGET).px(16.0).center().radius(8.0).border(1.0, t.border).role("button").label("Load older messages")
                     .child(text("Load older messages").font(s_secondary()).color(t.secondary))
                     .on_press(|s: &mut State| app::load_older(s))
             }),
@@ -1099,7 +1099,7 @@ fn failure_line(s: &State, t: &Tokens) -> Option<El> {
     let toast = s.alerts.toasts.iter().filter(failed).max_by(|a, b| a.born.total_cmp(&b.born))?;
     let level = if toast.level == Level::Error { Level::Error } else { Level::Warning };
     let id = toast.id;
-    Some(row().key("failure").w_full().min_h(TARGET).px(14.0).py(8.0).gap(8.0).center_y().radius(CARD).fill(style::inset(t, dark_of(t)))
+    Some(style::touch(row(), t, style::inset(t, dark_of(t))).key("failure").w_full().min_h(TARGET).px(14.0).py(8.0).gap(8.0).center_y().radius(CARD).fill(style::inset(t, dark_of(t)))
         .role("status").label(toast.text.clone()).preserve_focus_on_press(true)
         .child(text(level.glyph()).font(s_secondary()).color(level.color(t)))
         .child(text(toast.text.clone()).font(s_secondary()).color(t.text).wrap().max_lines(2).grow(1.0).shrink().min_w(0.0))
