@@ -566,7 +566,9 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
                     tx.instant();
                 })
         };
-        left = left.w(s.left_w + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).child(
+        // Lines the right group up with the sidebar's edge, and gives that space back on a narrow window.
+        // The rail toggle and the three tabs: the narrowest this group may get.
+        left = left.w(s.left_w + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).min_w(RAIL_W + 106.0).shrink().child(
             row().gap(2.0).padding(2.0).radius(3.0).fill(t.raised)
                 .child(tab(LeftTab::Sessions, "sidebar.sessions", &ic::SESSIONS, "Sessions"))
                 .child(tab(LeftTab::Files, "sidebar.files", &ic::FILES, "Files"))
@@ -574,23 +576,24 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
         );
     }
     let waiting = s.model.selected().is_some_and(|id| s.model.attention(id));
-    let mut right = row().center_y().gap(4.0).px(8.0);
+    // On a narrow window the waiting notices are clipped; the Manager control and toggle keep their size.
+    let mut right = row().center_y().gap(4.0).px(8.0).min_w(0.0).shrink();
     if waiting {
-        right = right.child(row().key("waiting").gap(4.0).center_y().pr(4.0)
+        right = right.child(row().key("waiting").gap(4.0).center_y().pr(4.0).min_w(0.0).shrink()
             .child(text("◆").font(BASE).color(t.accent))
-            .child(text("waiting for you").font(BASE).color(t.accent)));
+            .child(text("waiting for you").font(BASE).color(t.accent).truncate()));
     }
     let elsewhere = waiting_elsewhere(&s.model);
     if let Some(first) = elsewhere.first().cloned() {
         let n = elsewhere.len();
         let label = format!("{n} other session{} waiting for input", if n == 1 { "" } else { "s" });
         let count = if n == 1 { "1 other".to_owned() } else { format!("{n} others") };
-        right = right.child(row().key("waiting-elsewhere").h(28.0).px(8.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover)
+        right = right.child(row().key("waiting-elsewhere").h(28.0).px(8.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover).min_w(0.0).shrink()
             .role("button").label(label.clone()).help(format!("{label}. Opens the waiting session."))
             // Quieter than the selected session's `◆ waiting for you`: the diamond carries the accent,
             // the words are secondary.
             .child(text("◆").font(BASE).color(t.accent))
-            .child(text(format!("{count} waiting")).font(BASE).color(t.secondary))
+            .child(text(format!("{count} waiting")).font(BASE).color(t.secondary).truncate())
             .on_press(move |s: &mut State| { s.notifications_open = false; app::open_session(s, first.clone()); }));
     }
     if let Some((word, detail)) = s.connection_status() {
@@ -612,41 +615,16 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
     // One Manager control (navigation.header manager_button): left click starts/ends the call with voice,
     // right click opens its small menu, which also carries the wake-word toggle.
     let manager_on = s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false);
-    let wake_on = crate::manager_ui::wake_on(s);
-    let mut centre: Option<El> = None;
     if manager_on || crate::wake::AVAILABLE {
-        let active = crate::manager::call_active(s);
-        let label = if active { "End Manager call".to_owned() } else { "Manager".to_owned() };
-        // Narrow windows shrink the dot grid symmetrically so it never collides with the header groups.
-        let left_extent = if s.left_open { s.left_w + RAIL_W + 8.0 } else { RAIL_W + 8.0 };
-        let avail = (window_w - 2.0 * left_extent.max(96.0)).max(0.0);
-        let cols = crate::manager_ui::fit_cols(avail);
-        let dots_w = crate::manager_ui::cols_width(cols) + 8.0;
-        let b = el().key("manager").absolute(((window_w - dots_w) / 2.0).max(0.0), 0.0).w(dots_w).h(TOP_H).center()
-            .role("button").label(label.clone()).help(label)
-            .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
-                if s.manager_ui.indicator_hover != inside {
-                    s.manager_ui.indicator_hover = inside;
-                    crate::manager::ensure_wave_tick(s);
-                    tx.instant();
-                }
-            })
-            .on_secondary_press(|s: &mut State, p: rune::PointerPress, _: &mut Tx| {
-                crate::manager::open_menu(s, Some((p.x, p.y)));
-            })
-            .on_press(|s: &mut State| crate::manager::header_press(s))
-            .child(crate::manager_ui::header_dot_field_cols(s, t, dark, wake_on, cols));
-        centre = Some(b);
+        right = right.child(crate::manager_ui::header_control(s, t, dark, window_w, "manager"));
     }
     right = right.child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, s.right_open, t).key("right")
         .on_press(|s: &mut State| app::set_details_open(s, !s.right_open)));
-    let mut bar = row().w_full().h(TOP_H).center_y().fill(t.sidebar).window_drag()
+    row().w_full().h(TOP_H).center_y().fill(t.sidebar).window_drag()
         .pl(if inset > 0.0 { inset + 8.0 } else { 0.0 })
         .child(left.key("left"))
         .child(el().grow(1.0).key("gap"))
-        .child(right.key("actions"));
-    if let Some(b) = centre { bar = bar.child(b); }
-    bar
+        .child(right.key("actions"))
 }
 
 // ------------------------------------------------------------------------------------- project rail
@@ -924,9 +902,8 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             list = list.child(row().key("archived-only").w_full().pt(10.0).px(14.0).pb(4.0).center_y().justify_end()
                 .child(archive_toggle("show-archived".into())));
         }
-        if empty {
-            let msg = if general { "No Manager sessions yet" } else if s.show_archived { "No archived sessions" } else { "No sessions yet" };
-            list = list.child(text(msg).font(BASE).color(t.muted).key("empty").padding(16.0));
+        if empty && s.show_archived {
+            list = list.child(text("No archived sessions").font(BASE).color(t.muted).key("empty").padding(16.0));
         }
         col().w_full().grow(1.0).min_h(0.0)
             .child(head)
@@ -2441,12 +2418,9 @@ pub(crate) fn keyed(el: El, phone: bool) -> El {
     if phone { el } else { el.focusable(true).press_on_return().preserve_focus_on_press(true) }
 }
 
-fn elide_middle(s: &str, max: usize) -> String {
-    let n = s.chars().count();
-    if n <= max { return s.to_owned(); }
-    let head: String = s.chars().take((max - 1) / 2).collect();
-    let tail: String = s.chars().skip(n - max / 2).collect();
-    format!("{head}…{tail}")
+fn elide_end(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { return s.to_owned(); }
+    format!("{}…", s.chars().take(max - 1).collect::<String>())
 }
 
 const COMPOSER_WIDTH: &str = "composer-width";
@@ -2454,7 +2428,7 @@ const COMPOSER_WIDTH: &str = "composer-width";
 // Advance estimates, a little over the real faces, for deciding what the composer's rows have room for.
 pub(crate) fn mono_width(s: &str) -> f32 { s.chars().count() as f32 * 7.45 }
 
-fn base_width(s: &str) -> f32 {
+pub(crate) fn base_width(s: &str) -> f32 {
     s.chars().map(|c| match c {
         'i' | 'l' | 'j' => 3.6,
         '.' | ',' | ':' | ';' | '!' | '\'' | '|' => 4.0,
@@ -2484,16 +2458,16 @@ fn shorten(text: &str, min: usize, fits: impl Fn(&str) -> bool) -> Option<String
 
 /// What the location line has to show, with the widths of its fixed parts.
 /// The checkout the composer's location line shows: a directory of the selected project.
-struct LineCheckout {
+pub(crate) struct LineCheckout {
     /// Its worktree as Source Control names one, `None` for the project's own.
-    worktree: Option<String>,
+    pub(crate) worktree: Option<String>,
     /// The branch Core's worktree listing gives it, `None` outside a listed checkout.
-    branch: Option<String>,
+    pub(crate) branch: Option<String>,
     /// Source Control describes this checkout, so its status, counts and actions apply to the line.
-    shown: bool,
+    pub(crate) shown: bool,
 }
 
-fn line_checkout(s: &State, id: Option<&str>) -> Option<LineCheckout> {
+pub(crate) fn line_checkout(s: &State, id: Option<&str>) -> Option<LineCheckout> {
     let project = s.project.as_ref().and_then(|p| s.model.projects.get(p))?;
     let session = id.and_then(|id| s.model.sessions.get(id));
     if session.is_some_and(|x| x.kind == "manager" || x.project_id != project.id) { return None; }
@@ -2523,13 +2497,19 @@ fn line_checkout(s: &State, id: Option<&str>) -> Option<LineCheckout> {
 
 /// The location line's branch button: the branch picker for the checkout that line shows. Source Control
 /// is pointed at it first when it describes another one, and the picker opens once that has loaded.
-pub(crate) fn switch_line_branch(s: &mut State, tx: &mut Tx) {
+pub(crate) fn switch_line_branch(s: &mut State, tx: &mut Tx) { press_line(s, tx, "switch") }
+
+/// A press on the location line's `switch`, `sync` or `push`, on the checkout that line shows.
+pub(crate) fn press_line(s: &mut State, tx: &mut Tx, action: &'static str) {
     let Some(line) = line_checkout(s, s.model.selected()) else { return };
-    if line.shown { crate::commands::run(s, "git.switch", tx); return; }
+    if line.shown {
+        if action == "switch" { crate::commands::run(s, "git.switch", tx); } else { crate::git_actions::confirm_action(s, action, None); }
+        return;
+    }
     if s.scm.project != s.project { crate::scm::load(s); }
     crate::scm::select_worktree(s, line.worktree);
     s.scm.branches.clear();
-    s.scm.open_picker = true;
+    s.scm.line_press = Some(action);
 }
 
 struct FooterItems {
@@ -2606,12 +2586,16 @@ fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
     fit.timer = items.timer[1].clone();
     if fits(&mut fit) { return fit; }
     for k in (9..items.name.chars().count()).rev() {
-        fit.name = elide_middle(&items.name, k);
+        fit.name = elide_end(&items.name, k);
         if fits(&mut fit) { return fit; }
     }
-    // Narrower than the order above provides for.
+    // Narrower than the order above provides for: without the chips the folder gets what the timer and
+    // meter leave.
     fit.chips = Chips::Hidden;
-    fits(&mut fit);
+    for k in (9..=items.name.chars().count()).rev() {
+        fit.name = elide_end(&items.name, k);
+        if fits(&mut fit) { return fit; }
+    }
     fit
 }
 
@@ -3703,11 +3687,13 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     // Status, counts and actions are Source Control's, and only for the checkout this line names.
     let checkout = (!manager).then(|| line_checkout(s, id)).flatten();
     let git = checkout.as_ref().filter(|c| c.shown).and_then(|_| s.scm.status.as_ref());
-    let ok = git.and_then(|r| r.as_ref().ok());
-    let branch = match git {
-        Some(Ok(st)) => Some(crate::scm::branch_label(st)),
-        Some(Err(_)) => None,
-        None => checkout.and_then(|c| c.branch),
+    let other = checkout.as_ref().filter(|c| !c.shown).and_then(|c| s.line_git.status_for(s.project.as_deref()?, &c.worktree));
+    let ok = git.and_then(|r| r.as_ref().ok()).or_else(|| other.map(|o| &o.status));
+    let has_push = other.map_or_else(|| s.scm.push_upstream.is_some(), |o| o.push_upstream);
+    let branch = match (ok, git) {
+        (Some(st), _) => Some(crate::scm::branch_label(st)),
+        (None, Some(Err(_))) => None,
+        _ => checkout.and_then(|c| c.branch),
     };
     let line_gap = if tight { 4.0 } else { 8.0 };
     let resume = !s.is_phone() && offers_continue(s, id);
@@ -3729,12 +3715,12 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     use crate::resources_ui::{Chips, chips_width};
     let items = FooterItems {
         head,
-        name: elide_middle(&name, 24),
+        name: elide_end(&name, 24),
         branch,
         detached: ok.is_some_and(|st| st.head.detached),
-        upstream_label: ok.filter(|st| st.upstream.is_none() && s.scm.push_upstream.is_none()).map_or(0.0, |_| 16.0 + meta_width("No upstream")),
+        upstream_label: ok.filter(|st| st.upstream.is_none() && !has_push).map_or(0.0, |_| 16.0 + meta_width("No upstream")),
         sync: ok.map_or(0.0, |st| if st.upstream.is_some() { 16.0 + meta_width(&format!("↓{} ↑{}", st.behind.unwrap_or(0), st.ahead.unwrap_or(0))) }
-            else if s.scm.push_upstream.is_some() { 16.0 + meta_width("Publish") } else { 0.0 }),
+            else if has_push { 16.0 + meta_width("Publish") } else { 0.0 }),
         worktree: linked,
         chips: [chips_width(s, Chips::Full, tight), chips_width(s, Chips::Short, tight)],
         timer,
@@ -3757,12 +3743,12 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     if linked {
         place_row = place_row.child(keyed(el().key("place-worktree").size(22.0, 22.0).center().radius(3.0), s.is_phone()).focus_ring(2.0, -2.0, t.accent)
             .hover_fill(t.hover).role("button").label("Worktree details").help("Worktree details")
-            .child(icon(&ic::BRANCH, 13.0).color(t.secondary))
+            .child(icon(&ic::WORKTREE, 15.0).color(t.secondary))
             .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.worktree_info", tx)));
     }
     place_row = place_row.child(path);
-    if git.is_some_and(|r| r.is_ok()) {
-        let fit = crate::scm::BranchFit { branch: fit.branch, upstream_label: fit.upstream_label, sync: fit.sync };
+    if ok.is_some() {
+        let fit = crate::scm::BranchFit { other, branch: fit.branch, upstream_label: fit.upstream_label, sync: fit.sync };
         place_row = place_row.child(crate::scm::branch_sync_controls(s, overlay.as_ref().map(|(k, _)| *k), t, Some(&fit)));
     } else if let Some(shown) = fit.branch {
         place_row = place_row.child(row().shrink().min_w(0.0).child(crate::scm::line_branch_button(s, t, shown, items.branch.as_deref().unwrap_or_default(), false)));
@@ -4669,6 +4655,16 @@ mod tests {
             assert!(pair[0].1[0] + pair[0].1[2] <= pair[1].1[0] + 0.5, "{case}: {pair:?}");
         }
         for (_, r) in &boxes { assert!(r[0] >= -0.5 && r[0] + r[2] <= width + 0.5, "{case}: {boxes:?}"); }
+    }
+
+    #[test]
+    fn a_shortened_folder_keeps_its_start_and_takes_the_room_the_timer_leaves() {
+        let items = FooterItems { head: "/a/".into(), name: "repo-feature".into(), branch: None, detached: false,
+            upstream_label: 0.0, sync: 0.0, worktree: true, chips: [100.0, 40.0], timer: ["5.3s".into(), "5.3s".into()], meter: 52.0 };
+        let fixed = 28.0 + mono_width("5.3s") + 52.0;
+        for (room, want) in [(fixed + mono_width("repo-feature"), "repo-feature"), (fixed + mono_width("repo-feat…"), "repo-feat…"), (100.0, "repo-fea…")] {
+            assert_eq!(fit_footer(room, &items).name, want, "{room}");
+        }
     }
 
     #[test]

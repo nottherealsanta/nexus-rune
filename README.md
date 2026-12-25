@@ -192,6 +192,11 @@ like the shortcut. The browser and iOS build have no wake rows.
 
 ## Manager voice
 
+The desktop header's Manager control is a dot matrix directly before the right-sidebar toggle, 48 columns wide
+narrowing to 24 with the window. It is labelled **Start Manager call** or **End Manager call**. Under the pointer
+or keyboard focus it twinkles blue when there is no call, and turns the live animation red during one. A left
+press starts or ends the call, and the new look waits until the pointer or focus leaves and returns; a right click opens its menu. Reduced motion shows the same looks held still.
+
 The Manager voice follows Core's `manager.mode`: `duplex` (default, AmphionLive at `manager.duplex_url`,
 default `ws://127.0.0.1:8765/voice`), `live` (GPT-Live) or `cascade` (local Cascade). All three use the same 24 kHz PCM16 `/api/manager/live/{start,stop,audio}` route
 and controls; only `live` asks for the separate GPT-Live consent. Typed messages work without voice, and the
@@ -318,8 +323,8 @@ reporting `markers_left`). During rebase, cherry-pick, revert or bisect a banner
 finish or abort it in a terminal; the mutations Core refuses are disabled.
 
 The composer's location line reads `[worktree icon] path  branch  ↓N ↑M` (the icon only in a linked worktree) and
-shows the session's own checkout: counts appear once Source Control describes it, and pressing the branch switches
-Source Control there first. The pane footer and that line both carry the branch and sync controls: the branch name (or short
+shows the session's own checkout and its counts, reading that checkout's status itself when Source Control shows
+another one; pressing the branch, counts or Publish switches Source Control there first. The pane footer and that line both carry the branch and sync controls: the branch name (or short
 sha when detached) opens the branch picker with Switch, Create branch…, Create from…, Checkout remote branch and the
 worktrees; the sync button shows `↓N ↑M` and runs `sync`, or **Publish** for a single-remote push proposal. A spinner
 shows while the action runs; a failure shows a short error and **Show output**. The Stash menu offers Stash, Stash

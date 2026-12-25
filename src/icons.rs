@@ -21,6 +21,7 @@ icons! {
     ASK = "ask",
     BELL = "bell",
     BRANCH = "branch",
+    WORKTREE = "worktree",
     CHEVRON_DOWN = "chevron-down",
     CHEVRON_LEFT = "chevron-left",
     CHEVRON_RIGHT = "chevron-right",

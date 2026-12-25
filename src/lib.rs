@@ -1,6 +1,10 @@
 //! Nexus on Rune: an experimental client (plans/64-rune-client.md). One Rust UI, built for the browser
 //! (`nexus rune web`, wasm) and as a native macOS window (`nexus rune macos`).
 
+// `clippy.toml` lists the std clock and thread calls that panic in the browser.
+#![cfg_attr(target_arch = "wasm32", deny(clippy::disallowed_methods))]
+#![cfg_attr(not(target_arch = "wasm32"), allow(clippy::disallowed_methods))]
+
 pub mod accounts;
 pub mod activity;
 pub mod ask;
@@ -60,6 +64,7 @@ pub mod lsp_settings;
 pub mod local_file;
 pub mod new_draft;
 pub mod learn;
+mod line_git;
 pub mod manager;
 pub mod manager_live;
 pub mod manager_ui;
