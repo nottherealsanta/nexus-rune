@@ -13,7 +13,7 @@ use crate::model::{Approval, Question, View};
 use crate::phone::{self, Page, Route, Tone};
 use crate::rows::{self, ChildState, Row};
 use crate::theme::{Tokens, agent_color, composer_kit, kit, prose, tokens};
-use crate::ui::{BASE, MONO};
+use crate::ui::MONO;
 use crate::phone_parts::{self as parts, Grid, glyph};
 use crate::phone_style::{self as style, BUTTON_RADIUS, CARD, DOCK, GUTTER, INSET, Kind, LEAD, TARGET, scaled};
 
@@ -60,7 +60,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     let t = tokens(dark);
     let [top, right, bottom, left] = snapshot_insets().unwrap_or_else(|| cx.safe_area());
     let keyboard = phone_keyboard(s, cx);
-    let (w, _) = cx.window_size();
+    let (w, h) = cx.window_size();
     if s.phone.connect.open {
         let connect = crate::phone_connect::view(s, t, top, bottom + keyboard);
         let base = col().key("phone").w_full().h_full().fill(style::page(t, dark)).pl(left).pr(right).child(connect);
@@ -70,7 +70,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     m.width.set(w - left - right);
     m.left.set(left);
     let back = phone::back_route(s);
-    let shell = Shell { k, t, dark, top, bottom, w };
+    let shell = Shell { k, t, dark, top, bottom, w, h };
     let mut top_layer = el().key("phone-top").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .live_offset(m.x.smooth(phone::PUSH).rest_within(0.5)).live_opacity(m.fade.smooth(phone::PUSH).rest_within(0.01))
         .drawn_rect_into(&m.rect)
@@ -108,11 +108,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     rune_kit::root(base, layer)
 }
 
-struct Shell<'a> { k: &'a Kit, t: &'a Tokens, dark: bool, top: f32, bottom: f32, w: f32 }
+struct Shell<'a> { k: &'a Kit, t: &'a Tokens, dark: bool, top: f32, bottom: f32, w: f32, h: f32 }
 
 /// One whole page: its body, the tab bar on the sections' pages and the bottom inset.
 fn page_layer(s: &State, route: &Route, keyboard: f32, shell: &Shell) -> El {
-    let &Shell { k, t, dark, top, bottom, w } = shell;
+    let &Shell { k, t, dark, top, bottom, w, h } = shell;
     let (page, body) = match route {
         Route::Root(page @ Page::Manager) => (*page, manager_page(s, t, dark, top, w)),
         Route::Root(page @ Page::Settings) => (*page, settings_page(s, t, top, None)),
@@ -124,7 +124,7 @@ fn page_layer(s: &State, route: &Route, keyboard: f32, shell: &Shell) -> El {
             let selected = s.model.selected() == id.as_deref();
             let view = if selected { s.model.view.as_ref() } else { s.phone.parent_view.as_ref().filter(|v| Some(v.session_id.as_str()) == id.as_deref()) };
             let home = if keyboard > 0.0 { 0.0 } else { bottom };
-            (Page::Conversation, conversation_page(s, k, t, dark, top, home, w, view, selected))
+            (Page::Conversation, conversation_page(s, k, t, dark, top, home, (w, h), view, selected))
         }
     };
     // A conversation's composer surface reaches the screen's edge, so it takes the home inset itself.
@@ -720,11 +720,11 @@ fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {
 // ---------------------------------------------------------------------------------------- conversation
 
 #[allow(clippy::too_many_arguments)]
-fn conversation_page(s: &State, k: &Kit, t: &Tokens, dark: bool, top: f32, home: f32, w: f32, view: Option<&View>, selected: bool) -> El {
+fn conversation_page(s: &State, k: &Kit, t: &Tokens, dark: bool, top: f32, home: f32, (w, h): (f32, f32), view: Option<&View>, selected: bool) -> El {
     let page = col().key("conversation").w_full().h_full()
         .child(conversation_header(s, t, top, view))
         .child(timeline(s, k, t, dark, w, view));
-    if selected { page.child(dock(s, k, t, dark, home, w)) } else { page }
+    if selected { page.child(dock(s, k, t, dark, home, w, h)) } else { page }
 }
 
 /// Who is doing what under a conversation's title: the project, the state and, while it runs, how long.
@@ -772,7 +772,7 @@ fn title_of(s: &State, view: Option<&View>) -> String {
 /// A running conversation leads with its title in the page, above the messages.
 fn titled_in_page(s: &State, view: Option<&View>) -> bool {
     // Waiting messages take the room the title would have, so it stays in the bar.
-    view.is_some_and(|v| v.loaded && s.model.busy(&v.session_id)
+    view.is_some_and(|v| v.loaded && s.model.busy(&v.session_id) && !s.model.attention(&v.session_id)
         && s.inputs.by_session.get(&v.session_id).is_none_or(|(items, _)| items.is_empty()))
 }
 
@@ -1134,7 +1134,7 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
 
 // ------------------------------------------------------------------------------------------------ dock
 
-fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, home: f32, w: f32) -> El {
+fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, home: f32, w: f32, h: f32) -> El {
     let m = &s.model;
     let id = m.selected().map(str::to_owned);
     let reduced = reduced(s);
@@ -1154,10 +1154,10 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, home: f32, w: f32) -> El {
             .on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| phone::open(s, oid.clone()))), reduced));
     }
     if let Some(id) = &id {
-        for a in m.approvals.values().filter(|a| &a.session_id == id) { c = c.child(col().w_full().px(8.0).pb(8.0).child(style::rise(approval_card(a, k, t, w, dark), reduced))); }
-        for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { c = c.child(col().w_full().px(8.0).pb(8.0).child(question_card(s, q, id, k, t))); }
+        for a in m.approvals.values().filter(|a| &a.session_id == id) { c = c.child(style::rise(approval_card(a, t, w, h), reduced)); }
+        for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { c = c.child(style::rise(question_card(s, q, id, k, t), reduced)); }
     }
-    if s.phone.send_choice { c = c.child(col().w_full().px(8.0).pb(8.0).child(send_choice(t, dark))); }
+    if s.phone.send_choice { c = c.child(send_choice(t)); }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p); }
     if let Some(line) = failure_line(s, t) { c = c.child(line); }
     if id.as_deref().is_some_and(|id| m.is_archived_manager(id)) {
@@ -1170,7 +1170,9 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, home: f32, w: f32) -> El {
     let mut anchor = col().key("composer-anchor").w_full().h(0.0);
     if let Some(p) = crate::pickers::picker_view(s, k, t) { anchor = anchor.child(crate::ui::completion_overlay(p, "picker", 8.0, reduced)); }
     if let Some(p) = crate::compose::slash_view(s, t).map(|p| style::lift(p.radius(CARD), t, dark)) { anchor = anchor.child(crate::ui::completion_overlay(p, "slash", 8.0, reduced)); }
-    let card = composer(s, id.as_deref(), t, dark, w, home, strip).key("composer-card").paint_order(1);
+    // Under a request the composer is quiet: the draft and its one button on the page.
+    let quiet = id.as_deref().is_some_and(|id| m.approvals.values().any(|a| a.session_id == id) || m.questions.values().any(|q| m.in_tree(&q.session_id, id)));
+    let card = composer(s, id.as_deref(), t, dark, w, home, quiet, strip).key("composer-card").paint_order(1);
     // The anchor sits directly on the composer's top edge (no gap between the two).
     c.child(col().w_full().child(anchor).child(card))
 }
@@ -1195,30 +1197,33 @@ fn failure_line(s: &State, t: &Tokens) -> Option<El> {
         .on_press(move |s: &mut State| s.alerts.dismiss(id)))
 }
 
-fn pill(key: &str, label: &str, fill: rune::Color, fg: rune::Color, weight: f32) -> El {
-    el().key(key.to_owned()).grow(1.0).min_h(48.0).px(6.0).radius(BUTTON_RADIUS).center().press_scale(0.98).fill(fill).role("button").label(label.to_owned())
-        .child(text(label.to_owned()).font(wt(LABEL, weight)).color(fg).truncate())
+/// A request's sheet: the composer surface's material, its text on the text edge.
+fn sheet(key: String, t: &Tokens) -> El {
+    col().key(key).w_full().pt(16.0).pb(16.0).pl(style::EDGE).pr(style::RIGHT).corners([style::SHEET, style::SHEET, 0.0, 0.0])
+        .fill(t.panel).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
 }
 
-fn approval_card(a: &Approval, _k: &Kit, t: &Tokens, w: f32, dark: bool) -> El {
+fn approval_card(a: &Approval, t: &Tokens, w: f32, h: f32) -> El {
     let title = a.title.clone().unwrap_or_else(|| format!("Allow {}?", a.tool));
     let (a1, a2, a3) = (a.clone(), a.clone(), a.clone());
-    // Allow once and Deny are an equal pair; the wider grant sits below them, quieter, with its scope.
-    let buttons = row().w_full().gap(10.0)
-        .child(style::button(&format!("allow-{}", a.id), "Allow once", Kind::Filled, t, t.canvas).grow(1.0).flex_basis(0.0)
-            .on_press(move |s: &mut State| {
-                crate::phone_device::outcome(crate::phone_device::Outcome::Success);
-                app::reply_approval(s, &a1, "allow", None);
-            }))
-        .child(style::button(&format!("deny-{}", a.id), "Deny", Kind::Outlined, t, t.canvas).grow(1.0).flex_basis(0.0)
+    // Deny and Allow once are an equal pair; the wider grant sits below them, quieter, with its scope.
+    let buttons = row().w_full().gap(8.0)
+        .child(style::button(&format!("deny-{}", a.id), "Deny", Kind::Outlined, t, t.panel).grow(1.0).flex_basis(0.0)
             .on_press(move |s: &mut State| {
                 // The composer's text is "what to do instead": Deny sends it as the note.
                 let note = std::mem::take(&mut s.draft.text);
                 crate::phone_device::outcome(crate::phone_device::Outcome::Warning);
                 if note.trim().is_empty() { app::reply_approval(s, &a3, "deny", None); } else { s.draft.clear(); app::reply_approval_note(s, &a3, &note); }
+            }))
+        .child(style::button(&format!("allow-{}", a.id), "Allow once", Kind::Filled, t, t.panel).grow(1.0).flex_basis(0.0)
+            .on_press(move |s: &mut State| {
+                crate::phone_device::outcome(crate::phone_device::Outcome::Success);
+                app::reply_approval(s, &a1, "allow", None);
             }));
-    let mut card = style::card(t, dark).key(format!("approval-{}", a.id)).gap(10.0).padding(16.0)
-        .child(row().gap(8.0).center_y().child(text("◆").font(BASE).color(t.warning)).child(text(title).font(wt(BODY, 600.0)).color(t.text).truncate()));
+    let head = style::heading();
+    let mut card = sheet(format!("approval-{}", a.id), t)
+        .child(text(title).font(head).color(t.text).truncate())
+        .child(el().absolute(LEAD - 6.0, 16.0 + (head.line_height - 12.0) / 2.0).child(parts::diamond(t, 12.0)));
     // The summary (Core's reason, or the files a patch touches) stays apart from the arguments themselves.
     let files = if a.tool == "patch" { phone::approval_literal(a) } else { String::new() };
     let count = files.lines().count();
@@ -1229,29 +1234,31 @@ fn approval_card(a: &Approval, _k: &Kit, t: &Tokens, w: f32, dark: bool) -> El {
         lines.join("\n")
     });
     if let Some(summary) = phone::approval_reason(a).or(listed) {
-        card = card.child(text(summary).font(s_body()).color(t.text).wrap_anywhere().w_full().key("summary"));
+        card = card.child(text(summary).font(style::meta(400.0)).color(t.secondary).wrap_anywhere().w_full().pt(8.0).key("summary"));
     }
     let arguments = phone::approval_arguments(a);
+    let mut middle = col().w_full().pt(12.0).pb(12.0).gap(6.0);
     if !arguments.is_empty() {
-        const LINES: usize = 6;
-        let mono = sz(MONO, 14.0).lh((14.0 * crate::phone_device::text_scale() * 1.4).round());
-        // Dock and card padding and the inset's own.
-        let cols = ((w - 84.0) / (mono.size * 0.62)).max(8.0) as usize;
-        let (_, hidden) = phone::clip_lines(&arguments, cols, LINES);
-        card = card.child(col().key("arguments").w_full().px(10.0).py(8.0).radius(INSET).fill(style::inset(t, dark))
-            .child(col().key(format!("arguments-{}", a.id)).w_full().max_h(mono.line_height * LINES as f32).scroll(ScrollSpec::default())
+        let mono = style::mono();
+        // The sheet's padding; the well reaches 12 past it and pads 12.
+        let cols = ((w - style::EDGE - style::RIGHT) / (mono.size * 0.62)).max(8.0) as usize;
+        // The whole sheet stays within 70 % of the screen; a longer command scrolls in its well.
+        let lines = (((h * 0.7 - 280.0) / mono.line_height) as usize).clamp(3, 6);
+        let (_, hidden) = phone::clip_lines(&arguments, cols, lines);
+        middle = middle.child(col().key("arguments").ml(-12.0).px(12.0).py(8.0).radius(12.0).fill(t.canvas)
+            .child(col().key(format!("arguments-{}", a.id)).w_full().max_h(mono.line_height * lines as f32).scroll(ScrollSpec::default())
                 .child(text(arguments).font(mono).color(t.text).wrap_anywhere().selectable(true).w_full())));
-        if hidden > 0 { card = card.child(text(format!("{} · scroll to read", more_lines(hidden))).font(s_note()).color(t.secondary).key("clipped")); }
+        if hidden > 0 { middle = middle.child(text(format!("{} · scroll to read", more_lines(hidden))).font(style::meta(400.0)).color(t.secondary).key("clipped")); }
     }
-    card = card.child(buttons);
+    card = card.child(middle).child(buttons);
     if a.grantable {
-        card = card.child(col().w_full().gap(4.0).items_center()
-            .child(style::button(&format!("grant-{}", a.id), "Allow for session", Kind::Quiet, t, t.canvas).w_full()
+        card = card.child(col().w_full().pt(8.0).gap(8.0)
+            .child(style::button(&format!("grant-{}", a.id), "Allow for session", Kind::Quiet, t, t.panel).w_full()
                 .on_press(move |s: &mut State| {
                     crate::phone_device::outcome(crate::phone_device::Outcome::Success);
                     app::reply_approval(s, &a2, "allow", Some("session"));
                 }))
-            .child(text("Matching calls in this session only").font(s_note()).color(t.muted).wrap().key("note")));
+            .child(text("Matching calls in this session only").font(style::meta(400.0)).color(t.muted).wrap().key("note")));
     }
     card
 }
@@ -1261,19 +1268,21 @@ fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> 
     crate::ask_ui::card(s, q, viewed, k, t, &look)
 }
 
-fn send_choice(t: &Tokens, dark: bool) -> El {
-    style::card(t, dark).key("send-choice").gap(8.0).padding(12.0)
-        .child(text("The agent is working. Send this message:").font(s_secondary()).color(t.secondary).wrap())
+fn send_choice(t: &Tokens) -> El {
+    col().key("send-choice").w_full().gap(8.0).pt(16.0).pb(16.0).pl(style::EDGE).pr(style::RIGHT)
+        .corners([style::SHEET, style::SHEET, 0.0, 0.0]).fill(t.panel).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+        .child(text("The agent is working. Send this message:").font(style::meta(400.0)).color(t.secondary).wrap())
         .child(row().w_full().gap(8.0)
-            .child(pill("queue", "Queue", t.panel, t.text, 500.0).on_press(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "queue", tx); }))
-            .child(pill("interrupt", "Interrupt and send", t.text, t.canvas, 500.0).on_press(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "interrupt", tx); })))
-        .child(pill("cancel", "Cancel", t.panel, t.secondary, 500.0).on_press(|s: &mut State| s.phone.send_choice = false))
+            .child(style::button("queue", "Queue", Kind::Outlined, t, t.panel).grow(1.0).on_press(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "queue", tx); }))
+            .child(style::button("interrupt", "Interrupt and send", Kind::Filled, t, t.panel).grow(1.0).on_press(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "interrupt", tx); })))
+        .child(style::button("cancel", "Cancel", Kind::Quiet, t, t.panel).w_full().on_press(|s: &mut State| s.phone.send_choice = false))
 }
 
 /// A rough advance-width estimate, used only to decide whether a full composer label fits.
 fn text_width_guess(text: &str, size: f32) -> f32 { text.chars().count() as f32 * size * 0.56 }
 
-fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32, home: f32, strip: Option<El>) -> El {
+#[allow(clippy::too_many_arguments)]
+fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32, home: f32, quiet: bool, strip: Option<El>) -> El {
     let m = &s.model;
     let ses = id.and_then(|id| m.sessions.get(id));
     let busy = id.is_some_and(|id| m.busy(id));
@@ -1321,7 +1330,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32, home: f
     let chip_w = |label: &str| text_width_guess(label, 15.0 * k) * 0.9 + 2.0 * pad;
     let dot = 15.0;
     let room = (w - 36.0 - style::RIGHT - TARGET).max(0.0);
-    let need_model = (chip_w(&model_name) + 22.0).min(170.0);
+    let need_model = (chip_w(&model_name) + 36.0).min(170.0);
     // The desktop's context meter, where it fits beside a whole model name.
     let usage = id.and_then(|id| s.context.get(id).filter(|c| c.0 > 0).map(|&(used, window)|
         crate::composer_usage::meter_label(used, window, s.context_exact.get(id).copied().unwrap_or(true))));
@@ -1357,11 +1366,10 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32, home: f
     // Send and Stop are the same circle in the same place: filled when it acts, flat when it cannot.
     let circle = |fill: rune::Color, mark: El| el().size(TARGET, TARGET).radius(22.0).center().fill(fill).child(mark);
     let send = if question_action {
-        let label = crate::ask::composer_action(s);
-        let can = crate::compose::can_send(s);
-        el().key("send").min_h(TARGET).min_w(TARGET).center().role("button").label(label).disabled(!can).press_scale(0.98)
-            .child(el().h(TARGET).px(14.0).radius(22.0).center().fill(if can { t.text } else { t.row_selected })
-                .child(text(label).font(style::meta(700.0)).color(if can { t.canvas } else { t.muted })))
+        // The sheet holds the answer button; this one sends what was typed beside the choice.
+        let can = crate::compose::has_send_content(s) && crate::compose::can_send(s);
+        circle(if can { t.text } else { t.row_selected }, glyph(&ic::ARROW_UP, 20.0, if can { t.canvas } else { t.muted }))
+            .key("send-text").role("button").label(crate::ask::composer_action(s)).disabled(!can).press_scale(0.98)
             .on_press(app::send_prompt)
     } else if busy && !crate::compose::has_send_content(s) {
         circle(t.text, el().size(13.0, 13.0).radius(3.0).fill(t.canvas)).key("stop").role("button").label("Interrupt").press_scale(0.98)
@@ -1374,6 +1382,18 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32, home: f
         // A long press while the agent works offers Queue / Interrupt and send.
         if busy && can { b.on_secondary_press(|s: &mut State, _, _| s.phone.send_choice = true) } else { b }
     };
+    let draft = |line: El| {
+        let mut inner = col().w_full().pl(style::EDGE).pr(style::RIGHT);
+        if let Some(field) = crate::compose::dictation_field(s, t) { inner = inner.child(field); }
+        if let Some(a) = crate::compose::attachments(s, t) { inner = inner.child(a.key("attachments")); }
+        inner.child(line)
+    };
+    let line = col().grow(1.0).shrink().min_w(0.0).min_h(TARGET).justify_center().py(10.0).child(area);
+    if quiet {
+        let mut card = col().w_full().pb(home).fill(t.canvas);
+        if let Some(bar) = strip { card = card.child(bar); }
+        return card.child(draft(row().w_full().min_h(62.0).pb(if home > 0.0 { 0.0 } else { 8.0 }).gap(8.0).center_y().child(line).child(send)));
+    }
     let controls = row().w_full().min_h(48.0).pl(36.0).pr(style::RIGHT).center_y().child(agent_pill).child(model_pill).child(effort_pill);
     let meter = if resume {
         Some(el().key("continue").h(TARGET).min_w(TARGET).pr(8.0).center().role("button").label("Continue")
@@ -1387,10 +1407,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32, home: f
     let mut card = col().w_full().pt(8.0).pb(8.0 + home).corners([style::SHEET, style::SHEET, 0.0, 0.0]).fill(t.panel);
     if !dark { card = card.border_sides([1.0, 0.0, 0.0, 0.0], t.border); }
     if let Some(bar) = strip { card = card.child(bar); }
-    let mut inner = col().w_full().pl(style::EDGE).pr(style::RIGHT);
-    if let Some(field) = crate::compose::dictation_field(s, t) { inner = inner.child(field); }
-    if let Some(a) = crate::compose::attachments(s, t) { inner = inner.child(a.key("attachments")); }
-    card.child(inner.child(col().w_full().min_h(TARGET).justify_center().py(10.0).child(area))).child(controls)
+    card.child(draft(line.w_full())).child(controls)
 }
 
 // ------------------------------------------------------------------------------------------------ Files

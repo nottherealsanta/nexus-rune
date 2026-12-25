@@ -334,7 +334,7 @@ fn phone_design_snapshots() {
         assert!(has_key(&shot("approval-390", "390x844", theme, Some("s3"), None, "v2"), "approval-per1"));
         assert!(has_key(&shot("question-390", "390x844", theme, Some("ask"), None, "v2-question"), "question-q1"));
         shot("multi-390", "390x844", theme, Some("ask"), Some(r#"[{"t":1.6,"type":"tap","key":"opt-q1-keep-a"},{"t":2.2,"type":"tap","key":"opt-q1-keep-b"}]"#), "v2-multi");
-        shot("review-390", "390x844", theme, Some("ask"), Some(r#"[{"t":1.2,"type":"tap","key":"opt-q1-keep-a"},{"t":1.9,"type":"tap","key":"send"},{"t":2.6,"type":"tap","key":"opt-q1-when-b"},{"t":3.2,"type":"tap","key":"send"}]"#), "v2-multi");
+        shot("review-390", "390x844", theme, Some("ask"), Some(r#"[{"t":1.2,"type":"tap","key":"opt-q1-keep-a"},{"t":1.9,"type":"tap","key":"send"},{"t":2.6,"type":"tap","key":"opt-q1-when-b"}]"#), "v2-multi");
     }
 }
 

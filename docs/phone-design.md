@@ -1,6 +1,7 @@
-# Phone design: "Open page"
+# Phone "Open page" — build spec for Rune (final)
 
-The reference for Rune's phone layout (approved design). All numbers are logical px on 390 × 844.
+Mockup: `shot.html?s=<screen>&t=dark|light[&w=320|430][&xl=1][&sy=<scroll>]`; CSS `app.css`, markup and dot code `app.js`.
+Where this text and the mockup differ, this text wins. All numbers are logical px on 390 × 844.
 
 ## 0. Unchanged from today
 
@@ -9,7 +10,7 @@ page spring, back swipe); pickers' filtering and keys; composer editing, dictati
 card (`Queue` / `Interrupt and send` / `Cancel`); pending-input rules (held, `Send next`, edit, move, steer,
 interrupt, remove); approval and question logic (including multi-select, pages, review); Markdown, code
 highlighting, Mermaid and image rendering; notices and banner texts; Manager call states. Only layout and styling change.
-Screens not drawn here (pairing, file viewer, other settings pages, project menu, question multi/review) take the shared
+Screens not mocked (pairing, file viewer, other settings pages, project menu, question multi/review) take the shared
 components and keep their content.
 
 ## 1. Tokens (`interface/theme.toml`, same name in `[dark]` and `[light]`)
@@ -31,7 +32,7 @@ components and keep their content.
 | Manager idle / listening / speaking / working | `manager.idle`, `manager.listening`, **`agent.violet`**, **`agent.green`** |
 
 Primary button, send, toggle on, dark selected segment: fill `text.primary`, label `surface.canvas`
-. Light selected segment: `surface.raised` fill,
+(measured in the mockup with `interactive.on_accent`; both pass). Light selected segment: `surface.raised` fill,
 1 px `border.default`. Code syntax colours: Rune's existing highlighter.
 
 Tokens still needed:
@@ -129,7 +130,7 @@ Where live audio levels drive today's wave, keep them: they scale `amp`.
 
 ## 4. Screens
 
-Reference insets: status 47, home 34, tab bar 83 (52 + inset).
+Insets in the mockup: status 47, home 34, tab bar 83 (52 + inset).
 
 **Sessions** — Large title `Sessions` (search, plus) · project filter line 40 high (`All projects ⌄` 15 secondary at 48,
 44 target; search opens as today into the same slot) · Needs-you card: `surface.panel`, margin 8 left/right, radius 20,
@@ -227,3 +228,15 @@ Built on Rune's navigation; do not add a second page transition.
 | Matrix finishes | 420 ms, `k²(3−2k)`: dots move to centre, radius × (1 − .6k), alpha × (1 − k); row weight 500 → 400 | 160 ms fade |
 | Manager wave | per frame while in state; state change cross-fades 160 ms | still frame per state; instant colour |
 | Row / button press | fill, immediate; release 120 ms | same |
+
+## 7. Measured results (script `audit.js`, 66 renders: 23 screens + scrolled long views, both themes, 320/430/XL)
+
+- **Text 4.5:1**: all text passes. One script hit, the picker's `✓` on the light selected row at 4.13:1: it is a
+  mark (3:1). `Unarchive session` (disabled) is exempt.
+- **Marks 3:1**: every mark colour passes on canvas, panel and raised in both themes (dark minimum `text.faint` 3.33,
+  light `text.faint` 3.21 on panel). On `interactive.row_selected` `text.faint` fails (2.6 / 2.7): never put a
+  faint mark on a selected row. The matrix's dim dots are below 3:1 by design; its brightest dots carry the state,
+  and the section head / `Working` word says it too.
+- **Touch targets 44 px**: every control box measured passes. The script's remaining entries are icons and marks
+  inside a passing row. Inline Markdown links are not controls of this design and were not measured.
+- Not measured: a real device, real Dynamic Type, Markdown and Mermaid renderers (mocked), VoiceOver order.
