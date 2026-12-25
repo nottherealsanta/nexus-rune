@@ -803,14 +803,14 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
             let any = !entries.is_empty();
             if any {
                 let session = v.session_id.clone();
-                let base = (m.version, s.ui_version, dark, w as u32, waiting, s.markdown_images.version);
+                let base = (m.version, s.ui_version, dark, w as u32, waiting, s.markdown_images.version, rune_kit::mermaid::web_ready_generation());
                 let (sid, kit, tokens) = (session.clone(), k.clone(), *t);
                 c = c.child(crate::timeline_window::list("timeline-rows", entries, move |s: &State, e| {
                     let r: &Row = &e.row;
                     let live = if r.live() { s.model.stream_version } else { 0 };
                     let tick = if matches!(r, Row::Child { state, stale: false, .. } if matches!(state, ChildState::Running | ChildState::Waiting)) { s.now.floor() as i64 } else { 0 };
                     let element = if let Row::Text { text, live, .. } = r {
-                        memo(format!("prow:{}", r.key()), (text.clone(), *live, s.ui_version, dark, s.markdown_images.version, s.path_links.version()), || row_view(s, r, &sid, waiting, &kit, &tokens, dark))
+                        memo(format!("prow:{}", r.key()), (text.clone(), *live, s.ui_version, dark, s.markdown_images.version, s.path_links.version(), rune_kit::mermaid::web_ready_generation()), || row_view(s, r, &sid, waiting, &kit, &tokens, dark))
                     } else {
                         memo(format!("prow:{}", r.key()), (base, live, tick), || row_view(s, r, &sid, waiting, &kit, &tokens, dark))
                     };

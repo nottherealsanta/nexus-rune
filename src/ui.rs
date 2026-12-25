@@ -1674,7 +1674,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 c = c.child(text("No messages yet. Say what you want done.").font(PROSE).color(t.muted).key("empty").px(16.0).wrap());
             }
             let split = window_w >= SPLIT_MIN_WIDTH;
-            let base = (m.version, s.ui_version, s.open_tools.len(), dark, s.folded.len(), split, s.groups.tick.get());
+            let base = (m.version, s.ui_version, s.open_tools.len(), dark, s.folded.len(), split, s.groups.tick.get(), rune_kit::mermaid::web_ready_generation());
             let mut section = None;
             for (i, r) in rows.iter().enumerate() {
                 if matches!(r, Row::User { .. }) {
