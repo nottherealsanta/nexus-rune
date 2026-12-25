@@ -413,7 +413,9 @@ fn unsent(s: &State) -> bool {
         || s.drafts.values().any(|d| !d.text.is_empty())
         || s.new_drafts.values().any(|d| !d.text.is_empty() || d.images > 0)
         || s.draft_attach.values().any(|(p, i)| !p.is_empty() || !i.is_empty())
-        || !s.asks.drafts.is_empty()
+        // A question card makes an empty answer just by being shown.
+        || s.asks.drafts.values().any(|d| d.picks.iter().any(|p| !p.input.text.is_empty() || !p.chosen.is_empty()))
+        || s.asks.normal_draft.as_ref().is_some_and(|n| !n.draft.text.is_empty() || !n.pastes.is_empty() || !n.images.is_empty())
         || s.editor.bufs.values().any(|b| b.dirty())
 }
 
@@ -814,5 +816,10 @@ mod notice_tests {
         // The phone shows no notices, so its line carries the reason.
         s.phone_layout.set(true);
         assert!(banners(&s).iter().any(|b| b.text == "Update ready · send drafts first"));
+        s.draft.clear();
+        s.asks.drafts.insert("q".into(), crate::ask::Draft { picks: vec![Default::default()], page: 0 });
+        assert!(!unsent(&s), "a question only shown holds nothing");
+        s.asks.drafts.get_mut("q").unwrap().picks[0].chosen = vec![0];
+        assert!(unsent(&s));
     }
 }
