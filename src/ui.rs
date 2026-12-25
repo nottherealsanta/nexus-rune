@@ -2484,16 +2484,16 @@ fn shorten(text: &str, min: usize, fits: impl Fn(&str) -> bool) -> Option<String
 
 /// What the location line has to show, with the widths of its fixed parts.
 /// The checkout the composer's location line shows: a directory of the selected project.
-struct LineCheckout {
+pub(crate) struct LineCheckout {
     /// Its worktree as Source Control names one, `None` for the project's own.
-    worktree: Option<String>,
+    pub(crate) worktree: Option<String>,
     /// The branch Core's worktree listing gives it, `None` outside a listed checkout.
-    branch: Option<String>,
+    pub(crate) branch: Option<String>,
     /// Source Control describes this checkout, so its status, counts and actions apply to the line.
-    shown: bool,
+    pub(crate) shown: bool,
 }
 
-fn line_checkout(s: &State, id: Option<&str>) -> Option<LineCheckout> {
+pub(crate) fn line_checkout(s: &State, id: Option<&str>) -> Option<LineCheckout> {
     let project = s.project.as_ref().and_then(|p| s.model.projects.get(p))?;
     let session = id.and_then(|id| s.model.sessions.get(id));
     if session.is_some_and(|x| x.kind == "manager" || x.project_id != project.id) { return None; }
@@ -2523,13 +2523,19 @@ fn line_checkout(s: &State, id: Option<&str>) -> Option<LineCheckout> {
 
 /// The location line's branch button: the branch picker for the checkout that line shows. Source Control
 /// is pointed at it first when it describes another one, and the picker opens once that has loaded.
-pub(crate) fn switch_line_branch(s: &mut State, tx: &mut Tx) {
+pub(crate) fn switch_line_branch(s: &mut State, tx: &mut Tx) { press_line(s, tx, "switch") }
+
+/// A press on the location line's `switch`, `sync` or `push`, on the checkout that line shows.
+pub(crate) fn press_line(s: &mut State, tx: &mut Tx, action: &'static str) {
     let Some(line) = line_checkout(s, s.model.selected()) else { return };
-    if line.shown { crate::commands::run(s, "git.switch", tx); return; }
+    if line.shown {
+        if action == "switch" { crate::commands::run(s, "git.switch", tx); } else { crate::git_actions::confirm_action(s, action, None); }
+        return;
+    }
     if s.scm.project != s.project { crate::scm::load(s); }
     crate::scm::select_worktree(s, line.worktree);
     s.scm.branches.clear();
-    s.scm.open_picker = true;
+    s.scm.line_press = Some(action);
 }
 
 struct FooterItems {
@@ -3703,11 +3709,13 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     // Status, counts and actions are Source Control's, and only for the checkout this line names.
     let checkout = (!manager).then(|| line_checkout(s, id)).flatten();
     let git = checkout.as_ref().filter(|c| c.shown).and_then(|_| s.scm.status.as_ref());
-    let ok = git.and_then(|r| r.as_ref().ok());
-    let branch = match git {
-        Some(Ok(st)) => Some(crate::scm::branch_label(st)),
-        Some(Err(_)) => None,
-        None => checkout.and_then(|c| c.branch),
+    let other = checkout.as_ref().filter(|c| !c.shown).and_then(|c| s.line_git.status_for(s.project.as_deref()?, &c.worktree));
+    let ok = git.and_then(|r| r.as_ref().ok()).or_else(|| other.map(|o| &o.status));
+    let has_push = other.map_or_else(|| s.scm.push_upstream.is_some(), |o| o.push_upstream);
+    let branch = match (ok, git) {
+        (Some(st), _) => Some(crate::scm::branch_label(st)),
+        (None, Some(Err(_))) => None,
+        _ => checkout.and_then(|c| c.branch),
     };
     let line_gap = if tight { 4.0 } else { 8.0 };
     let resume = !s.is_phone() && offers_continue(s, id);
@@ -3732,9 +3740,9 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         name: elide_middle(&name, 24),
         branch,
         detached: ok.is_some_and(|st| st.head.detached),
-        upstream_label: ok.filter(|st| st.upstream.is_none() && s.scm.push_upstream.is_none()).map_or(0.0, |_| 16.0 + meta_width("No upstream")),
+        upstream_label: ok.filter(|st| st.upstream.is_none() && !has_push).map_or(0.0, |_| 16.0 + meta_width("No upstream")),
         sync: ok.map_or(0.0, |st| if st.upstream.is_some() { 16.0 + meta_width(&format!("↓{} ↑{}", st.behind.unwrap_or(0), st.ahead.unwrap_or(0))) }
-            else if s.scm.push_upstream.is_some() { 16.0 + meta_width("Publish") } else { 0.0 }),
+            else if has_push { 16.0 + meta_width("Publish") } else { 0.0 }),
         worktree: linked,
         chips: [chips_width(s, Chips::Full, tight), chips_width(s, Chips::Short, tight)],
         timer,
@@ -3757,12 +3765,12 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     if linked {
         place_row = place_row.child(keyed(el().key("place-worktree").size(22.0, 22.0).center().radius(3.0), s.is_phone()).focus_ring(2.0, -2.0, t.accent)
             .hover_fill(t.hover).role("button").label("Worktree details").help("Worktree details")
-            .child(icon(&ic::BRANCH, 13.0).color(t.secondary))
+            .child(icon(&ic::WORKTREE, 15.0).color(t.secondary))
             .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.worktree_info", tx)));
     }
     place_row = place_row.child(path);
-    if git.is_some_and(|r| r.is_ok()) {
-        let fit = crate::scm::BranchFit { branch: fit.branch, upstream_label: fit.upstream_label, sync: fit.sync };
+    if ok.is_some() {
+        let fit = crate::scm::BranchFit { other, branch: fit.branch, upstream_label: fit.upstream_label, sync: fit.sync };
         place_row = place_row.child(crate::scm::branch_sync_controls(s, overlay.as_ref().map(|(k, _)| *k), t, Some(&fit)));
     } else if let Some(shown) = fit.branch {
         place_row = place_row.child(row().shrink().min_w(0.0).child(crate::scm::line_branch_button(s, t, shown, items.branch.as_deref().unwrap_or_default(), false)));

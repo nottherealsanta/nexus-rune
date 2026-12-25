@@ -292,8 +292,8 @@ pub struct Scm {
     pub output_open: bool,
     pub output: Option<Result<Vec<OutputEntry>, String>>,
     pub running: bool,
-    /// Open the branch picker when the status now loading arrives (`ui::switch_line_branch`).
-    pub open_picker: bool,
+    /// What the location line asked for (`switch`, `sync`, `push`), done when the status now loading arrives.
+    pub line_press: Option<&'static str>,
     pub error: Option<String>,
     pub log_seq: u64,
     pub stash_seq: u64,
@@ -307,7 +307,7 @@ impl Default for Scm {
             status: None, branches: Vec::new(), push_upstream: None, error_raw_open: false, open: HashSet::new(),
             hover: None, focus: None, draft: TextEdit::new(""), drafts: HashMap::new(), last_message: None,
             amend_warning: false, prefs, commit_menu: false, stash_menu: false, stash: None, output_open: false,
-            output: None, running: false, open_picker: false, error: None, log_seq: 0, stash_seq: 0, output_seq: 0 }
+            output: None, running: false, line_press: None, error: None, log_seq: 0, stash_seq: 0, output_seq: 0 }
     }
 }
 
@@ -332,7 +332,7 @@ impl Scm {
         self.error = None;
         self.status = None;
         self.stash = None;
-        self.open_picker = false;
+        self.line_press = None;
     }
     pub fn set_signoff(&mut self, on: bool) { self.prefs.signoff = on; save_prefs(&self.prefs); }
     pub fn set_list(&mut self, list: bool) { self.prefs.list = list; save_prefs(&self.prefs); }
@@ -571,6 +571,8 @@ mod tests {
 // ------------------------------------------------------------------------------------------ loading
 
 pub fn load(s: &mut State) {
+    // Whatever makes Source Control read again may have changed the location line's checkout too.
+    s.line_git.stale = true;
     let Some(project) = s.project.clone() else { return };
     if s.scm.project.as_deref() != Some(project.as_str()) {
         let prefs = s.scm.prefs.clone();
@@ -598,12 +600,17 @@ pub fn load(s: &mut State) {
             s.scm.branches = parse_branches(v);
             s.scm.push_upstream = v["push_upstream"]["remote"].as_str().zip(v["push_upstream"]["branch"].as_str()).map(|(r, b)| (r.to_owned(), b.to_owned()));
         }
-        let opened = std::mem::take(&mut s.scm.open_picker) && r.is_ok();
+        let press = s.scm.line_press.take().filter(|_| r.is_ok());
         s.scm.status = Some(r.map(|v| parse_status(&v)));
-        if opened {
-            s.git_ui.picker = true;
-            s.git_ui.remote_open = false;
-            s.git_ui.from_open = false;
+        // Only while the line still names this checkout.
+        match press.filter(|_| crate::ui::line_checkout(s, s.model.selected()).is_some_and(|l| l.shown)) {
+            Some("switch") => {
+                s.git_ui.picker = true;
+                s.git_ui.remote_open = false;
+                s.git_ui.from_open = false;
+            }
+            Some(action) => confirm_action(s, action, None),
+            None => {}
         }
     });
     let q_log = if query.is_empty() { "?limit=1".to_owned() } else { format!("{query}&limit=1") };
@@ -778,7 +785,9 @@ fn error_view(s: &State, e: &str, t: &Tokens) -> El {
     box_
 }
 
-pub struct BranchFit {
+pub struct BranchFit<'a> {
+    /// The line's own status when Source Control shows another checkout.
+    pub other: Option<&'a crate::line_git::LineStatus>,
     /// The branch as drawn, `None` to leave it out.
     pub branch: Option<String>,
     pub upstream_label: bool,
@@ -801,13 +810,24 @@ pub fn line_branch_button(s: &State, t: &Tokens, shown: String, branch: &str, de
 /// The branch picker button and sync/publish button, shared by the pane footer and the composer's
 /// status area. `k` is optional so the status area can draw it without a kit in tests. `fit` is what
 /// the composer's narrow location line has room for; `None` draws everything.
-pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens, fit: Option<&BranchFit>) -> El {
+pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens, fit: Option<&BranchFit<'_>>) -> El {
     let mut r = row().key("scm-branch-sync").gap(4.0).center_y().shrink().min_w(0.0).clip_rounded(0.0);
-    let Some(Ok(st)) = &s.scm.status else {
-        let Some(Err(_)) = &s.scm.status else {
-            return r.child(text("Reading Git…").font(META).color(t.muted));
+    let other = fit.and_then(|f| f.other);
+    let st = if let Some(other) = other { &other.status } else {
+        let Some(Ok(st)) = &s.scm.status else {
+            let Some(Err(_)) = &s.scm.status else {
+                return r.child(text("Reading Git…").font(META).color(t.muted));
+            };
+            return r;
         };
-        return r;
+        st
+    };
+    let has_push = other.map_or_else(|| s.scm.push_upstream.is_some(), |o| o.push_upstream);
+    let running = other.is_none() && s.scm.running;
+    // Another checkout's controls point Source Control there before anything runs.
+    let press = move |action: &'static str| {
+        let own = other.is_none();
+        move |s: &mut State, tx: &mut Tx| if own { confirm_action(s, action, None) } else { crate::ui::press_line(s, tx, action) }
     };
     let blocked = refused_by_operation(st, "refresh_block");
     let _ = blocked;
@@ -828,19 +848,19 @@ pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens, fit: Option<
         let mut sync = el().key("git-sync").h(24.0).px(8.0).gap(4.0).center_y().radius(3.0).role("button")
             .label(format!("Sync, behind {behind}, ahead {ahead}"))
             .help(format!("Pull and push with {up} (git.sync)"))
-            .child(if s.scm.running {
+            .child(if running {
                 match k { Some(k) => Spinner::new().size(11.0).color(t.secondary).build(k), None => text("…").font(META).color(t.secondary) }
             } else { text(format!("↓{behind} ↑{ahead}")).font(META).color(if disabled { t.muted } else { t.secondary }) });
-        if !disabled { sync = inside(crate::ui::keyed(sync, s.is_phone())).hover_fill(t.hover).on_press(|s: &mut State| confirm_action(s, "sync", None)); }
+        if !disabled { sync = inside(crate::ui::keyed(sync, s.is_phone())).hover_fill(t.hover).on_press(press("sync")); }
         r = r.child(sync);
-    } else if s.scm.push_upstream.is_some() {
+    } else if has_push {
         let disabled = refused_by_operation(st, "push");
         let mut publish = el().key("git-publish").h(24.0).px(8.0).gap(4.0).center_y().radius(3.0).role("button").label("Publish branch")
             .help("Push and set the upstream branch")
-            .child(if s.scm.running {
+            .child(if running {
                 match k { Some(k) => Spinner::new().size(11.0).color(t.secondary).build(k), None => text("…").font(META).color(t.secondary) }
             } else { text("Publish").font(META).color(if disabled { t.muted } else { t.secondary }) });
-        if !disabled { publish = inside(crate::ui::keyed(publish, s.is_phone())).hover_fill(t.hover).on_press(|s: &mut State| confirm_action(s, "push", None)); }
+        if !disabled { publish = inside(crate::ui::keyed(publish, s.is_phone())).hover_fill(t.hover).on_press(press("push")); }
         r = r.child(publish);
     } else if fit.is_none_or(|f| f.upstream_label) {
         r = r.child(row().key("git-sync").h(24.0).px(8.0).center_y().shrink().min_w(0.0).clip_rounded(0.0).radius(3.0).label("No upstream")

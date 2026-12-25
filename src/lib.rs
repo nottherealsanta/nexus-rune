@@ -59,6 +59,7 @@ pub mod lsp_settings;
 pub mod local_file;
 pub mod new_draft;
 pub mod learn;
+mod line_git;
 pub mod manager;
 pub mod manager_live;
 pub mod manager_ui;

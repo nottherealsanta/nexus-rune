@@ -3271,7 +3271,7 @@ fn continue_takes_enter_and_space_and_sends_one_request() {
 
 /// The session works in a linked worktree; Source Control starts on the main checkout.
 fn tree_body(path: &str, d: &Deleted) -> Option<String> {
-    let status = |branch: &str| serde_json::json!({"head": {"branch": branch}, "upstream": format!("origin/{branch}"), "ahead": 0, "behind": 0,
+    let status = |branch: &str| serde_json::json!({"head": {"branch": branch}, "upstream": format!("origin/{branch}"), "ahead": if branch == "feat" { 3 } else { 0 }, "behind": 0,
         "branches": [{"name": "main", "local": true, "current": branch == "main"}, {"name": "feat", "local": true, "current": branch == "feat"}]}).to_string();
     match path.split('?').next() {
         Some("/api/project/p1/worktrees") => Some(r#"{"worktrees":[{"path":"/tmp/nexus-rune-smoke","branch":"main","main":true},{"path":"/tmp/nexus-rune-smoke/.wt/feat","branch":"feat","main":false}]}"#.into()),
@@ -3289,6 +3289,20 @@ fn the_line_branch_opens_the_picker_for_the_sessions_worktree() {
     assert!(r.log.iter().any(|l| l.starts_with("GET /api/project/p1/git?worktree=") && l.ends_with("feat")), "{:?}", r.log);
     assert!(r.keyed("branch:main"), "the picker is open: {:?}", r.texts());
     assert!(r.keyed("git-sync"), "the line now has the worktree's own counts");
+}
+
+#[test]
+fn a_worktree_session_shows_its_own_counts_and_pressing_them_syncs_that_checkout() {
+    let feat = |r: &Run| r.log.iter().filter(|l| l.starts_with("GET /api/project/p1/git?worktree=") && l.ends_with("feat")).count();
+    let r = run_client_at("tree-counts", "1440x900", Some("s1"), None, "3", fake_core(tree_body));
+    assert!(r.elements.iter().any(|e| e["label"] == "Sync, behind 0, ahead 3"), "{:?}", r.texts());
+    assert_eq!(feat(&r), 1, "read once, not polled: {:?}", r.log);
+    let phone = run_client_at("tree-phone", "390x844", Some("s1"), None, "3", fake_core(tree_body));
+    assert_eq!(feat(&phone), 0, "{:?}", phone.log);
+    let script = r#"[{"t":2.0,"type":"tap","key":"git-sync"}]"#;
+    let r = run_client_at("tree-sync", "1440x900", Some("s1"), Some(script), "3.5", fake_core(tree_body));
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/project/p1/git/live?worktree=") && l.ends_with("feat")), "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l == "GET /api/project/p1/git/live"), "{:?}", r.log);
 }
 
 #[test]

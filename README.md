@@ -288,8 +288,8 @@ reporting `markers_left`). During rebase, cherry-pick, revert or bisect a banner
 finish or abort it in a terminal; the mutations Core refuses are disabled.
 
 The composer's location line reads `[worktree icon] path  branch  ↓N ↑M` (the icon only in a linked worktree) and
-shows the session's own checkout: counts appear once Source Control describes it, and pressing the branch switches
-Source Control there first. The pane footer and that line both carry the branch and sync controls: the branch name (or short
+shows the session's own checkout and its counts, reading that checkout's status itself when Source Control shows
+another one; pressing the branch, counts or Publish switches Source Control there first. The pane footer and that line both carry the branch and sync controls: the branch name (or short
 sha when detached) opens the branch picker with Switch, Create branch…, Create from…, Checkout remote branch and the
 worktrees; the sync button shows `↓N ↑M` and runs `sync`, or **Publish** for a single-remote push proposal. A spinner
 shows while the action runs; a failure shows a short error and **Show output**. The Stash menu offers Stash, Stash
