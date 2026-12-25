@@ -18,7 +18,7 @@ fn manager_session() -> Value {
         "status":"idle","revision":2,"created":2.0,"updated":2.0,"last_user":2.0,"archived":false,"tools":[],"disabled_tools":[]})
 }
 
-fn answer(mut stream: TcpStream) {
+fn answer(mut stream: TcpStream, empty: bool) {
     let mut raw = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
@@ -46,7 +46,7 @@ fn answer(mut stream: TcpStream) {
         "/api/snapshot" => serde_json::to_string(&json!({
             "watermark":{"generation":"log_general","head":1,"head_cursor":"log_general:1","floor":0},
             "projects":[{"id":"p1","name":"alpha","path":"/tmp/nexus-rune-general","position":0,"status":"current","created":1.0}],
-            "sessions":[project_session(), manager_session()],"running":[],"approvals":[],"questions":[]
+            "sessions": if empty { vec![] } else { vec![project_session(), manager_session()] },"running":[],"approvals":[],"questions":[]
         })).unwrap(),
         "/api/model" => r#"{"models":[{"ref":"m/one","name":"One","context":200000,"efforts":["low","high"]}]}"#.into(),
         "/api/config" => r#"{"values":{},"revision":"rev1"}"#.into(),
@@ -64,10 +64,12 @@ fn answer(mut stream: TcpStream) {
     }
 }
 
-fn run(name: &str, script: &str) -> Vec<Value> {
+fn run(name: &str, script: &str) -> Vec<Value> { run_with(name, script, false) }
+
+fn run_with(name: &str, script: &str, empty: bool) -> Vec<Value> {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a fake Core");
     let url = format!("http://{}", listener.local_addr().unwrap());
-    thread::spawn(move || for conn in listener.incoming().flatten() { thread::spawn(move || answer(conn)); });
+    thread::spawn(move || for conn in listener.incoming().flatten() { thread::spawn(move || answer(conn, empty)); });
     let dir = std::env::temp_dir().join(format!("nexus-rune-general-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -100,6 +102,19 @@ fn view_all_sessions_in_the_manager_dropdown_lists_manager_sessions() {
     assert!(has_text(&els, "Manager episode one"));
     assert!(has_key(&els, "m1"), "the Manager session is listed");
     assert!(has_key(&els, "general-head") && !has_key(&els, "new"), "the header reads General in place of New session");
+}
+
+#[test]
+fn an_empty_session_list_says_nothing_unless_it_shows_archived_sessions() {
+    let project = run_with("empty-project", "[]", true);
+    let general = run_with("empty-general", r#"[{"t":1.2,"type":"secondary-click","key":"manager"},{"t":1.6,"type":"tap","key":"manager-menu-all-sessions"}]"#, true);
+    for (els, head) in [(&project, "new"), (&general, "general-head")] {
+        assert!(has_key(els, head) && has_key(els, "show-archived"));
+        assert!(!has_key(els, "empty"));
+        assert!(!has_text(els, "No sessions yet") && !has_text(els, "No Manager sessions yet"));
+    }
+    let archived = run_with("empty-archived", r#"[{"t":1.6,"type":"tap","key":"show-archived"}]"#, true);
+    assert!(has_text(&archived, "No archived sessions"));
 }
 
 #[test]

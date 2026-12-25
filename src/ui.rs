@@ -902,9 +902,8 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             list = list.child(row().key("archived-only").w_full().pt(10.0).px(14.0).pb(4.0).center_y().justify_end()
                 .child(archive_toggle("show-archived".into())));
         }
-        if empty {
-            let msg = if general { "No Manager sessions yet" } else if s.show_archived { "No archived sessions" } else { "No sessions yet" };
-            list = list.child(text(msg).font(BASE).color(t.muted).key("empty").padding(16.0));
+        if empty && s.show_archived {
+            list = list.child(text("No archived sessions").font(BASE).color(t.muted).key("empty").padding(16.0));
         }
         col().w_full().grow(1.0).min_h(0.0)
             .child(head)
