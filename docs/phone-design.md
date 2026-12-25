@@ -206,6 +206,14 @@ view is read-only.`, or the reconnecting text): warning icon 24 at 24, Heading, 
 `Retry now` 48 → W − 20 (`Start Core` first, filled, and `Retry now` ghost when no daemon, as today). Cached list
 below with titles in `text.secondary`; actions that send are disabled. No opacity dimming.
 
+**Needs you beyond waiting** — waiting sessions are the cards; unseen failed and finished ones are plain rows under
+a `Needs you` head after them (failed mark and word; unread dot). The Sessions tab badge counts all of them.
+
+**Disk and update lines** — the send-failure line's style. Disk: level mark at 24, Core's text in the level colour, a
+44 `×` to hide a warning; above the tab bar on Sessions and above the composer in a conversation. Update: refresh mark,
+`Update ready` in `text.primary`, accent `Reload` (44); above the tab bar, or in a conversation under the composer with
+the home inset below it.
+
 **Send failure** — line above the strip: `×` 18 `status.error` at 24, `Not sent: …` 15 500 error at 48 (wraps).
 The draft is back in the composer, so the one next action is the filled Send.
 
