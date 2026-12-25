@@ -1644,9 +1644,14 @@ pub fn toggle_settings(s: &mut State, section: Option<&str>) {
 }
 
 pub fn load_manager(s: &mut State) {
-    net::send(&s.handle, "GET", "/api/manager", None, |s: &mut State, r, _| {
-        if let Ok(v) = r { s.manager = Some(v); crate::manager::sync_status(s); }
-    });
+    let epoch = s.manager_ui.start_epoch;
+    net::send(&s.handle, "GET", "/api/manager", None, move |s: &mut State, r, _| manager_loaded(s, epoch, r));
+}
+
+/// A reply to a read sent before the call was last started or ended describes the old call: drop it.
+pub(crate) fn manager_loaded<E>(s: &mut State, epoch: u64, r: Result<Value, E>) {
+    if epoch != s.manager_ui.start_epoch { return; }
+    if let Ok(v) = r { s.manager = Some(v); crate::manager::sync_status(s); }
 }
 
 pub fn load_config(s: &mut State) {

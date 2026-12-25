@@ -430,7 +430,7 @@ fn start_reply(s: &mut State, r: Result<Value, String>, audio: bool, path: &'sta
     if epoch != s.manager_ui.start_epoch {
         if let Ok(v) = r {
             if let (Some(stream), Some(call_id)) = (s.stream_id.clone(), v.get("call_id").and_then(Value::as_str)) {
-                core_post(s, "/api/manager/stop", stop_body(stream, Some(call_id.to_owned())));
+                end_in_core(s, stop_body(stream, Some(call_id.to_owned())));
                 s.model.bump();
             }
         }
@@ -449,7 +449,6 @@ fn start_reply(s: &mut State, r: Result<Value, String>, audio: bool, path: &'sta
                 ));
             }
             call_started(s, &v, audio);
-            if wake { app::load_manager(s); }
         }
         Err(e) => {
             if wake {
@@ -463,8 +462,26 @@ fn start_reply(s: &mut State, r: Result<Value, String>, audio: bool, path: &'sta
             if audio { s.manager_ui.voice_enabled = false; }
         }
     }
+    reload_after_change(s);
     if wake { crate::wake::sync_runtime(s); }
     s.model.bump();
+}
+
+/// Core has started or ended the call: drop the reads still on the way and ask once more, so nothing else in
+/// the status (enabled, mode, consent) stays stale.
+fn reload_after_change(s: &mut State) {
+    s.manager_ui.start_epoch = s.manager_ui.start_epoch.wrapping_add(1);
+    app::load_manager(s);
+}
+
+/// Core answered an end. A start that is pending by now reloads with its own reply.
+fn call_ended(s: &mut State) {
+    if !s.manager_ui.busy { reload_after_change(s); }
+}
+
+fn end_in_core(s: &mut State, body: Value) {
+    if cfg!(test) { POSTS.with(|p| p.borrow_mut().push("/api/manager/stop".to_owned())); return; }
+    net::send(&s.handle, "POST", "/api/manager/stop", Some(body), |s: &mut State, _, _| call_ended(s));
 }
 
 /// Core answered `start` (or `wake`): hold the call and open the voice its mode names.
@@ -550,7 +567,7 @@ pub fn stop_call(s: &mut State) {
     s.manager_ui.user_talking = false;
     crate::manager_live::stop();
     if let Some(stream) = stream {
-        core_post(s, "/api/manager/stop", stop_body(stream, call));
+        end_in_core(s, stop_body(stream, call));
     }
     s.manager_ui.call = None;
     s.model.bump();
@@ -1287,5 +1304,46 @@ mod tests {
         crate::app::dictate(&mut s);
         assert_eq!(s.manager_ui.call.as_deref(), Some("c1"));
         assert!(!posts().iter().any(|p| p == "/api/manager/stop"));
+    }
+
+    fn status(call: Value) -> Result<Value, String> { Ok(json!({"enabled": true, "call": call})) }
+
+    fn pending_start(s: &mut State) -> (u64, u64) {
+        let asked = s.manager_ui.start_epoch;
+        s.manager_ui.start_epoch += 1;
+        s.manager_ui.busy = true;
+        (asked, s.manager_ui.start_epoch)
+    }
+
+    #[test]
+    fn a_status_read_from_before_a_start_cannot_undo_it_in_either_order() {
+        for read_first in [true, false] {
+            let mut s = state();
+            let (asked, start) = pending_start(&mut s);
+            if read_first { app::manager_loaded(&mut s, asked, status(Value::Null)); }
+            start_reply(&mut s, Ok(json!({"call_id": "c1", "mode": "duplex"})), false, "/api/manager/start", 0.0, start);
+            if !read_first { app::manager_loaded(&mut s, asked, status(Value::Null)); }
+            assert_eq!(s.manager_ui.call.as_deref(), Some("c1"), "read_first={read_first}");
+        }
+    }
+
+    #[test]
+    fn a_status_read_from_before_an_end_cannot_revive_the_call_in_either_order() {
+        for read_first in [true, false] {
+            let mut s = state();
+            s.manager_ui.client = "me".into();
+            s.manager_ui.call = Some("c1".into());
+            let asked = s.manager_ui.start_epoch;
+            let old = status(json!({"call_id": "c1", "holder": "me", "mode": "duplex"}));
+            if read_first { app::manager_loaded(&mut s, asked, old.clone()); }
+            stop_call(&mut s);
+            if !read_first { app::manager_loaded(&mut s, asked, old.clone()); }
+            assert!(s.manager_ui.call.is_none(), "read_first={read_first}");
+            // A read sent after End but answered before Core ended the call is dropped with Core's answer.
+            let during = s.manager_ui.start_epoch;
+            call_ended(&mut s);
+            app::manager_loaded(&mut s, during, old);
+            assert!(s.manager_ui.call.is_none(), "read_first={read_first}");
+        }
     }
 }
