@@ -292,6 +292,8 @@ pub struct Scm {
     pub output_open: bool,
     pub output: Option<Result<Vec<OutputEntry>, String>>,
     pub running: bool,
+    /// Open the branch picker when the status now loading arrives (`ui::switch_line_branch`).
+    pub open_picker: bool,
     pub error: Option<String>,
     pub log_seq: u64,
     pub stash_seq: u64,
@@ -305,7 +307,7 @@ impl Default for Scm {
             status: None, branches: Vec::new(), push_upstream: None, error_raw_open: false, open: HashSet::new(),
             hover: None, focus: None, draft: TextEdit::new(""), drafts: HashMap::new(), last_message: None,
             amend_warning: false, prefs, commit_menu: false, stash_menu: false, stash: None, output_open: false,
-            output: None, running: false, error: None, log_seq: 0, stash_seq: 0, output_seq: 0 }
+            output: None, running: false, open_picker: false, error: None, log_seq: 0, stash_seq: 0, output_seq: 0 }
     }
 }
 
@@ -330,6 +332,7 @@ impl Scm {
         self.error = None;
         self.status = None;
         self.stash = None;
+        self.open_picker = false;
     }
     pub fn set_signoff(&mut self, on: bool) { self.prefs.signoff = on; save_prefs(&self.prefs); }
     pub fn set_list(&mut self, list: bool) { self.prefs.list = list; save_prefs(&self.prefs); }
@@ -595,7 +598,13 @@ pub fn load(s: &mut State) {
             s.scm.branches = parse_branches(v);
             s.scm.push_upstream = v["push_upstream"]["remote"].as_str().zip(v["push_upstream"]["branch"].as_str()).map(|(r, b)| (r.to_owned(), b.to_owned()));
         }
+        let opened = std::mem::take(&mut s.scm.open_picker) && r.is_ok();
         s.scm.status = Some(r.map(|v| parse_status(&v)));
+        if opened {
+            s.git_ui.picker = true;
+            s.git_ui.remote_open = false;
+            s.git_ui.from_open = false;
+        }
     });
     let q_log = if query.is_empty() { "?limit=1".to_owned() } else { format!("{query}&limit=1") };
     let worktree_log = s.scm.worktree.clone();
@@ -776,6 +785,19 @@ pub struct BranchFit {
     pub sync: bool,
 }
 
+fn branch_button(s: &State, t: &Tokens, shown: String, detached: bool) -> El {
+    let mut b = row().key("branch-name").h(24.0).px(8.0).center_y().shrink().min_w(0.0).radius(3.0).hover_fill(t.hover).role("button")
+        .child(text(shown).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
+    if detached { b = b.child(text("detached").font(META).color(t.muted)); }
+    crate::ui::keyed(b, s.is_phone()).focus_ring(2.0, -2.0, t.accent)
+}
+
+/// The composer's location line's branch button; `shown` is `branch` as far as there is room.
+pub fn line_branch_button(s: &State, t: &Tokens, shown: String, branch: &str, detached: bool) -> El {
+    let label = format!("Switch branch: {branch}");
+    branch_button(s, t, shown, detached).label(label.clone()).help(label).on_press(crate::ui::switch_line_branch)
+}
+
 /// The branch picker button and sync/publish button, shared by the pane footer and the composer's
 /// status area. `k` is optional so the status area can draw it without a kit in tests. `fit` is what
 /// the composer's narrow location line has room for; `None` draws everything.
@@ -790,11 +812,11 @@ pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens, fit: Option<
     let blocked = refused_by_operation(st, "refresh_block");
     let _ = blocked;
     let branch = branch_label(st);
-    if let Some(shown) = fit.map_or_else(|| Some(branch.clone()), |f| f.branch.clone()) {
-        let mut b = row().key("branch-name").h(24.0).px(8.0).center_y().shrink().min_w(0.0).radius(3.0).hover_fill(t.hover).role("button").label(format!("Branch: {branch}"))
-            .child(text(shown).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
-        if st.head.detached { b = b.child(text("detached").font(META).color(t.muted)); }
-        r = r.child(crate::ui::keyed(b, s.is_phone()).focus_ring(2.0, -2.0, t.accent).on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx)));
+    if let Some(f) = fit {
+        if let Some(shown) = f.branch.clone() { r = r.child(line_branch_button(s, t, shown, &branch, st.head.detached)); }
+    } else {
+        let b = branch_button(s, t, branch.clone(), st.head.detached).label(format!("Branch: {branch}"));
+        r = r.child(b.on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx)));
     }
     if fit.is_some_and(|f| !f.sync) { return r; }
     // Rings inside these: the footer row clips, and would cut an outer one to a sliver.

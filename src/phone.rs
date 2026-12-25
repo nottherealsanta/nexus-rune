@@ -917,6 +917,7 @@ pub fn open(s: &mut State, id: String) {
     if parent_of_session(s, &id).is_some_and(|p| s.model.selected() == Some(p.as_str())) { s.phone.parent_view = s.model.view.clone(); }
     crate::app::open_session(s, id);
     s.phone.page = Page::Conversation;
+    crate::app::load_shown(s);
 }
 
 /// Back from a conversation: Files first, then a subagent to its parent, a root session to Sessions.

@@ -24,6 +24,8 @@ pub enum SyncMsg {
     Offline(String),
     /// `/api/info` reports a different API major; the caller holds every other request.
     Incompatible { core: String, client_older: bool },
+    /// The `/api/info` the handshake read, so nobody asks for it again.
+    Info(Value),
     Snapshot(Value),
     Event(Value),
 }
@@ -113,7 +115,10 @@ pub fn set_core_override(url: &str, token: Option<String>) {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        if let Ok(mut b) = WEB_BASE.lock() { *b = Some(url.clone()); }
+        if let Ok(mut b) = WEB_BASE.lock() {
+            if b.as_deref().is_some_and(|old| old != url) { web_forget_saved_list(); }
+            *b = Some(url.clone());
+        }
         web_store(&url);
     }
     RECONNECT.store(true, Ordering::SeqCst);
@@ -212,6 +217,17 @@ fn web_store(url: &str) {
     let Ok(set) = js_sys::Reflect::get(&storage, &JsValue::from_str("setItem")) else { return };
     let Some(set) = set.dyn_ref::<js_sys::Function>() else { return };
     let _ = set.call2(&storage, &JsValue::from_str("nexus.core"), &JsValue::from_str(url));
+}
+
+/// Another Core: the last list drawn for the old one is not ours to show.
+#[cfg(target_arch = "wasm32")]
+fn web_forget_saved_list() {
+    use wasm_bindgen::{JsCast, JsValue};
+    let Some(w) = web_sys::window() else { return };
+    let Ok(storage) = js_sys::Reflect::get(&JsValue::from(w), &JsValue::from_str("localStorage")) else { return };
+    let Ok(remove) = js_sys::Reflect::get(&storage, &JsValue::from_str("removeItem")) else { return };
+    let Some(remove) = remove.dyn_ref::<js_sys::Function>() else { return };
+    let _ = remove.call1(&storage, &JsValue::from_str("nexus.rune.sessions"));
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -576,6 +592,7 @@ mod imp {
                 let r = (|| -> Result<(), String> {
                     if RECONNECT.swap(false, Ordering::SeqCst) { cursor = None; }
                     let info = blocking("GET", "/api/info", None)?;
+                    send(SyncMsg::Info(info.clone()));
                     let now = info.get("pid").and_then(Value::as_i64);
                     if pid.is_some() && now != pid { cursor = None; }
                     pid = now;
@@ -938,6 +955,7 @@ mod imp {
                     if RESUME.swap(false, Ordering::SeqCst) { cursor = None; failures = 0; }
                     if RECONNECT.swap(false, Ordering::SeqCst) { cursor = None; }
                     let info = request("GET", "/api/info", None).await?;
+                    send(SyncMsg::Info(info.clone()));
                     let now = info.get("pid").and_then(Value::as_i64);
                     if pid.is_some() && now != pid { cursor = None; }
                     pid = now;

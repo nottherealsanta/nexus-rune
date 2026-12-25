@@ -383,3 +383,226 @@ fn a_reader_at_the_bottom_still_sees_the_last_line_when_something_arrives() {
         assert!(last[1] >= view[1] && last[1] + last[3] <= view[1] + view[3] + 1.0, "{what}: the last line is out of view {last:?} in {view:?}");
     }
 }
+
+#[test]
+fn a_conversation_is_read_only_while_shown_and_once_per_connection() {
+    use crate::net::SyncMsg;
+    let seen = fake_core();
+    let sync = |rt: &mut Rt, messages: Vec<SyncMsg>| {
+        rt.update(move |s, tx| { for m in messages { crate::app::on_sync(s, m, tx); } tx.animated(); });
+        wait(rt, 0.3);
+    };
+    let lost = || SyncMsg::Reconnecting { attempt: 1, retry_in: 0.1, reason: "gone".into() };
+
+    // At launch on the list: seen is reported as before, the conversation is not read.
+    let mut rt = runtime("lazy-", Page::Sessions, vec![]);
+    rt.update(|s, tx| { crate::app::select_session(s, "lazy-1".into()); tx.animated(); });
+    sync(&mut rt, vec![SyncMsg::Connecting, SyncMsg::Live(None)]);
+    assert_eq!(sent(&seen, "/lazy-1/open"), 0);
+    assert_eq!(sent(&seen, "/lazy-1/event"), 0);
+    assert!(sent(&seen, "/lazy-1/seen") > 0);
+    let p = inside(&rt, "lazy-1", "open");
+    tap(&mut rt, p);
+    assert_eq!(sent(&seen, "/lazy-1/open"), 1, "opening reads it");
+
+    // A reconnect with the conversation open refreshes it once, however many messages announce it.
+    sync(&mut rt, vec![lost(), SyncMsg::Live(None)]);
+    assert_eq!(sent(&seen, "/lazy-1/open"), 2);
+    sync(&mut rt, vec![SyncMsg::Live(None)]);
+    assert_eq!(sent(&seen, "/lazy-1/open"), 2);
+
+    // On the list it is only marked stale, and read again when opened.
+    rt.update(|s, tx| { crate::phone::goto(s, Page::Sessions); tx.animated(); });
+    wait(&mut rt, 1.0);
+    sync(&mut rt, vec![lost(), SyncMsg::Live(None)]);
+    assert_eq!(sent(&seen, "/lazy-1/open"), 2);
+    rt.update(|s, tx| { crate::phone::open(s, "lazy-1".into()); tx.animated(); });
+    wait(&mut rt, 0.5);
+    assert_eq!(sent(&seen, "/lazy-1/open"), 3);
+}
+
+#[test]
+fn pictures_load_near_the_screen_newest_first_four_at_a_time() {
+    let seen = fake_core();
+    let mut rt = runtime("pics-", Page::Conversation, vec![]);
+    rt.update(|s, tx| {
+        // Six old pictures far above the end, six at the end.
+        let messages: Vec<_> = (0..60).map(|i| {
+            let part = if i < 6 || i >= 54 { json!({"type": "image", "name": "shot.png", "artifact": format!("art-{i:02}"), "mime": "image/png"}) }
+                else { json!({"type": "text", "text": format!("a line\n\n{}", "more\n\n".repeat(6))}) };
+            json!({"id": format!("n{i}"), "seq": i + 100, "role": "user", "created": i as f64, "parts": [part]})
+        }).collect();
+        s.model.view = Some(crate::model::View { session_id: "pics-1".into(), ..Default::default() });
+        s.model.apply_history("pics-1", &json!({"messages": messages, "turns": []}));
+        tx.scroll_to_bottom_instant("timeline");
+    });
+    wait(&mut rt, 1.0);
+    let fetched = |seen: &Seen| -> Vec<String> {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        seen.lock().unwrap().iter().filter_map(|l| l.split("/api/artifact/art-").nth(1).map(|x| x[..2].to_owned())).collect()
+    };
+    assert!(fetched(&seen).is_empty(), "nothing is asked for before a frame's poll");
+    rt.update(|s, _| crate::timeline_images::poll(s));
+    let mut first = fetched(&seen);
+    first.sort();
+    assert_eq!(first, ["56", "57", "58", "59"], "the four newest");
+    rt.update(|s, _| crate::timeline_images::poll(s));
+    assert_eq!(fetched(&seen).len(), 4, "no fifth while four are loading");
+    rt.update(|s, _| { s.timeline_images.answered(); crate::timeline_images::poll(s); });
+    let all = fetched(&seen);
+    assert!(all.iter().all(|x| x.as_str() >= "54"), "far above the screen stays unasked: {all:?}");
+    assert_eq!(all.len(), 6, "{all:?}");
+}
+
+#[test]
+fn a_stored_list_is_drawn_before_core_answers_and_holds_nothing_that_decides() {
+    use crate::saved_list::{encode, restore};
+    let seen = fake_core();
+    let live = runtime("stored-", Page::Sessions, vec![approval("stored-2")]);
+    let text = encode(&live.state.model, "http://core").expect("a list");
+    for secret in ["per-stored-2", "\"ls\"", "args", "command", "bash", "/tmp/nexus", "x/m"] {
+        assert!(!text.contains(secret), "{secret} was stored: {text}");
+    }
+    let fresh = || {
+        let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.phone_layout.set(true);
+        s
+    };
+    let mut s = fresh();
+    for bad in ["", "not json", "{}", "[1]", &text.replace("\"v\":1", "\"v\":2"), &text[..text.len() / 2],
+        r#"{"v":1,"core":"http://core","projects":[],"sessions":[{"title":"no id"}]}"#] {
+        assert!(!restore(&mut s, bad, "http://core"), "{bad}");
+    }
+    assert!(!restore(&mut s, &text, "http://another"), "another Core's list");
+    assert!(s.model.sessions.is_empty());
+
+    assert!(restore(&mut s, &text, "http://core"));
+    assert_eq!(s.connection_status(), Some(("connecting", "Updating…")));
+    let mut rt = rune::Runtime::new(s, |s, cx| view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
+    wait(&mut rt, 1.0);
+    assert!(find(&rt, "stored-2").is_some() && find(&rt, "stored-1").is_some());
+    assert!(find(&rt, "allow-btn").is_none() && find(&rt, "command").is_none(), "a stored waiting row decides nothing");
+    assert!(find(&rt, "updating").is_some());
+    assert!(rt.state.model.attention("stored-2"));
+    hold_row(&mut rt, "stored-1");
+    let p = inside(&rt, "stored-1", "open");
+    up(&mut rt, p);
+    assert!(rt.state.row_menu.is_none());
+    assert_eq!(sent(&seen, "per-stored-"), 0);
+
+    let before = find(&rt, "stored-2").unwrap().rect;
+    rt.update(|s, tx| {
+        crate::app::on_sync(s, crate::net::SyncMsg::Snapshot(json!({
+            "watermark": {"generation": "g2", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+            "sessions": [session("stored-1", 30.0, 1), session("stored-2", 20.0, 1), session("stored-3", 10.0, 1)],
+            "running": [], "questions": [], "approvals": [approval("stored-2")]
+        })), tx);
+        tx.animated();
+    });
+    wait(&mut rt, 1.0);
+    assert!(!rt.state.saved_list.showing && find(&rt, "updating").is_none());
+    assert!(find(&rt, "allow-btn").is_some(), "the live row decides");
+    // The waiting card grows downwards as its command arrives; what is above it does not move.
+    assert_eq!(find(&rt, "stored-2").unwrap().rect[..2], before[..2], "replaced in place");
+
+    let mut s = fresh();
+    assert!(restore(&mut s, &text, "http://core"));
+    rt.update(move |state, tx| {
+        *state = s;
+        crate::app::on_sync(state, crate::net::SyncMsg::Offline("401 unauthorized".into()), tx);
+        assert!(state.model.sessions.is_empty(), "a rejected client keeps no list");
+    });
+}
+
+#[test]
+fn a_stored_list_is_bounded() {
+    let mut rt = runtime("big-", Page::Sessions, vec![]);
+    rt.update(|s, _| {
+        let one = s.model.sessions["big-1"].clone();
+        for i in 0..2000 {
+            let mut x = one.clone();
+            x.id = format!("big-x{i}");
+            x.title = "t".repeat(5000);
+            s.model.sessions.insert(x.id.clone(), x);
+        }
+    });
+    let text = crate::saved_list::encode(&rt.state.model, "http://core").expect("a list");
+    assert!(text.len() <= 128 * 1024, "{}", text.len());
+}
+
+/// A phone runtime driven as the browser drives it: the app's poll, then only the frames its
+/// wake deadline asks for.
+fn app_runtime(tag: &str, page: Page, reduced: bool) -> Rt {
+    let _seen = fake_core();
+    let id = |n: u8| format!("{tag}{n}");
+    let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+    let mut state = State::new(app.handle());
+    state.model.apply_snapshot(&json!({
+        "watermark": {"generation": "g", "head": 1},
+        "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+        "sessions": [session(&id(1), 30.0, 1), session(&id(2), 20.0, 1)],
+        "running": [], "questions": [], "approvals": []
+    }));
+    state.project = Some("p".into());
+    state.phone_layout.set(true);
+    state.phone.page = page;
+    state.system_reduced_motion.set(reduced);
+    state.splash.skip();
+    let mut rt = rune::Runtime::new(state, |s, cx| view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
+    rt.set_system_reduced_motion(reduced);
+    rt.frame(0.0);
+    rt
+}
+
+fn frame_clocks(rt: &mut Rt, secs: f64) -> Vec<f64> {
+    let end = rt.clock() + secs;
+    let mut clocks: Vec<f64> = Vec::new();
+    while let Some(due) = rt.wake_deadline() {
+        if due > end || clocks.len() > 2000 { break; }
+        let clock = rt.clock();
+        rt.update_retained(move |s, tx| { crate::app::poll(s, clock, tx); });
+        rt.frame((due - clock).max(0.0));
+        // Wakes a browser lands in one animation frame are one frame.
+        if clocks.last().is_none_or(|last| rt.clock() - last > 0.02) { clocks.push(rt.clock()); }
+    }
+    clocks
+}
+
+#[test]
+fn idle_phone_frames_are_ten_a_second_or_none() {
+    let _seen = fake_core();
+    let idle_frames = |tag: &str, page: Page, reduced: bool, running: bool, selected: bool, secs: f64| -> Vec<f64> {
+        let mut rt = app_runtime(tag, page, reduced);
+        let first = format!("{tag}1");
+        rt.update(move |s, _| {
+            if running { s.model.running.insert(first.clone()); }
+            if selected {
+                s.model.select(Some(first.clone()));
+                s.model.apply_history(&first, &json!({"messages": [{"id": "m", "seq": 1, "role": "user", "created": 1.0, "parts": [{"type": "text", "text": "hello"}]}], "turns": []}));
+            }
+        });
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+            let clock = rt.clock();
+            rt.update_retained(move |s, tx| { crate::app::poll(s, clock, tx); });
+            rt.frame(0.0);
+        }
+        frame_clocks(&mut rt, secs)
+    };
+    // A running session's row on a phone draws its spinner at 10 frames a second, not 30.
+    let list = idle_frames("fps-list-", Page::Sessions, false, true, false, 2.0);
+    assert!((15..=24).contains(&list.len()), "running list: {} frames in 2 s", list.len());
+    // Off screen (Settings), no running session, or reduced motion: no animation frames at all.
+    assert!(idle_frames("fps-settings-", Page::Settings, false, true, false, 5.0).is_empty(), "Settings asked for frames");
+    assert!(idle_frames("fps-quiet-", Page::Sessions, false, false, false, 5.0).is_empty(), "an idle list asked for frames");
+    assert!(idle_frames("fps-still-", Page::Sessions, true, true, false, 5.0).is_empty(), "reduced motion asked for frames");
+    // An open running conversation: the header spinner at 10 a second plus the timer's second.
+    let conv = idle_frames("fps-conv-", Page::Conversation, false, true, true, 2.0);
+    assert!((15..=26).contains(&conv.len()), "running conversation: {} frames in 2 s", conv.len());
+    // Under reduced motion its spinner is still; only the visible timer's seconds tick.
+    let still = idle_frames("fps-conv-still-", Page::Conversation, true, true, true, 5.0);
+    // The spinner is still; only the visible timer's seconds (and the layout settle each redraw takes) redraw.
+    assert!(still.len() <= 15, "reduced-motion conversation drew {} frames in 5 s", still.len());
+}

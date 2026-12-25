@@ -46,6 +46,8 @@ pub fn sheet_bottom(inset: f32) -> f32 { inset.max(12.0) }
 
 /// Open the menu on a session row: select it, then show its commands at `at`.
 pub fn open_session(s: &mut State, id: String, at: (f32, f32)) {
+    // Its actions decide things, so a stored row offers none.
+    if s.saved_list.showing { return; }
     // The desktop shows the session in a tab, as a click does. A long press on the phone is not a read:
     // the menu names the row and nothing is opened or marked seen.
     if !s.is_phone() { app::open_session(s, id.clone()); }

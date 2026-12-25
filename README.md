@@ -37,6 +37,16 @@ top, and the root titles collapse with the scroll. The motion lives in `src/phon
 so a moving page does not rebuild the view. The web app pushes no history entries, leaving the browser nothing to
 swipe back to.
 
+## Loading on the phone
+
+- A conversation (history, diagnostics, context, queued inputs, pictures) is read only while its page is shown.
+  Triggers of one connection share one read; a reconnect on another page reads it again when it is opened.
+- Timeline pictures load within about a screen and a half of the view, newest first, four at a time. The desktop
+  still loads every picture of an open timeline.
+- The web build keeps the last Sessions list in browser storage (ids, titles, projects, statuses, times and
+  waiting marks, at most 128 KB, per Core) and draws it, marked `Updating…`, before Core answers. Nothing on it
+  can approve, send or delete until the live snapshot replaces it. A rejected (unauthorised) connection drops it.
+
 ## Sending
 
 A sent, steered or queued message appears at the end of its session's timeline immediately, dimmed and marked
@@ -297,7 +307,9 @@ Conflicted rows open the file and offer Accept current, Accept incoming and Mark
 reporting `markers_left`). During rebase, cherry-pick, revert or bisect a banner names the operation and says to
 finish or abort it in a terminal; the mutations Core refuses are disabled.
 
-The pane footer and the composer's location line both carry the branch and sync controls: the branch name (or short
+The composer's location line reads `[worktree icon] path  branch  ↓N ↑M` (the icon only in a linked worktree) and
+shows the session's own checkout: counts appear once Source Control describes it, and pressing the branch switches
+Source Control there first. The pane footer and that line both carry the branch and sync controls: the branch name (or short
 sha when detached) opens the branch picker with Switch, Create branch…, Create from…, Checkout remote branch and the
 worktrees; the sync button shows `↓N ↑M` and runs `sync`, or **Publish** for a single-remote push proposal. A spinner
 shows while the action runs; a failure shows a short error and **Show output**. The Stash menu offers Stash, Stash

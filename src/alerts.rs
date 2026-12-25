@@ -262,7 +262,7 @@ pub fn banners(s: &State) -> Vec<Banner> {
     let mut out = Vec::new();
     match &s.conn {
         Conn::Connecting => out.push(Banner {
-            key: "conn".into(), level: Level::Loading, loading: true, text: "Connecting to Nexus Core…".into(),
+            key: "conn".into(), level: Level::Loading, loading: true, text: if s.saved_list.showing { "Updating…" } else { "Connecting to Nexus Core…" }.into(),
             sub: String::new(), actions: Vec::new(), dismissible: false,
         }),
         Conn::Offline(reason) if reason.starts_with("reconnecting:") => {
@@ -641,19 +641,23 @@ pub fn post_restart(s: &mut State, force: bool, token: Option<u64>) {
 /// Read `/api/info` (stale code, API version, a restarted daemon). Called on connect and every 10 s.
 pub fn poll_info(s: &mut State, force: bool) {
     let now = crate::fmt::now();
-    if !force && now - s.alerts.info_at < 10.0 { return; }
+    // The connection handshake reads it first.
+    if !force && (now - s.alerts.info_at < 10.0 || s.alerts.info_at == 0.0) { return; }
     s.alerts.info_at = now;
     crate::net::send(&s.handle, "GET", "/api/info", None, |s: &mut State, r, _| {
-        let Ok(info) = r else { return };
-        let pid = info.get("pid").and_then(Value::as_i64);
-        if let (Some(old), Some(new)) = (s.alerts.pid, pid) {
-            if old != new && s.conn == Conn::Live { s.alerts.daemon_restarted(); }
-        }
-        s.alerts.pid = pid;
-        s.alerts.stale = info.get("stale").and_then(Value::as_bool).unwrap_or(false);
-        s.alerts.compat = compat_of(info.get("api_version"));
-        s.model.bump();
+        if let Ok(info) = r { apply_info(s, &info); }
     });
+}
+
+pub fn apply_info(s: &mut State, info: &Value) {
+    let pid = info.get("pid").and_then(Value::as_i64);
+    if let (Some(old), Some(new)) = (s.alerts.pid, pid) {
+        if old != new && s.conn == Conn::Live { s.alerts.daemon_restarted(); }
+    }
+    s.alerts.pid = pid;
+    s.alerts.stale = info.get("stale").and_then(Value::as_bool).unwrap_or(false);
+    s.alerts.compat = compat_of(info.get("api_version"));
+    s.model.bump();
 }
 
 const CLIENT_API: (u64, u64) = (1, 8);

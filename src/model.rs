@@ -236,6 +236,8 @@ pub struct View {
     pub live_error: Option<(String, String)>,
     /// An older page is being read.
     pub loading_older: bool,
+    /// The connection epoch this view's conversation was last asked for, `None` when it never was.
+    pub fetched: Option<u64>,
     /// Stored `session.directory_changed` and `session.notified` events, by event id: diagnostic rows between messages.
     pub diags: Vec<StoredDiag>,
     /// Live retry and error events (`retry_scheduled`, `retry_started`, `retry_exhausted`, `session.error`),
@@ -407,6 +409,8 @@ pub struct Model {
     pub running: HashSet<String>,
     pub approvals: BTreeMap<String, Approval>,
     pub questions: BTreeMap<String, Question>,
+    /// Sessions a stored list marked as waiting, until the live snapshot says (see `saved_list`).
+    pub saved_waiting: HashSet<String>,
     pub streaming: HashMap<String, Streaming>,
     pub unread: HashSet<String>,
     pub failed: HashSet<String>,
@@ -645,6 +649,7 @@ impl Model {
         self.approvals = snap["approvals"].as_array().map(|a| a.iter().map(approval_of).map(|x| (x.id.clone(), x)).collect()).unwrap_or_default();
         self.questions = snap["questions"].as_array().map(|a| a.iter().map(question_of).map(|x| (x.id.clone(), x)).collect()).unwrap_or_default();
         self.streaming.clear();
+        self.saved_waiting.clear();
         if let Some(sel) = self.selected().map(str::to_owned) {
             if !self.sessions.contains_key(&sel) { self.view = None; }
         }
@@ -994,7 +999,7 @@ impl Model {
     }
 
     pub fn waiting(&self, id: &str) -> bool {
-        self.approvals.values().any(|a| a.session_id == id) || self.questions.values().any(|q| q.session_id == id)
+        self.approvals.values().any(|a| a.session_id == id) || self.questions.values().any(|q| q.session_id == id) || self.saved_waiting.contains(id)
     }
 
     /// Sessions with work in flight (including input waits) lead their recency group in the sidebar.

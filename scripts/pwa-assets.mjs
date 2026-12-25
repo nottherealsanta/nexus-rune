@@ -103,7 +103,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
   if (url.pathname === "/api" || url.pathname.startsWith("/api/") || url.pathname === "/inspector") return;
-  const shellAsset = /\\/(app_bg\\.wasm|app\\.js|[^/]+\\.(ttf|otf))$/.test(url.pathname);
+  const shellAsset = /\\/(app_bg\\.wasm|app\\.js|snippets\\/.+\\.js|[^/]+\\.(ttf|otf))$/.test(url.pathname);
   if (request.mode !== "navigate" && !shellAsset) return;
   event.respondWith(
     (async () => {

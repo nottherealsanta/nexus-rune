@@ -63,3 +63,14 @@ test("the page carries the PWA marker, manifest link and standalone meta", () =>
   assert.match(html, /apple-mobile-web-app-capable/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("cached JS snippets are served from the shell, and a new build drops the old cache", () => {
+  const { dir, sw } = build();
+  const pattern = new RegExp(sw.match(/const shellAsset = \/(.*)\/\.test/)[1]);
+  assert.match("/snippets/rune-1a2b/inline0.js", pattern);
+  assert.match("/snippets/rune-1a2b/src/web.js", pattern);
+  assert.doesNotMatch("/other.js", pattern);
+  assert.match(sw, /filter\(\(key\) => key !== SHELL\)/);
+  assert.match(sw, /skipWaiting\(\)/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

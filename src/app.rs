@@ -245,6 +245,11 @@ pub struct State {
     /// Locally sent messages Core has not confirmed yet, FIFO per session.
     pub pending_rows: HashMap<String, Vec<crate::compose::PendingMessage>>,
     pub pending_row_seq: u64,
+    /// Message and input ids already matched to a local row by identity.
+    pub pending_confirmed: std::collections::HashSet<String>,
+    /// Recent `(turn_id or input_id, confirming id)` pairs, and each session's last busy turn.
+    pub pending_seen: std::collections::VecDeque<(String, String)>,
+    pub pending_turn_ids: HashMap<String, String>,
     /// The provider retry history dialog's text, while open.
     pub retry_detail: Option<String>,
     /// The native Core connection screen (see `connect_ui.rs`).
@@ -295,6 +300,13 @@ pub struct State {
     pub context_popover_session: Option<String>,
     pub context_breakdown_seq: u64,
     pub context_breakdown_failed: bool,
+    /// Bumped when events of the open conversation may have been missed; see [`load_shown`].
+    pub history_epoch: u64,
+    /// The handshake's `/api/info`, applied when its stream goes live.
+    sync_info: Option<Value>,
+    pub saved_list: crate::saved_list::SavedList,
+    /// A trigger asked for the selected session's conversation and nothing has answered it yet.
+    pub load_wanted: bool,
     pub home: String,
     /// Wall clock, refreshed every second by `poll` (relative times, the Working timer).
     pub now: f64,
@@ -546,6 +558,9 @@ impl State {
             pending_failed: HashMap::new(),
             pending_rows: HashMap::new(),
             pending_row_seq: 0,
+            pending_confirmed: Default::default(),
+            pending_seen: Default::default(),
+            pending_turn_ids: Default::default(),
             retry_detail: None,
             connect: Default::default(),
             splash: Default::default(),
@@ -574,6 +589,10 @@ impl State {
             context_popover_session: None,
             context_breakdown_seq: 0,
             context_breakdown_failed: false,
+            history_epoch: 0,
+            sync_info: None,
+            saved_list: Default::default(),
+            load_wanted: false,
             #[cfg(not(target_arch = "wasm32"))]
             home: std::env::var("HOME").unwrap_or_default(),
             #[cfg(target_arch = "wasm32")]
@@ -736,6 +755,7 @@ impl State {
     pub fn connection_status(&self) -> Option<(&'static str, &'static str)> {
         match &self.conn {
             Conn::Live => None,
+            Conn::Connecting if self.saved_list.showing => Some(("connecting", "Updating…")),
             Conn::Connecting => Some(("connecting", "Connecting to Core…")),
             Conn::Offline(why) if why.starts_with("reconnecting:") => {
                 Some(("reconnecting", "Offline — reconnecting…"))
@@ -750,6 +770,7 @@ impl State {
 
 pub fn start(s: &mut State) {
     net::init_target();
+    crate::saved_list::load(s);
     crate::phone_push::install(s);
     crate::os_notify::install(&s.handle);
     #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
@@ -857,6 +878,8 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let changes_changed = crate::editor::changes::poll(s, clock);
     crate::draft_context::ensure(s);
     crate::compose::load_history(s);
+    load_shown(s);
+    crate::saved_list::poll(s);
     crate::compose::refresh_mention(s);
     let panes_changed = crate::panes::poll_watch(s, tx);
     crate::timeline_images::poll(s);
@@ -864,7 +887,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let videos = crate::editor::poll_videos(s, clock, tx);
     crate::media_view::poll(s, tx);
     end_zen_for_hidden_surface(s);
-    crate::resources::poll(s);
+    if !s.is_phone() { crate::resources::poll(s); }
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     let browser_live = {
         let ids = s.layout.groups.iter().filter_map(|g| g.active_tab()).filter_map(|tab| match tab {
@@ -892,7 +915,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_after(std::time::Duration::from_secs_f64((deadline - n).max(0.001)));
     }
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
-    tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
+    schedule_tick(s, n, clock, tx);
     let settled: Vec<String> = s.scroll_settle.iter().filter(|(_, at)| **at <= n).map(|(k, _)| k.clone()).collect();
     for scope in &settled {
         s.scroll_settle.remove(scope);
@@ -928,6 +951,34 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos || manager || timers || tabs_changed || changes_changed || panes_changed
 }
 
+/// When the next clock wake is due: every second where a second-level value shows, every minute on
+/// the phone at rest, and every second on the desktop as before.
+fn schedule_tick(s: &State, n: f64, clock: f64, tx: &mut Tx) {
+    if !s.is_phone() {
+        tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
+    } else if phone_second_visible(s) {
+        tx.wake_after(std::time::Duration::from_secs_f64((1.0 - clock.rem_euclid(1.0)).max(0.001)));
+    } else {
+        tx.wake_after(std::time::Duration::from_secs_f64((60.0 - clock.rem_euclid(60.0)).max(0.001)));
+    }
+}
+
+/// A phone page showing something that changes every second: the running turn's timer, a slow send,
+/// pull-to-refresh, a toast, a recording.
+fn phone_second_visible(s: &State) -> bool {
+    let timer = s.phone.page == crate::phone::Page::Conversation
+        && s.model.selected().is_some_and(|id| s.model.busy(id))
+        && s.model.view.as_ref().is_some_and(|v| v.messages.iter().any(|m| m.role == "user"));
+    timer || timer_visible(s, s.frame_clock) || !s.alerts.toasts.is_empty() || s.alerts.detail.is_some()
+        || s.voice.recording.is_some() || s.recorder.phase.active()
+}
+
+/// The quiet "Updating…" note beside the list's title while a stored list is drawn before Core answers.
+pub fn saved_list_note(s: &State, t: &crate::theme::Tokens) -> Option<rune::El> {
+    s.connection_status().filter(|_| s.saved_list.showing)
+        .map(|(_, word)| rune::text(word).font(crate::phone_ui::s_note()).color(t.muted).truncate().key("updating"))
+}
+
 fn timer_visible(s: &State, clock: f64) -> bool {
     let pending = s.model.selected().filter(|id| !s.model.busy(id))
         .and_then(|id| s.pending.get(id))
@@ -951,8 +1002,18 @@ fn needs_second_redraw(s: &State) -> bool {
 pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
     match m {
         SyncMsg::Connecting => {
+            s.history_epoch += 1;
             s.conn = Conn::Connecting;
             s.browser.registered_stream = None;
+        }
+        SyncMsg::Info(info) => {
+            s.alerts.info_at = crate::fmt::now();
+            // Core's home is `~/.nexus` (or `$NEXUS10_HOME`); its parent is the user's home.
+            #[cfg(target_arch = "wasm32")]
+            if let Some((parent, _)) = info.get("home").and_then(Value::as_str).and_then(|h| h.trim_end_matches('/').rsplit_once('/')) {
+                s.home = parent.to_owned();
+            }
+            s.sync_info = Some(info);
         }
         SyncMsg::Live(stream) => {
             s.stream_id = stream;
@@ -974,7 +1035,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::wake::on_live(s, s.stream_id.clone());
             s.alerts.no_daemon = false;
             s.alerts.auth_failed = false;
-            crate::alerts::poll_info(s, true);
+            if let Some(info) = s.sync_info.take() { crate::alerts::apply_info(s, &info); }
             crate::onboarding::maybe_offer(s);
             // A connection that just came back may have missed a history read failure.
             s.history.requested = false;
@@ -984,28 +1045,34 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 load_config(s);
                 load_manager(s);
                 if let Some(p) = s.project.clone() { load_worktrees(s, &p); }
-                crate::resources::load(s);
+                if !s.is_phone() { crate::resources::load(s); }
                 load_selected(s);
             }
         }
         SyncMsg::Reconnecting { attempt, retry_in, reason } => {
+            s.history_epoch += 1;
             crate::wake::on_disconnected(s);
             s.stream_id = None;
             s.browser.registered_stream = None;
             let offline = format!("reconnecting: attempt {attempt} in {retry_in:.1}s ({reason})");
             crate::alerts::classify_offline(s, &offline);
             s.conn = Conn::Offline(offline);
+            if s.alerts.auth_failed { crate::saved_list::forget(s); }
             crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Offline(why) => {
+            s.history_epoch += 1;
             crate::wake::on_disconnected(s);
             s.stream_id = None;
             s.browser.registered_stream = None;
             crate::alerts::classify_offline(s, &why);
             s.conn = Conn::Offline(why);
+            if s.alerts.auth_failed { crate::saved_list::forget(s); }
             crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Incompatible { core, client_older } => {
+            s.history_epoch += 1;
+            if let Some(info) = s.sync_info.take() { crate::alerts::apply_info(s, &info); }
             crate::wake::on_disconnected(s);
             s.stream_id = None;
             s.browser.registered_stream = None;
@@ -1014,9 +1081,12 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
         }
         SyncMsg::Snapshot(v) => {
             let first = s.model.generation.is_none();
+            // A later snapshot replaces a stream that lost events.
+            if !first { s.history_epoch += 1; }
             let previously_archived: std::collections::HashSet<String> = s.model.sessions.values()
                 .filter(|session| session.archived).map(|session| session.id.clone()).collect();
             s.model.apply_snapshot(&v);
+            s.saved_list.showing = false;
             let newly_archived = s.model.sessions.values().filter(|session| session.archived && !previously_archived.contains(&session.id))
                 .map(|session| session.id.clone()).collect();
             crate::layout::close_archived_sessions(s, &newly_archived);
@@ -1050,7 +1120,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::scheduled::load_sidebar(s);
             crate::scheduled::load_rail(s);
             crate::automations::load_rail(s);
-            crate::resources::load(s);
+            if !s.is_phone() { crate::resources::load(s); }
             load_selected(s);
         }
         SyncMsg::Event(v) => {
@@ -1110,7 +1180,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             } else if ty == "pwa.changed" {
                 crate::settings::pwa_event(s, &v);
             }
-            if matches!(ty, "code.cell" | "kernel.deleted" | "bash.started" | "bash.finished" | "browser.tabs") {
+            if matches!(ty, "code.cell" | "kernel.deleted" | "bash.started" | "bash.finished" | "browser.tabs") && !s.is_phone() {
                 crate::resources::load(s);
             }
             crate::browser_ui::apply_event(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
@@ -1231,13 +1301,6 @@ fn fetch_catalog(s: &mut State, notice: bool) {
 fn load_catalog(s: &mut State) {
     fetch_catalog(s, false);
     crate::accounts::load(s);
-    #[cfg(target_arch = "wasm32")]
-    net::send(&s.handle, "GET", "/api/info", None, |s: &mut State, r, _| {
-        // Core's home is `~/.nexus` (or `$NEXUS10_HOME`); its parent is the user's home.
-        if let Some(h) = r.ok().and_then(|v| v.get("home").and_then(Value::as_str).map(str::to_owned)) {
-            if let Some((parent, _)) = h.trim_end_matches('/').rsplit_once('/') { s.home = parent.to_owned(); }
-        }
-    });
 }
 
 /// Refresh the catalog from the Providers page.
@@ -1380,16 +1443,41 @@ fn load_context(s: &mut State) {
 
 fn load_selected(s: &mut State) {
     if s.context_popover_session.as_deref() != s.model.selected() { s.context_popover = false; }
+    if s.model.view.as_ref().is_none_or(|v| v.fetched.is_none()) { forget_breakdown(s); }
+    let Some(id) = s.model.selected().map(str::to_owned) else { return };
+    net::send(&s.handle, "POST", format!("/api/session/{id}/seen"), Some(json!({})), |_: &mut State, _, _| {});
+    s.load_wanted = true;
+    load_shown(s);
+}
+
+fn forget_breakdown(s: &mut State) {
     s.context_breakdown = None;
     s.context_breakdown_failed = false;
     s.context_breakdown_seq = s.context_breakdown_seq.wrapping_add(1);
-    let Some(id) = s.model.selected().map(str::to_owned) else { return };
+}
+
+/// Whether the selected session's conversation is on screen: always, except behind the phone's other pages.
+pub(crate) fn conversation_shown(s: &State) -> bool {
+    !s.is_phone() || s.phone.page == crate::phone::Page::Conversation
+}
+
+/// Read the conversation a trigger asked for, once it is shown. Triggers of one connection (connect,
+/// snapshot, open) share one read.
+pub(crate) fn load_shown(s: &mut State) {
+    if !s.load_wanted || !conversation_shown(s) { return; }
+    s.load_wanted = false;
+    let epoch = s.history_epoch;
+    let Some(view) = s.model.view.as_mut().filter(|v| v.fetched != Some(epoch)) else { return };
+    view.fetched = Some(epoch);
+    let id = view.session_id.clone();
+    forget_breakdown(s);
     let path = format!("/api/session/{id}/open?limit=200");
     let sid = id.clone();
     net::send(&s.handle, "GET", path, None, move |s: &mut State, r, tx| {
         match r {
             Ok(b) => {
                 s.model.apply_history(&sid, &b);
+                crate::compose::reconcile_pending_rows(s, &sid);
                 if s.model.selected() == Some(sid.as_str())
                     && !s.first_prompt_sessions.contains(&sid)
                     && !s.timeline_scrolls.borrow().sessions.contains_key(&sid)
@@ -1397,10 +1485,13 @@ fn load_selected(s: &mut State) {
                     tx.scroll_to_bottom_instant("timeline");
                 }
             }
-            Err(e) => s.model.history_failed(&sid, e),
+            Err(e) => {
+                // The next trigger reads it again.
+                if let Some(v) = s.model.view.as_mut().filter(|v| v.session_id == sid) { v.fetched = None; }
+                s.model.history_failed(&sid, e);
+            }
         }
     });
-    net::send(&s.handle, "POST", format!("/api/session/{id}/seen"), Some(json!({})), |_: &mut State, _, _| {});
     load_context(s);
     if s.right_open { refresh_details(s); }
     crate::compose::load_inputs(s, &id);
@@ -1494,6 +1585,7 @@ pub fn select_session(s: &mut State, id: String) {
         crate::scheduled::load_sidebar(s);
     }
     s.model.select(Some(id));
+    s.timeline_images.leave();
     s.picker = None;
     s.recall = None;
     s.pending_sel = None;
