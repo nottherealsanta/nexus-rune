@@ -574,6 +574,9 @@ pub struct Phone {
     pub all_projects: bool,
     /// The Sessions filter line holds the search field.
     pub search_open: bool,
+    /// A running conversation's title block in the page: its height, and whether it has scrolled under the bar.
+    pub title_h: f32,
+    pub title_gone: bool,
     pub project_menu: bool,
     pub files: Files,
     /// The long-press Send choice (Queue / Interrupt and send) is showing.

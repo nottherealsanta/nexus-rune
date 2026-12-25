@@ -327,11 +327,12 @@ fn phone_design_snapshots() {
         shot("empty-390", "390x844", theme, None, None, "v2-empty");
         shot("lost-390", "390x844", theme, None, Some(all), "v2-lost");
         shot("run-390", "390x844", theme, Some("run"), None, "v2");
+        shot("failure-390", "390x844", theme, Some("s1"), Some(r#"[{"t":1.0,"type":"tap","key":"composer"},{"t":1.6,"type":"type","text":"Run it again"},{"t":2.2,"type":"tap","key":"send"}]"#), "v2");
         shot("long-top-390", "390x844", theme, Some("s1"), Some(up), "v2");
         assert!(has_key(&shot("waiting-390", "390x844", theme, Some("run"), None, "v2-waiting"), "pending"));
         assert!(has_key(&shot("interrupted-390", "390x844", theme, Some("run"), None, "v2-stopped"), "continue"));
         assert!(has_key(&shot("approval-390", "390x844", theme, Some("s3"), None, "v2"), "approval-per1"));
-        assert!(has_key(&shot("question-390", "390x844", theme, Some("ask"), Some(r#"[{"t":1.6,"type":"tap","key":"opt-q1-cache-b"}]"#), "v2-question"), "question-q1"));
+        assert!(has_key(&shot("question-390", "390x844", theme, Some("ask"), None, "v2-question"), "question-q1"));
         shot("multi-390", "390x844", theme, Some("ask"), Some(r#"[{"t":1.6,"type":"tap","key":"opt-q1-keep-a"},{"t":2.2,"type":"tap","key":"opt-q1-keep-b"}]"#), "v2-multi");
         shot("review-390", "390x844", theme, Some("ask"), Some(r#"[{"t":1.2,"type":"tap","key":"opt-q1-keep-a"},{"t":1.9,"type":"tap","key":"send"},{"t":2.6,"type":"tap","key":"opt-q1-when-b"},{"t":3.2,"type":"tap","key":"send"}]"#), "v2-multi");
     }
