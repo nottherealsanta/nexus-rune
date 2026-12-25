@@ -205,3 +205,89 @@ fn reduced_motion_crossfades_and_the_edge_drag_still_works() {
     assert_eq!(rt.state.phone.page, Page::Sessions);
     assert_eq!(x(&rt), 0.0);
 }
+
+/// The list's offset, read from where its first row is drawn.
+fn top_of(rt: &Rt, key: &str) -> f32 { rect(rt, key).unwrap_or_else(|| panic!("no {key}"))[1] }
+
+fn scroll(rt: &mut Rt, key: &str, to: f32) {
+    let key = key.to_owned();
+    rt.update(move |_, tx| tx.scroll_to_instant(key, 0.0, to));
+    frames(rt, 5);
+}
+
+#[test]
+fn sessions_keeps_its_offset_and_never_jumps() {
+    let mut rt = runtime(false, Page::Sessions);
+    scroll(&mut rt, "list", 300.0);
+    let was = top_of(&rt, "s12");
+    tap_key(&mut rt, "s14");
+    settle(&mut rt);
+    assert_eq!(rt.state.phone.page, Page::Conversation);
+    tap_key(&mut rt, "back");
+    // Already in place under the leaving page, then exactly where it was left.
+    frames(&mut rt, 2);
+    let under = top_of(&rt, "s12");
+    assert!((under - was).abs() < 0.5, "under the page: {under} {was}");
+    settle(&mut rt);
+    assert!((top_of(&rt, "s12") - was).abs() < 0.5, "{} {was}", top_of(&rt, "s12"));
+    // Another tab and back.
+    tap_key(&mut rt, "Settings");
+    frames(&mut rt, 5);
+    tap_key(&mut rt, "Sessions");
+    frames(&mut rt, 5);
+    assert!((top_of(&rt, "s12") - was).abs() < 0.5);
+    // The active tab goes to the top, smoothly.
+    tap_key(&mut rt, "Sessions");
+    frames(&mut rt, 3);
+    let mid = top_of(&rt, "s12");
+    assert!(mid > was + 1.0 && mid < was + 299.0, "not a glide: {was} {mid}");
+    frames(&mut rt, 120);
+    assert!((top_of(&rt, "s12") - was - 300.0).abs() < 0.5);
+    scroll(&mut rt, "list", 200.0);
+    tap(&mut rt, (100.0, 20.0));
+    frames(&mut rt, 120);
+    assert!((top_of(&rt, "s12") - was - 300.0).abs() < 0.5, "the title bar");
+    assert!(!rt.animating());
+}
+
+#[test]
+fn the_large_title_collapses_with_the_scroll_without_rebuilding() {
+    let mut rt = runtime(false, Page::Sessions);
+    scroll(&mut rt, "list", 6.0);
+    let commits = rt.stats.commits;
+    let mut last = rt.state.phone.titles[0].large.get();
+    for y in [12.0, 20.0, 28.0, 36.0] {
+        scroll(&mut rt, "list", y);
+        let large = rt.state.phone.titles[0].large.get();
+        assert!(large < last, "{y}: {large} {last}");
+        last = large;
+    }
+    assert_eq!(rt.state.phone.titles[0].compact.get(), 1.0);
+    // A scroll request commits once; the watcher adds none.
+    assert!(rt.stats.commits - commits <= 4, "{}", rt.stats.commits - commits);
+}
+
+#[test]
+fn a_conversation_keeps_its_place_across_files() {
+    let mut rt = conversation(false);
+    rt.update(|s, _| {
+        let messages: Vec<_> = (0..30).map(|i| json!({"id": format!("m{i}"), "seq": i + 1, "role": if i % 2 == 0 { "user" } else { "assistant" },
+            "created": i as f64, "parts": [{"type": "text", "text": format!("message number {i}")}]})).collect();
+        s.model.apply_history("s0", &json!({"messages": messages, "turns": []}));
+    });
+    frames(&mut rt, 60);
+    // A finger scrolls up from the end.
+    touch(&mut rt, TouchPhase::Started, (200.0, 300.0));
+    for i in 1..=10 { rt.frame(DT); touch(&mut rt, TouchPhase::Moved, (200.0, 300.0 + 20.0 * i as f32)); }
+    frames(&mut rt, 20);
+    touch(&mut rt, TouchPhase::Ended, (200.0, 500.0));
+    frames(&mut rt, 600);
+    let line = |rt: &Rt| rt.elements().into_iter().find(|e| e.text.as_deref() == Some("message number 24")).expect("row").rect[1];
+    let was = line(&rt);
+    tap_key(&mut rt, "files");
+    settle(&mut rt);
+    tap_key(&mut rt, "back");
+    settle(&mut rt);
+    frames(&mut rt, 10);
+    assert!((line(&rt) - was).abs() < 1.0, "{} {was}", line(&rt));
+}

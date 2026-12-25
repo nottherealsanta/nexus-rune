@@ -474,6 +474,7 @@ pub fn read_failure(error: &str) -> String {
 }
 
 pub fn open_files(s: &mut State) {
+    s.phone.scrolls.retain(|key, _| !key.starts_with("files-"));
     s.phone.files = Files { open: true, pages: 1, ..Files::default() };
     load_dir(s, String::new());
 }
@@ -588,11 +589,46 @@ pub struct Phone {
     /// Page push/back motion and the offsets pages return to.
     pub motion: Motion,
     pub scrolls: HashMap<String, f32>,
+    /// The Sessions and Settings roots' titles.
+    pub titles: [Title; 2],
     /// The parent conversation a subagent was opened from, drawn under it while backing out.
     pub parent_view: Option<crate::model::View>,
 }
 
 // ------------------------------------------------------------------------------------------- motion
+
+/// A root page's two titles, crossfaded by the scroll offset.
+pub struct Title { pub compact: Live<f32>, pub large: Live<f32> }
+
+impl Default for Title {
+    fn default() -> Self { Title { compact: Live::new(0.0), large: Live::new(1.0) } }
+}
+
+/// The points of scroll over which the large title gives way to the one in the bar.
+const COLLAPSE: f32 = 36.0;
+
+/// A root page scrolled: remember where, and move the titles with it. Only the hairline rebuilds the view.
+pub fn root_scrolled(s: &mut State, page: Page, offset: f32, tx: &mut Tx) {
+    s.phone.scrolls.insert(memory_key(&Route::Root(page)), offset);
+    let (title, under) = match page {
+        Page::Settings => (&s.phone.titles[1], &mut s.phone.under.settings),
+        _ => (&s.phone.titles[0], &mut s.phone.under.sessions),
+    };
+    title.large.set(1.0 - (offset / COLLAPSE).clamp(0.0, 1.0));
+    title.compact.set(((offset - COLLAPSE / 3.0) / (COLLAPSE * 2.0 / 3.0)).clamp(0.0, 1.0));
+    let now = offset > 1.0;
+    if *under != now { *under = now } else { tx.live_only() }
+}
+
+/// A transcript scrolled: only a place above its end is kept, the end is followed.
+pub fn timeline_scrolled(s: &mut State, offset: f32, max: f32) {
+    let Some(id) = s.model.selected() else { return };
+    let key = format!("timeline-{id}");
+    if offset < max - 1.0 { s.phone.scrolls.insert(key, offset); } else { s.phone.scrolls.remove(&key); }
+}
+
+/// A pushed page scrolled.
+pub fn page_scrolled(s: &mut State, key: String, offset: f32) { s.phone.scrolls.insert(key, offset); }
 
 /// Push and back: critically damped, so it never overshoots.
 pub const PUSH: Spring = Spring::smooth(0.3, 0.0);
@@ -829,7 +865,46 @@ fn release(s: &mut State, velocity: Option<f32>, tx: &mut Tx) {
 }
 
 /// Put the pages on screen back where they were scrolled to, in the commit that mounts them.
-pub fn restore(_s: &State, _tx: &mut Tx) {
+pub fn restore(s: &State, tx: &mut Tx) {
+    for route in [Some(route(s)), s.phone.motion.moving.and_then(|_| back_route(s))].into_iter().flatten() {
+        if let Some(key) = scroll_key(&route) && let Some(y) = s.phone.scrolls.get(&memory_key(&route)) {
+            // A transcript read above its end must not be pulled back down.
+            if matches!(route, Route::Conversation(_)) { tx.release_stick_bottom(key.clone()); }
+            tx.scroll_to_instant(key, 0.0, *y);
+        }
+    }
+}
+
+/// The scroll viewport of a page, by the key the view gives it.
+pub fn scroll_key(route: &Route) -> Option<String> {
+    Some(match route {
+        Route::Root(Page::Sessions | Page::Settings) => "list".into(),
+        Route::Settings(id) => format!("body-{id}"),
+        Route::Files { dir, path: None } => format!("files-list-{dir}"),
+        Route::Conversation(_) => "timeline".into(),
+        _ => return None,
+    })
+}
+
+/// The name a page's offset is kept under: the two roots share a viewport key.
+pub fn memory_key(route: &Route) -> String {
+    match route {
+        Route::Root(page) => format!("root-{page:?}"),
+        Route::Conversation(id) => format!("timeline-{}", id.as_deref().unwrap_or_default()),
+        other => scroll_key(other).unwrap_or_default(),
+    }
+}
+
+/// The active tab or the title bar was tapped.
+pub fn scroll_to_top(s: &State, tx: &mut Tx) {
+    if let Some(key) = scroll_key(&route(s)) { tx.scroll_to(key, 0.0, 0.0); }
+}
+
+/// A tab press: the tab already showing goes to its top.
+pub fn tab(s: &mut State, page: Page, tx: &mut Tx) {
+    if route(s) == Route::Root(page) && s.phone.motion.moving.is_none() { return scroll_to_top(s, tx); }
+    goto(s, page);
+    restore(s, tx);
 }
 
 /// Open a session full screen above the Sessions tab.
@@ -853,11 +928,17 @@ pub fn back(s: &mut State) {
 
 fn back_now(s: &mut State) {
     s.phone.send_choice = false;
-    if s.phone.page == Page::Settings && s.phone.settings_page.take().is_some() {
+    if s.phone.page == Page::Settings && let Some(id) = s.phone.settings_page.take() {
+        s.phone.scrolls.remove(&format!("body-{id}"));
         s.phone.under.settings = false;
         return;
     }
-    if s.phone.files.open { s.phone.files.back(); return; }
+    if s.phone.files.open {
+        // A folder left behind starts at its top the next time.
+        if s.phone.files.path.is_none() { s.phone.scrolls.remove(&format!("files-list-{}", s.phone.files.dir)); }
+        s.phone.files.back();
+        return;
+    }
     match parent_session(s) {
         Some(p) => open(s, p),
         None => {

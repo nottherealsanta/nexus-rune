@@ -178,7 +178,7 @@ fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32, shown: Page) -> El {
         bar = bar.child(col().key(label.to_owned()).grow(1.0).min_h(52.0).items_center().justify_center().gap(3.0).radius(INSET)
             .role("tab").label(name).focus_selected(on).press_fill(style::inset(t, dark))
             .child(icons).child(text(label).font(wt(TAB, if on { 700.0 } else { 500.0 })).color(c))
-            .on_press(move |s: &mut State| phone::goto(s, page)));
+            .on_press(move |s: &mut State, tx: &mut Tx| phone::tab(s, page, tx)));
     }
     bar
 }
@@ -189,19 +189,20 @@ const ROW: TextStyle = TextStyle::new(16.0, 500.0).lh(21.0);
 
 /// A root page's bar: empty at rest but for its action, so the large title below it leads; once content
 /// has scrolled under, the title sits centred here over a hairline. Its height never changes.
-fn root_bar(title: &str, under: bool, top: f32, t: &Tokens, trailing: Option<El>) -> El {
+fn root_bar(title: &str, under: bool, top: f32, t: &Tokens, trailing: Option<El>, fade: &phone::Title) -> El {
     let mut middle = col().grow(1.0).shrink().min_w(0.0).items_center();
     if under {
         middle = middle.child(text(title.to_owned()).font(wt(TITLE, 600.0)).color(t.text).truncate().key("compact-title")
-            .transition(rune::Transition::opacity()));
+            .live_opacity(&fade.compact));
     }
     row().key("title").w_full().pt(top).min_h(TARGET + top).px(6.0).center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
         .child(el().w(TARGET)).child(middle).child(trailing.unwrap_or_else(|| el().w(TARGET)))
+        .on_press(|s: &mut State, tx: &mut Tx| phone::scroll_to_top(s, tx))
 }
 
-fn large_title(title: &str, t: &Tokens) -> El {
-    row().key("large-title").w_full().pb(8.0).child(text(title.to_owned()).font(scaled(LARGE)).color(t.text).truncate())
+fn large_title(title: &str, t: &Tokens, fade: &phone::Title) -> El {
+    row().key("large-title").w_full().pb(8.0).live_opacity(&fade.large).child(text(title.to_owned()).font(scaled(LARGE)).color(t.text).truncate())
 }
 
 fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
@@ -224,7 +225,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
         .child(glyph(&ic::SEARCH, 16.0, t.muted))
         .child(TextInput::new(&s.phone.query).plain().placeholder("Search").label("Search sessions").text_style(BODY)
             .on_edit(|s: &mut State| &mut s.phone.query).build(k).key("search-input").grow(1.0).shrink().min_w(0.0));
-    let mut head = col().w_full().px(GUTTER).gap(4.0).child(large_title("Sessions", t)).child(search).child(row().w_full().child(chip));
+    let mut head = col().w_full().px(GUTTER).gap(4.0).child(large_title("Sessions", t, &s.phone.titles[0])).child(search).child(row().w_full().child(chip));
     if s.phone.project_menu {
         let mut menu = style::card(t, dark).key("project-menu").py(4.0);
         let mut listed = 0;
@@ -283,10 +284,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
             .child(text("Refreshing…").font(s_note()).color(t.muted)));
     }
     body = body.child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
-        .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| {
-            let under = pos.offset[1] > 36.0;
-            if s.phone.under.sessions != under { s.phone.under.sessions = under } else { tx.live_only() }
-        })
+        .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| phone::root_scrolled(s, Page::Sessions, pos.offset[1], tx))
         .child(list));
     // A pull that starts on the list's top edge; the scroll viewport otherwise claims vertical drags.
     body = body.child(el().key("refresh-pull").pin(Some(0.0), Some(0.0), Some(0.0), None).w_full().h(20.0)
@@ -297,7 +295,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
         }));
     col().w_full().h_full()
         // The pull from the top lives on the bar: on the whole page it claims the list's vertical drags too.
-        .child(root_bar("Sessions", s.phone.under.sessions, top, t, Some(add))
+        .child(root_bar("Sessions", s.phone.under.sessions, top, t, Some(add), &s.phone.titles[0])
             .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
                 if d.phase == Phase::Up && !d.cancelled() && d.start_y < 60.0 && d.dy > 60.0 && d.dx.abs() < d.dy.abs() {
                     phone::refresh_sessions(s, tx.clock());
@@ -413,20 +411,23 @@ fn more_lines(n: usize) -> String { format!("+{n} more line{}", if n == 1 { "" }
 fn settings_page(s: &State, t: &Tokens, top: f32, section: Option<&str>) -> El {
     let dark = dark_of(t);
     let under = s.phone.under.settings;
-    let watch = |s: &mut State, pos: rune::ScrollPos, tx: &mut Tx| {
-        let under = pos.offset[1] > if s.phone.settings_page.is_some() { 1.0 } else { 36.0 };
+    let watch = |s: &mut State, pos: rune::ScrollPos, tx: &mut Tx| phone::root_scrolled(s, Page::Settings, pos.offset[1], tx);
+    let section_key = section.map(|id| format!("body-{id}")).unwrap_or_default();
+    let section_watch = move |s: &mut State, pos: rune::ScrollPos, tx: &mut Tx| {
+        phone::page_scrolled(s, section_key.clone(), pos.offset[1]);
+        let under = pos.offset[1] > 1.0;
         if s.phone.under.settings != under { s.phone.under.settings = under } else { tx.live_only() }
     };
     if let Some(id) = section {
         // A pushed page: the compact title between Back and its balancing space.
-        let head = row().key("head").w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(4.0).center_y()
+        let head = row().key("head").on_press(|s: &mut State, tx: &mut Tx| phone::scroll_to_top(s, tx)).w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(4.0).center_y()
             .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
             .child(icon_target(&ic::CHEVRON_LEFT, "Back to Settings", 28.0, t).key("back").on_press(phone::pop))
             .child(col().grow(1.0).shrink().min_w(0.0).items_center()
                 .child(text(crate::settings::section_label(id)).font(wt(TITLE, 600.0)).color(t.text).truncate()))
             .child(el().w(TARGET));
         let mut body = col().key(format!("body-{id}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
-            .on_scroll_offset_state(watch).pt(8.0)
+            .on_scroll_offset_state(section_watch).pt(8.0)
             .child(crate::settings::phone_section(s, id, t));
         if id == "notifications" {
             body = body.child(col().w_full().px(GUTTER).pb(24.0).child(crate::phone_push::view(s, t)));
@@ -459,7 +460,7 @@ fn settings_page(s: &State, t: &Tokens, top: f32, section: Option<&str>) -> El {
     let mut list = col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
         .on_scroll_offset_state(watch)
         .px(GUTTER).pb(16.0).gap(20.0)
-        .child(large_title("Settings", t).mb(-12.0))
+        .child(large_title("Settings", t, &s.phone.titles[1]).mb(-12.0))
         .child(style::card(t, dark).clip_rounded(CARD).child(connection));
     // Grouped by what they are about; a section the manifest adds later joins the last group.
     let ids = phone::mobile_sections();
@@ -486,7 +487,7 @@ fn settings_page(s: &State, t: &Tokens, top: f32, section: Option<&str>) -> El {
         }
         list = list.child(card);
     }
-    col().w_full().h_full().child(root_bar("Settings", under, top, t, None)).child(list)
+    col().w_full().h_full().child(root_bar("Settings", under, top, t, None, &s.phone.titles[1])).child(list)
 }
 
 // --------------------------------------------------------------------------------------------- Manager
@@ -750,6 +751,7 @@ fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32, view: Option<&V
 }
 
 fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&View>) -> El {
+    let selected = view.is_some_and(|v| s.model.selected() == Some(v.session_id.as_str()));
     let m = &s.model;
     // A user's turn brings its own top margin, so the first one sits the same distance under the header.
     let mut first_user = false;
@@ -820,7 +822,9 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
         .min_h(0.0)
         .mask_fade_y(0.0, if height > 100.0 { 14.0 / height } else { 0.0 })
         .scroll(ScrollSpec { stick_bottom: true })
-        .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| {
+        .on_scroll_offset_state(move |s: &mut State, pos, tx: &mut Tx| {
+            // The page under a moving one may be another session's transcript.
+            if selected { phone::timeline_scrolled(s, pos.offset[1], pos.max[1]); }
             let under = pos.offset[1] > 1.0;
             if s.phone.under.conversation != under { s.phone.under.conversation = under } else { tx.live_only() }
         })
@@ -1309,7 +1313,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
 fn header_bar(title: String, sub: Option<String>, back_label: &str, action: Option<El>, under: bool, top: f32, t: &Tokens) -> El {
     let mut mid = col().grow(1.0).shrink().min_w(0.0).px(4.0).child(text(title).font(s_title()).color(t.text).truncate_middle().key("title"));
     if let Some(sub) = sub { mid = mid.child(text(sub).font(s_note()).color(t.muted).truncate()); }
-    let mut r = row().key("files-header").w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(2.0).center_y()
+    let mut r = row().key("files-header").on_press(|s: &mut State, tx: &mut Tx| phone::scroll_to_top(s, tx)).w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(2.0).center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
         .child(icon_target(&ic::CHEVRON_LEFT, back_label, 28.0, t).key("back").on_press(|s: &mut State, tx: &mut Tx| { s.phone.under.files = false; phone::pop(s, tx) }))
         .child(mid);
@@ -1385,7 +1389,12 @@ fn files_page(s: &State, k: &Kit, t: &Tokens, top: f32, bottom: f32, dir: &str, 
     col().key("files").w_full().h_full().fill(style::page(t, dark_of(t)))
         .child(header_bar(title, sub, if dir.is_empty() { "Back to session" } else { "Up one folder" }, None, s.phone.under.files, top, t))
         .child(col().w_full().px(GUTTER).py(8.0).child(search))
-        .child(col().key(format!("files-list-{dir}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).on_scroll_offset_state(files_under).child(list))
+        .child(col().key(format!("files-list-{dir}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+            .on_scroll_offset_state({
+                let key = format!("files-list-{dir}");
+                move |s: &mut State, pos, tx: &mut Tx| { phone::page_scrolled(s, key.clone(), pos.offset[1]); files_under(s, pos, tx) }
+            })
+            .child(list))
 }
 
 fn files_under(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
