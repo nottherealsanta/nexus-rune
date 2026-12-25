@@ -27,6 +27,16 @@ PWA assets are added with `node scripts/pwa-assets.mjs dist-pwa`. The latter fin
 `../interface/brand` (Prime layout) or `../nexus-interface/brand` (sibling checkout); set `NEXUS_BRAND_DIR` to
 override and `NEXUS_NSH_THEME` to read the PWA colours from a generated `nexus-nsh/gen/theme.json`.
 
+## Loading on the phone
+
+- A conversation (history, diagnostics, context, queued inputs, pictures) is read only while its page is shown.
+  Triggers of one connection share one read; a reconnect on another page reads it again when it is opened.
+- Timeline pictures load within about a screen and a half of the view, newest first, four at a time. The desktop
+  still loads every picture of an open timeline.
+- The web build keeps the last Sessions list in browser storage (ids, titles, projects, statuses, times and
+  waiting marks, at most 128 KB, per Core) and draws it, marked `Updating…`, before Core answers. Nothing on it
+  can approve, send or delete until the live snapshot replaces it. A rejected (unauthorised) connection drops it.
+
 ## Sending
 
 A sent, steered or queued message appears at the end of its session's timeline immediately, dimmed and marked

@@ -184,7 +184,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
         .child(glyph(&ic::SEARCH, 16.0, t.muted))
         .child(TextInput::new(&s.phone.query).plain().placeholder("Search").label("Search sessions").text_style(BODY)
             .on_edit(|s: &mut State| &mut s.phone.query).build(k).key("search-input").grow(1.0).shrink().min_w(0.0));
-    let mut head = col().w_full().px(GUTTER).gap(4.0).child(large_title("Sessions", t)).child(search).child(row().w_full().child(chip));
+    let mut head = col().w_full().px(GUTTER).gap(4.0).child(large_title("Sessions", t).gap(10.0).items_end().children(crate::app::saved_list_note(s, t))).child(search).child(row().w_full().child(chip));
     if s.phone.project_menu {
         let mut menu = style::card(t, dark).key("project-menu").py(4.0);
         let mut listed = 0;
@@ -288,7 +288,7 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens, w: f32) -> El {
     // The same row marks and precedence as the desktop sidebar: waiting, running, failed, finished unread.
     let mark = format!("row-status-{id}");
     let lead = if waiting { text("◆").font(s_body()).color(t.warning).key(mark) }
-        else if busy { Spinner::new().size(12.0).color(t.info).build(k).key(mark) }
+        else if busy { Spinner::new().size(12.0).fps(crate::activity::PHONE_FPS).color(t.info).build(k).key(mark) }
         else if failed { text("●").font(s_body()).color(t.error).key(mark) }
         else if m.unread.contains(id) { text("●").font(s_body()).color(t.info).key(mark) }
         else { glyph(&ic::SESSIONS, 14.0, t.muted).key(mark) };
@@ -684,7 +684,7 @@ fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         if has_proj { sub = sub.child(text("·").font(s_note()).color(t.muted)); }
         match tone {
             Tone::Warning => sub = sub.child(text("◆").font(s_note()).color(t.warning)),
-            Tone::Info => sub = sub.child(Spinner::new().size(10.0).color(t.info).build(k)),
+            Tone::Info => sub = sub.child(Spinner::new().size(10.0).fps(crate::activity::PHONE_FPS).color(t.info).build(k)),
             Tone::Muted => {}
         }
         sub = sub.child(text(word).font(if tone == Tone::Muted { s_note() } else { wt(NOTE, 500.0) }).color(tone_color(t, tone)).key("status"));
@@ -931,7 +931,7 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             // The desktop child row: mark, agent, title, then an indented meta/outcome line. The mobile
             // status rides at the end of the first line; the row opens the child.
             let mark = match state {
-                ChildState::Running => Spinner::new().size(11.0).color(mark_color).build(k),
+                ChildState::Running => Spinner::new().size(11.0).fps(crate::activity::PHONE_FPS).color(mark_color).build(k),
                 ChildState::Waiting => text("◆").font(BASE).color(t.warning),
                 ChildState::Done | ChildState::Failed => crate::ui::dots_full(11.0, mark_color),
                 ChildState::Idle => text("·").font(BASE).color(t.muted),
@@ -977,7 +977,7 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             .child(if matches!(action, Some(rows::CompactionAction::Remove { .. })) {
                 text("✓").font(s_note()).color(t.muted)
             } else {
-                Spinner::new().size(11.0).color(t.accent).build(k)
+                Spinner::new().size(11.0).fps(crate::activity::PHONE_FPS).color(t.accent).build(k)
             })
             .child(text(message.clone()).font(s_secondary()).color(t.secondary)),
         Row::Diag { text: d, .. } => row().w_full().py(4.0).gap(8.0).items_start()

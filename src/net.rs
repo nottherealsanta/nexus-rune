@@ -115,7 +115,10 @@ pub fn set_core_override(url: &str, token: Option<String>) {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        if let Ok(mut b) = WEB_BASE.lock() { *b = Some(url.clone()); }
+        if let Ok(mut b) = WEB_BASE.lock() {
+            if b.as_deref().is_some_and(|old| old != url) { web_forget_saved_list(); }
+            *b = Some(url.clone());
+        }
         web_store(&url);
     }
     RECONNECT.store(true, Ordering::SeqCst);
@@ -214,6 +217,17 @@ fn web_store(url: &str) {
     let Ok(set) = js_sys::Reflect::get(&storage, &JsValue::from_str("setItem")) else { return };
     let Some(set) = set.dyn_ref::<js_sys::Function>() else { return };
     let _ = set.call2(&storage, &JsValue::from_str("nexus.core"), &JsValue::from_str(url));
+}
+
+/// Another Core: the last list drawn for the old one is not ours to show.
+#[cfg(target_arch = "wasm32")]
+fn web_forget_saved_list() {
+    use wasm_bindgen::{JsCast, JsValue};
+    let Some(w) = web_sys::window() else { return };
+    let Ok(storage) = js_sys::Reflect::get(&JsValue::from(w), &JsValue::from_str("localStorage")) else { return };
+    let Ok(remove) = js_sys::Reflect::get(&storage, &JsValue::from_str("removeItem")) else { return };
+    let Some(remove) = remove.dyn_ref::<js_sys::Function>() else { return };
+    let _ = remove.call1(&storage, &JsValue::from_str("nexus.rune.sessions"));
 }
 
 #[cfg(target_arch = "wasm32")]
