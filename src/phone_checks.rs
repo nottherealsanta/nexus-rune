@@ -283,6 +283,8 @@ fn a_finger_leaves_no_hover_fill_behind() {
         let resting = fill(&rt);
         let spot = at(&rt, key);
         tap(&mut rt, spot);
+        // A page that Back pops leaves first.
+        wait(&mut rt, 1.0);
         // Whatever the tap did, the same control comes back under the same point.
         open(&mut rt);
         assert_eq!(fill(&rt), resting, "{key}");
@@ -481,6 +483,7 @@ fn a_stored_list_is_drawn_before_core_answers_and_holds_nothing_that_decides() {
     wait(&mut rt, 1.0);
     assert!(find(&rt, "stored-2").is_some() && find(&rt, "stored-1").is_some());
     assert!(find(&rt, "allow-btn").is_none() && find(&rt, "command").is_none(), "a stored waiting row decides nothing");
+    assert!(find(&rt, "updating").is_some());
     assert!(rt.state.model.attention("stored-2"));
     hold_row(&mut rt, "stored-1");
     let p = inside(&rt, "stored-1", "open");
@@ -499,7 +502,7 @@ fn a_stored_list_is_drawn_before_core_answers_and_holds_nothing_that_decides() {
         tx.animated();
     });
     wait(&mut rt, 1.0);
-    assert!(!rt.state.saved_list.showing);
+    assert!(!rt.state.saved_list.showing && find(&rt, "updating").is_none());
     assert!(find(&rt, "allow-btn").is_some(), "the live row decides");
     // The waiting card grows downwards as its command arrives; what is above it does not move.
     assert_eq!(find(&rt, "stored-2").unwrap().rect[..2], before[..2], "replaced in place");
@@ -527,4 +530,79 @@ fn a_stored_list_is_bounded() {
     });
     let text = crate::saved_list::encode(&rt.state.model, "http://core").expect("a list");
     assert!(text.len() <= 128 * 1024, "{}", text.len());
+}
+
+/// A phone runtime driven as the browser drives it: the app's poll, then only the frames its
+/// wake deadline asks for.
+fn app_runtime(tag: &str, page: Page, reduced: bool) -> Rt {
+    let _seen = fake_core();
+    let id = |n: u8| format!("{tag}{n}");
+    let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+    let mut state = State::new(app.handle());
+    state.model.apply_snapshot(&json!({
+        "watermark": {"generation": "g", "head": 1},
+        "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+        "sessions": [session(&id(1), 30.0, 1), session(&id(2), 20.0, 1)],
+        "running": [], "questions": [], "approvals": []
+    }));
+    state.project = Some("p".into());
+    state.phone_layout.set(true);
+    state.phone.page = page;
+    state.system_reduced_motion.set(reduced);
+    state.splash.skip();
+    let mut rt = rune::Runtime::new(state, |s, cx| view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
+    rt.set_system_reduced_motion(reduced);
+    rt.frame(0.0);
+    rt
+}
+
+fn frame_clocks(rt: &mut Rt, secs: f64) -> Vec<f64> {
+    let end = rt.clock() + secs;
+    let mut clocks: Vec<f64> = Vec::new();
+    while let Some(due) = rt.wake_deadline() {
+        if due > end || clocks.len() > 2000 { break; }
+        let clock = rt.clock();
+        rt.update_retained(move |s, tx| { crate::app::poll(s, clock, tx); });
+        rt.frame((due - clock).max(0.0));
+        // Wakes a browser lands in one animation frame are one frame.
+        if clocks.last().is_none_or(|last| rt.clock() - last > 0.02) { clocks.push(rt.clock()); }
+    }
+    clocks
+}
+
+#[test]
+fn idle_phone_frames_are_ten_a_second_or_none() {
+    let _seen = fake_core();
+    let idle_frames = |tag: &str, page: Page, reduced: bool, running: bool, selected: bool, secs: f64| -> Vec<f64> {
+        let mut rt = app_runtime(tag, page, reduced);
+        let first = format!("{tag}1");
+        rt.update(move |s, _| {
+            if running { s.model.running.insert(first.clone()); }
+            if selected {
+                s.model.select(Some(first.clone()));
+                s.model.apply_history(&first, &json!({"messages": [{"id": "m", "seq": 1, "role": "user", "created": 1.0, "parts": [{"type": "text", "text": "hello"}]}], "turns": []}));
+            }
+        });
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+            let clock = rt.clock();
+            rt.update_retained(move |s, tx| { crate::app::poll(s, clock, tx); });
+            rt.frame(0.0);
+        }
+        frame_clocks(&mut rt, secs)
+    };
+    // A running session's row on a phone draws its spinner at 10 frames a second, not 30.
+    let list = idle_frames("fps-list-", Page::Sessions, false, true, false, 2.0);
+    assert!((15..=24).contains(&list.len()), "running list: {} frames in 2 s", list.len());
+    // Off screen (Settings), no running session, or reduced motion: no animation frames at all.
+    assert!(idle_frames("fps-settings-", Page::Settings, false, true, false, 5.0).is_empty(), "Settings asked for frames");
+    assert!(idle_frames("fps-quiet-", Page::Sessions, false, false, false, 5.0).is_empty(), "an idle list asked for frames");
+    assert!(idle_frames("fps-still-", Page::Sessions, true, true, false, 5.0).is_empty(), "reduced motion asked for frames");
+    // An open running conversation: the header spinner at 10 a second plus the timer's second.
+    let conv = idle_frames("fps-conv-", Page::Conversation, false, true, true, 2.0);
+    assert!((15..=26).contains(&conv.len()), "running conversation: {} frames in 2 s", conv.len());
+    // Under reduced motion its spinner is still; only the visible timer's seconds tick.
+    let still = idle_frames("fps-conv-still-", Page::Conversation, true, true, true, 5.0);
+    // The spinner is still; only the visible timer's seconds (and the layout settle each redraw takes) redraw.
+    assert!(still.len() <= 15, "reduced-motion conversation drew {} frames in 5 s", still.len());
 }

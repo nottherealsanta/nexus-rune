@@ -887,7 +887,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let videos = crate::editor::poll_videos(s, clock, tx);
     crate::media_view::poll(s, tx);
     end_zen_for_hidden_surface(s);
-    crate::resources::poll(s);
+    if !s.is_phone() { crate::resources::poll(s); }
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     let browser_live = {
         let ids = s.layout.groups.iter().filter_map(|g| g.active_tab()).filter_map(|tab| match tab {
@@ -915,7 +915,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_after(std::time::Duration::from_secs_f64((deadline - n).max(0.001)));
     }
     let dictation_changed = crate::compose::poll_dictation_fx(s, n, tx);
-    tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
+    schedule_tick(s, n, clock, tx);
     let settled: Vec<String> = s.scroll_settle.iter().filter(|(_, at)| **at <= n).map(|(k, _)| k.clone()).collect();
     for scope in &settled {
         s.scroll_settle.remove(scope);
@@ -949,6 +949,34 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         return minute || needs_second_redraw(s) || manager || timers || tabs_changed || changes_changed || panes_changed;
     }
     groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos || manager || timers || tabs_changed || changes_changed || panes_changed
+}
+
+/// When the next clock wake is due: every second where a second-level value shows, every minute on
+/// the phone at rest, and every second on the desktop as before.
+fn schedule_tick(s: &State, n: f64, clock: f64, tx: &mut Tx) {
+    if !s.is_phone() {
+        tx.wake_after(std::time::Duration::from_millis(1000 - ((n.fract() * 1000.0) as u64).min(999)));
+    } else if phone_second_visible(s) {
+        tx.wake_after(std::time::Duration::from_secs_f64((1.0 - clock.rem_euclid(1.0)).max(0.001)));
+    } else {
+        tx.wake_after(std::time::Duration::from_secs_f64((60.0 - clock.rem_euclid(60.0)).max(0.001)));
+    }
+}
+
+/// A phone page showing something that changes every second: the running turn's timer, a slow send,
+/// pull-to-refresh, a toast, a recording.
+fn phone_second_visible(s: &State) -> bool {
+    let timer = s.phone.page == crate::phone::Page::Conversation
+        && s.model.selected().is_some_and(|id| s.model.busy(id))
+        && s.model.view.as_ref().is_some_and(|v| v.messages.iter().any(|m| m.role == "user"));
+    timer || timer_visible(s, s.frame_clock) || !s.alerts.toasts.is_empty() || s.alerts.detail.is_some()
+        || s.voice.recording.is_some() || s.recorder.phase.active()
+}
+
+/// The quiet "Updating…" note beside the list's title while a stored list is drawn before Core answers.
+pub fn saved_list_note(s: &State, t: &crate::theme::Tokens) -> Option<rune::El> {
+    s.connection_status().filter(|_| s.saved_list.showing)
+        .map(|(_, word)| rune::text(word).font(crate::phone_ui::s_note()).color(t.muted).truncate().key("updating"))
 }
 
 fn timer_visible(s: &State, clock: f64) -> bool {
@@ -1017,7 +1045,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 load_config(s);
                 load_manager(s);
                 if let Some(p) = s.project.clone() { load_worktrees(s, &p); }
-                crate::resources::load(s);
+                if !s.is_phone() { crate::resources::load(s); }
                 load_selected(s);
             }
         }
@@ -1092,7 +1120,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::scheduled::load_sidebar(s);
             crate::scheduled::load_rail(s);
             crate::automations::load_rail(s);
-            crate::resources::load(s);
+            if !s.is_phone() { crate::resources::load(s); }
             load_selected(s);
         }
         SyncMsg::Event(v) => {
@@ -1152,7 +1180,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             } else if ty == "pwa.changed" {
                 crate::settings::pwa_event(s, &v);
             }
-            if matches!(ty, "code.cell" | "kernel.deleted" | "bash.started" | "bash.finished" | "browser.tabs") {
+            if matches!(ty, "code.cell" | "kernel.deleted" | "bash.started" | "bash.finished" | "browser.tabs") && !s.is_phone() {
                 crate::resources::load(s);
             }
             crate::browser_ui::apply_event(s, ty, owner, v.get("data").unwrap_or(&Value::Null));

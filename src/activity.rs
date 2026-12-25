@@ -17,6 +17,9 @@ const PERIOD: f64 = 2.0;
 /// The busy segment is one fifth of the rule's width.
 const SEGMENT: f32 = 0.2;
 
+/// The rate of the phone's running-session spinners: enough to read as motion, a third of the frames.
+pub const PHONE_FPS: f32 = 10.0;
+
 /// The frame clock the busy segment reads.
 #[derive(Default)]
 pub struct Activity {

@@ -57,6 +57,9 @@ export function install(callback, activity) {
 
   const update = () => { lock(); emit(false); };
 
+  // The app draws its own back swipe and pushes no history entries; keep the browser's overscroll out of it.
+  document.documentElement.style.overscrollBehavior = 'none';
+
   // iOS scrolls a focused (even hidden) field into view; keep the document at the origin so the fixed canvas
   // cannot be pushed up with it.
   document.addEventListener('focusin', update, true);

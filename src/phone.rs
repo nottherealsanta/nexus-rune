@@ -5,7 +5,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rune::{TextEdit, Tx};
+use std::cell::Cell;
+
+use rune::{Live, Phase, Spring, TextEdit, Tx};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
 use serde_json::{Value, json};
@@ -472,6 +474,7 @@ pub fn read_failure(error: &str) -> String {
 }
 
 pub fn open_files(s: &mut State) {
+    s.phone.scrolls.retain(|key, _| !key.starts_with("files-"));
     s.phone.files = Files { open: true, pages: 1, ..Files::default() };
     load_dir(s, String::new());
 }
@@ -583,13 +586,335 @@ pub struct Phone {
     /// iOS home-screen app (`web_shell` keeps both current from `visualViewport`).
     pub web_keyboard: f32,
     pub ios_standalone: bool,
+    /// Page push/back motion and the offsets pages return to.
+    pub motion: Motion,
+    pub scrolls: HashMap<String, f32>,
+    /// The Sessions and Settings roots' titles.
+    pub titles: [Title; 2],
+    /// The parent conversation a subagent was opened from, drawn under it while backing out.
+    pub parent_view: Option<crate::model::View>,
+}
+
+// ------------------------------------------------------------------------------------------- motion
+
+/// A root page's two titles, crossfaded by the scroll offset.
+pub struct Title { pub compact: Live<f32>, pub large: Live<f32> }
+
+impl Default for Title {
+    fn default() -> Self { Title { compact: Live::new(0.0), large: Live::new(1.0) } }
+}
+
+/// The points of scroll over which the large title gives way to the one in the bar.
+const COLLAPSE: f32 = 36.0;
+
+/// A root page scrolled: remember where, and move the titles with it. Only the hairline rebuilds the view.
+pub fn root_scrolled(s: &mut State, page: Page, offset: f32, tx: &mut Tx) {
+    s.phone.scrolls.insert(memory_key(&Route::Root(page)), offset);
+    let (title, under) = match page {
+        Page::Settings => (&s.phone.titles[1], &mut s.phone.under.settings),
+        _ => (&s.phone.titles[0], &mut s.phone.under.sessions),
+    };
+    title.large.set(1.0 - (offset / COLLAPSE).clamp(0.0, 1.0));
+    title.compact.set(((offset - COLLAPSE / 3.0) / (COLLAPSE * 2.0 / 3.0)).clamp(0.0, 1.0));
+    let now = offset > 1.0;
+    if *under != now { *under = now } else { tx.live_only() }
+}
+
+/// A transcript scrolled: only a place above its end is kept, the end is followed.
+pub fn timeline_scrolled(s: &mut State, offset: f32, max: f32) {
+    let Some(id) = s.model.selected() else { return };
+    let key = format!("timeline-{id}");
+    if offset < max - 1.0 { s.phone.scrolls.insert(key, offset); } else { s.phone.scrolls.remove(&key); }
+}
+
+/// A pushed page scrolled.
+pub fn page_scrolled(s: &mut State, key: String, offset: f32) { s.phone.scrolls.insert(key, offset); }
+
+/// Push and back: critically damped, so it never overshoots.
+pub const PUSH: Spring = Spring::smooth(0.3, 0.0);
+/// How far the page underneath sits to the left, as a share of the width, and how much it is dimmed.
+const UNDER_SHIFT: f32 = 0.3;
+const DIM: f32 = 0.12;
+/// A released drag completes past this share of the width, or with this rightward speed (points per second).
+const COMPLETE_AT: f32 = 0.4;
+const FLING: f32 = 500.0;
+
+/// What a page shows, enough to draw the one that Back returns to.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Route { Root(Page), Settings(String), Conversation(Option<String>), Files { dir: String, path: Option<String> } }
+
+/// The page on top: its offset, the page under it, the dimming between them, and (reduced motion) a crossfade
+/// with an unseen probe that says when it is done. All are live: a frame of motion never rebuilds the view.
+pub struct Motion {
+    pub x: Live<[f32; 2]>,
+    pub under: Live<[f32; 2]>,
+    pub dim: Live<f32>,
+    pub fade: Live<f32>,
+    pub probe: Live<[f32; 2]>,
+    pub moving: Option<Moving>,
+    /// Where the moving value is: set for a finger, and each frame's drawn rect of the top page during a spring.
+    pub drawn: f32,
+    pub rect: Live<[f32; 4]>,
+    /// The pages' width and left edge, written by the view.
+    pub width: Cell<f32>,
+    pub left: Cell<f32>,
+}
+
+impl Default for Motion {
+    fn default() -> Self {
+        Motion { x: Live::new([0.0; 2]), under: Live::new([0.0; 2]), dim: Live::new(0.0), fade: Live::new(1.0), probe: Live::new([0.0; 2]),
+            moving: None, drawn: 0.0, rect: Live::new([0.0; 4]), width: Cell::new(390.0), left: Cell::new(0.0) }
+    }
+}
+
+impl Motion {
+    fn rest(&self) {
+        self.x.snap([0.0; 2]);
+        self.under.snap([0.0; 2]);
+        self.dim.snap(0.0);
+        self.fade.snap(1.0);
+        self.probe.snap([0.0; 2]);
+    }
+
+    fn cancel(&mut self) {
+        if self.moving.take().is_some() { self.rest(); }
+    }
+
+    /// Place the pages at `x` at once, for a finger.
+    fn place(&mut self, x: f32) {
+        let w = self.width.get().max(1.0);
+        self.drawn = x;
+        self.x.snap([x, 0.0]);
+        self.under.snap([(x / w - 1.0) * UNDER_SHIFT * w, 0.0]);
+        self.dim.snap((1.0 - x / w) * DIM);
+    }
+
+    /// Spring to `to`, starting at `v` points per second, held to what a critical spring takes without overshoot.
+    fn aim(&self, from: f32, to: f32, v: f32) {
+        let w = self.width.get().max(1.0);
+        let limit = PUSH.omega() * (to - from).abs();
+        let v = if to > from { v.min(limit) } else { v.max(-limit) };
+        self.x.set_with_velocity([to, 0.0], [v, 0.0]);
+        self.under.set_with_velocity([(to / w - 1.0) * UNDER_SHIFT * w, 0.0], [v * UNDER_SHIFT, 0.0]);
+        self.dim.set_with_velocity((1.0 - to / w) * DIM, -v / w * DIM);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Moving {
+    /// Arriving applies Back: until then the state still shows the page that is leaving.
+    pub pop: bool,
+    pub to: f32,
+    /// The springs have their target; a push waits for its first frame off screen.
+    pub armed: bool,
+    pub reduced: bool,
+    /// A finger holds the page: where the page was when it took hold, and whether it has moved it.
+    pub held: Option<(f32, bool)>,
+}
+
+pub fn route(s: &State) -> Route {
+    match s.phone.page {
+        Page::Settings => s.phone.settings_page.clone().map_or(Route::Root(Page::Settings), Route::Settings),
+        Page::Conversation if s.phone.files.open => Route::Files { dir: s.phone.files.dir.clone(), path: s.phone.files.path.clone() },
+        Page::Conversation => Route::Conversation(s.model.selected().map(str::to_owned)),
+        page => Route::Root(page),
+    }
+}
+
+fn parent_of_session(s: &State, id: &str) -> Option<String> {
+    s.model.sessions.get(id).and_then(|x| x.parent_id.clone()).filter(|p| s.model.sessions.contains_key(p))
+}
+
+fn parent_session(s: &State) -> Option<String> { s.model.selected().and_then(|id| parent_of_session(s, id)) }
+
+/// The page Back would show, or none on a tab's root.
+pub fn back_route(s: &State) -> Option<Route> {
+    let f = &s.phone.files;
+    Some(match route(s) {
+        Route::Root(_) => return None,
+        Route::Settings(_) => Route::Root(Page::Settings),
+        Route::Files { dir, path: Some(_) } => Route::Files { dir, path: None },
+        Route::Files { dir, .. } if !dir.is_empty() && f.query.text.trim().is_empty() => Route::Files { dir: parent_of(&dir), path: None },
+        Route::Files { .. } => Route::Conversation(s.model.selected().map(str::to_owned)),
+        Route::Conversation(_) => parent_session(s).map_or(Route::Root(Page::Sessions), |p| Route::Conversation(Some(p))),
+    })
+}
+
+fn depth(s: &State) -> usize {
+    let subagents = || std::iter::successors(parent_session(s), |p| parent_of_session(s, p)).take(32).count();
+    match route(s) {
+        Route::Root(_) => 0,
+        Route::Settings(_) => 1,
+        Route::Conversation(_) => 1 + subagents(),
+        Route::Files { dir, path } => 2 + subagents() + dir.split('/').filter(|p| !p.is_empty()).count() + usize::from(path.is_some()),
+    }
+}
+
+fn reduced(s: &State) -> bool { s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref()) }
+
+/// End any motion where it was going.
+pub fn finish(s: &mut State, tx: &mut Tx) {
+    let Some(moving) = s.phone.motion.moving.take() else { return };
+    // The pages change places without Rune's own enter and exit fades.
+    tx.instant();
+    if moving.pop { back_now(s); }
+    s.phone.motion.rest();
+    restore(s, tx);
+}
+
+/// Run a navigation the user tapped: a deeper page slides in over the one it came from.
+pub fn push(s: &mut State, tx: &mut Tx, open: impl FnOnce(&mut State, &mut Tx)) {
+    finish(s, tx);
+    let before = depth(s);
+    open(s, tx);
+    if s.is_phone() && depth(s) > before {
+        tx.instant();
+        let reduced = reduced(s);
+        let m = &mut s.phone.motion;
+        let w = m.width.get();
+        if reduced { m.fade.snap(0.0); m.probe.snap([w, 0.0]); m.drawn = w; } else { m.place(w); }
+        m.moving = Some(Moving { pop: false, to: 0.0, armed: false, reduced, held: None });
+    }
+    restore(s, tx);
+}
+
+/// Back, animated: the state changes when the page has left.
+pub fn pop(s: &mut State, tx: &mut Tx) {
+    finish(s, tx);
+    if back_route(s).is_none() { return; }
+    tx.instant();
+    tx.blur();
+    s.phone.send_choice = false;
+    let reduced = reduced(s);
+    let m = &mut s.phone.motion;
+    let w = m.width.get();
+    m.drawn = 0.0;
+    if reduced { m.fade.set(0.0); m.probe.set([w, 0.0]); } else { m.aim(0.0, w, 0.0); }
+    m.moving = Some(Moving { pop: true, to: w, armed: true, reduced, held: None });
+    restore(s, tx);
+}
+
+/// The moving layer was drawn with its value at `x`.
+pub fn drawn(s: &mut State, x: f32, tx: &mut Tx) {
+    let m = &mut s.phone.motion;
+    m.drawn = x;
+    match m.moving {
+        Some(mut moving) if moving.held.is_none() && !moving.armed => {
+            if moving.reduced { m.fade.set(1.0); m.probe.set([moving.to, 0.0]); } else { m.aim(x, moving.to, 0.0); }
+            moving.armed = true;
+            m.moving = Some(moving);
+            tx.live_only();
+        }
+        Some(moving) if moving.held.is_none() && (x - moving.to).abs() < 0.5 => finish(s, tx),
+        _ => tx.live_only(),
+    }
+}
+
+/// A finger on the left edge, or on a page in motion.
+pub fn drag(s: &mut State, d: &mut rune::Drag, tx: &mut Tx) {
+    if d.phase == Phase::Up { return release(s, (!d.cancelled()).then_some(d.velocity[0]), tx); }
+    let begins = d.phase == Phase::Move && d.dx > 6.0 && d.dx > d.dy.abs() * 1.2;
+    if s.phone.motion.moving.is_none() {
+        if !begins || back_route(s).is_none() { return tx.live_only(); }
+        tx.blur();
+        s.phone.send_choice = false;
+        let reduced = reduced(s);
+        let m = &mut s.phone.motion;
+        m.place(d.dx.min(m.width.get()));
+        m.moving = Some(Moving { pop: false, to: 0.0, armed: true, reduced, held: Some((0.0, true)) });
+        return restore(s, tx);
+    }
+    let m = &mut s.phone.motion;
+    let Some(mut moving) = m.moving else { return };
+    let w = m.width.get();
+    match moving.held {
+        Some((base, moved)) => {
+            m.place((base + d.dx).clamp(0.0, w));
+            moving.held = Some((base, moved || d.dx.abs() > 4.0));
+        }
+        // A touch takes over a page in motion where it is.
+        None => {
+            // A spring reports only where it rests; the painted rect has where it is now.
+            let x = if !moving.reduced { (m.rect.get()[0] - m.left.get()).clamp(0.0, w) } else if moving.pop { w } else { 0.0 };
+            moving.held = Some((x - d.dx, false));
+            moving.armed = true;
+            moving.reduced = false;
+            m.fade.snap(1.0);
+            m.place(x);
+        }
+    }
+    m.moving = Some(moving);
+    tx.live_only();
+}
+
+fn release(s: &mut State, velocity: Option<f32>, tx: &mut Tx) {
+    let reduce = reduced(s);
+    let m = &mut s.phone.motion;
+    let Some(mut moving) = m.moving else { return };
+    let Some((_, moved)) = moving.held.take() else { return };
+    let (x, w, v) = (m.drawn, m.width.get(), velocity.unwrap_or(0.0));
+    // A tap (or a cancelled touch) that moved nothing lets the page carry on.
+    if moved {
+        let complete = velocity.is_some() && (v > FLING || (x > w * COMPLETE_AT && v > -FLING));
+        moving.pop = complete;
+        moving.to = if complete { w } else { 0.0 };
+    }
+    m.moving = Some(moving);
+    if reduce || (x - moving.to).abs() < 0.5 { return finish(s, tx); }
+    m.aim(x, moving.to, v);
+}
+
+/// Put the pages on screen back where they were scrolled to, in the commit that mounts them.
+pub fn restore(s: &State, tx: &mut Tx) {
+    for route in [Some(route(s)), s.phone.motion.moving.and_then(|_| back_route(s))].into_iter().flatten() {
+        if let Some(key) = scroll_key(&route) && let Some(y) = s.phone.scrolls.get(&memory_key(&route)) {
+            // A transcript read above its end must not be pulled back down.
+            if matches!(route, Route::Conversation(_)) { tx.release_stick_bottom(key.clone()); }
+            tx.scroll_to_instant(key, 0.0, *y);
+        }
+    }
+}
+
+/// The scroll viewport of a page, by the key the view gives it.
+pub fn scroll_key(route: &Route) -> Option<String> {
+    Some(match route {
+        Route::Root(Page::Sessions | Page::Settings) => "list".into(),
+        Route::Settings(id) => format!("body-{id}"),
+        Route::Files { dir, path: None } => format!("files-list-{dir}"),
+        Route::Conversation(_) => "timeline".into(),
+        _ => return None,
+    })
+}
+
+/// The name a page's offset is kept under: the two roots share a viewport key.
+pub fn memory_key(route: &Route) -> String {
+    match route {
+        Route::Root(page) => format!("root-{page:?}"),
+        Route::Conversation(id) => format!("timeline-{}", id.as_deref().unwrap_or_default()),
+        other => scroll_key(other).unwrap_or_default(),
+    }
+}
+
+/// The active tab or the title bar was tapped.
+pub fn scroll_to_top(s: &State, tx: &mut Tx) {
+    if let Some(key) = scroll_key(&route(s)) { tx.scroll_to(key, 0.0, 0.0); }
+}
+
+/// A tab press: the tab already showing goes to its top.
+pub fn tab(s: &mut State, page: Page, tx: &mut Tx) {
+    if route(s) == Route::Root(page) && s.phone.motion.moving.is_none() { return scroll_to_top(s, tx); }
+    goto(s, page);
+    restore(s, tx);
 }
 
 /// Open a session full screen above the Sessions tab.
 pub fn open(s: &mut State, id: String) {
+    // An open from anywhere else (a notification, a link) does not animate, and drops a motion under way.
+    s.phone.motion.cancel();
     s.phone.files.open = false;
     s.phone.send_choice = false;
     crate::phone_device::impact(crate::phone_device::Impact::Light);
+    if parent_of_session(s, &id).is_some_and(|p| s.model.selected() == Some(p.as_str())) { s.phone.parent_view = s.model.view.clone(); }
     crate::app::open_session(s, id);
     s.phone.page = Page::Conversation;
     crate::app::load_shown(s);
@@ -597,10 +922,25 @@ pub fn open(s: &mut State, id: String) {
 
 /// Back from a conversation: Files first, then a subagent to its parent, a root session to Sessions.
 pub fn back(s: &mut State) {
+    if s.phone.motion.moving.is_some_and(|m| m.pop) { s.phone.motion.cancel(); back_now(s); }
+    s.phone.motion.cancel();
+    back_now(s);
+}
+
+fn back_now(s: &mut State) {
     s.phone.send_choice = false;
-    if s.phone.files.open { s.phone.files.back(); return; }
-    let parent = s.model.selected().and_then(|id| s.model.sessions.get(id)).and_then(|x| x.parent_id.clone()).filter(|p| s.model.sessions.contains_key(p));
-    match parent {
+    if s.phone.page == Page::Settings && let Some(id) = s.phone.settings_page.take() {
+        s.phone.scrolls.remove(&format!("body-{id}"));
+        s.phone.under.settings = false;
+        return;
+    }
+    if s.phone.files.open {
+        // A folder left behind starts at its top the next time.
+        if s.phone.files.path.is_none() { s.phone.scrolls.remove(&format!("files-list-{}", s.phone.files.dir)); }
+        s.phone.files.back();
+        return;
+    }
+    match parent_session(s) {
         Some(p) => open(s, p),
         None => {
             crate::compose::leave_dictation(s);
@@ -618,6 +958,7 @@ pub fn new_session(s: &mut State, tx: &mut rune::Tx) {
 
 /// A tab press; leaves the Files surface and the keyboard behind.
 pub fn goto(s: &mut State, page: Page) {
+    s.phone.motion.cancel();
     if s.phone.page != page { crate::phone_device::selection(); }
     if s.phone.page == Page::Conversation && page != Page::Conversation {
         crate::compose::leave_dictation(s);

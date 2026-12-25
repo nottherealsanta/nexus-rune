@@ -9,8 +9,8 @@ use crate::alerts::{Level, Toast};
 use crate::app::{self, State};
 use crate::fmt;
 use crate::icons as ic;
-use crate::model::{Approval, Question};
-use crate::phone::{self, Page, Tone};
+use crate::model::{Approval, Question, View};
+use crate::phone::{self, Page, Route, Tone};
 use crate::rows::{self, ChildState, Row};
 use crate::theme::{Tokens, agent_color, composer_kit, kit, prose, tokens};
 use crate::ui::{BASE, META, MONO};
@@ -67,23 +67,39 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
         let base = col().key("phone").w_full().h_full().fill(style::page(t, dark)).pl(left).pr(right).child(connect);
         return rune_kit::root(base, Vec::new());
     }
-    let page = s.phone.page;
-    let body = match page {
-        Page::Sessions => sessions_page(s, k, t, top, w),
-        Page::Manager => manager_page(s, t, dark, top, w),
-        Page::Settings => settings_page(s, t, top),
-        Page::Conversation if s.phone.files.open => files_page(s, k, t, top, bottom),
-        Page::Conversation => conversation_page(s, k, t, dark, top, w),
-    };
-    let inset = if keyboard > 0.0 { keyboard } else { phone::shell_bottom_inset(page, keyboard, bottom) };
-    let mut base = col().key("phone").w_full().h_full().fill(style::page(t, dark)).pl(left).pr(right).pb(inset)
-        .child(body.grow(1.0).min_h(0.0).w_full());
-    if phone::tab_bar_visible(page) && keyboard <= 0.0 { base = base.child(tab_bar(s, t, bottom)); }
-    if page == Page::Conversation {
-        base = base.on_edge_drag(SwipeEdge::Left, 20.0, |s: &mut State, d: &mut Drag, _: &mut Tx| {
-            if d.phase == Phase::Up && !d.cancelled() && phone::swipe_back(d.dx, d.dy) { phone::back(s); }
-        });
+    let m = &s.phone.motion;
+    m.width.set(w - left - right);
+    m.left.set(left);
+    let back = phone::back_route(s);
+    let shell = Shell { k, t, dark, top, bottom, w };
+    let mut top_layer = el().key("phone-top").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .live_offset(m.x.smooth(phone::PUSH).rest_within(0.5)).live_opacity(m.fade.smooth(phone::PUSH).rest_within(0.01))
+        .drawn_rect_into(&m.rect)
+        .child(page_layer(s, &phone::route(s), keyboard, &shell));
+    let mut stage = el().key("phone-stage").w_full().grow(1.0).min_h(0.0);
+    if let Some(moving) = m.moving {
+        if let Some(under) = &back {
+            stage = stage.child(el().key("phone-under").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .live_offset(m.under.smooth(phone::PUSH).rest_within(0.5)).a11y_hidden()
+                    .child(page_layer(s, under, 0.0, &shell)))
+                .child(el().key("phone-dim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .fill(rune::Color::BLACK).live_opacity(m.dim.smooth(phone::PUSH).rest_within(0.01)).a11y_hidden());
+        }
+        let watch = |s: &mut State, [x, ..]: [f32; 4], tx: &mut Tx| { let left = s.phone.motion.left.get(); phone::drawn(s, x - left, tx) };
+        if moving.reduced {
+            stage = stage.child(el().key("phone-probe").absolute(0.0, 0.0).size(1.0, 1.0).live_offset(m.probe.smooth(phone::PUSH).rest_within(0.5)).on_drawn_layout_tx(watch));
+        } else {
+            top_layer = top_layer.on_drawn_layout_tx(watch);
+        }
     }
+    stage = stage.child(top_layer);
+    // While the page moves it takes no taps; a touch takes it over.
+    if m.moving.is_some() {
+        stage = stage.child(el().key("phone-shield").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .on_drag(phone::drag));
+    }
+    let mut base = col().key("phone").w_full().h_full().fill(style::page(t, dark)).pl(left).pr(right).child(stage);
+    if back.is_some() || m.moving.is_some() { base = base.on_edge_drag(SwipeEdge::Left, 20.0, phone::drag); }
     let mut layer = Vec::new();
     crate::timeline_images::dialog(s, k, &mut layer);
     crate::btw::dialog(s, k, t, &mut layer);
@@ -91,6 +107,30 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     crate::commands::dialogs(s, k, t, &mut layer);
     crate::alerts::blocking(s, k, t, &mut layer);
     rune_kit::root(base, layer)
+}
+
+struct Shell<'a> { k: &'a Kit, t: &'a Tokens, dark: bool, top: f32, bottom: f32, w: f32 }
+
+/// One whole page: its body, the tab bar on the sections' pages and the bottom inset.
+fn page_layer(s: &State, route: &Route, keyboard: f32, shell: &Shell) -> El {
+    let &Shell { k, t, dark, top, bottom, w } = shell;
+    let (page, body) = match route {
+        Route::Root(page @ Page::Manager) => (*page, manager_page(s, t, dark, top, w)),
+        Route::Root(page @ Page::Settings) => (*page, settings_page(s, t, top, None)),
+        Route::Root(_) => (Page::Sessions, sessions_page(s, k, t, top, w)),
+        Route::Settings(id) => (Page::Settings, settings_page(s, t, top, Some(id))),
+        Route::Files { dir, path } => (Page::Conversation, files_page(s, k, t, top, bottom, dir, path.as_deref())),
+        Route::Conversation(id) => {
+            // A subagent's parent is not loaded any more: it is drawn from the copy taken when the child opened.
+            let selected = s.model.selected() == id.as_deref();
+            let view = if selected { s.model.view.as_ref() } else { s.phone.parent_view.as_ref().filter(|v| Some(v.session_id.as_str()) == id.as_deref()) };
+            (Page::Conversation, conversation_page(s, k, t, dark, top, w, view, selected))
+        }
+    };
+    let inset = if keyboard > 0.0 { keyboard } else { phone::shell_bottom_inset(page, keyboard, bottom) };
+    let mut layer = col().w_full().h_full().fill(style::page(t, dark)).pb(inset).child(body.grow(1.0).min_h(0.0).w_full());
+    if phone::tab_bar_visible(page) && keyboard <= 0.0 { layer = layer.child(tab_bar(s, t, bottom, page)); }
+    layer
 }
 
 fn glyph(i: &'static Icon, size: f32, c: rune::Color) -> El { icon(i, size).color(c) }
@@ -113,7 +153,7 @@ fn project_dot(t: &Tokens, id: &str) -> rune::Color {
 
 // -------------------------------------------------------------------------------------------- tab bar
 
-fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32) -> El {
+fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32, shown: Page) -> El {
     let waiting = phone::waiting_count(s);
     let manager_dot = s.phone.page != Page::Manager
         && (s.manager_ui.card.is_some() || !s.phone.manager.card.is_empty() || s.phone.manager.consent.is_some());
@@ -121,7 +161,7 @@ fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32) -> El {
     let mut bar = row().key("tabs").w_full().px(8.0).pt(4.0).pb(safe_bottom.max(4.0)).fill(style::page(t, dark))
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border);
     for (page, label) in phone::TABS {
-        let on = s.phone.page == page;
+        let on = shown == page;
         let ic_ = match page { Page::Sessions => &ic::SESSIONS, Page::Manager => &ic::MANAGER, _ => &ic::SETTINGS };
         let c = if on { t.text } else { t.muted };
         let mut icons = el().size(24.0, 24.0).child(el().absolute(0.0, 0.0).child(glyph(ic_, 24.0, c)));
@@ -138,7 +178,7 @@ fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32) -> El {
         bar = bar.child(col().key(label.to_owned()).grow(1.0).min_h(52.0).items_center().justify_center().gap(3.0).radius(INSET)
             .role("tab").label(name).focus_selected(on).press_fill(style::inset(t, dark))
             .child(icons).child(text(label).font(wt(TAB, if on { 700.0 } else { 500.0 })).color(c))
-            .on_press(move |s: &mut State| phone::goto(s, page)));
+            .on_press(move |s: &mut State, tx: &mut Tx| phone::tab(s, page, tx)));
     }
     bar
 }
@@ -149,25 +189,26 @@ const ROW: TextStyle = TextStyle::new(16.0, 500.0).lh(21.0);
 
 /// A root page's bar: empty at rest but for its action, so the large title below it leads; once content
 /// has scrolled under, the title sits centred here over a hairline. Its height never changes.
-fn root_bar(title: &str, under: bool, top: f32, t: &Tokens, trailing: Option<El>) -> El {
+fn root_bar(title: &str, under: bool, top: f32, t: &Tokens, trailing: Option<El>, fade: &phone::Title) -> El {
     let mut middle = col().grow(1.0).shrink().min_w(0.0).items_center();
     if under {
         middle = middle.child(text(title.to_owned()).font(wt(TITLE, 600.0)).color(t.text).truncate().key("compact-title")
-            .transition(rune::Transition::opacity()));
+            .live_opacity(&fade.compact));
     }
     row().key("title").w_full().pt(top).min_h(TARGET + top).px(6.0).center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
         .child(el().w(TARGET)).child(middle).child(trailing.unwrap_or_else(|| el().w(TARGET)))
+        .on_press(|s: &mut State, tx: &mut Tx| phone::scroll_to_top(s, tx))
 }
 
-fn large_title(title: &str, t: &Tokens) -> El {
-    row().key("large-title").w_full().pb(8.0).child(text(title.to_owned()).font(scaled(LARGE)).color(t.text).truncate())
+fn large_title(title: &str, t: &Tokens, fade: &phone::Title) -> El {
+    row().key("large-title").w_full().pb(8.0).live_opacity(&fade.large).child(text(title.to_owned()).font(scaled(LARGE)).color(t.text).truncate())
 }
 
 fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
     let m = &s.model;
     let dark = dark_of(t);
-    let add = icon_target(&ic::PLUS, "New session", 22.0, t).key("phone-new").on_press(|s: &mut State, tx: &mut Tx| phone::new_session(s, tx));
+    let add = icon_target(&ic::PLUS, "New session", 22.0, t).key("phone-new").on_press(|s: &mut State, tx: &mut Tx| phone::push(s, tx, phone::new_session));
     let proj_name = if s.general { "General".to_owned() } else if s.phone.all_projects { "All projects".to_owned() } else {
         s.project.as_ref().and_then(|p| m.projects.get(p)).map_or("Projects".to_owned(), |p| p.name.clone())
     };
@@ -184,7 +225,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
         .child(glyph(&ic::SEARCH, 16.0, t.muted))
         .child(TextInput::new(&s.phone.query).plain().placeholder("Search").label("Search sessions").text_style(BODY)
             .on_edit(|s: &mut State| &mut s.phone.query).build(k).key("search-input").grow(1.0).shrink().min_w(0.0));
-    let mut head = col().w_full().px(GUTTER).gap(4.0).child(large_title("Sessions", t)).child(search).child(row().w_full().child(chip));
+    let mut head = col().w_full().px(GUTTER).gap(4.0).child(large_title("Sessions", t, &s.phone.titles[0]).gap(10.0).items_end().children(crate::app::saved_list_note(s, t))).child(search).child(row().w_full().child(chip));
     if s.phone.project_menu {
         let mut menu = style::card(t, dark).key("project-menu").py(4.0);
         let mut listed = 0;
@@ -243,10 +284,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
             .child(text("Refreshing…").font(s_note()).color(t.muted)));
     }
     body = body.child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
-        .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| {
-            let under = pos.offset[1] > 36.0;
-            if s.phone.under.sessions != under { s.phone.under.sessions = under } else { tx.live_only() }
-        })
+        .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| phone::root_scrolled(s, Page::Sessions, pos.offset[1], tx))
         .child(list));
     // A pull that starts on the list's top edge; the scroll viewport otherwise claims vertical drags.
     body = body.child(el().key("refresh-pull").pin(Some(0.0), Some(0.0), Some(0.0), None).w_full().h(20.0)
@@ -257,7 +295,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
         }));
     col().w_full().h_full()
         // The pull from the top lives on the bar: on the whole page it claims the list's vertical drags too.
-        .child(root_bar("Sessions", s.phone.under.sessions, top, t, Some(add))
+        .child(root_bar("Sessions", s.phone.under.sessions, top, t, Some(add), &s.phone.titles[0])
             .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
                 if d.phase == Phase::Up && !d.cancelled() && d.start_y < 60.0 && d.dy > 60.0 && d.dx.abs() < d.dy.abs() {
                     phone::refresh_sessions(s, tx.clock());
@@ -288,7 +326,7 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens, w: f32) -> El {
     // The same row marks and precedence as the desktop sidebar: waiting, running, failed, finished unread.
     let mark = format!("row-status-{id}");
     let lead = if waiting { text("◆").font(s_body()).color(t.warning).key(mark) }
-        else if busy { Spinner::new().size(12.0).color(t.info).build(k).key(mark) }
+        else if busy { Spinner::new().size(12.0).fps(crate::activity::PHONE_FPS).color(t.info).build(k).key(mark) }
         else if failed { text("●").font(s_body()).color(t.error).key(mark) }
         else if m.unread.contains(id) { text("●").font(s_body()).color(t.info).key(mark) }
         else { glyph(&ic::SESSIONS, 14.0, t.muted).key(mark) };
@@ -320,7 +358,7 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens, w: f32) -> El {
         .press_fill(style::pressed(t, style::raised(t, dark)))
         .child(el().w(16.0).center().child(lead))
         .child(words)
-        .on_press(move |s: &mut State| phone::open(s, oid.clone()))
+        .on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| phone::open(s, oid.clone())))
         .on_secondary_press({ let mid = id.to_owned(); move |s: &mut State, _, _: &mut Tx| crate::row_menu::open_session(s, mid.clone(), (0.0, 0.0)) });
     if !waiting {
         return col().key(id.to_owned()).w_full().px(16.0).py(2.0).child(header);
@@ -348,7 +386,7 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens, w: f32) -> El {
         r = r.child(asked)
             .child(row().w_full().gap(10.0)
                 .child(style::button("open-btn", "Open", label, Kind::Filled, t, dark).label(format!("Open {title}")).grow(1.0).flex_basis(0.0)
-                    .on_press(move |s: &mut State| phone::open(s, open_id.clone())))
+                    .on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| phone::open(s, open_id.clone()))))
                 .child(style::button("allow-btn", "Allow once", label, Kind::Outlined, t, dark)
                     .label(format!("Allow once: {}", phone::compact_approval(a))).grow(1.0).flex_basis(0.0)
                     .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", None))));
@@ -370,26 +408,26 @@ fn more_lines(n: usize) -> String { format!("+{n} more line{}", if n == 1 { "" }
 
 // -------------------------------------------------------------------------------------------- settings
 
-fn settings_page(s: &State, t: &Tokens, top: f32) -> El {
+fn settings_page(s: &State, t: &Tokens, top: f32, section: Option<&str>) -> El {
     let dark = dark_of(t);
     let under = s.phone.under.settings;
-    let watch = |s: &mut State, pos: rune::ScrollPos, tx: &mut Tx| {
-        let under = pos.offset[1] > if s.phone.settings_page.is_some() { 1.0 } else { 36.0 };
+    let watch = |s: &mut State, pos: rune::ScrollPos, tx: &mut Tx| phone::root_scrolled(s, Page::Settings, pos.offset[1], tx);
+    let section_key = section.map(|id| format!("body-{id}")).unwrap_or_default();
+    let section_watch = move |s: &mut State, pos: rune::ScrollPos, tx: &mut Tx| {
+        phone::page_scrolled(s, section_key.clone(), pos.offset[1]);
+        let under = pos.offset[1] > 1.0;
         if s.phone.under.settings != under { s.phone.under.settings = under } else { tx.live_only() }
     };
-    if let Some(id) = &s.phone.settings_page {
+    if let Some(id) = section {
         // A pushed page: the compact title between Back and its balancing space.
-        let head = row().key("head").w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(4.0).center_y()
+        let head = row().key("head").on_press(|s: &mut State, tx: &mut Tx| phone::scroll_to_top(s, tx)).w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(4.0).center_y()
             .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
-            .child(icon_target(&ic::CHEVRON_LEFT, "Back to Settings", 28.0, t).key("back").on_press(|s: &mut State| {
-                s.phone.settings_page = None;
-                s.phone.under.settings = false;
-            }))
+            .child(icon_target(&ic::CHEVRON_LEFT, "Back to Settings", 28.0, t).key("back").on_press(phone::pop))
             .child(col().grow(1.0).shrink().min_w(0.0).items_center()
                 .child(text(crate::settings::section_label(id)).font(wt(TITLE, 600.0)).color(t.text).truncate()))
             .child(el().w(TARGET));
         let mut body = col().key(format!("body-{id}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
-            .on_scroll_offset_state(watch).pt(8.0)
+            .on_scroll_offset_state(section_watch).pt(8.0)
             .child(crate::settings::phone_section(s, id, t));
         if id == "notifications" {
             body = body.child(col().w_full().px(GUTTER).pb(24.0).child(crate::phone_push::view(s, t)));
@@ -422,7 +460,7 @@ fn settings_page(s: &State, t: &Tokens, top: f32) -> El {
     let mut list = col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
         .on_scroll_offset_state(watch)
         .px(GUTTER).pb(16.0).gap(20.0)
-        .child(large_title("Settings", t).mb(-12.0))
+        .child(large_title("Settings", t, &s.phone.titles[1]).mb(-12.0))
         .child(style::card(t, dark).clip_rounded(CARD).child(connection));
     // Grouped by what they are about; a section the manifest adds later joins the last group.
     let ids = phone::mobile_sections();
@@ -442,14 +480,14 @@ fn settings_page(s: &State, t: &Tokens, top: f32) -> El {
             if let Some(value) = crate::settings::phone_value(s, id) {
                 r = r.child(text(value).font(s_body()).color(t.muted).key(format!("value-{id}")));
             }
-            card = card.child(r.child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted)).on_press(move |s: &mut State| {
+            card = card.child(r.child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted)).on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| {
                 s.phone.settings_page = Some(sid.clone());
                 s.phone.under.settings = false;
-            }));
+            })));
         }
         list = list.child(card);
     }
-    col().w_full().h_full().child(root_bar("Settings", under, top, t, None)).child(list)
+    col().w_full().h_full().child(root_bar("Settings", under, top, t, None, &s.phone.titles[1])).child(list)
 }
 
 // --------------------------------------------------------------------------------------------- Manager
@@ -656,16 +694,17 @@ fn callout(t: &Tokens, color: rune::Color, msg: String) -> El {
 
 // ---------------------------------------------------------------------------------------- conversation
 
-fn conversation_page(s: &State, k: &Kit, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
-    col().key("conversation").w_full().h_full()
-        .child(conversation_header(s, k, t, top))
-        .child(timeline(s, k, t, dark, w))
-        .child(dock(s, k, t, dark, w))
+#[allow(clippy::too_many_arguments)]
+fn conversation_page(s: &State, k: &Kit, t: &Tokens, dark: bool, top: f32, w: f32, view: Option<&View>, selected: bool) -> El {
+    let page = col().key("conversation").w_full().h_full()
+        .child(conversation_header(s, k, t, top, view))
+        .child(timeline(s, k, t, dark, w, view));
+    if selected { page.child(dock(s, k, t, dark, w)) } else { page }
 }
 
-fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
+fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32, view: Option<&View>) -> El {
     let m = &s.model;
-    let id = m.selected().map(str::to_owned);
+    let id = view.map(|v| v.session_id.clone());
     let ses = id.as_deref().and_then(|i| m.sessions.get(i));
     let parent = ses.and_then(|x| x.parent_id.as_ref()).and_then(|p| m.sessions.get(p));
     let waiting = id.as_deref().is_some_and(|i| m.attention(i));
@@ -684,18 +723,18 @@ fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         if has_proj { sub = sub.child(text("·").font(s_note()).color(t.muted)); }
         match tone {
             Tone::Warning => sub = sub.child(text("◆").font(s_note()).color(t.warning)),
-            Tone::Info => sub = sub.child(Spinner::new().size(10.0).color(t.info).build(k)),
+            Tone::Info => sub = sub.child(Spinner::new().size(10.0).fps(crate::activity::PHONE_FPS).color(t.info).build(k)),
             Tone::Muted => {}
         }
         sub = sub.child(text(word).font(if tone == Tone::Muted { s_note() } else { wt(NOTE, 500.0) }).color(tone_color(t, tone)).key("status"));
         if tone == Tone::Info {
-            let since = m.view.as_ref().and_then(|v| v.messages.iter().rev().find(|x| x.role == "user").map(|x| x.created));
+            let since = view.and_then(|v| v.messages.iter().rev().find(|x| x.role == "user").map(|x| x.created));
             if let Some(at) = since { sub = sub.child(text("·").font(s_note()).color(t.muted)).child(text(fmt::duration((s.now - at).max(0.0))).font(wt(NOTE, 500.0)).color(t.info).key("timer")); }
         }
     }
     let back_label = match parent { Some(p) => format!("Back to {}", if p.title.is_empty() { "parent session" } else { &p.title }), None => "Back to Sessions".to_owned() };
     let files = icon_target(&ic::FILES, "Files", 22.0, t).key("files").opacity(if ses.is_some() { 1.0 } else { 0.4 })
-        .on_press(|s: &mut State| if s.model.selected().is_some() { phone::open_files(s) });
+        .on_press(|s: &mut State, tx: &mut Tx| if s.model.selected().is_some() { phone::push(s, tx, |s, _| phone::open_files(s)) });
     let menu = icon_target(&ic::MORE, "Session actions", 22.0, t).key("session-menu").opacity(if ses.is_some() { 1.0 } else { 0.4 })
         .on_press(|s: &mut State| {
             if let Some(id) = s.model.selected().map(str::to_owned) { crate::row_menu::open_session(s, id, (0.0, 0.0)); }
@@ -703,7 +742,7 @@ fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
     let under = s.phone.under.conversation && ses.is_some();
     row().key("header").w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(2.0).center_y().fill(style::page(t, dark_of(t)))
         .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
-        .child(icon_target(&ic::CHEVRON_LEFT, &back_label, 28.0, t).key("back").on_press(|s: &mut State| phone::back(s)))
+        .child(icon_target(&ic::CHEVRON_LEFT, &back_label, 28.0, t).key("back").on_press(phone::pop))
         .child(col().grow(1.0).shrink().min_w(0.0).px(4.0)
             .child(text(title).font(s_title()).color(t.text).truncate().key("title"))
             .child(sub))
@@ -711,9 +750,10 @@ fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
         .child(menu)
 }
 
-fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
+fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&View>) -> El {
+    let selected = view.is_some_and(|v| s.model.selected() == Some(v.session_id.as_str()));
     let m = &s.model;
-    let (body, any) = match m.view.as_ref() {
+    let (body, any) = match view {
         None => (empty_state(s, t), false),
         Some(v) if !v.loaded => (col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)), false),
         Some(v) => {
@@ -749,7 +789,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
                 pending.iter().map(|r| r.key()).collect::<Vec<_>>().hash(&mut h);
                 h.finish()
             };
-            let settled = crate::timeline_window::settled("phone-timeline", settled_version, || {
+            let settled = crate::timeline_window::settled(&format!("phone-timeline:{}", v.session_id), settled_version, || {
                 let name = |r: &str| s.model_name(r);
                 let mut e = phones(rows::settled_at(m, v, &name, &none, s.time_format(), s.now));
                 for r in &pending { e.push(crate::timeline_window::Entry::new((*r).clone(), 4.0, e.is_empty())); }
@@ -785,13 +825,12 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
             (c, any)
         }
     };
-    let session = m
-        .view
-        .as_ref()
+    let session = view
         .filter(|v| v.loaded)
         .map(|v| v.session_id.clone());
     let identity = session.as_deref().unwrap_or("loading");
-    let watch_session = session.clone();
+    // The page under a moving one may be another session: it keeps no scroll memory of its own here.
+    let watch_session = session.clone().filter(|_| selected);
     let scrolls = s.timeline_scrolls.clone();
     let empty = !any;
     if empty {
@@ -807,7 +846,9 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
         .min_h(0.0)
         .mask_fade_y(0.0, if height > 100.0 { 14.0 / height } else { 0.0 })
         .scroll(ScrollSpec { stick_bottom: true })
-        .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| {
+        .on_scroll_offset_state(move |s: &mut State, pos, tx: &mut Tx| {
+            // The page under a moving one may be another session's transcript.
+            if selected { phone::timeline_scrolled(s, pos.offset[1], pos.max[1]); }
             let under = pos.offset[1] > 1.0;
             if s.phone.under.conversation != under { s.phone.under.conversation = under } else { tx.live_only() }
         })
@@ -828,7 +869,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
                 .pt(0.0)
                 .pb(16.0)
                 .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
-                    if let Some(id) = &session {
+                    if let Some(id) = session.as_ref().filter(|_| selected) {
                         let saved = s.timeline_scrolls.borrow_mut().show("timeline", id);
                         if let Some(saved) = saved {
                             let view_h = s.rail.get("timeline").map_or(0.0, |m| m.view_h);
@@ -956,7 +997,7 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             // The desktop child row: mark, agent, title, then an indented meta/outcome line. The mobile
             // status rides at the end of the first line; the row opens the child.
             let mark = match state {
-                ChildState::Running => Spinner::new().size(11.0).color(mark_color).build(k),
+                ChildState::Running => Spinner::new().size(11.0).fps(crate::activity::PHONE_FPS).color(mark_color).build(k),
                 ChildState::Waiting => text("◆").font(BASE).color(t.warning),
                 ChildState::Done | ChildState::Failed => crate::ui::dots_full(11.0, mark_color),
                 ChildState::Idle => text("·").font(BASE).color(t.muted),
@@ -984,7 +1025,7 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             let mut card = el().w_full().min_h(TARGET).py(4.0).radius(INSET).press_fill(style::inset(t, dark))
                 .role("button").label(format!("Subagent {name}: {task}. {word}")).child(inner);
             if let Some(id) = child.clone() {
-                card = card.on_press(move |s: &mut State| phone::open(s, id.clone()));
+                card = card.on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| phone::open(s, id.clone())));
             }
             col().w_full().py(2.0).child(card)
         }
@@ -1002,7 +1043,7 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             .child(if matches!(action, Some(rows::CompactionAction::Remove { .. })) {
                 text("✓").font(s_note()).color(t.muted)
             } else {
-                Spinner::new().size(11.0).color(t.accent).build(k)
+                Spinner::new().size(11.0).fps(crate::activity::PHONE_FPS).color(t.accent).build(k)
             })
             .child(text(message.clone()).font(s_secondary()).color(t.secondary)),
         Row::Diag { text: d, .. } => row().w_full().py(4.0).gap(8.0).items_start()
@@ -1011,7 +1052,7 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
         Row::Older { loading, .. } => row().w_full().pb(8.0).justify_center()
             // Loading keeps the button's height, so the request starting moves nothing.
             .child(if *loading { el().h(TARGET).center().child(text("Loading older messages…").font(s_note()).color(t.muted)) } else {
-                el().key("load-older").h(TARGET).px(16.0).center().radius(8.0).border(1.0, t.border).role("button").label("Load older messages")
+                style::touch(el().key("load-older"), t, style::page(t, dark)).h(TARGET).px(16.0).center().radius(8.0).border(1.0, t.border).role("button").label("Load older messages")
                     .child(text("Load older messages").font(s_secondary()).color(t.secondary))
                     .on_press(|s: &mut State| app::load_older(s))
             }),
@@ -1042,7 +1083,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
         if n > 1 { bar = bar.child(text(format!("+{}", n - 1)).font(s_note()).color(t.secondary)); }
         strip = Some(style::arrive(bar
             .child(glyph(&ic::CHEVRON_RIGHT, 14.0, t.muted))
-            .on_press(move |s: &mut State| phone::open(s, oid.clone())), reduced));
+            .on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| phone::open(s, oid.clone()))), reduced));
     }
     if let Some(id) = &id {
         for a in m.approvals.values().filter(|a| &a.session_id == id) { c = c.child(style::arrive(approval_card(a, k, t, w, dark), reduced)); }
@@ -1082,7 +1123,7 @@ fn failure_line(s: &State, t: &Tokens) -> Option<El> {
     let toast = s.alerts.toasts.iter().filter(failed).max_by(|a, b| a.born.total_cmp(&b.born))?;
     let level = if toast.level == Level::Error { Level::Error } else { Level::Warning };
     let id = toast.id;
-    Some(row().key("failure").w_full().min_h(TARGET).px(14.0).py(8.0).gap(8.0).center_y().radius(CARD).fill(style::inset(t, dark_of(t)))
+    Some(style::touch(row(), t, style::inset(t, dark_of(t))).key("failure").w_full().min_h(TARGET).px(14.0).py(8.0).gap(8.0).center_y().radius(CARD).fill(style::inset(t, dark_of(t)))
         .role("status").label(toast.text.clone()).preserve_focus_on_press(true)
         .child(text(level.glyph()).font(s_secondary()).color(level.color(t)))
         .child(text(toast.text.clone()).font(s_secondary()).color(t.text).wrap().max_lines(2).grow(1.0).shrink().min_w(0.0))
@@ -1296,18 +1337,18 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
 fn header_bar(title: String, sub: Option<String>, back_label: &str, action: Option<El>, under: bool, top: f32, t: &Tokens) -> El {
     let mut mid = col().grow(1.0).shrink().min_w(0.0).px(4.0).child(text(title).font(s_title()).color(t.text).truncate_middle().key("title"));
     if let Some(sub) = sub { mid = mid.child(text(sub).font(s_note()).color(t.muted).truncate()); }
-    let mut r = row().key("files-header").w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(2.0).center_y()
+    let mut r = row().key("files-header").on_press(|s: &mut State, tx: &mut Tx| phone::scroll_to_top(s, tx)).w_full().pt(top + 2.0).pl(4.0).pr(4.0).pb(6.0).gap(2.0).center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
-        .child(icon_target(&ic::CHEVRON_LEFT, back_label, 28.0, t).key("back").on_press(|s: &mut State| { s.phone.under.files = false; phone::back(s) }))
+        .child(icon_target(&ic::CHEVRON_LEFT, back_label, 28.0, t).key("back").on_press(|s: &mut State, tx: &mut Tx| { s.phone.under.files = false; phone::pop(s, tx) }))
         .child(mid);
     if let Some(a) = action { r = r.child(a); }
     r
 }
 
-fn files_page(s: &State, k: &Kit, t: &Tokens, top: f32, bottom: f32) -> El {
+fn files_page(s: &State, k: &Kit, t: &Tokens, top: f32, bottom: f32, dir: &str, path: Option<&str>) -> El {
     let f = &s.phone.files;
     let Some(sid) = s.model.selected().map(str::to_owned) else { return col() };
-    if let Some(path) = &f.path { return file_viewer(s, &sid, path, t, top, bottom); }
+    if let Some(path) = path { return file_viewer(s, &sid, path, t, top, bottom); }
     let changed: Vec<phone::Touched> = s.model.view.as_ref().filter(|v| v.session_id == sid).zip(s.model.sessions.get(&sid))
         .map(|(v, x)| phone::touched_files(&v.messages, &x.directory)).unwrap_or_default()
         .into_iter().filter(|x| !x.outside && x.kind != phone::Touch::Deleted).collect();
@@ -1327,10 +1368,10 @@ fn files_page(s: &State, k: &Kit, t: &Tokens, top: f32, bottom: f32) -> El {
             });
         if mark { r = r.child(el().key("dot").size(8.0, 8.0).radius(4.0).fill(t.accent)); }
         if dir { r = r.child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted)); }
-        r.on_press(move |s: &mut State| {
+        r.on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| {
             s.phone.under.files = false;
             if dir { s.phone.files.dir = p.clone(); s.phone.files.query.clear(); phone::load_dir(s, p.clone()); } else { phone::open_file(s, p.clone()); }
-        })
+        }))
     };
     // The entries are one raised card, hairlines starting at the names.
     let group = |rows: Vec<El>| {
@@ -1344,11 +1385,11 @@ fn files_page(s: &State, k: &Kit, t: &Tokens, top: f32, bottom: f32) -> El {
     let note = |words: String, color: rune::Color, key: &'static str| text(words).font(s_note()).color(color).wrap().px(4.0).pt(16.0).key(key);
     let mut list = col().w_full().px(GUTTER).pt(4.0).pb(bottom + 16.0);
     if q.is_empty() {
-        match f.listing.get(&(sid.clone(), f.dir.clone())) {
+        match f.listing.get(&(sid.clone(), dir.to_owned())) {
             None => list = list.child(note("Loading…".into(), t.muted, "loading")),
             Some(Err(e)) => list = list.child(note(e.clone(), t.error, "error")),
             Some(Ok(entries)) if entries.is_empty() => list = list.child(note("This folder is empty.".into(), t.muted, "empty")),
-            Some(Ok(entries)) => list = list.child(group(entries.iter().map(|e| row_for(e.name.clone(), phone::join(&f.dir, &e.name), e.dir, None)).collect())),
+            Some(Ok(entries)) => list = list.child(group(entries.iter().map(|e| row_for(e.name.clone(), phone::join(dir, &e.name), e.dir, None)).collect())),
         }
     } else {
         match f.found.get(&(sid.clone(), q.clone())) {
@@ -1368,11 +1409,16 @@ fn files_page(s: &State, k: &Kit, t: &Tokens, top: f32, bottom: f32) -> El {
         .child(TextInput::new(&f.query).plain().placeholder("Find a file by path").label("Find a file").text_style(BODY)
             .on_edit(|s: &mut State| &mut s.phone.files.query).on_change(|s: &mut State, _| phone::search_files(s))
             .build(k).key("files-search-input").grow(1.0).shrink().min_w(0.0));
-    let (title, sub) = if f.dir.is_empty() { ("Files".to_owned(), Some("Changed files are marked with a dot".to_owned())) } else { (f.dir.clone(), Some("Files".to_owned())) };
+    let (title, sub) = if dir.is_empty() { ("Files".to_owned(), Some("Changed files are marked with a dot".to_owned())) } else { (dir.to_owned(), Some("Files".to_owned())) };
     col().key("files").w_full().h_full().fill(style::page(t, dark_of(t)))
-        .child(header_bar(title, sub, if f.dir.is_empty() { "Back to session" } else { "Up one folder" }, None, s.phone.under.files, top, t))
+        .child(header_bar(title, sub, if dir.is_empty() { "Back to session" } else { "Up one folder" }, None, s.phone.under.files, top, t))
         .child(col().w_full().px(GUTTER).py(8.0).child(search))
-        .child(col().key("files-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).on_scroll_offset_state(files_under).child(list))
+        .child(col().key(format!("files-list-{dir}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+            .on_scroll_offset_state({
+                let key = format!("files-list-{dir}");
+                move |s: &mut State, pos, tx: &mut Tx| { phone::page_scrolled(s, key.clone(), pos.offset[1]); files_under(s, pos, tx) }
+            })
+            .child(list))
 }
 
 fn files_under(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
@@ -1411,6 +1457,10 @@ fn file_viewer(s: &State, sid: &str, path: &str, t: &Tokens, top: f32, bottom: f
         .child(header_bar(path.to_owned(), None, "Back to Files", share, s.phone.under.files, top, t))
         .child(col().key("file-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).on_scroll_offset_state(files_under).child(body))
 }
+
+#[cfg(test)]
+#[path = "phone_feel_tests.rs"]
+mod phone_feel_tests;
 
 #[cfg(test)]
 mod phone_popup_overlay_tests {

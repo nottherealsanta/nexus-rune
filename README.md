@@ -27,6 +27,26 @@ PWA assets are added with `node scripts/pwa-assets.mjs dist-pwa`. The latter fin
 `../interface/brand` (Prime layout) or `../nexus-interface/brand` (sibling checkout); set `NEXUS_BRAND_DIR` to
 override and `NEXUS_NSH_THEME` to read the PWA colours from a generated `nexus-nsh/gen/theme.json`.
 
+## Phone motion
+
+A deeper page (a conversation, a subagent, Files, a file, a Settings section) slides in over the one it came from,
+and Back reverses it. A drag from the left edge moves the page with the finger and completes past 40% of the width
+or with a rightward flick. Reduced motion crossfades instead; the drag still follows. Tab switches, notifications
+and links do not animate. Lists return to where they were scrolled, the active tab or the title bar scrolls to the
+top, and the root titles collapse with the scroll. The motion lives in `src/phone.rs` and draws with live values,
+so a moving page does not rebuild the view. The web app pushes no history entries, leaving the browser nothing to
+swipe back to.
+
+## Loading on the phone
+
+- A conversation (history, diagnostics, context, queued inputs, pictures) is read only while its page is shown.
+  Triggers of one connection share one read; a reconnect on another page reads it again when it is opened.
+- Timeline pictures load within about a screen and a half of the view, newest first, four at a time. The desktop
+  still loads every picture of an open timeline.
+- The web build keeps the last Sessions list in browser storage (ids, titles, projects, statuses, times and
+  waiting marks, at most 128 KB, per Core) and draws it, marked `Updating…`, before Core answers. Nothing on it
+  can approve, send or delete until the live snapshot replaces it. A rejected (unauthorised) connection drops it.
+
 ## Sending
 
 A sent, steered or queued message appears at the end of its session's timeline immediately, dimmed and marked
