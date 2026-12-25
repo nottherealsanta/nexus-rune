@@ -124,6 +124,24 @@ fn marks_follow_attention_and_an_older_core_keeps_the_local_ones() {
 }
 
 #[test]
+fn the_phone_heads_results_new_results_in_cores_order() {
+    let _core = fake_core();
+    for waiting in [true, false] {
+        let mut rows = sessions("p");
+        if !waiting { rows.retain(|r| r["id"] != "p-wait" && r["id"] != "p-child"); }
+        let mut s = state(rows);
+        s.phone_layout.set(true);
+        s.phone.all_projects = true;
+        let mut rt = rune::Runtime::new(s, |s, cx| crate::phone_ui::view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
+        wait(&mut rt);
+        assert_eq!(label(&rt, "h-results"), "New results, 3");
+        assert!(!has(&rt, "h-needs"));
+        let y = |id: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(id)).unwrap().rect[1];
+        assert!(y("p-failed") < y("p-done-new") && y("p-done-new") < y("p-done-old"), "failed first, each newest first");
+    }
+}
+
+#[test]
 fn the_header_counts_all_but_review_and_hides_a_zero() {
     let _core = fake_core();
     let mut s = state(sessions("d"));

@@ -265,17 +265,29 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
     let mut after_card = false;
     for g in &groups {
         let needs = g.id == "needs";
-        // A request is a card that names itself. Failed and finished results, and offline every row, sit under a head.
-        let (cards, plain): (Vec<&String>, Vec<&String>) = g.items.iter().partition(|id| needs && !offline && m.attention(id));
-        for id in &cards { list = list.child(waiting_card(s, id, t, w)); }
-        after_card |= !cards.is_empty();
-        if plain.is_empty() { continue; }
-        let title = if !needs { g.title } else if plain.iter().all(|id| m.attention(id)) { "Waiting" } else { "Needs you" };
-        list = list.child(parts::section_head(format!("h-{}", g.id), title, plain.len(), if after_card { 40.0 } else { 20.0 }, t));
-        after_card = true;
-        let mut rows = col().key(format!("c-{}", g.id)).w_full();
-        for id in plain { rows = rows.child(session_row(s, id, t, offline)); }
-        list = list.child(rows);
+        // A request is a card that names itself; offline it is an ordinary row under "Waiting".
+        let (waiting, mut rest): (Vec<&String>, Vec<&String>) = g.items.iter().partition(|id| needs && m.attention(id));
+        let mut sections = Vec::new();
+        if needs {
+            // Core's order: failed, then finished, each newest first.
+            let since = |id: &str| m.sessions.get(id).and_then(|x| x.need.as_ref()).map_or(0.0, |n| n.since);
+            rest.sort_by(|a, b| m.is_failed(b).cmp(&m.is_failed(a)).then_with(|| since(b).total_cmp(&since(a))));
+            if offline { sections.push(("needs", "Waiting", waiting)); } else {
+                for id in &waiting { list = list.child(waiting_card(s, id, t, w)); }
+                after_card |= !waiting.is_empty();
+            }
+            sections.push(("results", "New results", rest));
+        } else {
+            sections.push((g.id, g.title, rest));
+        }
+        for (key, title, ids) in sections {
+            if ids.is_empty() { continue; }
+            list = list.child(parts::section_head(format!("h-{key}"), title, ids.len(), if after_card { 40.0 } else { 20.0 }, t));
+            after_card = true;
+            let mut rows = col().key(format!("c-{key}")).w_full();
+            for id in ids { rows = rows.child(session_row(s, id, t, offline)); }
+            list = list.child(rows);
+        }
     }
     let mut body = col().w_full().grow(1.0).min_h(0.0);
     if s.frame_clock < s.phone.refreshing_until {
