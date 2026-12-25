@@ -211,7 +211,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
         head = head.child(menu);
     }
     let ids = phone::listed(s, &s.phone.query.text);
-    let groups = phone::sections(ids, |id| m.attention(id), |id| m.busy(id));
+    let groups = phone::sections(ids, |id| m.needs_you(id), |id| m.busy(id));
     let mut list = col().w_full().pb(16.0).child(head.key("head"));
     if groups.is_empty() {
         let (title, body) = if s.general { ("No Manager sessions yet", "") } else if m.projects.is_empty() { ("No projects yet", "Add a project on a computer, then it shows here.") }
@@ -232,7 +232,12 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
         let mut rows = col().key(format!("c-{}", g.id)).w_full().gap(if needs { 10.0 } else { 0.0 });
         for (i, id) in g.items.iter().enumerate() {
             if !needs && i > 0 { rows = rows.child(row().key(format!("sep-{id}")).w_full().pl(42.0).child(el().grow(1.0).h(1.0).fill(t.border))); }
-            rows = rows.child(session_row(s, id, k, t, w));
+            let mut item = session_row(s, id, k, t, w);
+            // A failed or finished result is no request card, so it gets its own surface here.
+            if needs && !m.attention(id) {
+                item = style::lift(col().key(format!("result-{id}")).w_full().radius(CARD).clip_rounded(CARD).child(item), t, dark);
+            }
+            rows = rows.child(item);
         }
         let rows = if needs { rows } else { style::lift(rows.radius(CARD).clip_rounded(CARD), t, dark) };
         list = list.child(col().w_full().px(GUTTER).child(rows));
@@ -280,7 +285,7 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens, w: f32) -> El {
     let kids = phone::tree(s, id).len() - 1;
     let branch = s.branch_of(&ses.project_id, &ses.directory).map(|b| format!("⌥ {b}"));
     let project = if s.phone.all_projects { m.projects.get(&ses.project_id).map(|p| p.name.clone()) } else { None };
-    let failed = m.failed.contains(id);
+    let failed = m.is_failed(id);
     // Line two only says what tells rows apart; the mark already says a session is running.
     let detail = [project, branch].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     let (word, word_color) = if waiting {
@@ -291,11 +296,11 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens, w: f32) -> El {
     let lead = if waiting { text("◆").font(s_body()).color(t.warning).key(mark) }
         else if busy { Spinner::new().size(12.0).color(t.info).build(k).key(mark) }
         else if failed { text("●").font(s_body()).color(t.error).key(mark) }
-        else if m.unread.contains(id) { text("●").font(s_body()).color(t.info).key(mark) }
+        else if m.is_unread(id) { text("●").font(s_body()).color(t.info).key(mark) }
         else { glyph(&ic::SESSIONS, 14.0, t.muted).key(mark) };
     let oid = id.to_owned();
     let state = if waiting { "needs your input" } else if failed { "failed" }
-        else if busy { "running" } else if m.unread.contains(id) { "finished" } else { "idle" };
+        else if busy { "running" } else if m.is_unread(id) { "finished" } else { "idle" };
     let mut line1 = row().w_full().min_h(22.0).gap(4.0).center_y()
         .child(text(title.clone()).font(scaled(ROW)).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
         .child(el().w(4.0))
@@ -1549,7 +1554,7 @@ mod phone_popup_overlay_tests {
 
 #[cfg(test)]
 #[path = "phone_checks.rs"]
-mod phone_checks;
+pub(crate) mod phone_checks;
 
 #[cfg(test)]
 mod phone_motion_tests {
