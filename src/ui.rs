@@ -262,7 +262,7 @@ fn turn_details_body(open: &OpenDetails, t: &Tokens) -> El {
     let card_key = details_card_key(&footer_key);
     let mut rows = Vec::new();
     for (i, line) in open.details.iter().enumerate().skip(1) {
-        rows.push(text(line.clone()).font(BASE).color(t.text).key(format!("turn-details-row:{i}")));
+        rows.push(text(line.clone()).font(BASE).color(t.text).wrap_anywhere().max_w(520.0).key(format!("turn-details-row:{i}")));
     }
     let body = crate::rail_hover::popover_card("Turn details", rows, t).key("turn-details-body")
         .on_escape(|s: &mut State, _: &mut Tx| {
@@ -384,6 +384,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     text_detail_dialog(s, k, t, (w, h), &mut layer);
     subagent_done_dialog(s, k, t, &mut layer);
     notifications(s, k, t, &mut layer);
+    crate::needs::dialog(s, k, t, &mut layer);
     crate::alerts::toasts_view(s, t, w, &mut layer);
     crate::alerts::dialog(s, k, t, &mut layer);
     crate::retry_notices::dialog(s, k, t, &mut layer);
@@ -500,7 +501,7 @@ fn clear_copy_feedback(s: &mut State, key: &str, seq: u64) -> bool {
     true
 }
 
-fn copy_with_feedback(_s: &mut State, tx: &mut Tx, key: String, text: String) {
+pub(crate) fn copy_with_feedback(_s: &mut State, tx: &mut Tx, key: String, text: String) {
     tx.copy_then(text, move |s: &mut State, result, _tx: &mut Tx| {
         let Some(seq) = record_copy_result(s, key.clone(), result.is_ok()) else { return; };
         crate::net::after(&s.handle, 1.5, move |s: &mut State, _| {
@@ -583,7 +584,9 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
             .child(text("◆").font(BASE).color(t.accent))
             .child(text("waiting for you").font(BASE).color(t.accent).truncate()));
     }
-    let elsewhere = waiting_elsewhere(&s.model);
+    // Core's attention has the same waits and more, so "Needs me" stands in for the notice.
+    let elsewhere = if s.model.has_attention { Vec::new() } else { waiting_elsewhere(&s.model) };
+    if s.model.has_attention { right = right.child(crate::needs::header_button(s, t)); }
     if let Some(first) = elsewhere.first().cloned() {
         let n = elsewhere.len();
         let label = format!("{n} other session{} waiting for input", if n == 1 { "" } else { "s" });
@@ -1067,8 +1070,8 @@ fn status_slot(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     // The TUI's row mark precedence (waiting, running, error, unread), in the same interface tokens.
     let mark = if m.attention(id) { text("◆").font(BASE).color(t.accent) }
     else if m.busy(id) { Spinner::new().size(12.0).color(t.text).build(k) }
-    else if m.failed.contains(id) { text("●").font(BASE).color(t.error) }
-    else if m.unread.contains(id) { text("●").font(BASE).color(t.info) }
+    else if m.is_failed(id) { text("●").font(BASE).color(t.error) }
+    else if m.is_unread(id) { text("●").font(BASE).color(t.info) }
     else { glyph(&ic::SESSIONS, 14.0, t.muted) };
     mark.key(format!("row-status-{id}"))
 }
@@ -1093,9 +1096,9 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
         line2 = line2.child(text(format!(" · {kids}")).font(META).color(detail_color)).child(glyph(&ic::SESSION, 12.0, detail_color));
     }
     let id = ses.id.clone();
-    let state = if m.attention(&ses.id) { "needs your input" } else if m.failed.contains(&ses.id) { "failed" }
+    let state = if m.attention(&ses.id) { "needs your input" } else if m.is_failed(&ses.id) { "failed" }
         else if m.busy(&ses.id) { "running" } else if ses.archived { "archived" }
-        else if m.unread.contains(&ses.id) { "finished" } else { "idle" };
+        else if m.is_unread(&ses.id) { "finished" } else { "idle" };
     let menu_id = ses.id.clone();
     // The buttons float over the end of the title on row hover, so the title uses the full width at rest.
     let archive_id = ses.id.clone();
@@ -2355,7 +2358,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                     .child(text("Load older messages").font(BASE).color(t.secondary))
                     .on_press(|s: &mut State| app::load_older(s))
             }),
-        Row::Footer { key: footer_key, text: f, details, copy, copy_all } => {
+        Row::Footer { key: footer_key, text: f, details, checks, copy, copy_all } => {
             let (turn_copy, all_copy) = (copy.clone(), copy_all.clone());
             let enabled = !copy.is_empty();
             let button = |label: &str, key: &str, feedback_key: String, copy: String, enabled: bool| {
@@ -2376,11 +2379,22 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
             let anchor_key = details_trigger_key(footer_key);
             let hover_key = footer_key.clone();
             let press_key = footer_key.clone();
-            let press_details = details.clone();
+            let mut press_details = details.clone();
+            // The phone's footer stays as it was: no checks there, nor in its details.
+            let checks = checks.as_ref().filter(|_| !s.is_phone());
+            if let Some(checks) = checks { press_details.extend(crate::status::detail_lines(checks, s.time_format())); }
+            let (inline, below) = footer_checks(s, checks, &footer_shown(f), window_w, group);
+            let below = below.map(|parts| {
+                let (key, details) = (footer_key.clone(), press_details.clone());
+                row().key(format!("turn-checks-line:{footer_key}")).w_full().px(16.0).pb(8.0).justify_end()
+                    .child(checks_view(&parts, t))
+                    .on_press(move |s: &mut State| { s.turn_details.toggle(&key, details.clone()); s.ui_version += 1; })
+            });
             col().w_full().child(row().key(anchor_key).w_full().px(16.0).pb(8.0).gap(8.0).center_y().hover_group()
                 .child(button("Copy", "turn-copy", format!("turn-reply:{footer_key}"), copy.clone(), enabled))
                 .child(button("Copy all", "turn-copy-all", format!("turn-all:{footer_key}"), copy_all.clone(), !copy_all.is_empty()))
                 .child(el().grow(1.0))
+                .children(inline.map(|parts| checks_view(&parts, t)))
                 .child(text(footer_shown(f)).font(META).color(t.secondary).truncate())
                 .on_press(move |s: &mut State| {
                     s.turn_details.toggle(&press_key, press_details.clone());
@@ -2390,6 +2404,7 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                 .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                     crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
                 }))
+                .children(below)
         }
     }
 }
@@ -2407,6 +2422,35 @@ fn diag_with_child_title(m: &crate::model::Model, text: &str) -> String {
 
 /// A desktop button the keyboard reaches and a mouse press leaves focus where it was, so a click never
 /// takes it from the draft. The phone has no Tab order and keeps its elements as they are.
+type CheckParts = Vec<(String, crate::status::Mark)>;
+
+/// The checks' form beside time and cost, shortened before anything else in the footer gives way;
+/// when not even the shortest fits there, it takes its own line.
+fn footer_checks(s: &State, checks: Option<&crate::status::Checks>, footer: &str, window_w: f32, group: u32) -> (Option<CheckParts>, Option<CheckParts>) {
+    let forms = checks.map(crate::status::footer_forms).unwrap_or_default();
+    if forms.is_empty() { return (None, None); }
+    let column = s.peer_widths.get(&group).or_else(|| s.context_widths.get(COMPOSER_WIDTH)).copied()
+        .unwrap_or(window_w).min(COLUMN);
+    let width = |parts: &CheckParts| parts.iter().map(|p| meta_width(&p.0)).sum::<f32>() + 16.0 * parts.len().saturating_sub(1) as f32;
+    // The two copy buttons, the row's padding and its gaps.
+    let taken = meta_width("Copy") + meta_width("Copy all") + 88.0;
+    let beside = column - taken - meta_width(footer);
+    if let Some(form) = forms.iter().find(|f| width(f) <= beside) { return (Some(form.clone()), None); }
+    let alone = column - 32.0;
+    (None, forms.iter().find(|f| width(f) <= alone).or(forms.last()).cloned())
+}
+
+fn checks_view(parts: &CheckParts, t: &Tokens) -> El {
+    use crate::status::Mark;
+    let mut line = row().key("turn-checks").gap(4.0).center_y().min_w(0.0);
+    for (i, (words, mark)) in parts.iter().enumerate() {
+        if i > 0 { line = line.child(text("·").font(META).color(t.muted)); }
+        let color = match mark { Mark::Failed => t.error, Mark::Plain => t.secondary, Mark::Muted => t.muted };
+        line = line.child(text(words.clone()).font(META).color(color).truncate());
+    }
+    line
+}
+
 /// Whether the composer offers `session.continue` where its context meter sits (the TUI's footer).
 pub(crate) fn offers_continue(s: &State, id: Option<&str>) -> bool {
     id.is_some_and(|id| !s.pending.contains_key(id) && !s.model.busy(id) && s.model.selected() == Some(id)
@@ -6004,7 +6048,7 @@ mod footer_details_tests {
 
     fn footer_row() -> Row {
         Row::Footer {
-            key: "footer:s:1".into(), text: "M · 1 tool · 2s".into(),
+            key: "footer:s:1".into(), text: "M · 1 tool · 2s".into(), checks: None,
             details: vec!["Turn details".into(), "Effort: high".into(), "Speed: 84 tok/s".into()],
             copy: String::new(), copy_all: String::new(),
         }
@@ -6047,6 +6091,65 @@ mod footer_details_tests {
         rt.frame(0.3);
         assert!(!rt.state.turn_details.is_open("footer:s:1"), "leaving both closes");
         assert!(rect_of(&rt, "turn-details-body").is_none());
+    }
+
+    std::thread_local!(static CASE: std::cell::RefCell<(Option<crate::status::Checks>, f32)> = Default::default());
+
+    fn checked(width: f32, status: &str, items: &[(&str, &str)]) -> rune::Runtime<State> {
+        let app = rune::App::new(rune::AppSpec::new("Test", (width, 400.0), || unreachable!(), |_, _| rune::el()));
+        let state = State::new(app.handle());
+        let list: Vec<serde_json::Value> = items.iter().map(|(n, r)| serde_json::json!({"name": n, "result": r, "command": n, "directory": "/r"})).collect();
+        CASE.set((crate::status::checks_of(&serde_json::json!({"status": status, "checks": list})), width));
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            let (checks, width) = CASE.with_borrow(Clone::clone);
+            let (k, t) = (crate::theme::kit(false), crate::theme::tokens(false));
+            let mut row = footer_row();
+            if let Row::Footer { checks: c, .. } = &mut row { c.clone_from(&checks); }
+            let mut layer = Vec::new();
+            let footer = row_view(s, &row, "s", true, k, t, false, width, 0);
+            turn_details_layer(s, k, t, &mut layer);
+            col().w(width).h(400.0).child(col().w_full().h(200.0)).child(col().w_full().child(footer)).children(layer)
+        };
+        let mut rt = rune::Runtime::new(state, render, (width, 400.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    fn texts(rt: &rune::Runtime<State>) -> Vec<String> { rt.elements().iter().filter_map(|e| e.text.as_deref().map(str::to_owned)).collect() }
+
+    #[test]
+    fn the_footer_names_checks_and_the_details_show_their_commands() {
+        let mut rt = checked(900.0, "ran", &[("cargo test", "passed"), ("ruff", "failed")]);
+        let shown = texts(&rt);
+        let at = |s: &str| shown.iter().position(|x| x == s).unwrap_or_else(|| panic!("{s}: {shown:?}"));
+        assert!(at("ruff failed") < at("cargo test passed"));
+        rt.click("turn-details:footer:s:1-trigger");
+        rt.frame(0.1);
+        assert!(texts(&rt).iter().any(|x| x == "$ ruff"), "{:?}", texts(&rt));
+
+        assert!(texts(&checked(900.0, "none", &[])).iter().any(|x| x == "no checks ran"));
+        assert!(!texts(&checked(900.0, "not_needed", &[])).iter().any(|x| x.contains("check")));
+        // Narrow: shortened, then on its own line; never dropped.
+        let narrow = texts(&checked(223.0, "ran", &[("cargo test", "passed"), ("ruff", "failed")]));
+        assert!(narrow.iter().any(|x| x == "ruff failed"), "{narrow:?}");
+    }
+
+    #[test]
+    fn checks_on_their_own_line_take_no_width_from_the_turn_details() {
+        let details = |rt: &rune::Runtime<State>| rt.elements().iter()
+            .find(|e| e.text.as_deref() == Some("M · 1 tool · 2s")).map(|e| e.rect).expect("details text");
+        for width in [191.0, 223.0, 280.0] {
+            let without = details(&checked(width, "not_needed", &[]));
+            for (status, items) in [("ran", &[("cargo test", "passed"), ("ruff", "failed")][..]), ("none", &[][..])] {
+                let with = checked(width, status, items);
+                let Some(line) = with.elements().iter().find(|e| e.key.as_deref() == Some("turn-checks-line:footer:s:1")).map(|e| e.rect) else { continue };
+                let shown = details(&with);
+                assert_eq!(shown, without, "{width} {status}");
+                assert!(line[1] >= shown[1] + shown[3], "{width} {status}: {line:?} {shown:?}");
+            }
+        }
+        assert!(checked(223.0, "ran", &[("cargo test", "passed"), ("ruff", "failed")]).elements().iter()
+            .any(|e| e.key.as_deref() == Some("turn-checks-line:footer:s:1")), "the narrow case has its own line");
     }
 
     #[test]

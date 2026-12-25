@@ -145,9 +145,9 @@ pub fn refresh_sessions(s: &mut State, clock: f64) {
     s.model.bump();
 }
 
-/// Sessions waiting on you (roots, not archived): the Sessions tab's badge.
+/// Sessions in Needs you (roots, not archived): the Sessions tab's badge.
 pub fn waiting_count(s: &State) -> usize {
-    s.model.sessions.values().filter(|x| x.parent_id.is_none() && !x.archived && s.model.attention(&x.id)).count()
+    s.model.sessions.values().filter(|x| x.parent_id.is_none() && !x.archived && s.model.needs_you(&x.id)).count()
 }
 
 /// The root session other than the open one's that waits on you, for the conversation's pill (and how many wait).
@@ -325,7 +325,7 @@ const DESKTOP_IDS: &[&str] = &[
     "project.status.inactive", "project.remove", "project.add",
     "timeline.detail_cycle", "turn.fold_toggle", "turn.fold_all_but_last", "turn.unfold_all", "composer.attach", "composer.mention",
     "tools.configure", "skills.configure", "skills.learn", "mcp.configure", "manager.open_session", "manager.all_sessions", "manager.context", "search.start",
-    "browser.download", "browser.clear", "automations.open", "schedule.open", "scheduled.open", "sessions.automation_filter", "notifications.open", "voice.dictate",
+    "browser.download", "browser.clear", "automations.open", "schedule.open", "scheduled.open", "sessions.automation_filter", "notifications.open", "attention.open", "voice.dictate",
 ];
 pub const UNAVAILABLE: &str = "Not available on a phone: use Nexus on a desktop or the web.";
 
@@ -1466,7 +1466,7 @@ mod tests {
     fn only_messages_replies_summaries_and_subagents_are_kept() {
         let t = Row::Thought(rows::Thought { key: "t".into(), text: "x".into(), running: false });
         assert!(!keeps(&t));
-        assert!(!keeps(&Row::Footer { key: "f".into(), text: "x".into(), details: Vec::new(), copy: String::new(), copy_all: String::new() }));
+        assert!(!keeps(&Row::Footer { key: "f".into(), text: "x".into(), details: Vec::new(), checks: None, copy: String::new(), copy_all: String::new() }));
         assert!(!keeps(&Row::Notice { key: "n".into(), text: "x".into(), subagent: None }));
         assert!(keeps(&Row::Text { key: "a".into(), text: "hi".into(), live: false }));
         assert!(keeps(&Row::Diag { key: "d".into(), text: "x".into(), tone: rows::Tone::Error }));

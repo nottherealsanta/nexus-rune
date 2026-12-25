@@ -243,7 +243,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
     }
     if let Some(lost) = lost { list = list.child(lost); }
     let ids = phone::listed(s, &s.phone.query.text);
-    let groups = phone::sections(ids, |id| m.attention(id), |id| m.busy(id));
+    let groups = phone::sections(ids, |id| m.needs_you(id), |id| m.busy(id));
     if groups.is_empty() {
         let (title, body) = if s.general { ("No Manager sessions yet", "") } else if m.projects.is_empty() { ("No projects yet", "Add a project on a computer, then it shows here.") }
             else if !s.phone.query.text.trim().is_empty() { ("No matching sessions", "Try another search.") }
@@ -256,17 +256,16 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
     let mut after_card = false;
     for g in &groups {
         let needs = g.id == "needs";
-        // A request is a card that names itself; offline it is an ordinary row under "Waiting".
-        if needs && !offline {
-            for id in &g.items { list = list.child(waiting_card(s, id, t, w)); }
-            after_card = true;
-            continue;
-        }
-        let title = if needs { "Waiting" } else { g.title };
-        list = list.child(parts::section_head(format!("h-{}", g.id), title, g.items.len(), if after_card { 40.0 } else { 20.0 }, t));
+        // A request is a card that names itself. Failed and finished results, and offline every row, sit under a head.
+        let (cards, plain): (Vec<&String>, Vec<&String>) = g.items.iter().partition(|id| needs && !offline && m.attention(id));
+        for id in &cards { list = list.child(waiting_card(s, id, t, w)); }
+        after_card |= !cards.is_empty();
+        if plain.is_empty() { continue; }
+        let title = if !needs { g.title } else if plain.iter().all(|id| m.attention(id)) { "Waiting" } else { "Needs you" };
+        list = list.child(parts::section_head(format!("h-{}", g.id), title, plain.len(), if after_card { 40.0 } else { 20.0 }, t));
         after_card = true;
         let mut rows = col().key(format!("c-{}", g.id)).w_full();
-        for id in &g.items { rows = rows.child(session_row(s, id, t, offline)); }
+        for id in plain { rows = rows.child(session_row(s, id, t, offline)); }
         list = list.child(rows);
     }
     let mut body = col().w_full().grow(1.0).min_h(0.0);
@@ -285,6 +284,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
             }
         }));
     let mut page = col().w_full().h_full().child(el().w_full().h(top)).child(body)
+        .children(crate::status::phone_disk_line(s, t))
         // An approval answered from this list fails here, above the tab bar.
         .children(failure_line(s, t));
     // The compact bar takes over from the large title once the list has scrolled under it.
@@ -359,7 +359,7 @@ fn session_row(s: &State, id: &str, t: &Tokens, offline: bool) -> El {
     let light = !dark_of(t);
     let waiting = m.attention(id);
     let busy = m.busy(id);
-    let failed = m.failed.contains(id) && !busy && !waiting;
+    let failed = m.is_failed(id) && !busy && !waiting;
     let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
     let kids = phone::tree(s, id);
     let project = if s.phone.all_projects { m.projects.get(&ses.project_id).map(|p| p.name.clone()) } else { None };
@@ -368,7 +368,7 @@ fn session_row(s: &State, id: &str, t: &Tokens, offline: bool) -> El {
     let agents = (count > 0).then(|| format!("{count} agent{}", if count == 1 { "" } else { "s" }));
     let detail = [project, branch, agents].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     let state = if waiting { "needs your input" } else if failed { "failed" }
-        else if busy { "running" } else if m.unread.contains(id) { "finished" } else { "idle" };
+        else if busy { "running" } else if m.is_unread(id) { "finished" } else { "idle" };
     let line = style::list(500.0).line_height;
     // The matrix's first dots sit on the title's cap top, at any text size.
     let cap = 9.0 + 5.4 * (crate::phone_device::text_scale() - 1.0);
@@ -386,7 +386,7 @@ fn session_row(s: &State, id: &str, t: &Tokens, offline: bool) -> El {
         mark
     } else if failed {
         mark.absolute(LEAD - 9.0, 8.0 + (line - 18.0) / 2.0).child(glyph(&ic::WARNING, 18.0, t.error))
-    } else if m.unread.contains(id) {
+    } else if m.is_unread(id) {
         mark.absolute(LEAD - 4.0, 8.0 + (line - 8.0) / 2.0).size(8.0, 8.0).radius(4.0).fill(t.agents[1])
     } else {
         mark.absolute(0.0, 0.0)
@@ -1228,6 +1228,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, home: f32, w: f32, h: f32) -
     }
     if s.phone.send_choice { c = c.child(send_choice(t)); }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p); }
+    if let Some(line) = crate::status::phone_disk_line(s, t) { c = c.child(line); }
     if let Some(line) = failure_line(s, t) { c = c.child(line); }
     if id.as_deref().is_some_and(|id| m.is_archived_manager(id)) {
         if let Some(bar) = strip { c = c.child(bar.fill(t.panel)); }
@@ -1794,7 +1795,7 @@ mod phone_popup_overlay_tests {
 
 #[cfg(test)]
 #[path = "phone_checks.rs"]
-mod phone_checks;
+pub(crate) mod phone_checks;
 
 #[cfg(test)]
 mod phone_motion_tests {

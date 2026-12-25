@@ -113,6 +113,9 @@ pub struct Alerts {
     pub auth_failed: bool,
     /// Banners derived from Core state (`daemon_restarted`, `resynced`), by key.
     pub state_banners: Vec<Banner>,
+    /// Core's low or critical disk space.
+    pub disk: Option<crate::status::Disk>,
+    pub folders: Option<crate::status::Folders>,
     pub info_at: f64,
     next: u64,
 }
@@ -122,7 +125,7 @@ impl Default for Alerts {
         Self {
             toasts: Vec::new(), history: Vec::new(), detail: None, dismissed: HashSet::new(),
             stale: false, pid: None, compat: Compat::Unreported, no_daemon: false, auth_failed: false,
-            state_banners: Vec::new(), info_at: 0.0, next: 0,
+            state_banners: Vec::new(), disk: None, folders: None, info_at: 0.0, next: 0,
         }
     }
 }
@@ -309,6 +312,7 @@ pub fn banners(s: &State) -> Vec<Banner> {
         }),
         Compat::Compatible | Compat::Incompatible { .. } => {}
     }
+    out.extend(crate::status::disk_banner(s));
     out.extend(s.alerts.state_banners.iter().cloned());
     if s.alerts.stale && s.conn == Conn::Live && !s.is_phone() {
         out.push(Banner {
@@ -346,6 +350,11 @@ pub fn banner_view(s: &State, t: &Tokens) -> Option<El> {
         right = right.child(el().key(*key).h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label(label)
             .child(text(label).font(BASE_MED).color(t.secondary))
             .on_press(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx)));
+    }
+    if b.key.starts_with("disk-") {
+        right = right.child(el().key("banner-folders").h(26.0).px(10.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Show large build folders")
+            .child(text("Show large build folders").font(BASE_MED).color(t.secondary))
+            .on_press(crate::status::show_folders));
     }
     if b.dismissible {
         let key = b.key.clone();
@@ -482,6 +491,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 /// An incompatible Core blocks the whole app (NSH's `Blocking`): it cannot be dismissed and
 /// clears itself when Core reports a matching API major.
 pub fn blocking(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    crate::status::folders_dialog(s, k, t, layer);
     let Conn::Incompatible { core, client_older } = &s.conn else { return };
     let who = if *client_older { "Update this app." } else { "Update Nexus Core." };
     let body = col().key("blocking-dialog").w_full().gap(12.0).px(16.0).pb(8.0)
@@ -657,6 +667,7 @@ pub fn apply_info(s: &mut State, info: &Value) {
     s.alerts.pid = pid;
     s.alerts.stale = info.get("stale").and_then(Value::as_bool).unwrap_or(false);
     s.alerts.compat = compat_of(info.get("api_version"));
+    crate::status::set_disk(s, &info["disk"]);
     s.model.bump();
 }
 

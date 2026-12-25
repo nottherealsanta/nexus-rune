@@ -12,7 +12,7 @@ type Rt = rune::Runtime<State>;
 
 /// Records the request lines sent to Core. The override is process-wide, so every test shares one fake
 /// and tells its own requests apart by the ids it uses.
-pub(super) fn fake_core() -> Seen {
+pub(crate) fn fake_core() -> Seen {
     static CORE: std::sync::OnceLock<Seen> = std::sync::OnceLock::new();
     CORE.get_or_init(|| {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -22,7 +22,16 @@ pub(super) fn fake_core() -> Seen {
         std::thread::spawn(move || for mut c in listener.incoming().flatten() {
             let mut buf = [0u8; 4096];
             let n = c.read(&mut buf).unwrap_or(0);
-            log.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_owned());
+            let mut request = String::from_utf8_lossy(&buf[..n]).into_owned();
+            // The body of an attention request may arrive after its headers.
+            if request.contains("/api/attention") && request.ends_with("\r\n\r\n") {
+                let n = c.read(&mut buf).unwrap_or(0);
+                request.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+            let mut line = request.lines().next().unwrap_or_default().to_owned();
+            // "Mark seen" and "Mark all seen" differ only in the body.
+            if line.contains("/api/attention") { line.push_str(request.split("\r\n\r\n").nth(1).unwrap_or_default()); }
+            log.lock().unwrap().push(line);
             let _ = c.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
         });
         seen

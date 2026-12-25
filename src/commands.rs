@@ -237,6 +237,7 @@ pub fn availability(s: &State, c: &Cmd) -> Result<(), String> {
         return Err("Incompatible Core: no requests are sent until it changes.".into());
     }
     if s.is_phone() && crate::phone::desktop_only(&c.id) { return Err(crate::phone::UNAVAILABLE.into()); }
+    if c.id == "attention.open" && !s.model.has_attention { return Err("Needs a newer Core.".into()); }
     // Core's file/open only accepts loopback requests, so the browser build disables these up front
     // instead of offering a command that Core must refuse.
     if cfg!(target_arch = "wasm32") && matches!(c.id.as_str(), "files.open_system" | "files.open_location" | "file.open_external") {
@@ -289,7 +290,7 @@ const IMPLEMENTED: &[&str] = &[
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
     "layout.join_right", "layout.join_down",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
-    "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open",
+    "layout.move_up", "layout.move_down", "layout.group_menu", "sidebar.right.toggle", "notifications.open", "attention.open",
     "layout.focus_group_1", "layout.focus_group_2", "layout.focus_group_3", "layout.focus_group_4", "layout.zen",
     "notifications.mark_all_read", "app.start_daemon", "app.restart_core", "alert.dismiss", "alert.confirm", "alert.cancel", "manager.header", "manager.open_session", "manager.all_sessions", "manager.card_dismiss",
     "manager.audio_toggle", "manager.mute_toggle", "manager.talk", "manager.start", "manager.speech_stop", "manager.turn_cancel",
@@ -538,6 +539,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "sidebar.right.toggle" => app::set_details_open(s, !s.right_open),
         "inspector.toggle_panel" => app::toggle_inspector_panel(s),
         "notifications.open" => s.notifications_open = !s.notifications_open,
+        "attention.open" => crate::needs::open(s, tx),
         "notifications.mark_all_read" => {
             s.alerts.mark_all_read();
             s.model.bump();
@@ -1660,7 +1662,8 @@ mod tests {
         // stage_all, unstage_all, sync, stash, stash_untracked, output, checkout_remote), +3 diff lines
         // (git.stage_selection, unstage_selection, discard_selection).
         // +1: git.toggle_blame.
-        let editor_commands = 25 + 3 + 6 + 8 + 3 + 1 + usize::from(cfg!(target_os = "macos"));
+        // +1: attention.open ("Needs me").
+        let editor_commands = 25 + 3 + 6 + 8 + 3 + 1 + 1 + usize::from(cfg!(target_os = "macos"));
         // +6: Rune-only timeline.quote_selection, layout.focus_group_1..4 and layout.zen.
         assert_eq!(catalogue.len(), 261 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));

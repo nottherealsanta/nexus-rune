@@ -1537,7 +1537,7 @@ pub(crate) fn dictation_pending(s: &State) -> bool {
 
 fn any_overlay(s: &State) -> bool {
     s.palette.is_some() || s.switcher.is_some() || s.picker.is_some() || s.rename.is_some()
-        || s.confirm.is_some() || s.usage_open || s.notifications_open || s.history_search.is_some()
+        || s.confirm.is_some() || s.usage_open || s.needs.is_some() || s.notifications_open || s.history_search.is_some()
         || s.worktree_info.is_some()
 }
 

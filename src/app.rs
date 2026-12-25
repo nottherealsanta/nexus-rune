@@ -184,6 +184,9 @@ pub struct State {
     pub right_inspector: bool,
     pub inspector_panel: Option<(String, Value)>,
     pub notifications_open: bool,
+    /// The "Needs me" list, and the results already reported seen (root to `attention.since`).
+    pub needs: Option<crate::needs::NeedsList>,
+    pub needs_reported: std::collections::HashMap<String, f64>,
     pub group_menu: Option<u32>,
     /// The Manager's state (`GET /api/manager`).
     pub manager: Option<Value>,
@@ -505,6 +508,8 @@ impl State {
             right_inspector: false,
             inspector_panel: None,
             notifications_open: false,
+            needs: None,
+            needs_reported: Default::default(),
             group_menu: None,
             manager: None,
             resources: Default::default(),
@@ -955,6 +960,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     if faded { return true; }
     if n.floor() != s.now.floor() {
+        crate::needs::mark_visible_seen(s);
         let minute = (n / 60.0).floor() != (s.now / 60.0).floor();
         s.now = n;
         crate::settings::poll_provider(s);
@@ -1160,6 +1166,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                         .filter_map(Value::as_str).map(str::to_owned).collect();
                     crate::layout::close_archived_sessions(s, &ids);
                 }
+                if ty == "disk.space" { crate::status::set_disk(s, v.get("data").unwrap_or(&Value::Null)); }
                 // Core's own event replaces the local row it confirms (FIFO per session and kind).
                 crate::compose::settle_pending_row(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
                 crate::alerts::settle_pending(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
@@ -1188,6 +1195,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                     }
                 }
             }
+            if ty == "session.attention" { crate::needs::mark_visible_seen(s); }
             if ty == "voice.progress" {
                 if let Some(data) = v.get("data") { crate::voice::apply_progress(s, data); }
                 crate::settings::refresh_status(s, ty);
@@ -1463,7 +1471,13 @@ fn load_selected(s: &mut State) {
     if s.context_popover_session.as_deref() != s.model.selected() { s.context_popover = false; }
     if s.model.view.as_ref().is_none_or(|v| v.fetched.is_none()) { forget_breakdown(s); }
     let Some(id) = s.model.selected().map(str::to_owned) else { return };
-    net::send(&s.handle, "POST", format!("/api/session/{id}/seen"), Some(json!({})), |_: &mut State, _, _| {});
+    // A reload in a background window, or behind the phone's lists, must not mark an unseen result;
+    // `needs` does once the conversation is in front.
+    let unseen = s.model.sessions.get(s.model.root_of(&id)).and_then(|x| x.need.as_ref())
+        .is_some_and(|n| matches!(n.state, crate::model::NeedState::Failed | crate::model::NeedState::Finished));
+    if !unseen || (crate::os_notify::focused() && conversation_shown(s)) {
+        net::send(&s.handle, "POST", format!("/api/session/{id}/seen"), Some(json!({})), |_: &mut State, _, _| {});
+    }
     s.load_wanted = true;
     load_shown(s);
 }
@@ -2110,7 +2124,7 @@ fn leader_allowed(s: &State) -> bool {
         && crate::terminal::active_id(s).is_none()
         && s.palette.is_none() && s.quick_open.is_none() && s.switcher.is_none() && s.turn_picker.is_none() && s.picker.is_none()
         && s.inspector.is_none() && s.projects_overview.is_none() && !s.resources.open
-        && s.row_menu.is_none() && !s.usage_open && !s.onboarding.open && s.image_edit.is_none()
+        && s.row_menu.is_none() && !s.usage_open && s.needs.is_none() && !s.onboarding.open && s.image_edit.is_none()
         && s.btw.is_none() && !s.automations.open && !s.scheduled.open
         && s.scheduled_sidebar.menu.is_none() && s.scheduled_sidebar.confirm.is_none()
         && !s.recorder.open && s.manager_ui.consent.is_none() && s.manager_ui.context.is_none() && s.manager_ui.card.is_none() && !s.manager_ui.menu_open
@@ -2155,6 +2169,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if crate::recorder_ui::key(s, ev, tx) { return true; }
+    if crate::needs::key(s, ev, tx) { return true; }
     // The usage popup is the top layer: Escape and `r` belong to it while it is open.
     if crate::usage_ui::key(s, ev) { return true; }
     // The `/btw` listener and the Automations list own their modal's keys.
@@ -2245,7 +2260,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // (NSH's `timelineKeysActive`).
     let modal = s.centre != Centre::Session || s.palette.is_some() || s.quick_open.is_some() || s.switcher.is_some() || s.turn_picker.is_some()
         || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
-        || s.resources.open || s.row_menu.is_some() || s.usage_open || s.onboarding.open || s.image_edit.is_some()
+        || s.resources.open || s.row_menu.is_some() || s.usage_open || s.needs.is_some() || s.onboarding.open || s.image_edit.is_some()
         || s.btw.is_some() || s.automations.open || s.scheduled.open
         || s.scheduled_sidebar.menu.is_some() || s.scheduled_sidebar.confirm.is_some()
         || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.manager_ui.context.is_some() || s.manager_ui.card.is_some() || s.manager_ui.menu_open
