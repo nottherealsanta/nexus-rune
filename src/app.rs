@@ -436,6 +436,7 @@ pub struct State {
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     pub local_files: crate::local_file::LocalFiles,
     pub git_ui: crate::git_actions::GitUi,
+    pub(crate) line_git: crate::line_git::LineGit,
     /// Where a dragged tab would drop on a group's body (group id, zone), while it hovers.
     pub drop_hint: Option<(u32, crate::layout::Zone)>,
     /// Where a dragged tab would be inserted in a group's strip (group id, index), while it hovers.
@@ -682,6 +683,7 @@ impl State {
             #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
             local_files: Default::default(),
             git_ui: Default::default(),
+            line_git: Default::default(),
             drop_hint: None,
             strip_hint: None,
             tab_hover: None,
@@ -862,6 +864,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     crate::ask::sync(s, tx);
+    crate::line_git::sync(s);
     let before = (s.alerts.toasts.len(), s.alerts.detail.is_some(), s.alerts.dismissed.len(), s.retry_detail.is_some());
     crate::alerts::flush_notice(s);
     s.alerts.expire(s.now, None);
@@ -1208,6 +1211,8 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             if ty == "provider.login" { crate::settings::provider_event(s, &v); }
             if ty == "provider.account" { crate::accounts::event(s, &v); }
             if ty.starts_with("mcp.") { crate::settings::mcp_event(s, &v); }
+            // A finished turn may have committed in the line's checkout.
+            if ty == "turn.summary" && owner.is_some_and(|id| crate::ui::line_checkout(s, Some(id)).is_some_and(|l| s.line_git.is_about(&l.worktree))) { s.line_git.stale = true; }
             if ty == "turn.summary" && owner.is_some() && owner == sel.as_deref() { load_context(s); if s.right_open && s.right_inspector { crate::inspector::load_panel(s); } else if s.right_open { load_context_breakdown(s); } }
             // Sessions shown in other groups follow their messages too.
             if ty == "message.added" {

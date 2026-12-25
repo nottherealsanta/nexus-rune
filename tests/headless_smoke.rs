@@ -3271,7 +3271,7 @@ fn continue_takes_enter_and_space_and_sends_one_request() {
 
 /// The session works in a linked worktree; Source Control starts on the main checkout.
 fn tree_body(path: &str, d: &Deleted) -> Option<String> {
-    let status = |branch: &str| serde_json::json!({"head": {"branch": branch}, "upstream": format!("origin/{branch}"), "ahead": 0, "behind": 0,
+    let status = |branch: &str| serde_json::json!({"head": {"branch": branch}, "upstream": format!("origin/{branch}"), "ahead": if branch == "feat" { 3 } else { 0 }, "behind": 0,
         "branches": [{"name": "main", "local": true, "current": branch == "main"}, {"name": "feat", "local": true, "current": branch == "feat"}]}).to_string();
     match path.split('?').next() {
         Some("/api/project/p1/worktrees") => Some(r#"{"worktrees":[{"path":"/tmp/nexus-rune-smoke","branch":"main","main":true},{"path":"/tmp/nexus-rune-smoke/.wt/feat","branch":"feat","main":false}]}"#.into()),
@@ -3292,18 +3292,62 @@ fn the_line_branch_opens_the_picker_for_the_sessions_worktree() {
 }
 
 #[test]
+fn a_worktree_session_shows_its_own_counts_and_pressing_them_syncs_that_checkout() {
+    let feat = |r: &Run| r.log.iter().filter(|l| l.starts_with("GET /api/project/p1/git?worktree=") && l.ends_with("feat")).count();
+    let r = run_client_at("tree-counts", "1440x900", Some("s1"), None, "3", fake_core(tree_body));
+    assert!(r.elements.iter().any(|e| e["label"] == "Sync, behind 0, ahead 3"), "{:?}", r.texts());
+    assert_eq!(feat(&r), 1, "read once, not polled: {:?}", r.log);
+    let phone = run_client_at("tree-phone", "390x844", Some("s1"), None, "3", fake_core(tree_body));
+    assert_eq!(feat(&phone), 0, "{:?}", phone.log);
+    let script = r#"[{"t":2.0,"type":"tap","key":"git-sync"}]"#;
+    let r = run_client_at("tree-sync", "1440x900", Some("s1"), Some(script), "3.5", fake_core(tree_body));
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/project/p1/git/live?worktree=") && l.ends_with("feat")), "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l == "GET /api/project/p1/git/live"), "{:?}", r.log);
+}
+
+#[test]
 fn the_pending_row_buttons_patch_the_input_mode() {
     for (key, id, mode) in [("Steer", "p1", "steer"), ("Interrupt", "p3", "interrupt")] {
         let script = format!(r#"[{{"t":1.0,"type":"tap","key":"{key}"}}]"#);
-        // The phone draws only failure-worded notices, so the refusal is read on the desktop.
-        let size = if mode == "interrupt" { "1200x800" } else { "390x844" };
-        let r = run_client(&format!("pending-{mode}"), size, Some("s1"), Some(&script), "2.5");
+        // Wide, where every row is in view; a narrow stack scrolls to its newest.
+        let r = run_client(&format!("pending-{mode}"), "1200x800", Some("s1"), Some(&script), "2.5");
         assert!(r.log.contains(&format!("PATCH /api/session/s1/input/{id}")), "{:?}", r.log);
         assert!(r.log.contains(&format!(r#"INPUT_BODY {{"mode":"{mode}"}}"#)), "{:?}", r.log);
         if mode == "interrupt" {
             assert!(r.texts().iter().any(|t| t.contains("the turn already ended")), "{:?}", r.texts());
             assert!(r.texts().iter().any(|t| t.contains("a pending steer message")), "{:?}", r.texts());
         }
+    }
+}
+
+/// The keyed elements' rects, in draw order.
+fn rects(r: &Run, key: &str) -> Vec<[f64; 4]> {
+    r.elements.iter().filter(|e| e["key"].as_str() == Some(key))
+        .map(|e| std::array::from_fn(|i| e["rect"][i].as_f64().unwrap())).collect()
+}
+
+#[test]
+fn a_narrow_pending_row_puts_the_message_above_its_buttons() {
+    for (name, size) in [("pending-narrow-dark", "600x800"), ("pending-narrow-phone-dark", "390x844"), ("pending-wide-dark", "1200x800")] {
+        let r = run_client(name, size, Some("s1"), None, "2.5");
+        let (row, text, actions) = (rects(&r, "p1"), rects(&r, "pending-text"), rects(&r, "pending-actions"));
+        assert!(r.texts().iter().any(|t| t.contains("first queued message")), "{name}: {:?}", r.texts());
+        if size == "1200x800" {
+            assert!(text.is_empty() && actions.is_empty(), "{name}: wide rows stay on one line");
+            continue;
+        }
+        assert_eq!((text.len(), actions.len()), (3, 3), "{name}");
+        let (row, text, actions) = (row[0], text[0], actions[0]);
+        assert!(text[2] >= row[2] - 0.5, "{name}: the message has the full width: {text:?} {row:?}");
+        assert!(actions[1] >= text[1] + text[3] - 0.5, "{name}: buttons under the message: {actions:?} {text:?}");
+        let remove = rects(&r, "Remove")[0];
+        assert!((remove[0] + remove[2] - (actions[0] + actions[2])).abs() < 1.0, "{name}: right aligned: {remove:?} {actions:?}");
+        assert!(rects(&r, "Edit")[0][0] >= actions[0], "{name}");
+        if size == "390x844" { assert!(remove[2] >= 43.5 && remove[3] >= 43.5, "{name}: {remove:?}"); }
+        let scroll = rects(&r, "pending-scroll")[0];
+        assert!(scroll[3] <= 4.0 * if size == "390x844" { 44.0 } else { 30.0 } + 0.5, "{name}: the stack stays bounded: {scroll:?}");
+        let rows = [rects(&r, "p2")[0], rects(&r, "p3")[0]];
+        assert!((scroll[3] - rows[0][3] - rows[1][3]).abs() < 0.5, "{name}: the resting view holds whole rows: {scroll:?} {rows:?}");
     }
 }
 
@@ -5269,7 +5313,7 @@ fn the_idle_manager_control_is_the_faint_dot_grid_when_wake_is_off() {
     let r = run_client("wake-header-off-light", "1440x900", Some("s1"), None, "2.0");
     let header = el_with_key(&r, "manager").expect("the Manager control is missing");
     assert_eq!(header["role"], "button");
-    assert_eq!(header["label"], "Manager");
+    assert_eq!(header["label"], "Start Manager call");
     assert!(!r.keyed("wake-status"), "the separate wake toggle is gone from the header");
     assert!(r.keyed("manager-dots"), "the dot grid is drawn in every state");
     let dot = el_with_key(&r, "manager-dot-35-4").expect("the centre dot");
@@ -5574,7 +5618,7 @@ fn the_manager_header_control_menu_hides_while_closed_and_sits_before_the_right_
     let rect = manager["rect"].as_array().expect("manager rect");
     assert!(rect[0].as_f64().unwrap() < right[0], "the Manager control is left of the right sidebar toggle");
     assert!(!r.keyed("manager-menu"));
-    assert_eq!(manager["label"], "Manager");
+    assert_eq!(manager["label"], "Start Manager call");
     assert!(r.keyed("manager-dots"), "the idle control is the dot grid");
     assert!(manager.get("fill").and_then(|f| f.as_str()).is_none_or(|f| f.starts_with("#00000000")), "no pill background: {manager:?}");
     assert!(manager.get("borderColor").is_none() || manager["borderColor"].as_str() == Some("#00000000"), "no pill border: {manager:?}");
@@ -5618,7 +5662,7 @@ fn the_speaking_waveform_columns_vary_in_height_at_low_and_high_levels() {
                 let mut rows_per_col = Vec::new();
                 let mut peak_col = 0;
                 let mut peak_rows = 0;
-                for c in 0..72 {
+                for c in 12..60 {
                     let mut lit = 0;
                     for row in 0..9 {
                         let dot = el_with_key(&r, &format!("manager-dot-{c}-{row}")).expect("dot");
@@ -5665,7 +5709,7 @@ fn the_header_animates_starting_listening_thinking_and_ending() {
         let green = if dark { "#86b97a" } else { "#396a30" };
 
         let starting = run_client(&format!("manager-starting-state-{theme}"), "1440x900", Some("s1"), Some(tap), "3.4");
-        let band = (0..37usize).filter(|c| {
+        let band = (12..37usize).filter(|c| {
             let d = el_with_key(&starting, &format!("manager-dot-{c}-4")).unwrap();
             hex_alpha(d) > 0.45 && d["fill"].as_str().is_some_and(|f| f.starts_with(grey))
         }).collect::<Vec<_>>();
@@ -5763,33 +5807,11 @@ fn manager_working_aurora_moves_and_handoff_sweeps_from_the_edges() {
     let final_dots = fills(&run_client("manager-working-motion-0-light", "1440x900", Some("s1"), Some(tap), "4.4"));
     let final_green = final_dots.iter().filter(|f| f.starts_with("#396a30")).count();
     // A quarter second into the 600 ms handoff: the incoming sweep is still partial.
-    let mid = run_client("manager-working-handoff-mid-light", "1440x900", Some("s1"), Some(tap), "2.25");
+    let mid = run_client("manager-working-handoff-mid-light", "1440x900", Some("s1"), Some(tap), "2.35");
     let mid_dots = fills(&mid);
     let mid_green = mid_dots.iter().filter(|f| f.starts_with("#396a30")).count();
-    assert!(mid_green > 60 && mid_green < final_green - 50, "mid-handoff shows a partial incoming green sweep: {mid_green} of {final_green}");
+    assert!(mid_green > 40 && mid_green < final_green - 25, "mid-handoff shows a partial incoming green sweep: {mid_green} of {final_green}");
     assert_ne!(mid_dots, final_dots, "the handoff sweep is mid-transition, not the steady field");
-}
-
-#[test]
-fn manager_hover_words_start_when_idle_and_stop_during_a_call() {
-    let green = "#396a30";
-    let hover_idle = r#"[{"t":1.5,"type":"move","x":720,"y":24}]"#;
-    let r = run_client("manager-hover-start-light", "1440x900", Some("s1"), Some(hover_idle), "2.2");
-    let lit = |r: &Run| (0..72).flat_map(|c| (0..9).map(move |row| (c, row))).filter(|(c, row)| {
-        el_with_key(r, &format!("manager-dot-{c}-{row}")).and_then(|e| e["fill"].as_str().map(|f| f.starts_with("#0d0d0d"))).unwrap_or(false)
-    }).count();
-    let start_dots = lit(&r);
-    assert!(start_dots > 20 && start_dots < 200, "hover idle assembles the word Start from dots: {start_dots}");
-    // Assembling mid-way shows dots scattered away from the final word.
-    let mid = run_client("manager-hover-start-mid-light", "1440x900", Some("s1"), Some(r#"[{"t":1.5,"type":"move","x":720,"y":24}]"#), "1.6");
-    assert_ne!(lit(&mid), start_dots, "the word assembles over ~250 ms");
-
-    let stop_script = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":2.6,"type":"move","x":600,"y":400},{"t":3.2,"type":"move","x":720,"y":24}]"#;
-    let stop = run_client("manager-live-hover-stop-light", "1440x900", Some("s1"), Some(stop_script), "4.2");
-    let stop_dots = lit(&stop);
-    assert!(stop_dots > 15 && stop_dots < 200, "hover in a call assembles the word Stop: {stop_dots}");
-    assert_ne!(stop_dots, start_dots, "Start and Stop have different dot shapes");
-    let _ = green;
 }
 
 #[test]

@@ -2312,6 +2312,10 @@ pub fn composer_corners(s: &State) -> [f32; 4] {
     [top, top, 14.0, 14.0]
 }
 
+const PENDING_WIDTH: &str = "pending-width";
+/// Under this much room beside its buttons, a queued message takes a line of its own above them.
+const PENDING_TEXT_MIN: f32 = 220.0;
+
 pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
     let sid = s.model.selected()?;
     let (items, held) = s.inputs.by_session.get(sid).filter(|(v, _)| !v.is_empty())?;
@@ -2344,7 +2348,12 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
         el().key(label).h(target).px(if phone { 10.0 } else { 6.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label(label)
             .child(text(label).font(label_style).color(t.secondary)).on_press(move |s: &mut State| input_action(s, &id, action))
     };
+    // The last laid-out width; unmeasured draws one line per row.
+    let width = s.context_widths.get(PENDING_WIDTH).copied().unwrap_or(f32::MAX);
+    let word_w = |label: &str| crate::ui::base_width(label) * label_style.size / BASE.size + if phone { 20.0 } else { 12.0 };
+    let label_h = if phone { 28.0 * label_style.size / 16.0 } else { 22.0 };
     let mut rows = col().w_full();
+    let mut heights = Vec::new();
     for i in items {
         let queue = i.mode == "queue";
         let selected = s.pending_sel.as_deref() == Some(i.id.as_str());
@@ -2356,11 +2365,20 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
             else { "enter edit · backspace remove · shift+↑/↓ move" };
             format!("  {actions}")
         } else { String::new() };
-        let label = row().grow(1.0).shrink().min_w(0.0).gap(gap).center_y()
+        // What one line would leave the message: the row less its buttons and the gap before each.
+        let buttons = word_w("Edit") + target
+            + if queue { 2.0 * target + word_w("Steer") + 5.0 * 8.0 } else { word_w("Interrupt") + 3.0 * 8.0 };
+        let stacked = width - left - 8.0 - marker_w - gap - buttons < PENDING_TEXT_MIN;
+        let label = row().min_w(0.0).gap(gap).center_y()
             .child(text(if queue { "Q" } else { "S" }).font(label_style).color(t.text).w(marker_w))
             .child(text(format!("{}{}{}{hint}", i.label, if *held { " held" } else { "" }, if s.editing.as_ref().is_some_and(|e| e.id == i.id) { " · editing" } else { "" }))
                 .font(label_style).color(if selected { t.text } else { t.secondary }).truncate().grow(1.0).shrink().min_w(0.0));
-        let mut r = row().key(i.id.clone()).w_full().min_h(row_h).gap(8.0).center_y().child(label);
+        let (top, mut r) = if stacked {
+            let top = label.w_full().h(label_h).key("pending-text");
+            (Some(top), row().w_full().gap(8.0).justify_end().center_y().key("pending-actions"))
+        } else {
+            (None, row().key(i.id.clone()).w_full().min_h(row_h).gap(8.0).center_y().child(label.grow(1.0).shrink()))
+        };
         r = r.child(el().key("Edit").h(target).px(if phone { 10.0 } else { 6.0 }).center().radius(3.0).hover_fill(t.hover).role("button").label("Edit")
             .child(text("Edit").font(label_style).color(t.secondary)).on_press({ let id = i.id.clone(); move |s: &mut State| input_action(s, &id, "edit") }));
         if queue {
@@ -2371,9 +2389,21 @@ pub fn pending_view(s: &State, t: &Tokens) -> Option<El> {
             r = r.child(word("Interrupt", &i.id, "interrupt"));
         }
         r = r.child(act(&ic::X, "Remove", &i.id, "remove"));
+        heights.push(if stacked { label_h + target } else { row_h });
+        if let Some(top) = top { r = col().key(i.id.clone()).w_full().child(top).child(r); }
         rows = rows.child(if selected { r.fill(t.row_selected) } else { r });
     }
-    Some(c.child(col().key("pending-scroll").w_full().max_h(4.0 * row_h)
+    let c = c.on_layout_tx(|s: &mut State, [_, _, w, _], tx: &mut Tx| {
+        let old = s.context_widths.insert(PENDING_WIDTH.to_owned(), w);
+        if old.is_some_and(|old| (old - w).abs() < 0.5) { tx.live_only(); } else { s.model.bump(); }
+    });
+    // Bounded to the newest whole rows, so the resting view never shows buttons without their message.
+    let mut shown = 0.0;
+    for h in heights.iter().rev() {
+        if shown + h > 4.0 * row_h { break; }
+        shown += h;
+    }
+    Some(c.child(col().key("pending-scroll").w_full().max_h(shown)
         .scroll(ScrollSpec { stick_bottom: true }).child(rows)))
 }
 
