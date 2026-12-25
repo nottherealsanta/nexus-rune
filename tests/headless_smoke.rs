@@ -3309,15 +3309,45 @@ fn a_worktree_session_shows_its_own_counts_and_pressing_them_syncs_that_checkout
 fn the_pending_row_buttons_patch_the_input_mode() {
     for (key, id, mode) in [("Steer", "p1", "steer"), ("Interrupt", "p3", "interrupt")] {
         let script = format!(r#"[{{"t":1.0,"type":"tap","key":"{key}"}}]"#);
-        // The phone draws only failure-worded notices, so the refusal is read on the desktop.
-        let size = if mode == "interrupt" { "1200x800" } else { "390x844" };
-        let r = run_client(&format!("pending-{mode}"), size, Some("s1"), Some(&script), "2.5");
+        // Wide, where every row is in view; a narrow stack scrolls to its newest.
+        let r = run_client(&format!("pending-{mode}"), "1200x800", Some("s1"), Some(&script), "2.5");
         assert!(r.log.contains(&format!("PATCH /api/session/s1/input/{id}")), "{:?}", r.log);
         assert!(r.log.contains(&format!(r#"INPUT_BODY {{"mode":"{mode}"}}"#)), "{:?}", r.log);
         if mode == "interrupt" {
             assert!(r.texts().iter().any(|t| t.contains("the turn already ended")), "{:?}", r.texts());
             assert!(r.texts().iter().any(|t| t.contains("a pending steer message")), "{:?}", r.texts());
         }
+    }
+}
+
+/// The keyed elements' rects, in draw order.
+fn rects(r: &Run, key: &str) -> Vec<[f64; 4]> {
+    r.elements.iter().filter(|e| e["key"].as_str() == Some(key))
+        .map(|e| std::array::from_fn(|i| e["rect"][i].as_f64().unwrap())).collect()
+}
+
+#[test]
+fn a_narrow_pending_row_puts_the_message_above_its_buttons() {
+    for (name, size) in [("pending-narrow-dark", "600x800"), ("pending-narrow-phone-dark", "390x844"), ("pending-wide-dark", "1200x800")] {
+        let r = run_client(name, size, Some("s1"), None, "2.5");
+        let (row, text, actions) = (rects(&r, "p1"), rects(&r, "pending-text"), rects(&r, "pending-actions"));
+        assert!(r.texts().iter().any(|t| t.contains("first queued message")), "{name}: {:?}", r.texts());
+        if size == "1200x800" {
+            assert!(text.is_empty() && actions.is_empty(), "{name}: wide rows stay on one line");
+            continue;
+        }
+        assert_eq!((text.len(), actions.len()), (3, 3), "{name}");
+        let (row, text, actions) = (row[0], text[0], actions[0]);
+        assert!(text[2] >= row[2] - 0.5, "{name}: the message has the full width: {text:?} {row:?}");
+        assert!(actions[1] >= text[1] + text[3] - 0.5, "{name}: buttons under the message: {actions:?} {text:?}");
+        let remove = rects(&r, "Remove")[0];
+        assert!((remove[0] + remove[2] - (actions[0] + actions[2])).abs() < 1.0, "{name}: right aligned: {remove:?} {actions:?}");
+        assert!(rects(&r, "Edit")[0][0] >= actions[0], "{name}");
+        if size == "390x844" { assert!(remove[2] >= 43.5 && remove[3] >= 43.5, "{name}: {remove:?}"); }
+        let scroll = rects(&r, "pending-scroll")[0];
+        assert!(scroll[3] <= 4.0 * if size == "390x844" { 44.0 } else { 30.0 } + 0.5, "{name}: the stack stays bounded: {scroll:?}");
+        let rows = [rects(&r, "p2")[0], rects(&r, "p3")[0]];
+        assert!((scroll[3] - rows[0][3] - rows[1][3]).abs() < 0.5, "{name}: the resting view holds whole rows: {scroll:?} {rows:?}");
     }
 }
 

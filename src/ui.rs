@@ -2418,12 +2418,9 @@ pub(crate) fn keyed(el: El, phone: bool) -> El {
     if phone { el } else { el.focusable(true).press_on_return().preserve_focus_on_press(true) }
 }
 
-fn elide_middle(s: &str, max: usize) -> String {
-    let n = s.chars().count();
-    if n <= max { return s.to_owned(); }
-    let head: String = s.chars().take((max - 1) / 2).collect();
-    let tail: String = s.chars().skip(n - max / 2).collect();
-    format!("{head}…{tail}")
+fn elide_end(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { return s.to_owned(); }
+    format!("{}…", s.chars().take(max - 1).collect::<String>())
 }
 
 const COMPOSER_WIDTH: &str = "composer-width";
@@ -2431,7 +2428,7 @@ const COMPOSER_WIDTH: &str = "composer-width";
 // Advance estimates, a little over the real faces, for deciding what the composer's rows have room for.
 pub(crate) fn mono_width(s: &str) -> f32 { s.chars().count() as f32 * 7.45 }
 
-fn base_width(s: &str) -> f32 {
+pub(crate) fn base_width(s: &str) -> f32 {
     s.chars().map(|c| match c {
         'i' | 'l' | 'j' => 3.6,
         '.' | ',' | ':' | ';' | '!' | '\'' | '|' => 4.0,
@@ -2589,12 +2586,16 @@ fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
     fit.timer = items.timer[1].clone();
     if fits(&mut fit) { return fit; }
     for k in (9..items.name.chars().count()).rev() {
-        fit.name = elide_middle(&items.name, k);
+        fit.name = elide_end(&items.name, k);
         if fits(&mut fit) { return fit; }
     }
-    // Narrower than the order above provides for.
+    // Narrower than the order above provides for: without the chips the folder gets what the timer and
+    // meter leave.
     fit.chips = Chips::Hidden;
-    fits(&mut fit);
+    for k in (9..=items.name.chars().count()).rev() {
+        fit.name = elide_end(&items.name, k);
+        if fits(&mut fit) { return fit; }
+    }
     fit
 }
 
@@ -3714,7 +3715,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     use crate::resources_ui::{Chips, chips_width};
     let items = FooterItems {
         head,
-        name: elide_middle(&name, 24),
+        name: elide_end(&name, 24),
         branch,
         detached: ok.is_some_and(|st| st.head.detached),
         upstream_label: ok.filter(|st| st.upstream.is_none() && !has_push).map_or(0.0, |_| 16.0 + meta_width("No upstream")),
@@ -4654,6 +4655,16 @@ mod tests {
             assert!(pair[0].1[0] + pair[0].1[2] <= pair[1].1[0] + 0.5, "{case}: {pair:?}");
         }
         for (_, r) in &boxes { assert!(r[0] >= -0.5 && r[0] + r[2] <= width + 0.5, "{case}: {boxes:?}"); }
+    }
+
+    #[test]
+    fn a_shortened_folder_keeps_its_start_and_takes_the_room_the_timer_leaves() {
+        let items = FooterItems { head: "/a/".into(), name: "repo-feature".into(), branch: None, detached: false,
+            upstream_label: 0.0, sync: 0.0, worktree: true, chips: [100.0, 40.0], timer: ["5.3s".into(), "5.3s".into()], meter: 52.0 };
+        let fixed = 28.0 + mono_width("5.3s") + 52.0;
+        for (room, want) in [(fixed + mono_width("repo-feature"), "repo-feature"), (fixed + mono_width("repo-feat…"), "repo-feat…"), (100.0, "repo-fea…")] {
+            assert_eq!(fit_footer(room, &items).name, want, "{room}");
+        }
     }
 
     #[test]
