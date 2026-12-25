@@ -1,0 +1,10 @@
+# These panic (or do not exist) in the browser. `src/lib.rs` denies them for wasm32 only.
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "panics on wasm32: use crate::fmt::now()" },
+    { path = "std::time::Instant::elapsed", reason = "panics on wasm32: use crate::fmt::now()" },
+    { path = "std::time::SystemTime::now", reason = "panics on wasm32: use crate::fmt::now()" },
+    { path = "std::time::SystemTime::elapsed", reason = "panics on wasm32: use crate::fmt::now()" },
+    { path = "std::thread::sleep", reason = "panics on wasm32" },
+    { path = "std::thread::spawn", reason = "panics on wasm32: use wasm_bindgen_futures::spawn_local" },
+    { path = "std::thread::Builder::spawn", reason = "fails on wasm32" },
+]

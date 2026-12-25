@@ -222,6 +222,7 @@ pub(crate) fn wake_ack_begin(detected_at: Instant) {
     WAKE_ACK_RELAY.begin(detected_at, detected_at + WAKE_ACK_TIMEOUT);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn wake_ack_push(samples: &[f32]) {
     match WAKE_ACK_RELAY.push(Instant::now(), samples) {
         Some(reason) if !reason.is_empty() => crate::wake::wake_log(format!("ack dropped {reason}")),
@@ -239,6 +240,7 @@ pub(crate) fn wake_ack_abort(reason: &str) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn wake_ack_expire() {
     if let Some(reason) = WAKE_ACK_RELAY.expire(Instant::now()) {
         crate::wake::wake_log(format!("ack dropped {reason}"));

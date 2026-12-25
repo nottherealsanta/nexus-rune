@@ -418,14 +418,14 @@ fn start_call_via(s: &mut State, audio: bool, path: &'static str) {
             body["client_id"].as_str().unwrap_or("?"),
         ));
     }
-    let sent_at = std::time::Instant::now();
+    let sent_at = crate::fmt::now();
     net::send(&s.handle, "POST", path, Some(body), move |s: &mut State, r, _| {
         start_reply(s, r, audio, path, sent_at, epoch);
     });
 }
 
 /// The answer to `start_call_via`: ignore a reply whose call was stopped meanwhile, ending a late call in Core.
-fn start_reply(s: &mut State, r: Result<Value, String>, audio: bool, path: &'static str, sent_at: std::time::Instant, epoch: u64) {
+fn start_reply(s: &mut State, r: Result<Value, String>, audio: bool, path: &'static str, sent_at: f64, epoch: u64) {
     let wake = path == "/api/manager/wake";
     if epoch != s.manager_ui.start_epoch {
         if let Ok(v) = r {
@@ -445,7 +445,7 @@ fn start_reply(s: &mut State, r: Result<Value, String>, audio: bool, path: &'sta
                     v.get("call_id").and_then(Value::as_str).unwrap_or("?"),
                     v.get("mode").and_then(Value::as_str).unwrap_or("?"),
                     v.get("enabled_now").and_then(Value::as_bool).unwrap_or(false),
-                    sent_at.elapsed().as_secs_f64() * 1000.0,
+                    (crate::fmt::now() - sent_at) * 1000.0,
                 ));
             }
             call_started(s, &v, audio);
@@ -455,7 +455,7 @@ fn start_reply(s: &mut State, r: Result<Value, String>, audio: bool, path: &'sta
             if wake {
                 crate::wake::wake_log(format!(
                     "POST /api/manager/wake failed roundtrip_ms={:.1} error={e}",
-                    sent_at.elapsed().as_secs_f64() * 1000.0,
+                    (crate::fmt::now() - sent_at) * 1000.0,
                 ));
             }
             s.manager_ui.voice_connecting = false;
@@ -499,7 +499,7 @@ fn start_live(s: &mut State) {
     if std::env::var_os("NEXUS_RUNE_LIVE_MOCK").is_some() { live_ready(s); return; }
     if cfg!(test) { POSTS.with(|p| p.borrow_mut().push("/api/manager/live/start".to_owned())); return; }
     let sid = stream.clone();
-    let sent_at = std::time::Instant::now();
+    let sent_at = crate::fmt::now();
     crate::wake::wake_log("POST /api/manager/live/start sent".to_owned());
     net::send(&s.handle, "POST", "/api/manager/live/start", Some(json!({"stream_id": stream})), move |s: &mut State, r, _| match r {
         Ok(_) => {
@@ -508,7 +508,7 @@ fn start_live(s: &mut State) {
                 Ok(url) => {
                     crate::wake::wake_log(format!(
                         "POST /api/manager/live/start ok -> manager_live start stream={sid} roundtrip_ms={:.1}",
-                        sent_at.elapsed().as_secs_f64() * 1000.0,
+                        (crate::fmt::now() - sent_at) * 1000.0,
                     ));
                     crate::manager_live::start(s.handle.clone(), url);
                 }
@@ -521,7 +521,7 @@ fn start_live(s: &mut State) {
         Err(e) => {
             crate::wake::wake_log(format!(
                 "POST /api/manager/live/start failed roundtrip_ms={:.1} error={e}",
-                sent_at.elapsed().as_secs_f64() * 1000.0,
+                (crate::fmt::now() - sent_at) * 1000.0,
             ));
             live_lost(s, e)
         }
@@ -1271,7 +1271,7 @@ mod tests {
         assert!(posts().contains(&"/api/manager/stop".to_owned()));
         assert!(!call_active(&s));
         let before = posts().len();
-        start_reply(&mut s, Ok(json!({"call_id": "late", "mode": "duplex"})), true, "/api/manager/start", std::time::Instant::now(), 1);
+        start_reply(&mut s, Ok(json!({"call_id": "late", "mode": "duplex"})), true, "/api/manager/start", crate::fmt::now(), 1);
         let after = posts();
         assert_eq!(after.len(), before + 1, "the late call is ended in Core: {after:?}");
         assert_eq!(after.last().map(String::as_str), Some("/api/manager/stop"));
