@@ -3269,6 +3269,28 @@ fn continue_takes_enter_and_space_and_sends_one_request() {
     }
 }
 
+/// The session works in a linked worktree; Source Control starts on the main checkout.
+fn tree_body(path: &str, d: &Deleted) -> Option<String> {
+    let status = |branch: &str| serde_json::json!({"head": {"branch": branch}, "upstream": format!("origin/{branch}"), "ahead": 0, "behind": 0,
+        "branches": [{"name": "main", "local": true, "current": branch == "main"}, {"name": "feat", "local": true, "current": branch == "feat"}]}).to_string();
+    match path.split('?').next() {
+        Some("/api/project/p1/worktrees") => Some(r#"{"worktrees":[{"path":"/tmp/nexus-rune-smoke","branch":"main","main":true},{"path":"/tmp/nexus-rune-smoke/.wt/feat","branch":"feat","main":false}]}"#.into()),
+        Some("/api/project/p1/git") => Some(status(if path.contains("worktree=") { "feat" } else { "main" })),
+        Some("/api/snapshot") => phone_body(path, d).map(|b| b.replacen(r#""directory":"/tmp/nexus-rune-smoke""#, r#""directory":"/tmp/nexus-rune-smoke/.wt/feat""#, 1)),
+        Some("/api/session/s1/open") => phone_body(path, d).map(|b| b.replacen(r#""title":"Phone session","#, r#""title":"Phone session","directory":"/tmp/nexus-rune-smoke/.wt/feat","#, 1)),
+        _ => phone_body(path, d),
+    }
+}
+
+#[test]
+fn the_line_branch_opens_the_picker_for_the_sessions_worktree() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"branch-name"}]"#;
+    let r = run_client_at("tree-switch", "1440x900", Some("s1"), Some(script), "3.5", fake_core(tree_body));
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/project/p1/git?worktree=") && l.ends_with("feat")), "{:?}", r.log);
+    assert!(r.keyed("branch:main"), "the picker is open: {:?}", r.texts());
+    assert!(r.keyed("git-sync"), "the line now has the worktree's own counts");
+}
+
 #[test]
 fn the_pending_row_buttons_patch_the_input_mode() {
     for (key, id, mode) in [("Steer", "p1", "steer"), ("Interrupt", "p3", "interrupt")] {

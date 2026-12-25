@@ -2483,10 +2483,58 @@ fn shorten(text: &str, min: usize, fits: impl Fn(&str) -> bool) -> Option<String
 }
 
 /// What the location line has to show, with the widths of its fixed parts.
+/// The checkout the composer's location line shows: a directory of the selected project.
+struct LineCheckout {
+    /// Its worktree as Source Control names one, `None` for the project's own.
+    worktree: Option<String>,
+    /// The branch Core's worktree listing gives it, `None` outside a listed checkout.
+    branch: Option<String>,
+    /// Source Control describes this checkout, so its status, counts and actions apply to the line.
+    shown: bool,
+}
+
+fn line_checkout(s: &State, id: Option<&str>) -> Option<LineCheckout> {
+    let project = s.project.as_ref().and_then(|p| s.model.projects.get(p))?;
+    let session = id.and_then(|id| s.model.sessions.get(id));
+    if session.is_some_and(|x| x.kind == "manager" || x.project_id != project.id) { return None; }
+    let trim = |path: &str| path.trim_end_matches('/').to_owned();
+    let dir = trim(session.map(|x| x.directory.as_str()).filter(|d| !d.is_empty()).unwrap_or(&project.path));
+    let trees = s.worktrees.get(&project.id).map(Vec::as_slice).unwrap_or_default();
+    let tree_of = |path: &str| trees.iter()
+        .filter(|t| path == trim(&t.path) || path.starts_with(&format!("{}/", trim(&t.path))))
+        .max_by_key(|t| t.path.len());
+    let tree = tree_of(&dir);
+    let root = trim(&project.path);
+    let scm_dir = s.scm.worktree.as_deref().map_or_else(|| root.clone(), trim);
+    let shown = s.scm.project == s.project && match tree {
+        Some(tree) => tree_of(&scm_dir).is_some_and(|other| other.path == tree.path),
+        None => trees.is_empty() && dir == scm_dir,
+    };
+    let own = match tree {
+        Some(tree) => tree_of(&root).is_some_and(|other| other.path == tree.path),
+        None => dir == root,
+    };
+    Some(LineCheckout {
+        worktree: (!own).then(|| tree.map_or_else(|| dir.clone(), |t| t.path.clone())),
+        branch: tree.map(|t| t.branch.clone().unwrap_or_else(|| if t.main { "detached".into() } else { trim(&t.path).rsplit('/').next().unwrap_or("worktree").to_owned() })),
+        shown,
+    })
+}
+
+/// The location line's branch button: the branch picker for the checkout that line shows. Source Control
+/// is pointed at it first when it describes another one, and the picker opens once that has loaded.
+pub(crate) fn switch_line_branch(s: &mut State, tx: &mut Tx) {
+    let Some(line) = line_checkout(s, s.model.selected()) else { return };
+    if line.shown { crate::commands::run(s, "git.switch", tx); return; }
+    if s.scm.project != s.project { crate::scm::load(s); }
+    crate::scm::select_worktree(s, line.worktree);
+    s.scm.branches.clear();
+    s.scm.open_picker = true;
+}
+
 struct FooterItems {
     head: String,
     name: String,
-    suffix: String,
     branch: Option<String>,
     detached: bool,
     upstream_label: f32,
@@ -2500,11 +2548,9 @@ struct FooterItems {
 struct FooterFit {
     head: String,
     name: String,
-    suffix: String,
     branch: Option<String>,
     upstream_label: bool,
     sync: bool,
-    worktree: bool,
     chips: crate::resources_ui::Chips,
     timer: String,
     left_w: f32,
@@ -2512,14 +2558,14 @@ struct FooterFit {
     right_w: f32,
 }
 
-/// Items give way whole or shortened to a readable length, never to a fragment, in this order: the
-/// upstream label, the path down to its last folder, the branch down to 8 characters, the branch, the
-/// subagent noun. The last folder, a running timer and the meter always stay.
+/// Items give way whole or shortened to a readable length, never to a fragment, in this order: the path
+/// down to its last folder, the upstream label, the counts, the branch down to 8 characters, the branch,
+/// the subagent noun. The last folder, the worktree icon, a running timer and the meter always stay.
 fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
     use crate::resources_ui::Chips;
     let mut fit = FooterFit {
-        head: items.head.clone(), name: items.name.clone(), suffix: items.suffix.clone(), branch: items.branch.clone(),
-        upstream_label: true, sync: true, worktree: true, chips: Chips::Full, timer: items.timer[0].clone(),
+        head: items.head.clone(), name: items.name.clone(), branch: items.branch.clone(),
+        upstream_label: true, sync: true, chips: Chips::Full, timer: items.timer[0].clone(),
         left_w: 0.0, chips_w: 0.0, right_w: 0.0,
     };
     let fits = |fit: &mut FooterFit| {
@@ -2527,18 +2573,13 @@ fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
         if let Some(branch) = &fit.branch { git.push(16.0 + base_width(branch) + if items.detached { meta_width("detached") } else { 0.0 }); }
         if fit.upstream_label && items.upstream_label > 0.0 { git.push(items.upstream_label); }
         if fit.sync && items.sync > 0.0 { git.push(items.sync); }
-        fit.left_w = mono_width(&fit.head) + mono_width(&fit.name) + mono_width(&fit.suffix)
-            + if fit.worktree && items.worktree { 28.0 } else { 0.0 }
+        fit.left_w = mono_width(&fit.head) + mono_width(&fit.name)
+            + if items.worktree { 28.0 } else { 0.0 }
             + if git.is_empty() { 0.0 } else { 6.0 + git.iter().sum::<f32>() + 4.0 * (git.len() - 1) as f32 };
         fit.chips_w = match fit.chips { Chips::Full => items.chips[0], Chips::Short => items.chips[1], Chips::Hidden => 0.0 };
         fit.right_w = mono_width(&fit.timer) + items.meter;
         fit.left_w + fit.chips_w + fit.right_w <= room
     };
-    if fits(&mut fit) { return fit; }
-    fit.upstream_label = false;
-    if fits(&mut fit) { return fit; }
-    // The suffix repeats the branch button, so it goes first of the path.
-    fit.suffix.clear();
     if fits(&mut fit) { return fit; }
     let head: Vec<char> = items.head.chars().collect();
     for k in (8..head.len().saturating_sub(2)).rev() {
@@ -2546,6 +2587,10 @@ fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
         if fits(&mut fit) { return fit; }
     }
     fit.head.clear();
+    if fits(&mut fit) { return fit; }
+    fit.upstream_label = false;
+    if fits(&mut fit) { return fit; }
+    fit.sync = false;
     if fits(&mut fit) { return fit; }
     if let Some(branch) = &items.branch {
         let chars: Vec<char> = branch.chars().collect();
@@ -2564,11 +2609,7 @@ fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
         fit.name = elide_middle(&items.name, k);
         if fits(&mut fit) { return fit; }
     }
-    // Narrower than the order above provides for: the controls go, then the counts.
-    fit.sync = false;
-    if fits(&mut fit) { return fit; }
-    fit.worktree = false;
-    if fits(&mut fit) { return fit; }
+    // Narrower than the order above provides for.
     fit.chips = Chips::Hidden;
     fits(&mut fit);
     fit
@@ -3640,7 +3681,6 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let manager = id.is_some_and(|id| m.is_manager(id));
     // General has no directory: the Manager's line stays empty.
     let mut place = if manager { String::new() } else { fmt::home_path(&dir, &s.home) };
-    let branch = ses.filter(|_| !manager).and_then(|x| s.branch_of(&x.project_id, &x.directory)).or_else(|| project.filter(|_| !manager).and_then(|p| s.branch_of(&p.id, &p.path)));
     // The path gives way ahead of its last folder, which names the place.
     // The separator stays with the head, so a shortened head still reads as one path.
     let (head, name) = match place.trim_end_matches('/').rfind('/').filter(|at| *at > 0) {
@@ -3660,8 +3700,15 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         timer = [working_status(since, speed, s.now), short];
     }
     let linked = app::linked_worktree(s);
-    let git = (!manager && s.project.is_some() && s.scm.project == s.project).then(|| s.scm.status.as_ref()).flatten();
+    // Status, counts and actions are Source Control's, and only for the checkout this line names.
+    let checkout = (!manager).then(|| line_checkout(s, id)).flatten();
+    let git = checkout.as_ref().filter(|c| c.shown).and_then(|_| s.scm.status.as_ref());
     let ok = git.and_then(|r| r.as_ref().ok());
+    let branch = match git {
+        Some(Ok(st)) => Some(crate::scm::branch_label(st)),
+        Some(Err(_)) => None,
+        None => checkout.and_then(|c| c.branch),
+    };
     let line_gap = if tight { 4.0 } else { 8.0 };
     let resume = !s.is_phone() && offers_continue(s, id);
     if resume {
@@ -3683,8 +3730,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let items = FooterItems {
         head,
         name: elide_middle(&name, 24),
-        suffix: branch.map(|b| format!(" ⌥ {b}")).unwrap_or_default(),
-        branch: ok.map(crate::scm::branch_label),
+        branch,
         detached: ok.is_some_and(|st| st.head.detached),
         upstream_label: ok.filter(|st| st.upstream.is_none() && s.scm.push_upstream.is_none()).map_or(0.0, |_| 16.0 + meta_width("No upstream")),
         sync: ok.map_or(0.0, |st| if st.upstream.is_some() { 16.0 + meta_width(&format!("↓{} ↑{}", st.behind.unwrap_or(0), st.ahead.unwrap_or(0))) }
@@ -3703,22 +3749,23 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     if fit.left_w <= half && fit.right_w <= half { status = status.grow(1.0); }
     if !fit.timer.is_empty() { status = status.child(text(fit.timer).font(MONO).color(t.secondary).truncate().shrink().min_w(0.0).key("working")); }
     let part = |value: String| text(value).font(MONO).color(t.muted);
-    let mut path = row().grow(1.0).shrink().key("place");
+    let mut path = row().shrink().key("place");
     if !fit.head.is_empty() { path = path.child(part(fit.head).truncate().shrink().min_w(0.0).key("place-head")); }
     // Never truncated by layout (that would let it shrink to nothing); it is elided to fit above.
     path = path.min_w(mono_width(&fit.name)).child(part(fit.name).key("place-name"));
-    if !fit.suffix.is_empty() { path = path.child(part(fit.suffix).truncate().shrink().min_w(0.0).key("place-branch")); }
-    let mut place_row = row().grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().clip_rounded(0.0).key("place-row")
-        .child(path);
-    if linked && fit.worktree {
+    let mut place_row = row().grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().clip_rounded(0.0).key("place-row");
+    if linked {
         place_row = place_row.child(keyed(el().key("place-worktree").size(22.0, 22.0).center().radius(3.0), s.is_phone()).focus_ring(2.0, -2.0, t.accent)
             .hover_fill(t.hover).role("button").label("Worktree details").help("Worktree details")
             .child(icon(&ic::BRANCH, 13.0).color(t.secondary))
             .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.worktree_info", tx)));
     }
-    if git.is_some() {
+    place_row = place_row.child(path);
+    if git.is_some_and(|r| r.is_ok()) {
         let fit = crate::scm::BranchFit { branch: fit.branch, upstream_label: fit.upstream_label, sync: fit.sync };
         place_row = place_row.child(crate::scm::branch_sync_controls(s, overlay.as_ref().map(|(k, _)| *k), t, Some(&fit)));
+    } else if let Some(shown) = fit.branch {
+        place_row = place_row.child(row().shrink().min_w(0.0).child(crate::scm::line_branch_button(s, t, shown, items.branch.as_deref().unwrap_or_default(), false)));
     }
     let indicators = match overlay {
         Some((k, layer)) => crate::resources_ui::indicators_with(s, k, t, layer, fit.chips, tight),
@@ -4503,6 +4550,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_location_line_names_one_checkout_and_shows_only_its_counts() {
+        let line = |directory: Option<&str>, scm_worktree: Option<&str>, head: Value, upstream: bool| {
+            let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 600.0), || unreachable!(), |_, _| rune::el()));
+            let mut s = State::new(app.handle());
+            s.model.apply_snapshot(&json!({"watermark": {"generation": "g", "head": 1},
+                "projects": [{"id": "p", "name": "n", "path": "/tmp/r"}],
+                "sessions": [{"id": "s", "project_id": "p", "title": "A", "directory": directory.unwrap_or("/tmp/r")}]}));
+            if directory.is_some() { s.model.select(Some("s".into())); }
+            s.project = Some("p".into());
+            s.worktrees.insert("p".into(), vec![
+                crate::app::Worktree { path: "/tmp/r".into(), branch: head.as_str().map(|_| "main".into()), main: true },
+                crate::app::Worktree { path: "/tmp/r/.wt/f".into(), branch: Some("feat".into()), main: false }]);
+            s.scm.project = Some("p".into());
+            s.scm.worktree = scm_worktree.map(str::to_owned);
+            let branch = if scm_worktree.is_some() { "feat" } else { "main" };
+            s.scm.status = Some(match head.as_str() {
+                Some("detached") => Ok(crate::scm::parse_status(&json!({"head": {"sha": "0123456789", "detached": true}}))),
+                Some(_) => Ok(crate::scm::parse_status(&json!({"head": {"branch": branch}, "upstream": upstream.then_some("origin/x"), "ahead": 2, "behind": 0}))),
+                None => Err("not a git repository".into()),
+            });
+            let id = directory.map(|_| "s");
+            let checkout = line_checkout(&s, id).expect("a checkout");
+            let mut rt = rune::Runtime::new(s, if id.is_some() {
+                |s: &State, _: &mut rune::Cx<State>| col().w_full().child(composer(s, Some("s"), tokens(false), false))
+            } else {
+                |s: &State, _: &mut rune::Cx<State>| col().w_full().child(composer(s, None, tokens(false), false))
+            }, (1200.0, 600.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            let nodes = rt.elements();
+            let keys = ["place-worktree", "place-name", "branch-name", "git-sync", "git-publish"];
+            let mut row: Vec<(f32, &str)> = keys.iter().flat_map(|k| nodes.iter().filter(|e| e.key.as_deref() == Some(*k)).map(|e| (e.rect[0], *k))).collect();
+            row.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let label = nodes.iter().find(|e| e.key.as_deref() == Some("branch-name")).and_then(|e| e.label.clone());
+            (checkout, row.into_iter().map(|x| x.1).collect::<Vec<_>>(), label)
+        };
+        let main = |label: &str| Some(format!("Switch branch: {label}"));
+        let (checkout, row, label) = line(Some("/tmp/r"), None, json!("main"), true);
+        assert_eq!((checkout.worktree, row, label), (None, vec!["place-name", "branch-name", "git-sync"], main("main")));
+        // A linked worktree while Source Control shows the main checkout: its branch, none of the other's data.
+        let (checkout, row, label) = line(Some("/tmp/r/.wt/f"), None, json!("main"), true);
+        assert!(!checkout.shown);
+        assert_eq!(checkout.worktree.as_deref(), Some("/tmp/r/.wt/f"), "what a press selects");
+        assert_eq!((row, label), (vec!["place-worktree", "place-name", "branch-name"], main("feat")));
+        let (_, row, _) = line(Some("/tmp/r/.wt/f"), Some("/tmp/r/.wt/f"), json!("main"), true);
+        assert_eq!(row, ["place-worktree", "place-name", "branch-name", "git-sync"]);
+        // Source Control on a worktree, the session in the main checkout.
+        let (checkout, row, _) = line(Some("/tmp/r"), Some("/tmp/r/.wt/f"), json!("main"), true);
+        assert_eq!((checkout.shown, checkout.worktree, row), (false, None, vec!["place-name", "branch-name"]));
+        let (_, row, _) = line(Some("/tmp/r"), None, json!("main"), false);
+        assert_eq!(row, ["place-name", "branch-name", "git-sync"], "No upstream");
+        let (_, _, label) = line(Some("/tmp/r"), None, json!("detached"), false);
+        assert_eq!(label, main("0123456"));
+        let (_, row, _) = line(Some("/tmp/r"), None, Value::Null, false);
+        assert_eq!(row, ["place-name"], "not a repository");
+        let (_, row, _) = line(None, None, json!("main"), true);
+        assert_eq!(row, ["place-name", "branch-name", "git-sync"], "a draft");
+    }
+
     const LONG_BRANCH: &str = "feature/a-sixty-character-branch-name-for-footer-overlap-xx";
 
     fn footer_runtime(width: f32, busy: bool) -> rune::Runtime<State> {
@@ -4573,7 +4679,7 @@ mod tests {
                     let case = format!("{window} busy={busy} subagents={subagents}");
                     let rt = footer_at(width, busy, subagents, LONG_BRANCH);
                     let nodes = rt.elements();
-                    let texts: Vec<(&str, String, [f32; 4])> = ["place-head", "place-name", "place-branch", "branch-name", "git-sync", "location-subagents-text", "working", "usage"].iter()
+                    let texts: Vec<(&str, String, [f32; 4])> = ["place-head", "place-name", "branch-name", "git-sync", "location-subagents-text", "working", "usage"].iter()
                         .filter_map(|key| {
                             let at = nodes.iter().position(|e| e.key.as_deref() == Some(*key))?;
                             // A control's text is its first text descendant.
@@ -4671,7 +4777,7 @@ mod tests {
             }
             seen
         };
-        let branch = format!("Branch: {LONG_BRANCH}");
+        let branch = format!("Switch branch: {LONG_BRANCH}");
         let order = |send: bool| {
             let mut want = vec!["Message", "Change agent", "Change model", "Reasoning effort", "Dictate into composer"];
             if send { want.push("Send"); }

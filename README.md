@@ -287,7 +287,9 @@ Conflicted rows open the file and offer Accept current, Accept incoming and Mark
 reporting `markers_left`). During rebase, cherry-pick, revert or bisect a banner names the operation and says to
 finish or abort it in a terminal; the mutations Core refuses are disabled.
 
-The pane footer and the composer's location line both carry the branch and sync controls: the branch name (or short
+The composer's location line reads `[worktree icon] path  branch  ↓N ↑M` (the icon only in a linked worktree) and
+shows the session's own checkout: counts appear once Source Control describes it, and pressing the branch switches
+Source Control there first. The pane footer and that line both carry the branch and sync controls: the branch name (or short
 sha when detached) opens the branch picker with Switch, Create branch…, Create from…, Checkout remote branch and the
 worktrees; the sync button shows `↓N ↑M` and runs `sync`, or **Publish** for a single-remote push proposal. A spinner
 shows while the action runs; a failure shows a short error and **Show output**. The Stash menu offers Stash, Stash
