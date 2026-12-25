@@ -384,6 +384,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     text_detail_dialog(s, k, t, (w, h), &mut layer);
     subagent_done_dialog(s, k, t, &mut layer);
     notifications(s, k, t, &mut layer);
+    crate::needs::dialog(s, k, t, &mut layer);
     crate::alerts::toasts_view(s, t, w, &mut layer);
     crate::alerts::dialog(s, k, t, &mut layer);
     crate::retry_notices::dialog(s, k, t, &mut layer);
@@ -583,7 +584,9 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
             .child(text("◆").font(BASE).color(t.accent))
             .child(text("waiting for you").font(BASE).color(t.accent).truncate()));
     }
-    let elsewhere = waiting_elsewhere(&s.model);
+    // Core's attention has the same waits and more, so "Needs me" stands in for the notice.
+    let elsewhere = if s.model.has_attention { Vec::new() } else { waiting_elsewhere(&s.model) };
+    if s.model.has_attention { right = right.child(crate::needs::header_button(s, t)); }
     if let Some(first) = elsewhere.first().cloned() {
         let n = elsewhere.len();
         let label = format!("{n} other session{} waiting for input", if n == 1 { "" } else { "s" });
@@ -1067,8 +1070,8 @@ fn status_slot(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     // The TUI's row mark precedence (waiting, running, error, unread), in the same interface tokens.
     let mark = if m.attention(id) { text("◆").font(BASE).color(t.accent) }
     else if m.busy(id) { Spinner::new().size(12.0).color(t.text).build(k) }
-    else if m.failed.contains(id) { text("●").font(BASE).color(t.error) }
-    else if m.unread.contains(id) { text("●").font(BASE).color(t.info) }
+    else if m.is_failed(id) { text("●").font(BASE).color(t.error) }
+    else if m.is_unread(id) { text("●").font(BASE).color(t.info) }
     else { glyph(&ic::SESSIONS, 14.0, t.muted) };
     mark.key(format!("row-status-{id}"))
 }
@@ -1093,9 +1096,9 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
         line2 = line2.child(text(format!(" · {kids}")).font(META).color(detail_color)).child(glyph(&ic::SESSION, 12.0, detail_color));
     }
     let id = ses.id.clone();
-    let state = if m.attention(&ses.id) { "needs your input" } else if m.failed.contains(&ses.id) { "failed" }
+    let state = if m.attention(&ses.id) { "needs your input" } else if m.is_failed(&ses.id) { "failed" }
         else if m.busy(&ses.id) { "running" } else if ses.archived { "archived" }
-        else if m.unread.contains(&ses.id) { "finished" } else { "idle" };
+        else if m.is_unread(&ses.id) { "finished" } else { "idle" };
     let menu_id = ses.id.clone();
     // The buttons float over the end of the title on row hover, so the title uses the full width at rest.
     let archive_id = ses.id.clone();

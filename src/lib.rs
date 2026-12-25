@@ -75,6 +75,7 @@ pub mod metrics;
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
 pub mod mic;
 pub mod model;
+pub mod needs;
 pub mod net;
 pub mod onboarding;
 pub mod onboarding_ui;

@@ -138,6 +138,8 @@ pub struct Session {
     pub handoff: Option<Handoff>,
     /// Stopped handoffs kept in the timeline, oldest first (`stopped_handoffs`).
     pub stopped_handoffs: Vec<StoppedHandoff>,
+    /// Core's `attention`: why the user is needed here (roots only).
+    pub need: Option<Need>,
 }
 
 /// One row of the sidebar's Subagents section.
@@ -383,6 +385,30 @@ pub fn turn_of(v: &Value) -> Turn {
     }
 }
 
+/// Core's attention for a root session (docs/api.md, Attention), in Core's precedence order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NeedState { Waiting, Failed, Finished, Review }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Need {
+    pub state: NeedState,
+    pub since: f64,
+    pub reason: String,
+    /// The session that causes it: a sub agent for some waits, otherwise the root.
+    pub session_id: String,
+}
+
+pub fn need_of(v: &Value) -> Option<Need> {
+    let state = match v.get("state")?.as_str()? {
+        "waiting" => NeedState::Waiting,
+        "failed" => NeedState::Failed,
+        "finished" => NeedState::Finished,
+        "review" => NeedState::Review,
+        _ => return None,
+    };
+    Some(Need { state, since: f(v, "since"), reason: s(v, "reason"), session_id: s(v, "session_id") })
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Conn {
     Connecting,
@@ -410,6 +436,8 @@ pub struct Model {
     pub streaming: HashMap<String, Streaming>,
     pub unread: HashSet<String>,
     pub failed: HashSet<String>,
+    /// Core sends `attention`; an older Core does not, and the marks above stand in.
+    pub has_attention: bool,
     pub view: Option<View>,
     /// Bumped by every change, so memoised regions of the UI rebuild only when needed.
     pub version: u64,
@@ -509,6 +537,7 @@ pub fn session_of(v: &Value) -> Session {
         stopped_handoffs,
         continued_to: opt(v, "continued_to"),
         carried_to: opt(v, "carried_to"),
+        need: v.get("attention").and_then(need_of),
     }
 }
 
@@ -517,6 +546,7 @@ fn merge_inventory(session: &mut Session, row: &Value, old: &Session) {
     if row.get("tools").is_none() { session.tools = old.tools.clone(); }
     if row.get("skills").is_none() { session.skills = old.skills.clone(); }
     if row.get("mcp").is_none() { session.mcp = old.mcp.clone(); }
+    if row.get("attention").is_none() { session.need = old.need.clone(); }
     if row.get("disabled_tools").is_none() { session.disabled_tools = old.disabled_tools.clone(); }
 }
 
@@ -636,6 +666,7 @@ impl Model {
         self.projects = snap["projects"].as_array().map(|a| a.iter().map(project_of).map(|p| (p.id.clone(), p)).collect()).unwrap_or_default();
         self.running = snap["running"].as_array().map(|a| a.iter().map(|t| s(t, "session_id")).collect()).unwrap_or_default();
         let old_sessions = std::mem::take(&mut self.sessions);
+        self.has_attention = snap["sessions"].as_array().is_some_and(|a| a.iter().any(|row| row.get("attention").is_some()));
         self.sessions = snap["sessions"].as_array().map(|a| a.iter().map(|row| {
             let mut session = session_of(row);
             if let Some(old) = old_sessions.get(&session.id) { merge_inventory(&mut session, row, old); }
@@ -775,6 +806,11 @@ impl Model {
                     ses.last_user = ses.last_user.max(old.last_user);
                 }
                 self.sessions.insert(ses.id.clone(), ses);
+            }
+            "session.attention" => {
+                self.has_attention = true;
+                let id = opt(&d, "id").or(sid.clone()).unwrap_or_default();
+                if let Some(ses) = self.sessions.get_mut(&id) { ses.need = d.get("attention").and_then(need_of); }
             }
             "session.deleted" => {
                 let gone = opt(&d, "id").or(sid.clone()).unwrap_or_default();
@@ -970,7 +1006,7 @@ impl Model {
         let direct = self.running.contains(id) || self.sessions.get(id).is_some_and(|s| s.status == "busy");
         if self.approvals.values().any(|a| a.session_id == id) { return "Waiting for approval"; }
         if self.questions.values().any(|q| q.session_id == id) { return "Waiting for answer"; }
-        if self.failed.contains(id) { return "Failed"; }
+        if self.is_failed(id) { return "Failed"; }
         if direct { return if offline { "Disconnected" } else { "Working" }; }
         if self.busy(id) { return if offline { "Disconnected" } else { "Waiting on child" }; }
         "Finished"
@@ -1080,8 +1116,46 @@ impl Model {
     }
 
     /// A waiting approval or question in the session or anywhere below it.
+    /// Waiting on the user: Core's word for a root, else the approvals and questions held here.
     pub fn attention(&self, id: &str) -> bool {
+        if let Some(root) = self.core_marks(id) { return root.need.as_ref().is_some_and(|n| n.state == NeedState::Waiting); }
         self.waiting(id) || self.sessions.values().any(|c| c.parent_id.as_deref() == Some(id) && self.attention(&c.id))
+    }
+
+    /// The row whose `attention` stands for this session's marks: a root, when Core sends it.
+    fn core_marks(&self, id: &str) -> Option<&Session> {
+        self.sessions.get(id).filter(|x| self.has_attention && x.parent_id.is_none() && x.kind != "manager")
+    }
+
+    pub fn is_failed(&self, id: &str) -> bool {
+        match self.core_marks(id) {
+            Some(x) => x.need.as_ref().is_some_and(|n| n.state == NeedState::Failed),
+            None => self.failed.contains(id),
+        }
+    }
+
+    pub fn is_unread(&self, id: &str) -> bool {
+        match self.core_marks(id) {
+            Some(x) => x.need.as_ref().is_some_and(|n| n.state == NeedState::Finished),
+            None => self.unread.contains(id),
+        }
+    }
+
+    /// The phone's Needs you: waiting, and with Core's attention also unseen failed and finished results.
+    pub fn needs_you(&self, id: &str) -> bool {
+        self.attention(id) || (self.core_marks(id).is_some() && (self.is_failed(id) || self.is_unread(id)))
+    }
+
+    /// "Needs me" in Core's order: waiting oldest first, then failed, finished and review, newest first.
+    pub fn needs(&self) -> Vec<(&Session, &Need)> {
+        let mut v: Vec<(&Session, &Need)> = self.sessions.values()
+            .filter(|x| x.project_id.is_empty() || self.projects.contains_key(&x.project_id))
+            .filter_map(|x| x.need.as_ref().map(|n| (x, n)))
+            .collect();
+        v.sort_by(|(a, x), (b, y)| (x.state as u8).cmp(&(y.state as u8))
+            .then_with(|| if x.state == NeedState::Waiting { x.since.total_cmp(&y.since) } else { y.since.total_cmp(&x.since) })
+            .then_with(|| a.id.cmp(&b.id)));
+        v
     }
 
     pub fn automation_run_listed(&self, session: &Session, show_finished: bool) -> bool {
@@ -1108,7 +1182,7 @@ impl Model {
         for s in self.sessions.values().filter(|s| s.project_id == project && s.parent_id.is_none() && !s.archived) {
             let i = if waiting.contains(s.id.as_str()) { 0 }
                 else if self.running.contains(&s.id) || s.status == "busy" { 2 }
-                else if self.unread.contains(&s.id) { 1 }
+                else if self.is_unread(&s.id) { 1 }
                 else { 3 };
             c[i] += 1;
         }

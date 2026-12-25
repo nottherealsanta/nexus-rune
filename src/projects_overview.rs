@@ -140,8 +140,8 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 }
 
 fn session_state(m: &Model, id: &str, archived: bool) -> &'static str {
-    if archived { "archived" } else if m.attention(id) { "needs input" } else if m.failed.contains(id) { "failed" }
-    else if m.busy(id) { "running" } else if m.unread.contains(id) { "finished" } else { "idle" }
+    if archived { "archived" } else if m.attention(id) { "needs input" } else if m.is_failed(id) { "failed" }
+    else if m.busy(id) { "running" } else if m.is_unread(id) { "finished" } else { "idle" }
 }
 
 #[cfg(test)]
