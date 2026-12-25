@@ -106,6 +106,8 @@ On desktop, the composer uses compact agent, model and effort controls. The agen
 same left edge as the draft and the folder line below the card. The context meter sits at the end of that
 line, above the usage bar: the share of the window (`23%`) when it is known, otherwise the token count (`80 tok`), with
 `~` marking estimates. Its slot has a fixed width, so Send, Stop, the mic and the timer never move as it changes.
+In an idle session whose last turn was interrupted, failed or recovered, **Continue** takes the meter's place (on the
+phone too); it is not offered in drafts, archived, Manager or external-worker sessions.
 Collapsed activity groups keep failed members visible with their own `failed` mark; the group header does not count failures.
 
 A connected provider's details add another account of it ("Claude 2"), which can be renamed or removed there (not on the phone). Models and usage of an extra account carry its name.

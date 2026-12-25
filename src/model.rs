@@ -132,6 +132,8 @@ pub struct Session {
     pub carried_to: Option<String>,
     /// A handoff summary is being written: the session takes no new messages until the new one opens.
     pub handing_off: bool,
+    /// An external worker child (Core's `worker` launch facts).
+    pub worker: bool,
     /// The active handoff from session JSON (`handoff`); a legacy `handing_off` flag has an empty id.
     pub handoff: Option<Handoff>,
     /// Stopped handoffs kept in the timeline, oldest first (`stopped_handoffs`).
@@ -247,6 +249,9 @@ pub struct View {
     /// Approval id -> call id, and call ids denied in this session.
     pub approval_calls: HashMap<String, String>,
     pub denied_calls: HashSet<String>,
+    /// Live events since the last turn summary that say whether the turn was cut short, oldest first:
+    /// (cut short, from `session.error`).
+    pub turn_evidence: Vec<(bool, bool)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -462,6 +467,7 @@ pub fn session_of(v: &Value) -> Session {
         id: s(v, "id"),
         project_id: s(v, "project_id"),
         kind: s(v, "kind"),
+        worker: v.get("worker").is_some_and(Value::is_object),
         title: s(v, "title"),
         agent: s(v, "agent"),
         model: s(v, "model"),
@@ -734,6 +740,18 @@ impl Model {
         let sid = e.get("session_id").and_then(Value::as_str).map(str::to_owned);
         let d = e.get("data").cloned().unwrap_or(Value::Null);
         let live = matches!(ty, "text_delta" | "reasoning_delta" | "tool_call_started" | "tool_args_delta");
+        if let Some(v) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref()) {
+            match ty {
+                "turn_end" => v.turn_evidence.push((false, false)),
+                "turn.recovered" => v.turn_evidence.push((true, false)),
+                "session.error" => v.turn_evidence.push((true, true)),
+                "session.status" if e.pointer("/data/status").and_then(Value::as_str) == Some("busy") => v.turn_evidence.push((false, false)),
+                "turn.summary" => v.turn_evidence.clear(),
+                // A live provider error goes once the turn continues or another message arrives.
+                "step_start" | "message.added" => v.turn_evidence.retain(|(_, error)| !error),
+                _ => {}
+            }
+        }
         if matches!(ty, "step_start" | "message.added") {
             if let Some(v) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref()) {
                 v.live_error = None;
@@ -1023,6 +1041,21 @@ impl Model {
     }
 
     /// Whether `id` is a Manager episode: Core rejects direct prompts to it.
+    /// Whether the selected session's last turn was cut short, failed or recovered (the TUI's
+    /// `last_turn_interrupted`): the newest live event wins, else the last turn's stored status.
+    pub fn last_turn_interrupted(&self) -> bool {
+        let Some(v) = self.view.as_ref().filter(|v| Some(v.session_id.as_str()) == self.selected()) else { return false };
+        if let Some(&(cut_short, _)) = v.turn_evidence.last() { return cut_short; }
+        if let Some(turn) = v.turns.last() {
+            return match turn.status.as_str() {
+                "completed" => false,
+                "interrupted" | "failed" => true,
+                _ => !self.busy(&v.session_id),
+            };
+        }
+        v.messages.last().is_some_and(|m| m.role != "assistant")
+    }
+
     pub fn is_manager(&self, id: &str) -> bool {
         self.sessions.get(id).is_some_and(|s| s.kind == "manager")
     }

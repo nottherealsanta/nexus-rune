@@ -60,7 +60,7 @@ fn answer(mut stream: TcpStream, log: Log, removable: bool) {
         ("GET", "/api/session/s1/open") => serde_json::to_string(&json!({
             "session": session(),
             "messages":[{"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"start"}]}],
-            "messages_more":false,"turns":[],"starting":null,
+            "messages_more":false,"turns":[{"id":"t","status":"completed","started":2.0,"finished":3.0,"start_seq":1}],"starting":null,
             "usage":{"since":2.0,"models":{"m/one":{"requests":2,"input":50000,"cached":10000,"output":5000,"reasoning":0}}}
         })).unwrap(),
         ("GET", "/api/session/s1/context") => r#"{"used":45000,"window":200000,"exact":true,"totals":{"input":50000,"cached":10000,"output":5000,"cost":{"total":0.198}}}"#.into(),

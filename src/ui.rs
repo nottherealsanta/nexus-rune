@@ -2430,6 +2430,13 @@ fn diag_with_child_title(m: &crate::model::Model, text: &str) -> String {
 
 /// A desktop button the keyboard reaches and a mouse press leaves focus where it was, so a click never
 /// takes it from the draft. The phone has no Tab order and keeps its elements as they are.
+/// Whether the composer offers `session.continue` where its context meter sits (the TUI's footer).
+pub(crate) fn offers_continue(s: &State, id: Option<&str>) -> bool {
+    id.is_some_and(|id| !s.pending.contains_key(id) && !s.model.busy(id) && s.model.selected() == Some(id)
+        && s.model.sessions.get(id).is_some_and(|x| !x.archived && !x.worker && x.kind != "manager")
+        && s.model.last_turn_interrupted())
+}
+
 pub(crate) fn keyed(el: El, phone: bool) -> El {
     if phone { el } else { el.focusable(true).press_on_return().preserve_focus_on_press(true) }
 }
@@ -3656,8 +3663,16 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let git = (!manager && s.project.is_some() && s.scm.project == s.project).then(|| s.scm.status.as_ref()).flatten();
     let ok = git.and_then(|r| r.as_ref().ok());
     let line_gap = if tight { 4.0 } else { 8.0 };
+    let resume = !s.is_phone() && offers_continue(s, id);
+    if resume {
+        usage_meter = Some(keyed(el().key("continue").h(22.0).px(4.0).center_y().role("button").label("Continue")
+            .radius(3.0).hover_fill(t.hover)
+            .child(text("Continue").font(META).color(t.text))
+            .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.continue", tx)), false));
+    }
     let meter_w = match usage {
         _ if s.is_phone() => 0.0,
+        _ if resume && tight => 12.0 + meta_width("Continue"),
         Some((used, window, exact)) if tight => 4.0 + meta_width(&crate::composer_usage::meter_label(used, window, exact)),
         None if tight => 0.0,
         // The slot is held while empty, so the timer beside it never moves.
@@ -4426,6 +4441,65 @@ mod tests {
         }
         for name in ["Go", "New session", "Group menu", "9%"] {
             assert!(seen.iter().any(|k| k == name), "Tab never reaches {name}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn continue_replaces_the_meter_only_for_an_idle_cut_short_session() {
+        let state = |session: Value, turn: &str| {
+            let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 600.0), || unreachable!(), |_, _| rune::el()));
+            let mut s = State::new(app.handle());
+            let mut row = json!({"id": "s", "project_id": "p", "title": "A"});
+            row.as_object_mut().unwrap().extend(session.as_object().unwrap().clone());
+            s.model.apply_snapshot(&json!({"watermark": {"generation": "g", "head": 1},
+                "projects": [{"id": "p", "name": "n", "path": "/tmp/n"}], "sessions": [row]}));
+            s.model.select(Some("s".into()));
+            s.model.apply_history("s", &json!({"messages": [], "turns": [{"id": "t", "status": turn}]}));
+            s.context.insert("s".into(), (9, 100));
+            s.conn = crate::model::Conn::Live;
+            s
+        };
+        let offers = |s: &State| offers_continue(s, Some("s"));
+        let event = |s: &mut State, ty: &str, data: Value| { s.model.apply(&json!({"type": ty, "session_id": "s", "data": data})); };
+        for turn in ["interrupted", "failed"] { assert!(offers(&state(json!({}), turn)), "{turn}"); }
+        assert!(!offers(&state(json!({}), "completed")));
+        assert!(!offers_continue(&state(json!({}), "interrupted"), None), "a draft");
+        assert!(!offers(&state(json!({"status": "busy"}), "interrupted")));
+        assert!(!offers(&state(json!({"archived": true}), "interrupted")));
+        assert!(!offers(&state(json!({"kind": "manager"}), "interrupted")));
+        assert!(!offers(&state(json!({"worker": {"backend": "agy"}}), "interrupted")));
+        for (ty, expected) in [("turn.recovered", true), ("session.error", true), ("turn_end", false)] {
+            let mut s = state(json!({}), if expected { "completed" } else { "interrupted" });
+            event(&mut s, ty, json!({}));
+            assert_eq!(offers(&s), expected, "{ty}");
+        }
+        let mut s = state(json!({}), "completed");
+        event(&mut s, "session.error", json!({}));
+        event(&mut s, "step_start", json!({}));
+        assert!(!offers(&s), "a turn that went on forgets its provider error");
+        let mut s = state(json!({}), "interrupted");
+        event(&mut s, "session.status", json!({"status": "busy"}));
+        event(&mut s, "session.status", json!({"status": "idle"}));
+        assert!(!offers(&s), "a newer run outweighs the stored turn");
+        event(&mut s, "turn.summary", json!({"id": "u", "status": "failed", "start_seq": 2}));
+        assert!(offers(&s), "the summary replaces the live evidence");
+
+        for width in [600.0, 900.0, 1440.0] {
+            let mut s = state(json!({}), "interrupted");
+            s.draft = rune::TextEdit::new("keep");
+            let mut rt = rune::Runtime::new(s, |s, _| col().w_full().child(composer(s, Some("s"), tokens(false), false)),
+                (width, 600.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            let button = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Continue")).expect("Continue");
+            assert!(button.rect[0] >= 0.0 && button.rect[0] + button.rect[2] <= width, "{width}: {:?}", button.rect);
+            assert!(!rt.elements().iter().any(|e| e.label.as_deref() == Some("9%")), "{width}: the meter gives way");
+            let mut reached = false;
+            for _ in 0..20 {
+                rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() });
+                rt.frame(0.05);
+                reached |= rt.elements().iter().any(|e| e.focused && e.label.as_deref() == Some("Continue"));
+            }
+            assert!(reached, "{width}: Tab never reaches Continue");
         }
     }
 

@@ -3235,6 +3235,40 @@ fn the_desktop_pending_stack_shows_edit_on_a_steer_and_promote_on_a_queued_input
     }
 }
 
+/// An idle session whose last turn was interrupted; `continue` is acknowledged.
+fn cut_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/session/s1/context") => Some(r#"{"used":9000,"window":100000}"#.into()),
+        Some("/api/session/s1/open") => phone_body(path, d).map(|b| {
+            let mut v: serde_json::Value = serde_json::from_str(&b).unwrap();
+            v["turns"] = serde_json::json!([{"id":"t","status":"interrupted","started":41.0,"finished":42.0,"start_seq":1}]);
+            v.to_string()
+        }),
+        _ => phone_body(path, d),
+    }
+}
+
+#[test]
+fn continue_sends_one_request_on_a_double_press() {
+    for (name, size) in [("cut-desktop", "1440x900"), ("cut-phone", "390x844")] {
+        let script = r#"[{"t":1.5,"type":"tap","key":"continue"}]"#;
+        let r = run_client_at(name, size, Some("s1"), Some(script), "2.5", fake_core(cut_body));
+        assert_eq!(r.log.iter().filter(|l| *l == "POST /api/session/s1/continue").count(), 1, "{name}: {:?}", r.log);
+        assert!(!r.keyed("continue"), "{name}: the pending row takes the button away");
+    }
+}
+
+#[test]
+fn continue_takes_enter_and_space_and_sends_one_request() {
+    for key in ["Enter", " "] {
+        // Six Tabs from the composer reach the footer's Continue; the second press finds it gone.
+        let mut events: Vec<String> = (0..6).map(|i| format!(r#"{{"t":{},"type":"key","name":"Tab"}}"#, 1.2 + f64::from(i) * 0.05)).collect();
+        events.extend([1.6, 1.8].map(|t| format!(r#"{{"t":{t},"type":"key","name":"{key}"}}"#)));
+        let r = run_client_at("cut-keys", "1440x900", Some("s1"), Some(&format!("[{}]", events.join(","))), "2.5", fake_core(cut_body));
+        assert_eq!(r.log.iter().filter(|l| *l == "POST /api/session/s1/continue").count(), 1, "{key:?}: {:?}", r.log);
+    }
+}
+
 #[test]
 fn the_pending_row_buttons_patch_the_input_mode() {
     for (key, id, mode) in [("Steer", "p1", "steer"), ("Interrupt", "p3", "interrupt")] {

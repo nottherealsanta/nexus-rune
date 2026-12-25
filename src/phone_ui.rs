@@ -1197,16 +1197,19 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
     // The desktop's context meter, where it fits beside a whole model name.
     let usage = id.and_then(|id| s.context.get(id).filter(|c| c.0 > 0).map(|&(used, window)|
         crate::composer_usage::meter_label(used, window, s.context_exact.get(id).copied().unwrap_or(true))));
-    let usage_w = usage.as_ref().map_or(0.0, |label| text_width_guess(label, 12.0) + 4.0);
+    // Continue takes the meter's place, and unlike the meter is never dropped for room.
+    let resume = crate::ui::offers_continue(s, id);
+    let resume_w = if resume { (text_width_guess("Continue", 12.0) + 8.0).max(TARGET) } else { 0.0 };
+    let usage_w = if resume { resume_w } else { usage.as_ref().map_or(0.0, |label| text_width_guess(label, 12.0) + 4.0) };
     let chips = |agent: &str, effort: &str| dot + chip_w(agent) + chip_w(effort);
     // Effort is always abbreviated, so it never changes with the meter.
     let forms = [(full_agent.as_str(), short_effort.as_str()), (short_agent.as_str(), short_effort.as_str())];
     let fits = |extra: f32| forms.iter().copied().find(|(a, e)| chips(a, e) + need_model + extra <= room);
-    let with_meter = usage.is_some().then(|| fits(usage_w)).flatten();
+    let with_meter = (resume || usage.is_some()).then(|| fits(usage_w)).flatten();
     let meter_fits = with_meter.is_some();
     let (agent_name, effort_name) = with_meter.or_else(|| fits(0.0)).unwrap_or(forms[1]);
     let (agent_name, effort_name) = (agent_name.to_owned(), effort_name.to_owned());
-    let model_max = (room - (send_w - TARGET) - chips(&agent_name, &effort_name)).max(60.0);
+    let model_max = (room - (send_w - TARGET) - chips(&agent_name, &effort_name) - resume_w).max(60.0);
     let small = sz(BODY, 14.0);
     let agent_body = row().shrink().min_w(0.0).gap(5.0).center_y()
         .child(el().size(6.0, 6.0).radius(3.0).fill(agent_color(t, &agent)))
@@ -1246,6 +1249,11 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32) -> El {
         if busy && can { b.on_secondary_press(|s: &mut State, _, _| s.phone.send_choice = true) } else { b }
     };
     let mut controls = row().w_full().gap(4.0).center_y().child(agent_pill).child(model_pill).child(effort_pill);
+    let meter = if resume {
+        Some(el().key("continue").h(TARGET).min_w(TARGET).center().role("button").label("Continue")
+            .child(text("Continue").font(sz(NOTE, 12.0)).color(t.text))
+            .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.continue", tx)))
+    } else { meter };
     if let Some(meter) = meter { controls = controls.child(meter); }
     let controls = controls.child(el().grow(1.0)).child(send);
     // One raised surface; a pending stack above it keeps its own joining radius.
