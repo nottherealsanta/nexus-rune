@@ -2246,32 +2246,41 @@ fn phone_button(label: &str, key: &str, kind: phone_style::Kind, t: &Tokens, _s:
 /// section such as Providers shows whole).
 pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
     let k = crate::theme::settings_kit(s.resolved_dark.get());
-    let dark = s.resolved_dark.get();
     let sec = manifest()["settings"]["section"].as_array().into_iter().flatten().find(|x| x["id"] == id);
-    let mut pane = col().w_full().px(phone_style::GUTTER).pb(24.0).gap(12.0);
+    let mut pane = col().w_full().pb(24.0).gap(12.0);
     let Some(sec) = sec else { return pane };
-    let (body, note_style) = (crate::phone_ui::s_body(), crate::phone_ui::s_note());
-    if let Some(note) = sec["note"].as_str() { pane = pane.child(text(note.to_owned()).font(note_style).color(t.muted).wrap().key("note")); }
-    if sec["page"].as_bool() == Some(true) { pane = pane.child(page(s, id, k, t).key("page")); }
-    let mut card = phone_style::card(t, dark).key("settings-card").clip_rounded(phone_style::CARD);
+    let (body, note_style) = (phone_style::list(500.0), phone_style::meta(400.0));
+    let inset = |e: El| e.pl(phone_style::EDGE).pr(phone_style::RIGHT);
+    if let Some(note) = sec["note"].as_str() { pane = pane.child(inset(text(note.to_owned()).font(note_style).color(t.secondary).wrap().w_full().key("note"))); }
+    // A page section keeps its own cards; their text sits on the page's text edge.
+    if sec["page"].as_bool() == Some(true) { pane = pane.child(col().w_full().pl(phone_style::EDGE - 16.0).pr(phone_style::RIGHT - 16.0).child(page(s, id, k, t).key("page"))); }
+    let mut card = col().key("settings-card").w_full();
     let mut listed = 0;
     for r in sec["row"].as_array().into_iter().flatten().filter(|r| r["clients"] != "tui" && row_visible(s, r) && crate::phone::mobile_row(r["id"].as_str().unwrap_or_default())) {
         let rid = r["id"].as_str().unwrap_or_default();
         // The phone's session list is the one place the scope applies.
         let ok = wired(rid) || rid == "appearance.session_scope";
         let mut words = col().shrink().min_w(0.0).gap(3.0)
-            .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(body).color(if ok { t.text } else { t.muted }));
-        if let Some(note) = r["note"].as_str() { words = words.child(text(note.to_owned()).font(note_style).color(t.muted).wrap()); }
+            .child(text(r["label"].as_str().unwrap_or_default().to_owned()).font(body).color(if ok { t.text } else { t.muted }).wrap());
+        if let Some(note) = r["note"].as_str() { words = words.child(text(note.to_owned()).font(note_style).color(t.secondary).wrap()); }
         if !ok { words = words.child(text("Not editable in the Rune client yet.").font(note_style).color(t.muted)); }
         let dim = if ok { 1.0 } else { 0.6 };
-        let base = |b: El| b.key(rid.to_owned()).w_full().min_h(52.0).px(16.0).py(12.0);
+        let base = |b: El| b.key(rid.to_owned()).w_full().min_h(56.0).pl(phone_style::EDGE).pr(phone_style::RIGHT).pt(12.0).pb(14.0);
         // A switch sits at the trailing edge and the whole row flips it; other controls take their own line.
         let row_el = if r["kind"] == "toggle" {
             let on = current(s, rid, &["off".into(), "on".into()]).or_else(|| r["default"].as_bool().map(on_off)).as_deref() == Some("on");
-            let b = base(row()).gap(12.0).center_y().child(words.grow(1.0)).child(el().opacity(dim).child(control(s, r, k, t, None)));
+            let label = r["label"].as_str().unwrap_or_default().to_owned();
+            let knob = el().absolute(if on { 22.0 } else { 2.0 }, 2.0).size(27.0, 27.0).radius(13.5).fill(if on { t.canvas } else { t.raised });
+            let mut switch = el().key(format!("{rid}-switch")).size(51.0, 31.0).radius(15.5).fill(if on { t.text } else { t.scrollbar })
+                .role("switch").label(label).opacity(dim).child(knob);
             if ok {
                 let flip = rid.to_owned();
-                b.press_fill(phone_style::pressed(t, phone_style::raised(t, dark)))
+                switch = switch.on_press(move |s: &mut State| set(s, &flip, if on { "off" } else { "on" }));
+            }
+            let b = base(row()).gap(12.0).center_y().child(words.grow(1.0)).child(switch);
+            if ok {
+                let flip = rid.to_owned();
+                b.press_fill(t.hover)
                     .on_press(move |s: &mut State| set(s, &flip, if on { "off" } else { "on" }))
             } else { b }
         } else {
@@ -2279,7 +2288,7 @@ pub fn phone_section(s: &State, id: &str, t: &Tokens) -> El {
             if rid != "manager.privacy" { b = b.child(row().w_full().opacity(dim).child(control(s, r, k, t, None))); }
             b
         };
-        if listed > 0 { card = card.child(row().w_full().pl(16.0).child(el().grow(1.0).h(1.0).fill(t.border))); }
+        if listed > 0 { card = card.child(crate::phone_parts::hairline(t.border)); }
         listed += 1;
         card = card.child(row_el);
     }

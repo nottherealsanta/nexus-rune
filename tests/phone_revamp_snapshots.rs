@@ -338,6 +338,30 @@ fn phone_design_snapshots() {
     }
 }
 
+/// The screens that must hold on the smallest and largest phones. Run again with `NEXUS_RUNE_TEXT_SCALE=1.3`
+/// for the large text size.
+#[test]
+fn phone_size_snapshots() {
+    let all = r#"[{"t":1.0,"type":"tap","key":"project"},{"t":1.7,"type":"tap","key":"all"}]"#;
+    let new = r#"[{"t":1.0,"type":"tap","key":"phone-new"}]"#;
+    let settings = r#"[{"t":1.0,"type":"tap","key":"Settings"}]"#;
+    for theme in ["dark", "light"] {
+        for (tag, size) in [("390", "390x844"), ("320", "320x568"), ("430", "430x932")] {
+            for (name, session, script, fixture) in [
+                ("sessions", None, Some(all), "v2"),
+                ("long", Some("s1"), None, "v2-rows"),
+                ("run", Some("run"), None, "v2"),
+                ("approval", Some("s3"), None, "v2"),
+                ("new-session", None, Some(new), "v2"),
+                ("settings", None, Some(settings), "v2"),
+            ] {
+                let els = run_fixture(&format!("size-{name}-{tag}-{theme}"), size, theme, session, script, None, false, "3.4", fixture);
+                assert!(has_key(&els, "phone"), "{name}: not the phone layout");
+            }
+        }
+    }
+}
+
 fn answer(mut stream: TcpStream, log: Log, thinking: bool, fixture: &str) {
     let mut raw = Vec::new();
     let mut buf = [0u8; 8192];
@@ -520,11 +544,10 @@ fn the_phone_manager_page_shows_the_animated_dot_field() {
     // Idle at rest shows the grid; live states change the dot colours over time.
     let idle = run("phone-dot-idle-dark", "430x932", "dark", None, Some(r#"[{"t":1.0,"type":"tap","key":"Manager"},{"t":1.7,"type":"tap","key":"Manager"}]"#), None, false, "3.2");
     assert!(has_key(&idle, "manager-dots"));
+    // The field's shape and colour follow the state, so no single dot stands for it.
     let dot_color = |els: &[Value]| {
-        els.iter().find(|e| e.get("key").and_then(Value::as_str) == Some("manager-dot-30-4"))
-            .and_then(|e| e.get("fill").or_else(|| e.get("background")))
-            .cloned()
-            .unwrap_or(Value::Null)
+        els.iter().filter(|e| e.get("key").and_then(Value::as_str).is_some_and(|k| k.starts_with("manager-dot-")))
+            .map(|e| e["fill"].clone()).collect::<Vec<_>>()
     };
     let live = run("phone-dot-speaking-dark", "430x932", "dark", None,
         Some(r#"[{"t":1.0,"type":"tap","key":"Manager"},{"t":1.7,"type":"tap","key":"Manager"},{"t":2.5,"type":"tap","key":"manager-voice-connect"}]"#),

@@ -80,10 +80,10 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
     let phone = s.is_phone();
     if phone {
         layer.push(el().key("row-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .fill(rune::Color::BLACK.alpha(0.28))
+            .fill(style::scrim(std::ptr::eq(t, crate::theme::tokens(true))))
             .on_press(|s: &mut State| s.row_menu = None)
             .on_secondary_press(|s: &mut State, _, _| s.row_menu = None)
-            .child(phone_sheet(&rows, t, window.1)));
+            .child(phone_sheet(&caption(s, &menu.target), &rows, t, window.1)));
         return;
     }
     let item_h = m::HEIGHT_ROW;
@@ -110,21 +110,35 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
         .child(popup));
 }
 
-/// The phone's menu: a raised sheet from the bottom with the phone's rows and hairlines.
-fn phone_sheet(rows: &[(&'static Cmd, Result<(), String>)], t: &Tokens, inset: f32) -> El {
-    let dark = std::ptr::eq(t, crate::theme::tokens(true));
-    let raised = style::raised(t, dark);
-    let mut list = style::lift(col().key("row-menu").w_full().py(8.0).corners([style::DOCK, style::DOCK, 0.0, 0.0]), t, dark)
-        .pb(sheet_bottom(inset)).pin(Some(0.0), None, Some(0.0), Some(0.0));
-    for (i, (c, avail)) in rows.iter().enumerate() {
+/// What the phone's menu is about, as its caption.
+fn caption(s: &State, target: &Target) -> String {
+    match target {
+        Target::Session(id) => s.model.sessions.get(id).map(|x| x.title.clone()).unwrap_or_default(),
+        Target::Project(id) => s.model.projects.get(id).map(|p| p.name.clone()).unwrap_or_default(),
+    }
+}
+
+/// The phone's menu: a raised sheet from the bottom with 56 pt rows.
+fn phone_sheet(caption: &str, rows: &[(&'static Cmd, Result<(), String>)], t: &Tokens, inset: f32) -> El {
+    let mut list = col().key("row-menu").w_full().corners([style::SHEET, style::SHEET, 0.0, 0.0]).fill(t.raised)
+        .pb(sheet_bottom(inset)).pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .child(crate::phone_parts::grabber(t));
+    if !caption.is_empty() {
+        list = list.child(text(caption.to_owned()).font(style::meta(400.0)).color(t.muted).truncate().w_full().pl(style::EDGE).pr(style::RIGHT).py(4.0).key("caption"));
+    }
+    for (c, avail) in rows.iter() {
         let id = c.id.clone();
         let ok = avail.is_ok();
         let danger = c.id.ends_with("delete") || c.id.ends_with("remove");
-        if i > 0 { list = list.child(row().key(format!("divider-{id}")).w_full().pl(20.0).child(el().grow(1.0).h(1.0).fill(t.border))); }
-        let mut item = row().key(c.id.clone()).w_full().min_h(52.0).px(20.0).center_y().role("button").label(c.title.clone())
-            .opacity(if ok { 1.0 } else { 0.45 })
-            .child(text(c.title.clone()).font(crate::phone_ui::s_body()).color(if danger { t.error } else { t.text }));
-        if ok { item = item.press_fill(style::pressed(t, raised)); } else if let Err(why) = avail { item = item.help(why.clone()); }
+        if danger {
+            list = list.child(col().key(format!("divider-{id}")).w_full().pb(8.0).child(crate::phone_parts::hairline(t.border)));
+        }
+        let mark = if danger { &crate::icons::X } else if c.id.contains("archive") { &crate::icons::ARCHIVE } else { &crate::icons::EDIT };
+        let ink = if !ok { t.faint } else if danger { t.error } else { t.text };
+        let mut item = row().key(c.id.clone()).w_full().min_h(56.0).pl(style::EDGE).pr(style::RIGHT).center_y().role("button").label(c.title.clone())
+            .child(text(c.title.clone()).font(style::list(400.0)).color(ink))
+            .child(el().absolute(style::LEAD - 10.0, 18.0).child(crate::phone_parts::glyph(mark, 20.0, if ok && !danger { t.secondary } else { ink })));
+        if ok { item = item.press_fill(style::pressed(t, t.raised)); } else if let Err(why) = avail { item = item.help(why.clone()); }
         list = list.child(item.on_press(move |s: &mut State, tx: &mut Tx| {
             // The command reads its row from the open menu.
             if ok { commands::run(s, &id, tx); }

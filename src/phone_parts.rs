@@ -30,10 +30,16 @@ pub fn lead(child: El, left: f32, top: f32, h: f32) -> El {
 
 /// A root page's large title with its actions: 64 high under the inset, the icons ending 4 from the edge.
 pub fn large_title(title: &str, t: &Tokens, note: Option<El>, actions: Vec<El>) -> El {
-    let mut head = row().grow(1.0).shrink().min_w(0.0).gap(10.0).items_end()
+    // The title may run into the first button's padding, so it stays whole at the largest text on the narrowest phone.
+    let mut head = row().grow(1.0).shrink().min_w(0.0).mr(-11.0).gap(10.0).items_end()
         .child(text(title.to_owned()).font(style::display()).color(t.text).truncate().shrink().min_w(0.0));
     if let Some(note) = note { head = head.child(note); }
     row().key("large-title").w_full().min_h(64.0).pt(4.0).pl(EDGE).pr(4.0).center_y().child(head).children(actions)
+}
+
+/// A modal sheet's handle.
+pub fn grabber(t: &Tokens) -> El {
+    row().w_full().justify_center().pt(4.0).pb(6.0).child(el().w(36.0).h(5.0).radius(3.0).fill(t.border_strong))
 }
 
 /// The compact bar: 52 high, Back at the left, one-line title and sub line at the text edge.

@@ -332,13 +332,14 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     let total = items.len();
     let idx = p.idx.min(total.saturating_sub(1));
     let title = match p.kind { Kind::Model => "Change model", Kind::Agent => "Change agent", Kind::Effort => "Reasoning effort" };
+    if s.is_phone() { return Some(phone_sheet(s, k, t, title, &items, idx)); }
     let input = TextInput::new(&p.query).placeholder("Filter…").label(title).text_style(BASE)
         .plain().leading_icon(&crate::icons::SEARCH).leading_icon_size(14.0).height(m::HEIGHT_COMPACT).width(None)
         .on_edit(|s: &mut State| match s.picker.as_mut() { Some(p) => &mut p.query, None => &mut s.picker_idle_query })
         .on_change(|s: &mut State, _| { if let Some(p) = s.picker.as_mut() { p.idx = 0; } })
         .on_key(picker_key)
         .build(k).key("picker-input");
-    let rh = if s.is_phone() { m::HEIGHT_TOUCH } else { m::HEIGHT_ROW };
+    let rh = m::HEIGHT_ROW;
     let mut list = col().w_full().gap(1.0);
     if let Some(n) = &p.note { list = list.child(text(n.clone()).font(BASE).color(t.muted).px(m::SPACE_3).py(m::SPACE_2).key("note")); }
     else if items.is_empty() { list = list.child(text("No matches").font(BASE).color(t.muted).px(m::SPACE_3).py(m::SPACE_2).key("none")); }
@@ -379,22 +380,83 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     if let Some(sel) = items.get(idx).filter(|i| !i.detail.is_empty() && !i.detail[0].is_empty()) {
         card = card.child(col().key("detail").w_full().px(m::CARD_PADDING).pt(m::SPACE_2).max_h(40.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
             .child(text(sel.detail.join(" · ")).font(META).color(t.muted).wrap().max_lines(2)));
-    } else if !s.is_phone() {
+    } else {
         let pos = format!("{} of {total}", if total == 0 { 0 } else { idx + 1 });
         card = card.child(row().key("foot").w_full().px(m::CARD_PADDING).pt(m::SPACE_2).gap(m::SPACE_2).center_y()
             .child(text(if p.kind == Kind::Model { "↑↓ move · enter select · tab favorite · esc close" } else { "↑↓ move · tab/enter accept · esc close" }).font(META).color(t.muted).grow(1.0).shrink().min_w(0.0))
             .child(text(pos).font(META).color(t.muted)));
     }
-    let card = card.on_any_press(|s: &mut State, btn: PointerButton, p: PointerEvent, tx: &mut Tx| {
-        if btn == PointerButton::Primary && (p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h) {
-            if let Some(kind) = s.picker.as_ref().map(|p| p.kind) {
-                s.picker_dismissed = Some((kind, crate::fmt::now()));
-                dismiss(s, tx);
-            }
-        }
-    });
+    let card = card.on_any_press(press_outside);
     let card = k.elevate(card, &k.elevation.floating);
     Some(card)
+}
+
+fn press_outside(s: &mut State, btn: PointerButton, p: PointerEvent, tx: &mut Tx) {
+    if btn == PointerButton::Primary && (p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h) {
+        if let Some(kind) = s.picker.as_ref().map(|p| p.kind) {
+            s.picker_dismissed = Some((kind, crate::fmt::now()));
+            dismiss(s, tx);
+        }
+    }
+}
+
+/// The phone's picker: a bottom sheet of 56 pt rows (docs/phone-design.md), with the desktop's filter and keys.
+fn phone_sheet(s: &State, k: &Kit, t: &Tokens, title: &'static str, items: &[&PickItem], idx: usize) -> El {
+    use crate::phone_style as style;
+    use rune::el;
+    let Some(p) = s.picker.as_ref() else { return col() };
+    let total = items.len();
+    let input = TextInput::new(&p.query).placeholder("Filter…").label(title).text_style(style::body(400.0))
+        .plain()
+        .on_edit(|s: &mut State| match s.picker.as_mut() { Some(p) => &mut p.query, None => &mut s.picker_idle_query })
+        .on_change(|s: &mut State, _| { if let Some(p) = s.picker.as_mut() { p.idx = 0; } })
+        .on_key(picker_key)
+        .build(k).key("picker-input");
+    let note = |words: String, key: &'static str| text(words).font(style::meta(400.0)).color(t.muted).wrap().pl(style::EDGE).pr(style::RIGHT).py(16.0).key(key);
+    let mut list = col().w_full();
+    if let Some(n) = &p.note { list = list.child(note(n.clone(), "note")); }
+    else if items.is_empty() { list = list.child(note("No matches".into(), "none")); }
+    for (i, it) in items.iter().enumerate() {
+        let id = it.id.clone();
+        let on = i == idx;
+        let model = p.kind == Kind::Model;
+        let name_style = if model { style::scaled(rune::TextStyle::new(16.0, 500.0).lh(24.0).mono()) } else { style::list(500.0) };
+        let mut line = row().key(format!("item-{}", it.id)).w_full().min_h(56.0).pl(style::EDGE).pr(style::RIGHT).gap(8.0).center_y()
+            .role("button").label(it.label.clone())
+            .child(row().grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
+                .child(text(it.label.clone()).font(name_style).color(t.text).truncate().shrink().min_w(0.0).key(format!("item-label-{}", it.id)))
+                .child(text(if model && it.favorite { "★" } else { "" }).font(style::meta(400.0)).color(t.accent)));
+        let by = if on { t.secondary } else { t.muted };
+        if model && !it.hint.is_empty() {
+            line = line.child(icon(crate::icons::provider_mark(&crate::accounts::base(s, it.id.split('/').next().unwrap_or_default())), 16.0).color(by)
+                .key(format!("item-logo-{}", it.id)));
+            line = line.child(text(it.hint.clone()).font(style::meta(400.0)).color(by).truncate().shrink().min_w(0.0).key(format!("item-provider-{}", it.id)));
+        } else if !it.hint.is_empty() {
+            line = line.child(text(it.hint.clone()).font(style::meta(400.0)).color(by).truncate().shrink().min_w(0.0));
+        }
+        if it.current {
+            line = line.child(el().absolute(style::LEAD - 8.0, 16.0).size(16.0, 24.0).center()
+                .child(text("✓").font(style::list(700.0)).color(t.accent)));
+        }
+        let line = line.on_press(move |s: &mut State, tx: &mut Tx| choose(s, tx, Some(id.clone())));
+        list = list.child(if on { line.fill(t.row_selected) } else { line.press_fill(style::pressed(t, t.raised)) });
+    }
+    let matches = format!("{total} {}", if total == 1 { "match" } else { "matches" });
+    let mut card = col().w_full().corners([style::SHEET, style::SHEET, 0.0, 0.0]).fill(t.raised).pb(12.0)
+        .child(crate::phone_parts::grabber(t))
+        .child(row().key("head").w_full().pl(style::EDGE).pr(style::RIGHT).gap(8.0).items_end()
+            .child(text(title).font(style::heading()).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text(matches).font(style::meta(400.0)).color(t.muted)))
+        .child(row().key("picker-search").w_full().min_h(52.0).pl(style::EDGE).pr(style::RIGHT).center_y()
+            .child(col().grow(1.0).shrink().min_w(0.0).child(input.w_full()))
+            .child(el().absolute(style::LEAD - 10.0, 16.0).child(icon(&crate::icons::SEARCH, 20.0).color(t.muted)))
+            .child(el().pin(Some(style::EDGE), None, Some(style::RIGHT), Some(0.0)).h(1.5).fill(t.border_strong)))
+        .child(col().key("items").w_full().max_h(56.0 * 5.0).scroll(ScrollSpec::default()).child(list));
+    if let Some(sel) = items.get(idx).filter(|i| !i.detail.is_empty() && !i.detail[0].is_empty()) {
+        card = card.child(col().key("detail").w_full().pl(style::EDGE).pr(style::RIGHT).pt(8.0)
+            .child(text(sel.detail.join(" · ")).font(style::small(400.0)).color(t.muted).wrap().max_lines(2)));
+    }
+    card.on_any_press(press_outside)
 }
 
 // ------------------------------------------------------------------------------- starting context

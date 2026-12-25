@@ -7427,7 +7427,9 @@ fn phone_composer_popups_overlay_the_timeline_without_moving_it() {
         assert_eq!(el_with_key(&r, "timeline").expect("timeline")["rect"], base_rect, "{name}: the popup moved the timeline");
         let popup = el_with_key(&r, key).unwrap_or_else(|| panic!("{name}: {key} popup missing: {:?}", r.texts()));
         let bottom = popup["rect"][1].as_f64().unwrap() + popup["rect"][3].as_f64().unwrap();
-        assert!(bottom <= composer_top + 0.5, "{name}: popup reaches {bottom}, below the composer top {composer_top}");
+        // The model picker is a modal sheet from the screen's edge; the slash popup stays above the composer.
+        let limit = if key == "picker" { 844.0 } else { composer_top };
+        assert!(bottom <= limit + 0.5, "{name}: popup reaches {bottom}, below {limit}");
         for e in r.elements.iter().filter(|e| e.get("path").and_then(|p| p.as_str()).is_some_and(|p| p.contains("/composer-anchor/"))) {
             let Some((vy, vh)) = e["visible"][1].as_f64().zip(e["visible"][3].as_f64()) else { continue };
             assert!(vh <= 0.0 || vy + vh <= composer_top + 0.5, "{name}: {:?} visible below the composer top", e["key"]);
