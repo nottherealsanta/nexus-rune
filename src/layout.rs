@@ -1042,6 +1042,7 @@ fn load_peer(s: &mut State, id: String) {
             Ok(b) => { s.model.fill_view(v, &b); }
             Err(e) => { v.loaded = true; v.error = Some(e); }
         }
+        crate::compose::reconcile_pending_rows(s, &id);
         s.model.bump();
     });
     app::load_diags(s, &sid, true);

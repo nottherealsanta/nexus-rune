@@ -247,6 +247,9 @@ pub struct State {
     pub pending_row_seq: u64,
     /// Message and input ids already matched to a local row by identity.
     pub pending_confirmed: std::collections::HashSet<String>,
+    /// Recent `(turn_id or input_id, confirming id)` pairs, and each session's last busy turn.
+    pub pending_seen: std::collections::VecDeque<(String, String)>,
+    pub pending_turn_ids: HashMap<String, String>,
     /// The provider retry history dialog's text, while open.
     pub retry_detail: Option<String>,
     /// The native Core connection screen (see `connect_ui.rs`).
@@ -549,6 +552,8 @@ impl State {
             pending_rows: HashMap::new(),
             pending_row_seq: 0,
             pending_confirmed: Default::default(),
+            pending_seen: Default::default(),
+            pending_turn_ids: Default::default(),
             retry_detail: None,
             connect: Default::default(),
             splash: Default::default(),
