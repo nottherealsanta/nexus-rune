@@ -92,7 +92,14 @@ pub const RELEASE_S: f32 = 0.20;
 pub const CROSSFADE_S: f32 = 0.20;
 
 pub const HANDOFF_S: f64 = 0.6;
-pub const HOVER_S: f64 = 0.25;
+pub const TWINKLE_EASE_S: f32 = 0.2;
+pub const STOP_EASE_S: f32 = 0.15;
+/// Widest and narrowest header grids.
+pub const HEADER_COLS: usize = 48;
+pub const HEADER_COLS_MIN: usize = 24;
+pub const HEADER_CONTROL_H: f32 = 32.0;
+/// Window edge to the control's right edge: header padding, sidebar toggle and the gap between them.
+pub const HEADER_CONTROL_RIGHT: f32 = 8.0 + 32.0 + 4.0;
 pub const WAKE_BLINK_MAX: f32 = 0.78;
 pub const WAKE_STATIC_ALPHA: f32 = 0.30;
 pub const WORKING_UNDER_SPEECH: f32 = 0.30;
@@ -138,15 +145,16 @@ pub struct HeaderState {
     /// Manager working field and the instant it was handed work (the 600 ms handoff sweep).
     pub working: bool,
     pub working_at: f64,
-    /// Hover word assembly/dissolve timestamps.
-    pub hover_shown: bool,
-    pub hover_at: f64,
-    pub hover_left_at: f64,
+    /// Hover/focus progress (0..1): the blue twinkle when idle, the red tint during a call.
+    pub blue: f32,
+    pub red: f32,
+    /// A call started or ended under the pointer or focus: no twinkle or red until it leaves and returns.
+    pub hover_spent: bool,
 }
 
 impl Default for HeaderState {
     fn default() -> Self {
-        HeaderState { mode: HeaderMode::WakeOff, mode_at: 0.0, speaker_manager: false, prev: None, prev_at: 0.0, ending_from: HeaderSnapshot::default(), interrupt_request: false, interrupt_from: HeaderSnapshot::default(), was_active: false, working: false, working_at: 0.0, hover_shown: false, hover_at: 0.0, hover_left_at: 0.0 }
+        HeaderState { mode: HeaderMode::WakeOff, mode_at: 0.0, speaker_manager: false, prev: None, prev_at: 0.0, ending_from: HeaderSnapshot::default(), interrupt_request: false, interrupt_from: HeaderSnapshot::default(), was_active: false, working: false, working_at: 0.0, blue: 0.0, red: 0.0, hover_spent: false }
     }
 }
 
@@ -160,15 +168,6 @@ pub fn select_header_mode(active: bool, wake_on: bool, starting: bool, level: f3
     if thinking { HeaderMode::Thinking } else { HeaderMode::Listening }
 }
 
-/// The word the hover animation assembles into for the current header state.
-pub fn hover_word(mode: HeaderMode) -> Option<&'static str> {
-    match mode {
-        HeaderMode::WakeOff | HeaderMode::WakeOn => Some("Start"),
-        HeaderMode::Starting | HeaderMode::Ending => None,
-        _ => Some("Stop"),
-    }
-}
-
 /// A click/tick request or a voice connection in flight.
 pub fn is_starting(s: &State) -> bool {
     let m = &s.manager_ui;
@@ -179,28 +178,19 @@ pub fn reduced_motion(s: &State) -> bool {
     s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref())
 }
 
-/// Frames are requested only for animated call states; idle wake-off/wake-on stay still.
+fn pointed(s: &State) -> bool { s.manager_ui.indicator_hover || s.manager_ui.indicator_focus }
+/// Pointing at (or keyboard focus on) the control with no call: the blue twinkle.
+fn wants_blue(s: &State) -> bool { pointed(s) && !manager::call_active(s) && !s.manager_ui.header.hover_spent }
+/// Pointing at (or keyboard focus on) the control during a call: the red "stop" tint.
+fn wants_red(s: &State) -> bool { pointed(s) && manager::call_active(s) && !s.manager_ui.header.hover_spent }
+
+/// Frames are requested only while something moves; idle wake-off and reduced motion stay still.
 pub fn header_requests_frames(s: &State) -> bool {
     if reduced_motion(s) { return false; }
     let h = &s.manager_ui.header;
     match h.mode {
-        HeaderMode::WakeOff => h.prev.is_some() || hover_animating(s),
-        HeaderMode::WakeOn => true,
-        _ => h.prev.is_some() || true,
-    }
-}
-
-/// True while the hover word is assembling or dissolving.
-pub fn hover_animating(s: &State) -> bool {
-    let h = &s.manager_ui.header;
-    if hover_word(h.mode).is_none() { return false; }
-    let t = s.manager_ui.wave_t;
-    if s.manager_ui.indicator_hover {
-        t - h.hover_at < HOVER_S
-    } else if h.hover_left_at > 0.0 {
-        t - h.hover_left_at < HOVER_S
-    } else {
-        false
+        HeaderMode::WakeOff => h.prev.is_some() || wants_blue(s) || h.blue > 0.0 || h.red > 0.0,
+        _ => true,
     }
 }
 
@@ -275,7 +265,7 @@ pub fn over(dst: rune::Color, src: rune::Color) -> rune::Color {
     rune::Color { r: mix(src.r, dst.r), g: mix(src.g, dst.g), b: mix(src.b, dst.b), a }
 }
 
-/// Deterministic 0..1 hash for seeded blink phases and word scatter.
+/// Deterministic 0..1 hash for seeded blink and twinkle phases.
 fn hash01(a: u32, b: u32, salt: u32) -> f32 {
     let mut x = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77) ^ salt.wrapping_mul(0xC2B2_AE3D);
     x ^= x >> 16;
@@ -307,6 +297,40 @@ pub fn wake_blink(time: f64, col: usize, row: usize, reduced: bool) -> f32 {
 /// the grey idle grid on both light and dark headers.
 pub fn wake_color(t: &Tokens) -> rune::Color {
     blue(t).mix(rune::Color::BLACK, 0.5)
+}
+
+/// Hover twinkle brightness for one dot (0 = dark). Each dot runs private cycles of 1.9-2.6 s and lights
+/// once per cycle for 0.4-1.1 s, at a new moment and peak every time, so about a third of the grid is lit.
+pub fn twinkle(time: f64, col: usize, row: usize) -> f32 {
+    let dot = (col * DOT_ROWS + row) as u32;
+    let period = 1.9 + 0.7 * hash01(dot, 0, 101) as f64;
+    let at = time + period * hash01(dot, 0, 103) as f64;
+    let cycle = (at / period).floor();
+    let n = cycle as i64 as u32;
+    let duration = 0.4 + 0.7 * hash01(dot, n, 107) as f64;
+    let local = at - cycle * period - (period - duration) * hash01(dot, n, 109) as f64;
+    if local <= 0.0 || local >= duration { return 0.0; }
+    let env = (std::f64::consts::PI * local / duration).sin() as f32;
+    // A quick rise and a soft top: the dot reads as a light coming on, not a slow dim.
+    (0.6 + 0.4 * hash01(dot, n, 113)) * env.powf(0.7)
+}
+
+/// One dot under the twinkle: `progress` 0..1 brings dots in (and out) at staggered moments.
+fn twinkle_color(t: &Tokens, base: rune::Color, progress: f32, time: f64, col: usize, row: usize) -> rune::Color {
+    let delay = 0.6 * hash01(col as u32, row as u32, 127);
+    let gate = ((progress - delay) / 0.4).clamp(0.0, 1.0);
+    if gate <= 0.0 { return base; }
+    let b = twinkle(time, col, row);
+    let lit = if b > UNLIT_ALPHA { blue(t).alpha(b) } else { t.muted.alpha(UNLIT_ALPHA) };
+    base.mix_premul(lit, gate)
+}
+
+/// One dot under the stop tint: whatever is drawn turns the theme's red, and lit dots get a brightness
+/// floor so the control is plainly red even in silence.
+fn stop_color(t: &Tokens, base: rune::Color, progress: f32) -> rune::Color {
+    if progress <= 0.0 || base.a <= 0.0 { return base; }
+    let alpha = if base.a > 0.2 { 0.18 + 0.9 * base.a } else { base.a };
+    base.mix_premul(t.error.alpha(alpha), progress)
 }
 
 /// The Manager working aurora: travelling interference crests with dark troughs, per-dot shimmer, a slow
@@ -421,11 +445,9 @@ pub fn step_header_wave(s: &mut State, now: f64) {
     let starting = is_starting(s);
     let barge = std::mem::take(&mut s.manager_ui.header.interrupt_request);
     let user_after_barge = user > SPEAK_FLOOR || raw_user > SPEAK_FLOOR;
-    let hover_now = s.manager_ui.indicator_hover;
+    let pointed = pointed(s);
     let h = &mut s.manager_ui.header;
-    if hover_now && !h.hover_shown { h.hover_at = now; }
-    if !hover_now && h.hover_shown { h.hover_left_at = now; }
-    h.hover_shown = hover_now;
+    if !pointed { h.hover_spent = false; } else if active != h.was_active { h.hover_spent = true; }
     if active {
         h.was_active = true;
         if working_now && !h.working { h.working_at = now; }
@@ -480,6 +502,18 @@ pub fn step_header_wave(s: &mut State, now: f64) {
             h.mode = mode_now; h.mode_at = now; h.prev = None;
         }
     }
+    let (blue_on, red_on) = (wants_blue(s), wants_red(s));
+    // A capped step, so the first frame after an idle spell cannot jump to the end of the ease.
+    let dt = dt.min(0.05);
+    let ease = |current: f32, on: bool, over: f32| {
+        let target = if on { 1.0 } else { 0.0 };
+        if reduced { return target; }
+        let step = dt / over;
+        if on { (current + step).min(1.0) } else { (current - step).max(0.0) }
+    };
+    let h = &mut s.manager_ui.header;
+    h.blue = ease(h.blue, blue_on, TWINKLE_EASE_S);
+    h.red = ease(h.red, red_on, STOP_EASE_S);
 }
 
 pub fn wake_on(s: &State) -> bool {
@@ -587,163 +621,129 @@ pub fn fit_cols_at(available: f32, size: f32, gap: f32) -> usize {
     n.min(DOT_COLS) & !1
 }
 
-/// Number of dots a width can hold, capped at the full grid and kept even so a centred subset stays symmetric.
-pub fn fit_cols(available: f32) -> usize {
-    fit_cols_at(available, DOT_SIZE, DOT_GAP)
-}
-
 /// Width of a centred subset of `cols` dots.
 pub fn cols_width(cols: usize) -> f32 {
     if cols == 0 { 0.0 } else { cols as f32 * DOT_SIZE + (cols - 1) as f32 * DOT_GAP }
 }
 
 /// The Manager dot field: `cols` columns (centred in the full grid, capped at `DOT_COLS`) at any dot size
-/// and gap, with `fill(col, row)` giving each dot's colour. The desktop header and the phone Manager page
-/// share this renderer; the fade over the full-grid coordinates keeps narrow grids symmetric.
+/// and gap, with `fill(col, row)` giving each dot's colour. The phone Manager page draws this; the fade over
+/// the full-grid coordinates keeps narrow grids symmetric.
 pub fn dot_field(cols: usize, size: f32, gap: f32, fill: impl Fn(usize, usize) -> rune::Color) -> El {
     let cols = cols.min(DOT_COLS);
     let start = (DOT_COLS - cols) / 2;
+    dot_grid(start, cols, size, gap, |v, r| {
+        let mut color = fill(start + v, r);
+        color.a *= edge_fade(start + v) * row_fade(r);
+        color
+    })
+}
+
+/// `cols` columns of round dots; `fill(visible_col, row)` gives the final colour.
+fn dot_grid(start: usize, cols: usize, size: f32, gap: f32, fill: impl Fn(usize, usize) -> rune::Color) -> El {
     let mut grid = row().key("manager-dots").gap(gap).center_y();
-    for c in start..start + cols {
+    for v in 0..cols {
+        let c = start + v;
         let mut column = col().gap(gap).items_center();
         for r in 0..DOT_ROWS {
-            column = column.child(el().key(format!("manager-dot-{c}-{r}")).size(size, size).radius(size / 2.0).fill({
-                let mut color = fill(c, r);
-                color.a *= edge_fade(c) * row_fade(r);
-                color
-            }));
+            column = column.child(el().key(format!("manager-dot-{c}-{r}")).size(size, size).radius(size / 2.0).fill(fill(v, r)));
         }
         grid = grid.child(column);
     }
     grid
 }
 
-/// 5x7 dot-font glyphs for the hover words.
-fn glyph(ch: char) -> [&'static str; 7] {
-    match ch {
-        'S' => ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
-        'T' => ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
-        't' => ["00100", "00100", "11111", "00100", "00100", "00100", "00011"],
-        'a' => ["00000", "00000", "01110", "00001", "01111", "10001", "01111"],
-        'r' => ["00000", "00000", "10110", "11001", "10000", "10000", "10000"],
-        'o' => ["00000", "00000", "01110", "10001", "10001", "10001", "01110"],
-        'p' => ["00000", "00000", "11110", "10001", "10001", "11110", "10000"],
-        'A' => ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
-        'R' => ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
-        'O' => ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
-        'P' => ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
-        _ => ["00000"; 7],
-    }
+/// Header grid columns for a window width: 24 at 600 px and below, 48 from 1200 px, in even steps.
+pub fn header_cols(window_w: f32) -> usize {
+    let wide = ((window_w - 600.0) / 600.0).clamp(0.0, 1.0);
+    (HEADER_COLS_MIN + (wide * (HEADER_COLS - HEADER_COLS_MIN) as f32) as usize) & !1
 }
 
-/// A hover-word particle: its target cell, scattered origin and per-particle brightness.
-#[derive(Clone, Copy)]
-pub struct Particle { pub target: (usize, usize), pub scatter: (usize, usize), pub shade: f32 }
-
-pub fn word_particles(word: &str) -> Vec<Particle> {
-    let chars: Vec<char> = word.chars().collect();
-    let width = if chars.is_empty() { 0 } else { chars.len() * 5 + chars.len() - 1 };
-    let x0 = DOT_COLS.saturating_sub(width) / 2;
-    let y0 = (DOT_ROWS - 7) / 2;
-    let mut out = Vec::new();
-    for (ci, ch) in chars.into_iter().enumerate() {
-        let rows = glyph(ch);
-        for (ry, line) in rows.iter().enumerate() {
-            for (rx, bit) in line.chars().enumerate() {
-                if bit != '1' { continue; }
-                let tx = x0 + ci * 6 + rx;
-                let ty = y0 + ry;
-                let i = out.len() as u32;
-                let sx = (hash01(tx as u32, ty as u32, 211 + i) * (DOT_COLS - 1) as f32).round() as usize;
-                let sy = (hash01(tx as u32, ty as u32, 307 + i) * (DOT_ROWS - 1) as f32).round() as usize;
-                out.push(Particle { target: (tx, ty), scatter: (sx, sy), shade: 0.55 + 0.45 * hash01(tx as u32, ty as u32, 401 + i) });
-            }
+/// The full-grid column a visible header column shows. Effects that travel across the whole grid are
+/// squeezed to fit; waveforms and scatters keep their dot spacing and show the middle.
+fn grid_col(mode: HeaderMode, v: usize, cols: usize) -> usize {
+    match mode {
+        HeaderMode::Starting | HeaderMode::Thinking | HeaderMode::Interrupt if cols > 1 => {
+            (v * (DOT_COLS - 1) + (cols - 1) / 2) / (cols - 1)
         }
+        _ => (DOT_COLS - cols) / 2 + v,
     }
-    out
 }
 
-fn smoothstep(p: f32) -> f32 { let p = p.clamp(0.0, 1.0); p * p * (3.0 - 2.0 * p) }
-
-fn particle_alpha(particles: &[Particle], q: f32, fade: f32, col: usize, row: usize) -> Option<f32> {
-    let mut best = 0.0_f32;
-    for p in particles {
-        let x = p.scatter.0 as f32 + (p.target.0 as f32 - p.scatter.0 as f32) * q;
-        let y = p.scatter.1 as f32 + (p.target.1 as f32 - p.scatter.1 as f32) * q;
-        if x.round() as usize == col && y.round() as usize == row {
-            best = best.max(p.shade * fade);
-        }
-    }
-    if best > 0.0 { Some(best) } else { None }
+/// The header's edge fade, scaled to the visible columns.
+pub fn header_fade(v: usize, cols: usize) -> f32 {
+    let half = (cols as f32 - 1.0) / 2.0;
+    let u = ((v as f32 - half) / (cols as f32 / 2.0)).abs();
+    (1.0 - u.powi(3)).clamp(0.0, 1.0)
 }
 
-/// The hover word overlay: q = 0 scattered .. 1 assembled, fade 0..1.
+/// A header dot's colour before the edge and row fades.
 #[allow(clippy::too_many_arguments)]
-fn word_overlay(particles: &[Particle], q: f32, fade: f32, t: &Tokens, base: rune::Color, col: usize, row: usize, reveal_base: bool) -> rune::Color {
-    let word = particle_alpha(particles, q, fade, col, row).map(|a| t.text.alpha(a));
-    if reveal_base {
-        match word { Some(w) => over(base, w), None => base }
-    } else {
-        word.unwrap_or_else(|| t.muted.alpha(UNLIT_ALPHA))
-    }
-}
-
-/// The header Manager control's dots in every state: same footprint, no pill or glyph.
-pub fn header_dot_field(s: &State, t: &Tokens, dark: bool, wake_on: bool) -> El {
-    header_dot_field_cols(s, t, dark, wake_on, DOT_COLS)
-}
-
-pub fn header_dot_field_cols(s: &State, t: &Tokens, dark: bool, wake_on: bool, cols: usize) -> El {
+fn header_color(s: &State, t: &Tokens, dark: bool, wake_on: bool, cols: usize, v: usize, row: usize) -> rune::Color {
     let h = &s.manager_ui.header;
     let reduced = reduced_motion(s);
     let time = s.manager_ui.wave_t;
-    let (user, mgr) = (s.manager_ui.wave_user_smooth, s.manager_ui.wave_mgr_smooth);
-    let cols = cols.min(DOT_COLS);
-    let current = |col: usize, row: usize| {
-        if h.mode == HeaderMode::Ending {
-            let progress = (((time - h.mode_at) / ENDING_S).clamp(0.0, 1.0)) as f32;
-            ending_color(h.ending_from, progress, time, reduced, t, dark, col, row, wake_on)
-        } else {
-            mode_color_full(h.mode, time, h.mode_at, reduced, t, dark, col, row, user, mgr, h.working || h.mode == HeaderMode::Thinking, h.working_at)
-        }
+    let col = grid_col(h.mode, v, cols);
+    let mut color = if h.mode == HeaderMode::Ending {
+        let progress = (((time - h.mode_at) / ENDING_S).clamp(0.0, 1.0)) as f32;
+        ending_color(h.ending_from, progress, time, reduced, t, dark, grid_col(h.ending_from.mode, v, cols), row, wake_on)
+    } else {
+        let (user, mgr) = (s.manager_ui.wave_user_smooth, s.manager_ui.wave_mgr_smooth);
+        mode_color_full(h.mode, time, h.mode_at, reduced, t, dark, col, row, user, mgr, h.working || h.mode == HeaderMode::Thinking, h.working_at)
     };
-    // Hover word: assemble (~250 ms eased), hold, dissolve on leave; reduced motion shows it static.
-    let word = hover_word(h.mode);
-    let hover_vis = if word.is_some() && !matches!(h.mode, HeaderMode::Starting | HeaderMode::Ending) {
-        if reduced {
-            s.manager_ui.indicator_hover.then_some((1.0_f32, 1.0_f32, false))
-        } else if s.manager_ui.indicator_hover {
-            let p = ((time - h.hover_at) / HOVER_S).clamp(0.0, 1.0) as f32;
-            Some((smoothstep(p), (0.35 + 0.65 * p).min(1.0), false))
-        } else if h.hover_left_at > 0.0 && time - h.hover_left_at < HOVER_S {
-            let p = ((time - h.hover_left_at) / HOVER_S).clamp(0.0, 1.0) as f32;
-            Some((1.0 - smoothstep(p), 1.0 - p, true))
-        } else {
-            None
-        }
-    } else { None };
-    let particles = hover_vis.and_then(|_| word.map(word_particles));
-    let fill = |c: usize, r: usize| {
-        if let (Some(&(q, fade, reveal)), Some(ps)) = (hover_vis.as_ref(), particles.as_ref()) {
-            word_overlay(ps, q, fade, t, current(c, r), c, r, reveal)
-        } else {
-            current(c, r)
-        }
-    };
-    let grid = |f: &dyn Fn(usize, usize) -> rune::Color| dot_field(cols, DOT_SIZE, DOT_GAP, f);
-    if !reduced && hover_vis.is_none() && let Some(prev) = h.prev {
+    if !reduced && let Some(prev) = h.prev {
         let progress = (((time - h.prev_at) / TRANSITION_S).clamp(0.0, 1.0)) as f32;
         if progress < 1.0 {
-            let blended = |c: usize, r: usize| snapshot_color(prev, time, reduced, t, dark, c, r).mix_premul(current(c, r), progress);
-            return dot_field(cols, DOT_SIZE, DOT_GAP, blended);
+            color = snapshot_color(prev, time, reduced, t, dark, grid_col(prev.mode, v, cols), row).mix_premul(color, progress);
         }
     }
-    if hover_vis.is_some() {
-        return dot_field(cols, DOT_SIZE, DOT_GAP, fill);
-    }
-    grid(&current)
+    // Reduced motion has no ease and asks for no frames, so it follows the pointer directly.
+    let (blue_p, red_p) = if reduced {
+        (f32::from(u8::from(wants_blue(s))), f32::from(u8::from(wants_red(s))))
+    } else {
+        (h.blue, h.red)
+    };
+    color = twinkle_color(t, color, blue_p, if reduced { 0.0 } else { time }, v, row);
+    stop_color(t, color, red_p)
 }
 
+/// The header Manager control's dots in every state.
+pub fn header_dot_field(s: &State, t: &Tokens, dark: bool, wake_on: bool, cols: usize) -> El {
+    let cols = cols.min(DOT_COLS);
+    dot_grid((DOT_COLS - cols) / 2, cols, DOT_SIZE, DOT_GAP, |v, r| {
+        let mut color = header_color(s, t, dark, wake_on, cols, v, r);
+        color.a *= header_fade(v, cols) * row_fade(r);
+        color
+    })
+}
+
+/// The header Manager control: hover or keyboard focus, left press, secondary-press menu and dots.
+/// The header and the card stage's overlay above the scrim are the same control.
+pub fn header_control(s: &State, t: &Tokens, dark: bool, window_w: f32, key: &'static str) -> El {
+    let cols = header_cols(window_w);
+    let label = if manager::call_active(s) { "End Manager call" } else { "Start Manager call" };
+    el().key(key).w(cols_width(cols) + 8.0).h(HEADER_CONTROL_H).center()
+        .role("button").focusable(true).label(label.to_owned()).help(label.to_owned())
+        .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
+            if s.manager_ui.indicator_hover != inside {
+                s.manager_ui.indicator_hover = inside;
+                manager::ensure_wave_tick(s);
+                tx.instant();
+            }
+        })
+        .on_focus_change(|s: &mut State, focused, tx: &mut Tx| {
+            // A pointer press also focuses; only keyboard focus counts, or the look would stick.
+            let shown = focused && tx.focus_visible();
+            if s.manager_ui.indicator_focus != shown {
+                s.manager_ui.indicator_focus = shown;
+                manager::ensure_wave_tick(s);
+                tx.instant();
+            }
+        })
+        .on_secondary_press(|s: &mut State, p: rune::PointerPress, _: &mut Tx| manager::open_menu(s, Some((p.x, p.y))))
+        .on_press(|s: &mut State| manager::header_press(s))
+        .child(header_dot_field(s, t, dark, wake_on(s), cols))
+}
 
 fn session_row(s: &State, rowv: &Value, t: &Tokens) -> El {
     let n = rowv["n"].as_i64().unwrap_or_default();
@@ -916,22 +916,12 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
     }
     menu(s, t, win, layer);
     let Some(card) = s.manager_ui.card.as_ref() else { return };
-    let slot = crate::manager_ui::DOT_WIDTH + 8.0;
-    let hole_x = (win.0 - 8.0 - 32.0 - 4.0 - slot).max(0.0);
+    let slot = cols_width(header_cols(win.0)) + 8.0;
+    let hole_x = (win.0 - HEADER_CONTROL_RIGHT - slot).max(0.0);
     layer.push(el().key("manager-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(rune::Color::BLACK.alpha(0.4)).on_press(|s: &mut State| manager::dismiss_card(s)));
-    let indicator = el().key("manager-indicator-overlay").absolute(hole_x, 10.0).w(slot).h(28.0)
-        .center().role("button").label(if manager::call_active(s) { "End Manager call".to_owned() } else { "Manager".to_owned() })
-        .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
-            if s.manager_ui.indicator_hover != inside {
-                s.manager_ui.indicator_hover = inside;
-                manager::ensure_wave_tick(s);
-                tx.instant();
-            }
-        })
-        .on_press(|s: &mut State| manager::header_press(s))
-        .child(header_dot_field(s, t, s.resolved_dark.get(), wake_on(s)));
-    layer.push(indicator);
+    layer.push(header_control(s, t, s.resolved_dark.get(), win.0, "manager-indicator-overlay")
+        .absolute(hole_x, (48.0 - HEADER_CONTROL_H) / 2.0));
 
     let ty = card["type"].as_str().unwrap_or("");
     let width = match ty {
@@ -982,7 +972,11 @@ pub fn menu(s: &State, t: &Tokens, win: (f32, f32), layer: &mut Vec<El>) {
     let height = count as f32 * 29.0 + 16.0;
     let (x, y) = match s.manager_ui.menu_at {
         Some((px, py)) => (px.min(win.0 - width - 8.0).max(8.0), py.min(win.1 - height - 8.0).max(8.0)),
-        None => ((win.0 - width - 56.0).max(8.0), 44.0_f32),
+        // Centred under the header control, kept inside the window.
+        None => {
+            let centre = win.0 - HEADER_CONTROL_RIGHT - (cols_width(header_cols(win.0)) + 8.0) / 2.0;
+            ((centre - width / 2.0).min(win.0 - width - 8.0).max(8.0), 44.0_f32)
+        }
     };
     let wake = if s.wake.settings.enabled() { "Wake word: On" } else { "Wake word: Off" };
     let item = |key: &'static str, label: String| {
@@ -1251,29 +1245,166 @@ mod tests {
         assert!(static_a > 0 && static_a * 100 <= total * 8 && b > 0);
     }
 
-    #[test]
-    fn hover_word_particles_assemble_from_scatter_into_five_by_seven_glyphs() {
-        for word in ["Start", "Stop"] {
-            let ps = word_particles(word);
-            assert!(!ps.is_empty());
-            assert!(ps.iter().all(|p| p.target.0 < DOT_COLS && p.target.1 < DOT_ROWS));
-            assert!(ps.iter().any(|p| p.scatter != p.target), "dots start scattered");
-            let targets: std::collections::HashSet<_> = ps.iter().map(|p| p.target).collect();
-            assert_eq!(targets.len(), ps.len(), "each glyph dot is distinct");
-        }
-        let ws = word_particles("Start");
-        let w = word_particles("Stop");
-        assert!(ws.len() > w.len(), "Start is five letters, Stop four");
+    fn all_dots(cols: usize) -> impl Iterator<Item = (usize, usize)> {
+        (0..cols).flat_map(|c| (0..DOT_ROWS).map(move |r| (c, r)))
     }
 
     #[test]
-    fn hover_word_follows_the_state_and_starting_ending_show_none() {
-        assert_eq!(hover_word(HeaderMode::WakeOff), Some("Start"));
-        assert_eq!(hover_word(HeaderMode::WakeOn), Some("Start"));
-        assert_eq!(hover_word(HeaderMode::Listening), Some("Stop"));
-        assert_eq!(hover_word(HeaderMode::Thinking), Some("Stop"));
-        assert_eq!(hover_word(HeaderMode::Starting), None);
-        assert_eq!(hover_word(HeaderMode::Ending), None);
+    fn the_twinkle_is_deterministic_bounded_and_lights_about_a_third_of_different_dots() {
+        let cols = HEADER_COLS;
+        let total = (cols * DOT_ROWS) as f64;
+        let mut sum = 0.0;
+        // Epoch timestamps too: the phase must not collapse.
+        for base in [0.0, 1.8e9] {
+            for step in 0..200 {
+                let time = base + step as f64 * 0.137;
+                let lit: Vec<_> = all_dots(cols).filter(|(c, r)| {
+                    let b = twinkle(time, *c, *r);
+                    assert!((0.0..=1.0).contains(&b));
+                    assert_eq!(b, twinkle(time, *c, *r), "deterministic");
+                    b > UNLIT_ALPHA
+                }).collect();
+                let share = lit.len() as f64 / total;
+                assert!((0.18..0.48).contains(&share), "share {share} at {time}");
+                sum += share;
+            }
+        }
+        let mean = sum / 400.0;
+        assert!((0.27..0.39).contains(&mean), "about a third lit: {mean}");
+        let at = |time: f64| all_dots(cols).filter(|(c, r)| twinkle(time, *c, *r) > UNLIT_ALPHA).collect::<Vec<_>>();
+        assert_ne!(at(3.0), at(4.0));
+        assert_ne!(at(3.0), at(3.0 + 2.25), "no short repeat");
+        let peak = all_dots(cols).map(|(c, r)| twinkle(3.0, c, r)).fold(0.0_f32, f32::max);
+        assert!(peak > WAKE_BLINK_MAX, "brighter than the wake blink: {peak}");
+    }
+
+    fn hovered(now: f64) -> State {
+        let mut s = state();
+        s.manager_ui.indicator_hover = true;
+        step_header_wave(&mut s, now);
+        s
+    }
+
+    fn run(s: &mut State, from: f64, seconds: f64) {
+        for i in 1..=(seconds / 0.033).ceil() as usize { step_header_wave(s, from + i as f64 * 0.033); }
+    }
+
+    #[test]
+    fn hover_and_focus_ease_the_twinkle_in_and_out_and_idle_asks_for_no_frames() {
+        let mut s = state();
+        step_header_wave(&mut s, 1.0);
+        assert!(!header_requests_frames(&s));
+        s.manager_ui.indicator_hover = true;
+        assert!(header_requests_frames(&s), "the pointer starts the ticker");
+        step_header_wave(&mut s, 5.0);
+        assert!(s.manager_ui.header.blue < 0.3, "eases in, even after a long idle spell");
+        run(&mut s, 5.0, 0.3);
+        assert_eq!((s.manager_ui.header.blue, s.manager_ui.header.red), (1.0, 0.0));
+        s.manager_ui.indicator_hover = false;
+        assert!(header_requests_frames(&s), "easing out");
+        run(&mut s, 5.3, 0.3);
+        assert_eq!(s.manager_ui.header.blue, 0.0);
+        assert!(!header_requests_frames(&s), "idle again");
+        s.manager_ui.indicator_focus = true;
+        run(&mut s, 6.0, 0.3);
+        assert_eq!(s.manager_ui.header.blue, 1.0, "keyboard focus looks like hover");
+    }
+
+    #[test]
+    fn every_lit_dot_is_the_error_red_during_a_call_in_every_mode() {
+        for dark in [false, true] {
+            let t = crate::theme::tokens(dark);
+            for (mode, user, mgr) in [(HeaderMode::Starting, 0.0, 0.0), (HeaderMode::Listening, 0.0, 0.0), (HeaderMode::UserSpeaking, 0.8, 0.0),
+                (HeaderMode::ManagerSpeaking, 0.0, 0.8), (HeaderMode::Thinking, 0.0, 0.0), (HeaderMode::Interrupt, 0.5, 0.5)] {
+                let mut s = hovered(1.0);
+                s.manager_ui.call = Some("c".to_owned());
+                s.manager_ui.header.mode = mode;
+                s.manager_ui.header.red = 1.0;
+                s.manager_ui.header.blue = 0.0;
+                s.manager_ui.header.working = true;
+                s.manager_ui.wave_t = 2.3;
+                s.manager_ui.wave_user_smooth = user;
+                s.manager_ui.wave_mgr_smooth = mgr;
+                let mut lit = 0;
+                for (v, r) in all_dots(HEADER_COLS) {
+                    let c = header_color(&s, t, dark, false, HEADER_COLS, v, r);
+                    if c.a == 0.0 { continue; }
+                    assert!((c.r - t.error.r).abs() < 0.01 && (c.g - t.error.g).abs() < 0.01 && (c.b - t.error.b).abs() < 0.01, "{mode:?} {c:?}");
+                    if c.a >= 0.4 { lit += 1; }
+                }
+                assert!(lit >= HEADER_COLS, "plainly red in {mode:?}: {lit}");
+            }
+        }
+    }
+
+    #[test]
+    fn starting_or_ending_a_call_under_the_pointer_or_focus_changes_nothing_until_it_returns() {
+        for keyboard in [false, true] {
+            let mut s = state();
+            let point = |s: &mut State, on: bool| {
+                if keyboard { s.manager_ui.indicator_focus = on; } else { s.manager_ui.indicator_hover = on; }
+            };
+            point(&mut s, true);
+            step_header_wave(&mut s, 1.0);
+            run(&mut s, 1.0, 0.3);
+            assert_eq!(s.manager_ui.header.blue, 1.0);
+            s.manager_ui.call = Some("c".to_owned());
+            run(&mut s, 1.3, 1.0);
+            assert_eq!((s.manager_ui.header.blue, s.manager_ui.header.red), (0.0, 0.0), "no red right after starting");
+            point(&mut s, false);
+            step_header_wave(&mut s, 2.5);
+            point(&mut s, true);
+            run(&mut s, 2.5, 0.3);
+            assert_eq!(s.manager_ui.header.red, 1.0, "red on return");
+            s.manager_ui.call = None;
+            run(&mut s, 2.8, 1.0);
+            assert_eq!(s.manager_ui.header.mode, HeaderMode::WakeOff);
+            assert_eq!((s.manager_ui.header.blue, s.manager_ui.header.red), (0.0, 0.0));
+            assert!(!header_requests_frames(&s), "a still pointer after the end is idle");
+            point(&mut s, false);
+            step_header_wave(&mut s, 4.0);
+            point(&mut s, true);
+            run(&mut s, 4.0, 0.3);
+            assert_eq!(s.manager_ui.header.blue, 1.0);
+        }
+    }
+
+    #[test]
+    fn reduced_motion_shows_a_still_blue_scatter_and_a_still_red_without_frames() {
+        let t = crate::theme::tokens(true);
+        let mut s = hovered(1.0);
+        s.system_reduced_motion.set(true);
+        assert!(!header_requests_frames(&s));
+        let frame = |s: &State| all_dots(HEADER_COLS).map(|(v, r)| header_color(s, t, true, false, HEADER_COLS, v, r)).collect::<Vec<_>>();
+        let a = frame(&s);
+        s.manager_ui.wave_t = 9.0;
+        assert_eq!(a, frame(&s));
+        let lit = a.iter().filter(|c| c.b == blue(t).b).count();
+        assert!(lit > a.len() / 5 && lit < a.len() / 2, "{lit}");
+        s.manager_ui.call = Some("c".to_owned());
+        step_header_wave(&mut s, 10.0);
+        s.manager_ui.indicator_hover = false;
+        step_header_wave(&mut s, 10.1);
+        s.manager_ui.indicator_hover = true;
+        assert!(!header_requests_frames(&s));
+        assert!(frame(&s).iter().all(|c| c.a == 0.0 || (c.r - t.error.r).abs() < 0.01));
+    }
+
+    #[test]
+    fn the_header_grid_narrows_in_even_steps_and_scales_its_fade() {
+        assert_eq!([600.0, 900.0, 1440.0, 1920.0].map(header_cols), [24, 36, 48, 48]);
+        assert_eq!(header_cols(400.0), 24);
+        for w in 600..1920 {
+            let n = header_cols(w as f32);
+            assert!(n.is_multiple_of(2) && header_cols(w as f32 + 1.0) >= n);
+        }
+        for cols in [24, 36, 48] {
+            assert!(header_fade(0, cols) > 0.0 && header_fade(0, cols) < 0.2);
+            assert_eq!(header_fade(0, cols), header_fade(cols - 1, cols));
+            assert!(header_fade(cols / 2, cols) > 0.99);
+            assert_eq!((grid_col(HeaderMode::Starting, 0, cols), grid_col(HeaderMode::Starting, cols - 1, cols)), (0, DOT_COLS - 1));
+            assert_eq!(grid_col(HeaderMode::Listening, 0, cols), (DOT_COLS - cols) / 2);
+        }
     }
 
     #[test]
@@ -1289,9 +1420,8 @@ mod tests {
         assert_eq!(row_fade(0), 0.80);
         assert_eq!(row_fade(1), 0.92);
         assert_eq!(row_fade(4), 1.0);
-        assert_eq!(fit_cols(1000.0), DOT_COLS);
-        assert!(fit_cols(100.0) < DOT_COLS && fit_cols(100.0) >= 16);
-        assert_eq!(fit_cols(100.0) % 2, 0, "narrow subsets stay symmetric");
+        assert_eq!(fit_cols_at(1000.0, DOT_SIZE, DOT_GAP), DOT_COLS);
+        assert_eq!(fit_cols_at(100.0, DOT_SIZE, DOT_GAP) % 2, 0, "narrow subsets stay symmetric");
     }
 
     #[test]

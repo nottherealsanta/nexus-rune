@@ -566,7 +566,9 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
                     tx.instant();
                 })
         };
-        left = left.w(s.left_w + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).child(
+        // Lines the right group up with the sidebar's edge, and gives that space back on a narrow window.
+        // The rail toggle and the three tabs: the narrowest this group may get.
+        left = left.w(s.left_w + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).min_w(RAIL_W + 106.0).shrink().child(
             row().gap(2.0).padding(2.0).radius(3.0).fill(t.raised)
                 .child(tab(LeftTab::Sessions, "sidebar.sessions", &ic::SESSIONS, "Sessions"))
                 .child(tab(LeftTab::Files, "sidebar.files", &ic::FILES, "Files"))
@@ -574,23 +576,24 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
         );
     }
     let waiting = s.model.selected().is_some_and(|id| s.model.attention(id));
-    let mut right = row().center_y().gap(4.0).px(8.0);
+    // On a narrow window the waiting notices are clipped; the Manager control and toggle keep their size.
+    let mut right = row().center_y().gap(4.0).px(8.0).min_w(0.0).shrink();
     if waiting {
-        right = right.child(row().key("waiting").gap(4.0).center_y().pr(4.0)
+        right = right.child(row().key("waiting").gap(4.0).center_y().pr(4.0).min_w(0.0).shrink()
             .child(text("◆").font(BASE).color(t.accent))
-            .child(text("waiting for you").font(BASE).color(t.accent)));
+            .child(text("waiting for you").font(BASE).color(t.accent).truncate()));
     }
     let elsewhere = waiting_elsewhere(&s.model);
     if let Some(first) = elsewhere.first().cloned() {
         let n = elsewhere.len();
         let label = format!("{n} other session{} waiting for input", if n == 1 { "" } else { "s" });
         let count = if n == 1 { "1 other".to_owned() } else { format!("{n} others") };
-        right = right.child(row().key("waiting-elsewhere").h(28.0).px(8.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover)
+        right = right.child(row().key("waiting-elsewhere").h(28.0).px(8.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover).min_w(0.0).shrink()
             .role("button").label(label.clone()).help(format!("{label}. Opens the waiting session."))
             // Quieter than the selected session's `◆ waiting for you`: the diamond carries the accent,
             // the words are secondary.
             .child(text("◆").font(BASE).color(t.accent))
-            .child(text(format!("{count} waiting")).font(BASE).color(t.secondary))
+            .child(text(format!("{count} waiting")).font(BASE).color(t.secondary).truncate())
             .on_press(move |s: &mut State| { s.notifications_open = false; app::open_session(s, first.clone()); }));
     }
     if let Some((word, detail)) = s.connection_status() {
@@ -612,41 +615,16 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
     // One Manager control (navigation.header manager_button): left click starts/ends the call with voice,
     // right click opens its small menu, which also carries the wake-word toggle.
     let manager_on = s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false);
-    let wake_on = crate::manager_ui::wake_on(s);
-    let mut centre: Option<El> = None;
     if manager_on || crate::wake::AVAILABLE {
-        let active = crate::manager::call_active(s);
-        let label = if active { "End Manager call".to_owned() } else { "Manager".to_owned() };
-        // Narrow windows shrink the dot grid symmetrically so it never collides with the header groups.
-        let left_extent = if s.left_open { s.left_w + RAIL_W + 8.0 } else { RAIL_W + 8.0 };
-        let avail = (window_w - 2.0 * left_extent.max(96.0)).max(0.0);
-        let cols = crate::manager_ui::fit_cols(avail);
-        let dots_w = crate::manager_ui::cols_width(cols) + 8.0;
-        let b = el().key("manager").absolute(((window_w - dots_w) / 2.0).max(0.0), 0.0).w(dots_w).h(TOP_H).center()
-            .role("button").label(label.clone()).help(label)
-            .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
-                if s.manager_ui.indicator_hover != inside {
-                    s.manager_ui.indicator_hover = inside;
-                    crate::manager::ensure_wave_tick(s);
-                    tx.instant();
-                }
-            })
-            .on_secondary_press(|s: &mut State, p: rune::PointerPress, _: &mut Tx| {
-                crate::manager::open_menu(s, Some((p.x, p.y)));
-            })
-            .on_press(|s: &mut State| crate::manager::header_press(s))
-            .child(crate::manager_ui::header_dot_field_cols(s, t, dark, wake_on, cols));
-        centre = Some(b);
+        right = right.child(crate::manager_ui::header_control(s, t, dark, window_w, "manager"));
     }
     right = right.child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, s.right_open, t).key("right")
         .on_press(|s: &mut State| app::set_details_open(s, !s.right_open)));
-    let mut bar = row().w_full().h(TOP_H).center_y().fill(t.sidebar).window_drag()
+    row().w_full().h(TOP_H).center_y().fill(t.sidebar).window_drag()
         .pl(if inset > 0.0 { inset + 8.0 } else { 0.0 })
         .child(left.key("left"))
         .child(el().grow(1.0).key("gap"))
-        .child(right.key("actions"));
-    if let Some(b) = centre { bar = bar.child(b); }
-    bar
+        .child(right.key("actions"))
 }
 
 // ------------------------------------------------------------------------------------- project rail
@@ -924,9 +902,8 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             list = list.child(row().key("archived-only").w_full().pt(10.0).px(14.0).pb(4.0).center_y().justify_end()
                 .child(archive_toggle("show-archived".into())));
         }
-        if empty {
-            let msg = if general { "No Manager sessions yet" } else if s.show_archived { "No archived sessions" } else { "No sessions yet" };
-            list = list.child(text(msg).font(BASE).color(t.muted).key("empty").padding(16.0));
+        if empty && s.show_archived {
+            list = list.child(text("No archived sessions").font(BASE).color(t.muted).key("empty").padding(16.0));
         }
         col().w_full().grow(1.0).min_h(0.0)
             .child(head)
