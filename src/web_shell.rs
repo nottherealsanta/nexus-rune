@@ -12,12 +12,12 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen(inline_js = r#"
 let installed = false;
 
-export function install(callback, activity, update) {
+export function install(callback, activity, updateReady) {
   if (installed) return;
   installed = true;
   // The PWA's start-up script downloads a new build beside the running one and says when it is complete.
-  window.addEventListener('nexus-update', () => update());
-  if (window.__nexusUpdate) update();
+  window.addEventListener('nexus-update', () => updateReady());
+  if (window.__nexusUpdate) updateReady();
   let gap = 0;
 
   for (const type of ['pointerdown', 'wheel', 'keydown', 'input', 'paste']) {

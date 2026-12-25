@@ -129,6 +129,7 @@ fn page_layer(s: &State, route: &Route, keyboard: f32, shell: &Shell) -> El {
     };
     let inset = if keyboard > 0.0 { keyboard } else { phone::shell_bottom_inset(page, keyboard, bottom) };
     let mut layer = col().w_full().h_full().fill(style::page(t, dark)).pb(inset).child(body.grow(1.0).min_h(0.0).w_full());
+    if let Some(line) = crate::alerts::phone_update_line(s, t) { layer = layer.child(line); }
     if phone::tab_bar_visible(page) && keyboard <= 0.0 { layer = layer.child(tab_bar(s, t, bottom, page)); }
     layer
 }

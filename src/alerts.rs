@@ -328,8 +328,10 @@ pub fn banners(s: &State) -> Vec<Banner> {
         });
     }
     if s.alerts.update_ready {
+        // The phone shows no notices for a refused Reload, so the line itself says what holds it.
+        let text = if s.is_phone() && unsent(s) { "Update ready · send drafts first" } else { "Update ready" };
         out.push(Banner {
-            key: UPDATE_READY.into(), level: Level::Info, loading: false, text: "Update ready".into(),
+            key: UPDATE_READY.into(), level: Level::Info, loading: false, text: text.into(),
             sub: String::new(), actions: vec![("Reload", RELOAD, "banner-reload")], dismissible: false,
         });
     }
@@ -340,6 +342,12 @@ pub fn banners(s: &State) -> Vec<Banner> {
 
 /// Whether the first banner is the connection one (the header hides its own mark then, as NSH does).
 pub fn connection_banner_shown(s: &State) -> bool { banners(s).first().is_some_and(|b| b.key == "conn") }
+
+/// The phone's only banner: a downloaded update waiting for a reload.
+pub fn phone_update_line(s: &State, t: &Tokens) -> Option<El> {
+    let b = banners(s).into_iter().find(|b| b.key == UPDATE_READY)?;
+    Some(waits_line(&b, 0, true, t))
+}
 
 pub fn banner_view(s: &State, t: &Tokens) -> Option<El> {
     let list = banners(s);
@@ -781,5 +789,8 @@ mod notice_tests {
         reload_for_update(&mut s);
         assert!(s.notice.take().unwrap().starts_with("You have unsent text"));
         assert_eq!(s.draft.text, "half a thought");
+        // The phone shows no notices, so its line carries the reason.
+        s.phone_layout.set(true);
+        assert!(banners(&s).iter().any(|b| b.text == "Update ready · send drafts first"));
     }
 }

@@ -305,8 +305,9 @@ function swap(html, pattern, replacement) {
   }
   return html.replace(pattern, () => replacement);
 }
-let html = swap(template, /<style>[^<]*#status[^<]*<\/style>\s*/, "");
-html = swap(html, /<div id="status">[^<]*<\/div>/, loadingScreen);
+// Only the `#status` rule goes: the rest of Rune's style (page box, focus ring) stays.
+let html = swap(template, /#status\{[^}]*\}/, "");
+html = swap(html, /<(div|main) id="status"[^>]*>[^<]*<\/\1>/, loadingScreen);
 html = swap(html, /<script type="module">[\s\S]*?<\/script>/, `<script type="module" data-nexus-boot>\n${script}\nboot(${JSON.stringify({ v: shellVersion, files: core })});\n</script>`);
 // A home-screen PWA focuses a hidden 1 px field to open the keyboard; iOS then scrolls the document to reveal it
 // even with `overflow:hidden`, sliding the fixed canvas (and the conversation header) off screen. Pin the document
@@ -385,7 +386,11 @@ self.addEventListener("message", (event) => {
   } else if (data.type === "started" && data.v === VERSION) {
     event.waitUntil((async () => {
       // The app asks for its fonts right after its first frame; give that request time to fill the cache.
-      await new Promise((done) => setTimeout(done, 8000));
+      // A newer build cannot activate while this worker is busy, so stop waiting as soon as one shows up.
+      for (let i = 0; i < 16; i++) {
+        if (self.registration.installing || self.registration.waiting) return;
+        await new Promise((done) => setTimeout(done, 500));
+      }
       const older = await olderCaches();
       const cache = await caches.open(SHELL);
       await Promise.all(FILES.map((file) => keep(cache, file, older)));

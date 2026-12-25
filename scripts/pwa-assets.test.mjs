@@ -19,11 +19,17 @@ function build() {
   fs.writeFileSync(path.join(dir, "index.html"), `<!doctype html>
 <html lang="en">
 <title>Rune</title>
-<style>html,body{margin:0}#status{font:16px system-ui;padding:24px}</style>
-<div id="status">Loading…</div>
+<style>html,body{margin:0}#status{font:16px system-ui;padding:24px}:focus-visible{outline:2px solid Highlight}</style>
+<main id="status" aria-live="polite">Loading…</main>
+
 <script type="module">
-import init from './app.js';
-await init();
+import init from './app.js?v=4d24ef95edbc4933';
+try {
+    await init({ module_or_path: './app_bg.wasm?v=6cfa37f06c60f3eb' });
+    document.querySelector('#status').remove();
+} catch (error) {
+    document.querySelector('#status').textContent = String(error);
+}
 </script>
 </html>
 `);
@@ -87,6 +93,8 @@ test("writes brotli and gzip files that match the originals", () => {
 test("the loading screen replaces Rune's, is small, and knows the decoded sizes", () => {
   const { dir, html, sw } = build();
   assert.doesNotMatch(html, /Loading…|await init\(\);/);
+  assert.match(html, /:focus-visible/);
+  assert.doesNotMatch(html, /#status\{font:16px/);
   assert.match(html, /role="progressbar"/);
   assert.match(html, /Try again/);
   assert.match(html, /prefers-color-scheme:dark/);
@@ -126,6 +134,16 @@ test("cached JS snippets are served from the shell, and a new build waits and ke
   // Only the takeover from the old worker and an explicit request skip the wait.
   assert.equal(sw.match(/skipWaiting\(\)/g).length, 2);
   assert.match(sw, /data\.type === "started"[\s\S]*caches\.delete/);
+  // The wait after a start ends when a newer build appears, or that build could not activate at the next start.
+  assert.match(sw, /for \(let i = 0; i < 16; i\+\+\) \{\s*if \(self\.registration\.installing \|\| self\.registration\.waiting\) return;/);
   assert.doesNotMatch(sw.match(/addEventListener\("activate".*$/m)[0], /delete/);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// The app's inline JS is only parsed in a browser; a duplicate declaration there stops every start.
+test("the web shell's inline JavaScript parses", () => {
+  const source = fs.readFileSync(path.join(here, "..", "src", "web_shell.rs"), "utf8");
+  const blocks = [...source.matchAll(/inline_js = r#"\n(.*?)"#/gs)];
+  assert.ok(blocks.length > 0);
+  for (const [, js] of blocks) new Function(js.replaceAll(/^export /gm, ""));
 });
