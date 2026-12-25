@@ -1091,6 +1091,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                         .filter_map(Value::as_str).map(str::to_owned).collect();
                     crate::layout::close_archived_sessions(s, &ids);
                 }
+                if ty == "disk.space" { crate::status::set_disk(s, v.get("data").unwrap_or(&Value::Null)); }
                 // Core's own event replaces the local row it confirms (FIFO per session and kind).
                 crate::compose::settle_pending_row(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
                 crate::alerts::settle_pending(s, ty, owner, v.get("data").unwrap_or(&Value::Null));

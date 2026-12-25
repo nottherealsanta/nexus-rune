@@ -338,6 +338,8 @@ pub struct Turn {
     /// The turn's error (kind, message, HTTP status) and whether it was recovered after a restart.
     pub error: Option<(String, String, Option<u64>)>,
     pub recovered: bool,
+    /// What Core saw run (root sessions); `None` from a Core without it.
+    pub checks: Option<crate::status::Checks>,
 }
 
 fn usage_of(v: &Value) -> Option<Usage> {
@@ -356,6 +358,7 @@ pub fn turn_of(v: &Value) -> Turn {
         start_seq: v.get("start_seq").and_then(Value::as_i64).unwrap_or(0),
         error: v.get("error").filter(|e| e.is_object()).map(|e| (s(e, "kind"), s(e, "message"), e.get("status").and_then(Value::as_u64))),
         recovered: v.get("recovery").and_then(Value::as_str) == Some("done"),
+        checks: v.get("checks").and_then(crate::status::checks_of),
         requests: v["requests"].as_array().into_iter().flatten().map(|r| Request {
             model: s(r, "model"),
             effort: opt(r, "effort"),
@@ -926,6 +929,12 @@ impl Model {
                 if let Some(v) = self.view.as_mut().filter(|v| v.session_id == owner) { v.retries.push(e.clone()); }
                 if d["kind"].as_str() != Some("interrupted") && !owner.is_empty() { self.failed.insert(owner.clone()); }
                 if let Some(v) = self.view.as_mut().filter(|v| v.session_id == owner) { v.live_error = Some((s(&d, "kind"), s(&d, "message"))); }
+            }
+            "session.checks" => {
+                let id = s(&d, "turn_id");
+                let Some(turn) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref())
+                    .and_then(|v| v.turns.iter_mut().find(|t| t.id == id)) else { return Applied::Applied };
+                turn.checks = crate::status::checks_of(&d["checks"]);
             }
             "turn.summary" => {
                 let t = turn_of(&d);

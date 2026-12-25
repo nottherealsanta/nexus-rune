@@ -264,6 +264,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
                 }
             }))
         .child(body)
+        .children(crate::status::phone_disk_line(s, t))
         // An approval answered from this list fails here, above the tab bar.
         .children(failure_line(s, t).map(|line| el().w_full().px(GUTTER).pb(8.0).child(line)))
 }
@@ -1029,6 +1030,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     let joined = strip.is_some() && pending.is_none();
     if !joined && let Some(bar) = strip.take() { c = c.child(bar.radius(CARD)); }
     if let Some(p) = pending { c = c.child(p); }
+    if let Some(line) = crate::status::phone_disk_line(s, t) { c = c.child(line); }
     if let Some(line) = failure_line(s, t) { c = c.child(line); }
     if id.as_deref().is_some_and(|id| m.is_archived_manager(id)) {
         if let Some(bar) = strip { c = c.child(bar.radius(CARD)); }

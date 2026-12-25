@@ -1111,7 +1111,7 @@ mod tests {
     fn only_messages_replies_summaries_and_subagents_are_kept() {
         let t = Row::Thought(rows::Thought { key: "t".into(), text: "x", running: false });
         assert!(!keeps(&t));
-        assert!(!keeps(&Row::Footer { key: "f".into(), text: "x".into(), details: Vec::new(), copy: String::new(), copy_all: String::new() }));
+        assert!(!keeps(&Row::Footer { key: "f".into(), text: "x".into(), details: Vec::new(), checks: None, copy: String::new(), copy_all: String::new() }));
         assert!(!keeps(&Row::Notice { key: "n", text: "x", subagent: None }));
         assert!(keeps(&Row::Text { key: "a".into(), text: "hi", live: false }));
         assert!(keeps(&Row::Diag { key: "d".into(), text: "x".into(), tone: rows::Tone::Error }));
