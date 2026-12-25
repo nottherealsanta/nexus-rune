@@ -720,9 +720,22 @@ fn a_phone_passage_stays_put_when_history_loads_beside_a_live_update() {
     r.at("event message.added");
     r.at("/api/session/s1/message?");
     assert!(r.find("u9").is_some(), "the older page did not arrive: {:?}", r.keys());
-    assert!(r.texts().contains("Live line."), "the live update is missing: {}", r.texts());
     let after = passage_y(&r);
     assert!((after - start).abs() <= 1.0, "the passage moved: {start} -> {after}");
+    // Rows far below the reader are not built, so the update shows once they go down to it.
+    steps.push(phone_wheel(-20000.0));
+    let down = run(&fake, &steps, 3.5);
+    assert!(down.texts().contains("Live line."), "the live update is missing: {}", down.texts());
+}
+
+/// The phone draws live deltas on the next frame; the last one of a burst must still be drawn.
+#[test]
+fn a_phone_burst_of_deltas_is_shown_in_full() {
+    let events = (0..40).map(|i| (1500, "text_delta", json!({"session_id":"s1","text":format!("tok{i} ")}))).collect();
+    let fake = Fake { phone: true, events, ..plain() };
+    let r = run(&fake, &[], 3.0);
+    let all = (0..40).map(|i| format!("tok{i}")).collect::<Vec<_>>().join(" ");
+    assert!(r.texts().contains(&all), "text was lost: {} {:#?}", r.texts(), r.log);
 }
 
 #[test]

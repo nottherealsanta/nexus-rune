@@ -87,7 +87,7 @@ pub fn run() {
 
 fn start(s: &mut State) {
     crate::net::init_target();
-    crate::net::start_sync(s.handle.clone(), s.resync.clone(), on_sync);
+    crate::net::start_sync(s.handle.clone(), s.resync.clone(), on_sync, |_| false);
     resources::load(s);
     s.browser_window.last_load = Some(s.now);
 }

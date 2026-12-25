@@ -86,6 +86,18 @@ the timeline (composer, editor, terminal, browser, dialogs) show no button and t
 A selection too large for Rune to collect shows **Selection is too long to quote. Select a smaller part.**
 This is a Rune-only capability (the TUI is unchanged).
 
+## Phone smoothness
+
+**Windowed timeline (phone only).** Once a conversation has more than 24 rows, only the rows near the screen are built
+and mounted (0.75 screen of overscan ahead, 0.35 behind); the others keep their measured or estimated height. Settled
+rows are cached, so a streaming token rebuilds only the reply that is growing, and live deltas are applied at once but
+drawn on the next frame. The desktop builds every row and draws each delta as before. A reader's place is kept when
+rows above change height, when older history loads, on a jump to a message and on going back to a conversation.
+
+**`?perf=1`.** Open the web client with `?perf=1` for a corner readout of what the device draws: frames a second,
+median, p95 and worst frame CPU time, missed frames and long tasks. Tap it to copy the line. Without the parameter
+nothing is measured or changed.
+
 ## Breadcrumbs, group focus and zen
 
 Source and media headers show the path as breadcrumb segments instead of one path string: the folders from the workspace or worktree root to the file, or from `~` or `/` for host files. Clicking a segment opens a dropdown of the entries beside it (folders first, the current entry marked); choosing a folder shows its contents in the same dropdown, and choosing a file opens it through `open_path` as a preview tab in the same group. Arrows move, Enter chooses and Esc closes; a short header collapses the middle segments into `…` while the file name stays visible. A dropdown lists its folder only when opened and drops stale replies. Diff tabs keep their own header.

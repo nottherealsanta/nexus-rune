@@ -46,13 +46,13 @@ fn needs_snapshot(cursor: Option<&str>, resync_now: bool) -> bool {
     cursor.is_none() || resync_now
 }
 
-/// Live token deltas touch only the streaming reply. Each is applied at once, but the view rebuilds
-/// on the next frame, so a burst of deltas costs one layout instead of one per token.
+/// Live token deltas touch only the streaming reply. Where `coalesce` says so (the phone), each is
+/// applied at once but the view rebuilds on the next frame, so a burst costs one layout instead of one per token.
 fn is_live_delta(v: &Value) -> bool {
     matches!(v.get("type").and_then(Value::as_str), Some("text_delta" | "reasoning_delta" | "tool_call_started" | "tool_args_delta"))
 }
 
-fn send_sync<S: 'static>(h: &AppHandle<S>, m: SyncMsg, apply: fn(&mut S, SyncMsg, &mut Tx)) {
+fn send_sync<S: 'static>(h: &AppHandle<S>, m: SyncMsg, apply: fn(&mut S, SyncMsg, &mut Tx), coalesce: fn(&mut S) -> bool) {
     if let SyncMsg::Event(v) = &m
         && is_live_delta(v)
     {
@@ -60,6 +60,7 @@ fn send_sync<S: 'static>(h: &AppHandle<S>, m: SyncMsg, apply: fn(&mut S, SyncMsg
         let h = h.clone();
         h.update_if(move |s, tx| {
             apply(s, SyncMsg::Event(v), tx);
+            if !coalesce(s) { return true; }
             tx.wake_after(std::time::Duration::from_millis(0));
             false
         });
@@ -602,9 +603,9 @@ mod imp {
         std::thread::spawn(move || { std::thread::sleep(Duration::from_secs_f64(secs)); h.update(f); });
     }
 
-    pub fn start_sync<S: 'static>(h: AppHandle<S>, resync: Arc<AtomicBool>, apply: fn(&mut S, SyncMsg, &mut Tx)) {
+    pub fn start_sync<S: 'static>(h: AppHandle<S>, resync: Arc<AtomicBool>, apply: fn(&mut S, SyncMsg, &mut Tx), coalesce: fn(&mut S) -> bool) {
         std::thread::spawn(move || {
-            let send = |m: SyncMsg| send_sync(&h, m, apply);
+            let send = |m: SyncMsg| send_sync(&h, m, apply, coalesce);
             let mut failures = 0usize;
             let mut ever_live = false;
             let mut cursor: Option<String> = None;
@@ -964,9 +965,9 @@ mod imp {
         wasm_bindgen_futures::spawn_local(async move { sleep(secs).await; h.update(f); });
     }
 
-    pub fn start_sync<S: 'static>(h: AppHandle<S>, resync: Arc<AtomicBool>, apply: fn(&mut S, SyncMsg, &mut Tx)) {
+    pub fn start_sync<S: 'static>(h: AppHandle<S>, resync: Arc<AtomicBool>, apply: fn(&mut S, SyncMsg, &mut Tx), coalesce: fn(&mut S) -> bool) {
         wasm_bindgen_futures::spawn_local(async move {
-            let send = |m: SyncMsg| send_sync(&h, m, apply);
+            let send = |m: SyncMsg| send_sync(&h, m, apply, coalesce);
             let mut failures = 0usize;
             let mut ever_live = false;
             let mut cursor: Option<String> = None;

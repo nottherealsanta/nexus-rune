@@ -589,6 +589,9 @@ pub struct Phone {
     /// Page push/back motion and the offsets pages return to.
     pub motion: Motion,
     pub scrolls: HashMap<String, f32>,
+    /// A conversation's kept offset, applied again once its rows are laid out: its windowed list
+    /// mounts in that commit and would otherwise start at its end.
+    pub restoring: Option<(String, f32)>,
     /// The Sessions and Settings roots' titles.
     pub titles: [Title; 2],
     /// The parent conversation a subagent was opened from, drawn under it while backing out.
@@ -865,12 +868,17 @@ fn release(s: &mut State, velocity: Option<f32>, tx: &mut Tx) {
 }
 
 /// Put the pages on screen back where they were scrolled to, in the commit that mounts them.
-pub fn restore(s: &State, tx: &mut Tx) {
-    for route in [Some(route(s)), s.phone.motion.moving.and_then(|_| back_route(s))].into_iter().flatten() {
-        if let Some(key) = scroll_key(&route) && let Some(y) = s.phone.scrolls.get(&memory_key(&route)) {
+pub fn restore(s: &mut State, tx: &mut Tx) {
+    s.phone.restoring = None;
+    let top = route(s);
+    for route in [Some(top.clone()), s.phone.motion.moving.and_then(|_| back_route(s))].into_iter().flatten() {
+        if let Some(key) = scroll_key(&route) && let Some(y) = s.phone.scrolls.get(&memory_key(&route)).copied() {
             // A transcript read above its end must not be pulled back down.
-            if matches!(route, Route::Conversation(_)) { tx.release_stick_bottom(key.clone()); }
-            tx.scroll_to_instant(key, 0.0, *y);
+            if let Route::Conversation(Some(id)) = &route {
+                tx.release_stick_bottom(key.clone());
+                if route == top { s.phone.restoring = Some((id.clone(), y)); }
+            }
+            tx.scroll_to_instant(key, 0.0, y);
         }
     }
 }

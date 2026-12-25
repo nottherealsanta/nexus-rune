@@ -757,13 +757,11 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
         None => (empty_state(s, t), false),
         Some(v) if !v.loaded => (col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)), false),
         Some(v) => {
-            let name = |r: &str| s.model_name(r);
             let none = std::collections::HashSet::new();
-            let rows = rows::build_at(m, v, &name, &none, s.time_format(), s.now);
             let mut c = col().w_full().gap(4.0);
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             let waiting = m.waiting(&v.session_id);
-            let mut phones = |rows: Vec<Row>| -> Vec<crate::timeline_window::Entry> {
+            let phones = |rows: Vec<Row>| -> Vec<crate::timeline_window::Entry> {
                 let mut entries = Vec::new();
                 let mut after_work = false;
                 for r in rows.into_iter().filter(|r| phone::keeps(r)) {
@@ -870,6 +868,12 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
                 .pb(16.0)
                 .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
                     if let Some(id) = session.as_ref().filter(|_| selected) {
+                        if let Some((_, y)) = s.phone.restoring.take_if(|(r, _)| r == id) {
+                            s.timeline_scrolls.borrow_mut().show("timeline", id);
+                            tx.release_stick_bottom("timeline");
+                            tx.scroll_to_instant("timeline", 0.0, y);
+                            return tx.live_only();
+                        }
                         let saved = s.timeline_scrolls.borrow_mut().show("timeline", id);
                         if let Some(saved) = saved {
                             let view_h = s.rail.get("timeline").map_or(0.0, |m| m.view_h);
@@ -2059,5 +2063,40 @@ mod phone_window_tests {
         let tl = timeline(&rt);
         let still = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(visible.as_str())).expect("the visible row still mounted after a row above grew");
         assert!(still.rect[1] > tl.rect[1] && still.rect[1] < tl.rect[1] + tl.rect[3], "a row below the grown one stays in view: {} in {:?}", still.rect[1], tl.rect);
+    }
+
+    #[test]
+    fn going_back_to_a_conversation_shows_the_same_passage() {
+        for offset in [600.0, 3000.0] {
+            let mut rt = long_runtime();
+            rt.update(|_, tx| tx.scroll_to_y("timeline", 0.0));
+            settle(&mut rt);
+            rt.update(move |_, tx| tx.scroll_to_y("timeline", offset));
+            settle(&mut rt);
+            let tl = timeline(&rt);
+            let seen = |rt: &rune::Runtime<State>| rt.elements().into_iter()
+                .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with('m') && k.ends_with("-0")))
+                .find(|e| e.rect[1] > tl.rect[1] + 20.0 && e.rect[1] < tl.rect[1] + tl.rect[3]).map(|e| (e.key.unwrap(), e.rect[1]));
+            let before = seen(&rt).expect("a visible reply");
+            rt.update(|s, tx| phone::pop(s, tx));
+            for _ in 0..90 { rt.frame(1.0 / 60.0); }
+            assert!(!mounted(&rt, "timeline-rows"), "back at the list");
+            rt.update(|s, tx| phone::push(s, tx, |s, _| phone::open(s, "s".into())));
+            for _ in 0..90 { rt.frame(1.0 / 60.0); }
+            let after = seen(&rt).expect("a visible reply");
+            assert!(after.0 == before.0 && (after.1 - before.1).abs() < 2.0, "offset {offset}: {before:?} -> {after:?}");
+        }
+    }
+
+    #[test]
+    fn the_desktop_timeline_is_not_windowed() {
+        let mut rt = long_runtime();
+        rt.update(|s, _| s.phone_layout.set(false));
+        let mut state = State::new(rt.state.handle.clone());
+        std::mem::swap(&mut state.model, &mut rt.state.model);
+        let mut desktop = rune::Runtime::new(state, |s, cx| crate::ui::view(s, cx), (1200.0, 800.0), rune::Env::new(false, 1.0));
+        settle(&mut desktop);
+        assert!(mounted(&desktop, "m0") && mounted(&desktop, "m89-0"), "every row is built on the desktop");
+        assert!(!mounted(&desktop, "timeline-rows"));
     }
 }

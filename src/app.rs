@@ -307,6 +307,8 @@ pub struct State {
     pub saved_list: crate::saved_list::SavedList,
     /// A trigger asked for the selected session's conversation and nothing has answered it yet.
     pub load_wanted: bool,
+    /// Live deltas were applied without a rebuild; the next poll draws them.
+    pub deltas_undrawn: bool,
     pub home: String,
     /// Wall clock, refreshed every second by `poll` (relative times, the Working timer).
     pub now: f64,
@@ -594,6 +596,7 @@ impl State {
             sync_info: None,
             saved_list: Default::default(),
             load_wanted: false,
+            deltas_undrawn: false,
             #[cfg(not(target_arch = "wasm32"))]
             home: std::env::var("HOME").unwrap_or_default(),
             #[cfg(target_arch = "wasm32")]
@@ -787,7 +790,10 @@ pub fn start(s: &mut State) {
         s.alerts.push(crate::alerts::Level::Error, "Answer failed: Core refused the reply", Some("s1".into()), now);
         s.alerts.push(crate::alerts::Level::Info, "Project smoke added", None, now);
     }
-    net::start_sync(s.handle.clone(), s.resync.clone(), on_sync);
+    net::start_sync(s.handle.clone(), s.resync.clone(), on_sync, |s: &mut State| {
+        s.deltas_undrawn |= s.is_phone();
+        s.is_phone()
+    });
     crate::recorder::recover_at_launch(s);
 }
 
@@ -797,6 +803,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // when the wall-clock second did not tick (headless catch-up steps the frame clock faster).
     let timers = timer_visible(s, s.frame_clock) != timer_visible(s, clock);
     s.frame_clock = clock;
+    let deltas = std::mem::take(&mut s.deltas_undrawn);
     let reduced = s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref());
     let selected = s.model.selected();
     let groups_moving = crate::group_motion::step(s, clock, tx);
@@ -949,9 +956,9 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // Relative times and the footer clock change on the minute, not every second. Only a
         // visible second-level value (a running timer, recording or open usage countdown) needs
         // the once-a-second view rebuild; otherwise this would rebuild the whole timeline at rest.
-        return minute || needs_second_redraw(s) || manager || timers || tabs_changed || changes_changed || panes_changed;
+        return deltas || minute || needs_second_redraw(s) || manager || timers || tabs_changed || changes_changed || panes_changed;
     }
-    groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos || manager || timers || tabs_changed || changes_changed || panes_changed
+    deltas || groups_moving || dictation_changed || activity || rail_hover || usage_hover || turn_details || alerts || splash || browser_live || browser_comment || videos || manager || timers || tabs_changed || changes_changed || panes_changed
 }
 
 /// When the next clock wake is due: every second where a second-level value shows, every minute on
