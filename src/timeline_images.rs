@@ -78,6 +78,73 @@ pub struct Images {
     pending: HashMap<String, Vec<u8>>,
     scanned_version: Option<u64>,
     pub preview: Option<(String, String)>,
+    /// Phone: pictures near the screen waiting for a free slot, with their place in the conversation.
+    queue: Vec<(i64, Want)>,
+}
+
+#[derive(Clone)]
+enum Want { Attachment(ImagePart), Markdown(String, String) }
+
+impl Want {
+    fn same(&self, other: &Want) -> bool {
+        match (self, other) {
+            (Want::Attachment(a), Want::Attachment(b)) => key(a) == key(b),
+            (Want::Markdown(a, b), Want::Markdown(c, d)) => a == c && b == d,
+            _ => false,
+        }
+    }
+}
+
+/// How many pictures the phone fetches at a time.
+const AT_ONCE: usize = 4;
+
+impl Images {
+    /// Another conversation: its own rows report what is near.
+    pub fn leave(&mut self) { self.queue.clear(); }
+    /// Tests have no runtime to answer a fetch; this frees the slots as answers would.
+    #[cfg(test)]
+    pub fn answered(&mut self) { self.pending.clear(); }
+}
+
+/// A phone picture is near when within one and a half screens of the timeline.
+fn near(s: &State) -> rune::IntersectionSpec {
+    let height = s.rail.get("timeline").map_or(0.0, |m| m.view_h);
+    let margin = 1.5 * if height > 0.0 { height } else { 800.0 };
+    rune::IntersectionSpec::new().root("timeline").root_margin([margin, 0.0, margin, 0.0])
+}
+
+fn want(s: &mut State, rank: i64, want: Want, near: bool) {
+    s.timeline_images.queue.retain(|(_, w)| !w.same(&want));
+    if near { s.timeline_images.queue.push((rank, want)); }
+}
+
+/// Start the newest waiting pictures while there is a free slot.
+fn start(s: &mut State) {
+    while s.timeline_images.pending.len() + s.markdown_images.pending.len() < AT_ONCE {
+        let Some(at) = (0..s.timeline_images.queue.len()).max_by_key(|&i| s.timeline_images.queue[i].0) else { return };
+        match s.timeline_images.queue.remove(at).1 {
+            Want::Attachment(image) => load(s, image),
+            Want::Markdown(session, src) => load_markdown(s, session, src),
+        }
+    }
+}
+
+/// The message order of the first message matching `has`; anything not yet in a message is newest.
+fn rank(s: &State, has: impl Fn(&Part) -> bool) -> i64 {
+    s.model.view.iter().flat_map(|v| &v.messages).find(|m| m.parts.iter().any(&has)).map_or(i64::MAX, |m| m.seq)
+}
+
+/// Phone: load a text row's pictures when the row comes near the screen.
+pub fn watch_markdown(row: El, s: &State, session: &str, body: &str) -> El {
+    if !body.contains("![") { return row; }
+    let (session, body) = (session.to_owned(), body.to_owned());
+    row.on_intersection(near(s), move |s: &mut State, entry, tx| {
+        let order = rank(s, |p| matches!(p, Part::Text { text, .. } if *text == body));
+        for src in image_sources(&body) {
+            want(s, order, Want::Markdown(session.clone(), src), entry.is_intersecting);
+        }
+        tx.animated();
+    })
 }
 
 fn key(image: &ImagePart) -> Option<&str> {
@@ -99,7 +166,9 @@ fn load(s: &mut State, image: ImagePart) {
     }
     let path = format!("/api/artifact/{}", crate::panes::encode(&id));
     s.timeline_images.pending.insert(id.clone(), Vec::new());
-    net::open_stream(&s.handle, path, Arc::new(AtomicBool::new(false)), Arc::new(move |s: &mut State, event, _| {
+    net::open_stream(&s.handle, path, Arc::new(AtomicBool::new(false)), Arc::new(move |s: &mut State, event, tx| {
+        // A finished fetch frees a slot; the next frame fills it.
+        if matches!(event, StreamMsg::End(_)) { tx.animated(); }
         match event {
             StreamMsg::Data(chunk) => if let Some(buf) = s.timeline_images.pending.get_mut(&id) {
                 if buf.len().saturating_add(chunk.len()) <= LIMIT { buf.extend(chunk); } else { s.timeline_images.pending.remove(&id); }
@@ -116,6 +185,10 @@ fn load(s: &mut State, image: ImagePart) {
 
 pub fn poll(s: &mut State) {
     if !crate::app::conversation_shown(s) { return; }
+    if s.is_phone() {
+        // Only what `thumbnails` and `watch_markdown` reported near the screen is fetched.
+        return start(s);
+    }
     if s.timeline_images.scanned_version == Some(s.model.version) { return; }
     s.timeline_images.scanned_version = Some(s.model.version);
     let mut images = Vec::new();
@@ -141,6 +214,13 @@ pub fn poll_markdown(s: &mut State) {
     let stamp = (s.model.version, s.model.stream_version);
     if s.markdown_images.scanned == Some(stamp) { return; }
     s.markdown_images.scanned = Some(stamp);
+    if s.is_phone() {
+        // A streaming reply grows in a row that was already reported, so its pictures are queued here.
+        let found: Vec<_> = s.model.streaming.iter().filter(|(id, _)| s.model.selected() == Some(id.as_str()))
+            .flat_map(|(id, x)| image_sources(&x.text).into_iter().map(move |src| Want::Markdown(id.clone(), src))).collect();
+        for w in found { want(s, i64::MAX, w, true); }
+        return start(s);
+    }
     let mut found = Vec::new();
     for view in s.model.view.iter().chain(s.peers.values()) {
         for message in &view.messages {
@@ -194,7 +274,9 @@ fn load_core(s: &mut State, key: (String, String), limit: usize) {
     let (session, src) = key.clone();
     let path = fetch_path(&session, &src);
     s.markdown_images.pending.insert(key.clone(), Vec::new());
-    net::open_stream(&s.handle, path, Arc::new(AtomicBool::new(false)), Arc::new(move |s: &mut State, event, _| {
+    net::open_stream(&s.handle, path, Arc::new(AtomicBool::new(false)), Arc::new(move |s: &mut State, event, tx| {
+        // A finished fetch frees a slot; the next frame fills it.
+        if matches!(event, StreamMsg::End(_)) { tx.animated(); }
         match event {
             StreamMsg::Data(chunk) => {
                 if let Some(buf) = s.markdown_images.pending.get_mut(&key) {
@@ -229,6 +311,18 @@ pub fn thumbnails(s: &State, images: &[ImagePart], t: &Tokens) -> El {
         let name = if image.name.is_empty() { "image" } else { &image.name };
         let mut box_ = el().size(96.0, 96.0).border(1.0, t.border_strong).fill(t.panel);
         if let Some(id) = key(image) {
+            if s.is_phone() && !s.timeline_images.requested.contains(id) {
+                let image = image.clone();
+                box_ = box_.on_intersection(near(s), move |s: &mut State, entry, tx| {
+                    let order = rank(s, |p| match p {
+                        Part::Image { data_url, artifact, .. } => data_url.as_deref().or(artifact.as_deref()) == key(&image),
+                        Part::ToolResult { media, .. } => media.iter().any(|m| key(m) == key(&image)),
+                        _ => false,
+                    });
+                    want(s, order, Want::Attachment(image.clone()), entry.is_intersecting);
+                    tx.animated();
+                });
+            }
             if let Some(pixels) = s.timeline_images.loaded.get(id) { box_ = box_.pixels_fit(pixels.pixels(), rune::SurfaceFit::Fill); }
             let id = id.to_owned();
             let title = name.to_owned();

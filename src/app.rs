@@ -1543,6 +1543,7 @@ pub fn select_session(s: &mut State, id: String) {
         crate::scheduled::load_sidebar(s);
     }
     s.model.select(Some(id));
+    s.timeline_images.leave();
     s.picker = None;
     s.recall = None;
     s.pending_sel = None;

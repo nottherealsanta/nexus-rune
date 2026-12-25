@@ -899,7 +899,7 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             col().w_full().pt(16.0).pb(6.0).child(col().w_full().radius(CARD).fill(style::inset(t, dark)).px(14.0).py(12.0).child(content))
         }
         Row::Text { text: body, live, .. } => {
-            col().w_full().py(4.0).child(phone_markdown(s, body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
+            crate::timeline_images::watch_markdown(col().w_full().py(4.0), s, session, body).child(phone_markdown(s, body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
         }
         Row::Activity { items, running, .. } => {
             let g = phone::group_summary(items, *running, waiting);

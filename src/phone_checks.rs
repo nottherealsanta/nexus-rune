@@ -418,3 +418,36 @@ fn a_conversation_is_read_only_while_shown_and_once_per_connection() {
     wait(&mut rt, 0.5);
     assert_eq!(sent(&seen, "/lazy-1/open"), 3);
 }
+
+#[test]
+fn pictures_load_near_the_screen_newest_first_four_at_a_time() {
+    let seen = fake_core();
+    let mut rt = runtime("pics-", Page::Conversation, vec![]);
+    rt.update(|s, tx| {
+        // Six old pictures far above the end, six at the end.
+        let messages: Vec<_> = (0..60).map(|i| {
+            let part = if i < 6 || i >= 54 { json!({"type": "image", "name": "shot.png", "artifact": format!("art-{i:02}"), "mime": "image/png"}) }
+                else { json!({"type": "text", "text": format!("a line\n\n{}", "more\n\n".repeat(6))}) };
+            json!({"id": format!("n{i}"), "seq": i + 100, "role": "user", "created": i as f64, "parts": [part]})
+        }).collect();
+        s.model.view = Some(crate::model::View { session_id: "pics-1".into(), ..Default::default() });
+        s.model.apply_history("pics-1", &json!({"messages": messages, "turns": []}));
+        tx.scroll_to_bottom_instant("timeline");
+    });
+    wait(&mut rt, 1.0);
+    let fetched = |seen: &Seen| -> Vec<String> {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        seen.lock().unwrap().iter().filter_map(|l| l.split("/api/artifact/art-").nth(1).map(|x| x[..2].to_owned())).collect()
+    };
+    assert!(fetched(&seen).is_empty(), "nothing is asked for before a frame's poll");
+    rt.update(|s, _| crate::timeline_images::poll(s));
+    let mut first = fetched(&seen);
+    first.sort();
+    assert_eq!(first, ["56", "57", "58", "59"], "the four newest");
+    rt.update(|s, _| crate::timeline_images::poll(s));
+    assert_eq!(fetched(&seen).len(), 4, "no fifth while four are loading");
+    rt.update(|s, _| { s.timeline_images.answered(); crate::timeline_images::poll(s); });
+    let all = fetched(&seen);
+    assert!(all.iter().all(|x| x.as_str() >= "54"), "far above the screen stays unasked: {all:?}");
+    assert_eq!(all.len(), 6, "{all:?}");
+}
