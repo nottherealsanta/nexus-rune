@@ -115,6 +115,7 @@ fn load(s: &mut State, image: ImagePart) {
 }
 
 pub fn poll(s: &mut State) {
+    if !crate::app::conversation_shown(s) { return; }
     if s.timeline_images.scanned_version == Some(s.model.version) { return; }
     s.timeline_images.scanned_version = Some(s.model.version);
     let mut images = Vec::new();
@@ -136,6 +137,7 @@ pub fn poll(s: &mut State) {
 
 /// Find Markdown image sources in rendered assistant text and load those that are not remote.
 pub fn poll_markdown(s: &mut State) {
+    if !crate::app::conversation_shown(s) { return; }
     let stamp = (s.model.version, s.model.stream_version);
     if s.markdown_images.scanned == Some(stamp) { return; }
     s.markdown_images.scanned = Some(stamp);

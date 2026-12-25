@@ -592,6 +592,7 @@ pub fn open(s: &mut State, id: String) {
     crate::phone_device::impact(crate::phone_device::Impact::Light);
     crate::app::open_session(s, id);
     s.phone.page = Page::Conversation;
+    crate::app::load_shown(s);
 }
 
 /// Back from a conversation: Files first, then a subagent to its parent, a root session to Sessions.

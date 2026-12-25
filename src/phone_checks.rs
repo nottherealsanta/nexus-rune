@@ -381,3 +381,40 @@ fn a_reader_at_the_bottom_still_sees_the_last_line_when_something_arrives() {
         assert!(last[1] >= view[1] && last[1] + last[3] <= view[1] + view[3] + 1.0, "{what}: the last line is out of view {last:?} in {view:?}");
     }
 }
+
+#[test]
+fn a_conversation_is_read_only_while_shown_and_once_per_connection() {
+    use crate::net::SyncMsg;
+    let seen = fake_core();
+    let sync = |rt: &mut Rt, messages: Vec<SyncMsg>| {
+        rt.update(move |s, tx| { for m in messages { crate::app::on_sync(s, m, tx); } tx.animated(); });
+        wait(rt, 0.3);
+    };
+    let lost = || SyncMsg::Reconnecting { attempt: 1, retry_in: 0.1, reason: "gone".into() };
+
+    // At launch on the list: seen is reported as before, the conversation is not read.
+    let mut rt = runtime("lazy-", Page::Sessions, vec![]);
+    rt.update(|s, tx| { crate::app::select_session(s, "lazy-1".into()); tx.animated(); });
+    sync(&mut rt, vec![SyncMsg::Connecting, SyncMsg::Live(None)]);
+    assert_eq!(sent(&seen, "/lazy-1/open"), 0);
+    assert_eq!(sent(&seen, "/lazy-1/event"), 0);
+    assert!(sent(&seen, "/lazy-1/seen") > 0);
+    let p = inside(&rt, "lazy-1", "open");
+    tap(&mut rt, p);
+    assert_eq!(sent(&seen, "/lazy-1/open"), 1, "opening reads it");
+
+    // A reconnect with the conversation open refreshes it once, however many messages announce it.
+    sync(&mut rt, vec![lost(), SyncMsg::Live(None)]);
+    assert_eq!(sent(&seen, "/lazy-1/open"), 2);
+    sync(&mut rt, vec![SyncMsg::Live(None)]);
+    assert_eq!(sent(&seen, "/lazy-1/open"), 2);
+
+    // On the list it is only marked stale, and read again when opened.
+    rt.update(|s, tx| { crate::phone::goto(s, Page::Sessions); tx.animated(); });
+    wait(&mut rt, 1.0);
+    sync(&mut rt, vec![lost(), SyncMsg::Live(None)]);
+    assert_eq!(sent(&seen, "/lazy-1/open"), 2);
+    rt.update(|s, tx| { crate::phone::open(s, "lazy-1".into()); tx.animated(); });
+    wait(&mut rt, 0.5);
+    assert_eq!(sent(&seen, "/lazy-1/open"), 3);
+}

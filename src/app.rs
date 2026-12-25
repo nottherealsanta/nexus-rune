@@ -300,6 +300,10 @@ pub struct State {
     pub context_popover_session: Option<String>,
     pub context_breakdown_seq: u64,
     pub context_breakdown_failed: bool,
+    /// Bumped when events of the open conversation may have been missed; see [`load_shown`].
+    pub history_epoch: u64,
+    /// A trigger asked for the selected session's conversation and nothing has answered it yet.
+    pub load_wanted: bool,
     pub home: String,
     /// Wall clock, refreshed every second by `poll` (relative times, the Working timer).
     pub now: f64,
@@ -582,6 +586,8 @@ impl State {
             context_popover_session: None,
             context_breakdown_seq: 0,
             context_breakdown_failed: false,
+            history_epoch: 0,
+            load_wanted: false,
             #[cfg(not(target_arch = "wasm32"))]
             home: std::env::var("HOME").unwrap_or_default(),
             #[cfg(target_arch = "wasm32")]
@@ -865,6 +871,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let changes_changed = crate::editor::changes::poll(s, clock);
     crate::draft_context::ensure(s);
     crate::compose::load_history(s);
+    load_shown(s);
     crate::compose::refresh_mention(s);
     let panes_changed = crate::panes::poll_watch(s, tx);
     crate::timeline_images::poll(s);
@@ -959,6 +966,7 @@ fn needs_second_redraw(s: &State) -> bool {
 pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
     match m {
         SyncMsg::Connecting => {
+            s.history_epoch += 1;
             s.conn = Conn::Connecting;
             s.browser.registered_stream = None;
         }
@@ -997,6 +1005,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             }
         }
         SyncMsg::Reconnecting { attempt, retry_in, reason } => {
+            s.history_epoch += 1;
             crate::wake::on_disconnected(s);
             s.stream_id = None;
             s.browser.registered_stream = None;
@@ -1006,6 +1015,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Offline(why) => {
+            s.history_epoch += 1;
             crate::wake::on_disconnected(s);
             s.stream_id = None;
             s.browser.registered_stream = None;
@@ -1014,6 +1024,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Incompatible { core, client_older } => {
+            s.history_epoch += 1;
             crate::wake::on_disconnected(s);
             s.stream_id = None;
             s.browser.registered_stream = None;
@@ -1022,6 +1033,8 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
         }
         SyncMsg::Snapshot(v) => {
             let first = s.model.generation.is_none();
+            // A later snapshot replaces a stream that lost events.
+            if !first { s.history_epoch += 1; }
             let previously_archived: std::collections::HashSet<String> = s.model.sessions.values()
                 .filter(|session| session.archived).map(|session| session.id.clone()).collect();
             s.model.apply_snapshot(&v);
@@ -1388,10 +1401,34 @@ fn load_context(s: &mut State) {
 
 fn load_selected(s: &mut State) {
     if s.context_popover_session.as_deref() != s.model.selected() { s.context_popover = false; }
+    if s.model.view.as_ref().is_none_or(|v| v.fetched.is_none()) { forget_breakdown(s); }
+    let Some(id) = s.model.selected().map(str::to_owned) else { return };
+    net::send(&s.handle, "POST", format!("/api/session/{id}/seen"), Some(json!({})), |_: &mut State, _, _| {});
+    s.load_wanted = true;
+    load_shown(s);
+}
+
+fn forget_breakdown(s: &mut State) {
     s.context_breakdown = None;
     s.context_breakdown_failed = false;
     s.context_breakdown_seq = s.context_breakdown_seq.wrapping_add(1);
-    let Some(id) = s.model.selected().map(str::to_owned) else { return };
+}
+
+/// Whether the selected session's conversation is on screen: always, except behind the phone's other pages.
+pub(crate) fn conversation_shown(s: &State) -> bool {
+    !s.is_phone() || s.phone.page == crate::phone::Page::Conversation
+}
+
+/// Read the conversation a trigger asked for, once it is shown. Triggers of one connection (connect,
+/// snapshot, open) share one read.
+pub(crate) fn load_shown(s: &mut State) {
+    if !s.load_wanted || !conversation_shown(s) { return; }
+    s.load_wanted = false;
+    let epoch = s.history_epoch;
+    let Some(view) = s.model.view.as_mut().filter(|v| v.fetched != Some(epoch)) else { return };
+    view.fetched = Some(epoch);
+    let id = view.session_id.clone();
+    forget_breakdown(s);
     let path = format!("/api/session/{id}/open?limit=200");
     let sid = id.clone();
     net::send(&s.handle, "GET", path, None, move |s: &mut State, r, tx| {
@@ -1406,10 +1443,13 @@ fn load_selected(s: &mut State) {
                     tx.scroll_to_bottom_instant("timeline");
                 }
             }
-            Err(e) => s.model.history_failed(&sid, e),
+            Err(e) => {
+                // The next trigger reads it again.
+                if let Some(v) = s.model.view.as_mut().filter(|v| v.session_id == sid) { v.fetched = None; }
+                s.model.history_failed(&sid, e);
+            }
         }
     });
-    net::send(&s.handle, "POST", format!("/api/session/{id}/seen"), Some(json!({})), |_: &mut State, _, _| {});
     load_context(s);
     if s.right_open { refresh_details(s); }
     crate::compose::load_inputs(s, &id);

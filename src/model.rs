@@ -236,6 +236,8 @@ pub struct View {
     pub live_error: Option<(String, String)>,
     /// An older page is being read.
     pub loading_older: bool,
+    /// The connection epoch this view's conversation was last asked for, `None` when it never was.
+    pub fetched: Option<u64>,
     /// Stored `session.directory_changed` and `session.notified` events, by event id: diagnostic rows between messages.
     pub diags: Vec<StoredDiag>,
     /// Live retry and error events (`retry_scheduled`, `retry_started`, `retry_exhausted`, `session.error`),
