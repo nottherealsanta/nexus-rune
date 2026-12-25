@@ -148,7 +148,7 @@ pub struct HeaderState {
     /// Hover/focus progress (0..1): the blue twinkle when idle, the red tint during a call.
     pub blue: f32,
     pub red: f32,
-    /// The call ended under the pointer or focus: no twinkle until it leaves and returns.
+    /// A call started or ended under the pointer or focus: no twinkle or red until it leaves and returns.
     pub hover_spent: bool,
 }
 
@@ -182,7 +182,7 @@ fn pointed(s: &State) -> bool { s.manager_ui.indicator_hover || s.manager_ui.ind
 /// Pointing at (or keyboard focus on) the control with no call: the blue twinkle.
 fn wants_blue(s: &State) -> bool { pointed(s) && !manager::call_active(s) && !s.manager_ui.header.hover_spent }
 /// Pointing at (or keyboard focus on) the control during a call: the red "stop" tint.
-fn wants_red(s: &State) -> bool { pointed(s) && manager::call_active(s) }
+fn wants_red(s: &State) -> bool { pointed(s) && manager::call_active(s) && !s.manager_ui.header.hover_spent }
 
 /// Frames are requested only while something moves; idle wake-off and reduced motion stay still.
 pub fn header_requests_frames(s: &State) -> bool {
@@ -447,7 +447,7 @@ pub fn step_header_wave(s: &mut State, now: f64) {
     let user_after_barge = user > SPEAK_FLOOR || raw_user > SPEAK_FLOOR;
     let pointed = pointed(s);
     let h = &mut s.manager_ui.header;
-    if !pointed { h.hover_spent = false; } else if !active && h.was_active { h.hover_spent = true; }
+    if !pointed { h.hover_spent = false; } else if active != h.was_active { h.hover_spent = true; }
     if active {
         h.was_active = true;
         if working_now && !h.working { h.working_at = now; }
@@ -1338,21 +1338,35 @@ mod tests {
     }
 
     #[test]
-    fn ending_a_call_under_the_pointer_does_not_start_the_twinkle_until_it_returns() {
-        let mut s = hovered(1.0);
-        s.manager_ui.call = Some("c".to_owned());
-        run(&mut s, 1.0, 0.3);
-        assert_eq!((s.manager_ui.header.blue, s.manager_ui.header.red), (0.0, 1.0));
-        s.manager_ui.call = None;
-        run(&mut s, 1.3, 1.0);
-        assert_eq!(s.manager_ui.header.mode, HeaderMode::WakeOff);
-        assert_eq!((s.manager_ui.header.blue, s.manager_ui.header.red), (0.0, 0.0));
-        assert!(!header_requests_frames(&s), "a still pointer after the end is idle");
-        s.manager_ui.indicator_hover = false;
-        step_header_wave(&mut s, 3.0);
-        s.manager_ui.indicator_hover = true;
-        run(&mut s, 3.0, 0.3);
-        assert_eq!(s.manager_ui.header.blue, 1.0);
+    fn starting_or_ending_a_call_under_the_pointer_or_focus_changes_nothing_until_it_returns() {
+        for keyboard in [false, true] {
+            let mut s = state();
+            let point = |s: &mut State, on: bool| {
+                if keyboard { s.manager_ui.indicator_focus = on; } else { s.manager_ui.indicator_hover = on; }
+            };
+            point(&mut s, true);
+            step_header_wave(&mut s, 1.0);
+            run(&mut s, 1.0, 0.3);
+            assert_eq!(s.manager_ui.header.blue, 1.0);
+            s.manager_ui.call = Some("c".to_owned());
+            run(&mut s, 1.3, 1.0);
+            assert_eq!((s.manager_ui.header.blue, s.manager_ui.header.red), (0.0, 0.0), "no red right after starting");
+            point(&mut s, false);
+            step_header_wave(&mut s, 2.5);
+            point(&mut s, true);
+            run(&mut s, 2.5, 0.3);
+            assert_eq!(s.manager_ui.header.red, 1.0, "red on return");
+            s.manager_ui.call = None;
+            run(&mut s, 2.8, 1.0);
+            assert_eq!(s.manager_ui.header.mode, HeaderMode::WakeOff);
+            assert_eq!((s.manager_ui.header.blue, s.manager_ui.header.red), (0.0, 0.0));
+            assert!(!header_requests_frames(&s), "a still pointer after the end is idle");
+            point(&mut s, false);
+            step_header_wave(&mut s, 4.0);
+            point(&mut s, true);
+            run(&mut s, 4.0, 0.3);
+            assert_eq!(s.manager_ui.header.blue, 1.0);
+        }
     }
 
     #[test]
@@ -1369,6 +1383,9 @@ mod tests {
         assert!(lit > a.len() / 5 && lit < a.len() / 2, "{lit}");
         s.manager_ui.call = Some("c".to_owned());
         step_header_wave(&mut s, 10.0);
+        s.manager_ui.indicator_hover = false;
+        step_header_wave(&mut s, 10.1);
+        s.manager_ui.indicator_hover = true;
         assert!(!header_requests_frames(&s));
         assert!(frame(&s).iter().all(|c| c.a == 0.0 || (c.r - t.error.r).abs() < 0.01));
     }
