@@ -623,6 +623,8 @@ pub struct PendingMessage {
     pub text: String,
     pub inline: Vec<crate::rows::InlineSegment>,
     pub images: Vec<crate::model::ImagePart>,
+    /// What the 202 named: the send's `turn_id`, or the steer/queue `input_id`.
+    pub accepted: Option<String>,
 }
 
 /// The text, inline chips and attachments a confirmed row would show for this draft.
@@ -701,7 +703,7 @@ fn push_pending(s: &mut State, id: &str, mode: &str, raw: &str, pastes: &[Paste]
     s.pending_row_seq += 1;
     let key = format!("pending:{id}:{}", s.pending_row_seq);
     let kind = if matches!(mode, "steer" | "queue") { PendingKind::Input } else { PendingKind::Send };
-    s.pending_rows.entry(id.to_owned()).or_default().push(PendingMessage { key: key.clone(), kind, text, inline, images });
+    s.pending_rows.entry(id.to_owned()).or_default().push(PendingMessage { key: key.clone(), kind, text, inline, images, accepted: None });
     s.model.bump();
     key
 }
@@ -718,18 +720,101 @@ fn remove_pending_key(s: &mut State, key: &str) {
 /// Core confirmed a message: drop the oldest local row of the matching kind for that session.
 pub fn settle_pending_row(s: &mut State, ty: &str, owner: Option<&str>, data: &Value) {
     let Some(id) = owner else { return };
+    note_evidence(s, ty, id, data);
+    settle_oldest_row(s, ty, id, data);
+    if matches!(ty, "message.added" | "input.added" | "turn.summary") { reconcile_pending_rows(s, id); }
+}
+
+/// Remember which id confirms which 202, for events that arrive before it: an input names itself,
+/// and a turn's message is the first user message after its `busy` status.
+fn note_evidence(s: &mut State, ty: &str, id: &str, data: &Value) {
+    let field = |k: &str| data.get(k).and_then(Value::as_str).map(str::to_owned);
+    let seen = match ty {
+        "session.status" => {
+            if let Some(turn) = field("turn_id") { s.pending_turn_ids.insert(id.to_owned(), turn); }
+            None
+        }
+        "message.added" if field("role").as_deref() == Some("user") && data.get("notices").is_none() =>
+            s.pending_turn_ids.remove(id).zip(field("id")),
+        "input.added" => field("id").map(|i| (i.clone(), i)),
+        _ => None,
+    };
+    let Some(seen) = seen else { return };
+    if s.pending_seen.len() == SEEN_LIMIT { s.pending_seen.pop_front(); }
+    s.pending_seen.push_back(seen);
+}
+
+const SEEN_LIMIT: usize = 64;
+
+fn settle_oldest_row(s: &mut State, ty: &str, id: &str, data: &Value) {
     let kind = match ty {
         "message.added" if data.get("role").and_then(Value::as_str) == Some("user") => PendingKind::Send,
         "input.added" => PendingKind::Input,
         _ => return,
     };
+    let confirmed = data.get("id").and_then(Value::as_str);
+    // Already matched to its row by identity: it must not take another one.
+    if confirmed.is_some_and(|c| s.pending_confirmed.contains(c)) { return; }
+    let Some(list) = s.pending_rows.get(id) else { return };
+    let Some(at) = list.iter().position(|p| p.kind == kind
+        && !(kind == PendingKind::Input && p.accepted.as_deref().is_some_and(|a| Some(a) != confirmed))) else { return };
+    drop_confirmed_row(s, id, at, confirmed.filter(|_| ty == "message.added"));
+    // It has taken its row: not evidence for another one.
+    s.pending_seen.retain(|(_, c)| Some(c.as_str()) != confirmed);
+}
+
+/// Core's 202: remember what it named, and match it against what is already loaded.
+fn accept_prompt(s: &mut State, id: &str, key: &str, response: &Value) {
+    let Some(row) = s.pending_rows.get_mut(id).and_then(|l| l.iter_mut().find(|p| p.key == key)) else { return };
+    // Core's answer says what this became, whatever the client guessed.
+    let field = |k: &str| response.get(k).and_then(Value::as_str).map(str::to_owned);
+    if let Some(input) = field("input_id") {
+        (row.kind, row.accepted) = (PendingKind::Input, Some(input));
+    } else if let Some(turn) = field("turn_id") {
+        (row.kind, row.accepted) = (PendingKind::Send, Some(turn));
+    }
+    reconcile_pending_rows(s, id);
+}
+
+/// Drop the rows whose own message (or pending input) is loaded, however it got there. A send's
+/// message is the first user message after its turn's `start_seq`.
+pub(crate) fn reconcile_pending_rows(s: &mut State, id: &str) {
+    let mut at = 0;
+    while let Some(row) = s.pending_rows.get(id).and_then(|l| l.get(at)) {
+        let found = row.accepted.as_deref().and_then(|accepted| match row.kind {
+            kind if s.pending_seen.iter().any(|(a, _)| a == accepted) => s.pending_seen.iter()
+                .find(|(a, _)| a == accepted)
+                .map(|(_, c)| (c.clone(), kind == PendingKind::Send)),
+            PendingKind::Input => s.inputs.by_session.get(id)
+                .is_some_and(|(items, _)| items.iter().any(|i| i.id == accepted))
+                .then(|| (accepted.to_owned(), false)),
+            PendingKind::Send => {
+                let v = s.model.view.as_ref().filter(|v| v.session_id == id).or_else(|| s.peers.get(id))?;
+                let turn = v.turns.iter().position(|t| t.id == accepted)?;
+                let start = v.turns[turn].start_seq;
+                let end = v.turns.get(turn + 1).map_or(i64::MAX, |t| t.start_seq);
+                v.messages.iter()
+                    .find(|m| m.role == "user" && m.notices.is_empty() && m.seq > start && m.seq <= end)
+                    .map(|m| (m.id.clone(), true))
+            }
+        });
+        match found {
+            Some((confirmed, message)) if !s.pending_confirmed.contains(&confirmed) => {
+                drop_confirmed_row(s, id, at, message.then_some(confirmed.as_str()));
+                s.pending_confirmed.insert(confirmed);
+            }
+            _ => at += 1,
+        }
+    }
+}
+
+/// Remove a confirmed row; its prompt anchor moves to the message that replaces it.
+fn drop_confirmed_row(s: &mut State, id: &str, at: usize, message: Option<&str>) {
     let Some(list) = s.pending_rows.get_mut(id) else { return };
-    let Some(at) = list.iter().position(|p| p.kind == kind) else { return };
     let removed = list.remove(at).key;
     if list.is_empty() { s.pending_rows.remove(id); }
     if s.prompt_anchors.get(id).is_some_and(|a| a.key == removed) {
-        let confirmed = (ty == "message.added").then(|| data.get("id").and_then(Value::as_str)).flatten();
-        if let Some(key) = confirmed {
+        if let Some(key) = message {
             if let Some(a) = s.prompt_anchors.get_mut(id) { a.key = key.to_owned(); }
         } else {
             s.first_prompt_sessions.remove(id);
@@ -1432,7 +1517,7 @@ fn post_prompt(s: &mut State, id: String, unarchive: Option<String>, body: Value
     net::send_detailed(&s.handle, "POST", format!("/api/session/{id}/prompt"), Some(body), move |s: &mut State, r, _| {
         s.sending = false;
         match r {
-            Ok(_) => {},
+            Ok(v) => accept_prompt(s, &id, &pending_key, &v),
             Err(e) => {
                 let why = if outcome_unknown(&e) {
                     format!("Delivery unknown: the message may have been sent. Check the timeline before sending again. ({})", e.message)
@@ -2032,6 +2117,7 @@ pub fn load_inputs(s: &mut State, id: &str) {
         let gone = s.editing.as_ref().is_some_and(|e| e.session == sid && !items.iter().any(|i| i.id == e.id));
         s.inputs.by_session.insert(sid.clone(), (items, v["held"].as_bool().unwrap_or(false)));
         if gone { edit_dispatched(s, &sid); }
+        reconcile_pending_rows(s, &sid);
     });
 }
 
@@ -3297,6 +3383,116 @@ mod tests {
         let id = confirmation["data"]["id"].as_str().expect("confirmation id").to_owned();
         crate::app::on_sync(&mut s, net::SyncMsg::Event(confirmation), &mut tx);
         assert_eq!(s.prompt_anchors[session].key, id, "the anchor follows the confirmed message");
+    }
+
+    fn first_turn_bundle(n: i64) -> Value {
+        let messages: Vec<Value> = (1..=n).map(|i| json!({"id": format!("msg_{i}"), "seq": i, "role": "user",
+            "created": 1.0, "parts": [{"type": "text", "text": "same"}]})).collect();
+        let turns: Vec<Value> = (1..=n).map(|i| json!({"id": format!("trn_{i}"), "start_seq": i - 1, "status": "running"})).collect();
+        json!({"messages": messages, "turns": turns})
+    }
+
+    fn send_same(s: &mut State, tx: &mut Tx, session: &str) -> String {
+        s.sending = false;
+        s.pending.clear();
+        s.draft = TextEdit::new("same");
+        send(s, "send", tx);
+        s.pending_rows[session].last().unwrap().key.clone()
+    }
+
+    #[test]
+    fn history_and_the_202_settle_the_row_in_either_order_without_the_live_event() {
+        for history_first in [true, false] {
+            let (mut s, mut tx) = live_state("s");
+            let key = send_same(&mut s, &mut tx, "s");
+            let answer = json!({"status": "busy", "turn_id": "trn_1"});
+            if !history_first {
+                accept_prompt(&mut s, "s", &key, &answer);
+                assert_eq!(s.pending_rows["s"].len(), 1, "no gap: the row stays until the message is loaded");
+            }
+            s.model.apply_history("s", &first_turn_bundle(1));
+            reconcile_pending_rows(&mut s, "s");
+            if history_first {
+                assert_eq!(s.pending_rows["s"].len(), 1, "nothing yet says this message is the row's");
+                accept_prompt(&mut s, "s", &key, &answer);
+            }
+            assert!(!s.pending_rows.contains_key("s"), "history_first={history_first}");
+            assert_eq!(s.prompt_anchors["s"].key, "msg_1");
+        }
+    }
+
+    #[test]
+    fn a_late_live_event_does_not_settle_the_next_identical_send() {
+        let (mut s, mut tx) = live_state("s");
+        let first = send_same(&mut s, &mut tx, "s");
+        s.model.apply_history("s", &first_turn_bundle(1));
+        accept_prompt(&mut s, "s", &first, &json!({"turn_id": "trn_1"}));
+        let second = send_same(&mut s, &mut tx, "s");
+        accept_prompt(&mut s, "s", &second, &json!({"turn_id": "trn_2"}));
+        assert_eq!(s.pending_rows["s"].len(), 1, "the first message is not the second's");
+        let data = first_turn_bundle(1)["messages"][0].clone();
+        crate::app::on_sync(&mut s, net::SyncMsg::Event(json!({"type": "message.added", "session_id": "s", "data": data})), &mut tx);
+        assert_eq!(s.pending_rows["s"][0].key, second, "one row per unconfirmed message");
+        s.model.apply_history("s", &first_turn_bundle(2));
+        reconcile_pending_rows(&mut s, "s");
+        assert!(!s.pending_rows.contains_key("s"));
+    }
+
+    #[test]
+    fn another_inputs_confirmation_leaves_an_accepted_queued_row() {
+        let (mut s, mut tx) = live_state("s");
+        s.model.running.insert("s".to_owned());
+        s.model.sessions.get_mut("s").unwrap().status = "busy".into();
+        s.draft = TextEdit::new("same");
+        send(&mut s, "queue", &mut tx);
+        let key = s.pending_rows["s"][0].key.clone();
+        accept_prompt(&mut s, "s", &key, &json!({"input_id": "inp_mine"}));
+        let added = |id: &str| net::SyncMsg::Event(json!({"type": "input.added", "session_id": "s", "data": {"id": id}}));
+        crate::app::on_sync(&mut s, added("inp_other"), &mut tx);
+        assert_eq!(s.pending_rows["s"].len(), 1);
+        crate::app::on_sync(&mut s, added("inp_mine"), &mut tx);
+        assert!(!s.pending_rows.contains_key("s"));
+    }
+
+    #[test]
+    fn the_202_decides_the_kind_whether_the_event_comes_before_or_after_it() {
+        // Core never answers a mode with the other shape today; the row follows the answer anyway.
+        for (guess, turn) in [("queue", true), ("send", false)] {
+            for event_first in [true, false] {
+                let (mut s, mut tx) = live_state("s");
+                if guess == "queue" {
+                    s.model.sessions.get_mut("s").unwrap().status = "busy".into();
+                }
+                s.draft = TextEdit::new("same");
+                send(&mut s, guess, &mut tx);
+                let key = s.pending_rows["s"][0].key.clone();
+                let answer = if turn { json!({"turn_id": "trn_1"}) } else { json!({"input_id": "inp_1"}) };
+                let events = if turn {
+                    vec![json!({"type": "session.status", "session_id": "s", "data": {"status": "busy", "turn_id": "trn_1"}}),
+                        json!({"type": "message.added", "session_id": "s", "data": first_turn_bundle(1)["messages"][0]})]
+                } else {
+                    vec![json!({"type": "input.added", "session_id": "s", "data": {"id": "inp_1"}})]
+                };
+                if !event_first { accept_prompt(&mut s, "s", &key, &answer); }
+                for e in events { crate::app::on_sync(&mut s, net::SyncMsg::Event(e), &mut tx); }
+                if event_first { accept_prompt(&mut s, "s", &key, &answer); }
+                assert!(!s.pending_rows.contains_key("s"), "{guess} event_first={event_first}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_turn_summary_settles_a_row_whose_turn_was_unknown() {
+        let (mut s, mut tx) = live_state("s");
+        let key = send_same(&mut s, &mut tx, "s");
+        let mut bundle = first_turn_bundle(1);
+        let turn = bundle["turns"][0].clone();
+        bundle["turns"] = json!([]);
+        s.model.apply_history("s", &bundle);
+        accept_prompt(&mut s, "s", &key, &json!({"turn_id": "trn_1"}));
+        assert_eq!(s.pending_rows["s"].len(), 1);
+        crate::app::on_sync(&mut s, net::SyncMsg::Event(json!({"type": "turn.summary", "session_id": "s", "data": turn})), &mut tx);
+        assert!(!s.pending_rows.contains_key("s"));
     }
 
     #[test]
