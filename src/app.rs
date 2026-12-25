@@ -1012,6 +1012,7 @@ fn needs_second_redraw(s: &State) -> bool {
         || s.voice.recording.is_some()
         || s.recorder.phase.active()
         || s.usage_hover.open
+        || (s.is_phone() && s.phone.page == crate::phone::Page::Settings && s.phone.settings_page.as_deref() == Some(crate::phone_usage::PAGE))
         || s.manager_ui.live
 }
 

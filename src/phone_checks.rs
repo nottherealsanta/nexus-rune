@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 type Seen = Arc<Mutex<Vec<String>>>;
 type Rt = rune::Runtime<State>;
 
+pub(crate) fn use_fake_core() { fake_core(); }
+
 /// Records the request lines sent to Core. The override is process-wide, so every test shares one fake
 /// and tells its own requests apart by the ids it uses.
 pub(super) fn fake_core() -> Seen {

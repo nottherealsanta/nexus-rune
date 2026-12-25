@@ -441,11 +441,12 @@ fn settings_page(s: &State, t: &Tokens, top: f32, section: Option<&str>) -> El {
             .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
             .child(parts::icon_target(&ic::CHEVRON_LEFT, "Back to Settings", 28.0, t).key("back").on_press(phone::pop))
             .child(col().grow(1.0).shrink().min_w(0.0).items_center()
-                .child(text(crate::settings::section_label(id)).font(wt(TITLE, 600.0)).color(t.text).truncate()))
+                .child(text(if id == crate::phone_usage::PAGE { "Usage".to_owned() } else { crate::settings::section_label(id) })
+                    .font(wt(TITLE, 600.0)).color(t.text).truncate()))
             .child(el().w(TARGET));
         let mut body = col().key(format!("body-{id}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
             .on_scroll_offset_state(section_watch).pt(8.0)
-            .child(crate::settings::phone_section(s, id, t));
+            .child(if id == crate::phone_usage::PAGE { crate::phone_usage::view(s, t) } else { crate::settings::phone_section(s, id, t) });
         if id == "notifications" {
             body = body.child(col().w_full().px(GUTTER).pb(24.0).child(crate::phone_push::view(s, t)));
         }
@@ -489,6 +490,9 @@ fn settings_page(s: &State, t: &Tokens, top: f32, section: Option<&str>) -> El {
         members.sort_by_key(|id| group.iter().position(|x| x == id).unwrap_or(group.len()));
         if members.is_empty() { continue; }
         let mut card = style::card(t, dark).key(format!("group-{n}")).clip_rounded(CARD);
+        if n == 0 {
+            card = card.child(crate::phone_usage::settings_row(s, t, press)).child(row_line("divider-usage-row".into()));
+        }
         for (i, id) in members.into_iter().enumerate() {
             let sid = id.clone();
             let label = crate::settings::section_label(id);
@@ -1722,7 +1726,7 @@ mod phone_popup_overlay_tests {
 
 #[cfg(test)]
 #[path = "phone_checks.rs"]
-mod phone_checks;
+pub(crate) mod phone_checks;
 
 #[cfg(test)]
 mod phone_motion_tests {
