@@ -40,6 +40,7 @@ pub mod file_export;
 pub mod find_files;
 pub mod settings;
 pub mod splash;
+pub mod saved_list;
 pub mod fmt;
 mod fonts;
 pub mod git_actions;

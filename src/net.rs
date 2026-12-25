@@ -24,6 +24,8 @@ pub enum SyncMsg {
     Offline(String),
     /// `/api/info` reports a different API major; the caller holds every other request.
     Incompatible { core: String, client_older: bool },
+    /// The `/api/info` the handshake read, so nobody asks for it again.
+    Info(Value),
     Snapshot(Value),
     Event(Value),
 }
@@ -576,6 +578,7 @@ mod imp {
                 let r = (|| -> Result<(), String> {
                     if RECONNECT.swap(false, Ordering::SeqCst) { cursor = None; }
                     let info = blocking("GET", "/api/info", None)?;
+                    send(SyncMsg::Info(info.clone()));
                     let now = info.get("pid").and_then(Value::as_i64);
                     if pid.is_some() && now != pid { cursor = None; }
                     pid = now;
@@ -938,6 +941,7 @@ mod imp {
                     if RESUME.swap(false, Ordering::SeqCst) { cursor = None; failures = 0; }
                     if RECONNECT.swap(false, Ordering::SeqCst) { cursor = None; }
                     let info = request("GET", "/api/info", None).await?;
+                    send(SyncMsg::Info(info.clone()));
                     let now = info.get("pid").and_then(Value::as_i64);
                     if pid.is_some() && now != pid { cursor = None; }
                     pid = now;

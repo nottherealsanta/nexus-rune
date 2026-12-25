@@ -331,6 +331,9 @@ impl Default for Splash {
 }
 
 impl Splash {
+    /// There is something real to show already.
+    pub fn skip(&mut self) { self.dismissed = true; }
+
     fn frame_for(&self, now: f64) -> u32 {
         let start = self.started.unwrap_or(now);
         let elapsed = (now - start).max(0.0);

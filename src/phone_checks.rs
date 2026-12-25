@@ -451,3 +451,80 @@ fn pictures_load_near_the_screen_newest_first_four_at_a_time() {
     assert!(all.iter().all(|x| x.as_str() >= "54"), "far above the screen stays unasked: {all:?}");
     assert_eq!(all.len(), 6, "{all:?}");
 }
+
+#[test]
+fn a_stored_list_is_drawn_before_core_answers_and_holds_nothing_that_decides() {
+    use crate::saved_list::{encode, restore};
+    let seen = fake_core();
+    let live = runtime("stored-", Page::Sessions, vec![approval("stored-2")]);
+    let text = encode(&live.state.model, "http://core").expect("a list");
+    for secret in ["per-stored-2", "\"ls\"", "args", "command", "bash", "/tmp/nexus", "x/m"] {
+        assert!(!text.contains(secret), "{secret} was stored: {text}");
+    }
+    let fresh = || {
+        let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.phone_layout.set(true);
+        s
+    };
+    let mut s = fresh();
+    for bad in ["", "not json", "{}", "[1]", &text.replace("\"v\":1", "\"v\":2"), &text[..text.len() / 2],
+        r#"{"v":1,"core":"http://core","projects":[],"sessions":[{"title":"no id"}]}"#] {
+        assert!(!restore(&mut s, bad, "http://core"), "{bad}");
+    }
+    assert!(!restore(&mut s, &text, "http://another"), "another Core's list");
+    assert!(s.model.sessions.is_empty());
+
+    assert!(restore(&mut s, &text, "http://core"));
+    assert_eq!(s.connection_status(), Some(("connecting", "Updating…")));
+    let mut rt = rune::Runtime::new(s, |s, cx| view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
+    wait(&mut rt, 1.0);
+    assert!(find(&rt, "stored-2").is_some() && find(&rt, "stored-1").is_some());
+    assert!(find(&rt, "allow-btn").is_none() && find(&rt, "command").is_none(), "a stored waiting row decides nothing");
+    assert!(rt.state.model.attention("stored-2"));
+    hold_row(&mut rt, "stored-1");
+    let p = inside(&rt, "stored-1", "open");
+    up(&mut rt, p);
+    assert!(rt.state.row_menu.is_none());
+    assert_eq!(sent(&seen, "per-stored-"), 0);
+
+    let before = find(&rt, "stored-2").unwrap().rect;
+    rt.update(|s, tx| {
+        crate::app::on_sync(s, crate::net::SyncMsg::Snapshot(json!({
+            "watermark": {"generation": "g2", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+            "sessions": [session("stored-1", 30.0, 1), session("stored-2", 20.0, 1), session("stored-3", 10.0, 1)],
+            "running": [], "questions": [], "approvals": [approval("stored-2")]
+        })), tx);
+        tx.animated();
+    });
+    wait(&mut rt, 1.0);
+    assert!(!rt.state.saved_list.showing);
+    assert!(find(&rt, "allow-btn").is_some(), "the live row decides");
+    // The waiting card grows downwards as its command arrives; what is above it does not move.
+    assert_eq!(find(&rt, "stored-2").unwrap().rect[..2], before[..2], "replaced in place");
+
+    let mut s = fresh();
+    assert!(restore(&mut s, &text, "http://core"));
+    rt.update(move |state, tx| {
+        *state = s;
+        crate::app::on_sync(state, crate::net::SyncMsg::Offline("401 unauthorized".into()), tx);
+        assert!(state.model.sessions.is_empty(), "a rejected client keeps no list");
+    });
+}
+
+#[test]
+fn a_stored_list_is_bounded() {
+    let mut rt = runtime("big-", Page::Sessions, vec![]);
+    rt.update(|s, _| {
+        let one = s.model.sessions["big-1"].clone();
+        for i in 0..2000 {
+            let mut x = one.clone();
+            x.id = format!("big-x{i}");
+            x.title = "t".repeat(5000);
+            s.model.sessions.insert(x.id.clone(), x);
+        }
+    });
+    let text = crate::saved_list::encode(&rt.state.model, "http://core").expect("a list");
+    assert!(text.len() <= 128 * 1024, "{}", text.len());
+}

@@ -302,6 +302,9 @@ pub struct State {
     pub context_breakdown_failed: bool,
     /// Bumped when events of the open conversation may have been missed; see [`load_shown`].
     pub history_epoch: u64,
+    /// The handshake's `/api/info`, applied when its stream goes live.
+    sync_info: Option<Value>,
+    pub saved_list: crate::saved_list::SavedList,
     /// A trigger asked for the selected session's conversation and nothing has answered it yet.
     pub load_wanted: bool,
     pub home: String,
@@ -587,6 +590,8 @@ impl State {
             context_breakdown_seq: 0,
             context_breakdown_failed: false,
             history_epoch: 0,
+            sync_info: None,
+            saved_list: Default::default(),
             load_wanted: false,
             #[cfg(not(target_arch = "wasm32"))]
             home: std::env::var("HOME").unwrap_or_default(),
@@ -750,6 +755,7 @@ impl State {
     pub fn connection_status(&self) -> Option<(&'static str, &'static str)> {
         match &self.conn {
             Conn::Live => None,
+            Conn::Connecting if self.saved_list.showing => Some(("connecting", "Updating…")),
             Conn::Connecting => Some(("connecting", "Connecting to Core…")),
             Conn::Offline(why) if why.starts_with("reconnecting:") => {
                 Some(("reconnecting", "Offline — reconnecting…"))
@@ -764,6 +770,7 @@ impl State {
 
 pub fn start(s: &mut State) {
     net::init_target();
+    crate::saved_list::load(s);
     crate::phone_push::install(s);
     crate::os_notify::install(&s.handle);
     #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
@@ -872,6 +879,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::draft_context::ensure(s);
     crate::compose::load_history(s);
     load_shown(s);
+    crate::saved_list::poll(s);
     crate::compose::refresh_mention(s);
     let panes_changed = crate::panes::poll_watch(s, tx);
     crate::timeline_images::poll(s);
@@ -970,6 +978,15 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             s.conn = Conn::Connecting;
             s.browser.registered_stream = None;
         }
+        SyncMsg::Info(info) => {
+            s.alerts.info_at = crate::fmt::now();
+            // Core's home is `~/.nexus` (or `$NEXUS10_HOME`); its parent is the user's home.
+            #[cfg(target_arch = "wasm32")]
+            if let Some((parent, _)) = info.get("home").and_then(Value::as_str).and_then(|h| h.trim_end_matches('/').rsplit_once('/')) {
+                s.home = parent.to_owned();
+            }
+            s.sync_info = Some(info);
+        }
         SyncMsg::Live(stream) => {
             s.stream_id = stream;
             #[cfg(not(target_arch = "wasm32"))]
@@ -990,7 +1007,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::wake::on_live(s, s.stream_id.clone());
             s.alerts.no_daemon = false;
             s.alerts.auth_failed = false;
-            crate::alerts::poll_info(s, true);
+            if let Some(info) = s.sync_info.take() { crate::alerts::apply_info(s, &info); }
             crate::onboarding::maybe_offer(s);
             // A connection that just came back may have missed a history read failure.
             s.history.requested = false;
@@ -1012,6 +1029,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             let offline = format!("reconnecting: attempt {attempt} in {retry_in:.1}s ({reason})");
             crate::alerts::classify_offline(s, &offline);
             s.conn = Conn::Offline(offline);
+            if s.alerts.auth_failed { crate::saved_list::forget(s); }
             crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Offline(why) => {
@@ -1021,10 +1039,12 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             s.browser.registered_stream = None;
             crate::alerts::classify_offline(s, &why);
             s.conn = Conn::Offline(why);
+            if s.alerts.auth_failed { crate::saved_list::forget(s); }
             crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Incompatible { core, client_older } => {
             s.history_epoch += 1;
+            if let Some(info) = s.sync_info.take() { crate::alerts::apply_info(s, &info); }
             crate::wake::on_disconnected(s);
             s.stream_id = None;
             s.browser.registered_stream = None;
@@ -1038,6 +1058,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             let previously_archived: std::collections::HashSet<String> = s.model.sessions.values()
                 .filter(|session| session.archived).map(|session| session.id.clone()).collect();
             s.model.apply_snapshot(&v);
+            s.saved_list.showing = false;
             let newly_archived = s.model.sessions.values().filter(|session| session.archived && !previously_archived.contains(&session.id))
                 .map(|session| session.id.clone()).collect();
             crate::layout::close_archived_sessions(s, &newly_archived);
@@ -1252,13 +1273,6 @@ fn fetch_catalog(s: &mut State, notice: bool) {
 fn load_catalog(s: &mut State) {
     fetch_catalog(s, false);
     crate::accounts::load(s);
-    #[cfg(target_arch = "wasm32")]
-    net::send(&s.handle, "GET", "/api/info", None, |s: &mut State, r, _| {
-        // Core's home is `~/.nexus` (or `$NEXUS10_HOME`); its parent is the user's home.
-        if let Some(h) = r.ok().and_then(|v| v.get("home").and_then(Value::as_str).map(str::to_owned)) {
-            if let Some((parent, _)) = h.trim_end_matches('/').rsplit_once('/') { s.home = parent.to_owned(); }
-        }
-    });
 }
 
 /// Refresh the catalog from the Providers page.
