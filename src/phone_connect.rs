@@ -199,6 +199,7 @@ pub fn submit(s: &mut State, raw: &str) {
     s.phone.connect.problem = None;
     s.phone.connect.busy = true;
     let error_url = url.clone();
+    let previous = net::current_core_url();
     net::connect_candidate(&s.handle, url.clone(), pairing.token, move |s: &mut State, r, _| {
         s.phone.connect.busy = false;
         match r {
@@ -209,6 +210,10 @@ pub fn submit(s: &mut State, raw: &str) {
                 s.phone.connect.link.clear();
                 s.phone.connect.manual.clear();
                 close(s);
+                if previous != net::current_core_url() {
+                    crate::phone_usage::forget(s);
+                    crate::phone_usage::load(s, false);
+                }
                 s.conn = crate::model::Conn::Connecting;
                 s.resync.store(true, std::sync::atomic::Ordering::SeqCst);
                 net::restart_sync();

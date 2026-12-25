@@ -432,11 +432,12 @@ fn settings_page(s: &State, t: &Tokens, top: f32, section: Option<&str>) -> El {
     };
     if let Some(id) = section {
         let back = parts::icon_target(&ic::CHEVRON_LEFT, "Back to Settings", 26.0, t).key("back").on_press(phone::pop);
-        let head = parts::compact_bar(t, top, Some(back), Some(crate::settings::section_label(id)), None, Vec::new(), under).key("head")
+        let title = if id == crate::phone_usage::PAGE { "Usage".to_owned() } else { crate::settings::section_label(id) };
+        let head = parts::compact_bar(t, top, Some(back), Some(title), None, Vec::new(), under).key("head")
             .on_press(|s: &mut State, tx: &mut Tx| phone::scroll_to_top(s, tx));
         let mut body = col().key(format!("body-{id}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
             .on_scroll_offset_state(section_watch).pt(8.0)
-            .child(crate::settings::phone_section(s, id, t));
+            .child(if id == crate::phone_usage::PAGE { crate::phone_usage::view(s, t) } else { crate::settings::phone_section(s, id, t) });
         if id == "notifications" {
             body = body.child(col().w_full().pl(style::EDGE - 16.0).pr(style::RIGHT - 16.0).pb(24.0).child(crate::phone_push::view(s, t)));
         }
@@ -481,10 +482,11 @@ fn settings_page(s: &State, t: &Tokens, top: f32, section: Option<&str>) -> El {
         if members.is_empty() { continue; }
         let mut rows = col().key(format!("group-{n}")).w_full()
             .child(col().w_full().pt(6.0).pb(6.0).child(parts::hairline(t.border)));
+        if n == 0 { rows = rows.child(crate::phone_usage::settings_row(s, t, press)); }
         for (i, id) in members.into_iter().enumerate() {
             let sid = id.clone();
             let label = crate::settings::section_label(id);
-            if i > 0 { rows = rows.child(col().key(format!("divider-{id}")).w_full().child(parts::hairline(t.border))); }
+            if i > 0 || n == 0 { rows = rows.child(col().key(format!("divider-{id}")).w_full().child(parts::hairline(t.border))); }
             let mut r = row().key(id.clone()).w_full().min_h(56.0).pl(style::EDGE).pr(style::RIGHT).gap(8.0).center_y().role("button").label(label.clone()).press_fill(press)
                 .child(text(label).font(style::list(400.0)).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
             if let Some(value) = crate::settings::phone_value(s, id) {

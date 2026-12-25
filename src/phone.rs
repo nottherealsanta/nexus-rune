@@ -570,6 +570,7 @@ pub struct Phone {
     pub page: Page,
     /// Settings drilled into one section (a pushed page).
     pub settings_page: Option<String>,
+    pub usage: crate::phone_usage::PhoneUsage,
     pub query: TextEdit,
     pub all_projects: bool,
     /// The Sessions filter line holds the search field.
@@ -980,7 +981,10 @@ pub fn goto(s: &mut State, page: Page) {
     s.phone.page = page;
     s.phone.settings_page = None;
     if page == Page::Manager { load_manager_status(s); }
-    if page == Page::Settings { crate::settings::load(s); }
+    if page == Page::Settings {
+        crate::settings::load(s);
+        crate::phone_usage::load(s, false);
+    }
 }
 
 // ------------------------------------------------------------------------------------------ Manager

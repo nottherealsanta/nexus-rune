@@ -195,6 +195,12 @@ right; groups of simple rows separated by hairline + 12. **Settings page** (Mana
 blocks pad 12 top 14 bottom, hairline between: title 17 500, description 15/22 secondary, then toggle 51 × 31 (row is
 the target) / mono field 48 / segmented (track radius 12, pad 2, options ≥ 44).
 
+**Usage** (read-only, `src/phone_usage.rs`) — Settings row `Usage`, first after the core block, muted value the
+lowest remaining limit (`Claude 38% left`, nothing while unknown). Pushed page: snapshot age + ghost `Refresh`
+(`Refreshing…`; a failure under it keeps the numbers), then per account: provider mark at 24, name 17 700, plan 15
+muted, dashboard link; each window: name, `NN% left`, 4 px bar in the desktop's tones, muted `Expires · Reserve ·
+Runs out`. Resets, notes and errors are plain lines. Opening refreshes a snapshot older than 5 minutes.
+
 **Connection lost** — the current banner text in place (`Nexus Core is not reachable` / `{reason}. Still retrying; the
 view is read-only.`, or the reconnecting text): warning icon 24 at 24, Heading, 15 secondary, one Filled button
 `Retry now` 48 → W − 20 (`Start Core` first, filled, and `Retry now` ghost when no daemon, as today). Cached list

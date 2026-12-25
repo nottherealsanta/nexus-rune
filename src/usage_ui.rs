@@ -328,7 +328,7 @@ fn level_color(t: &Tokens, level: Level) -> rune::Color {
     }
 }
 
-fn tone(t: &Tokens, used: Option<f64>) -> rune::Color {
+pub(crate) fn tone(t: &Tokens, used: Option<f64>) -> rune::Color {
     match used {
         Some(u) if u >= 90.0 => t.error,
         Some(u) if u >= 70.0 => t.warning,
