@@ -16,6 +16,7 @@ export function install(callback, activity) {
   if (installed) return;
   installed = true;
   let gap = 0;
+  if (new URLSearchParams(location.search).has('perf')) showPerf();
 
   for (const type of ['pointerdown', 'wheel', 'keydown', 'input', 'paste']) {
     window.addEventListener(type, event => { if (event.isTrusted) activity(); }, { capture: true, passive: true });
@@ -70,6 +71,107 @@ export function install(callback, activity) {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { lock(); emit(true); } });
 
   update();
+}
+
+// A corner readout of what the real device draws, only when the page is opened with `?perf=1`:
+// frames per second, CPU time per frame (median, p95, worst over the last 5 s), missed 60 Hz frames,
+// device pixel ratio, canvas size and build id. A tap copies a short summary. Nothing is installed
+// when the parameter is absent: no wrapper, no observer, no element.
+function showPerf() {
+  if (document.getElementById('nexus-perf')) return;
+  const box = document.createElement('div');
+  box.id = 'nexus-perf';
+  box.style.cssText = 'position:fixed;top:calc(env(safe-area-inset-top,0px) + 4px);right:4px;z-index:2147483647;'
+    + 'font:10px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#fff;background:rgba(0,0,0,.72);'
+    + 'padding:4px 6px;border-radius:6px;white-space:pre;pointer-events:auto;user-select:none;-webkit-user-select:none;'
+    + 'touch-action:manipulation;max-width:70vw;overflow:hidden;text-align:right';
+  box.textContent = 'perf: warm up';
+  document.body.appendChild(box);
+  let build = 'dev';
+  if (window.caches && caches.keys) {
+    caches.keys().then((keys) => {
+      const shell = keys.find((k) => k.startsWith('nexus-rune-pwa-'));
+      build = shell ? shell.slice('nexus-rune-pwa-'.length) : (keys[0] || 'dev');
+    }).catch(() => {});
+  }
+  const WINDOW = 5000, GAP = 1000, FRAME = 1000 / 60;
+  let frames = [];
+  let windowStart = performance.now();
+  let longTasks = [];
+  const observer = window.PerformanceObserver ? new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) longTasks.push([e.startTime, e.duration]);
+  }) : null;
+  if (observer) { try { observer.observe({ type: 'longtask' }); } catch (e) {} }
+  const stats = () => {
+    const now = performance.now();
+    frames = frames.filter((f) => f.t >= now - WINDOW && f.t >= windowStart);
+    longTasks = longTasks.filter((l) => l[0] + l[1] >= now - WINDOW);
+    const n = frames.length;
+    const cpus = frames.map((f) => f.cpu).sort((a, b) => a - b);
+    const q = (p) => n ? cpus[Math.min(n - 1, Math.floor(p * n))] : 0;
+    let dropped = 0, slots = 0;
+    for (let i = 1; i < n; i++) {
+      const dt = frames[i].t - frames[i - 1].t;
+      const s = Math.max(1, Math.round(dt / FRAME));
+      dropped += s - 1;
+      slots += s;
+    }
+    const span = n > 1 ? (frames[n - 1].t - frames[0].t) : 0;
+    const active = frames.length > 0 && now - frames[n - 1].t < 1000;
+    return {
+      fps: active && span > 0 ? Math.round((n - 1) * 1000 / span) : 0, active, n,
+      med: q(0.5), p95: q(0.95), max: q(1),
+      missed: dropped, missedPct: slots ? 100 * dropped / slots : 0,
+      longTasks: longTasks.length, longMax: Math.round(Math.max(0, ...longTasks.map((l) => l[1]))),
+    };
+  };
+  const canvasOf = () => {
+    const c = document.querySelector('canvas');
+    return c ? [c.width, c.height] : [0, 0];
+  };
+  const text = (s) => {
+    const [cw, ch] = canvasOf();
+    return (s.active ? `fps ${s.fps}` : 'fps — (resting)')
+      + `\ncpu ms  med ${s.med.toFixed(1)}  p95 ${s.p95.toFixed(1)}  max ${s.max.toFixed(1)}`
+      + `\nmissed ${s.missed}/${s.n} (${s.missedPct.toFixed(1)}%)  long ${s.longTasks}/${s.longMax}ms`
+      + `\ndpr ${window.devicePixelRatio}  canvas ${cw}x${ch}`
+      + `\nbuild ${build}`;
+  };
+  const summary = () => {
+    const s = stats();
+    const [cw, ch] = canvasOf();
+    return `nexus perf build=${build} dpr=${window.devicePixelRatio} canvas=${cw}x${ch} fps=${s.fps} cpu_med=${s.med.toFixed(1)} cpu_p95=${s.p95.toFixed(1)} cpu_max=${s.max.toFixed(1)} missed=${s.missed}/${s.n} (${s.missedPct.toFixed(1)}%) longtask=${s.longTasks}/${s.longMax}ms view=${window.innerWidth}x${window.innerHeight}`;
+  };
+  let notice = '';
+  let noticeUntil = 0;
+  const tap = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const s = summary();
+    const flash = (msg) => { notice = msg; noticeUntil = performance.now() + 2500; box.textContent = msg; setTimeout(() => { noticeUntil = 0; paint(); }, 2550); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(s).then(() => flash('copied\n' + s), () => flash(s));
+    else flash(s);
+  };
+  for (const type of ['pointerdown', 'touchstart']) box.addEventListener(type, tap, { passive: false, capture: true });
+  let painted = 0;
+  const paint = () => {
+    if (performance.now() < noticeUntil) { box.textContent = notice; return; }
+    const s = stats();
+    box.textContent = text(s);
+    painted = performance.now();
+  };
+  paint();
+  window.requestAnimationFrame = ((orig) => function (cb) {
+    if (typeof cb !== 'function') return orig(cb);
+    return orig((t) => {
+      const s = performance.now();
+      try { cb(t); } finally {
+        const now = performance.now();
+        if (frames.length && now - frames[frames.length - 1].t > GAP) { frames = []; longTasks = []; windowStart = now; }
+        frames.push({ t: now, cpu: now - s });
+        if (now - painted >= 250) paint();
+      }
+    });
+  })(window.requestAnimationFrame.bind(window));
 }
 "#)]
 extern "C" {

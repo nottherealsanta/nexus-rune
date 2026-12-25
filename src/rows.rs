@@ -12,37 +12,37 @@ use crate::model::{ImagePart, Message, Model, Part, Turn, View};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToolState { Running, Waiting, Denied, Done, Error }
 
-#[derive(Debug)]
-pub struct ToolItem<'a> {
+#[derive(Clone, Debug)]
+pub struct ToolItem {
     pub key: String,
-    pub id: &'a str,
-    pub name: &'a str,
-    pub args: &'a str,
+    pub id: String,
+    pub name: String,
+    pub args: String,
     pub state: ToolState,
-    pub output: Option<&'a str>,
-    pub diff: Option<&'a str>,
-    pub media: &'a [ImagePart],
-    pub sidechain: Option<&'a Value>,
+    pub output: Option<String>,
+    pub diff: Option<String>,
+    pub media: Vec<ImagePart>,
+    pub sidechain: Option<Value>,
     pub duration: Option<f64>,
     pub fork_id: Option<String>,
     /// Still arriving on the stream (not a stored message yet).
     pub live: bool,
 }
 
-#[derive(Debug)]
-pub struct Thought<'a> {
+#[derive(Clone, Debug)]
+pub struct Thought {
     pub key: String,
-    pub text: &'a str,
+    pub text: String,
     pub running: bool,
 }
 
-#[derive(Debug)]
-pub enum Item<'a> {
-    Tool(ToolItem<'a>),
-    Thought(Thought<'a>),
+#[derive(Clone, Debug)]
+pub enum Item {
+    Tool(ToolItem),
+    Thought(Thought),
 }
 
-impl Item<'_> {
+impl Item {
     pub fn key(&self) -> &str { match self { Item::Tool(t) => &t.key, Item::Thought(t) => &t.key } }
     fn live(&self) -> bool { match self { Item::Tool(t) => t.live, Item::Thought(t) => t.running } }
 }
@@ -79,22 +79,22 @@ pub enum CompactionAction {
     Remove { session_id: String, handoff_id: String },
 }
 
-#[derive(Debug)]
-pub enum Row<'a> {
+#[derive(Clone, Debug)]
+pub enum Row {
     /// A user message. `turn` is its turn's fold key; `folded` carries the folded row's summary.
-    User { key: &'a str, text: String, inline: Vec<InlineSegment>, images: Vec<ImagePart>, meta: String, turn: String, folded: Option<String> },
+    User { key: String, text: String, inline: Vec<InlineSegment>, images: Vec<ImagePart>, meta: String, turn: String, folded: Option<String> },
     /// A locally sent message Core has not confirmed yet: drawn like a user row, dimmed, with `note`.
     Pending { key: String, text: String, inline: Vec<InlineSegment>, images: Vec<ImagePart>, note: String },
-    Notice { key: &'a str, text: &'a str, subagent: Option<SubagentNotice> },
+    Notice { key: String, text: String, subagent: Option<SubagentNotice> },
     /// A divider before the first message carried from the previous session by a handoff.
     Divider { key: String, text: String },
-    Text { key: String, text: &'a str, live: bool },
-    Thought(Thought<'a>),
-    Activity { key: String, items: Vec<Item<'a>>, running: bool, waiting: bool, live: bool, summary: String, diff: Option<(usize, usize)>, denied: usize, failed: usize },
+    Text { key: String, text: String, live: bool },
+    Thought(Thought),
+    Activity { key: String, items: Vec<Item>, running: bool, waiting: bool, live: bool, summary: String, diff: Option<(usize, usize)>, denied: usize, failed: usize },
     /// A sub agent the turn started or messaged (`session`, `message_session`).
     Child { key: String, child: Option<String>, agent: String, title: String, state: ChildState, background: bool, stale: bool, provider: Option<String>, meta: String, outcome: String },
     /// A continued session's first user message: the handoff summary it starts from.
-    Handoff { key: &'a str, from: String, summary: String, time: String, origin: Option<String>, omitted: Option<String> },
+    Handoff { key: String, from: String, summary: String, time: String, origin: Option<String>, omitted: Option<String> },
     /// A diagnostic: a turn's error, a recovery, a live provider error.
     Diag { key: String, text: String, tone: Tone },
     Footer { key: String, text: String, details: Vec<String>, copy: String, copy_all: String },
@@ -105,14 +105,14 @@ pub enum Row<'a> {
 }
 
 /// The row a local, unconfirmed send shows in its session's timeline.
-pub fn pending_row(p: &crate::compose::PendingMessage) -> Row<'static> {
+pub fn pending_row(p: &crate::compose::PendingMessage) -> Row {
     Row::Pending {
         key: p.key.clone(), text: p.text.clone(), inline: p.inline.clone(),
         images: p.images.clone(), note: crate::compose::SENDING_NOTE.to_owned(),
     }
 }
 
-impl Row<'_> {
+impl Row {
     pub fn key(&self) -> &str {
         match self {
             Row::User { key, .. } | Row::Notice { key, .. } => key,
@@ -304,12 +304,12 @@ pub fn activity_summary(items: &[Item]) -> String {
     for item in items {
         let noun = match item {
             Item::Thought(_) => "thought",
-            Item::Tool(t) => match t.name {
+            Item::Tool(t) => match t.name.as_str() {
                 "bash" => "command",
                 "read" => "read",
                 "edit" | "patch" | "write" => {
-                    let v: Value = serde_json::from_str(t.args).unwrap_or(Value::Null);
-                    files.insert(v.get("path").and_then(Value::as_str).map_or_else(|| t.id.to_owned(), str::to_owned));
+                    let v: Value = serde_json::from_str(&t.args).unwrap_or(Value::Null);
+                    files.insert(v.get("path").and_then(Value::as_str).map_or_else(|| t.id.clone(), str::to_owned));
                     "edit"
                 }
                 "code" => "cell",
@@ -465,13 +465,34 @@ fn footer_text(m: &TurnMeta, fallback_model: &str, time_format: &str) -> String 
 
 /// The timeline rows of the open session, live stream included. `name` gives a model ref's display name;
 /// `folded` holds the turn keys (`turn:<n>`) the user folded; `time_format` is `ui.time_format`.
-pub fn build<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String, folded: &HashSet<String>, time_format: &str) -> Vec<Row<'a>> {
+pub fn build(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded: &HashSet<String>, time_format: &str) -> Vec<Row> {
     build_at(model, v, name_fn, folded, time_format, fmt::now())
 }
 
 /// `build` with the wall clock (`now`) a working sub agent card counts up from, supplied by the caller so
 /// a once-per-second redraw only changes the live cards and tests can step the clock.
-pub fn build_at<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> String, folded: &HashSet<String>, time_format: &str, now: f64) -> Vec<Row<'a>> {
+pub fn build_at(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded: &HashSet<String>, time_format: &str, now: f64) -> Vec<Row> {
+    build_inner(model, v, name_fn, folded, time_format, now, true)
+}
+
+/// The rows of a timeline without the live reply still streaming in (see [`live_at`]). It changes
+/// only when the stored view or an interaction does, not on every token delta.
+pub fn settled_at(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded: &HashSet<String>, time_format: &str, now: f64) -> Vec<Row> {
+    build_inner(model, v, name_fn, folded, time_format, now, false)
+}
+
+/// The trailing rows of a reply still streaming in: reasoning, text, running tools and a live error.
+pub fn live_at(model: &Model, v: &View) -> Vec<Row> {
+    let sid = v.session_id.as_str();
+    let waiting_calls: HashSet<&str> = model.approvals.values().filter_map(|a| (!a.call_id.is_empty()).then_some(a.call_id.as_str()))
+        .chain(model.questions.values().filter_map(|q| (!q.call_id.is_empty()).then_some(q.call_id.as_str())))
+        .collect();
+    let mut flat: Vec<Row> = Vec::new();
+    append_live(model, v, sid, &waiting_calls, &mut flat);
+    flat
+}
+
+fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded: &HashSet<String>, time_format: &str, now: f64, live: bool) -> Vec<Row> {
     let name = name_fn;
     let sid = v.session_id.as_str();
     let busy = model.busy(sid);
@@ -516,7 +537,7 @@ pub fn build_at<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> Str
         }
     }
 
-    let mut flat: Vec<Row<'a>> = Vec::new();
+    let mut flat: Vec<Row> = Vec::new();
     if v.more { flat.push(Row::Older { key: format!("older:{sid}"), loading: v.loading_older }); }
     let mut turn_at = 0usize;
     let mut emitted: HashSet<String> = HashSet::new();
@@ -559,7 +580,7 @@ pub fn build_at<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> Str
         ta.total_cmp(&tb)
     });
     let mut compact_at = 0usize;
-    let emit_compact = |flat: &mut Vec<Row<'a>>, at: &mut usize| {
+    let emit_compact = |flat: &mut Vec<Row>, at: &mut usize| {
         let row = &compact_rows[*at];
         flat.push(Row::Compacting { key: row.key.clone(), text: row.text.clone(), action: row.action.clone() });
         *at += 1;
@@ -623,12 +644,12 @@ pub fn build_at<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> Str
                             ("tokens", n["tokens"].as_u64().unwrap_or(0).to_string()),
                             ("limit", n["limit"].as_u64().unwrap_or(0).to_string()),
                         ]));
-                    flat.push(Row::Handoff { key: &msg.id, from, summary, time, origin, omitted });
+                    flat.push(Row::Handoff { key: msg.id.clone(), from, summary, time, origin, omitted });
                 } else if is_notice(&text) {
                     if !hide {
                         if let Some(Part::Text { text, .. }) = msg.parts.iter().find(|p| matches!(p, Part::Text { .. })) {
                             let subagent = subagent_notice_of(model, msg, text);
-                            flat.push(Row::Notice { key: &msg.id, text, subagent });
+                            flat.push(Row::Notice { key: msg.id.clone(), text: text.clone(), subagent });
                         }
                     }
                 } else {
@@ -651,15 +672,15 @@ pub fn build_at<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> Str
                         format!("{} · {}", s.join(" · "), m.glyph)
                     }).unwrap_or_default());
                     let images = msg.parts.iter().filter_map(|p| match p { Part::Image { name, data_url, artifact, mime } => Some(ImagePart { name: name.clone(), data_url: data_url.clone(), artifact: artifact.clone(), mime: mime.clone() }), _ => None }).collect();
-                    flat.push(Row::User { key: &msg.id, text, inline, images, meta: meta.join(" · "), turn, folded: summary });
+                    flat.push(Row::User { key: msg.id.clone(), text, inline, images, meta: meta.join(" · "), turn, folded: summary });
                 }
             }
             "assistant" if !hide => {
                 for (i, p) in msg.parts.iter().enumerate() {
                     let key = format!("{}-{i}", msg.id);
                     match p {
-                        Part::Text { text, .. } if !text.trim().is_empty() => flat.push(Row::Text { key, text, live: false }),
-                        Part::Reasoning(text) => flat.push(Row::Thought(Thought { key, text, running: false })),
+                        Part::Text { text, .. } if !text.trim().is_empty() => flat.push(Row::Text { key, text: text.clone(), live: false }),
+                        Part::Reasoning(text) => flat.push(Row::Thought(Thought { key, text: text.clone(), running: false })),
                         Part::ToolCall { id, name, arguments } if name == "session" || name == "message_session" => {
                             flat.push(child_row(model, sid, id, name, arguments, results.get(id.as_str()).map(|r| (r.0, r.1, r.2)), &followups, time_format, name_fn, now));
                         }
@@ -689,9 +710,9 @@ pub fn build_at<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> Str
                                 .then(|| model.sessions.values().find(|s| s.parent_id.as_deref() == Some(sid) && s.parent_call_id == *id).map(|s| s.id.clone()))
                                 .flatten();
                             flat.push(Row::Activity { key: format!("tool:{id}"), items: vec![Item::Tool(ToolItem {
-                                key: format!("tool:{id}"), id, name, args: arguments, state,
-                                output: res.map(|r| r.0), diff: res.and_then(|r| r.2), media: res.map_or(&[], |r| r.3),
-                                sidechain: res.and_then(|r| r.4), duration, fork_id, live: false,
+                                key: format!("tool:{id}"), id: id.clone(), name: name.clone(), args: arguments.clone(), state,
+                                output: res.map(|r| r.0.to_owned()), diff: res.and_then(|r| r.2.map(str::to_owned)), media: res.map_or_else(Vec::new, |r| r.3.to_vec()),
+                                sidechain: res.and_then(|r| r.4.cloned()), duration, fork_id, live: false,
                             })], running: false, waiting: false, live: false, summary: String::new(), diff: None, denied: 0, failed: 0 });
                         }
                         _ => {}
@@ -745,15 +766,20 @@ pub fn build_at<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> Str
     while compact_at < compact_rows.len() {
         emit_compact(&mut flat, &mut compact_at);
     }
+    if live { append_live(model, v, sid, &waiting_calls, &mut flat); }
+    group(flat, busy)
+}
+
+fn append_live(model: &Model, v: &View, sid: &str, waiting_calls: &HashSet<&str>, flat: &mut Vec<Row>) {
     if let Some(st) = model.streaming.get(sid) {
         if !st.reasoning.trim().is_empty() {
-            flat.push(Row::Thought(Thought { key: format!("stream-r:{sid}"), text: &st.reasoning, running: true }));
+            flat.push(Row::Thought(Thought { key: format!("stream-r:{sid}"), text: st.reasoning.clone(), running: true }));
         }
-        if !st.text.is_empty() { flat.push(Row::Text { key: format!("stream-t:{sid}"), text: &st.text, live: true }); }
+        if !st.text.is_empty() { flat.push(Row::Text { key: format!("stream-t:{sid}"), text: st.text.clone(), live: true }); }
         for (id, name, args) in &st.tools {
             let state = if waiting_calls.contains(id.as_str()) { ToolState::Waiting } else { ToolState::Running };
             flat.push(Row::Activity { key: format!("tool:{id}"), items: vec![Item::Tool(ToolItem {
-                key: format!("tool:{id}"), id, name, args, state, output: None, diff: None, media: &[],
+                key: format!("tool:{id}"), id: id.clone(), name: name.clone(), args: args.clone(), state, output: None, diff: None, media: Vec::new(),
                 sidechain: None, duration: None, fork_id: None, live: true,
             })], running: true, waiting: state == ToolState::Waiting, live: true, summary: String::new(), diff: None, denied: 0, failed: 0 });
         }
@@ -761,7 +787,6 @@ pub fn build_at<'a>(model: &'a Model, v: &'a View, name_fn: &dyn Fn(&str) -> Str
     if let Some((k, m)) = &v.live_error {
         flat.push(Row::Diag { key: format!("live-error:{sid}"), text: error_text(k, m), tone: if k == "interrupted" { Tone::Warning } else { Tone::Error } });
     }
-    group(flat, busy)
 }
 
 /// The stored `session.notified` diagnostic that repeats a child card's own finished/failed state.
@@ -776,8 +801,8 @@ fn is_child_report_error(output: &str) -> bool {
 }
 
 /// A sub agent's card: who it is, what it was asked, and where it stands (NSH's child row).
-fn child_row<'a>(
-    model: &'a Model,
+fn child_row(
+    model: &Model,
     sid: &str,
     call: &str,
     name: &str,
@@ -787,7 +812,7 @@ fn child_row<'a>(
     _time_format: &str,
     model_name: &dyn Fn(&str) -> String,
     now: f64,
-) -> Row<'a> {
+) -> Row {
     let a: Value = serde_json::from_str(args).unwrap_or(Value::Null);
     let follow = name == "message_session";
     let base_id = if follow {
@@ -919,10 +944,10 @@ pub fn diff_counts(name: &str, args: &str, diff: Option<&str>) -> Option<(usize,
 }
 
 /// Runs of tool calls and thoughts become one activity row; a run of only thoughts stays as thought rows.
-fn group(flat: Vec<Row<'_>>, busy: bool) -> Vec<Row<'_>> {
+pub(crate) fn group(flat: Vec<Row>, busy: bool) -> Vec<Row> {
     let mut out = Vec::new();
     let mut items: Vec<Item> = Vec::new();
-    fn flush<'a>(items: &mut Vec<Item<'a>>, out: &mut Vec<Row<'a>>, running_tail: bool) {
+    fn flush(items: &mut Vec<Item>, out: &mut Vec<Row>, running_tail: bool) {
         if items.is_empty() { return; }
         if items.iter().all(|i| matches!(i, Item::Thought(_))) {
             out.extend(items.drain(..).map(|i| match i { Item::Thought(t) => Row::Thought(t), Item::Tool(_) => unreachable!() }));
@@ -941,9 +966,9 @@ fn group(flat: Vec<Row<'_>>, busy: bool) -> Vec<Row<'_>> {
         let (mut add, mut del) = (0usize, 0usize);
         for item in items.iter() {
             if let Item::Tool(t) = item
-                && matches!(t.name, "edit" | "patch" | "write")
+                && matches!(t.name.as_str(), "edit" | "patch" | "write")
                 && !matches!(t.state, ToolState::Error | ToolState::Denied)
-                && let Some((a, d)) = diff_counts(t.name, t.args, t.diff)
+                && let Some((a, d)) = diff_counts(&t.name, &t.args, t.diff.as_deref())
             {
                 add += a;
                 del += d;
@@ -1770,7 +1795,7 @@ mod run_started_tests {
         m
     }
 
-    fn compaction_rows<'a>(rows: &'a [Row<'a>]) -> Vec<(&'a str, Option<&'a CompactionAction>)> {
+    fn compaction_rows<'a>(rows: &'a [Row]) -> Vec<(&'a str, Option<&'a CompactionAction>)> {
         rows.iter().filter_map(|r| match r {
             Row::Compacting { text, action, .. } => Some((text.as_str(), action.as_ref())),
             _ => None,

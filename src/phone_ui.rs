@@ -713,11 +713,9 @@ fn conversation_header(s: &State, k: &Kit, t: &Tokens, top: f32) -> El {
 
 fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     let m = &s.model;
-    // A user's turn brings its own top margin, so the first one sits the same distance under the header.
-    let mut first_user = false;
-    let body = match m.view.as_ref() {
-        None => empty_state(s, t),
-        Some(v) if !v.loaded => col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)),
+    let (body, any) = match m.view.as_ref() {
+        None => (empty_state(s, t), false),
+        Some(v) if !v.loaded => (col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)), false),
         Some(v) => {
             let name = |r: &str| s.model_name(r);
             let none = std::collections::HashSet::new();
@@ -725,37 +723,66 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
             let mut c = col().w_full().gap(4.0);
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             let waiting = m.waiting(&v.session_id);
-            let mut any = false;
-            let mut after_work = false;
-            let base = (m.version, s.ui_version, dark, w as u32, waiting, s.markdown_images.version);
-            for r in rows.iter().filter(|r| phone::keeps(r)) {
-                if !any { first_user = matches!(r, Row::User { .. }); }
-                any = true;
-                // The answer starts further from the work rows than they sit from each other.
-                if after_work && matches!(r, Row::Text { .. }) {
-                    c = c.child(el().w_full().h(16.0).key(format!("answer-gap-{}", r.key())));
+            let mut phones = |rows: Vec<Row>| -> Vec<crate::timeline_window::Entry> {
+                let mut entries = Vec::new();
+                let mut after_work = false;
+                for r in rows.into_iter().filter(|r| phone::keeps(r)) {
+                    // The answer starts further from the work rows than they sit from each other.
+                    let extra = if after_work && matches!(r, Row::Text { .. }) { 16.0 } else { 0.0 };
+                    after_work = matches!(r, Row::Activity { .. } | Row::Child { .. });
+                    let first = entries.is_empty();
+                    entries.push(crate::timeline_window::Entry::new(r, 4.0 + extra, first));
                 }
-                after_work = matches!(r, Row::Activity { .. } | Row::Child { .. });
-                let live = if r.live() { m.stream_version } else { 0 };
-                let tick = if matches!(r, Row::Child { state, stale: false, .. } if matches!(state, ChildState::Running | ChildState::Waiting)) { s.now.floor() as i64 } else { 0 };
-                let element = if let Row::Text { text, live, .. } = r {
-                    memo(format!("prow:{}", r.key()), (text.to_string(), *live, s.ui_version, dark, s.markdown_images.version, s.path_links.version()), || row_view(s, r, &v.session_id, waiting, k, t, dark))
-                } else {
-                    memo(format!("prow:{}", r.key()), (base, live, tick), || row_view(s, r, &v.session_id, waiting, k, t, dark))
-                };
-                c = c.child(element.key(r.key().to_owned()));
-            }
+                // The top inset is part of the first entry, so loading an older page above never changes the
+                // content padding and the passage on screen stays put.
+                if let Some(first) = entries.first_mut() {
+                    if !matches!(*first.row, Row::User { .. }) { first.space = 16.0; first.estimate += 12.0; }
+                }
+                entries
+            };
             // Locally sent messages Core has not confirmed yet sit after the last confirmed row.
-            for pending in s.pending_rows.get(&v.session_id).into_iter().flatten() {
-                any = true;
-                let row = rows::pending_row(pending);
-                let element = memo(format!("prow:{}", pending.key), (base, 0u64), || row_view(s, &row, &v.session_id, waiting, k, t, dark));
-                c = c.child(element.key(pending.key.clone()));
+            let pending: Vec<Row> = s.pending_rows.get(&v.session_id).into_iter().flatten().map(rows::pending_row).collect();
+            let settled_version = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (m.version, s.now.floor() as i64, s.catalog.len(), s.catalog_order.len(), waiting, s.time_format()).hash(&mut h);
+                pending.iter().map(|r| r.key()).collect::<Vec<_>>().hash(&mut h);
+                h.finish()
+            };
+            let settled = crate::timeline_window::settled("phone-timeline", settled_version, || {
+                let name = |r: &str| s.model_name(r);
+                let mut e = phones(rows::settled_at(m, v, &name, &none, s.time_format(), s.now));
+                for r in &pending { e.push(crate::timeline_window::Entry::new((*r).clone(), 4.0, e.is_empty())); }
+                e
+            });
+            let live = rows::live_at(m, v);
+            let entries = crate::timeline_window::with_live(settled, live, 4.0, 16.0, || {
+                let name = |r: &str| s.model_name(r);
+                let mut e = phones(rows::build_at(m, v, &name, &none, s.time_format(), s.now));
+                for r in &pending { e.push(crate::timeline_window::Entry::new((*r).clone(), 4.0, e.is_empty())); }
+                e
+            });
+            let any = !entries.is_empty();
+            if any {
+                let session = v.session_id.clone();
+                let base = (m.version, s.ui_version, dark, w as u32, waiting, s.markdown_images.version);
+                let (sid, kit, tokens) = (session.clone(), k.clone(), *t);
+                c = c.child(crate::timeline_window::list("timeline-rows", entries, move |s: &State, e| {
+                    let r: &Row = &e.row;
+                    let live = if r.live() { s.model.stream_version } else { 0 };
+                    let tick = if matches!(r, Row::Child { state, stale: false, .. } if matches!(state, ChildState::Running | ChildState::Waiting)) { s.now.floor() as i64 } else { 0 };
+                    let element = if let Row::Text { text, live, .. } = r {
+                        memo(format!("prow:{}", r.key()), (text.clone(), *live, s.ui_version, dark, s.markdown_images.version, s.path_links.version()), || row_view(s, r, &sid, waiting, &kit, &tokens, dark))
+                    } else {
+                        memo(format!("prow:{}", r.key()), (base, live, tick), || row_view(s, r, &sid, waiting, &kit, &tokens, dark))
+                    };
+                    element.key(r.key().to_owned())
+                }));
             }
             if !any && v.error.is_none() {
                 c = c.child(text("No messages yet. Say what you want done.").font(s_secondary()).color(t.muted).wrap().align(rune::Align::Center).key("empty"));
             }
-            c
+            (c, any)
         }
     };
     let session = m
@@ -766,9 +793,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
     let identity = session.as_deref().unwrap_or("loading");
     let watch_session = session.clone();
     let scrolls = s.timeline_scrolls.clone();
-    let empty = m.view.as_ref().is_none_or(|v| v.loaded && v.error.is_none()
-        && s.pending_rows.get(&v.session_id).is_none_or(|p| p.is_empty())
-        && !rows::build_at(m, v, &|r: &str| s.model_name(r), &Default::default(), s.time_format(), s.now).iter().any(phone::keeps));
+    let empty = !any;
     if empty {
         return col().key("timeline").w_full().grow(1.0).shrink().min_h(0.0).justify_center().items_center().px(GUTTER).child(body);
     }
@@ -800,7 +825,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32) -> El {
                 .key(format!("phone-timeline-content:{identity}"))
                 .w_full()
                 .px(16.0)
-                .pt(if first_user { 0.0 } else { 16.0 })
+                .pt(0.0)
                 .pb(16.0)
                 .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
                     if let Some(id) = &session {
@@ -1819,7 +1844,7 @@ mod phone_link_rows_tests {
         let state = State::new(app.handle());
         let render = |s: &State, _: &mut rune::Cx<State>| {
             let row = crate::rows::Row::User {
-                key: "u", text: "see /tmp/a.txt and src/main.rs".into(), inline: vec![], images: vec![],
+                key: "u".into(), text: "see /tmp/a.txt and src/main.rs".into(), inline: vec![], images: vec![],
                 meta: String::new(), turn: String::new(), folded: None,
             };
             row_view(s, &row, "s", false, crate::theme::kit(false), crate::theme::tokens(false), false)
@@ -1829,5 +1854,160 @@ mod phone_link_rows_tests {
         assert!(rt.find("/tmp/a.txt").is_none(), "phone rows have no path links");
         assert!(rt.find("src/main.rs").is_none(), "phone rows have no path links");
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("see /tmp/a.txt and src/main.rs")));
+    }
+}
+
+#[cfg(test)]
+mod phone_window_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn long_runtime() -> rune::Runtime<State> {
+        let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+            "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": "idle", "model": "x/m", "agent": "build"}],
+            "running": [], "approvals": [], "questions": []
+        }));
+        state.model.select(Some("s".into()));
+        state.phone.page = Page::Conversation;
+        let messages: Vec<_> = (0..90).map(|i| json!({"id": format!("m{i}"), "seq": i + 1, "role": if i % 2 == 0 { "user" } else { "assistant" },
+            "created": i as f64, "parts": [{"type": "text", "text": if i % 2 == 0 { format!("question {i}") } else { format!("answer {i}\n\n{}", "word ".repeat(60)) }}]})).collect();
+        state.model.apply_history("s", &json!({"messages": messages, "turns": [], "messages_more": true}));
+        let mut rt = rune::Runtime::new(state, |s, cx| view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        for _ in 0..40 { rt.frame(1.0 / 60.0); }
+        rt
+    }
+
+    fn mounted(rt: &rune::Runtime<State>, key: &str) -> bool {
+        rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
+    }
+    fn rows(rt: &rune::Runtime<State>) -> usize {
+        rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with('m') && k[1..].trim_end_matches("-0").chars().all(|c| c.is_ascii_digit()))).count()
+    }
+    fn timeline(rt: &rune::Runtime<State>) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("timeline")).expect("timeline")
+    }
+    fn settle(rt: &mut rune::Runtime<State>) {
+        for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    }
+
+    #[test]
+    fn only_rows_near_the_viewport_are_mounted_and_the_top_comes_back() {
+        let mut rt = long_runtime();
+        assert!(mounted(&rt, "m89-0"), "the newest reply is mounted at the bottom");
+        assert!(!mounted(&rt, "m0"), "the first row is far outside the window");
+        assert!(!mounted(&rt, "m41-0"), "a middle row is outside the window");
+        assert!(rows(&rt) < 24, "only the rows around the viewport are built, got {}", rows(&rt));
+        rt.update(|_, tx| tx.scroll_to_y("timeline", 0.0));
+        settle(&mut rt);
+        assert!(mounted(&rt, "m0"), "scrolling to the top mounts the first row");
+        assert!(!mounted(&rt, "m89-0"), "the newest reply leaves the window at the top");
+        assert!(timeline(&rt).scrolled[1] < 1.0, "top reached: {:?}", timeline(&rt).scrolled);
+    }
+
+    fn extent(rt: &rune::Runtime<State>) -> f32 {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("timeline-rows")).map(|e| e.rect[3]).unwrap_or(0.0)
+    }
+
+    #[test]
+    fn the_scroll_extent_covers_rows_that_are_not_mounted() {
+        let mut rt = long_runtime();
+        let mut last = 0.0f32;
+        for step in (0..=24).map(|i| i as f32 * 400.0) {
+            rt.update(|_, tx| tx.scroll_to_y("timeline", step));
+            settle(&mut rt);
+            let tl = timeline(&rt);
+            if let Some(info) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("m89-0")) {
+                last = last.max(info.rect[1] - tl.rect[1] + tl.scrolled[1]);
+            }
+        }
+        rt.update(|_, tx| tx.scroll_to_y("timeline", 1.0e6));
+        settle(&mut rt);
+        let tl = timeline(&rt);
+        let last_row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("m89-0")).expect("the last reply");
+        assert!(last_row.rect[1] + last_row.rect[3] <= tl.rect[1] + tl.rect[3] + 0.5, "the last row is in view at the bottom: {:?} vs {:?}", last_row.rect, tl.rect);
+        let total = extent(&rt);
+        assert!(total > 4000.0, "the extent covers the whole long conversation, got {total}");
+        assert!(last <= total + 0.5, "the last row's content position {last} is inside the extent {total}");
+        // Every row measured on the way keeps its height: the extent does not shrink afterwards.
+        rt.update(|_, tx| tx.scroll_to_y("timeline", 800.0));
+        settle(&mut rt);
+        assert!((extent(&rt) - total).abs() < 2.0, "the extent changed from {total} to {} after scrolling back", extent(&rt));
+    }
+
+    #[test]
+    fn jumping_to_an_unmounted_row_mounts_it_in_view() {
+        let mut rt = long_runtime();
+        rt.update(|_, tx| tx.scroll_to_y("timeline", 0.0));
+        settle(&mut rt);
+        assert!(!mounted(&rt, "m73-0"));
+        rt.update(|_, tx| tx.scroll_into_view_in("timeline", "m73-0"));
+        settle(&mut rt);
+        let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("m73-0")).expect("the jumped-to row mounted");
+        let tl = timeline(&rt);
+        assert!(row.rect[1] >= tl.rect[1] - 0.5 && row.rect[1] + row.rect[3] <= tl.rect[1] + tl.rect[3] + 0.5, "row {:?} not in timeline {:?}", row.rect, tl.rect);
+    }
+
+    #[test]
+    fn streaming_keeps_the_bottom_followed_and_the_live_row_mounted() {
+        let mut rt = long_runtime();
+        let live_key = "stream-t:s";
+        for step in 0..30 {
+            rt.update(|s, _| { s.model.apply(&json!({"id": null, "type": "text_delta", "session_id": "s", "data": {"text": format!("token{step} ")}})); });
+            rt.frame(1.0 / 60.0);
+            let live = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(live_key));
+            if let Some(live) = live {
+                let tl = timeline(&rt);
+                assert!(live.rect[1] + live.rect[3] <= tl.rect[1] + tl.rect[3] + 1.0, "step {step}: the growing reply left the viewport bottom: live {:?}, timeline {:?}", live.rect, tl.rect);
+            }
+        }
+        settle(&mut rt);
+        assert!(mounted(&rt, live_key), "the live reply is mounted");
+        let live = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(live_key)).unwrap();
+        let tl = timeline(&rt);
+        assert!(live.rect[1] + live.rect[3] <= tl.rect[1] + tl.rect[3] + 1.0, "the streamed reply is followed to its last line: live {:?}, timeline {:?}", live.rect, tl.rect);
+        assert!(extent(&rt) > 3000.0, "extent {}", extent(&rt));
+    }
+
+    #[test]
+    fn prepending_older_history_keeps_the_reader_still() {
+        let mut rt = long_runtime();
+        rt.update(|_, tx| tx.scroll_to_y("timeline", 0.0));
+        settle(&mut rt);
+        rt.update(|_, tx| tx.scroll_to_y("timeline", 600.0));
+        settle(&mut rt);
+        let tl = timeline(&rt);
+        let anchor = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with('m') && k.ends_with("-0"))).find(|e| e.rect[1] > tl.rect[1] + 20.0 && e.rect[1] < tl.rect[1] + 200.0).expect("a visible reply");
+        let (key, before) = (anchor.key.clone().unwrap(), anchor.rect[1]);
+        let older: Vec<_> = (0..12).map(|i| json!({"id": format!("o{i}"), "seq": -(12 - i) as i64, "role": if i % 2 == 0 { "user" } else { "assistant" },
+            "created": -(12 - i) as f64, "parts": [{"type": "text", "text": format!("older {i}\n\n{}", "word ".repeat(60))}]})).collect();
+        rt.update(|s, _| s.model.prepend_history("s", &json!({"messages": older, "turns": [], "more": false})));
+        for _ in 0..80 { rt.frame(1.0 / 60.0); }
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("older:s")), "the older page loaded: no Older row");
+        let after = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key.as_str())).expect("the passage is still mounted");
+        assert!((after.rect[1] - before).abs() < 2.0, "{key} moved from {before} to {} when older history arrived", after.rect[1]);
+    }
+
+    #[test]
+    fn a_row_that_grows_keeps_a_row_below_it_in_view() {
+        let mut rt = long_runtime();
+        rt.update(|_, tx| tx.scroll_to_y("timeline", 600.0));
+        settle(&mut rt);
+        let tl = timeline(&rt);
+        let visible = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with('m') && k.ends_with("-0"))).filter(|e| e.rect[1] > tl.rect[1] + 20.0).min_by(|a, b| a.rect[1].total_cmp(&b.rect[1])).map(|e| e.key.unwrap()).expect("a visible reply");
+        rt.update(|s, _| {
+            let v = s.model.view.as_mut().unwrap();
+            let m0 = v.messages.iter_mut().find(|m| m.id == "m1").unwrap();
+            for p in &mut m0.parts { if let crate::model::Part::Text { text, .. } = p { text.push_str(&"\n\nmore line".repeat(12)); } }
+            s.model.bump();
+        });
+        settle(&mut rt);
+        let tl = timeline(&rt);
+        let still = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(visible.as_str())).expect("the visible row still mounted after a row above grew");
+        assert!(still.rect[1] > tl.rect[1] && still.rect[1] < tl.rect[1] + tl.rect[3], "a row below the grown one stays in view: {} in {:?}", still.rect[1], tl.rect);
     }
 }

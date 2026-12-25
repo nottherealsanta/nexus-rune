@@ -67,3 +67,87 @@ web-sys = { version = "=0.3.106", features = ["Headers", "RequestInit", "Respons
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+[profile.release.package.nexus-rune]
+opt-level = 3
+
+[profile.release.package."rune"]
+opt-level = 3
+
+[profile.release.package."rune-el"]
+opt-level = 3
+
+[profile.release.package."rune-layout"]
+opt-level = 3
+
+[profile.release.package."rune-motion"]
+opt-level = 3
+
+[profile.release.package."rune-paint"]
+opt-level = 3
+
+[profile.release.package."rune-runtime"]
+opt-level = 3
+
+[profile.release.package."rune-runtime-paint"]
+opt-level = 3
+
+[profile.release.package."rune-host"]
+opt-level = 3
+
+[profile.release.package."rune-render-core"]
+opt-level = 3
+
+[profile.release.package."rune-kit-core"]
+opt-level = 3
+
+[profile.release.package."rune-kit"]
+opt-level = 3
+
+[profile.release.package."rune-markdown"]
+opt-level = 3
+
+[profile.release.package."rune-highlights"]
+opt-level = 3
+
+[profile.release.package."rune-mermaid"]
+opt-level = 3
+
+[profile.release.package."rune-text"]
+opt-level = 3
+
+[profile.release.package."rune-text-raster"]
+opt-level = 3
+
+[profile.release.package."rune-text-types"]
+opt-level = 3
+
+[profile.release.package."rune-shape"]
+opt-level = 3
+
+[profile.release.package."rune-font"]
+opt-level = 3
+
+[profile.release.package."rune-gpu"]
+opt-level = 3
+
+[profile.release.package."rune-window"]
+opt-level = 3
+
+[profile.release.package."rune-core"]
+opt-level = 3
+
+[profile.release.package."rune-edit"]
+opt-level = 3
+
+[profile.release.package."rune-justify"]
+opt-level = 3
+
+[profile.release.package."rune-unicode"]
+opt-level = 3
+
+[profile.release.package."rune-vector"]
+opt-level = 3
+
+[profile.release.package."rune-svg"]
+opt-level = 3

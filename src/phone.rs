@@ -202,7 +202,7 @@ pub fn group_summary(items: &[Item], running: bool, waiting: bool) -> GroupSumma
     for it in items {
         if let Item::Tool(t) = it {
             if t.state == rows::ToolState::Error { failed += 1; }
-            for l in t.diff.unwrap_or_default().lines() {
+            for l in t.diff.as_deref().unwrap_or_default().lines() {
                 if l.starts_with('+') && !l.starts_with("+++") { add += 1; } else if l.starts_with('-') && !l.starts_with("---") { del += 1; }
             }
         }
@@ -1085,8 +1085,8 @@ mod tests {
         assert!(!mobile_row("tools.defaults"));
     }
 
-    fn tool<'a>(name: &'a str, diff: Option<&'a str>) -> Item<'a> {
-        Item::Tool(ToolItem { key: "k".into(), id: "i", name, args: "{}", state: rows::ToolState::Done, output: None, diff, media: &[], sidechain: None, duration: None, fork_id: None, live: false })
+    fn tool(name: &str, diff: Option<&str>) -> Item {
+        Item::Tool(ToolItem { key: "k".into(), id: "i".into(), name: name.into(), args: "{}".into(), state: rows::ToolState::Done, output: None, diff: diff.map(str::to_owned), media: Vec::new(), sidechain: None, duration: None, fork_id: None, live: false })
     }
 
     #[test]
@@ -1100,7 +1100,7 @@ mod tests {
         assert_eq!(group_summary(&items, true, false).word, "Working");
         let failed = [
             tool("bash", None),
-            Item::Tool(ToolItem { key: "k2".into(), id: "i2", name: "read", args: "{}", state: rows::ToolState::Error, output: None, diff: None, media: &[], sidechain: None, duration: None, fork_id: None, live: false }),
+            Item::Tool(ToolItem { key: "k2".into(), id: "i2".into(), name: "read".into(), args: "{}".into(), state: rows::ToolState::Error, output: None, diff: None, media: Vec::new(), sidechain: None, duration: None, fork_id: None, live: false }),
         ];
         let fg = group_summary(&failed, false, false);
         assert_eq!(fg.counts, "1 command, 1 read");
@@ -1110,15 +1110,15 @@ mod tests {
 
     #[test]
     fn only_messages_replies_summaries_and_subagents_are_kept() {
-        let t = Row::Thought(rows::Thought { key: "t".into(), text: "x", running: false });
+        let t = Row::Thought(rows::Thought { key: "t".into(), text: "x".into(), running: false });
         assert!(!keeps(&t));
         assert!(!keeps(&Row::Footer { key: "f".into(), text: "x".into(), details: Vec::new(), copy: String::new(), copy_all: String::new() }));
-        assert!(!keeps(&Row::Notice { key: "n", text: "x", subagent: None }));
-        assert!(keeps(&Row::Text { key: "a".into(), text: "hi", live: false }));
+        assert!(!keeps(&Row::Notice { key: "n".into(), text: "x".into(), subagent: None }));
+        assert!(keeps(&Row::Text { key: "a".into(), text: "hi".into(), live: false }));
         assert!(keeps(&Row::Diag { key: "d".into(), text: "x".into(), tone: rows::Tone::Error }));
         assert!(!keeps(&Row::Diag { key: "d".into(), text: "x".into(), tone: rows::Tone::Warning }));
         assert!(keeps(&Row::Activity { key: "g".into(), items: vec![tool("bash", None)], running: false, waiting: false, live: false, summary: String::new(), diff: None, denied: 0, failed: 0 }));
-        let only_thoughts = Row::Activity { key: "g".into(), items: vec![Item::Thought(rows::Thought { key: "t".into(), text: "x", running: false })], running: false, waiting: false, live: false, summary: String::new(), diff: None, denied: 0, failed: 0 };
+        let only_thoughts = Row::Activity { key: "g".into(), items: vec![Item::Thought(rows::Thought { key: "t".into(), text: "x".into(), running: false })], running: false, waiting: false, live: false, summary: String::new(), diff: None, denied: 0, failed: 0 };
         assert!(!keeps(&only_thoughts));
         assert!(keeps(&Row::Child { key: "c".into(), child: None, agent: "build".into(), title: String::new(), state: ChildState::Done, background: false, stale: false, provider: None, meta: String::new(), outcome: String::new() }));
         assert_eq!(child_status(ChildState::Waiting).0, "Needs you");

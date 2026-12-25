@@ -1665,12 +1665,12 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             let name = |r: &str| s.model_name(r);
             let rows = rows::build_at(m, v, &name, &s.folded, s.time_format(), s.now);
             rail_users = crate::timeline_rail::rail_users(&rows);
-            let first_key = rows.iter().find_map(|r| match r { Row::User { key, .. } => Some(*key), _ => None });
+            let first_key = rows.iter().find_map(|r| match r { Row::User { key, .. } => Some(key.clone()), _ => None });
             let first_prompt = s.first_prompt_sessions.contains(&v.session_id);
             let anchor_key: Option<String> = first_prompt.then(|| {
                 match s.prompt_anchors.get(&v.session_id).map(|a| a.key.as_str()) {
                     Some(k) if !k.is_empty() => Some(k.to_owned()),
-                    _ => first_key.map(str::to_owned),
+                    _ => first_key.clone(),
                 }
             }).flatten();
             // After the eased opening, trailing room keeps the anchor's offset valid while tool
@@ -1711,8 +1711,8 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 let tick = if matches!(r, Row::Child { state, stale: false, .. } if matches!(state, rows::ChildState::Running | rows::ChildState::Waiting)) { s.now.floor() as i64 } else { 0 };
                 let mut element = memo(format!("{scope}row:{}", r.key()), (base, live, first, group, tick), || row_view(s, r, &v.session_id, first, k, t, dark, window_w, group)).key(r.key().to_owned());
                 if let Row::User { key, .. } = r {
-                    let (rail_scope, user_key) = (scroll_key.clone(), (*key).to_owned());
-                    let first = anchor_key.as_deref() == Some(*key);
+                    let (rail_scope, user_key) = (scroll_key.clone(), key.clone());
+                    let first = anchor_key.as_deref() == Some(key.as_str());
                     let session_id = v.session_id.clone();
                     element = element.on_layout_tx(move |s: &mut State, [_, y, _, h], tx: &mut Tx| {
                         let m = s.rail.entry(rail_scope.clone()).or_default();
@@ -1772,7 +1772,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                             })
                             .child(bar);
                         if !s.scroll_active.contains(&scroll_key) && s.sticky_pinned.contains(&pinned_key) {
-                            let target = (*key).to_owned();
+                            let target = key.clone();
                             let viewport = if peer.is_some() { scroll_key.clone() } else { "timeline-box".to_owned() };
                             sentinel = sentinel.role("button").label(format!("Scroll to message: {label}"))
                                 .hover_fill(t.hover)
@@ -2745,9 +2745,9 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
         let mut patches = Vec::new();
         for item in items {
             if let Item::Tool(tool) = item
-                && matches!(tool.name, "edit" | "patch" | "write")
+                && matches!(tool.name.as_str(), "edit" | "patch" | "write")
                 && !matches!(tool.state, ToolState::Error | ToolState::Denied)
-                && let Some(d) = tool.diff.map(str::to_owned).or_else(|| crate::diff::synthesized_diff(tool.name, tool.args))
+                && let Some(d) = tool.diff.clone().or_else(|| crate::diff::synthesized_diff(&tool.name, &tool.args))
             {
                 patches.push(d);
             }
@@ -2978,26 +2978,26 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
         ToolState::Waiting => text("◆").font(BASE).color(t.accent),
         ToolState::Denied => text("✕").font(BASE).color(t.error),
         ToolState::Error => text("✕").font(BASE).color(t.muted),
-        ToolState::Done => glyph(verb_icon(tool.name), 12.0, t.muted),
+        ToolState::Done => glyph(verb_icon(&tool.name), 12.0, t.muted),
     };
-    let arg = rows::tool_arg(tool.name, tool.args);
+    let arg = rows::tool_arg(&tool.name, &tool.args);
     // A tool argument is a header preview: one line even when the source (an ask question,
     // a patch path) carries line breaks, so it can never grow the fixed-height header.
     let arg = arg.lines().next().unwrap_or_default().trim().to_owned();
     let arg_font = if tool.name == "ask" { BASE } else { ARG };
-    let summary = tool_summary(tool.name, tool.args, tool.output, tool.diff, tool.state, tool.media.len());
-    let edit_patch = if matches!(tool.name, "edit" | "patch" | "write") && !matches!(tool.state, ToolState::Error | ToolState::Denied) {
-        tool.diff.map(str::to_owned).or_else(|| crate::diff::synthesized_diff(tool.name, tool.args))
+    let summary = tool_summary(&tool.name, &tool.args, tool.output.as_deref(), tool.diff.as_deref(), tool.state, tool.media.len());
+    let edit_patch = if matches!(tool.name.as_str(), "edit" | "patch" | "write") && !matches!(tool.state, ToolState::Error | ToolState::Denied) {
+        tool.diff.clone().or_else(|| crate::diff::synthesized_diff(&tool.name, &tool.args))
     } else {
         None
     };
     let key = tool.key.clone();
-    let focus = crate::timeline_menu::Focus::tool(tool.args.to_owned(), tool.output.unwrap_or_default().to_owned()).with_tool_id(tool.id);
-    let mut menu = vec![crate::timeline_menu::Item::new("Copy tool input", crate::timeline_menu::Action::Copy(tool.args.to_owned()))];
-    if let Some(out) = tool.output.filter(|o| !o.is_empty()) {
+    let focus = crate::timeline_menu::Focus::tool(tool.args.clone(), tool.output.clone().unwrap_or_default()).with_tool_id(&tool.id);
+    let mut menu = vec![crate::timeline_menu::Item::new("Copy tool input", crate::timeline_menu::Action::Copy(tool.args.clone()))];
+    if let Some(out) = tool.output.as_deref().filter(|o| !o.is_empty()) {
         menu.push(crate::timeline_menu::Item::new("Copy tool output", crate::timeline_menu::Action::Copy(out.to_owned())));
     }
-    menu.push(crate::timeline_menu::Item::new("Open in inspector", crate::timeline_menu::Action::OpenInspector(tool.id.to_owned())));
+    menu.push(crate::timeline_menu::Item::new("Open in inspector", crate::timeline_menu::Action::OpenInspector(tool.id.clone())));
     let state_word = match tool.state {
         ToolState::Running => "running",
         ToolState::Waiting => "waiting",
@@ -3008,12 +3008,12 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
     let mut head = row().key(format!("{}:toggle", tool.key)).w_full().min_h(24.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
         .label(format!("{} {state_word}", tool.name))
         .child(row_icon(mark))
-        .child(text(rows::verb(tool.name)).font(BASE).color(t.secondary));
+        .child(text(rows::verb(&tool.name)).font(BASE).color(t.secondary));
     if !arg.is_empty() { head = head.child(el().w(8.0)).child(text(arg).font(arg_font).color(t.secondary).truncate_middle().shrink().min_w(0.0)); }
     if !summary.is_empty() { head = head.child(el().w(8.0)).child(summary_view(&summary, t)); }
     head = head.child(el().grow(1.0));
     if let Some(patch) = edit_patch {
-        let (tid, name, args) = (tool.id.to_owned(), tool.name.to_owned(), tool.args.to_owned());
+        let (tid, name, args) = (tool.id.clone(), tool.name.clone(), tool.args.clone());
         let open_key = format!("{}:open-diff", tool.key);
         head = head.child(el().key(open_key).h(22.0).px(6.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Open diff")
             .child(text("Open diff").font(MONO).color(t.accent))
@@ -3026,7 +3026,7 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
         .on_press(move |s: &mut State| s.toggle(&key));
     if open { head = head.child(small("raw", raw, raw_key)); }
     let exit_code = (tool.name == "bash" && tool.state != ToolState::Error)
-        .then(|| tool.output.and_then(|o| bash_exit(o)).filter(|code| *code != 0))
+        .then(|| tool.output.as_deref().and_then(|o| bash_exit(o)).filter(|code| *code != 0))
         .flatten();
     let dur_text = matches!(tool.state, ToolState::Done | ToolState::Running)
         .then_some(tool.duration)
@@ -3058,15 +3058,15 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
         let mut detail = col().w_full().gap(6.0).pl(20.0).pr(16.0).pb(6.0);
         let link_ctx = crate::markdown_links::link_context(s);
         if raw {
-            let body = serde_json::to_string_pretty(&serde_json::json!({"arguments": tool.args, "output": tool.output.unwrap_or_default()})).unwrap_or_default();
+            let body = serde_json::to_string_pretty(&serde_json::json!({"arguments": tool.args, "output": tool.output.as_deref().unwrap_or_default()})).unwrap_or_default();
             let shown = clip(&body, 40_000);
             let txt = text(shown.clone()).font(MONO).color(t.secondary).wrap().selectable(true);
             return c.child(detail.child(crate::markdown_links::attach_text_links(txt, &link_ctx, &shown, t.accent, crate::markdown_links::TextLinkLook::Plain)));
         }
-        let is_edit = matches!(tool.name, "edit" | "patch" | "write");
+        let is_edit = matches!(tool.name.as_str(), "edit" | "patch" | "write");
         if tool.name == "bash" || tool.name == "code" || tool.name == "fork" {
-            let src = match tool.name { "bash" => "command", "code" => "code", _ => "prompt" };
-            let v: Value = serde_json::from_str(tool.args).unwrap_or(Value::Null);
+            let src = match tool.name.as_str() { "bash" => "command", "code" => "code", _ => "prompt" };
+            let v: Value = serde_json::from_str(&tool.args).unwrap_or(Value::Null);
             let source_text = v.get(src).and_then(Value::as_str).unwrap_or_default();
             let lines = detail_lines(source_text);
             for (i, line) in lines.iter().take(2).enumerate() {
@@ -3075,12 +3075,12 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
                 detail = detail.child(text(format!("{prefix}{line}{more}")).font(MONO).color(t.text).wrap().selectable(true));
             }
         }
-        if let Some(d) = tool.diff { detail = detail.child(crate::diff_view::inline_patch(s, &format!("{}:diff", tool.key), d, window_w, t)); }
-        else if is_edit && let Some(d) = crate::diff::synthesized_diff(tool.name, tool.args) { detail = detail.child(crate::diff_view::inline_patch(s, &format!("{}:diff", tool.key), &d, window_w, t)); }
-        if !tool.media.is_empty() { detail = detail.child(crate::timeline_images::thumbnails(s, tool.media, t)); }
+        if let Some(d) = tool.diff.as_deref() { detail = detail.child(crate::diff_view::inline_patch(s, &format!("{}:diff", tool.key), d, window_w, t)); }
+        else if is_edit && let Some(d) = crate::diff::synthesized_diff(&tool.name, &tool.args) { detail = detail.child(crate::diff_view::inline_patch(s, &format!("{}:diff", tool.key), &d, window_w, t)); }
+        if !tool.media.is_empty() { detail = detail.child(crate::timeline_images::thumbnails(s, &tool.media, t)); }
         if tool.name == "code" {
-            if tool.output.is_some_and(|o| !o.is_empty()) { detail = detail.child(text("Output hidden · raw to view").font(MONO).color(t.muted)); }
-        } else if let Some(out) = tool.output.filter(|o| !o.is_empty() && tool.diff.is_none() && !is_edit) {
+            if tool.output.as_deref().is_some_and(|o| !o.is_empty()) { detail = detail.child(text("Output hidden · raw to view").font(MONO).color(t.muted)); }
+        } else if let Some(out) = tool.output.as_deref().filter(|o| !o.is_empty() && tool.diff.is_none() && !is_edit) {
             // Output keeps its last lines; the rest is one press away, as NSH's show-all.
             const TAIL: usize = 8;
             let lines: Vec<&str> = out.lines().collect();
@@ -3113,7 +3113,7 @@ fn tool_row(s: &State, tool: &ToolItem, window_w: f32, k: &Kit, t: &Tokens) -> E
                 detail = detail.child(crate::markdown_links::attach_text_links(txt, &link_ctx, &shown, t.accent, crate::markdown_links::TextLinkLook::Plain));
             }
         }
-        if let Some(side) = tool.sidechain {
+        if let Some(side) = tool.sidechain.as_ref() {
             let lines = sidechain_lines(side);
             if !lines.is_empty() {
                 detail = detail.child(text(lines.join("\n")).font(MONO).color(t.muted).wrap().selectable(true).key("sidechain"));
@@ -3144,8 +3144,8 @@ mod diff_layout_tests {
         state.open_tools.insert("read".into());
         let render = |s: &State, _: &mut rune::Cx<State>| {
             let out = format!("     1\t        ALPHA beta gamma {}", "delta ".repeat(40));
-            let tool = ToolItem { key: "read".into(), id: "id", name: "read", args: "{}", state: ToolState::Done,
-                output: Some(&out), diff: None, media: &[], sidechain: None, duration: None, fork_id: None, live: false };
+            let tool = ToolItem { key: "read".into(), id: "id".into(), name: "read".into(), args: "{}".into(), state: ToolState::Done,
+                output: Some(out.clone()), diff: None, media: Vec::new(), sidechain: None, duration: None, fork_id: None, live: false };
             col().w(500.0).child(tool_row(s, &tool, 500.0, crate::theme::kit(false), crate::theme::tokens(false)))
         };
         let mut rt = rune::Runtime::new(state, render, (500.0, 600.0), rune::Env::new(false, 1.0));
@@ -3191,8 +3191,8 @@ mod diff_layout_tests {
         let mut state = State::new(app.handle());
         state.open_tools.insert("tool".into());
         let render = |s: &State, _: &mut rune::Cx<State>| {
-            let tool = ToolItem { key: "tool".into(), id: "id", name: "edit", args: "{}", state: ToolState::Done,
-                output: None, diff: Some("@@ -1 +1 @@\n-old\n+new"), media: &[], sidechain: None, duration: None, fork_id: None, live: false };
+            let tool = ToolItem { key: "tool".into(), id: "id".into(), name: "edit".into(), args: "{}".into(), state: ToolState::Done,
+                output: None, diff: Some("@@ -1 +1 @@\n-old\n+new".into()), media: Vec::new(), sidechain: None, duration: None, fork_id: None, live: false };
             tool_row(s, &tool, 1200.0, crate::theme::kit(false), crate::theme::tokens(false))
         };
         let mut rt = rune::Runtime::new(state, render, (1200.0, 600.0), rune::Env::new(false, 1.0));
@@ -4178,9 +4178,9 @@ mod tests {
             let (total, done) = GROUP.with(|g| *g.borrow());
             let args: Vec<String> = (0..total).map(|i| format!(r#"{{"filePath":"/tmp/file{i}.rs"}}"#)).collect();
             let items: Vec<Item> = (0..total).map(|i| Item::Tool(ToolItem {
-                key: format!("tool:{i}"), id: "x", name: "read", args: &args[i],
+                key: format!("tool:{i}"), id: "x".into(), name: "read".into(), args: args[i].clone(),
                 state: if i < done { ToolState::Done } else { ToolState::Running },
-                output: (i < done).then_some("a\nb\nc"), diff: None, media: &[], sidechain: None,
+                output: (i < done).then(|| "a\nb\nc".to_owned()), diff: None, media: Vec::new(), sidechain: None,
                 duration: None, fork_id: None, live: i >= done,
             })).collect();
             let t = crate::theme::tokens(false);
@@ -5164,10 +5164,10 @@ mod tests {
         let state = State::new(app.handle());
         let render = |s: &State, _: &mut rune::Cx<State>| {
             let tool = |key: &'static str, name: &'static str, state| ToolItem {
-                key: key.into(), id: key, name, args: "{}", state, output: None, diff: None, media: &[],
+                key: key.into(), id: key.into(), name: name.into(), args: "{}".into(), state, output: None, diff: None, media: Vec::new(),
                 sidechain: None, duration: None, fork_id: None, live: false,
             };
-            let thought = Thought { key: "thought".into(), text: "one", running: false };
+            let thought = Thought { key: "thought".into(), text: "one".into(), running: false };
             col().w(600.0).gap(4.0)
                 .child(tool_row(s, &tool("read", "read", ToolState::Done), 600.0, crate::theme::kit(false), crate::theme::tokens(false)))
                 .child(thought_row(s, &thought, crate::theme::tokens(false)))
@@ -6006,7 +6006,7 @@ mod footer_details_tests {
     use super::*;
     use crate::rows::Row;
 
-    fn footer_row() -> Row<'static> {
+    fn footer_row() -> Row {
         Row::Footer {
             key: "footer:s:1".into(), text: "M · 1 tool · 2s".into(),
             details: vec!["Turn details".into(), "Effort: high".into(), "Speed: 84 tok/s".into()],
@@ -6102,8 +6102,8 @@ mod text_link_tests {
     fn read_row_builds_the_root_list_once_for_two_thousand_lines() {
         let s = busy_state();
         let out = (1..=2000).map(|i| format!("{i:6}\t/tmp/a.txt")).collect::<Vec<_>>().join("\n");
-        let tool = ToolItem { key: "read".into(), id: "id", name: "read", args: "{}", state: ToolState::Done,
-            output: Some(&out), diff: None, media: &[], sidechain: None, duration: None, fork_id: None, live: false };
+        let tool = ToolItem { key: "read".into(), id: "id".into(), name: "read".into(), args: "{}".into(), state: ToolState::Done,
+            output: Some(out.clone()), diff: None, media: Vec::new(), sidechain: None, duration: None, fork_id: None, live: false };
         let before = crate::markdown_links::root_list_builds();
         let _ = tool_row(&s, &tool, 1200.0, crate::theme::kit(false), crate::theme::tokens(false));
         assert_eq!(crate::markdown_links::root_list_builds(), before + 1, "the root list is built once per row, not once per line");
@@ -6115,8 +6115,8 @@ mod text_link_tests {
         s.phone_layout.set(true);
         let render = |s: &State, _: &mut rune::Cx<State>| {
             let out = "     1\t/tmp/a.txt\n";
-            let tool = ToolItem { key: "read".into(), id: "id", name: "read", args: "{}", state: ToolState::Done,
-                output: Some(out), diff: None, media: &[], sidechain: None, duration: None, fork_id: None, live: false };
+            let tool = ToolItem { key: "read".into(), id: "id".into(), name: "read".into(), args: "{}".into(), state: ToolState::Done,
+                output: Some(out.to_owned()), diff: None, media: Vec::new(), sidechain: None, duration: None, fork_id: None, live: false };
             tool_row(s, &tool, 390.0, crate::theme::kit(false), crate::theme::tokens(false))
         };
         let mut rt = rune::Runtime::new(s, render, (390.0, 844.0), rune::Env::new(false, 1.0));

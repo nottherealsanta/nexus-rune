@@ -46,6 +46,28 @@ fn needs_snapshot(cursor: Option<&str>, resync_now: bool) -> bool {
     cursor.is_none() || resync_now
 }
 
+/// Live token deltas touch only the streaming reply. Each is applied at once, but the view rebuilds
+/// on the next frame, so a burst of deltas costs one layout instead of one per token.
+fn is_live_delta(v: &Value) -> bool {
+    matches!(v.get("type").and_then(Value::as_str), Some("text_delta" | "reasoning_delta" | "tool_call_started" | "tool_args_delta"))
+}
+
+fn send_sync<S: 'static>(h: &AppHandle<S>, m: SyncMsg, apply: fn(&mut S, SyncMsg, &mut Tx)) {
+    if let SyncMsg::Event(v) = &m
+        && is_live_delta(v)
+    {
+        let v = v.clone();
+        let h = h.clone();
+        h.update_if(move |s, tx| {
+            apply(s, SyncMsg::Event(v), tx);
+            tx.wake_after(std::time::Duration::from_millis(0));
+            false
+        });
+        return;
+    }
+    h.update(move |s, tx| apply(s, m, tx));
+}
+
 pub type Done<S> = Box<dyn FnOnce(&mut S, Result<Value, String>, &mut Tx) + Send>;
 
 /// Like [`Done`], for a response whose body is bytes (a recording's WAV, a transcript text file).
@@ -568,7 +590,7 @@ mod imp {
 
     pub fn start_sync<S: 'static>(h: AppHandle<S>, resync: Arc<AtomicBool>, apply: fn(&mut S, SyncMsg, &mut Tx)) {
         std::thread::spawn(move || {
-            let send = |m: SyncMsg| h.update(move |s, tx| apply(s, m, tx));
+            let send = |m: SyncMsg| send_sync(&h, m, apply);
             let mut failures = 0usize;
             let mut ever_live = false;
             let mut cursor: Option<String> = None;
@@ -930,7 +952,7 @@ mod imp {
 
     pub fn start_sync<S: 'static>(h: AppHandle<S>, resync: Arc<AtomicBool>, apply: fn(&mut S, SyncMsg, &mut Tx)) {
         wasm_bindgen_futures::spawn_local(async move {
-            let send = |m: SyncMsg| h.update(move |s, tx| apply(s, m, tx));
+            let send = |m: SyncMsg| send_sync(&h, m, apply);
             let mut failures = 0usize;
             let mut ever_live = false;
             let mut cursor: Option<String> = None;
