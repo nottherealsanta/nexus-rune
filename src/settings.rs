@@ -2238,8 +2238,8 @@ pub fn phone_value(s: &State, id: &str) -> Option<String> {
     }
 }
 
-fn phone_button(label: &str, key: &str, kind: phone_style::Kind, t: &Tokens, s: &State) -> El {
-    phone_style::button(key, label, crate::phone_ui::s_label(), kind, t, s.resolved_dark.get()).min_h(44.0).px(16.0).w_fit()
+fn phone_button(label: &str, key: &str, kind: phone_style::Kind, t: &Tokens, _s: &State) -> El {
+    phone_style::button(key, label, kind, t, t.canvas).min_h(44.0).px(16.0).w_fit()
 }
 
 /// One section as a phone's pushed page: raised cards of the rows the manifest's mobile scope keeps (a page

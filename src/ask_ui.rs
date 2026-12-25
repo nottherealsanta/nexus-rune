@@ -179,7 +179,7 @@ fn phone_card(s: &State, q: &Question, viewed: &str, t: &Tokens, look: &Look) ->
 
     if total > 1 && at > 0 && !sent {
         let qid = q.id.clone();
-        card = card.child(row().w_full().child(style::button(&format!("prev-{}", q.id), "Back", look.med, style::Kind::Outlined, t, dark)
+        card = card.child(row().w_full().child(style::button(&format!("prev-{}", q.id), "Back", style::Kind::Outlined, t, style::raised(t, dark))
             .px(20.0).on_press(move |s: &mut State, tx: &mut Tx| ask::page(s, &qid, false, tx))));
     }
     card

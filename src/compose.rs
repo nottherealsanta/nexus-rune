@@ -2230,7 +2230,7 @@ fn take_pending(s: &mut State, sid: &str, ids: Vec<String>, at: usize, parts: Ve
     });
 }
 
-fn input_action(s: &mut State, id: &str, action: &str) {
+pub(crate) fn input_action(s: &mut State, id: &str, action: &str) {
     let Some(sid) = s.model.selected().map(str::to_owned) else { return };
     let ids: Vec<String> = s.inputs.by_session.get(&sid).map(|(v, _)| v.iter().filter(|i| i.mode == "queue").map(|i| i.id.clone()).collect()).unwrap_or_default();
     let at = ids.iter().position(|x| x == id);

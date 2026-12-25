@@ -382,12 +382,11 @@ fn session_row(s: &State, id: &str, k: &Kit, t: &Tokens, w: f32) -> El {
             if hidden > 0 { inset = inset.child(text(more_lines(hidden)).font(s_note()).color(t.secondary).key("clipped")); }
             asked = asked.child(inset);
         }
-        let label = wt(LABEL, 600.0);
         r = r.child(asked)
             .child(row().w_full().gap(10.0)
-                .child(style::button("open-btn", "Open", label, Kind::Filled, t, dark).label(format!("Open {title}")).grow(1.0).flex_basis(0.0)
+                .child(style::button("open-btn", "Open", Kind::Filled, t, t.canvas).label(format!("Open {title}")).grow(1.0).flex_basis(0.0)
                     .on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| phone::open(s, open_id.clone()))))
-                .child(style::button("allow-btn", "Allow once", label, Kind::Outlined, t, dark)
+                .child(style::button("allow-btn", "Allow once", Kind::Outlined, t, t.canvas)
                     .label(format!("Allow once: {}", phone::compact_approval(a))).grow(1.0).flex_basis(0.0)
                     .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", None))));
     }
@@ -511,7 +510,7 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
     let m = &s.phone.manager;
     let blocker = phone::manager_blocker(s.manager.as_ref());
     let enabled = blocker.is_none();
-    let end = m.call.as_ref().map(|_| style::button("end", "End", s_label(), Kind::Outlined, t, dark).min_h(TARGET).px(18.0)
+    let end = m.call.as_ref().map(|_| style::button("end", "End", Kind::Outlined, t, t.canvas).min_h(TARGET).px(18.0)
         .label("End the Manager call").on_press(|s: &mut State| phone::manager_stop(s)));
     let (mode, user_level, mgr_level, working) = phone_manager_mode(s, enabled);
     let resting = matches!(mode, crate::manager_ui::HeaderMode::WakeOff | crate::manager_ui::HeaderMode::Ending);
@@ -584,7 +583,7 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
             .child(col().w_full().max_w(300.0).items_center().gap(6.0)
                 .child(text("Manager is off").font(s_title()).color(t.text).align(rune::Align::Center))
                 .child(text("Turn it on in Settings to talk to it here.").font(s_secondary()).color(t.muted).wrap().align(rune::Align::Center)))
-            .child(style::button("open-manager-settings", "Manager settings", wt(LABEL, 600.0), Kind::Filled, t, dark).px(24.0)
+            .child(style::button("open-manager-settings", "Manager settings", Kind::Filled, t, t.canvas).px(24.0)
                 .label("Open Manager settings")
                 .on_press(|s: &mut State| {
                     phone::goto(s, Page::Settings);
@@ -620,9 +619,9 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, w: f32) -> El {
                 .child(text("Before the Manager starts").font(wt(LABEL, 600.0)).color(t.text))
                 .child(text(c.notice.clone()).font(s_secondary()).color(t.secondary).wrap())
                 .child(row().w_full().gap(10.0)
-                    .child(style::button("decline", "Not now", wt(LABEL, 600.0), Kind::Outlined, t, dark).grow(1.0).flex_basis(0.0)
+                    .child(style::button("decline", "Not now", Kind::Outlined, t, style::raised(t, dark)).grow(1.0).flex_basis(0.0)
                         .on_press(|s: &mut State| phone::manager_consent_answer(s, false)))
-                    .child(style::button("accept", "Accept", wt(LABEL, 600.0), Kind::Filled, t, dark).grow(1.0).flex_basis(0.0)
+                    .child(style::button("accept", "Accept", Kind::Filled, t, t.canvas).grow(1.0).flex_basis(0.0)
                         .label("Accept and continue").on_press(|s: &mut State| phone::manager_consent_answer(s, true)))));
         }
     }
@@ -1114,15 +1113,14 @@ fn pill(key: &str, label: &str, fill: rune::Color, fg: rune::Color, weight: f32)
 fn approval_card(a: &Approval, _k: &Kit, t: &Tokens, w: f32, dark: bool) -> El {
     let title = a.title.clone().unwrap_or_else(|| format!("Allow {}?", a.tool));
     let (a1, a2, a3) = (a.clone(), a.clone(), a.clone());
-    let label = wt(LABEL, 600.0);
     // Allow once and Deny are an equal pair; the wider grant sits below them, quieter, with its scope.
     let buttons = row().w_full().gap(10.0)
-        .child(style::button(&format!("allow-{}", a.id), "Allow once", label, Kind::Filled, t, dark).grow(1.0).flex_basis(0.0)
+        .child(style::button(&format!("allow-{}", a.id), "Allow once", Kind::Filled, t, t.canvas).grow(1.0).flex_basis(0.0)
             .on_press(move |s: &mut State| {
                 crate::phone_device::outcome(crate::phone_device::Outcome::Success);
                 app::reply_approval(s, &a1, "allow", None);
             }))
-        .child(style::button(&format!("deny-{}", a.id), "Deny", label, Kind::Outlined, t, dark).grow(1.0).flex_basis(0.0)
+        .child(style::button(&format!("deny-{}", a.id), "Deny", Kind::Outlined, t, t.canvas).grow(1.0).flex_basis(0.0)
             .on_press(move |s: &mut State| {
                 // The composer's text is "what to do instead": Deny sends it as the note.
                 let note = std::mem::take(&mut s.draft.text);
@@ -1158,7 +1156,7 @@ fn approval_card(a: &Approval, _k: &Kit, t: &Tokens, w: f32, dark: bool) -> El {
     card = card.child(buttons);
     if a.grantable {
         card = card.child(col().w_full().gap(4.0).items_center()
-            .child(style::button(&format!("grant-{}", a.id), "Allow for session", label, Kind::Quiet, t, dark).w_full()
+            .child(style::button(&format!("grant-{}", a.id), "Allow for session", Kind::Quiet, t, t.canvas).w_full()
                 .on_press(move |s: &mut State| {
                     crate::phone_device::outcome(crate::phone_device::Outcome::Success);
                     app::reply_approval(s, &a2, "allow", Some("session"));
@@ -1424,7 +1422,7 @@ fn file_viewer(s: &State, sid: &str, path: &str, t: &Tokens, top: f32, bottom: f
             body = body.child(style::card(t, dark_of(t)).key("code").px(14.0).py(12.0)
                 .child(text(lines[..shown].join("\n")).font(MONO).color(t.text).selectable(true).key("text")));
             if shown < lines.len() {
-                body = body.child(style::button("more", &format!("Show more ({} lines left)", lines.len() - shown), s_secondary(), Kind::Outlined, t, dark_of(t))
+                body = body.child(style::button("more", &format!("Show more ({} lines left)", lines.len() - shown), Kind::Outlined, t, t.canvas)
                     .min_h(TARGET).label("Show more").on_press(|s: &mut State| s.phone.files.pages += 1));
             }
         }
