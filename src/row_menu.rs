@@ -51,12 +51,14 @@ pub fn open_session(s: &mut State, id: String, at: (f32, f32)) {
     // The desktop shows the session in a tab, as a click does. A long press on the phone is not a read:
     // the menu names the row and nothing is opened or marked seen.
     if !s.is_phone() { app::open_session(s, id.clone()); }
+    s.phone.sheet.reset();
     s.row_menu = Some(RowMenu { target: Target::Session(id), at });
 }
 
 /// Open the menu on a project tile: make it the current project without toggling the sidebar.
 pub fn open_project(s: &mut State, id: String, at: (f32, f32)) {
     if s.project.as_deref() != Some(id.as_str()) { app::press_project(s, id.clone()); }
+    s.phone.sheet.reset();
     s.row_menu = Some(RowMenu { target: Target::Project(id), at });
 }
 
@@ -79,11 +81,10 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
     if rows.is_empty() { return; }
     let phone = s.is_phone();
     if phone {
-        layer.push(el().key("row-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .fill(style::scrim(std::ptr::eq(t, crate::theme::tokens(true))))
-            .on_press(|s: &mut State| s.row_menu = None)
-            .on_secondary_press(|s: &mut State, _, _| s.row_menu = None)
-            .child(phone_sheet(&caption(s, &menu.target), &rows, t, window.1)));
+        let dark = std::ptr::eq(t, crate::theme::tokens(true));
+        let sheet = phone_sheet(&caption(s, &menu.target), &rows, t, window.1);
+        layer.push(crate::phone_sheet::modal(s, "row-menu-layer", dark, sheet, |s| s.row_menu = None)
+            .on_secondary_press(|s: &mut State, _, _| s.row_menu = None));
         return;
     }
     let item_h = m::HEIGHT_ROW;
@@ -121,7 +122,7 @@ fn caption(s: &State, target: &Target) -> String {
 /// The phone's menu: a raised sheet from the bottom with 56 pt rows.
 fn phone_sheet(caption: &str, rows: &[(&'static Cmd, Result<(), String>)], t: &Tokens, inset: f32) -> El {
     let mut list = col().key("row-menu").w_full().corners([style::SHEET, style::SHEET, 0.0, 0.0]).fill(t.raised)
-        .pb(sheet_bottom(inset)).pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .pb(sheet_bottom(inset))
         .child(crate::phone_parts::grabber(t));
     if !caption.is_empty() {
         list = list.child(text(caption.to_owned()).font(style::meta(400.0)).color(t.muted).truncate().w_full().pl(style::EDGE).pr(style::RIGHT).py(4.0).key("caption"));

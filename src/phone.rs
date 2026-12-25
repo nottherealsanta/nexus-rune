@@ -567,6 +567,7 @@ pub struct Under { pub sessions: bool, pub settings: bool, pub conversation: boo
 #[derive(Default)]
 pub struct Phone {
     pub under: Under,
+    pub sheet: crate::phone_sheet::Sheet,
     pub page: Page,
     /// Settings drilled into one section (a pushed page).
     pub settings_page: Option<String>,
@@ -634,6 +635,18 @@ pub fn timeline_scrolled(s: &mut State, offset: f32, max: f32) {
     let Some(id) = s.model.selected() else { return };
     let key = format!("timeline-{id}");
     if offset < max - 1.0 { s.phone.scrolls.insert(key, offset); } else { s.phone.scrolls.remove(&key); }
+}
+
+/// The transcript's room changed. A reader whom more room brought to the end (the keyboard closing) follows it again.
+pub fn timeline_resized(s: &mut State, h: f32, tx: &mut Tx) {
+    let Some(id) = s.model.selected() else { return };
+    let key = format!("timeline-{id}");
+    let before = s.rail.get("timeline").map_or(0.0, |m| m.view_h);
+    let content = s.rail.get("timeline-content").map_or(0.0, |m| m.view_h);
+    if before > 0.0 && h > before + 0.5 && s.phone.scrolls.get(&key).is_none_or(|y| y + h >= content - 1.0) {
+        s.phone.scrolls.remove(&key);
+        tx.scroll_to_bottom_instant("timeline");
+    }
 }
 
 /// A pushed page scrolled.

@@ -98,7 +98,3 @@ pub fn arrive(e: El, reduced: bool) -> El {
     if reduced { e.transition(Transition::opacity()) } else { e.transition(Transition::opacity().combined(Transition::offset(0.0, 6.0))) }
 }
 
-/// The approval or question sheet rises from below; reduced motion only fades.
-pub fn rise(e: El, reduced: bool) -> El {
-    if reduced { e.transition(Transition::opacity()) } else { e.transition(Transition::offset(0.0, 240.0).combined(Transition::opacity())) }
-}

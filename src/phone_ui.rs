@@ -121,6 +121,8 @@ fn page_layer(s: &State, route: &Route, keyboard: f32, shell: &Shell) -> El {
             let selected = s.model.selected() == id.as_deref();
             let view = if selected { s.model.view.as_ref() } else { s.phone.parent_view.as_ref().filter(|v| Some(v.session_id.as_str()) == id.as_deref()) };
             let mut home = if keyboard > 0.0 { 0.0 } else { bottom };
+            // A sheet covers the screen to its edge, so the update waits for it to close.
+            if s.picker.is_some() { update = None; }
             // The update line sits under the composer, so it takes the home inset in its place.
             if home > 0.0 && let Some(line) = update.take() {
                 update = Some(col().key("update-line").w_full().pb(home).child(line));
@@ -422,7 +424,7 @@ fn session_row(s: &State, id: &str, t: &Tokens, offline: bool) -> El {
         .on_secondary_press({ let mid = id.to_owned(); move |s: &mut State, _, _: &mut Tx| crate::row_menu::open_session(s, mid.clone(), (0.0, 0.0)) }))
 }
 
-fn reduced(s: &State) -> bool { s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref()) }
+pub(crate) fn reduced(s: &State) -> bool { s.system_reduced_motion.get() || crate::activity::config_reduced_motion(s.config.as_ref()) }
 
 fn more_lines(n: usize) -> String { format!("+{n} more line{}", if n == 1 { "" } else { "s" }) }
 
@@ -769,9 +771,9 @@ fn conversation_page(s: &State, k: &Kit, t: &Tokens, dark: bool, top: f32, home:
     let mut page = page.child(dock(s, k, t, dark, home, w, h));
     // A picker is a sheet over the page, on a scrim.
     if let Some(p) = crate::pickers::picker_view(s, k, t) {
-        page = page.child(col().key("picker-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).justify_end()
-            .fill(style::scrim(dark)).on_press(|_: &mut State| {})
-            .child(col().key("picker").w_full().pb(home).fill(t.raised).corners([style::SHEET, style::SHEET, 0.0, 0.0]).child(p)));
+        let card = col().key("picker").w_full().pb(home).fill(t.raised).corners([style::SHEET, style::SHEET, 0.0, 0.0]).child(p);
+        // The picker closes itself on a press outside its card.
+        page = page.child(crate::phone_sheet::modal(s, "picker-scrim", dark, card, |_| {}));
     }
     page
 }
@@ -949,6 +951,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true })
+        .keyboard_dismiss_mode(rune::KeyboardDismissMode::Interactive)
         .on_scroll_offset_state(move |s: &mut State, pos, tx: &mut Tx| {
             // The page under a moving one may be another session's transcript.
             if selected { phone::timeline_scrolled(s, pos.offset[1], pos.max[1]); }
@@ -964,9 +967,13 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
                 scrolls.borrow_mut().observe("timeline", id, pos);
             }
         })
-        .on_layout_tx(|s: &mut State, [_, _, _, h], tx: &mut Tx| {
-            s.rail.entry("timeline".into()).or_default().view_h = h;
-            tx.live_only();
+        .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
+            if selected { phone::timeline_resized(s, h, tx); }
+            let view_h = &mut s.rail.entry("timeline".into()).or_default().view_h;
+            // A short conversation rests on the composer, so it is laid out again when the room changes (keyboard).
+            let resized = anchored && (*view_h - h).abs() > 0.5;
+            *view_h = h;
+            if !resized { tx.live_only(); }
         })
         .child(
             content
@@ -974,6 +981,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
                 .pr(style::RIGHT)
                 .pb(if anchored { 20.0 } else { 16.0 })
                 .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
+                    if selected { s.rail.entry("timeline-content".into()).or_default().view_h = h; }
                     if let Some(id) = session.as_ref().filter(|_| selected) {
                         if let Some((_, y)) = s.phone.restoring.take_if(|(r, _)| r == id) {
                             s.timeline_scrolls.borrow_mut().show("timeline", id);
@@ -1232,8 +1240,8 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, home: f32, w: f32, h: f32) -
             .on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| phone::open(s, oid.clone()))), reduced));
     }
     if let Some(id) = &id {
-        for a in m.approvals.values().filter(|a| &a.session_id == id) { c = c.child(style::rise(approval_card(a, t, w, h), reduced)); }
-        for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { c = c.child(style::rise(question_card(s, q, id, k, t), reduced)); }
+        for a in m.approvals.values().filter(|a| &a.session_id == id) { c = c.child(crate::phone_sheet::rise(approval_card(a, t, w, h), reduced)); }
+        for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { c = c.child(crate::phone_sheet::rise(question_card(s, q, id, k, t), reduced)); }
     }
     if s.phone.send_choice { c = c.child(send_choice(t)); }
     if let Some(p) = crate::compose::pending_view(s, t) { c = c.child(p); }
@@ -1250,7 +1258,8 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, home: f32, w: f32, h: f32) -
     if let Some(p) = crate::compose::slash_view(s, t).map(|p| style::lift(p.radius(CARD), t, dark)) { anchor = anchor.child(crate::ui::completion_overlay(p, "slash", 8.0, reduced)); }
     // Under a request the composer is quiet: the draft and its one button on the page.
     let quiet = id.as_deref().is_some_and(|id| m.approvals.values().any(|a| a.session_id == id) || m.questions.values().any(|q| m.in_tree(&q.session_id, id)));
-    let card = composer(s, id.as_deref(), t, dark, w, home, quiet, strip).key("composer-card").paint_order(1);
+    let card = composer(s, id.as_deref(), t, dark, w, home, quiet, strip).key("composer-card").paint_order(1)
+        .on_drawn_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut Tx| { s.phone.sheet.composer_top.set(r[1]); tx.live_only(); });
     // The anchor sits directly on the composer's top edge (no gap between the two).
     if id.is_none() { c = c.child(new_session_rows(s, t)); }
     c.child(col().w_full().child(anchor).child(card))
@@ -1769,23 +1778,6 @@ mod phone_popup_overlay_tests {
     }
 
     #[test]
-    fn phone_model_picker_appears_without_sliding() {
-        let mut rt = runtime(false);
-        rt.update(|s, tx| { crate::pickers::open(s, crate::pickers::Kind::Model, tx); tx.animated(); });
-        rt.frame(0.0);
-        let list = |rt: &rune::Runtime<State>| {
-            rt.elements().into_iter().find(|e| e.path.ends_with("/picker/#0")).expect("picker list")
-        };
-        let first = list(&rt).rect[1];
-        let mut t = 0.0;
-        while t < 0.12 { rt.frame(0.016); t += 0.016; }
-        let settled = list(&rt).rect[1];
-        assert!((first - settled).abs() < 0.5, "the phone model picker animated: first {first}, settled {settled}");
-        let l = list(&rt);
-        assert!((l.rect[1] + l.rect[3] - 844.0).abs() < 0.5, "the picker sheet does not sit on the screen's edge: {:?}", l.rect);
-    }
-
-    #[test]
     fn phone_slash_popup_appears_without_sliding() {
         let mut rt = runtime(false);
         rt.update(|s, tx| { s.draft = rune::TextEdit::new("/"); tx.animated(); });
@@ -1805,6 +1797,10 @@ mod phone_popup_overlay_tests {
 #[cfg(test)]
 #[path = "phone_checks.rs"]
 pub(crate) mod phone_checks;
+
+#[cfg(test)]
+#[path = "phone_sheet_tests.rs"]
+mod phone_sheet_tests;
 
 #[cfg(test)]
 mod phone_motion_tests {

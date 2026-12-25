@@ -37,6 +37,13 @@ top, and the root titles collapse with the scroll. The motion lives in `src/phon
 so a moving page does not rebuild the view. The web app pushes no history entries, leaving the browser nothing to
 swipe back to.
 
+Pickers and the session and project menus are sheets (`src/phone_sheet.rs`): they rise, follow a downward finger
+and close past 100 px or faster than 0.5 px/ms. A list that is scrolled takes the drag itself (the handle and head
+still move the sheet); the sheet takes over from the next drag once the list is at its top. Approval and question
+sheets cannot be dragged. In the web app the conversation takes its new size when the browser reports the keyboard,
+and since the web cannot move the iOS keyboard with the finger, dragging the conversation down across the
+composer's top edge closes it at once.
+
 ## Loading on the phone
 
 - A conversation (history, diagnostics, context, queued inputs, pictures) is read only while its page is shown.
