@@ -42,6 +42,8 @@ pub struct ManagerUi {
     pub pending_audio: bool,
     /// Pointer over the header indicator: it reads Stop while a live voice is open.
     pub indicator_hover: bool,
+    /// Keyboard (not pointer) focus on the header control.
+    pub indicator_focus: bool,
     /// The header control's right-click menu is open, at the pointer when it has one.
     pub menu_open: bool,
     pub menu_at: Option<(f32, f32)>,
@@ -66,7 +68,7 @@ impl Default for ManagerUi {
             client: String::new(), voice_enabled: true,
             audio_requested: false, live: false, voice_connecting: false, muted: false, listening: false,
             speaking: false, mode: String::new(), pending_audio: false,
-            indicator_hover: false, menu_open: false, menu_at: None, wave_t: 0.0, wave_ticking: false, wave_clock: 0.0,
+            indicator_hover: false, indicator_focus: false, menu_open: false, menu_at: None, wave_t: 0.0, wave_ticking: false, wave_clock: 0.0,
             wave_user_smooth: 0.0, wave_mgr_smooth: 0.0, wave_step_at: 0.0,
             header: crate::manager_ui::HeaderState::default(),
         }
