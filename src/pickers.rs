@@ -98,7 +98,7 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
     if let Some((k, at)) = s.picker_dismissed.take() {
         if k == kind && s.picker.is_none() && crate::fmt::now() - at < 0.6 { return; }
     }
-    if s.picker.as_ref().is_some_and(|p| p.kind == kind) { s.picker = None; tx.instant(); tx.focus("composer", false); return; }
+    if s.picker.as_ref().is_some_and(|p| p.kind == kind) { s.picker = None; settle(s, tx); tx.focus("composer", false); return; }
     let (agent, model, effort) = current(s);
     let mut p = Picker { kind, query: TextEdit::new(""), idx: 0, items: Vec::new(), note: None };
     match kind {
@@ -149,7 +149,8 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
         }
     }
     s.picker = Some(p);
-    tx.instant();
+    s.phone.sheet.reset();
+    settle(s, tx);
     tx.focus("picker-input", false);
 }
 
@@ -218,7 +219,7 @@ fn toggle_favorite(s: &mut State) {
 fn choose(s: &mut State, tx: &mut Tx, id: Option<String>) {
     let Some(p) = s.picker.take() else { return };
     let id = id.or_else(|| { let v = shown(&p); v.get(p.idx.min(v.len().saturating_sub(1))).map(|i| i.id.clone()) });
-    tx.instant();
+    settle(s, tx);
     tx.focus("composer", false);
     if let Some(id) = id { apply(s, p.kind, id); }
 }
@@ -308,8 +309,13 @@ fn apply_now_with(s: &mut State, kind: Kind, value: String, token: Option<u64>) 
 /// another surface: only an empty focus or the picker's own filter field counts as "nowhere else".
 pub fn dismiss(s: &mut State, tx: &mut Tx) {
     if s.picker.take().is_none() { return; }
-    tx.instant();
+    settle(s, tx);
     if tx.focused().is_none() || tx.focus_within("picker-input") || tx.focus_within("composer") { tx.focus("composer", false); }
+}
+
+/// The phone's sheet slides; the desktop's list comes and goes at once.
+fn settle(s: &State, tx: &mut Tx) {
+    if s.is_phone() { tx.animated() } else { tx.instant() }
 }
 
 fn picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -451,7 +457,9 @@ fn phone_sheet(s: &State, k: &Kit, t: &Tokens, title: &'static str, items: &[&Pi
             .child(col().grow(1.0).shrink().min_w(0.0).child(input.w_full()))
             .child(el().absolute(style::LEAD - 10.0, 16.0).child(icon(&crate::icons::SEARCH, 20.0).color(t.muted)))
             .child(el().pin(Some(style::EDGE), None, Some(style::RIGHT), Some(0.0)).h(1.5).fill(t.border_strong)))
-        .child(col().key("items").w_full().max_h(56.0 * 5.0).scroll(ScrollSpec::default()).child(list));
+        .child(col().key("items").w_full().max_h(56.0 * 5.0).scroll(ScrollSpec::default())
+            .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| crate::phone_sheet::list_scrolled(s, pos.offset[1], tx))
+            .child(list));
     if let Some(sel) = items.get(idx).filter(|i| !i.detail.is_empty() && !i.detail[0].is_empty()) {
         card = card.child(col().key("detail").w_full().pl(style::EDGE).pr(style::RIGHT).pt(8.0)
             .child(text(sel.detail.join(" · ")).font(style::small(400.0)).color(t.muted).wrap().max_lines(2)));

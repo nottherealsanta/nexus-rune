@@ -1148,7 +1148,10 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             let was_busy = owner.and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.status == "busy");
             let root_finished = owner.is_some_and(|id| s.model.sessions.contains_key(id))
                 && root_turn_finished(&v, owner, root.as_deref(), was_busy);
+            let asked = s.model.approvals.len() + s.model.questions.len();
             let applied = s.model.apply(&v);
+            // A request's sheet rises as it arrives and leaves; nothing the reader did caused this commit.
+            if s.is_phone() && asked != s.model.approvals.len() + s.model.questions.len() { tx.animated(); }
             crate::inspector::invalidate_on_event(s, &v);
             if let Applied::Resync(why) = &applied {
                 s.resync.store(true, Ordering::SeqCst);

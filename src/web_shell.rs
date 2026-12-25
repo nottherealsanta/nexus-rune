@@ -12,7 +12,7 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen(inline_js = r#"
 let installed = false;
 
-export function install(callback, activity) {
+export function install(callback, activity, dragged) {
   if (installed) return;
   installed = true;
   let gap = 0;
@@ -56,6 +56,16 @@ export function install(callback, activity) {
   };
 
   const update = () => { lock(); emit(false); };
+
+  // With the keyboard up, a finger pulled down over the composer's top edge puts it away. Watched passively: the
+  // conversation still scrolls under the same finger.
+  let from = null;
+  window.addEventListener('touchstart', (e) => {
+    from = e.touches.length === 1 && read().inset > 0 ? e.touches[0].clientY : null;
+  }, { capture: true, passive: true });
+  window.addEventListener('touchmove', (e) => {
+    if (from !== null && e.touches.length === 1 && dragged(from, e.touches[0].clientY)) from = null;
+  }, { capture: true, passive: true });
 
   // The app draws its own back swipe and pushes no history entries; keep the browser's overscroll out of it.
   document.documentElement.style.overscrollBehavior = 'none';
@@ -179,7 +189,7 @@ function showPerf() {
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = install)]
-    fn js_install(callback: &js_sys::Function, activity: &js_sys::Function);
+    fn js_install(callback: &js_sys::Function, activity: &js_sys::Function, dragged: &js_sys::Function);
 }
 
 pub fn install(handle: AppHandle<crate::app::State>) {
@@ -190,6 +200,17 @@ pub fn install(handle: AppHandle<crate::app::State>) {
             false
         });
     });
+    let drag_handle = handle.clone();
+    let dragged = Closure::<dyn FnMut(f32, f32) -> bool>::new(move |from: f32, y: f32| {
+        let crossed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let out = crossed.clone();
+        drag_handle.update_if(move |s: &mut crate::app::State, tx: &mut rune::Tx| {
+            let done = crate::phone_sheet::keyboard_drag(s, from, y, tx);
+            out.store(done, std::sync::atomic::Ordering::Relaxed);
+            done
+        });
+        crossed.load(std::sync::atomic::Ordering::Relaxed)
+    });
     let callback = Closure::<dyn FnMut(f32, bool, bool)>::new(move |inset: f32, standalone: bool, resume: bool| {
         if resume { crate::net::resume(); }
         handle.update_if(move |s: &mut crate::app::State, _tx: &mut rune::Tx| {
@@ -199,7 +220,8 @@ pub fn install(handle: AppHandle<crate::app::State>) {
             true
         });
     });
-    js_install(callback.as_ref().unchecked_ref(), activity.as_ref().unchecked_ref());
+    js_install(callback.as_ref().unchecked_ref(), activity.as_ref().unchecked_ref(), dragged.as_ref().unchecked_ref());
     callback.forget();
     activity.forget();
+    dragged.forget();
 }

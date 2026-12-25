@@ -567,6 +567,7 @@ pub struct Under { pub sessions: bool, pub settings: bool, pub conversation: boo
 #[derive(Default)]
 pub struct Phone {
     pub under: Under,
+    pub sheet: crate::phone_sheet::Sheet,
     pub page: Page,
     /// Settings drilled into one section (a pushed page).
     pub settings_page: Option<String>,
