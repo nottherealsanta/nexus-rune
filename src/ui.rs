@@ -6106,8 +6106,8 @@ mod footer_details_tests {
             let mut row = footer_row();
             if let Row::Footer { checks: c, .. } = &mut row { c.clone_from(&checks); }
             let mut layer = Vec::new();
-            let footer = row_view(s, &row, "s", true, k, &t, false, width, 0);
-            turn_details_layer(s, k, &t, &mut layer);
+            let footer = row_view(s, &row, "s", true, k, t, false, width, 0);
+            turn_details_layer(s, k, t, &mut layer);
             col().w(width).h(400.0).child(col().w_full().h(200.0)).child(col().w_full().child(footer)).children(layer)
         };
         let mut rt = rune::Runtime::new(state, render, (width, 400.0), rune::Env::new(false, 1.0));
@@ -6132,6 +6132,24 @@ mod footer_details_tests {
         // Narrow: shortened, then on its own line; never dropped.
         let narrow = texts(&checked(223.0, "ran", &[("cargo test", "passed"), ("ruff", "failed")]));
         assert!(narrow.iter().any(|x| x == "ruff failed"), "{narrow:?}");
+    }
+
+    #[test]
+    fn checks_on_their_own_line_take_no_width_from_the_turn_details() {
+        let details = |rt: &rune::Runtime<State>| rt.elements().iter()
+            .find(|e| e.text.as_deref() == Some("M · 1 tool · 2s")).map(|e| e.rect).expect("details text");
+        for width in [191.0, 223.0, 280.0] {
+            let without = details(&checked(width, "not_needed", &[]));
+            for (status, items) in [("ran", &[("cargo test", "passed"), ("ruff", "failed")][..]), ("none", &[][..])] {
+                let with = checked(width, status, items);
+                let Some(line) = with.elements().iter().find(|e| e.key.as_deref() == Some("turn-checks-line:footer:s:1")).map(|e| e.rect) else { continue };
+                let shown = details(&with);
+                assert_eq!(shown, without, "{width} {status}");
+                assert!(line[1] >= shown[1] + shown[3], "{width} {status}: {line:?} {shown:?}");
+            }
+        }
+        assert!(checked(223.0, "ran", &[("cargo test", "passed"), ("ruff", "failed")]).elements().iter()
+            .any(|e| e.key.as_deref() == Some("turn-checks-line:footer:s:1")), "the narrow case has its own line");
     }
 
     #[test]
