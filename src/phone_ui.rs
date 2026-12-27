@@ -2,7 +2,9 @@
 //! cut-down timeline, a compact approval and question card, the phone composer, a read-only Files browser and
 //! a typed Manager chat. Shown instead of the desktop shell when the window is phone-width (`phone.rs`).
 
-use rune::{Cx, Drag, El, Icon, Phase, ScrollSpec, SwipeEdge, TextStyle, Tx, col, el, icon, memo, row, text};
+use std::rc::Rc;
+
+use rune::{Cx, Drag, El, GrowthSpec, Icon, Phase, ScrollSpec, SwipeEdge, TextStyle, Tx, VirtualFill, col, el, icon, memo, row, text};
 use rune_kit::{Kit, Markdown, Spinner, TextArea, TextInput};
 
 use crate::alerts::{Level, Toast};
@@ -238,15 +240,16 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
         .on_press(|s: &mut State, tx: &mut Tx| { s.phone.search_open = true; tx.focus_when_shown("search-input", false); });
     let head = parts::root_bar(title, t, top, crate::app::saved_list_note(s, t), vec![search, add])
         .on_press(|s: &mut State, tx: &mut Tx| phone::scroll_to_top(s, tx));
-    let mut list = col().w_full().pb(16.0);
-    if let Some(lost) = lost { list = list.child(lost); }
     let ids = phone::listed(s, &s.phone.query.text);
     let groups = phone::sections(ids, |id| m.needs_you(id), |id| m.busy(id));
+    let mut entries: Vec<SessionEntry> = Vec::new();
+    let mut content = col().w_full().pb(16.0);
+    if let Some(lost) = lost { content = content.child(lost); }
     if groups.is_empty() {
         let (title, body) = if s.general { ("No Manager sessions yet", "") } else if m.projects.is_empty() { ("No projects yet", "Add a project on a computer, then it shows here.") }
             else if !s.phone.query.text.trim().is_empty() { ("No matching sessions", "Try another search.") }
             else { ("No sessions yet", "Start one with the + button.") };
-        list = list.child(col().key("empty").w_full().pt(24.0).pl(style::EDGE).pr(style::RIGHT).gap(2.0)
+        content = content.child(col().key("empty").w_full().pt(24.0).pl(style::EDGE).pr(style::RIGHT).gap(2.0)
             .child(text(title).font(style::heading()).color(t.text).wrap())
             .child(text(body).font(style::meta(400.0)).color(t.muted).wrap()));
     }
@@ -260,7 +263,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
             let since = |id: &str| m.sessions.get(id).and_then(|x| x.need.as_ref()).map_or(0.0, |n| n.since);
             rest.sort_by(|a, b| m.is_failed(b).cmp(&m.is_failed(a)).then_with(|| since(b).total_cmp(&since(a))));
             if offline { sections.push(("needs", "Waiting", waiting)); } else {
-                for id in &waiting { list = list.child(waiting_card(s, id, t, w)); }
+                for id in &waiting { entries.push(SessionEntry::waiting(id)); }
             }
             sections.push(("results", "New results", rest));
         } else {
@@ -268,12 +271,11 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
         }
         for (key, title, ids) in sections {
             if ids.is_empty() { continue; }
-            list = list.child(parts::section_head(format!("h-{key}"), title, ids.len(), 18.0, t));
-            let mut rows = col().key(format!("c-{key}")).w_full();
-            for id in ids { rows = rows.child(session_row(s, id, t, offline)); }
-            list = list.child(rows);
+            entries.push(SessionEntry::head(key, title, ids.len()));
+            for id in ids { entries.push(SessionEntry::row(s, id)); }
         }
     }
+    if !entries.is_empty() { content = content.child(sessions_rows(entries, *t, w, offline)); }
     let mut body = col().w_full().grow(1.0).min_h(0.0);
     if s.phone.search_open || !s.phone.query.text.is_empty() {
         body = body.child(row().key("search").w_full().min_h(48.0).pl(style::EDGE).pr(8.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
@@ -288,7 +290,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
     }
     body = body.child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
         .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| phone::root_scrolled(s, Page::Sessions, pos.offset[1], tx))
-        .child(list));
+        .child(content));
     // A pull that starts on the list's top edge; the scroll viewport otherwise claims vertical drags.
     body = body.child(el().key("refresh-pull").pin(Some(0.0), Some(0.0), Some(100.0), None).h(20.0)
         .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
@@ -300,6 +302,63 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
         .children(crate::status::phone_disk_line(s, t))
         // An approval answered from this list fails here, above the tab bar.
         .children(failure_line(s, t))
+}
+
+#[derive(Clone)]
+enum SessionEntryKind {
+    Waiting { id: String },
+    Head { key: String, title: &'static str, count: usize },
+    Row { id: String },
+}
+
+#[derive(Clone)]
+struct SessionEntry {
+    key: String,
+    kind: SessionEntryKind,
+    estimate: f32,
+}
+
+impl SessionEntry {
+    fn waiting(id: &str) -> Self {
+        Self { key: id.to_owned(), kind: SessionEntryKind::Waiting { id: id.to_owned() }, estimate: 300.0 }
+    }
+
+    fn head(key: &'static str, title: &'static str, count: usize) -> Self {
+        let key = format!("h-{key}");
+        Self { key: key.clone(), kind: SessionEntryKind::Head { key, title, count }, estimate: 38.0 }
+    }
+
+    fn row(s: &State, id: &str) -> Self {
+        let m = &s.model;
+        let full = m.sessions.get(id).is_some_and(|ses| {
+            let waiting = m.attention(id);
+            let busy = m.busy(id);
+            let failed = m.is_failed(id) && !busy && !waiting;
+            waiting || busy || failed || s.branch_of(&ses.project_id, &ses.directory).is_some() || phone::tree(s, id).len() > 1
+        });
+        Self { key: id.to_owned(), kind: SessionEntryKind::Row { id: id.to_owned() }, estimate: if full { 84.0 } else { 44.0 } }
+    }
+}
+
+/// The Sessions list's windowed entries, following `timeline_window::list`.
+fn sessions_rows(entries: Vec<SessionEntry>, t: Tokens, w: f32, offline: bool) -> El {
+    let count = entries.len();
+    let rows = Rc::new(entries);
+    let keys = rows.clone();
+    let items = rows.clone();
+    let estimates = rows.clone();
+    col().key("sessions-rows").w_full().growth(GrowthSpec::default())
+        .virtual_rows_key_with(count, 44.0,
+            move |_: &State, i, emit| { if let Some(e) = keys.get(i) { emit(&e.key); } },
+            move |s: &State, i| match &items[i].kind {
+                SessionEntryKind::Waiting { id } => waiting_card(s, id, &t, w),
+                SessionEntryKind::Head { key, title, count } => parts::section_head(key.clone(), title, *count, 18.0, &t),
+                SessionEntryKind::Row { id } => session_row(s, id, &t, offline),
+            })
+        .virtual_row_estimates(move |_: &State, i| estimates.get(i).map(|e| e.estimate))
+        .virtual_overscan(0.75, 0.35)
+        .virtual_fill(VirtualFill::Budgeted)
+        .virtual_keep_mounted_up_to(24)
 }
 
 /// The request that is waiting, whole: what wants to run, where, and the two ways on.
@@ -1596,6 +1655,10 @@ fn file_viewer(s: &State, sid: &str, path: &str, t: &Tokens, top: f32, bottom: f
 #[cfg(test)]
 #[path = "phone_feel_tests.rs"]
 mod phone_feel_tests;
+
+#[cfg(test)]
+#[path = "phone_sessions_perf_tests.rs"]
+mod phone_sessions_perf_tests;
 
 #[cfg(test)]
 mod phone_popup_overlay_tests {

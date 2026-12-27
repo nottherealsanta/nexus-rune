@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use std::cell::Cell;
 
-use rune::{Live, Phase, Spring, TextEdit, Tx};
+use rune::{Live, Phase, ScrollAnchor, Spring, TextEdit, Tx};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
 use serde_json::{Value, json};
@@ -594,6 +594,8 @@ pub struct Phone {
     /// Page push/back motion and the offsets pages return to.
     pub motion: Motion,
     pub scrolls: HashMap<String, f32>,
+    /// The Sessions list's visible row and its place in the viewport, kept across pages.
+    pub sessions_anchor: Option<ScrollAnchor>,
     /// A conversation's kept offset, applied again once its rows are laid out: its windowed list
     /// mounts in that commit and would otherwise start at its end.
     pub restoring: Option<(String, f32)>,
@@ -606,7 +608,14 @@ pub struct Phone {
 /// A root page scrolled: remember where. Nothing on the page depends on it, so the view is not rebuilt.
 pub fn root_scrolled(s: &mut State, page: Page, offset: f32, tx: &mut Tx) {
     s.phone.scrolls.insert(memory_key(&Route::Root(page)), offset);
+    if page == Page::Sessions && route(s) == Route::Root(Page::Sessions) { s.phone.sessions_anchor = None; }
     tx.live_only();
+}
+
+fn capture_sessions_anchor(tx: &mut Tx) {
+    tx.read_anchor("sessions-rows", |s: &mut State, anchor, _| {
+        s.phone.sessions_anchor = anchor.map(|(key, y)| ScrollAnchor::from_viewport_offset(key, f64::from(y)));
+    });
 }
 
 /// A transcript scrolled: only a place above its end is kept, the end is followed.
@@ -765,6 +774,7 @@ pub fn finish(s: &mut State, tx: &mut Tx) {
 
 /// Run a navigation the user tapped: a deeper page slides in over the one it came from.
 pub fn push(s: &mut State, tx: &mut Tx, open: impl FnOnce(&mut State, &mut Tx)) {
+    if route(s) == Route::Root(Page::Sessions) { capture_sessions_anchor(tx); }
     finish(s, tx);
     let before = depth(s);
     open(s, tx);
@@ -876,9 +886,21 @@ pub fn restore(s: &mut State, tx: &mut Tx) {
                 tx.release_stick_bottom(key.clone());
                 if route == top { s.phone.restoring = Some((id.clone(), y)); }
             }
-            tx.scroll_to_instant(key, 0.0, y);
+            let anchor = if matches!(route, Route::Root(Page::Sessions)) {
+                s.phone.sessions_anchor.as_ref().filter(|a| sessions_anchor_valid(s, &a.key)).cloned()
+            } else { None };
+            if let Some(anchor) = anchor { tx.scroll_to_anchor(anchor); } else { tx.scroll_to_instant(key, 0.0, y); }
         }
     }
+}
+
+fn sessions_anchor_valid(s: &State, key: &str) -> bool {
+    if matches!(key, "h-needs" | "h-results" | "h-running" | "h-recent" | "empty" | "lost") { return true; }
+    let Some(x) = s.model.sessions.get(key) else { return false };
+    x.parent_id.is_none() && (s.show_archived || !x.archived)
+        && if s.general { x.kind == "manager" } else {
+            x.kind != "manager" && (s.phone.all_projects || s.project.as_ref().is_none_or(|p| *p == x.project_id))
+        }
 }
 
 /// The scroll viewport of a page, by the key the view gives it.
@@ -908,6 +930,7 @@ pub fn scroll_to_top(s: &State, tx: &mut Tx) {
 
 /// A tab press: the tab already showing goes to its top.
 pub fn tab(s: &mut State, page: Page, tx: &mut Tx) {
+    if route(s) == Route::Root(Page::Sessions) && page != Page::Sessions { capture_sessions_anchor(tx); }
     if route(s) == Route::Root(page) && s.phone.motion.moving.is_none() { return scroll_to_top(s, tx); }
     goto(s, page);
     restore(s, tx);
