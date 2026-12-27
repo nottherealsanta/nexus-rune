@@ -47,9 +47,9 @@ column of times in Sessions · radius 6 for buttons and code, 10 for the top of 
   side by side with the scope of the middle one under them. A long command scrolls in place.
 - **Message band**: the user's message is a full-bleed band like the desktop's, filled `sidebar.mix(panel, 0.5)` with a
   2 px `secondary` bar at the screen's left; its text starts on the x = 20 edge with a 20 right margin and 10 padding
-  above and below, weight 400. The pending message has the same shape in `band` with a 2 px `border` bar, muted text
-  and its note. Images and pastes stay inside. The agent's reply is plain text with nothing above it. In the Manager
-  transcript the user's lines share one band; the Manager's are plain text.
+  above and below, weight 400. The pending message has the same shape in `band` with a 2 px `border` bar, muted text,
+  and its note on its own line under the message. Images and pastes stay inside. The agent's reply is plain text with
+  nothing above it. In the Manager transcript the user's lines share one band; the Manager's are plain text.
 - **Tool line and sub agent**: ruled lines; neighbours share the rule between them.
 - **Composer**: line on top, text, then agent, model, effort and context, and a 44 px square button. An edit of a waiting
   message says so above the text, with **Cancel**.

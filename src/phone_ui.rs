@@ -1061,18 +1061,17 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             message_band(format!("user-band:{key}"), t.sidebar.mix(t.panel, 0.5), t.secondary, "Your message", content)
         }
         Row::Pending { key, text: body, inline, images, note } => {
-            let mut content = col().grow(1.0).shrink().min_w(0.0).gap(5.0);
+            let mut content = col().w_full().gap(5.0);
             if !images.is_empty() {
                 content = content.child(el().opacity(0.6).child(crate::timeline_images::thumbnails(s, images, t)));
             }
             if inline.iter().any(|part| part.paste) {
                 content = content.child(crate::ui::paste_text_colored(inline, style::body(400.0), t, t.muted, t.muted));
             } else if !body.is_empty() {
-                content = content.child(text(body.clone()).font(style::body(400.0)).color(t.muted).wrap().selectable(true));
+                content = content.child(text(body.clone()).font(style::body(400.0)).color(t.muted).wrap_anywhere().selectable(true));
             }
-            let line = row().w_full().gap(8.0).items_start().child(content)
-                .child(row().shrink().center_y().child(text(note.clone()).font(style::small(400.0)).color(t.muted).key(format!("pending-note:{key}"))));
-            message_band(format!("pending-band:{key}"), t.band, t.border, "Your message, sending", line)
+            content = content.child(text(note.clone()).font(style::small(400.0)).color(t.muted).key(format!("pending-note:{key}")));
+            message_band(format!("pending-band:{key}"), t.band, t.border, "Your message, sending", content)
         }
         Row::Text { text: body, live, .. } => {
             crate::timeline_images::watch_markdown(col().w_full(), s, session, body).child(phone_markdown(s, body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
@@ -2019,8 +2018,8 @@ mod phone_band_tests {
     fn light(s: &State, cx: &mut Cx<State>) -> El { view(s, cx, false) }
     fn dark_theme(s: &State, cx: &mut Cx<State>) -> El { view(s, cx, true) }
 
-    fn runtime(dark: bool, page: Page, messages: Vec<Value>, pending: Option<&str>) -> rune::Runtime<State> {
-        let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+    fn runtime_sized(size: (f32, f32), dark: bool, page: Page, messages: Vec<Value>, pending: Option<&str>) -> rune::Runtime<State> {
+        let app = rune::App::new(rune::AppSpec::new("Test", size, || unreachable!(), |_, _| rune::el()));
         let mut state = State::new(app.handle());
         state.model.apply_snapshot(&json!({
             "watermark": {"generation": "g", "head": 1},
@@ -2040,18 +2039,22 @@ mod phone_band_tests {
             }]);
         }
         let render: fn(&State, &mut Cx<State>) -> El = if dark { dark_theme } else { light };
-        let mut rt = rune::Runtime::new(state, render, (390.0, 844.0), rune::Env::new(false, 1.0));
+        let mut rt = rune::Runtime::new(state, render, size, rune::Env::new(false, 1.0));
         for _ in 0..10 { rt.frame(1.0 / 60.0); }
         rt
     }
 
-    fn check_band_and_text(rt: &rune::Runtime<State>, band: &str, text: &str, label: &str) {
+    fn runtime(dark: bool, page: Page, messages: Vec<Value>, pending: Option<&str>) -> rune::Runtime<State> {
+        runtime_sized((390.0, 844.0), dark, page, messages, pending)
+    }
+
+    fn check_band_and_text(rt: &rune::Runtime<State>, band: &str, text: &str, label: &str, width: f32) {
         let els = rt.elements();
         let b = els.iter().find(|e| e.key.as_deref() == Some(band)
                 || (e.role == "group" && e.label.as_deref() == Some(label)))
             .unwrap_or_else(|| panic!("{band} missing"));
         assert!(b.rect[0].abs() < 0.5, "{band}: band starts at the screen edge: {:?}", b.rect);
-        assert!((b.rect[2] - 390.0).abs() < 0.5, "{band}: band is not full width: {:?}", b.rect);
+        assert!((b.rect[2] - width).abs() < 0.5, "{band}: band is not full width: {:?}", b.rect);
         assert_eq!((b.role, b.label.as_deref()), ("group", Some(label)), "{band}: accessibility label");
         let t = els.iter().find(|e| e.text.as_deref() == Some(text)).unwrap_or_else(|| panic!("{text:?} missing"));
         assert!((t.rect[0] - 20.0).abs() < 0.5, "{text:?}: text is not on the x = 20 edge: {:?}", t.rect);
@@ -2065,8 +2068,8 @@ mod phone_band_tests {
                 json!({"id": "a1", "seq": 2, "role": "assistant", "created": 2.0, "parts": [{"type": "text", "text": "phone reply"}]}),
             ];
             let rt = runtime(dark, Page::Conversation, messages.clone(), Some("still sending"));
-            check_band_and_text(&rt, "user-band:u1", "phone question", "Your message");
-            check_band_and_text(&rt, "pending-band:p1", "still sending", "Your message, sending");
+            check_band_and_text(&rt, "user-band:u1", "phone question", "Your message", 390.0);
+            check_band_and_text(&rt, "pending-band:p1", "still sending", "Your message, sending", 390.0);
             let els = rt.elements();
             assert!(!els.iter().any(|e| e.key.as_deref() == Some("speaker")), "a speaker label is still drawn");
             assert!(!els.iter().any(|e| e.text.as_deref() == Some("You")), "a speaker name is still drawn");
@@ -2080,6 +2083,23 @@ mod phone_band_tests {
             let reply = els.iter().find(|e| e.text.as_deref() == Some("phone reply")).expect("reply");
             assert!((reply.rect[0] - 20.0).abs() < 0.5, "reply is off the text edge: {:?}", reply.rect);
         }
+    }
+
+    #[test]
+    fn a_long_pending_message_wraps_inside_the_band_at_320() {
+        let text = "This long pending message has to wrap over at least three lines on the smallest phone screen without losing any words or running past the right margin.";
+        let rt = runtime_sized((320.0, 568.0), true, Page::Conversation, vec![], Some(text));
+        check_band_and_text(&rt, "pending-band:p1", text, "Your message, sending", 320.0);
+        let els = rt.elements();
+        let message = els.iter().find(|e| e.text.as_deref() == Some(text)).expect("pending message");
+        assert!(message.rect[3] >= 3.0 * 24.0 - 1.0, "the pending message is not wrapped over three lines: {:?}", message.rect);
+        assert!(message.rect[0] >= 20.0 - 0.5 && message.rect[0] + message.rect[2] <= 320.0 - 20.0 + 0.5,
+            "the pending message leaves the text column: {:?}", message.rect);
+        let note = els.iter().find(|e| e.text.as_deref() == Some("sending…")).expect("pending note");
+        assert!(note.rect[0] >= 20.0 - 0.5 && note.rect[0] + note.rect[2] <= 320.0 - 20.0 + 0.5,
+            "the pending note leaves the text column: {:?}", note.rect);
+        assert!(note.rect[1] >= message.rect[1] + message.rect[3] - 0.5,
+            "the pending note is not on its own line under the message: note {:?}, message {:?}", note.rect, message.rect);
     }
 
     #[test]
@@ -2100,7 +2120,7 @@ mod phone_band_tests {
             for _ in 0..10 { rt.frame(1.0 / 60.0); }
             rt
         };
-        check_band_and_text(&rt, "manager-band:0", "first user line", "Your message");
+        check_band_and_text(&rt, "manager-band:0", "first user line", "Your message", 390.0);
         let els = rt.elements();
         let band = els.iter().find(|e| e.key.as_deref() == Some("manager-band:0")).expect("band");
         let second = els.iter().find(|e| e.text.as_deref() == Some("second user line")).expect("second user line");
