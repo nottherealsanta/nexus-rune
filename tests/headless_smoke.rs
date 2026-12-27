@@ -7439,11 +7439,13 @@ fn phone_composer_popups_overlay_the_timeline_without_moving_it() {
 
 #[test]
 fn phone_session_list_marks_a_finished_unviewed_session_and_clears_it_when_opened() {
-    // The unread mark is an 8 pt dot in the Build agent's blue (docs/phone-design.md, section 3).
+    // The unread mark is an 8 pt blue dot, centred inside the row's mark (docs/phone-design.md, Session row).
     let unread = run_client("sidebar-unread-phone-light", "390x844", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"back"}]"#), "3");
     let dot = |r: &Run, key: &str| {
-        let mark = el_with_key(r, key).expect("row mark");
-        mark["rect"][2].as_f64() == Some(8.0) && mark["fill"].as_str() != Some("#00000000")
+        assert!(el_with_key(r, key).is_some(), "{key}: no row mark");
+        let inside = format!("/{key}/");
+        r.elements.iter().any(|e| e["path"].as_str().is_some_and(|p| p.contains(&inside))
+            && e["rect"][2].as_f64() == Some(8.0) && e["fill"].as_str().is_some_and(|f| f != "#00000000"))
     };
     assert!(dot(&unread, "row-status-s2"), "phone unread mark: {:?}", el_with_key(&unread, "row-status-s2"));
     assert!(!dot(&unread, "row-status-s1"), "phone viewed row must stay unmarked");
@@ -7457,10 +7459,8 @@ fn phone_session_list_marks_a_finished_unviewed_session_and_clears_it_when_opene
 
 #[test]
 fn phone_session_list_marks_a_failed_session_until_it_runs_again() {
-    // A failed row shows the warning icon and says so.
+    // A failed row says so in words, without an icon (docs/phone-design.md, Session row).
     let failed = run_client("sidebar-failed-phone-light", "390x844", None, None, "3.2");
-    let mark = el_with_key(&failed, "row-status-s2").expect("s2 row mark");
-    assert_eq!(mark["rect"][2].as_f64(), Some(18.0), "phone failed mark: {mark:?}");
     assert!(failed.texts().contains(&"Failed"), "{:?}", failed.texts());
 
     let running = run_client("sidebar-failed-busy-phone-light", "390x844", None, None, "4.5");

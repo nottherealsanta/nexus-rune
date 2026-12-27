@@ -14,7 +14,7 @@ use crate::phone::{self, Page, Route, Tone};
 use crate::rows::{self, ChildState, Row};
 use crate::theme::{Tokens, agent_color, composer_kit, kit, prose, tokens};
 use crate::ui::MONO;
-use crate::phone_parts::{self as parts, Grid, glyph};
+use crate::phone_parts::{self as parts, glyph};
 use crate::phone_style::{self as style, BUTTON_RADIUS, CARD, GUTTER, INSET, Kind, LEAD, TARGET, scaled};
 
 const BODY: TextStyle = TextStyle::new(15.0, 400.0).lh(21.0);
@@ -99,6 +99,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     crate::timeline_images::dialog(s, k, &mut layer);
     crate::btw::dialog(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, bottom), &mut layer);
+    project_sheet(s, t, dark, bottom, &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     crate::alerts::blocking(s, k, t, &mut layer);
     rune_kit::root(base, layer)
@@ -149,26 +150,19 @@ fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32, shown: Page) -> El {
     let waiting = phone::waiting_count(s);
     let manager_dot = s.phone.page != Page::Manager
         && (s.manager_ui.card.is_some() || !s.phone.manager.card.is_empty() || s.phone.manager.consent.is_some());
-    let mut bar = row().key("tabs").w_full().pb((safe_bottom - 3.0).max(4.0)).fill(t.canvas)
+    let mut bar = row().key("tabs").w_full().px(style::EDGE).pb((safe_bottom - 8.0).max(0.0)).fill(t.canvas)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border);
     for (page, label) in phone::TABS {
         let on = shown == page;
-        let ic_ = match page { Page::Sessions => &ic::SESSIONS, Page::Manager => &ic::MANAGER, _ => &ic::SETTINGS };
-        let c = if on { t.text } else { t.muted };
-        let mut icons = el().size(24.0, 24.0).child(el().absolute(0.0, 0.0).child(glyph(ic_, 24.0, c)));
-        // The selected tab's mark is drawn heavier, by laying it over itself a little to the side.
-        if on { icons = icons.child(el().absolute(0.6, 0.0).child(glyph(ic_, 24.0, c).a11y_hidden())).child(el().absolute(0.0, 0.5).child(glyph(ic_, 24.0, c).a11y_hidden())); }
-        if page == Page::Sessions && waiting > 0 {
-            icons = icons.child(el().key("badge").absolute(19.0, -2.0).child(parts::diamond(t, 8.0)));
-        }
-        if page == Page::Manager && manager_dot {
-            icons = icons.child(el().key("manager-dot").absolute(20.0, -1.0).child(parts::diamond(t, 8.0)));
-        }
+        let badge = match page { Page::Sessions if waiting > 0 => Some("badge"), Page::Manager if manager_dot => Some("manager-dot"), _ => None };
         let name = if page == Page::Sessions && waiting > 0 { format!("{label}, {waiting} waiting on you") } else { label.to_owned() };
-        bar = bar.child(col().key(label.to_owned()).grow(1.0).flex_basis(0.0).min_h(52.0).items_center().justify_center().gap(2.0)
+        let mut tab = row().key(label.to_owned()).grow(1.0).flex_basis(0.0).min_h(50.0).gap(7.0).center_y().justify_center()
             .role("tab").label(name).focus_selected(on).press_fill(style::pressed(t, t.canvas))
-            .child(icons).child(text(label).font(scaled(TextStyle::new(12.0, if on { 700.0 } else { 500.0 }).lh(15.0))).color(c))
-            .on_press(move |s: &mut State, tx: &mut Tx| phone::tab(s, page, tx)));
+            .child(text(label).font(style::list(500.0)).color(if on { t.text } else { t.muted }));
+        if let Some(key) = badge { tab = tab.child(el().key(key).child(parts::diamond(t, 7.0))); }
+        // The selected tab's rule lies on the bar's hairline.
+        if on { tab = tab.child(el().pin(Some(0.0), Some(-1.0), Some(0.0), None).h(2.0).fill(t.accent)); }
+        bar = bar.child(tab.on_press(move |s: &mut State, tx: &mut Tx| phone::tab(s, page, tx)));
     }
     bar
 }
@@ -179,77 +173,72 @@ fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32, shown: Page) -> El {
 fn lost_block(s: &State, t: &Tokens) -> Option<El> {
     let banner = crate::alerts::banners(s).into_iter().find(|b| b.key == "conn" && !b.loading)?;
     let color = banner.level.color(t);
-    let mut actions = row().w_full().pl(style::EDGE).pr(style::RIGHT).pt(12.0).gap(8.0);
+    let mut actions = row().w_full().pl(style::TEXT).pr(style::RIGHT).pt(12.0).gap(8.0);
     for (i, (label, command, key)) in banner.actions.into_iter().enumerate() {
         let kind = if i == 0 { Kind::Filled } else { Kind::Outlined };
         actions = actions.child(style::button(key, label, kind, t, t.canvas).grow(1.0).flex_basis(0.0)
             .on_press(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, command, tx)));
     }
-    let words = col().w_full().pl(style::EDGE).pr(style::RIGHT).gap(6.0)
+    let words = col().w_full().pl(style::TEXT).pr(style::RIGHT).gap(4.0)
         .child(text(banner.text).font(style::heading()).color(t.text).wrap())
         .child(text(banner.sub).font(style::meta(400.0)).color(t.secondary).wrap())
-        .child(parts::lead(glyph(&ic::WARNING, 24.0, color), 0.0, 0.0, style::heading().line_height));
+        .child(parts::lead(glyph(&ic::WARNING, 20.0, color), 0.0, style::heading().line_height));
     Some(col().key("lost").w_full().pt(16.0).pb(14.0).role("status").child(words).child(actions)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border))
 }
 
+/// The projects the list can show, as a sheet: General, all of them, then each.
+fn project_sheet(s: &State, t: &Tokens, dark: bool, inset: f32, layer: &mut Vec<El>) {
+    if !s.phone.project_menu { return; }
+    let mut list = col().w_full();
+    let mut opt = |key: String, label: String, on: bool, all: bool, general: bool, pid: Option<String>| {
+        let rows = std::mem::replace(&mut list, col());
+        list = rows.child(row().key(key).w_full().min_h(48.0).pl(style::EDGE).pr(style::RIGHT).gap(10.0).center_y().role("button").label(label.clone())
+            .child(text(label).font(style::list(if on { 700.0 } else { 400.0 })).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text(if on { "✓" } else { " " }).font(style::list(500.0)).color(t.accent))
+            .press_fill(style::pressed(t, t.raised))
+            .on_press(move |s: &mut State| {
+                s.general = general;
+                if !general { s.phone.all_projects = all; }
+                if let Some(p) = &pid { s.project = Some(p.clone()); }
+                s.phone.project_menu = false;
+            }));
+    };
+    opt("general".into(), "General".into(), s.general, false, true, None);
+    opt("all".into(), "All projects".into(), !s.general && s.phone.all_projects, true, false, None);
+    for p in s.model.ordered_projects() {
+        opt(p.id.clone(), p.name.clone(), !s.general && !s.phone.all_projects && s.project.as_deref() == Some(p.id.as_str()), false, false, Some(p.id.clone()));
+    }
+    let card = col().key("project-menu").w_full().corners([style::SHEET, style::SHEET, 0.0, 0.0]).fill(t.raised).pb(crate::row_menu::sheet_bottom(inset))
+        .child(parts::grabber(t))
+        .child(text("Show sessions from").font(style::small(500.0)).color(t.muted).pl(style::EDGE).pr(style::RIGHT).py(6.0))
+        .child(col().key("project-list").w_full().max_h(48.0 * 8.5).scroll(ScrollSpec::default())
+            .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| crate::phone_sheet::list_scrolled(s, pos.offset[1], tx))
+            .child(list));
+    layer.push(crate::phone_sheet::modal(s, "project-menu-layer", dark, card, |s| s.phone.project_menu = false));
+}
+
 fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
     let m = &s.model;
-    let dark = dark_of(t);
     let lost = lost_block(s, t);
     let offline = lost.is_some();
-    let add = |key: &str| parts::icon_target(&ic::PLUS, "New session", 28.0, t).key(key.to_owned()).disabled(offline)
+    let add = parts::icon_target(&ic::PLUS, "New session", 24.0, t).key("phone-new").disabled(offline)
         .opacity(if offline { 0.4 } else { 1.0 })
         .on_press(|s: &mut State, tx: &mut Tx| phone::push(s, tx, phone::new_session));
     let proj_name = if s.general { "General".to_owned() } else if s.phone.all_projects { "All projects".to_owned() } else {
         s.project.as_ref().and_then(|p| m.projects.get(p)).map_or("Projects".to_owned(), |p| p.name.clone())
     };
-    let searching = s.phone.search_open || !s.phone.query.text.is_empty();
-    let filter = if searching {
-        row().key("search").w_full().min_h(TARGET).pl(style::EDGE).pr(4.0).center_y()
-            .child(row().grow(1.0).shrink().min_w(0.0).min_h(40.0).px(12.0).gap(8.0).center_y().radius(BUTTON_RADIUS).fill(t.panel)
-                .child(TextInput::new(&s.phone.query).plain().placeholder("Search").label("Search sessions").text_style(style::meta(400.0))
-                    .on_edit(|s: &mut State| &mut s.phone.query).build(k).key("search-input").grow(1.0).shrink().min_w(0.0)))
-            .child(parts::icon_target(&ic::X, "Close search", 20.0, t).key("search-close")
-                .on_press(|s: &mut State| { s.phone.search_open = false; s.phone.query.clear(); }))
-    } else {
-        row().key("filter").w_full().h(40.0).pl(style::EDGE).pr(style::RIGHT).center_y()
-            .child(row().key("project").min_h(TARGET).gap(4.0).center_y().shrink().min_w(0.0).role("button").press_scale(0.98)
-                .label(format!("Project: {proj_name}. Switch project"))
-                .child(text(proj_name).font(style::meta(400.0)).color(t.secondary).truncate().shrink().min_w(0.0))
-                .child(glyph(&ic::CHEVRON_DOWN, 16.0, t.secondary))
-                .on_press(|s: &mut State| s.phone.project_menu = !s.phone.project_menu))
-    };
-    let search = parts::icon_target(&ic::SEARCH, "Search sessions", 22.0, t).key("search-open")
+    // The title is the project switcher: what the list shows is its name.
+    let title = row().key("project").min_h(TARGET).gap(4.0).center_y().role("button").press_scale(0.98)
+        .label(format!("Project: {proj_name}. Switch project"))
+        .child(text(proj_name).font(style::display()).color(t.text).truncate().shrink().min_w(0.0))
+        .child(glyph(&ic::CHEVRON_DOWN, 16.0, t.secondary))
+        .on_press(|s: &mut State| { s.phone.sheet.reset(); s.phone.project_menu = true; });
+    let search = parts::icon_target(&ic::SEARCH, "Search sessions", 20.0, t).key("search-open")
         .on_press(|s: &mut State, tx: &mut Tx| { s.phone.search_open = true; tx.focus_when_shown("search-input", false); });
-    let head = parts::large_title("Sessions", t, crate::app::saved_list_note(s, t), vec![search, add("phone-new")])
-        .live_opacity(&s.phone.titles[0].large);
-    let mut list = col().w_full().pb(16.0).child(head).child(filter);
-    if s.phone.project_menu {
-        let mut menu = style::card(t, dark).key("project-menu").py(4.0);
-        let mut listed = 0;
-        let mut opt = |key: String, label: String, on: bool, all: bool, general: bool, pid: Option<String>| {
-            let mut card = std::mem::replace(&mut menu, col());
-            if listed > 0 { card = card.child(row().key(format!("divider-{key}")).w_full().pl(16.0).child(el().grow(1.0).h(1.0).fill(t.border))); }
-            listed += 1;
-            menu = card.child(row().key(key).w_full().min_h(56.0).px(16.0).gap(10.0).center_y().role("button").label(label.clone())
-                .child(text(label).font(style::list(400.0)).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
-                .child(text(if on { "✓" } else { " " }).font(style::list(500.0)).color(t.accent).w(18.0))
-                .press_fill(style::pressed(t, style::raised(t, dark)))
-                .on_press(move |s: &mut State| {
-                    s.general = general;
-                    if !general { s.phone.all_projects = all; }
-                    if let Some(p) = &pid { s.project = Some(p.clone()); }
-                    s.phone.project_menu = false;
-                }));
-        };
-        opt("general".into(), "General".into(), s.general, false, true, None);
-        opt("all".into(), "All projects".into(), !s.general && s.phone.all_projects, true, false, None);
-        for p in m.ordered_projects() {
-            opt(p.id.clone(), p.name.clone(), !s.general && !s.phone.all_projects && s.project.as_deref() == Some(p.id.as_str()), false, false, Some(p.id.clone()));
-        }
-        list = list.child(col().w_full().px(8.0).pb(8.0).child(menu));
-    }
+    let head = parts::root_bar(title, t, top, crate::app::saved_list_note(s, t), vec![search, add])
+        .on_press(|s: &mut State, tx: &mut Tx| phone::scroll_to_top(s, tx));
+    let mut list = col().w_full().pb(16.0);
     if let Some(lost) = lost { list = list.child(lost); }
     let ids = phone::listed(s, &s.phone.query.text);
     let groups = phone::sections(ids, |id| m.needs_you(id), |id| m.busy(id));
@@ -257,15 +246,13 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
         let (title, body) = if s.general { ("No Manager sessions yet", "") } else if m.projects.is_empty() { ("No projects yet", "Add a project on a computer, then it shows here.") }
             else if !s.phone.query.text.trim().is_empty() { ("No matching sessions", "Try another search.") }
             else { ("No sessions yet", "Start one with the + button.") };
-        list = list.child(col().key("empty").w_full().mt(200.0).pl(style::EDGE).pr(style::RIGHT).gap(4.0)
+        list = list.child(col().key("empty").w_full().pt(24.0).pl(style::EDGE).pr(style::RIGHT).gap(2.0)
             .child(text(title).font(style::heading()).color(t.text).wrap())
-            .child(text(body).font(style::meta(400.0)).color(t.muted).wrap())
-            .child(parts::lead(glyph(&ic::SESSIONS, 30.0, t.muted), 0.0, 0.0, style::heading().line_height)));
+            .child(text(body).font(style::meta(400.0)).color(t.muted).wrap()));
     }
-    let mut after_card = false;
     for g in &groups {
         let needs = g.id == "needs";
-        // A request is a card that names itself; offline it is an ordinary row under "Waiting".
+        // A request is a block that names itself; offline it is an ordinary row under "Waiting".
         let (waiting, mut rest): (Vec<&String>, Vec<&String>) = g.items.iter().partition(|id| needs && m.attention(id));
         let mut sections = Vec::new();
         if needs {
@@ -274,7 +261,6 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
             rest.sort_by(|a, b| m.is_failed(b).cmp(&m.is_failed(a)).then_with(|| since(b).total_cmp(&since(a))));
             if offline { sections.push(("needs", "Waiting", waiting)); } else {
                 for id in &waiting { list = list.child(waiting_card(s, id, t, w)); }
-                after_card |= !waiting.is_empty();
             }
             sections.push(("results", "New results", rest));
         } else {
@@ -282,17 +268,23 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
         }
         for (key, title, ids) in sections {
             if ids.is_empty() { continue; }
-            list = list.child(parts::section_head(format!("h-{key}"), title, ids.len(), if after_card { 40.0 } else { 20.0 }, t));
-            after_card = true;
+            list = list.child(parts::section_head(format!("h-{key}"), title, ids.len(), 18.0, t));
             let mut rows = col().key(format!("c-{key}")).w_full();
             for id in ids { rows = rows.child(session_row(s, id, t, offline)); }
             list = list.child(rows);
         }
     }
     let mut body = col().w_full().grow(1.0).min_h(0.0);
+    if s.phone.search_open || !s.phone.query.text.is_empty() {
+        body = body.child(row().key("search").w_full().min_h(48.0).pl(style::EDGE).pr(8.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(TextInput::new(&s.phone.query).plain().placeholder("Search").label("Search sessions").text_style(style::body(400.0))
+                .on_edit(|s: &mut State| &mut s.phone.query).build(k).key("search-input").grow(1.0).shrink().min_w(0.0))
+            .child(parts::icon_target(&ic::X, "Close search", 20.0, t).key("search-close")
+                .on_press(|s: &mut State| { s.phone.search_open = false; s.phone.query.clear(); })));
+    }
     if s.frame_clock < s.phone.refreshing_until {
         body = body.child(row().key("refreshing").w_full().h(24.0).items_center().justify_center()
-            .child(text("Refreshing…").font(style::meta(400.0)).color(t.muted)));
+            .child(text("Refreshing…").font(style::small(400.0)).color(t.muted)));
     }
     body = body.child(col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
         .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| phone::root_scrolled(s, Page::Sessions, pos.offset[1], tx))
@@ -304,17 +296,10 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
                 phone::refresh_sessions(s, tx.clock());
             }
         }));
-    let mut page = col().w_full().h_full().child(el().w_full().h(top)).child(body)
+    col().w_full().h_full().child(head).child(body)
         .children(crate::status::phone_disk_line(s, t))
         // An approval answered from this list fails here, above the tab bar.
-        .children(failure_line(s, t));
-    // The compact bar takes over from the large title once the list has scrolled under it.
-    if s.phone.under.sessions {
-        page = page.child(el().key("compact-title").pin(Some(0.0), Some(0.0), Some(0.0), None).live_opacity(&s.phone.titles[0].compact)
-            .on_press(|s: &mut State, tx: &mut Tx| phone::scroll_to_top(s, tx))
-            .child(parts::compact_bar(t, top, None, Some("Sessions".into()), None, vec![add("phone-new-compact")], true).w_full()));
-    }
-    page
+        .children(failure_line(s, t))
 }
 
 /// The request that is waiting, whole: what wants to run, where, and the two ways on.
@@ -327,51 +312,49 @@ fn waiting_card(s: &State, id: &str, t: &Tokens, w: f32) -> El {
     let branch = s.branch_of(&ses.project_id, &ses.directory).map(|b| format!("⌥ {b}"));
     let detail = [project, branch].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     let word = match ask { Some(a) => format!("Wants to run {}", a.tool), None => "Needs your input".to_owned() };
-    let mut what = row().w_full().gap(5.0).center_y()
+    // What it wants is never cut for the place it wants it in: a long place takes its own line.
+    let mut what = row().w_full().gap(6.0).flex_wrap().key("what")
         .child(text(word).font(style::meta(500.0)).color(t.warning).truncate().shrink().min_w(0.0));
     if !detail.is_empty() {
-        what = what.child(text(format!("· {detail}")).font(style::meta(400.0)).color(t.secondary).truncate().shrink().min_w(0.0));
+        what = what.child(text(detail).font(style::meta(400.0)).color(t.muted).truncate().shrink().min_w(0.0));
     }
-    // The card starts 8 in, so its own text edge is 40.
-    let edge = style::EDGE - 8.0;
     let oid = id.to_owned();
-    let header = col().key("open").w_full().min_h(TARGET).gap(4.0).role("button").label(format!("{title}, needs your input"))
+    let header = col().key("open").w_full().min_h(TARGET).role("button").label(format!("{title}, needs your input"))
         .child(row().w_full().gap(12.0).items_center()
             .child(text("Needs you").font(style::meta(700.0)).color(t.warning).grow(1.0))
             .child(text(fmt::rel_time(ses.updated, s.now)).font(style::time()).color(t.muted).key("time")))
-        .child(text(title.clone()).font(style::heading()).color(t.text).wrap().max_lines(3))
+        .child(text(title.clone()).font(style::body(500.0)).color(t.text).wrap().max_lines(3))
         .child(what)
-        .child(el().absolute(LEAD - 8.0 - edge - 5.5, 4.5).child(parts::diamond(t, 11.0)))
         .on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| phone::open(s, oid.clone())))
         .on_secondary_press({ let mid = id.to_owned(); move |s: &mut State, _, _: &mut Tx| crate::row_menu::open_session(s, mid.clone(), (0.0, 0.0)) });
-    let mut card = col().w_full().radius(20.0).fill(t.panel).pt(12.0).pb(16.0).pr(12.0).pl(edge).child(header);
+    // The rule and the space beside it.
+    let indent = style::RULE + 11.0;
+    let mut card = col().w_full().pl(indent).child(header).child(parts::request_rule(t));
     if let Some(a) = ask {
         let open_id = id.to_owned();
         let a2 = a.clone();
-        let mut asked = col().key("ask").w_full().pt(8.0).pb(12.0).gap(8.0);
+        let mut asked = col().key("ask").w_full().pt(6.0).pb(12.0).gap(6.0);
         if let Some(reason) = phone::approval_reason(a).filter(|r| r != &title) {
             asked = asked.child(text(reason).font(style::meta(400.0)).color(t.text).wrap_anywhere().max_lines(3).key("reason"));
         }
         let literal = phone::approval_literal(a);
         if !literal.is_empty() {
             let mono = style::mono();
-            // The card's margin and padding and the well's own.
-            let cols = ((w - 16.0 - 40.0) / (mono.size * 0.62)).max(8.0) as usize;
+            let cols = ((w - style::EDGE - style::RIGHT - indent) / (mono.size * 0.62)).max(8.0) as usize;
             let (shown, hidden) = phone::clip_lines(&literal, cols, 3);
-            let mut well = col().key("command").ml(-12.0).px(12.0).py(8.0).gap(4.0).radius(10.0).fill(t.canvas)
-                .child(text(shown).font(mono).color(t.text).wrap_anywhere().w_full());
-            if hidden > 0 { well = well.child(text(more_lines(hidden)).font(style::meta(400.0)).color(t.secondary).key("clipped")); }
+            let mut well = col().key("command").w_full().gap(4.0).child(text(shown).font(mono).color(t.text).wrap_anywhere().w_full());
+            if hidden > 0 { well = well.child(text(more_lines(hidden)).font(style::small(400.0)).color(t.secondary).key("clipped")); }
             asked = asked.child(well);
         }
         card = card.child(asked)
             .child(row().w_full().gap(8.0)
-                .child(style::button("open-btn", "Open", Kind::Filled, t, t.panel).label(format!("Open {title}")).grow(1.0).flex_basis(0.0)
+                .child(style::button("open-btn", "Open", Kind::Filled, t, t.canvas).label(format!("Open {title}")).grow(1.0).flex_basis(0.0)
                     .on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| phone::open(s, open_id.clone()))))
-                .child(style::button("allow-btn", "Allow once", Kind::Outlined, t, t.panel)
+                .child(style::button("allow-btn", "Allow once", Kind::Outlined, t, t.canvas)
                     .label(format!("Allow once: {}", phone::compact_approval(a))).grow(1.0).flex_basis(0.0)
                     .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", None))));
     }
-    col().key(id.to_owned()).w_full().px(8.0).pt(8.0).child(card)
+    col().key(id.to_owned()).w_full().pl(style::EDGE).pr(style::RIGHT).pt(16.0).child(card)
 }
 
 fn session_row(s: &State, id: &str, t: &Tokens, offline: bool) -> El {
@@ -387,51 +370,43 @@ fn session_row(s: &State, id: &str, t: &Tokens, offline: bool) -> El {
     let branch = s.branch_of(&ses.project_id, &ses.directory).map(|b| format!("⌥ {b}"));
     let count = kids.len().saturating_sub(1);
     let agents = (count > 0).then(|| format!("{count} agent{}", if count == 1 { "" } else { "s" }));
-    let detail = [project, branch, agents].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     let state = if waiting { "needs your input" } else if failed { "failed" }
         else if busy { "running" } else if m.is_unread(id) { "finished" } else { "idle" };
+    // A quiet session is one line, its project at the end; one with something to say has a line under its title.
+    let full = waiting || busy || failed || branch.is_some() || agents.is_some();
     let line = style::list(500.0).line_height;
-    // The matrix's first dots sit on the title's cap top, at any text size.
-    let cap = 9.0 + 5.4 * (crate::phone_device::text_scale() - 1.0);
-    let mark = el().key(format!("row-status-{id}"));
+    let mark = el().key(format!("row-status-{id}")).h(line).center();
     let mark = if waiting {
-        mark.absolute(LEAD - 5.5, 8.0 + (line - 11.0) / 2.0).child(parts::diamond(t, 11.0))
+        mark.w(14.0).child(parts::diamond(t, 9.0))
     } else if busy {
-        let still = offline || reduced(s);
-        let mut mark = mark.absolute(LEAD - 16.0, cap)
-            .child(parts::matrix(Grid::Row, agent_color(t, &ses.agent), id, light, !still));
-        let child = kids.iter().skip(1).find(|c| m.busy(c)).and_then(|c| m.sessions.get(c));
-        if let Some(child) = child {
-            mark = mark.child(el().absolute(9.0, 29.5).child(parts::matrix(Grid::Below, agent_color(t, &child.agent), id, light, !still)));
-        }
-        mark
-    } else if failed {
-        mark.absolute(LEAD - 9.0, 8.0 + (line - 18.0) / 2.0).child(glyph(&ic::WARNING, 18.0, t.error))
-    } else if m.is_unread(id) {
-        mark.absolute(LEAD - 4.0, 8.0 + (line - 8.0) / 2.0).size(8.0, 8.0).radius(4.0).fill(t.agents[1])
-    } else {
-        mark.absolute(0.0, 0.0)
-    };
-    let mut words = col().grow(1.0).shrink().min_w(0.0).gap(2.0)
-        .child(row().w_full().gap(12.0).items_start()
-            .child(text(title.clone()).font(style::list(if busy { 500.0 } else { 400.0 })).color(if offline { t.secondary } else { t.text })
-                .wrap().max_lines(2).grow(1.0).shrink().min_w(0.0))
-            .child(text(fmt::rel_time(ses.updated, s.now)).font(style::time()).color(t.muted).key("time")));
-    if failed || !detail.is_empty() {
-        let mut meta = row().w_full().gap(5.0).center_y();
+        mark.w(14.0).child(parts::matrix(agent_color(t, &ses.agent), id, light, !(offline || reduced(s))))
+    } else if !failed && m.is_unread(id) {
+        mark.w(14.0).child(el().size(8.0, 8.0).radius(4.0).fill(t.agents[1]))
+    } else { mark };
+    let ink = if offline { t.secondary } else { t.text };
+    let weight = if m.is_unread(id) && !busy { 700.0 } else if full { 500.0 } else { 400.0 };
+    let name = text(title.clone()).font(style::list(weight)).color(ink).grow(1.0).shrink().min_w(0.0);
+    let mut words = col().grow(1.0).shrink().min_w(0.0);
+    if full {
+        words = words.child(name.wrap().max_lines(2).w_full());
+        let detail = [project.clone(), branch, agents].into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let mut meta = row().w_full().gap(6.0).center_y();
         if failed { meta = meta.child(text("Failed").font(style::meta(500.0)).color(t.error)); }
-        if failed && !detail.is_empty() { meta = meta.child(text("·").font(style::meta(400.0)).color(t.muted)); }
         if !detail.is_empty() { meta = meta.child(text(detail).font(style::meta(400.0)).color(t.muted).truncate().shrink().min_w(0.0)); }
         words = words.child(meta);
+    } else {
+        let mut one = row().w_full().gap(12.0).child(name.truncate());
+        if let Some(project) = project { one = one.child(text(project).font(style::meta(400.0)).color(t.muted).truncate().max_w(96.0)); }
+        words = words.child(one);
     }
     let oid = id.to_owned();
-    let hair = el().pin(Some(style::EDGE), None, Some(style::RIGHT), Some(0.0)).h(1.0).fill(t.border);
-    col().key(id.to_owned()).w_full().child(row().key("open").w_full().min_h(64.0).pl(style::EDGE).pr(style::RIGHT).py(8.0).items_start()
+    let clock = if busy && !waiting { agent_color(t, &ses.agent) } else { t.muted };
+    col().key(id.to_owned()).w_full().child(row().key("open").w_full().min_h(TARGET).pl(style::EDGE).pr(style::RIGHT).py(11.0).items_start()
         .role("button").label(format!("{title}, {state}"))
         .press_fill(t.hover)
+        .child(row().w(style::TIMES).h(line).center_y().child(text(fmt::rel_time(ses.updated, s.now)).font(style::time()).color(clock).key("time")))
         .child(words)
-        .child(mark)
-        .child(hair)
+        .child(mark.ml(if waiting || busy || (!failed && m.is_unread(id)) { 12.0 } else { 0.0 }))
         .on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| phone::open(s, oid.clone())))
         .on_secondary_press({ let mid = id.to_owned(); move |s: &mut State, _, _: &mut Tx| crate::row_menu::open_session(s, mid.clone(), (0.0, 0.0)) }))
 }
@@ -477,21 +452,21 @@ fn settings_page(s: &State, t: &Tokens, top: f32, section: Option<&str>) -> El {
         Some(_) => ("✕", "Offline", t.error),
     };
     let state_line = row().w_full().gap(6.0).center_y().flex_wrap()
+        .child(text(mark).font(style::small(400.0)).color(tone))
         .child(text(word).font(style::meta(400.0)).color(tone).key("core-state"))
-        .child(text(format!("· {transport}")).font(style::meta(400.0)).color(t.muted));
-    let connection = row().key("core-connect").w_full().min_h(64.0).pl(style::EDGE).pr(style::RIGHT).py(8.0).gap(10.0).center_y().role("button")
+        .child(text(transport).font(style::meta(400.0)).color(t.muted));
+    let connection = row().key("core-connect").w_full().min_h(64.0).pl(style::EDGE).pr(style::RIGHT).py(12.0).gap(10.0).center_y().role("button")
         .label(format!("Change Core address. {core_name}, {word}")).press_fill(press)
         .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
             .child(text(core_name).font(style::list(500.0)).color(t.text).truncate())
-            .child(state_line)
-            .child(el().absolute(LEAD - style::EDGE - 6.0, style::list(500.0).line_height + 2.0).size(12.0, style::meta(400.0).line_height).center()
-                .child(text(mark).font(style::small(400.0)).color(tone))))
-        .child(text("Change").font(style::meta(700.0)).color(t.accent))
+            .child(state_line))
+        .child(text("Change").font(style::list(500.0)).color(t.accent))
         .on_press(|s: &mut State| crate::phone_connect::open(s, true));
+    let head = parts::root_bar(parts::root_title("Settings", t), t, top, None, Vec::new())
+        .on_press(|s: &mut State, tx: &mut Tx| phone::scroll_to_top(s, tx));
     let mut list = col().key("list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
         .on_scroll_offset_state(watch)
         .pb(16.0)
-        .child(parts::large_title("Settings", t, None, Vec::new()).live_opacity(&s.phone.titles[1].large))
         .child(connection);
     // Grouped by what they are about; a section the manifest adds later joins the last group.
     let ids = phone::mobile_sections();
@@ -502,31 +477,25 @@ fn settings_page(s: &State, t: &Tokens, top: f32, section: Option<&str>) -> El {
         members.sort_by_key(|id| group.iter().position(|x| x == id).unwrap_or(group.len()));
         if members.is_empty() { continue; }
         let mut rows = col().key(format!("group-{n}")).w_full()
-            .child(col().w_full().pt(6.0).pb(6.0).child(parts::hairline(t.border)));
+            .child(col().w_full().pb(if n == 0 { 0.0 } else { 14.0 }).pt(if n == 0 { 0.0 } else { 14.0 }).child(parts::hairline(t.border)));
         if n == 0 { rows = rows.child(crate::phone_usage::settings_row(s, t, press)); }
         for (i, id) in members.into_iter().enumerate() {
             let sid = id.clone();
             let label = crate::settings::section_label(id);
             if i > 0 || n == 0 { rows = rows.child(col().key(format!("divider-{id}")).w_full().child(parts::hairline(t.border))); }
-            let mut r = row().key(id.clone()).w_full().min_h(56.0).pl(style::EDGE).pr(style::RIGHT).gap(8.0).center_y().role("button").label(label.clone()).press_fill(press)
+            let mut r = row().key(id.clone()).w_full().min_h(48.0).pl(style::EDGE).pr(style::RIGHT).gap(8.0).center_y().role("button").label(label.clone()).press_fill(press)
                 .child(text(label).font(style::list(400.0)).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));
             if let Some(value) = crate::settings::phone_value(s, id) {
                 r = r.child(text(value).font(style::meta(400.0)).color(t.muted).key(format!("value-{id}")));
             }
-            rows = rows.child(r.child(glyph(&ic::CHEVRON_RIGHT, 18.0, t.muted)).on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| {
+            rows = rows.child(r.child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted)).on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| {
                 s.phone.settings_page = Some(sid.clone());
                 s.phone.under.settings = false;
             })));
         }
         list = list.child(rows);
     }
-    let mut page = col().w_full().h_full().child(el().w_full().h(top)).child(list);
-    if under {
-        page = page.child(el().key("compact-title").pin(Some(0.0), Some(0.0), Some(0.0), None).live_opacity(&s.phone.titles[1].compact)
-            .on_press(|s: &mut State, tx: &mut Tx| phone::scroll_to_top(s, tx))
-            .child(parts::compact_bar(t, top, None, Some("Settings".into()), None, Vec::new(), true).w_full()));
-    }
-    page
+    col().w_full().h_full().child(head).child(list)
 }
 
 // --------------------------------------------------------------------------------------------- Manager
@@ -550,9 +519,9 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, (w, h): (f32, f32))
     let m = &s.phone.manager;
     let blocker = phone::manager_blocker(s.manager.as_ref());
     let enabled = blocker.is_none();
-    let end = m.call.as_ref().map(|_| el().key("end").min_h(TARGET).min_w(72.0).px(18.0).radius(22.0).center().border(1.5, t.border_strong)
+    let end = m.call.as_ref().map(|_| el().key("end").min_h(TARGET).min_w(TARGET).px(12.0).center().radius(BUTTON_RADIUS)
         .role("button").label("End the Manager call").press_fill(style::pressed(t, t.canvas))
-        .child(text("End").font(style::meta(700.0)).color(t.text))
+        .child(text("End").font(style::list(500.0)).color(t.accent))
         .on_press(|s: &mut State| phone::manager_stop(s)));
     let (mode, user_level, mgr_level, working) = phone_manager_mode(s, enabled);
     let state_line = if blocker.is_some() {
@@ -579,12 +548,7 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, (w, h): (f32, f32))
         else if working { style::working(t) }
         else if m.live { t.agents[1] }
         else { t.muted };
-    let under = enabled && !m.lines.is_empty() && s.phone.under.manager;
-    // A fixed-height row, so End overhangs it rather than move the title.
-    let mut title = row().key("large-title").w_full().h(64.0_f32.max(style::display().line_height + 4.0)).pt(4.0).gap(12.0).center_y()
-        .child(row().grow(1.0).shrink().min_w(0.0).child(text("Manager").font(style::display()).color(t.text).truncate()));
-
-    // The wave across the screen: where it sits (on an 844 pt screen) and its shape follow the state.
+    // The wave under the bar: its shape and colour follow the state.
     use crate::manager_ui::HeaderMode as Mode;
     let shape = match mode {
         Mode::WakeOff | Mode::WakeOn | Mode::Ending => Wave::Idle,
@@ -594,26 +558,17 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, (w, h): (f32, f32))
     };
     let level = user_level.max(mgr_level);
     let time = if crate::manager_ui::reduced_motion(s) { 0.0 } else { s.manager_ui.wave_t as f32 };
-    let hero = |shape: Wave, from: f32, to: f32| {
-        let k = h / 844.0;
-        row().key("manager-hero").pin(Some(0.0), Some(from * k), Some(0.0), None).justify_center()
-            .child(wave(t, shape, level, time, w, (to - from) * k))
-    };
-    // With no transcript the wave and what there is to say sit together; after the first message the wave
-    // moves into the header, and only while it has something to show.
     let quiet = enabled && m.lines.is_empty() && m.consent.is_none() && m.card.is_empty() && m.error.is_none();
-    let compact = enabled && !m.lines.is_empty();
-    if let Some(x) = end { title = title.child(x); }
     let idle_intro = blocker.is_none() && m.lines.is_empty() && m.consent.is_none() && !m.live && !m.voice_connecting && !m.audio_requested && m.call.is_none();
-    // With a transcript the wave is a strip above it, and only while there is something to show.
-    let strip = compact && (m.live || m.voice_connecting || m.call.is_some() || working);
+    // With a transcript the wave stays only while it has something to show.
+    let shown = enabled && (m.lines.is_empty() || m.live || m.voice_connecting || m.call.is_some() || working);
 
-    let mut log = col().w_full().pl(style::EDGE).pr(style::RIGHT).pt(12.0).pb(16.0).gap(4.0);
+    let mut log = col().w_full().pl(style::EDGE).pr(style::RIGHT).pt(14.0).pb(16.0).gap(4.0);
     if let Some(_why) = blocker {
-        log = col().key("blocked").w_full().grow(1.0).justify_end().pl(style::EDGE).pr(style::RIGHT).pb(24.0).gap(12.0)
-            .child(col().w_full().gap(6.0)
+        log = col().key("blocked").w_full().grow(1.0).pl(style::EDGE).pr(style::RIGHT).pt(18.0).gap(14.0)
+            .child(col().w_full().gap(2.0)
                 .child(text("Manager is off").font(style::heading()).color(t.text).wrap())
-                .child(text("Turn it on in Settings to talk to it here.").font(style::body(400.0)).color(t.muted).wrap()))
+                .child(text("Turn it on in Settings to talk to it here.").font(style::list(400.0)).color(t.muted).wrap()))
             .child(style::button("open-manager-settings", "Manager settings", Kind::Filled, t, t.canvas).w_full()
                 .label("Open Manager settings")
                 .on_press(|s: &mut State| {
@@ -622,20 +577,19 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, (w, h): (f32, f32))
                 }));
     } else if quiet || idle_intro {
         // The intro is only the resting state: once a call or the voice is open, the live caption/state takes over.
-        log = col().key(if idle_intro { "hint" } else { "wave-only" }).w_full().grow(1.0).justify_end().pl(style::EDGE).pr(style::RIGHT).pb(24.0).gap(6.0);
+        log = col().key(if idle_intro { "hint" } else { "wave-only" }).w_full().grow(1.0).pl(style::EDGE).pr(style::RIGHT).pt(18.0).gap(2.0);
         if idle_intro {
             log = log.child(text("Talk to the Manager").font(style::heading()).color(t.text).wrap())
-                .child(text("Ask what is going on. Nothing starts until you send.").font(style::body(400.0)).color(t.muted).wrap());
+                .child(text("Ask what is going on. Nothing starts until you send.").font(style::list(400.0)).color(t.muted).wrap());
         }
     } else {
-        // The same user block and answer text as a conversation.
+        // The same speakers and text as a conversation.
         for (i, (user, line)) in m.lines.iter().enumerate() {
-            log = log.child(if *user {
-                let said = text(line.clone()).font(style::body(500.0)).color(t.text).wrap().selectable(true);
-                col().key(format!("l{i}")).w_full().pt(if i == 0 { 0.0 } else { 16.0 }).pb(16.0).child(parts::voice_rule(said, t.text))
-            } else {
-                col().key(format!("l{i}")).w_full().pb(4.0).child(text(line.clone()).font(style::body(400.0)).color(t.text).wrap().selectable(true))
-            });
+            let who = if *user { parts::speaker("You".into(), t.secondary) } else { parts::speaker("Manager".into(), style::speaking(t)) };
+            let mut block = col().key(format!("l{i}")).w_full().gap(5.0).pt(if i == 0 { 0.0 } else { 14.0 });
+            // Lines in a row from one side are one turn.
+            if i == 0 || m.lines[i - 1].0 != *user { block = block.child(who); }
+            log = log.child(block.child(text(line.clone()).font(style::body(if *user { 500.0 } else { 400.0 })).color(t.text).wrap().selectable(true)));
         }
         if !m.card.is_empty() {
             let mut c = style::card(t, dark).key("card").padding(14.0).gap(4.0);
@@ -655,7 +609,7 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, (w, h): (f32, f32))
     }
     if let Some(e) = &m.error { log = log.child(callout(t, t.error, e.clone()).key("error")); }
     let can = enabled && !m.input.text.trim().is_empty() && !m.busy;
-    let circle = |fill: rune::Color, mark: El| el().size(TARGET, TARGET).radius(22.0).center().fill(fill).child(mark);
+    let circle = |fill: rune::Color, mark: El| el().size(TARGET, TARGET).radius(BUTTON_RADIUS).center().fill(fill).child(mark);
     let send = if working && m.input.text.trim().is_empty() {
         circle(t.text, el().size(13.0, 13.0).radius(3.0).fill(t.canvas)).key("stop").role("button").label("Stop the Manager's turn").press_scale(0.98)
             .on_press(|s: &mut State| phone::manager_cancel(s))
@@ -666,76 +620,54 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, (w, h): (f32, f32))
     };
     let voice_connected = phone::manager_voice_connected(s) || m.voice_connecting;
     let round = |key: &'static str, label: &'static str, glyph_icon: &'static Icon, on: bool, cmd: fn(&mut State)| {
-        el().key(key).size(TARGET, TARGET).radius(22.0).center().role("button").label(label).opacity(if on { 1.0 } else { 0.4 }).disabled(!on).press_scale(0.98)
+        el().key(key).size(TARGET, TARGET).radius(BUTTON_RADIUS).center().role("button").label(label).opacity(if on { 1.0 } else { 0.4 }).disabled(!on).press_scale(0.98)
             .child(glyph(glyph_icon, 20.0, t.secondary))
             .on_press(move |s: &mut State| cmd(s))
     };
     let mic = &ic::MIC;
     let connect_glyph = if voice_connected { &ic::X } else { &ic::MANAGER };
-    // The conversation composer's surface: the text on top, the actions under it at the right.
-    let mut composer = col().key("manager-composer").w_full().pt(8.0).pb(8.0).corners([style::SHEET, style::SHEET, 0.0, 0.0]).fill(t.panel);
-    if !dark { composer = composer.border_sides([1.0, 0.0, 0.0, 0.0], t.border); }
     let mut field = composer_kit(dark).clone();
-    field.metrics.text_area = Some(rune_kit::TextAreaMetrics { style: scaled(TextStyle::new(17.0, 400.0).lh(24.0)), padding: 0.0 });
-    let composer = composer
-        .child(col().w_full().pl(style::EDGE).pr(style::RIGHT).min_h(TARGET).justify_center().py(10.0)
+    field.metrics.text_area = Some(rune_kit::TextAreaMetrics { style: style::body(400.0), padding: 0.0 });
+    // One line: the text, then its actions.
+    let composer = row().key("manager-composer").w_full().py(8.0).pl(style::EDGE).pr(style::RIGHT).gap(4.0).items_end().border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+        .child(col().grow(1.0).shrink().min_w(0.0).min_h(TARGET).justify_center().py(10.0)
             .child(TextArea::new(&m.input).plain().placeholder(if enabled { "Message the Manager" } else { "Manager is off" }).read_only(!enabled).auto_grow(1, 5).label("Message the Manager")
                 .on_edit(|s: &mut State| &mut s.phone.manager.input).build(&field).key("manager-field").w_full()))
-        .child(row().w_full().min_h(48.0).pr(style::RIGHT).gap(4.0).justify_end().center_y()
-            .child(round("manager-voice-mute", if m.muted { "Unmute" } else { "Mute" }, mic, enabled && m.live, phone::manager_voice_mute))
-            .child(round("manager-voice-connect", if voice_connected { "Disconnect" } else { "Connect" }, connect_glyph, enabled, phone::manager_voice_toggle))
-            .child(send));
+        .child(round("manager-voice-mute", if m.muted { "Unmute" } else { "Mute" }, mic, enabled && m.live, phone::manager_voice_mute))
+        .child(round("manager-voice-connect", if voice_connected { "Disconnect" } else { "Connect" }, connect_glyph, enabled, phone::manager_voice_toggle))
+        .child(send);
     let input = col().key("input-row").w_full().child(composer);
     let scroll_body = if blocker.is_some() || quiet {
         col().key("manager-log").w_full().grow(1.0).min_h(0.0).child(log)
     } else {
         col().key("manager-log").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true })
-            .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| {
-                let under = pos.offset[1] > 1.0;
-                if s.phone.under.manager != under { s.phone.under.manager = under } else { tx.live_only() }
-            })
             .child(log)
     };
-    // The bar the other roots leave empty, so all three large titles sit on one line.
-    let head = col().key("title").w_full().pt(top).pb(8.0).gap(2.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], if under { t.border } else { rune::Color::TRANSPARENT })
-        .child(col().w_full().pl(style::EDGE).pr(style::RIGHT).child(title))
-        .child(row().key("manager-state").w_full().pl(style::EDGE).pr(style::RIGHT).center_y()
-            .child(text(state_line).font(style::meta(400.0)).color(t.secondary).key("manager-status-line"))
-            .child(el().absolute(LEAD - 4.0, (style::meta(400.0).line_height - 8.0) / 2.0).size(8.0, 8.0).radius(4.0).fill(state_color)));
-    let mut page = col().key("manager").w_full().h_full();
-    // Behind the words, so a long title or hint is never covered.
-    if enabled && !compact {
-        let (from, to) = match shape {
-            Wave::Idle => (300.0, 500.0),
-            Wave::Listening => (150.0, 590.0),
-            Wave::Speaking => (110.0, 630.0),
-            Wave::Working | Wave::Strip => (170.0, 590.0),
-        };
-        page = page.child(hero(shape, from, to));
-    }
-    page = page.child(head);
-    if strip {
-        let k = h / 844.0;
-        page = page.child(row().key("manager-hero").w_full().justify_center().child(wave(t, Wave::Strip, level, time, w, 92.0 * k)));
+    let state = row().key("manager-state").gap(6.0).center_y()
+        .child(el().size(7.0, 7.0).radius(3.5).fill(state_color))
+        .child(text(state_line).font(style::small(400.0)).color(t.secondary).key("manager-status-line"));
+    let mut page = col().key("manager").w_full().h_full()
+        .child(parts::root_bar(parts::root_title("Manager", t), t, top, Some(state), end.into_iter().collect()));
+    if shown {
+        page = page.child(row().key("manager-hero").w_full().py(12.0).justify_center().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(wave(t, shape, level, time, w, (136.0 * h / 844.0).clamp(88.0, 136.0))));
     }
     page.child(scroll_body).child(input)
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Wave { Idle, Listening, Speaking, Working, Strip }
+enum Wave { Idle, Listening, Speaking, Working }
 
-/// The Manager's dot field (docs/phone-design.md, section 3.1): round dots at pitch 10, lit inside the
+/// The Manager's dot field (docs/phone-design.md, section 3.1): round dots at pitch 8, lit inside the
 /// state's envelope; outside it every other row and column stays as a faint grid.
 fn wave(t: &Tokens, shape: Wave, level: f32, time: f32, width: f32, height: f32) -> El {
-    const PITCH: f32 = 10.0;
+    const PITCH: f32 = 8.0;
     let cols = (width / PITCH).floor().max(1.0) as usize;
     let rows = (height / PITCH).floor().max(1.0) as usize;
     let mid = (rows as f32 - 1.0) / 2.0;
-    let half = rows as f32 / 2.0;
     let color = match shape {
         Wave::Idle => t.muted,
-        Wave::Listening | Wave::Strip => t.agents[1],
+        Wave::Listening => t.agents[1],
         Wave::Speaking => style::speaking(t),
         Wave::Working => style::working(t),
     };
@@ -751,13 +683,12 @@ fn wave(t: &Tokens, shape: Wave, level: f32, time: f32, width: f32, height: f32)
             Wave::Listening => gain * arch.powf(0.55) * mid * 0.72 * (0.58 + 0.42 * (5.2 * u - 3.0 * time + 0.4).sin()) * (0.62 + 0.38 * (13.0 * u + 2.1 * time).sin().abs()),
             Wave::Speaking => gain * arch.powf(0.75) * mid * (0.3 + 0.7 * (0.62 * (8.5 * u - 4.2 * time).sin() + 0.38 * (19.0 * u + 2.6 * time).sin()).abs()),
             Wave::Working => arch.powf(0.6) * mid * (0.34 + 0.46 * (0.5 + 0.5 * (15.0 * u - 5.0 * time).sin())),
-            Wave::Strip => arch.powf(0.6) * half * 0.84 * (0.55 + 0.45 * (6.5 * u + 0.4).sin()),
         };
         let edge = (u.min(1.0 - u) * 7.0 + 0.22).min(1.0);
         for r in 0..rows {
             let d = (r as f32 - mid).abs();
-            let (fill, radius) = if d <= amp { (color.alpha(edge * (1.0 - 0.55 * d / (amp + 0.8))), 3.3) }
-                else if c % 2 == 0 && r % 2 == 0 { (t.border.alpha(edge), 2.4) }
+            let (fill, radius) = if d <= amp { (color.alpha(edge * (1.0 - 0.55 * d / (amp + 0.8))), 2.6) }
+                else if c % 2 == 0 && r % 2 == 0 { (t.border.alpha(edge), 1.8) }
                 else { continue };
             field = field.child(el().key(format!("manager-dot-{c}-{r}")).absolute(c as f32 * PITCH + PITCH / 2.0 - radius, r as f32 * PITCH + PITCH / 2.0 - radius)
                 .size(radius * 2.0, radius * 2.0).radius(radius).fill(fill));
@@ -791,7 +722,7 @@ fn conversation_page(s: &State, k: &Kit, t: &Tokens, dark: bool, top: f32, home:
 }
 
 /// Who is doing what under a conversation's title: the project, the state and, while it runs, how long.
-fn title_sub(s: &State, t: &Tokens, view: Option<&View>, bar: bool) -> (El, bool) {
+fn title_sub(s: &State, t: &Tokens, view: Option<&View>) -> El {
     let m = &s.model;
     let ses = view.and_then(|v| m.sessions.get(&v.session_id));
     let id = view.map(|v| v.session_id.as_str());
@@ -804,50 +735,23 @@ fn title_sub(s: &State, t: &Tokens, view: Option<&View>, bar: bool) -> (El, bool
         (None, Some(x)) => m.projects.get(&x.project_id).map(|p| p.name.clone()).unwrap_or_default(),
         (None, None) => s.project.as_ref().and_then(|p| m.projects.get(p)).map(|p| p.name.clone()).unwrap_or_default(),
     };
-    let st = |w: f32| if bar { style::small(w) } else { style::meta(w) };
-    let mut sub = row().w_full().min_h(if bar { 17.0 } else { 20.0 }).gap(5.0).center_y();
-    let working = tone == Tone::Info;
-    // The bar of a running session leaves the project out: the mark and the clock lead.
-    let has_proj = !proj.is_empty() && !(bar && working && parent.is_none());
-    if has_proj { sub = sub.child(text(proj).font(st(400.0)).color(if bar { t.muted } else { t.secondary }).truncate().shrink().min_w(0.0).key("project")); }
+    let mut sub = row().w_full().gap(8.0).center_y();
+    if !proj.is_empty() { sub = sub.child(text(proj).font(style::small(400.0)).color(t.muted).truncate().shrink().min_w(0.0).key("project")); }
     if let Some(ses) = ses {
-        if has_proj { sub = sub.child(text("·").font(st(400.0)).color(t.muted)); }
         let ink = match tone { Tone::Warning => t.warning, Tone::Info => agent_color(t, &ses.agent), Tone::Muted => t.muted };
-        if bar && working {
-            sub = sub.child(el().key("mini").pr(1.0).child(parts::matrix(Grid::Mini, ink, &ses.id, !dark_of(t), !reduced(s))));
-        }
-        sub = sub.child(text(word).font(st(if tone == Tone::Muted { 400.0 } else { 500.0 })).color(ink).key("status"));
-        if working
+        sub = sub.child(text(word).font(style::small(if tone == Tone::Muted { 400.0 } else { 500.0 })).color(ink).key("status"));
+        if tone == Tone::Info
             && let Some(at) = view.and_then(|v| v.messages.iter().rev().find(|x| x.role == "user").map(|x| x.created))
         {
-            sub = sub.child(text("·").font(st(400.0)).color(t.muted))
-                .child(text(fmt::duration((s.now - at).max(0.0))).font(st(400.0).features("'tnum' 1")).color(if bar { t.muted } else { t.secondary }).key("timer"));
+            sub = sub.child(text(fmt::duration((s.now - at).max(0.0))).font(style::small(400.0)).color(ink).key("timer"));
         }
     }
-    (sub, running)
+    sub
 }
 
 fn title_of(s: &State, view: Option<&View>) -> String {
     view.and_then(|v| s.model.sessions.get(&v.session_id))
         .map_or("New session".to_owned(), |x| if x.title.is_empty() { "Untitled".to_owned() } else { x.title.clone() })
-}
-
-/// A running conversation leads with its title in the page, above the messages.
-fn titled_in_page(s: &State, view: Option<&View>) -> bool {
-    // Waiting messages take the room the title would have, so it stays in the bar.
-    view.is_some_and(|v| v.loaded && s.model.busy(&v.session_id) && !s.model.attention(&v.session_id)
-        && s.inputs.by_session.get(&v.session_id).is_none_or(|(items, _)| items.is_empty()))
-}
-
-fn title_block(s: &State, t: &Tokens, view: &View) -> El {
-    let agent = s.model.sessions.get(&view.session_id).map_or("build", |x| x.agent.as_str());
-    let style = style::conv_title();
-    let cap = 4.4 * (crate::phone_device::text_scale() - 1.0);
-    col().key("title-block").w_full().pb(4.0).gap(8.0)
-        .on_layout_tx(|s: &mut State, [_, _, _, h], tx: &mut Tx| { s.phone.title_h = h; tx.live_only(); })
-        .child(text(title_of(s, Some(view))).font(style).color(t.text).wrap().max_lines(2).w_full().key("title"))
-        .child(title_sub(s, t, Some(view), false).0)
-        .child(el().absolute(LEAD - 16.0 - style::EDGE, cap).child(parts::matrix(Grid::Row, agent_color(t, agent), &view.session_id, !dark_of(t), !reduced(s))))
 }
 
 fn conversation_header(s: &State, t: &Tokens, top: f32, view: Option<&View>) -> El {
@@ -862,10 +766,7 @@ fn conversation_header(s: &State, t: &Tokens, top: f32, view: Option<&View>) -> 
         .on_press(|s: &mut State| {
             if let Some(id) = s.model.selected().map(str::to_owned) { crate::row_menu::open_session(s, id, (0.0, 0.0)); }
         });
-    let under = s.phone.under.conversation && ses.is_some();
-    let named = !titled_in_page(s, view) || s.phone.title_gone;
-    let (title, sub) = if named { (Some(title_of(s, view)), Some(title_sub(s, t, view, true).0)) } else { (None, None) };
-    parts::compact_bar(t, top, Some(back), title, sub, vec![files, menu], under).key("header")
+    parts::compact_bar(t, top, Some(back), Some(title_of(s, view)), Some(title_sub(s, t, view)), vec![files, menu], true).key("header")
 }
 
 fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&View>) -> El {
@@ -876,16 +777,13 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
         Some(v) if !v.loaded => (col().w_full().py(80.0).items_center().child(Spinner::new().size(16.0).build(k)), false),
         Some(v) => {
             let none = std::collections::HashSet::new();
-            let titled = titled_in_page(s, view);
-            let title = titled.then_some(Block::Title);
-            // The top inset sits above the title, or is part of the first entry, so loading an older page
+            // The top inset is part of the first entry, so loading an older page
             // above never changes the content padding and the passage on screen stays put.
-            let space = move |before: Option<&Row>, row: &Row| match before.map(Block::of).or(title) {
+            let space = move |before: Option<&Row>, row: &Row| match before.map(Block::of) {
                 None => 12.0,
                 before => Block::of(row).gap_after(before),
             };
             let mut c = col().w_full();
-            if titled { c = c.child(el().w_full().h(12.0).key("title-inset")).child(title_block(s, t, v)); }
             if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
             let waiting = m.waiting(&v.session_id);
             // Locally sent messages Core has not confirmed yet sit after the last confirmed row.
@@ -893,16 +791,21 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
             let phones = |rows: Vec<Row>| -> Vec<crate::timeline_window::Entry> {
                 let mut entries: Vec<crate::timeline_window::Entry> = Vec::new();
                 for r in rows.into_iter().filter(|r| phone::keeps(r)).chain(pending.iter().cloned()) {
-                    let gap = space(entries.last().map(|e| &*e.row), &r);
+                    let before = entries.last().map(|e| &*e.row);
+                    let gap = space(before, &r);
+                    let named = if speaks(before, &r) { crate::timeline_window::SPEAKER } else { 0.0 };
                     let first = entries.is_empty();
-                    entries.push(crate::timeline_window::Entry::new(r, gap, first));
+                    let mut entry = crate::timeline_window::Entry::new(r, gap, first);
+                    // Kept places depend on the estimate until the row is measured.
+                    entry.estimate += named;
+                    entries.push(entry);
                 }
                 entries
             };
             let settled_version = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                (m.version, s.now.floor() as i64, s.catalog.len(), s.catalog_order.len(), waiting, titled, s.time_format()).hash(&mut h);
+                (m.version, s.now.floor() as i64, s.catalog.len(), s.catalog_order.len(), waiting, s.time_format()).hash(&mut h);
                 pending.iter().map(|r| r.key()).collect::<Vec<_>>().hash(&mut h);
                 h.finish()
             };
@@ -920,6 +823,9 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
                 let session = v.session_id.clone();
                 let base = (m.version, s.ui_version, dark, w as u32, waiting, s.markdown_images.version, rune_kit::mermaid::web_ready_generation());
                 let (sid, kit, tokens) = (session.clone(), k.clone(), *t);
+                let marks = marks(&entries);
+                let agent = m.sessions.get(&v.session_id).map_or("build", |x| x.agent.as_str());
+                let (who, ink) = (rows::capitalise(agent), agent_color(t, agent));
                 c = c.child(crate::timeline_window::list("timeline-rows", entries, move |s: &State, e| {
                     let r: &Row = &e.row;
                     let live = if r.live() { s.model.stream_version } else { 0 };
@@ -929,7 +835,14 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
                     } else {
                         memo(format!("prow:{}", r.key()), (base, live, tick), || row_view(s, r, &sid, waiting, &kit, &tokens, dark))
                     };
-                    element.key(r.key().to_owned())
+                    let mark = marks.get(r.key()).copied().unwrap_or_default();
+                    let mut block = col().key(r.key().to_owned()).w_full();
+                    if mark.speaks { block = block.child(parts::speaker(who.clone(), ink)).gap(5.0); }
+                    // Tool and sub agent lines are ruled; neighbours share the rule between them.
+                    if matches!(Block::of(r), Block::Tool | Block::Child) {
+                        let top = if mark.joined { 0.0 } else { 1.0 };
+                        block.child(col().w_full().border_sides([top, 0.0, 1.0, 0.0], tokens.border).child(element))
+                    } else { block.child(element) }
                 }));
             }
             if !any && v.error.is_none() {
@@ -951,11 +864,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
         // A new session's page reads from the top, on the text edge.
         return if view.is_none() { c.pt(13.0).child(body) } else { c.justify_center().items_center().px(GUTTER).child(body) };
     }
-    let anchored = titled_in_page(s, view);
-    let height = s.rail.get("timeline").map_or(0.0, |m| m.view_h);
-    let mut content = col().key(format!("phone-timeline-content:{identity}")).w_full();
-    // A short running conversation sits just above the composer.
-    if anchored { content = content.min_h(height).justify_end(); }
+    let content = col().key(format!("phone-timeline-content:{identity}")).w_full();
     col()
         .key("timeline")
         .w_full()
@@ -967,12 +876,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
         .on_scroll_offset_state(move |s: &mut State, pos, tx: &mut Tx| {
             // The page under a moving one may be another session's transcript.
             if selected { phone::timeline_scrolled(s, pos.offset[1], pos.max[1]); }
-            let under = pos.offset[1] > 1.0;
-            let gone = pos.offset[1] > 12.0 + s.phone.title_h * 0.8;
-            if s.phone.under.conversation != under || s.phone.title_gone != gone {
-                s.phone.under.conversation = under;
-                s.phone.title_gone = gone;
-            } else { tx.live_only() }
+            tx.live_only();
         })
         .on_scroll_offset(move |pos| {
             if let Some(id) = &watch_session {
@@ -981,17 +885,14 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
         })
         .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
             if selected { phone::timeline_resized(s, h, tx); }
-            let view_h = &mut s.rail.entry("timeline".into()).or_default().view_h;
-            // A short conversation rests on the composer, so it is laid out again when the room changes (keyboard).
-            let resized = anchored && (*view_h - h).abs() > 0.5;
-            *view_h = h;
-            if !resized { tx.live_only(); }
+            s.rail.entry("timeline".into()).or_default().view_h = h;
+            tx.live_only();
         })
         .child(
             content
                 .pl(style::EDGE)
                 .pr(style::RIGHT)
-                .pb(if anchored { 20.0 } else { 16.0 })
+                .pb(16.0)
                 .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
                     if selected { s.rail.entry("timeline-content".into()).or_default().view_h = h; }
                     if let Some(id) = session.as_ref().filter(|_| selected) {
@@ -1027,8 +928,8 @@ fn phone_markdown(s: &State, body: &str, live: bool, dark: bool, k: &Kit, t: &To
     let tt = *t;
     let pictures = pictures.clone();
     let look = prose(dark).clone()
-        .body_font(scaled(TextStyle::new(17.0, 400.0).lh(27.0)))
-        .code_block_font(scaled(TextStyle::new(16.0, 400.0).lh(24.0).mono()))
+        .body_font(style::body(400.0))
+        .code_block_font(style::mono())
         .code_block(tt.panel, tt.panel)
         .code_block_radius(0.0)
         .code_block_padding(12.0, 10.0)
@@ -1049,8 +950,8 @@ fn phone_markdown(s: &State, body: &str, live: bool, dark: bool, k: &Kit, t: &To
             let source = c.source.to_owned();
             let language = c.language.unwrap_or_default().to_owned();
             // A well that reaches 12 past the text edge, so the code inside sits on it.
-            col().my(6.0).ml(-12.0).radius(14.0).clip_rounded(14.0).fill(tt.panel)
-                .child(row().w_full().h(TARGET).px(12.0).gap(6.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], tt.border)
+            col().my(4.0).ml(-12.0).mr(-12.0).radius(CARD).clip_rounded(CARD).fill(tt.panel)
+                .child(row().w_full().h(TARGET).px(12.0).gap(6.0).center_y()
                     .child(text(language).font(style::small(400.0).mono()).color(tt.muted).grow(1.0).truncate().shrink().min_w(0.0))
                     .child(el().h(TARGET).pl(8.0).gap(6.0).center_y().press_fill(tt.row_selected)
                         .role("button").label("Copy code")
@@ -1085,7 +986,7 @@ fn empty_state(s: &State, t: &Tokens) -> El {
 
 /// The kinds of timeline block, for the space between them.
 #[derive(Clone, Copy, PartialEq)]
-enum Block { Title, User, Text, Tool, Child, Other }
+enum Block { User, Text, Tool, Child, Other }
 
 impl Block {
     fn of(row: &Row) -> Block {
@@ -1101,30 +1002,57 @@ impl Block {
         let Some(before) = before else { return 0.0 };
         match (before, self) {
             (_, Block::User) => 20.0,
-            (Block::User, Block::Text) => 20.0,
-            (Block::User, _) => 8.0,
-            (Block::Tool, Block::Child) => 0.0,
-            (Block::Tool | Block::Child, Block::Text) => 8.0,
-            (Block::Text, Block::Tool | Block::Child) => 8.0,
-            (Block::Text, Block::Text) => 14.0,
+            (Block::User, _) => 16.0,
+            (Block::Tool | Block::Child, Block::Tool | Block::Child) => 0.0,
+            (Block::Tool | Block::Child, Block::Text) => 12.0,
+            (Block::Text, _) => 10.0,
             _ => 4.0,
         }
     }
 }
 
+/// Whether the agent starts to speak with `row`, so its name stands above.
+fn speaks(before: Option<&Row>, row: &Row) -> bool {
+    matches!(Block::of(row), Block::Text | Block::Tool | Block::Child)
+        && before.is_none_or(|b| matches!(b, Row::User { .. } | Row::Pending { .. } | Row::Older { .. } | Row::Divider { .. } | Row::Handoff { .. }))
+}
+
+/// What an entry shows because of the one above it.
+#[derive(Clone, Copy, Default)]
+struct Mark {
+    speaks: bool,
+    /// It follows another ruled line and shares its rule.
+    joined: bool,
+}
+
+fn marks(entries: &[crate::timeline_window::Entry]) -> std::collections::HashMap<String, Mark> {
+    let mut out = std::collections::HashMap::new();
+    let mut before: Option<&Row> = None;
+    for e in entries {
+        let ruled = |r: &Row| matches!(Block::of(r), Block::Tool | Block::Child);
+        let mark = Mark {
+            speaks: speaks(before, &e.row),
+            joined: ruled(&e.row) && before.is_some_and(ruled),
+        };
+        if mark.speaks || mark.joined { out.insert(e.key.clone(), mark); }
+        before = Some(&e.row);
+    }
+    out
+}
+
 fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Tokens, dark: bool) -> El {
     match r {
         Row::User { text: body, inline, images, .. } => {
-            // The user's words are medium, with a rule beside them.
-            let mut content = col().key("user-band").w_full().gap(6.0);
+            // The user's words are medium, under their name.
+            let mut content = col().w_full().gap(5.0).child(parts::speaker("You".into(), t.secondary));
             if !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
             if inline.iter().any(|part| part.paste) {
                 content = content.child(crate::ui::paste_text(inline, style::body(500.0), t));
             } else if !body.is_empty() { content = content.child(text(body.clone()).font(style::body(500.0)).color(t.text).wrap().selectable(true)); }
-            parts::voice_rule(content, t.text)
+            content
         }
         Row::Pending { text: body, inline, images, note, .. } => {
-            let mut content = col().w_full().gap(6.0);
+            let mut content = col().w_full().gap(5.0).child(parts::speaker("You".into(), t.muted));
             if !images.is_empty() {
                 content = content.child(el().opacity(0.6).child(crate::timeline_images::thumbnails(s, images, t)));
             }
@@ -1133,8 +1061,7 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             } else if !body.is_empty() {
                 content = content.child(text(body.clone()).font(style::body(500.0)).color(t.muted).wrap().selectable(true));
             }
-            content = content.child(text(note.clone()).font(style::meta(400.0)).color(t.muted));
-            parts::voice_rule(content, t.muted)
+            content.child(text(note.clone()).font(style::small(400.0)).color(t.muted))
         }
         Row::Text { text: body, live, .. } => {
             crate::timeline_images::watch_markdown(col().w_full(), s, session, body).child(phone_markdown(s, body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
@@ -1142,22 +1069,20 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
         Row::Activity { items, running, .. } => {
             let g = phone::group_summary(items, *running, waiting);
             // A static summary, not a disclosure: the row does not open on a phone.
-            let mark = if items.iter().all(|i| matches!(i, rows::Item::Tool(t) if t.name == "read")) { &ic::READ }
-                else if items.iter().all(|i| matches!(i, rows::Item::Tool(_))) { &ic::WRENCH } else { &ic::LAYERS };
-            let mut line = row().w_full().min_h(TARGET).gap(8.0).center_y().role("group").label(format!("Tool activity: {}. {}.", g.counts, g.word))
-                .child(text(g.counts.clone()).font(style::meta(400.0)).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("counts"));
+            let mut line = row().w_full().min_h(38.0).gap(8.0).center_y().role("group").label(format!("Tool activity: {}. {}.", g.counts, g.word))
+                .child(text(g.counts.clone()).font(style::time()).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("counts"));
             if g.add + g.del > 0 {
                 line = line.child(text(format!("+{}", g.add)).font(style::time()).color(t.success))
                     .child(text(format!("−{}", g.del)).font(style::time()).color(t.error));
             }
             if g.failed > 0 {
-                line = line.child(text(format!("✕ {} failed", g.failed)).font(style::meta(500.0)).color(t.error));
+                line = line.child(text(format!("{} failed", g.failed)).font(style::time()).color(t.error));
             }
-            // Success is a quiet check; anything else is said in words. The state is in the label either way.
-            let word = if g.word != "Done" { Some(text(g.word).font(style::meta(500.0)).color(tone_color(t, g.tone))) }
-                else if g.failed == 0 { Some(text("✓").font(style::meta(400.0)).color(t.muted)) } else { None };
+            // Success is a quiet word; the state is in the label either way.
+            let word = if g.word != "Done" { Some(text(g.word).font(style::time()).color(tone_color(t, g.tone))) }
+                else if g.failed == 0 { Some(text("done").font(style::time()).color(t.muted)) } else { None };
             if let Some(word) = word { line = line.child(word.key("word")); }
-            line.child(el().absolute(LEAD - 9.0 - style::EDGE, (style::meta(400.0).line_height.max(TARGET) - 18.0) / 2.0).child(glyph(mark, 18.0, t.muted)))
+            line
         }
         Row::Child { child, agent, title, state, background, meta, outcome, .. } => {
             let (word, tone) = phone::child_status(*state);
@@ -1167,12 +1092,13 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             let task = if title.is_empty() { "Sub agent".to_owned() } else { title.clone() };
             let id = child.as_deref().unwrap_or(&task);
             let mark = match state {
-                ChildState::Waiting => parts::diamond(t, 11.0),
-                ChildState::Failed => glyph(&ic::WARNING, 18.0, t.error),
-                _ => parts::matrix(Grid::Satellite, colour, id, !dark_of(t), *state == ChildState::Running && !reduced(s)),
+                ChildState::Waiting => Some(parts::diamond(t, 9.0)),
+                ChildState::Failed => Some(glyph(&ic::WARNING, 16.0, t.error)),
+                ChildState::Running => Some(parts::matrix(colour, id, !dark_of(t), !reduced(s))),
+                _ => None,
             };
-            let head = row().w_full().gap(5.0).items_end()
-                .child(text(name.clone()).font(style::list(700.0)).color(colour))
+            let head = row().w_full().gap(8.0).items_end()
+                .child(text(name.clone()).font(style::time()).color(colour))
                 .child(text(task.clone()).font(style::list(500.0)).color(t.text).truncate().shrink().min_w(0.0));
             let mut words = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(head);
             // Running and done are told by the mark and the line below; the other states are said in words.
@@ -1181,17 +1107,17 @@ fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Token
             if said.is_some() || !detail.is_empty() {
                 let mut line = row().w_full().gap(5.0);
                 if let Some(word) = said { line = line.child(text(word).font(style::meta(500.0)).color(if failed { t.error } else { tone_color(t, tone) })); }
-                if !detail.is_empty() { line = line.child(text(detail).font(style::meta(400.0)).color(t.muted).truncate().shrink().min_w(0.0)); }
+                if !detail.is_empty() { line = line.child(text(detail).font(style::small(400.0)).color(t.muted).truncate().shrink().min_w(0.0)); }
                 words = words.child(line);
             }
             if !outcome.is_empty() {
                 words = words.child(text(outcome.clone()).font(style::meta(400.0)).color(if failed { t.error } else { t.muted }).truncate());
             }
-            let mut card = row().w_full().min_h(56.0).py(6.0).gap(8.0).center_y().radius(8.0).press_fill(t.panel)
+            let mut card = row().w_full().min_h(52.0).py(6.0).gap(10.0).center_y().press_fill(t.panel)
                 .role("button").label(format!("Subagent {name}: {task}. {word}"))
                 .child(words)
-                .child(glyph(&ic::CHEVRON_RIGHT, 18.0, t.muted))
-                .child(el().absolute(LEAD - 22.0 - style::EDGE, 6.0).size(44.0, style::list(500.0).line_height).center().child(mark));
+                .children(mark)
+                .child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted));
             if let Some(id) = child.clone() {
                 card = card.on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| phone::open(s, id.clone())));
             }
@@ -1240,15 +1166,15 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, home: f32, w: f32, h: f32) -
     let mut strip = None;
     if let Some((oid, n)) = phone::other_waiting(s) {
         let title = m.sessions.get(&oid).map(|x| if x.title.is_empty() { "Untitled".to_owned() } else { x.title.clone() }).unwrap_or_default();
-        let mut bar = row().key("other-waiting").w_full().min_h(48.0).pl(style::EDGE).pr(style::RIGHT).gap(6.0).center_y()
-            .press_fill(style::pressed(t, t.panel))
+        let mut bar = row().key("other-waiting").w_full().min_h(TARGET).pl(style::EDGE).pr(style::RIGHT).gap(8.0).center_y()
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.border).press_fill(style::pressed(t, t.canvas))
             .role("button").label(format!("Open {title}, which needs you"))
+            .child(parts::diamond(t, 9.0))
             .child(text("Needs you").font(style::meta(700.0)).color(t.warning))
             .child(text(title).font(style::meta(400.0)).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0).key("waiting-title"));
         if n > 1 { bar = bar.child(text(format!("+{}", n - 1)).font(style::time()).color(t.secondary)); }
         strip = Some(style::arrive(bar
-            .child(glyph(&ic::CHEVRON_RIGHT, 18.0, t.muted))
-            .child(el().absolute(LEAD - 5.5, 18.5).child(parts::diamond(t, 11.0)))
+            .child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted))
             .on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| phone::open(s, oid.clone()))), reduced));
     }
     if let Some(id) = &id {
@@ -1260,7 +1186,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, home: f32, w: f32, h: f32) -
     if let Some(line) = crate::status::phone_disk_line(s, t) { c = c.child(line); }
     if let Some(line) = failure_line(s, t) { c = c.child(line); }
     if id.as_deref().is_some_and(|id| m.is_archived_manager(id)) {
-        if let Some(bar) = strip { c = c.child(bar.fill(t.panel)); }
+        if let Some(bar) = strip { c = c.child(bar); }
         return c.child(row().key("manager-note").w_full().min_h(TARGET).pl(style::EDGE).pr(style::RIGHT).mb(home).center_y().label(crate::compose::ARCHIVED_MANAGER_NOTE)
             .child(text(crate::compose::ARCHIVED_MANAGER_NOTE).font(style::meta(400.0)).color(t.muted)));
     }
@@ -1281,31 +1207,31 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, home: f32, w: f32, h: f32) -
 fn new_session_rows(s: &State, t: &Tokens) -> El {
     let (agent, model_ref, effort) = crate::pickers::current(s);
     let model = if model_ref.is_empty() { "Choose model".to_owned() } else { s.model_name(&model_ref) };
-    let choice = |key: &'static str, label: &'static str, value: String, ink: rune::Color, kind: crate::pickers::Kind| {
-        row().key(key).w_full().min_h(56.0).pl(style::EDGE).pr(style::RIGHT).gap(8.0).center_y().role("button")
+    let choice = |key: &'static str, label: &'static str, mark: Option<El>, value: String, ink: rune::Color, kind: crate::pickers::Kind| {
+        row().key(key).w_full().min_h(48.0).pl(style::EDGE).pr(style::RIGHT).gap(8.0).center_y().role("button")
             .label(format!("{label}: {value}")).press_fill(t.hover)
-            .child(text(label).font(style::meta(400.0)).color(t.muted).grow(1.0))
+            .child(text(label).font(style::list(400.0)).color(t.muted).grow(1.0))
+            .children(mark)
             .child(text(value).font(style::list(500.0)).color(ink).truncate().shrink().min_w(0.0))
-            .child(glyph(&ic::CHEVRON_RIGHT, 18.0, t.muted))
+            .child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted))
             .on_press(move |s: &mut State, tx: &mut Tx| crate::pickers::open(s, kind, tx))
     };
-    let dot = el().absolute(LEAD - 4.5, 23.5).size(9.0, 9.0).radius(4.5).fill(agent_color(t, &agent));
+    let dot = el().size(8.0, 8.0).radius(4.0).fill(agent_color(t, &agent));
     let model_ink = if model_ref.is_empty() { t.accent } else { t.text };
-    col().key("new-session-rows").w_full().pb(8.0)
+    col().key("new-session-rows").w_full()
         .child(parts::hairline(t.border))
-        .child(choice("agent", "Agent", rows::capitalise(&agent), t.text, crate::pickers::Kind::Agent).child(dot))
+        .child(choice("agent", "Agent", Some(dot), rows::capitalise(&agent), t.text, crate::pickers::Kind::Agent))
         .child(parts::hairline(t.border))
-        .child(choice("model", "Model", model, model_ink, crate::pickers::Kind::Model))
+        .child(choice("model", "Model", None, model, model_ink, crate::pickers::Kind::Model))
         .child(parts::hairline(t.border))
-        .child(choice("effort", "Effort", if effort.is_empty() { "default".into() } else { effort }, t.text, crate::pickers::Kind::Effort))
-        .child(parts::hairline(t.border))
+        .child(choice("effort", "Effort", None, if effort.is_empty() { "default".into() } else { effort }, t.text, crate::pickers::Kind::Effort))
 }
 
-/// The newest failure among the live notices, on one line. The phone draws no toasts, so this is where
-/// their failures show; they expire and replace each other as the desktop's do, and a tap dismisses.
+/// The newest failure among the live notices, on one line. The phone draws no toasts, so this is where their
+/// failures show, and whatever is not plainly good news; they expire and replace each other as the desktop's
+/// do, and a tap dismisses.
 fn failure_line(s: &State, t: &Tokens) -> Option<El> {
-    // Notices are levelled by their wording, which reads an unconfirmed delivery as plain information.
-    let failed = |x: &&Toast| x.level == Level::Error
+    let failed = |x: &&Toast| matches!(x.level, Level::Error | Level::Warning) || x.doubtful
         || x.text.starts_with("Delivery unknown:") || x.text.starts_with("Couldn't confirm");
     let toast = s.alerts.toasts.iter().filter(failed).max_by(|a, b| a.born.total_cmp(&b.born))?;
     let level = if toast.level == Level::Error { Level::Error } else { Level::Warning };
@@ -1313,7 +1239,7 @@ fn failure_line(s: &State, t: &Tokens) -> Option<El> {
     let ink = level.color(t);
     let line = style::meta(500.0);
     let glyphs = if level == Level::Error { glyph(&ic::X, 18.0, ink) } else { glyph(&ic::WARNING, 18.0, ink) };
-    Some(row().key("failure").w_full().min_h(TARGET).pl(style::EDGE).pr(style::RIGHT).py(12.0).center_y()
+    Some(row().key("failure").w_full().min_h(TARGET).pl(style::TEXT).pr(style::RIGHT).py(12.0).center_y()
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border).press_fill(t.panel)
         .role("status").label(toast.text.clone()).preserve_focus_on_press(true)
         .child(text(toast.text.clone()).font(line).color(ink).wrap().max_lines(3).grow(1.0).shrink().min_w(0.0))
@@ -1321,33 +1247,39 @@ fn failure_line(s: &State, t: &Tokens) -> Option<El> {
         .on_press(move |s: &mut State| s.alerts.dismiss(id)))
 }
 
-/// A request's sheet: the composer surface's material, its text on the text edge.
+/// A request over the composer: its amber rule on top, its text on the text edge.
 fn sheet(key: String, t: &Tokens) -> El {
-    col().key(key).w_full().pt(16.0).pb(16.0).pl(style::EDGE).pr(style::RIGHT).corners([style::SHEET, style::SHEET, 0.0, 0.0])
-        .fill(t.panel).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+    col().key(key).w_full().pt(14.0).pb(14.0).pl(style::EDGE).pr(style::RIGHT)
+        .fill(t.canvas).border_sides([style::RULE, 0.0, 0.0, 0.0], t.warning)
 }
 
 fn approval_card(a: &Approval, t: &Tokens, w: f32, h: f32) -> El {
     let title = a.title.clone().unwrap_or_else(|| format!("Allow {}?", a.tool));
     let (a1, a2, a3) = (a.clone(), a.clone(), a.clone());
-    // Deny and Allow once are an equal pair; the wider grant sits below them, quieter, with its scope.
-    let buttons = row().w_full().gap(8.0)
-        .child(style::button(&format!("deny-{}", a.id), "Deny", Kind::Outlined, t, t.panel).grow(1.0).flex_basis(0.0)
+    // The three answers side by side, the everyday one filled; the wider grant says its scope below them.
+    let mut buttons = row().w_full().gap(8.0)
+        .child(style::button(&format!("deny-{}", a.id), "Deny", Kind::Outlined, t, t.canvas).grow(1.0).flex_basis(0.0)
             .on_press(move |s: &mut State| {
                 // The composer's text is "what to do instead": Deny sends it as the note.
                 let note = std::mem::take(&mut s.draft.text);
                 crate::phone_device::outcome(crate::phone_device::Outcome::Warning);
                 if note.trim().is_empty() { app::reply_approval(s, &a3, "deny", None); } else { s.draft.clear(); app::reply_approval_note(s, &a3, &note); }
-            }))
-        .child(style::button(&format!("allow-{}", a.id), "Allow once", Kind::Filled, t, t.panel).grow(1.0).flex_basis(0.0)
+            }));
+    if a.grantable {
+        buttons = buttons.child(style::button(&format!("grant-{}", a.id), "For session", Kind::Outlined, t, t.canvas).label("Allow for session")
+            .grow(1.0).flex_basis(0.0)
             .on_press(move |s: &mut State| {
                 crate::phone_device::outcome(crate::phone_device::Outcome::Success);
-                app::reply_approval(s, &a1, "allow", None);
+                app::reply_approval(s, &a2, "allow", Some("session"));
             }));
-    let head = style::heading();
+    }
+    let buttons = buttons.child(style::button(&format!("allow-{}", a.id), "Allow once", Kind::Filled, t, t.canvas).grow(1.0).flex_basis(0.0)
+        .on_press(move |s: &mut State| {
+            crate::phone_device::outcome(crate::phone_device::Outcome::Success);
+            app::reply_approval(s, &a1, "allow", None);
+        }));
     let mut card = sheet(format!("approval-{}", a.id), t)
-        .child(text(title).font(head).color(t.text).truncate())
-        .child(el().absolute(LEAD - 6.0, 16.0 + (head.line_height - 12.0) / 2.0).child(parts::diamond(t, 12.0)));
+        .child(text(title).font(style::heading()).color(t.text).truncate());
     // The summary (Core's reason, or the files a patch touches) stays apart from the arguments themselves.
     let files = if a.tool == "patch" { phone::approval_literal(a) } else { String::new() };
     let count = files.lines().count();
@@ -1358,31 +1290,24 @@ fn approval_card(a: &Approval, t: &Tokens, w: f32, h: f32) -> El {
         lines.join("\n")
     });
     if let Some(summary) = phone::approval_reason(a).or(listed) {
-        card = card.child(text(summary).font(style::meta(400.0)).color(t.secondary).wrap_anywhere().w_full().pt(8.0).key("summary"));
+        card = card.child(text(summary).font(style::meta(400.0)).color(t.secondary).wrap_anywhere().w_full().pt(2.0).key("summary"));
     }
     let arguments = phone::approval_arguments(a);
-    let mut middle = col().w_full().pt(12.0).pb(12.0).gap(6.0);
+    let mut middle = col().w_full().pt(8.0).pb(12.0).gap(6.0);
     if !arguments.is_empty() {
         let mono = style::mono();
-        // The sheet's padding; the well reaches 12 past it and pads 12.
         let cols = ((w - style::EDGE - style::RIGHT) / (mono.size * 0.62)).max(8.0) as usize;
         // The whole sheet stays within 70 % of the screen; a longer command scrolls in its well.
         let lines = (((h * 0.7 - 280.0) / mono.line_height) as usize).clamp(3, 6);
         let (_, hidden) = phone::clip_lines(&arguments, cols, lines);
-        middle = middle.child(col().key("arguments").ml(-12.0).px(12.0).py(8.0).radius(12.0).fill(t.canvas)
+        middle = middle.child(col().key("arguments").w_full()
             .child(col().key(format!("arguments-{}", a.id)).w_full().max_h(mono.line_height * lines as f32).scroll(ScrollSpec::default())
                 .child(text(arguments).font(mono).color(t.text).wrap_anywhere().selectable(true).w_full())));
         if hidden > 0 { middle = middle.child(text(format!("{} · scroll to read", more_lines(hidden))).font(style::meta(400.0)).color(t.secondary).key("clipped")); }
     }
     card = card.child(middle).child(buttons);
     if a.grantable {
-        card = card.child(col().w_full().pt(8.0).gap(8.0)
-            .child(style::button(&format!("grant-{}", a.id), "Allow for session", Kind::Quiet, t, t.panel).w_full()
-                .on_press(move |s: &mut State| {
-                    crate::phone_device::outcome(crate::phone_device::Outcome::Success);
-                    app::reply_approval(s, &a2, "allow", Some("session"));
-                }))
-            .child(text("Matching calls in this session only").font(style::meta(400.0)).color(t.muted).wrap().key("note")));
+        card = card.child(text("For session allows matching calls in this session only.").font(style::meta(400.0)).color(t.muted).wrap().pt(10.0).key("note"));
     }
     card
 }
@@ -1393,13 +1318,13 @@ fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> 
 }
 
 fn send_choice(t: &Tokens) -> El {
-    col().key("send-choice").w_full().gap(8.0).pt(16.0).pb(16.0).pl(style::EDGE).pr(style::RIGHT)
-        .corners([style::SHEET, style::SHEET, 0.0, 0.0]).fill(t.panel).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+    col().key("send-choice").w_full().gap(8.0).pt(14.0).pb(14.0).pl(style::EDGE).pr(style::RIGHT)
+        .fill(t.canvas).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(text("The agent is working. Send this message:").font(style::meta(400.0)).color(t.secondary).wrap())
         .child(row().w_full().gap(8.0)
-            .child(style::button("queue", "Queue", Kind::Outlined, t, t.panel).grow(1.0).on_press(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "queue", tx); }))
-            .child(style::button("interrupt", "Interrupt and send", Kind::Filled, t, t.panel).grow(1.0).on_press(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "interrupt", tx); })))
-        .child(style::button("cancel", "Cancel", Kind::Quiet, t, t.panel).w_full().on_press(|s: &mut State| s.phone.send_choice = false))
+            .child(style::button("queue", "Queue", Kind::Outlined, t, t.canvas).grow(1.0).on_press(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "queue", tx); }))
+            .child(style::button("interrupt", "Interrupt and send", Kind::Filled, t, t.canvas).grow(1.0).on_press(|s: &mut State, tx: &mut Tx| { s.phone.send_choice = false; crate::compose::send(s, "interrupt", tx); })))
+        .child(style::button("cancel", "Cancel", Kind::Quiet, t, t.canvas).w_full().on_press(|s: &mut State| s.phone.send_choice = false))
 }
 
 /// A rough advance-width estimate, used only to decide whether a full composer label fits.
@@ -1424,7 +1349,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32, home: f
         .on_change(|s: &mut State, _| { s.slash_idx = 0; crate::compose::reconcile_images(s); })
         .on_input_paste(crate::compose::on_paste);
     let mut field = composer_kit(dark).clone();
-    let type_ = scaled(TextStyle::new(17.0, 400.0).lh(24.0));
+    let type_ = style::body(400.0);
     field.metrics.text_area = Some(rune_kit::TextAreaMetrics { style: type_, padding: 0.0 });
     let area = area.build(&field).key("composer").w_full();
 
@@ -1435,7 +1360,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32, home: f
     let pad = if resume { 6.0 } else { 10.0 };
     let pick = |kind: crate::pickers::Kind, label: &str, body: El, lead: f32| {
         let open = s.picker.as_ref().is_some_and(|p| p.kind == kind);
-        let mut hit = row().h(TARGET).min_w(TARGET).pl(lead).pr(pad).center_y().radius(22.0).role("button").label(label.to_owned())
+        let mut hit = row().h(TARGET).min_w(TARGET).pl(lead).pr(pad).center_y().radius(BUTTON_RADIUS).role("button").label(label.to_owned())
             .press_fill(t.row_selected);
         if open { hit = hit.fill(t.row_selected); }
         if kind == crate::pickers::Kind::Model { hit = hit.shrink().min_w(0.0); }
@@ -1451,15 +1376,15 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32, home: f
     let full_effort = if effort.is_empty() { "default".to_owned() } else { effort.clone() };
     let short_effort = phone::effort_short(&effort);
     let k = crate::phone_device::text_scale();
-    let chip_w = |label: &str| text_width_guess(label, 15.0 * k) * 0.9 + 2.0 * pad;
-    let dot = 15.0;
-    let room = (w - 36.0 - style::RIGHT - TARGET).max(0.0);
-    let need_model = (chip_w(&model_name) + 36.0).min(170.0);
+    let chip_w = |label: &str| text_width_guess(label, 14.0 * k) * 0.9 + 2.0 * pad;
+    let dot = 14.0;
+    let room = (w - (style::EDGE - 12.0) - style::RIGHT - TARGET).max(0.0);
+    let need_model = (chip_w(&model_name) + 22.0).min(170.0);
     // The desktop's context meter, where it fits beside a whole model name.
     let usage = id.and_then(|id| s.context.get(id).filter(|c| c.0 > 0).map(|&(used, window)|
         crate::composer_usage::meter_label(used, window, s.context_exact.get(id).copied().unwrap_or(true))));
     // Continue takes the meter's place, and unlike the meter is never dropped for room.
-    let resume_w = if resume { (text_width_guess("Continue", 15.0 * k) + 8.0).max(TARGET) } else { 0.0 };
+    let resume_w = if resume { (text_width_guess("Continue", 14.0 * k) + 8.0).max(TARGET) } else { 0.0 };
     let usage_w = if resume { resume_w } else { usage.as_ref().map_or(0.0, |label| chip_w(label)) };
     let chips = |agent: &str, effort: &str| dot + chip_w(agent) + chip_w(effort);
     // Effort is always abbreviated, so it never changes with the meter.
@@ -1472,7 +1397,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32, home: f
     let (agent_name, effort_name) = with_meter.or_else(|| fits(0.0)).unwrap_or(forms[1]);
     let (agent_name, effort_name) = (agent_name.to_owned(), effort_name.to_owned());
     let agent_body = row().shrink().min_w(0.0).gap(6.0).center_y()
-        .child(el().size(9.0, 9.0).radius(4.5).fill(agent_color(t, &agent)))
+        .child(el().size(8.0, 8.0).radius(4.0).fill(agent_color(t, &agent)))
         .child(text(agent_name.clone()).font(small).color(t.secondary).truncate().shrink().min_w(0.0));
     let agent_pill = pick(crate::pickers::Kind::Agent, &format!("Agent: {full_agent}"), agent_body, 12.0).key("agent");
     // The phone drops the provider name (the mark still carries it) so the model label has room.
@@ -1488,7 +1413,7 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32, home: f
         .child(text(label).font(style::time()).color(t.muted).key("usage")));
 
     // Send and Stop are the same circle in the same place: filled when it acts, flat when it cannot.
-    let circle = |fill: rune::Color, mark: El| el().size(TARGET, TARGET).radius(22.0).center().fill(fill).child(mark);
+    let circle = |fill: rune::Color, mark: El| el().size(TARGET, TARGET).radius(BUTTON_RADIUS).center().fill(fill).child(mark);
     let send = if question_action {
         // The sheet holds the answer button; this one sends what was typed beside the choice.
         let can = crate::compose::has_send_content(s) && crate::compose::can_send(s);
@@ -1506,34 +1431,42 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool, w: f32, home: f
         // A long press while the agent works offers Queue / Interrupt and send.
         if busy && can { b.on_secondary_press(|s: &mut State, _, _| s.phone.send_choice = true) } else { b }
     };
+    let editing = s.editing.as_ref().is_some_and(|e| id == Some(e.session.as_str()));
     let draft = |line: El| {
         let mut inner = col().w_full().pl(style::EDGE).pr(style::RIGHT);
+        // Touch has no Escape: an edit says what it is and how to leave it.
+        if editing {
+            inner = inner.child(row().key("edit-note").w_full().min_h(TARGET).gap(8.0).center_y()
+                .child(text("Editing a waiting message").font(style::meta(500.0)).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
+                .child(el().key("edit-cancel").h(TARGET).min_w(TARGET).pl(12.0).center().role("button").label("Cancel the edit")
+                    .child(text("Cancel").font(style::list(500.0)).color(t.accent))
+                    .on_press(|s: &mut State| { crate::compose::cancel_edit(s); s.model.bump(); })));
+        }
         if let Some(field) = crate::compose::dictation_field(s, t) { inner = inner.child(field); }
         if let Some(a) = crate::compose::attachments(s, t) { inner = inner.child(a.key("attachments")); }
         inner.child(line)
     };
     let line = col().grow(1.0).shrink().min_w(0.0).min_h(TARGET).justify_center().py(10.0).child(area);
     if quiet {
-        let mut card = col().w_full().pb(home).fill(t.canvas);
+        let mut card = col().w_full().pb(home).fill(t.canvas).border_sides([1.0, 0.0, 0.0, 0.0], t.border);
         if let Some(bar) = strip { card = card.child(bar); }
         return card.child(draft(row().w_full().min_h(62.0).pb(if home > 0.0 { 0.0 } else { 8.0 }).gap(8.0).center_y().child(line).child(send)));
     }
-    let mut controls = row().w_full().min_h(48.0).pl(36.0).pr(style::RIGHT).center_y();
+    let mut controls = row().w_full().min_h(TARGET).pl(style::EDGE - 12.0).pr(style::RIGHT).center_y();
     // A new session's choices are the rows above the composer.
     if id.is_some() { controls = controls.child(agent_pill).child(model_pill).child(effort_pill); }
     let meter = if resume {
         Some(el().key("continue").h(TARGET).min_w(TARGET).pr(8.0).center().role("button").label("Continue")
-            .child(text("Continue").font(style::meta(700.0)).color(t.text))
+            .child(text("Continue").font(style::meta(700.0)).color(t.accent))
             .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.continue", tx)))
     } else { meter };
     let mut controls = if resume { controls.child(el().grow(1.0)) } else { controls };
     if let Some(meter) = meter { controls = controls.child(meter); }
     let controls = if resume { controls } else { controls.child(el().grow(1.0)) }.child(send);
-    // One surface to the screen's bottom edge: the needs-you strip, the draft and the controls.
-    let mut card = col().w_full().pt(8.0).pb(8.0 + home).corners([style::SHEET, style::SHEET, 0.0, 0.0]).fill(t.panel);
-    if !dark { card = card.border_sides([1.0, 0.0, 0.0, 0.0], t.border); }
+    // The needs-you strip, then the draft and its controls, down to the screen's edge.
+    let mut card = col().w_full().pb(8.0 + home).fill(t.canvas);
     if let Some(bar) = strip { card = card.child(bar); }
-    card.child(draft(line.w_full())).child(controls)
+    card.child(draft(line.w_full()).pt(2.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)).child(controls)
 }
 
 // ------------------------------------------------------------------------------------------------ Files
@@ -1563,26 +1496,18 @@ fn files_page(s: &State, k: &Kit, t: &Tokens, top: f32, bottom: f32, dir: &str, 
         if mark { label = label.child(el().key("dot").size(6.0, 6.0).radius(3.0).fill(t.accent)); }
         let mut words = col().grow(1.0).shrink().min_w(0.0).child(label);
         if let Some(sub) = sub { words = words.child(text(sub).font(style::meta(400.0)).color(t.muted).truncate_middle()); }
-        let mut r = row().key(format!("{}{path}", if dir { "d:" } else { "f:" })).w_full().min_h(56.0).pl(style::EDGE).pr(style::RIGHT).py(6.0).gap(12.0).center_y().role("button")
+        let mut r = row().key(format!("{}{path}", if dir { "d:" } else { "f:" })).w_full().min_h(48.0).pl(style::TEXT).pr(style::RIGHT).py(6.0).gap(12.0).center_y().role("button")
             .label(format!("{path}{}{}", if dir { ", folder" } else { "" }, if mark { ", changed in this session" } else { "" }))
             .press_fill(t.hover)
             .child(words)
-            .child(el().absolute(LEAD - 10.0, 18.0).child(glyph(if dir { &ic::FILES } else { &ic::READ }, 20.0, t.secondary)));
-        if dir { r = r.child(glyph(&ic::CHEVRON_RIGHT, 18.0, t.muted)); }
+            .child(el().pin(Some(style::EDGE), Some(0.0), None, Some(0.0)).w(20.0).center().child(glyph(if dir { &ic::FILES } else { &ic::READ }, 18.0, t.muted)));
+        if dir { r = r.child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted)); }
         r.on_press(move |s: &mut State, tx: &mut Tx| phone::push(s, tx, |s, _| {
             s.phone.under.files = false;
             if dir { s.phone.files.dir = p.clone(); s.phone.files.query.clear(); phone::load_dir(s, p.clone()); } else { phone::open_file(s, p.clone()); }
         }))
     };
-    // Plain rows on the page, hairlines from the text edge.
-    let group = |rows: Vec<El>| {
-        let mut list = col().key("files-card").w_full();
-        for (i, r) in rows.into_iter().enumerate() {
-            if i > 0 { list = list.child(col().key(format!("divider-{i}")).w_full().child(parts::hairline(t.border))); }
-            list = list.child(r);
-        }
-        list
-    };
+    let group = |rows: Vec<El>| col().key("files-card").w_full().children(rows);
     let note = |words: String, color: rune::Color, key: &'static str| text(words).font(style::meta(400.0)).color(color).wrap().pl(style::EDGE).pr(style::RIGHT).pt(16.0).key(key);
     let mut list = col().w_full().pt(4.0).pb(bottom + 16.0);
     if q.is_empty() {
@@ -1604,12 +1529,11 @@ fn files_page(s: &State, k: &Kit, t: &Tokens, top: f32, bottom: f32, dir: &str, 
             }).collect())),
         }
     }
-    let search = row().key("files-search").w_full().min_h(52.0).pl(style::EDGE).pr(style::RIGHT).center_y()
+    let search = row().key("files-search").w_full().min_h(48.0).pl(style::TEXT).pr(style::RIGHT).center_y().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
         .child(TextInput::new(&f.query).plain().placeholder("Find a file by path").label("Find a file").text_style(style::body(400.0))
             .on_edit(|s: &mut State| &mut s.phone.files.query).on_change(|s: &mut State, _| phone::search_files(s))
             .build(k).key("files-search-input").grow(1.0).shrink().min_w(0.0))
-        .child(el().absolute(LEAD - 10.0, 16.0).child(glyph(&ic::SEARCH, 20.0, t.muted)))
-        .child(el().pin(Some(style::EDGE), None, Some(style::RIGHT), Some(0.0)).h(1.5).fill(t.border_strong));
+        .child(el().pin(Some(style::EDGE), Some(0.0), None, Some(0.0)).w(20.0).center().child(glyph(&ic::SEARCH, 18.0, t.muted)));
     let (title, sub) = if dir.is_empty() { ("Files".to_owned(), Some("Changed files are marked with a dot".to_owned())) } else { (dir.to_owned(), Some("Files".to_owned())) };
     col().key("files").w_full().h_full().fill(style::page(t, dark_of(t)))
         .child(header_bar(title, sub, if dir.is_empty() { "Back to session" } else { "Up one folder" }, None, s.phone.under.files, top, t))
@@ -1634,11 +1558,11 @@ fn file_viewer(s: &State, sid: &str, path: &str, t: &Tokens, top: f32, bottom: f
         Some(Ok(text_)) => {
             let (p, c) = (path.to_owned(), text_.clone());
             Some(el().key("share").h(TARGET).px(12.0).center().radius(BUTTON_RADIUS).role("button").label("Share").press_fill(style::inset(t, dark_of(t)))
-                .child(text("Share").font(style::meta(700.0)).color(t.accent)).on_press(move |s: &mut State, tx: &mut Tx| phone::share_file(s, tx, &p, &c)))
+                .child(text("Share").font(style::list(500.0)).color(t.accent)).on_press(move |s: &mut State, tx: &mut Tx| phone::share_file(s, tx, &p, &c)))
         }
         _ => None,
     };
-    let mut body = col().w_full().pl(style::EDGE - 12.0).pr(style::RIGHT).pt(12.0).pb(bottom + 24.0).gap(10.0);
+    let mut body = col().w_full().pl(style::EDGE).pr(style::RIGHT).pt(14.0).pb(bottom + 24.0).gap(10.0);
     match content {
         None => body = body.child(text("Loading…").font(s_note()).color(t.muted).key("loading")),
         Some(Err(e)) => body = body.child(text(e.clone()).font(s_secondary()).color(t.error).wrap().key("error")),
@@ -1646,7 +1570,7 @@ fn file_viewer(s: &State, sid: &str, path: &str, t: &Tokens, top: f32, bottom: f
         Some(Ok(c)) => {
             let lines: Vec<&str> = c.lines().collect();
             let shown = (f.pages.max(1) * phone::VIEW_PAGE_LINES).min(lines.len());
-            body = body.child(col().key("code").w_full().radius(14.0).fill(t.panel).px(12.0).py(12.0)
+            body = body.child(col().key("code").w_full()
                 .child(text(lines[..shown].join("\n")).font(MONO).color(t.text).selectable(true).key("text")));
             if shown < lines.len() {
                 body = body.child(style::button("more", &format!("Show more ({} lines left)", lines.len() - shown), Kind::Outlined, t, t.canvas)
@@ -1860,12 +1784,13 @@ mod phone_motion_tests {
         assert_eq!(rt.next_wake(), None, "an idle page asked to be woken");
     }
 
-    /// A real finger, not a wheel: the list under it must move and collapse the title.
+    /// A real finger, not a wheel: the list moves under the bar, and the bar stays.
     #[test]
-    fn the_header_collapse_settles() {
+    fn the_title_bar_stays_while_the_list_scrolls_and_then_rests() {
         for reduced in [false, true] {
             let mut rt = runtime(reduced, Page::Sessions);
-            assert!(!has(&rt, "compact-title"));
+            let bar = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("root-title")).expect("bar").rect;
+            let rest = bar(&rt);
             let mut clock = rt.clock();
             rt.touch(1, TouchPhase::Started, 200.0, 600.0, clock);
             for i in 1..=10 {
@@ -1876,8 +1801,8 @@ mod phone_motion_tests {
             rt.touch(1, TouchPhase::Ended, 200.0, 300.0, clock);
             // Scroll momentum runs out first.
             for _ in 0..600 { rt.frame(1.0 / 60.0); }
-            assert!(has(&rt, "compact-title"), "reduced={reduced}: the title did not collapse");
-            assert!(!rt.animating(), "reduced={reduced}: the collapsed header keeps animating");
+            assert_eq!(bar(&rt), rest, "reduced={reduced}: the bar moved");
+            assert!(!rt.animating(), "reduced={reduced}: the page keeps animating");
         }
     }
 
@@ -2016,22 +1941,20 @@ mod phone_approval_scroll_tests {
 
     fn centre(r: [f32; 4]) -> (f32, f32) { (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0) }
 
-    fn swipe(rt: &mut rune::Runtime<State>, clock: &mut f64, from: (f32, f32), by: (f32, f32), secs: f64) {
-        rt.touch(1, TouchPhase::Started, from.0, from.1, *clock);
+    fn swipe(rt: &mut rune::Runtime<State>, from: (f32, f32), by: (f32, f32), secs: f64) {
+        rt.touch(1, TouchPhase::Started, from.0, from.1, rt.clock());
         for step in 1..=8 {
             let p = step as f32 / 8.0;
-            *clock += secs / 8.0;
-            rt.touch(1, TouchPhase::Moved, from.0 + by.0 * p, from.1 + by.1 * p, *clock);
-            rt.frame(*clock);
+            rt.frame(secs / 8.0);
+            rt.touch(1, TouchPhase::Moved, from.0 + by.0 * p, from.1 + by.1 * p, rt.clock());
         }
-        rt.touch(1, TouchPhase::Ended, from.0 + by.0, from.1 + by.1, *clock);
-        for _ in 0..90 { *clock += 1.0 / 60.0; rt.frame(*clock); }
+        rt.touch(1, TouchPhase::Ended, from.0 + by.0, from.1 + by.1, rt.clock());
+        for _ in 0..90 { rt.frame(1.0 / 60.0); }
     }
 
     fn check(id: &str, tool: &str, args: Value, last: &str) {
         let seen = fake_core();
         let mut rt = runtime(id, tool, args);
-        let mut clock = 1.0;
         let key = format!("arguments-{id}");
         let text = |rt: &rune::Runtime<State>| rt.elements().into_iter()
             .find(|e| e.text.as_deref().is_some_and(|t| t.contains(last) && t.contains('\n'))).expect("arguments text").rect;
@@ -2044,7 +1967,7 @@ mod phone_approval_scroll_tests {
         assert!(bottom(text(&rt)) > bottom(area) + 1.0, "the last line starts out of sight");
 
         for _ in 0..6 {
-            swipe(&mut rt, &mut clock, (centre(area).0, bottom(area) - 6.0), (0.0, -(area[3] - 12.0)), 0.2);
+            swipe(&mut rt, (centre(area).0, bottom(area) - 6.0), (0.0, -(area[3] - 12.0)), 0.2);
             assert_eq!(position(&rt), timeline, "scrolling the box moved the conversation");
         }
         assert!(bottom(text(&rt)) <= bottom(area) + 0.5, "the last line is not visible: text {:?} box {area:?}", text(&rt));
@@ -2054,8 +1977,8 @@ mod phone_approval_scroll_tests {
             let target = centre(info(&rt, &button).rect);
             for from in [(centre(area).0, centre(area).1), (target.0, bottom(area) - 4.0), (target.0, area[1] + 4.0)] {
                 for secs in [0.08, 0.4] {
-                    swipe(&mut rt, &mut clock, from, (target.0 - from.0, target.1 - from.1), secs);
-                    swipe(&mut rt, &mut clock, from, (0.0, 200.0), secs);
+                    swipe(&mut rt, from, (target.0 - from.0, target.1 - from.1), secs);
+                    swipe(&mut rt, from, (0.0, 200.0), secs);
                     assert_eq!(position(&rt), timeline, "a drag from the box moved the conversation");
                 }
             }
@@ -2064,7 +1987,7 @@ mod phone_approval_scroll_tests {
 
         // The control: a tap on the button is seen.
         let at = centre(info(&rt, &format!("allow-{id}")).rect);
-        swipe(&mut rt, &mut clock, at, (0.0, 0.0), 0.05);
+        swipe(&mut rt, at, (0.0, 0.0), 0.05);
         assert_eq!(replies(&seen, id), 1, "a tap on Allow once was not seen: {:?}", seen.lock().unwrap());
     }
 
@@ -2213,7 +2136,7 @@ mod phone_window_tests {
         let live = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(live_key)).unwrap();
         let tl = timeline(&rt);
         assert!(live.rect[1] + live.rect[3] <= tl.rect[1] + tl.rect[3] + 1.0, "the streamed reply is followed to its last line: live {:?}, timeline {:?}", live.rect, tl.rect);
-        assert!(extent(&rt) > 3000.0, "extent {}", extent(&rt));
+        assert!(extent(&rt) > 2000.0, "extent {}", extent(&rt));
     }
 
     #[test]

@@ -102,13 +102,13 @@ fn review_page(s: &State, q: &Question, look: &Look, t: &Tokens) -> El {
     c
 }
 
-/// The phone's option: a 56 pt row with the radio or check in the leading column; the choice is marked by the
-/// accent mark and the medium label.
+/// The phone's option: a 48 pt row led by its radio or check; the choice is marked by the accent mark and the
+/// medium label.
 fn phone_option(s: &State, q: &Question, item: &QuestionItem, at: usize, i: usize, t: &Tokens) -> El {
     let o = &item.options[i];
     let on = ask::pick_of(s, q, at).chosen.contains(&i);
-    let round = if item.multiple { 6.0 } else { 11.0 };
-    let marker = el().size(22.0, 22.0).radius(round).center();
+    let round = if item.multiple { 4.0 } else { 10.0 };
+    let marker = el().size(20.0, 20.0).radius(round).center();
     let marker = if on {
         marker.border(2.0, t.accent).child(el().size(10.0, 10.0).radius(if item.multiple { 2.0 } else { 5.0 }).fill(t.accent))
     } else { marker.border(1.5, t.faint) };
@@ -118,15 +118,15 @@ fn phone_option(s: &State, q: &Question, item: &QuestionItem, at: usize, i: usiz
         label = label.child(text(preview.clone()).font(style::meta(400.0)).color(t.muted).wrap());
     }
     let qid = q.id.clone();
-    row().key(format!("opt-{}-{}-{}", q.id, item.id, o.id)).w_full().min_h(56.0).pl(style::EDGE).pr(style::RIGHT).py(8.0).center_y()
-        .press_fill(style::pressed(t, t.panel))
+    row().key(format!("opt-{}-{}-{}", q.id, item.id, o.id)).w_full().min_h(48.0).pl(style::TEXT).pr(style::RIGHT).py(8.0).center_y()
+        .press_fill(style::pressed(t, t.canvas))
         .role(if item.multiple { "checkbox" } else { "radio" }).checked(on).disabled(s.answering.contains(&q.id))
         .child(label)
-        .child(el().absolute(style::LEAD - 11.0, 17.0).child(marker))
+        .child(el().absolute(style::LEAD - 10.0, 14.0).child(marker))
         .on_press(move |s: &mut State, tx: &mut Tx| ask::choose(s, &qid, i, tx))
 }
 
-/// The phone's question sheet: the approval sheet's surface and diamond, the question as its title.
+/// The phone's question sheet: the approval sheet's amber rule, the question as its title.
 fn phone_card(s: &State, q: &Question, viewed: &str, t: &Tokens) -> El {
     let total = q.items.len();
     let at = ask::page_of(s, q);
@@ -136,10 +136,9 @@ fn phone_card(s: &State, q: &Question, viewed: &str, t: &Tokens) -> El {
     let head = style::heading();
     let said = item.map_or_else(|| "Review your answers".to_owned(), |i| i.question.clone());
     let inset = |e: El| e.pl(style::EDGE).pr(style::RIGHT);
-    let mut card = col().key(format!("question-{}", q.id)).w_full().pt(16.0).pb(16.0).corners([style::SHEET, style::SHEET, 0.0, 0.0])
-        .fill(t.panel).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
-        .child(inset(col().w_full()).child(text(said).font(head).color(t.text).wrap().selectable(true)))
-        .child(el().absolute(style::LEAD - 6.0, 16.0 + (head.line_height - 12.0) / 2.0).child(crate::phone_parts::diamond(t, 12.0)));
+    let mut card = col().key(format!("question-{}", q.id)).w_full().pt(14.0).pb(14.0)
+        .fill(t.canvas).border_sides([style::RULE, 0.0, 0.0, 0.0], t.warning)
+        .child(inset(col().w_full()).child(text(said).font(head).color(t.text).wrap().selectable(true)));
 
     let mut notes: Vec<String> = Vec::new();
     if total > 1 { notes.push(if review { format!("{total} questions") } else { format!("Question {} of {total}", at + 1) }); }
@@ -148,12 +147,12 @@ fn phone_card(s: &State, q: &Question, viewed: &str, t: &Tokens) -> El {
         notes.push(if ticked == 0 { "Select all that apply".to_owned() } else { format!("{ticked} selected") });
     }
     if sent { notes.push("Sending…".to_owned()); }
-    if !notes.is_empty() { card = card.child(inset(col().w_full().pt(8.0)).child(text(notes.join(" · ")).font(style::meta(400.0)).color(t.muted))); }
+    if !notes.is_empty() { card = card.child(inset(col().w_full().pt(2.0)).child(text(notes.join(" · ")).font(style::meta(400.0)).color(t.muted))); }
     if q.session_id != viewed {
         let title = s.model.sessions.get(&q.session_id).map(|x| x.title.as_str()).filter(|x| !x.is_empty()).unwrap_or("child");
         let child_id = q.session_id.clone();
         card = card.child(inset(row().key(format!("question-child-{child_id}")).w_full().min_h(44.0).center_y())
-            .role("button").label(format!("Open child {title}")).press_fill(style::pressed(t, t.panel))
+            .role("button").label(format!("Open child {title}")).press_fill(style::pressed(t, t.canvas))
             .child(text(format!("In child: {title}")).font(style::meta(400.0)).color(t.secondary).truncate().shrink().min_w(0.0))
             .on_press(move |s: &mut State| app::open_session(s, child_id.clone())));
     }
@@ -171,22 +170,21 @@ fn phone_card(s: &State, q: &Question, viewed: &str, t: &Tokens) -> El {
         body = body.child(answers);
     } else if let Some(item) = item {
         for i in 0..item.options.len() {
-            if i > 0 { body = body.child(crate::phone_parts::hairline(t.border)); }
             body = body.child(phone_option(s, q, item, at, i, t));
         }
     }
     card = card.child(col().key(ask::options_key(&q.id)).w_full().pt(8.0).max_h(320.0).scroll(ScrollSpec::default())
         .focusable(true).no_focus_ring().child(body));
 
-    let mut actions = inset(row().w_full()).pt(16.0).gap(8.0);
+    let mut actions = inset(row().w_full()).pt(12.0).gap(8.0);
     if total > 1 && at > 0 && !sent {
         let qid = q.id.clone();
-        actions = actions.child(style::button(&format!("prev-{}", q.id), "Back", style::Kind::Outlined, t, t.panel)
+        actions = actions.child(style::button(&format!("prev-{}", q.id), "Back", style::Kind::Outlined, t, t.canvas)
             .grow(1.0).flex_basis(0.0).on_press(move |s: &mut State, tx: &mut Tx| ask::page(s, &qid, false, tx)));
     }
     if crate::commands::question_locked(s) {
         let can = crate::compose::can_send(s);
-        actions = actions.child(style::button("send", ask::composer_action(s), style::Kind::Filled, t, t.panel)
+        actions = actions.child(style::button("send", ask::composer_action(s), style::Kind::Filled, t, t.canvas)
             .grow(1.0).flex_basis(0.0).disabled(!can).opacity(if can { 1.0 } else { 0.4 }).on_press(app::send_prompt));
     }
     card.child(actions)

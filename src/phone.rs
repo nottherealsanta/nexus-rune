@@ -562,7 +562,7 @@ fn web_share(title: &str, text: &str) -> bool {
 
 /// Which pages have content scrolled under their header: only then does the header show its hairline.
 #[derive(Default)]
-pub struct Under { pub sessions: bool, pub settings: bool, pub conversation: bool, pub manager: bool, pub files: bool }
+pub struct Under { pub settings: bool, pub files: bool }
 
 #[derive(Default)]
 pub struct Phone {
@@ -576,9 +576,7 @@ pub struct Phone {
     pub all_projects: bool,
     /// The Sessions filter line holds the search field.
     pub search_open: bool,
-    /// A running conversation's title block in the page: its height, and whether it has scrolled under the bar.
-    pub title_h: f32,
-    pub title_gone: bool,
+    /// The sheet that chooses which project's sessions the list shows.
     pub project_menu: bool,
     pub files: Files,
     /// The long-press Send choice (Queue / Interrupt and send) is showing.
@@ -599,35 +597,16 @@ pub struct Phone {
     /// A conversation's kept offset, applied again once its rows are laid out: its windowed list
     /// mounts in that commit and would otherwise start at its end.
     pub restoring: Option<(String, f32)>,
-    /// The Sessions and Settings roots' titles.
-    pub titles: [Title; 2],
     /// The parent conversation a subagent was opened from, drawn under it while backing out.
     pub parent_view: Option<crate::model::View>,
 }
 
 // ------------------------------------------------------------------------------------------- motion
 
-/// A root page's two titles, crossfaded by the scroll offset.
-pub struct Title { pub compact: Live<f32>, pub large: Live<f32> }
-
-impl Default for Title {
-    fn default() -> Self { Title { compact: Live::new(0.0), large: Live::new(1.0) } }
-}
-
-/// The points of scroll over which the large title gives way to the one in the bar.
-const COLLAPSE: f32 = 40.0;
-
-/// A root page scrolled: remember where, and move the titles with it. Only the hairline rebuilds the view.
+/// A root page scrolled: remember where. Nothing on the page depends on it, so the view is not rebuilt.
 pub fn root_scrolled(s: &mut State, page: Page, offset: f32, tx: &mut Tx) {
     s.phone.scrolls.insert(memory_key(&Route::Root(page)), offset);
-    let (title, under) = match page {
-        Page::Settings => (&s.phone.titles[1], &mut s.phone.under.settings),
-        _ => (&s.phone.titles[0], &mut s.phone.under.sessions),
-    };
-    title.large.set(1.0 - (offset / COLLAPSE).clamp(0.0, 1.0));
-    title.compact.set(((offset - COLLAPSE / 3.0) / (COLLAPSE * 2.0 / 3.0)).clamp(0.0, 1.0));
-    let now = offset > 1.0;
-    if *under != now { *under = now } else { tx.live_only() }
+    tx.live_only();
 }
 
 /// A transcript scrolled: only a place above its end is kept, the end is followed.

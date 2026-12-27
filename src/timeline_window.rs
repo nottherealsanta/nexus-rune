@@ -38,10 +38,10 @@ impl Entry {
 /// depend on it until the row is measured.
 pub fn estimate(row: &Row) -> f32 {
     match row {
-        Row::User { text, .. } | Row::Pending { text, .. } => wrapped(text, 26.0),
-        Row::Text { text, .. } => wrapped(text, 27.0).min(900.0),
-        Row::Activity { .. } => 44.0,
-        Row::Child { .. } => 56.0,
+        Row::User { text, .. } | Row::Pending { text, .. } => SPEAKER + wrapped(text, 24.0),
+        Row::Text { text, .. } => wrapped(text, 24.0).min(900.0),
+        Row::Activity { .. } => 39.0,
+        Row::Child { .. } => 53.0,
         Row::Thought(_) => 34.0,
         Row::Footer { .. } => 28.0,
         Row::Older { .. } | Row::Divider { .. } => 36.0,
@@ -49,6 +49,9 @@ pub fn estimate(row: &Row) -> f32 {
         Row::Handoff { .. } => 120.0,
     }
 }
+
+/// The speaker's name above a turn, with the space under it.
+pub const SPEAKER: f32 = 21.0;
 
 /// The height of `text` at about 36 characters a line, which fits the narrowest common phone column.
 fn wrapped(text: &str, line: f32) -> f32 {

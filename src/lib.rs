@@ -45,6 +45,7 @@ pub mod find_files;
 pub mod settings;
 pub mod splash;
 pub mod saved_list;
+pub mod saved_drafts;
 pub mod fmt;
 mod fonts;
 pub mod git_actions;
