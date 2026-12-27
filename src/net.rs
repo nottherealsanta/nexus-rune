@@ -133,7 +133,7 @@ pub fn set_core_override(url: &str, token: Option<String>) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         if let Ok(mut o) = OVERRIDE.lock() { *o = Some((url.clone(), token.clone())); }
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         { save_ios_core(&url, token.as_deref()); }
     }
     #[cfg(target_arch = "wasm32")]
@@ -163,9 +163,9 @@ pub fn current_core_url() -> Option<String> {
 
 /// Whether this target still needs a Core address before the client can connect (iOS first run).
 pub fn needs_connect() -> bool {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     { imp::daemon().is_err() }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     { false }
 }
 
@@ -213,7 +213,7 @@ fn probe(url: &str, token: Option<&str>) -> Result<Value, String> {
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn save_ios_core(url: &str, token: Option<&str>) {
     let Some(home) = std::env::var_os("HOME") else { return };
     let dir = std::path::PathBuf::from(home).join("Documents");
@@ -304,7 +304,7 @@ mod imp {
         pub token: Option<String>,
     }
 
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub fn home() -> PathBuf {
         if let Some(h) = std::env::var_os("NEXUS10_HOME") { return PathBuf::from(h); }
         let user = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
@@ -326,7 +326,7 @@ mod imp {
     /// reads the same kind of saved address from a small `nexus-core.json` (`{url, token?}`): first beside the
     /// executable (bundled by `nexus ios`), then the app's `Documents/nexus-core.json` (a Connect screen can
     /// write this later). The token is optional because a phone normally reaches a Core bound off loopback.
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     fn saved_core() -> Option<Daemon> {
         let mut paths = Vec::new();
         // A Connect screen's saved address wins over the one bundled at build time.
@@ -351,13 +351,13 @@ mod imp {
             if let Some((url, token)) = o.clone() { return Ok(at(&url, token)); }
         }
         if let Some(d) = env_core() { return Ok(d); }
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             return saved_core().ok_or_else(|| {
                 "No Core address is configured. Bundle one with `nexus ios --core <address>`, or set NEXUS_URL.".to_owned()
             });
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let path = home().join("daemon.json");
             let raw = std::fs::read_to_string(&path).map_err(|_| format!("Core is not running (no {}); run `nexus daemon start`", path.display()))?;
@@ -1060,7 +1060,7 @@ mod imp {
 pub use imp::{after, call, call_binary, call_bytes, call_detailed_plain, call_keyed, call_raw, call_raw_detailed, media_url, open_post_stream, open_stream, socket_url, start_sync};
 #[cfg(not(target_arch = "wasm32"))]
 pub use imp::{blocking, blocking_detailed};
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 pub use imp::home;
 
 /// What a long-lived GET (a terminal's SSE stream) reports: opened, a chunk of its body, ended (with why).

@@ -73,7 +73,7 @@ pub mod media_view;
 pub mod markdown_tables;
 mod mermaid_fence;
 pub mod metrics;
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
 pub mod mic;
 pub mod model;
 pub mod needs;
@@ -139,7 +139,7 @@ use rune::{App, AppSpec, Chrome};
 /// Opens the native audio output used by voice cues, speech, wake chime, Manager live audio and
 /// the recorder player. Tests use Rune's device-less silent clock so `cargo test` never opens a
 /// real output device; production behavior is unchanged.
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
 pub(crate) fn open_audio_output(
     spec: rune_media_av::AudioOutputSpec,
 ) -> Result<rune_media_av::AudioOutput, rune_media_av::AudioOutputError> {
@@ -163,6 +163,12 @@ pub fn start() {
             browser_window::run();
             return;
         }
+    }
+    // Android sets no usable HOME; saved addresses and layout live in the app's private files directory.
+    #[cfg(target_os = "android")]
+    if let Some(dir) = rune::android::files_dir() {
+        // SAFETY: the entry function runs before the app starts any thread that reads the environment.
+        unsafe { std::env::set_var("HOME", dir) };
     }
     let spec = AppSpec {
         on_key: Some(app::on_key),
@@ -202,7 +208,13 @@ pub fn start() {
                 browser_comment::browser_comment_bar::init_fixture(&mut state, &fixture);
             }
             state
-        }).on_ready(move |_| handle.update(|s, tx| { tx.instant(); tx.focus_when_shown("composer", true); app::start(s); }));
+        }).on_ready(move |_| handle.update(|s, tx| {
+            tx.instant();
+            // On a tablet, focusing the composer at launch would cover half the screen with the keyboard.
+            if s.connect.open { tx.focus_when_shown("connect-address", true); }
+            else if !cfg!(target_os = "android") { tx.focus_when_shown("composer", true); }
+            app::start(s);
+        }));
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
     let app = app.on_ime(crate::browser_live::surface::ime);
     #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
@@ -227,6 +239,17 @@ fn view(s: &app::State, cx: &mut rune::Cx<app::State>) -> rune::El {
     if let Ok(fixture) = std::env::var("NEXUS_RUNE_COMMENT_BAR_TEST") {
         return browser_comment::browser_comment_bar::fixture(s, cx, &fixture);
     }
+    // Android draws edge to edge: keep the desktop shell clear of the system bars and the keyboard.
+    #[cfg(target_os = "android")]
+    {
+        let [top, right, bottom, left] = cx.safe_area();
+        let bottom = bottom.max(cx.keyboard_inset());
+        let dark = s.dark.unwrap_or_else(|| cx.system_dark());
+        let shell = app::view(s, cx);
+        return rune::col().w_full().h_full().fill(theme::tokens(dark).canvas)
+            .pt(top).pr(right).pb(bottom).pl(left).child(shell);
+    }
+    #[cfg(not(target_os = "android"))]
     app::view(s, cx)
 }
 
@@ -237,3 +260,6 @@ fn poll(s: &mut app::State, clock: f64, tx: &mut rune::Tx) -> bool {
 }
 #[cfg(not(target_os = "ios"))]
 use app::poll;
+
+#[cfg(target_os = "android")]
+rune::android_main!(start);

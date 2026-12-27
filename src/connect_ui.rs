@@ -33,7 +33,8 @@ impl Default for Connect {
 pub fn open(s: &mut State) {
     if !s.connect.loaded { s.connect.recent = phone_connect::load_recent(); s.connect.loaded = true; }
     // A Mac's Core is usually this machine; a saved address wins over the default.
-    let address = net::current_core_url().unwrap_or_else(|| "http://127.0.0.1:4747".into());
+    let fallback = if cfg!(target_os = "android") { "http://" } else { "http://127.0.0.1:4747" };
+    let address = net::current_core_url().unwrap_or_else(|| fallback.into());
     s.connect.address = TextEdit::new(address);
     s.connect.problem = None;
     s.connect.busy = false;
@@ -85,8 +86,12 @@ pub fn stage(s: &State, t: &Tokens, w: f32, h: f32) -> Option<El> {
     let c = &s.connect;
     let mut form = col().w(420.0).gap(14.0);
     form = form.child(text("Connect to Core").font(DISPLAY).color(t.text));
-    form = form.child(text("A local Core is found automatically from ~/.nexus/daemon.json. To use a Core on another machine, enter its address — for example http://192.168.1.20:4747 — started with NEXUS_HOST=0.0.0.0 nexus serve.")
-        .font(BODY).color(t.secondary).wrap());
+    let help = if cfg!(target_os = "android") {
+        "Turn on Tailscale, then enter the address of the computer running Core, for example http://my-mac.tail1234.ts.net:4747."
+    } else {
+        "A local Core is found automatically from ~/.nexus/daemon.json. To use a Core on another machine, enter its address — for example http://192.168.1.20:4747 — started with NEXUS_HOST=0.0.0.0 nexus serve."
+    };
+    form = form.child(text(help).font(BODY).color(t.secondary).wrap());
     let input = TextInput::new(&c.address).plain().placeholder("http://192.168.1.20:4747").label("Core address")
         .text_style(BODY).on_edit(|s: &mut State| &mut s.connect.address)
         .on_submit(|s: &mut State, _| { let raw = s.connect.address.text.clone(); submit(s, &raw); })

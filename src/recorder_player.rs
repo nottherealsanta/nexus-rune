@@ -12,7 +12,7 @@
 //!   comes from `AudioContext.currentTime`.
 //! * iOS: compiling is all that is required; `load` reports playback as unavailable, like `voice`.
 
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -95,9 +95,9 @@ struct Inner {
     base: u64,
     ended: bool,
     generation: u64,
-    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
     output: Option<Arc<rune_media_av::AudioOutput>>,
-    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
     cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -129,9 +129,9 @@ impl RecorderPlayer {
         Self { inner: Arc::new(Mutex::new(Inner {
             id: None, loading: false, error: None, samples: None, rate: 16_000, duration: 0,
             playing: false, base: 0, ended: false, generation: 0,
-            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+            #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
             output: None,
-            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+            #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
             cancel: None,
         })) }
     }
@@ -155,14 +155,14 @@ impl RecorderPlayer {
             inner.loading = true;
             inner.error = None;
         }
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             let _ = (h, generation);
             let mut inner = self.lock();
             inner.loading = false;
-            inner.error = Some("Audio playback is not available on iOS yet".into());
+            inner.error = Some("Audio playback is not available on this device yet".into());
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let inner = self.inner.clone();
             let path = format!("/api/recordings/{recording_id}/audio.wav");
@@ -295,7 +295,7 @@ impl RecorderPlayer {
     }
 
     fn live_position(&self, inner: &Inner) -> u64 {
-        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+        #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
         {
             if let Some(out) = &inner.output {
                 return inner.base.saturating_add(out.heard_frames());
@@ -312,7 +312,7 @@ impl RecorderPlayer {
     fn start_locked(&self, inner: &mut Inner, from: u64) -> Result<(), String> {
         let samples = inner.samples.clone().ok_or("No recording is loaded")?;
         let rate = inner.rate;
-        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+        #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
         {
             let spec = rune_media_av::AudioOutputSpec::new(rune_media_av::SampleFormat::F32, rate.max(MIN_RATE), 1)
                 .buffer_duration(std::time::Duration::from_millis(500))
@@ -353,16 +353,16 @@ impl RecorderPlayer {
             inner.ended = false;
             return web_start(rate, from);
         }
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             let _ = (samples, rate, from);
-            Err("Audio playback is not available on iOS yet".into())
+            Err("Audio playback is not available on this device yet".into())
         }
     }
 
     #[allow(unused_variables)]
     fn stop_locked(&self, inner: &mut Inner) {
-        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+        #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
         {
             if let Some(cancel) = inner.cancel.take() { cancel.store(true, Ordering::SeqCst); }
             if let Some(out) = inner.output.take() {
@@ -635,7 +635,7 @@ mod tests {
 
     /// A manual native smoke test: a silent output paces the playhead. Run with
     /// `cargo test --locked --lib native_playback -- --ignored --nocapture`.
-    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
     #[test]
     #[ignore = "opens an audio output (silent here); run manually"]
     fn native_playback_advances_seeks_and_ends() {

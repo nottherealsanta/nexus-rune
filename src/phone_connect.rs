@@ -235,9 +235,9 @@ pub fn paste(_s: &mut State, tx: &mut rune::Tx) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn recent_path() -> Option<std::path::PathBuf> {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     { return std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Documents").join("nexus-connect.json")); }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         std::env::var_os("NEXUS10_HOME").map(std::path::PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".nexus")))

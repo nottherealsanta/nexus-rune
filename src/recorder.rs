@@ -664,7 +664,7 @@ fn finish_start_intent(s: &mut State) {
 fn start_capture(s: &mut State) {
     let stop = Arc::new(AtomicBool::new(false));
     s.recorder.capture = Some(Capture { stop: stop.clone() });
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     {
         let handle = s.handle.clone();
         let test = std::env::var_os("NEXUS_RUNE_RECORDER_TEST").is_some();
@@ -725,8 +725,8 @@ fn start_capture(s: &mut State) {
     }
     #[cfg(target_arch = "wasm32")]
     { let _ = s; start_web_capture(s, stop); }
-    #[cfg(target_os = "ios")]
-    { let _ = s; s.recorder.error = Some("Recording is not available on iOS yet".into()); s.recorder.phase = Phase::Failed; }
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    { let _ = s; s.recorder.error = Some("Recording is not available on this device yet".into()); s.recorder.phase = Phase::Failed; }
 }
 
 fn capture_samples(s: &mut State, samples: Vec<f32>) {

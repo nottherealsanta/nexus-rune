@@ -2550,7 +2550,7 @@ mod tests {
         (State::new(app.handle()), Tx::default())
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn dictation_limit_stops_and_keeps_the_final_transcript() {
         let (mut s, mut tx) = dictation_state();
@@ -2570,7 +2570,7 @@ mod tests {
         assert!(!s.voice.busy);
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn leaving_during_a_partial_request_sends_the_final_after_it() {
         let (mut s, mut tx) = dictation_state();

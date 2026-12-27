@@ -26,7 +26,7 @@ serde_json = "1"
 regex = "1"
 nexus-interface = { git = "https://github.com/nottherealsanta/nexus-interface", rev = "7b7c4ad9888a42dc4f713f8d201a47085a5302e9" }
 nexus-annotate = { git = "https://github.com/nottherealsanta/nexus-annotate", rev = "3a0d727f50d8a264504dcc72aa597647786297f5" }
-nexus-vt = { git = "https://github.com/nottherealsanta/nexus-vt", rev = "86e71f403a0f2433e54d2983e93a847a372eb78a" }
+nexus-vt = { git = "https://github.com/nottherealsanta/nexus-vt", rev = "4266c1e4d9ae11328972edaa4cb46d30399ed9d9" }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 base64 = "0.22"
 pulldown-cmark = { version = "=0.13.4", default-features = false }
@@ -39,11 +39,16 @@ rune-notify = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c13
 libc = "0.2"
 # The recorder's client recovery capability: 32 OS-CSPRNG bytes (plan 54).
 getrandom = "0.3"
-# The Manager's GPT-Live audio socket (raw PCM16 both ways); Core owns WebRTC.
+
+# The Manager's GPT-Live audio socket (raw PCM16 both ways); Core owns WebRTC. Android reaches Core over plain
+# HTTP inside the tailnet, so it skips TLS (which would need an OpenSSL cross-build).
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
 tungstenite = { version = "=0.28.0", features = ["native-tls"] }
+[target.'cfg(target_os = "android")'.dependencies]
+tungstenite = "=0.28.0"
 # Microphone capture for dictation, native desktop only: Rune keeps its audio input private, and its iOS
 # audio input is not wired (dictation reports unavailable there).
-[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))'.dependencies]
+[target.'cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))'.dependencies]
 rune-media-av = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0", default-features = false }
 
 # Offline wake word (plan 83), native macOS only: Core ML detector and models compiled into the crate.

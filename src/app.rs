@@ -712,8 +712,11 @@ impl State {
         crate::settings::restore_prefs(&mut state);
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
         crate::compose::dictation_test_fixture(&mut state);
-        // iOS with no bundled or saved address opens the phone Connect screen first.
-        if crate::net::needs_connect() { state.phone.connect.open = true; }
+        // Mobile with no saved address opens Connect first: the phone's screen, or the desktop one on a tablet.
+        if crate::net::needs_connect() {
+            state.phone.connect.open = true;
+            crate::connect_ui::open(&mut state);
+        }
         state
     }
 
@@ -865,7 +868,8 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     if std::mem::take(&mut s.focus_composer_pending) { tx.focus("composer", true); }
-    if std::mem::take(&mut s.composer_focus_pending) && !s.is_phone() {
+    // Android never focuses the composer by itself: the on-screen keyboard would cover half the tablet.
+    if std::mem::take(&mut s.composer_focus_pending) && !s.is_phone() && !cfg!(target_os = "android") {
         tx.focus_when_shown("composer", true);
     }
     // Launch settles over a few frames (the catalog, config and draft answers rebuild the view), which can
@@ -1134,7 +1138,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 s.project = s.model.ordered_projects().first().map(|p| p.id.clone());
             }
             // Nothing to open at launch: show the new-session view with the last agent and its model.
-            if first && s.project.is_some() && s.model.selected().is_none() && !s.is_phone() {
+            if first && s.project.is_some() && s.model.selected().is_none() && !s.is_phone() && !cfg!(target_os = "android") {
                 show_new(s);
                 tx.focus_when_shown("composer", true);
                 s.launch_focus_until = Some(crate::fmt::now() + 2.0);
@@ -1962,6 +1966,10 @@ pub fn new_session(s: &mut State, project: String, first: Option<String>) {
         }
     });
 }
+
+/// Whether a click or launch may move focus to the composer by itself. Not on Android, where that opens the
+/// on-screen keyboard over half the tablet.
+pub const AUTO_FOCUS: bool = !cfg!(target_os = "android");
 
 /// "New session": the current project's composer with no session open (NSH's new-session view).
 pub fn start_new(s: &mut State, tx: &mut Tx) {

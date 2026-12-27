@@ -77,7 +77,7 @@ pub struct Voice {
     pub speaking: bool,
     pub playback_gen: u64,
     pub playback_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     pub playback: Option<std::sync::Arc<rune_media_av::AudioOutput>>,
 }
 
@@ -311,7 +311,7 @@ pub fn remove_model(s: &mut crate::app::State, target: &str, token: Option<u64>)
     });
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 pub fn play_cue(cue: Cue) {
     std::thread::spawn(move || {
         let spec = rune_media_av::AudioOutputSpec::new(rune_media_av::SampleFormat::F32, 48_000, 1)
@@ -356,7 +356,7 @@ pub fn play_cue(cue: Cue) {
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub fn play_cue(_: Cue) {}
 
 
@@ -509,14 +509,14 @@ pub fn stop_speaking(s: &mut crate::app::State) {
     set_speaking(s, false);
     s.notice = None;
     s.alerts.clear_text("Speaking");
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     if let Some(out) = s.voice.playback.take() { out.flush(); out.pause(); }
     #[cfg(target_arch = "wasm32")]
     stop_web();
     crate::net::send(&s.handle, "POST", "/api/voice/speak/stop", Some(json!({})), |_: &mut crate::app::State, _, _| {});
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 fn play_samples(s: &mut crate::app::State, rate: u32, channels: u16, samples: Vec<f32>, _wav: &[u8], token: u64) {
     let spec = rune_media_av::AudioOutputSpec::new(rune_media_av::SampleFormat::F32, rate.max(8_000), channels.max(1))
         .buffer_duration(std::time::Duration::from_millis(500));
@@ -549,7 +549,7 @@ fn play_samples(s: &mut crate::app::State, rate: u32, channels: u16, samples: Ve
 /// Output rate of the instant wake chime (pre-generated at listener start).
 pub(crate) const WAKE_CHIME_RATE: u32 = 48_000;
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 fn unix_now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -560,7 +560,7 @@ fn unix_now() -> f64 {
 /// Play the short wake chime on a local output immediately at detection, before the call engine
 /// exists. The samples are pre-generated when the listener starts; playback is ~180 ms, long before
 /// the Manager call's VPIO engine engages.
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 pub(crate) fn play_wake_chime(s: &mut crate::app::State, detected_at: f64) {
     let samples = if s.wake.chime.is_empty() {
         nexus_interface::wake_fx::chime(WAKE_CHIME_RATE)
@@ -609,11 +609,11 @@ pub(crate) fn play_wake_chime(s: &mut crate::app::State, detected_at: f64) {
     });
 }
 
-#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+#[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
 pub(crate) fn play_wake_chime(_s: &mut crate::app::State, _detected_at: f64) {}
 
 /// Streaming linear resampler for the fetched acknowledgement into the call engine's 24 kHz mono.
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 struct StreamResampler {
     in_rate: u32,
     next_pos: f64,
@@ -621,7 +621,7 @@ struct StreamResampler {
     buf: std::collections::VecDeque<f32>,
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 impl StreamResampler {
     fn new(in_rate: u32) -> Self {
         Self { in_rate: in_rate.max(1), next_pos: 0.0, base: 0, buf: std::collections::VecDeque::new() }
@@ -668,7 +668,7 @@ impl StreamResampler {
     }
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 #[derive(Default)]
 struct AckParser {
     wav: WavStream,
@@ -683,7 +683,7 @@ struct AckParser {
 /// Fetch `/api/wake/acknowledge` concurrently with the Manager call, parse the unknown-length WAV
 /// as it streams, resample it to 24 kHz mono and buffer it for the call's VPIO engine player
 /// (`manager_live`). If the engine is not up within 3 s of detection the relay drops it.
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 pub(crate) fn play_wake_ack(s: &mut crate::app::State, token: &str, detected_at: f64) {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -802,7 +802,7 @@ pub(crate) fn play_wake_ack(s: &mut crate::app::State, token: &str, detected_at:
     );
 }
 
-#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+#[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
 pub(crate) fn play_wake_ack(_s: &mut crate::app::State, _token: &str, _detected_at: f64) {}
 
 #[cfg(target_arch = "wasm32")]
@@ -855,14 +855,14 @@ fn play_samples(s: &mut crate::app::State, _rate: u32, _channels: u16, _samples:
     });
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn play_samples(s: &mut crate::app::State, _rate: u32, _channels: u16, _samples: Vec<f32>, _wav: &[u8], _token: u64) {
     set_speaking(s, false);
-    s.notice = Some("Audio playback is not available on iOS yet".into());
+    s.notice = Some("Audio playback is not available on this device yet".into());
 }
 
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 pub struct Recorder {
     /// Process-wide microphone ownership held for the capture's lifetime.
     _mic: Option<crate::mic::MicGuard>,
@@ -896,11 +896,11 @@ impl Drop for Recorder {
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub struct Recorder { pub started: f64 }
 
 /// The device callback holds only a `Weak`, so a dropped `Recorder` frees its samples and later callbacks do nothing.
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 fn capture_sink(samples: &std::sync::Arc<std::sync::Mutex<CaptureSamples>>) -> impl Fn(&[f32]) + Send + Sync + 'static {
     let sink = std::sync::Arc::downgrade(samples);
     move |chunk: &[f32]| {
@@ -910,19 +910,19 @@ fn capture_sink(samples: &std::sync::Arc<std::sync::Mutex<CaptureSamples>>) -> i
 
 /// rune-media's macOS callback context keeps a strong `Arc<SharedInput>` that the stream itself owns, so
 /// dropping the stream never stops the device; `stop()` must be explicit.
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 impl Drop for Recorder {
     fn drop(&mut self) {
         if let Some(stream) = &self._stream { stream.stop(); }
     }
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 pub fn start() -> Result<Recorder, String> {
     start_with_limit(Some(MAX_SECONDS as usize * SAMPLE_RATE))
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 fn start_with_limit(limit: Option<usize>) -> Result<Recorder, String> {
     use std::sync::{Arc, Mutex};
     if std::env::var_os("NEXUS_RUNE_DICTATION_TEST").is_some() { return Err("test microphone unavailable".into()); }
@@ -941,9 +941,9 @@ pub fn start_capture(s: &mut crate::app::State) -> Result<Option<Recorder>, Stri
     let ticket = s.voice.begin_capture();
     #[cfg(not(target_arch = "wasm32"))]
     {
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let rec = start_with_limit(Some(MAX_SECONDS as usize * SAMPLE_RATE));
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         let rec = start();
         let rec = rec.map_err(|e| { if s.voice.accepts(ticket) { s.voice.capture_pending = None; } e })?;
         if !s.voice.accepts(ticket) { return Err("microphone request was superseded".into()); }
@@ -956,8 +956,8 @@ pub fn start_capture(s: &mut crate::app::State) -> Result<Option<Recorder>, Stri
     { start_browser(s, ticket); Ok(None) }
 }
 
-#[cfg(target_os = "ios")]
-pub fn start() -> Result<Recorder, String> { Err("Dictation is not available on iOS yet".into()) }
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub fn start() -> Result<Recorder, String> { Err("Dictation is not available on this device yet".into()) }
 
 /// Drop the recording (if any) and its pending permission request, so a late answer is ignored.
 pub fn cancel_capture(s: &mut crate::app::State) {
@@ -1033,7 +1033,7 @@ fn start_browser(s: &mut crate::app::State, ticket: CaptureTicket) {
 }
 
 impl Recorder {
-    #[cfg(all(test, not(any(target_arch = "wasm32", target_os = "ios"))))]
+    #[cfg(all(test, not(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))))]
     pub(crate) fn test_capture(samples: &[f32], rate: u32) -> Self {
         let mut captured = CaptureSamples::new(rate, None);
         captured.push(samples);
@@ -1042,7 +1042,7 @@ impl Recorder {
 
     /// Recent microphone RMS without stopping capture or copying the recording.
     pub fn level(&self) -> f32 {
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let Ok(samples) = self.samples.try_lock() else { return 0.0 };
             let (sum, count) = samples.pcm.iter().rev().flat_map(|block| block.iter().rev()).take(2048)
@@ -1050,17 +1050,17 @@ impl Recorder {
             if count == 0 { return 0.0; }
             (sum / count as f32).sqrt().mul_add(5.0, 0.0).clamp(0.0, 1.0)
         }
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         { 0.0 }
     }
     /// Recorded seconds so far, without stopping capture.
     pub fn seconds(&self) -> f64 {
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let len = self.samples.try_lock().map(|samples| samples.len).unwrap_or(0);
             len as f64 / SAMPLE_RATE as f64
         }
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         { 0.0 }
     }
 }
@@ -1082,12 +1082,12 @@ pub fn wav(rec: &Recorder) -> Vec<u8> {
 
 /// The recording so far as a WAV, leaving capture running for the next preview.
 pub fn wav_snapshot(rec: &Recorder) -> Vec<u8> {
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         let (blocks, len) = rec.samples.lock().map(|samples| (samples.pcm.clone(), samples.len)).unwrap_or_default();
         pcm_wav(&blocks, len)
     }
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     { let _ = rec; pcm_wav(&[], 0) }
 }
 
@@ -1115,7 +1115,7 @@ fn pcm_wav(pcm: &[std::sync::Arc<[i16]>], len: usize) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn dropping_a_recorder_stops_the_device_and_frees_its_samples() {
         use std::sync::{Arc, Mutex};
@@ -1133,7 +1133,7 @@ mod tests {
         assert_eq!(feeder.push_sine(440.0, 0.5, 4_800), 0);
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn a_callback_after_the_recorder_is_gone_retains_nothing() {
         let samples = std::sync::Arc::new(std::sync::Mutex::new(CaptureSamples::new(48_000, None)));
@@ -1144,7 +1144,7 @@ mod tests {
         assert!(weak.upgrade().is_none());
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn capture_is_bounded_for_every_owner() {
         let mut capture = CaptureSamples::new(16_000, Some(MAX_SECONDS as usize * SAMPLE_RATE));
@@ -1201,7 +1201,7 @@ mod tests {
         assert_eq!(one[46..48], ((-0.5f32 * i16::MAX as f32) as i16).to_le_bytes());
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn a_wav_snapshot_leaves_capture_running() {
         let rec = Recorder::test_capture(&[0.5; 32], 16_000);
@@ -1298,7 +1298,7 @@ mod tests {
         assert!(bad.push(b"not a wav file").is_err());
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn streaming_ack_resampler_maps_input_rate_to_call_engine_24k() {
         let input: Vec<f32> = (0..1600).map(|i| i as f32 / 1600.0).collect();

@@ -244,7 +244,7 @@ mod tests {
 
     fn new_session_view(s: &mut State) { app::start_new(s, &mut Tx::default()); }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     fn record(s: &mut State) -> u64 {
         let end = s.draft.text.len();
         crate::compose::dictation_started(s, end);
@@ -252,7 +252,7 @@ mod tests {
         crate::compose::test_generation(s)
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn new_session_and_closing_the_tab_stop_recording_and_keep_the_words_with_the_session() {
         let _guard = home();
@@ -274,7 +274,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn a_new_session_dictation_stays_with_the_new_session_draft() {
         let _guard = home();

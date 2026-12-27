@@ -646,7 +646,7 @@ mod tests {
 
     /// A has a draft and B waits with a question. Recording starts in `from`, a preview "heard" is
     /// shown, and the user switches to `to`. Returns the recording's generation for its final.
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     fn dictate_and_switch(from: &str, to: &str, before: impl FnOnce(&mut State)) -> (State, Tx, u64) {
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let mut s = State::new(app.handle());
@@ -673,7 +673,7 @@ mod tests {
         (s, tx, generation)
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     fn finish(s: &mut State, tx: &mut Tx, generation: u64, result: Result<&str, &str>) {
         let visible = s.draft.text.clone();
         crate::compose::apply_test_final_of(s, generation, result, tx);
@@ -681,7 +681,7 @@ mod tests {
         assert_eq!(s.draft.text, visible, "the visible composer changed");
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn a_dictated_answer_stays_with_its_question() {
         let (mut s, mut tx, generation) = dictate_and_switch("b", "a", |_| {});
@@ -694,7 +694,7 @@ mod tests {
         assert_eq!(s.draft.text, "spoken");
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn a_dictated_draft_stays_with_its_session() {
         let (mut s, mut tx, generation) = dictate_and_switch("a", "b", |_| {});
@@ -705,7 +705,7 @@ mod tests {
         assert_eq!(s.draft.text, "a draft spoken");
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn a_late_final_keeps_what_was_typed_since() {
         for (typed, after) in [("a draft heard typed", "a draft spoken typed"), ("a draft retyped", "a draft retyped")] {
@@ -719,7 +719,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn a_failed_final_leaves_the_preview_with_its_owner() {
         let (mut s, mut tx, generation) = dictate_and_switch("a", "b", |_| {});
@@ -727,7 +727,7 @@ mod tests {
         assert_eq!(s.drafts["a"].text, "a draft heard");
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn a_resolved_questions_dictation_goes_to_its_sessions_draft() {
         for result in [Ok("spoken"), Err("boom")] {
@@ -739,7 +739,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     #[test]
     fn a_send_pressed_before_the_switch_is_dropped_and_the_transcript_stays_unsent() {
         let (mut s, mut tx, generation) = dictate_and_switch("a", "b", |s| s.send_after_dictation = Some("send".into()));

@@ -6,7 +6,7 @@
 //!   overwriting; the callback gets the absolute path so the caller can show "Saved to …".
 //! * iOS: unavailable.
 
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
 use std::path::PathBuf;
 
 use rune::AppHandle;
@@ -40,7 +40,7 @@ pub fn sanitize_title(title: &str) -> String {
 pub fn file_name(title: &str, ext: &str) -> String { format!("{}.{ext}", sanitize_title(title)) }
 
 /// `~/Downloads` (created if needed) on native macOS.
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
 fn downloads_dir() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("No home directory")?;
     let dir = home.join("Downloads");
@@ -49,7 +49,7 @@ fn downloads_dir() -> Result<PathBuf, String> {
 }
 
 /// Write `bytes` to the first free `base.ext`, `base (2).ext`, `base (3).ext`… and return its path.
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
 pub fn write_unique(dir: &std::path::Path, base: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     use std::io::Write as _;
     for n in 1..=1000 {
@@ -95,7 +95,7 @@ fn save<S: 'static>(
     accept: &'static str,
     done: impl FnOnce(&mut S, Result<String, String>, &mut rune::Tx) + Send + 'static,
 ) {
-    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
     {
         let base = sanitize_title(title);
         let app = h.clone();
@@ -128,10 +128,10 @@ fn save<S: 'static>(
             done(s, result, tx);
         });
     }
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         let _ = (path, title, ext, accept);
-        h.update(move |s, tx| done(s, Err("Saving recordings is not available on iOS yet".to_owned()), tx));
+        h.update(move |s, tx| done(s, Err("Saving recordings is not available on this device yet".to_owned()), tx));
     }
 }
 
@@ -188,7 +188,7 @@ mod tests {
         assert_eq!(file_name("Weekly sync", "wav"), "Weekly sync.wav");
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
     #[test]
     fn collision_naming_adds_a_counter() {
         let dir = std::env::temp_dir().join(format!("nexus-rune-export-{}-{}", std::process::id(), crate::fmt::now() as u64));

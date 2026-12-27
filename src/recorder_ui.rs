@@ -1432,7 +1432,7 @@ fn menu_popup(s: &State, v: &View, t: &Tokens, width: f32, layer: &mut Vec<El>) 
             let label = recording_title(&item.recording);
             let mut menu = col().w(220.0).padding(4.0).fill(t.raised).border(1.0, t.border).key(format!("recorder-menu-{i}"));
             for (action, caption) in [("copy", txt("recorder.action.copy_transcript")), ("rename", txt("recorder.library.rename")), ("audio", txt("recorder.library.export_audio")), ("transcript", txt("recorder.library.export_transcript"))] {
-                if cfg!(target_os = "ios") && matches!(action, "audio" | "transcript") { continue; }
+                if cfg!(any(target_os = "ios", target_os = "android")) && matches!(action, "audio" | "transcript") { continue; }
                 let id = id.to_owned();
                 let title = label.clone();
                 menu = menu.child(el().key(format!("recorder-menu-{action}-{i}")).w_full().h(30.0).px(10.0).center_y().role("button").label(caption.clone())

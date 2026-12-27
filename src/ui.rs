@@ -313,6 +313,12 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     // A phone-width window (or any iPhone, or a coarse-pointer landscape phone) is the cut-down phone client,
     // not a squeezed desktop (plans/05 "Mobile scope").
     let (w, h) = cx.window_size();
+    // The Android root is padded by the system bars and keyboard (`lib.rs`), so lay out in what is left.
+    #[cfg(target_os = "android")]
+    let h = {
+        let [top, _, bottom, _] = cx.safe_area();
+        h - top - bottom.max(cx.keyboard_inset())
+    };
     let k = kit(dark);
     let t = tokens(dark);
     let web_touch = cfg!(target_arch = "wasm32") && cx.touch_controls();
@@ -758,7 +764,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                                         crate::commands::run(s, "sidebar.step_back", tx);
                                     } else {
                                         app::press_project(s, id);
-                                        if s.model.selected().is_none() { tx.focus("composer", false); } else { tx.focus_when_shown("composer", true); }
+                                        if s.model.selected().is_none() { tx.focus("composer", false); } else if app::AUTO_FOCUS { tx.focus_when_shown("composer", true); }
                                     }
                                 }
                                 return true;
@@ -1003,7 +1009,7 @@ fn subagents_section(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
                 .child(row().gap(4.0)
                     .child(text(r.status).font(META).color(tone))
                     .child(text(if elapsed.is_empty() { String::new() } else { format!("· {elapsed}") }).font(META).color(t.muted))))
-            .on_press(move |s: &mut State, tx: &mut Tx| { app::open_session(s, id.clone()); tx.focus_when_shown("composer", true); }));
+            .on_press(move |s: &mut State, tx: &mut Tx| { app::open_session(s, id.clone()); if app::AUTO_FOCUS { tx.focus_when_shown("composer", true); } }));
     }
     Some(col().key("subagents").w_full().border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(row().key("subagents-head").w_full().px(14.0).pt(8.0).pb(4.0).gap(6.0).center_y()
@@ -1135,7 +1141,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let mods = tx.mods();
             if mods.cmd || mods.ctrl { crate::layout::open_session_to_side(s, id.clone()); }
-            else { app::open_session(s, id.clone()); tx.focus_when_shown("composer", true); }
+            else { app::open_session(s, id.clone()); if app::AUTO_FOCUS { tx.focus_when_shown("composer", true); } }
             tx.instant();
         })
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
@@ -1847,7 +1853,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
         // A primary click that no control, link, fold toggle, card header or selectable-text row inside
         // the timeline claims (each has its own press handler or focus target) lands here and gives the
         // composer the keys. Presses on those children never reach this handler.
-        .on_press(move |_: &mut State, tx: &mut Tx| { if claims_blank_clicks { tx.focus("composer", false); } })
+        .on_press(move |_: &mut State, tx: &mut Tx| { if claims_blank_clicks && app::AUTO_FOCUS { tx.focus("composer", false); } })
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "timeline", ev, tx))
         .on_selection_change(move |s: &mut State, change: &rune::SelectionChange, tx: &mut Tx| {
             crate::quote_selection::timeline_changed(s, change, selection_session.as_deref(), group, &selection_view, tx);

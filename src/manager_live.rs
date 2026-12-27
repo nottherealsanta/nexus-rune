@@ -409,7 +409,7 @@ impl CallAudioPath {
 }
 
 /// Pure recovery logic for the call's audio output, kept free of rune-media so it can be tested.
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 mod output_watch {
     use super::{Duration, Instant};
 
@@ -488,7 +488,7 @@ mod output_watch {
     }
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 mod jitter {
     use super::{Duration, Instant};
 
@@ -554,7 +554,7 @@ mod jitter {
     }
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 mod echo_gate {
     use super::{rms, Duration, Instant};
 
@@ -718,7 +718,7 @@ mod echo_gate {
     }
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 mod platform {
     use super::*;
     use super::echo_gate::{DUCK_GAIN, EchoGate};
@@ -1762,7 +1762,7 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 mod platform {
     use super::*;
     pub fn is_open() -> bool { false }
@@ -1772,7 +1772,7 @@ mod platform {
     pub fn levels() -> (f32, f32) { (0.0, 0.0) }
     pub(crate) fn log_wake(_line: &str) {}
     pub fn start(handle: rune::AppHandle<crate::app::State>, _url: String, _shared: Shared) {
-        handle.update(|s: &mut crate::app::State, _: &mut rune::Tx| crate::manager::live_lost(s, "Manager call audio is not available on iOS yet.".into()));
+        handle.update(|s: &mut crate::app::State, _: &mut rune::Tx| crate::manager::live_lost(s, "Manager call audio is not available on this device yet.".into()));
     }
 }
 
@@ -1922,7 +1922,7 @@ mod tests {
         assert!(!text_resumes_output(""));
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     mod output_watch_tests {
         use super::super::output_watch::*;
         use std::time::{Duration, Instant};
@@ -1984,7 +1984,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     mod echo_gate_tests {
         use super::super::echo_gate::*;
         use super::super::FRAME;
@@ -2087,7 +2087,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     mod jitter_tests {
         use super::super::jitter::*;
         use std::time::{Duration, Instant};
@@ -2170,7 +2170,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     mod audio_log_tests {
         use super::super::platform::AudioLog;
         use std::time::{Duration, SystemTime, UNIX_EPOCH};

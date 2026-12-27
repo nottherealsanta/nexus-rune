@@ -1,7 +1,7 @@
 # nexus-rune
 
 The Rune client for Nexus: one Rust UI, built on [Rune](https://github.com/anomalyco/rune), for the browser
-(wasm), a native macOS window and iOS, with a phone layout and an installable PWA.
+(wasm), a native macOS window, iOS and Android tablets, with a phone layout and an installable PWA.
 
 ## Part of Nexus
 
@@ -15,6 +15,9 @@ published component repos ([nexus-interface](https://github.com/nottherealsanta/
 
 It needs a running Nexus Core to be useful (start one from Nexus Prime); the native app reads the address from
 `nexus-core.json` or the Connect screen.
+
+Android is built from `android/` with `rune android build` (`nexus android` in Prime). It shows the desktop layout,
+reaches Core over plain HTTP (for a tailnet; no TLS), and has no audio capture or playback yet.
 
 ```sh
 cargo test --locked          # the gate (rust-toolchain.toml pins the toolchain)

@@ -18,7 +18,7 @@ const POPOVER_W: f32 = 340.0;
 const POPOVER_H: f32 = 214.0;
 const BAR_TOP: f32 = 8.0;
 const HOLD: f64 = 0.25;
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 const PARTIAL_EVERY: f64 = 0.4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,15 +67,15 @@ struct SpaceHold {
 struct VoiceNote {
     pin: u32,
     base: String,
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     rec: Option<crate::voice::Recorder>,
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     transcribing: bool,
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     last_partial: f64,
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     partial_busy: bool,
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     pending_final: Option<Vec<u8>>,
 }
 
@@ -192,7 +192,7 @@ pub fn payload(pins: &[Pin]) -> Value {
     }).collect::<Vec<_>>()})
 }
 
-#[cfg(any(test, not(any(target_arch = "wasm32", target_os = "ios"))))]
+#[cfg(any(test, not(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))))]
 fn merge_text(base: &str, text: &str) -> String {
     let left = base.trim_end();
     let right = text.trim_start();
@@ -556,7 +556,7 @@ fn cancel_voice(t: &mut TabComments) {
     t.voice_status = None;
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 fn start_voice(s: &mut State, id: &str) {
     let Some(n) = s.browser_comment.tabs.get(id).and_then(|t| t.active) else { return };
     let Some(base) = s.browser_comment.tabs.get(id).map(|t| t.popover.text.clone()) else { return };
@@ -583,10 +583,10 @@ fn start_voice(s: &mut State, id: &str) {
     s.model.bump();
 }
 
-#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+#[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
 fn start_voice(_s: &mut State, _id: &str) {}
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 fn send_partial(s: &mut State, id: &str, wav: Vec<u8>) {
     let owner = id.to_owned();
     net::send_bytes(&s.handle, "POST", "/api/voice/transcribe?partial=1".to_owned(), "audio/wav", wav,
@@ -609,7 +609,7 @@ fn send_partial(s: &mut State, id: &str, wav: Vec<u8>) {
         });
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 fn send_final(s: &mut State, id: &str, wav: Vec<u8>) {
     let owner = id.to_owned();
     net::send_bytes(&s.handle, "POST", "/api/voice/transcribe".to_owned(), "audio/wav", wav,
@@ -638,7 +638,7 @@ fn send_final(s: &mut State, id: &str, wav: Vec<u8>) {
 }
 
 fn stop_voice(s: &mut State, id: &str) {
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     {
         let mut wav = None;
         let mut send_now = false;
@@ -655,7 +655,7 @@ fn stop_voice(s: &mut State, id: &str) {
         if send_now && let Some(wav) = wav { send_final(s, id, wav); }
         s.model.bump();
     }
-    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+    #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
     { let _ = (s, id); }
 }
 
@@ -699,7 +699,7 @@ pub fn poll(s: &mut State, _tx: &mut Tx) -> bool {
             start_voice(s, &id);
             changed = true;
         }
-        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
         {
             let wav = s.browser_comment.tabs.get(&id).and_then(|t| {
                 let v = t.voice.as_ref()?;
