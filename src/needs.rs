@@ -144,19 +144,15 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-/// The header button: how many sessions wait, failed or finished (review is not counted).
-pub fn header_button(s: &State, t: &Tokens) -> El {
+/// The header's orange dot, only while sessions wait, failed or finished (review is not counted).
+pub fn header_dot(s: &State, t: &Tokens) -> Option<El> {
     let n = s.model.needs().iter().filter(|(_, n)| n.state != NeedState::Review).count();
-    let label = if n == 0 { "Needs me".to_owned() } else { format!("Needs me, {n}") };
-    let mut b = row().key("needs-me").h(28.0).px(8.0).gap(6.0).center_y().radius(3.0).hover_fill(t.hover)
-        .role("button").label(label)
-        .child(text("Needs me").font(BASE).color(t.secondary))
-        .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "attention.open", tx));
-    if n > 0 {
-        b = b.child(el().h(18.0).min_w(18.0).px(5.0).center().radius(9.0).fill(t.raised)
-            .child(text(n.to_string()).font(META).color(t.accent)));
-    }
-    b
+    if n == 0 { return None; }
+    let label = if n == 1 { "1 session needs you".to_owned() } else { format!("{n} sessions need you") };
+    Some(el().key("needs-me").w(28.0).h(28.0).center().radius(3.0).hover_fill(t.hover)
+        .role("button").label(label.clone()).help(label)
+        .child(el().w(8.0).h(8.0).radius(4.0).fill(t.accent))
+        .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "attention.open", tx)))
 }
 
 /// The roots on screen right now whose result Core still holds as unseen.

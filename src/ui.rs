@@ -590,9 +590,9 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
             .child(text("◆").font(BASE).color(t.accent))
             .child(text("waiting for you").font(BASE).color(t.accent).truncate()));
     }
-    // Core's attention has the same waits and more, so "Needs me" stands in for the notice.
+    // Core's attention has the same waits and more, so its dot stands in for the notice.
     let elsewhere = if s.model.has_attention { Vec::new() } else { waiting_elsewhere(&s.model) };
-    if s.model.has_attention { right = right.child(crate::needs::header_button(s, t)); }
+    if s.model.has_attention && let Some(dot) = crate::needs::header_dot(s, t) { right = right.child(dot); }
     if let Some(first) = elsewhere.first().cloned() {
         let n = elsewhere.len();
         let label = format!("{n} other session{} waiting for input", if n == 1 { "" } else { "s" });
