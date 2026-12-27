@@ -563,7 +563,7 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, (w, h): (f32, f32))
     // With a transcript the wave stays only while it has something to show.
     let shown = enabled && (m.lines.is_empty() || m.live || m.voice_connecting || m.call.is_some() || working);
 
-    let mut log = col().w_full().pl(style::EDGE).pr(style::RIGHT).pt(14.0).pb(16.0).gap(4.0);
+    let mut log = col().w_full().pt(14.0).pb(16.0).gap(4.0);
     if let Some(_why) = blocker {
         log = col().key("blocked").w_full().grow(1.0).pl(style::EDGE).pr(style::RIGHT).pt(18.0).gap(14.0)
             .child(col().w_full().gap(2.0)
@@ -583,31 +583,42 @@ fn manager_page(s: &State, t: &Tokens, dark: bool, top: f32, (w, h): (f32, f32))
                 .child(text("Ask what is going on. Nothing starts until you send.").font(style::list(400.0)).color(t.muted).wrap());
         }
     } else {
-        // The same speakers and text as a conversation.
-        for (i, (user, line)) in m.lines.iter().enumerate() {
-            let who = if *user { parts::speaker("You".into(), t.secondary) } else { parts::speaker("Manager".into(), style::speaking(t)) };
-            let mut block = col().key(format!("l{i}")).w_full().gap(5.0).pt(if i == 0 { 0.0 } else { 14.0 });
-            // Lines in a row from one side are one turn.
-            if i == 0 || m.lines[i - 1].0 != *user { block = block.child(who); }
-            log = log.child(block.child(text(line.clone()).font(style::body(if *user { 500.0 } else { 400.0 })).color(t.text).wrap().selectable(true)));
+        // User lines share one band; the Manager's are plain text.
+        let mut at = 0;
+        while at < m.lines.len() {
+            let user = m.lines[at].0;
+            let start = at;
+            let mut words = col().w_full().gap(5.0);
+            while at < m.lines.len() && m.lines[at].0 == user {
+                words = words.child(text(m.lines[at].1.clone()).font(style::body(400.0)).color(t.text).wrap().selectable(true));
+                at += 1;
+            }
+            let block = col().key(format!("l{start}")).w_full().pt(if start == 0 { 0.0 } else { 12.0 });
+            log = log.child(if user {
+                block.child(message_band(format!("manager-band:{start}"), t.sidebar.mix(t.panel, 0.5), t.secondary, "Your message", words))
+            } else {
+                block.pl(style::EDGE).pr(style::RIGHT).child(words)
+            });
         }
         if !m.card.is_empty() {
             let mut c = style::card(t, dark).key("card").padding(14.0).gap(4.0);
             for (i, l) in m.card.iter().enumerate() { c = c.child(text(l.clone()).font(s_secondary()).color(t.secondary).wrap().key(format!("cl{i}"))); }
-            log = log.child(c);
+            log = log.child(col().w_full().pl(style::EDGE).pr(style::RIGHT).child(c));
         }
         if let Some(c) = &m.consent {
-            log = log.child(style::card(t, dark).key("consent").padding(16.0).gap(10.0)
+            let buttons = row().w_full().gap(10.0)
+                .child(style::button("decline", "Not now", Kind::Outlined, t, style::raised(t, dark)).grow(1.0).flex_basis(0.0)
+                    .on_press(|s: &mut State| phone::manager_consent_answer(s, false)))
+                .child(style::button("accept", "Accept", Kind::Filled, t, t.canvas).grow(1.0).flex_basis(0.0)
+                    .label("Accept and continue").on_press(|s: &mut State| phone::manager_consent_answer(s, true)));
+            let card = style::card(t, dark).key("consent").padding(16.0).gap(10.0)
                 .child(text("Before the Manager starts").font(wt(LABEL, 600.0)).color(t.text))
                 .child(text(c.notice.clone()).font(s_secondary()).color(t.secondary).wrap())
-                .child(row().w_full().gap(10.0)
-                    .child(style::button("decline", "Not now", Kind::Outlined, t, style::raised(t, dark)).grow(1.0).flex_basis(0.0)
-                        .on_press(|s: &mut State| phone::manager_consent_answer(s, false)))
-                    .child(style::button("accept", "Accept", Kind::Filled, t, t.canvas).grow(1.0).flex_basis(0.0)
-                        .label("Accept and continue").on_press(|s: &mut State| phone::manager_consent_answer(s, true)))));
+                .child(buttons);
+            log = log.child(col().w_full().pl(style::EDGE).pr(style::RIGHT).child(card));
         }
     }
-    if let Some(e) = &m.error { log = log.child(callout(t, t.error, e.clone()).key("error")); }
+    if let Some(e) = &m.error { log = log.child(col().w_full().pl(style::EDGE).pr(style::RIGHT).child(callout(t, t.error, e.clone()).key("error"))); }
     let can = enabled && !m.input.text.trim().is_empty() && !m.busy;
     let circle = |fill: rune::Color, mark: El| el().size(TARGET, TARGET).radius(BUTTON_RADIUS).center().fill(fill).child(mark);
     let send = if working && m.input.text.trim().is_empty() {
@@ -784,7 +795,10 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
                 before => Block::of(row).gap_after(before),
             };
             let mut c = col().w_full();
-            if let Some(e) = &v.error { c = c.child(callout(t, t.error, format!("History failed to load: {e}")).key("error")); }
+            if let Some(e) = &v.error {
+                c = c.child(col().w_full().pl(style::EDGE).pr(style::RIGHT)
+                    .child(callout(t, t.error, format!("History failed to load: {e}")).key("error")));
+            }
             let waiting = m.waiting(&v.session_id);
             // Locally sent messages Core has not confirmed yet sit after the last confirmed row.
             let pending: Vec<Row> = s.pending_rows.get(&v.session_id).into_iter().flatten().map(rows::pending_row).collect();
@@ -793,12 +807,8 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
                 for r in rows.into_iter().filter(|r| phone::keeps(r)).chain(pending.iter().cloned()) {
                     let before = entries.last().map(|e| &*e.row);
                     let gap = space(before, &r);
-                    let named = if speaks(before, &r) { crate::timeline_window::SPEAKER } else { 0.0 };
                     let first = entries.is_empty();
-                    let mut entry = crate::timeline_window::Entry::new(r, gap, first);
-                    // Kept places depend on the estimate until the row is measured.
-                    entry.estimate += named;
-                    entries.push(entry);
+                    entries.push(crate::timeline_window::Entry::new(r, gap, first));
                 }
                 entries
             };
@@ -824,8 +834,6 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
                 let base = (m.version, s.ui_version, dark, w as u32, waiting, s.markdown_images.version, rune_kit::mermaid::web_ready_generation());
                 let (sid, kit, tokens) = (session.clone(), k.clone(), *t);
                 let marks = marks(&entries);
-                let agent = m.sessions.get(&v.session_id).map_or("build", |x| x.agent.as_str());
-                let (who, ink) = (rows::capitalise(agent), agent_color(t, agent));
                 c = c.child(crate::timeline_window::list("timeline-rows", entries, move |s: &State, e| {
                     let r: &Row = &e.row;
                     let live = if r.live() { s.model.stream_version } else { 0 };
@@ -837,7 +845,8 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
                     };
                     let mark = marks.get(r.key()).copied().unwrap_or_default();
                     let mut block = col().key(r.key().to_owned()).w_full();
-                    if mark.speaks { block = block.child(parts::speaker(who.clone(), ink)).gap(5.0); }
+                    // User and pending bands reach both edges of the screen; everything else sits on the text column.
+                    if !matches!(Block::of(r), Block::User) { block = block.pl(style::EDGE).pr(style::RIGHT); }
                     // Tool and sub agent lines are ruled; neighbours share the rule between them.
                     if matches!(Block::of(r), Block::Tool | Block::Child) {
                         let top = if mark.joined { 0.0 } else { 1.0 };
@@ -890,8 +899,6 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, view: Option<&Vi
         })
         .child(
             content
-                .pl(style::EDGE)
-                .pr(style::RIGHT)
                 .pb(16.0)
                 .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
                     if selected { s.rail.entry("timeline-content".into()).or_default().view_h = h; }
@@ -1011,16 +1018,9 @@ impl Block {
     }
 }
 
-/// Whether the agent starts to speak with `row`, so its name stands above.
-fn speaks(before: Option<&Row>, row: &Row) -> bool {
-    matches!(Block::of(row), Block::Text | Block::Tool | Block::Child)
-        && before.is_none_or(|b| matches!(b, Row::User { .. } | Row::Pending { .. } | Row::Older { .. } | Row::Divider { .. } | Row::Handoff { .. }))
-}
-
 /// What an entry shows because of the one above it.
 #[derive(Clone, Copy, Default)]
 struct Mark {
-    speaks: bool,
     /// It follows another ruled line and shares its rule.
     joined: bool,
 }
@@ -1031,37 +1031,48 @@ fn marks(entries: &[crate::timeline_window::Entry]) -> std::collections::HashMap
     for e in entries {
         let ruled = |r: &Row| matches!(Block::of(r), Block::Tool | Block::Child);
         let mark = Mark {
-            speaks: speaks(before, &e.row),
             joined: ruled(&e.row) && before.is_some_and(ruled),
         };
-        if mark.speaks || mark.joined { out.insert(e.key.clone(), mark); }
+        if mark.joined { out.insert(e.key.clone(), mark); }
         before = Some(&e.row);
     }
     out
 }
 
+/// The desktop's message band on the phone: full bleed, a 2 px bar at the left and the text on the
+/// x = 20 edge inside 10 pt of padding.
+fn message_band(key: String, fill: rune::Color, bar: rune::Color, label: &str, content: El) -> El {
+    col().w_full().child(row().key(key).w_full().fill(fill)
+        .role("group").label(label.to_owned())
+        .child(el().w(2.0).self_stretch().fill(bar).a11y_hidden())
+        .child(col().grow(1.0).shrink().min_w(0.0).pl(style::EDGE - 2.0).pr(style::RIGHT).py(10.0).child(content)))
+}
+
 fn row_view(s: &State, r: &Row, session: &str, waiting: bool, k: &Kit, t: &Tokens, dark: bool) -> El {
     match r {
-        Row::User { text: body, inline, images, .. } => {
-            // The user's words are medium, under their name.
-            let mut content = col().w_full().gap(5.0).child(parts::speaker("You".into(), t.secondary));
+        Row::User { key, text: body, inline, images, .. } => {
+            let mut content = col().w_full().gap(5.0);
             if !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
             if inline.iter().any(|part| part.paste) {
-                content = content.child(crate::ui::paste_text(inline, style::body(500.0), t));
-            } else if !body.is_empty() { content = content.child(text(body.clone()).font(style::body(500.0)).color(t.text).wrap().selectable(true)); }
-            content
+                content = content.child(crate::ui::paste_text(inline, style::body(400.0), t));
+            } else if !body.is_empty() {
+                content = content.child(text(body.clone()).font(style::body(400.0)).color(t.text).wrap().selectable(true));
+            }
+            message_band(format!("user-band:{key}"), t.sidebar.mix(t.panel, 0.5), t.secondary, "Your message", content)
         }
-        Row::Pending { text: body, inline, images, note, .. } => {
-            let mut content = col().w_full().gap(5.0).child(parts::speaker("You".into(), t.muted));
+        Row::Pending { key, text: body, inline, images, note } => {
+            let mut content = col().grow(1.0).shrink().min_w(0.0).gap(5.0);
             if !images.is_empty() {
                 content = content.child(el().opacity(0.6).child(crate::timeline_images::thumbnails(s, images, t)));
             }
             if inline.iter().any(|part| part.paste) {
-                content = content.child(crate::ui::paste_text_colored(inline, style::body(500.0), t, t.muted, t.muted));
+                content = content.child(crate::ui::paste_text_colored(inline, style::body(400.0), t, t.muted, t.muted));
             } else if !body.is_empty() {
-                content = content.child(text(body.clone()).font(style::body(500.0)).color(t.muted).wrap().selectable(true));
+                content = content.child(text(body.clone()).font(style::body(400.0)).color(t.muted).wrap().selectable(true));
             }
-            content.child(text(note.clone()).font(style::small(400.0)).color(t.muted))
+            let line = row().w_full().gap(8.0).items_start().child(content)
+                .child(row().shrink().center_y().child(text(note.clone()).font(style::small(400.0)).color(t.muted).key(format!("pending-note:{key}"))));
+            message_band(format!("pending-band:{key}"), t.band, t.border, "Your message, sending", line)
         }
         Row::Text { text: body, live, .. } => {
             crate::timeline_images::watch_markdown(col().w_full(), s, session, body).child(phone_markdown(s, body, *live, dark, k, t, &s.markdown_images.session_pictures(session)))
@@ -1997,6 +2008,111 @@ mod phone_approval_scroll_tests {
         check("per-patch", "patch", json!({"patch": patch}), "*** End Patch");
         let command = (1..=20).map(|i| format!("echo step {i}")).collect::<Vec<_>>().join("\n");
         check("per-command", "bash", json!({"command": command}), "echo step 20");
+    }
+}
+
+#[cfg(test)]
+mod phone_band_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn light(s: &State, cx: &mut Cx<State>) -> El { view(s, cx, false) }
+    fn dark_theme(s: &State, cx: &mut Cx<State>) -> El { view(s, cx, true) }
+
+    fn runtime(dark: bool, page: Page, messages: Vec<Value>, pending: Option<&str>) -> rune::Runtime<State> {
+        let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+            "sessions": [{"id": "s", "project_id": "p", "title": "T", "status": "idle", "model": "x/m", "agent": "build"}],
+            "running": [], "approvals": [], "questions": []
+        }));
+        state.model.select(Some("s".into()));
+        state.phone.page = page;
+        if page == Page::Conversation {
+            state.model.apply_history("s", &json!({"messages": messages, "turns": []}));
+        }
+        if let Some(text) = pending {
+            state.pending_rows.insert("s".into(), vec![crate::compose::PendingMessage {
+                key: "p1".into(), kind: crate::compose::PendingKind::Send, text: text.into(),
+                inline: vec![], images: vec![], accepted: None,
+            }]);
+        }
+        let render: fn(&State, &mut Cx<State>) -> El = if dark { dark_theme } else { light };
+        let mut rt = rune::Runtime::new(state, render, (390.0, 844.0), rune::Env::new(false, 1.0));
+        for _ in 0..10 { rt.frame(1.0 / 60.0); }
+        rt
+    }
+
+    fn check_band_and_text(rt: &rune::Runtime<State>, band: &str, text: &str, label: &str) {
+        let els = rt.elements();
+        let b = els.iter().find(|e| e.key.as_deref() == Some(band)
+                || (e.role == "group" && e.label.as_deref() == Some(label)))
+            .unwrap_or_else(|| panic!("{band} missing"));
+        assert!(b.rect[0].abs() < 0.5, "{band}: band starts at the screen edge: {:?}", b.rect);
+        assert!((b.rect[2] - 390.0).abs() < 0.5, "{band}: band is not full width: {:?}", b.rect);
+        assert_eq!((b.role, b.label.as_deref()), ("group", Some(label)), "{band}: accessibility label");
+        let t = els.iter().find(|e| e.text.as_deref() == Some(text)).unwrap_or_else(|| panic!("{text:?} missing"));
+        assert!((t.rect[0] - 20.0).abs() < 0.5, "{text:?}: text is not on the x = 20 edge: {:?}", t.rect);
+    }
+
+    #[test]
+    fn a_phone_conversation_has_no_speaker_and_full_bleed_user_bands() {
+        for dark in [false, true] {
+            let messages = vec![
+                json!({"id": "u1", "seq": 1, "role": "user", "created": 1.0, "parts": [{"type": "text", "text": "phone question"}]}),
+                json!({"id": "a1", "seq": 2, "role": "assistant", "created": 2.0, "parts": [{"type": "text", "text": "phone reply"}]}),
+            ];
+            let rt = runtime(dark, Page::Conversation, messages.clone(), Some("still sending"));
+            check_band_and_text(&rt, "user-band:u1", "phone question", "Your message");
+            check_band_and_text(&rt, "pending-band:p1", "still sending", "Your message, sending");
+            let els = rt.elements();
+            assert!(!els.iter().any(|e| e.key.as_deref() == Some("speaker")), "a speaker label is still drawn");
+            assert!(!els.iter().any(|e| e.text.as_deref() == Some("You")), "a speaker name is still drawn");
+            let timeline = els.iter().find(|e| e.key.as_deref() == Some("timeline")).expect("timeline").rect;
+            assert!(!els.iter().any(|e| e.text.as_deref() == Some("Build") && e.rect[1] >= timeline[1] && e.rect[1] <= timeline[1] + timeline[3]),
+                "the agent's name is still drawn above its reply");
+            assert!(els.iter().any(|e| e.text.as_deref() == Some("sending…")), "the pending note is gone");
+            let a11y = rt.a11y_json();
+            assert!(a11y.contains("phone question") && a11y.contains("Your message"), "the band label hid its text from VoiceOver: {a11y}");
+            // No speaker name above the agent's reply: its row is the plain markdown text.
+            let reply = els.iter().find(|e| e.text.as_deref() == Some("phone reply")).expect("reply");
+            assert!((reply.rect[0] - 20.0).abs() < 0.5, "reply is off the text edge: {:?}", reply.rect);
+        }
+    }
+
+    #[test]
+    fn the_manager_transcript_bands_consecutive_user_lines_and_leaves_the_manager_plain() {
+        let rt = {
+            let app = rune::App::new(rune::AppSpec::new("Test", (390.0, 844.0), || unreachable!(), |_, _| rune::el()));
+            let mut state = State::new(app.handle());
+            state.model.apply_snapshot(&json!({
+                "watermark": {"generation": "g", "head": 1},
+                "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+                "sessions": [], "running": [], "approvals": [], "questions": []
+            }));
+            state.phone.page = Page::Manager;
+            for (user, line) in [(true, "first user line"), (true, "second user line"), (false, "manager reply")] {
+                state.phone.manager.lines.push((user, line.into()));
+            }
+            let mut rt = rune::Runtime::new(state, |s, cx| view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
+            for _ in 0..10 { rt.frame(1.0 / 60.0); }
+            rt
+        };
+        check_band_and_text(&rt, "manager-band:0", "first user line", "Your message");
+        let els = rt.elements();
+        let band = els.iter().find(|e| e.key.as_deref() == Some("manager-band:0")).expect("band");
+        let second = els.iter().find(|e| e.text.as_deref() == Some("second user line")).expect("second user line");
+        assert!((second.rect[0] - 20.0).abs() < 0.5, "second user line is off the text edge: {:?}", second.rect);
+        assert!(second.rect[1] >= band.rect[1] && second.rect[1] + second.rect[3] <= band.rect[1] + band.rect[3] + 0.5,
+            "consecutive user lines do not share one band: band {:?} second {:?}", band.rect, second.rect);
+        assert_eq!(els.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("manager-band:"))).count(), 1,
+            "consecutive user lines drew separate bands");
+        assert!(!els.iter().any(|e| e.key.as_deref() == Some("speaker")), "a speaker label is still drawn");
+        assert!(!els.iter().any(|e| e.text.as_deref() == Some("You")), "the user's speaker name is still drawn");
+        let reply = els.iter().find(|e| e.text.as_deref() == Some("manager reply")).expect("manager reply");
+        assert!((reply.rect[0] - 20.0).abs() < 0.5, "manager reply is off the text edge: {:?}", reply.rect);
     }
 }
 

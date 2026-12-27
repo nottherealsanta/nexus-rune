@@ -1,5 +1,5 @@
-//! The phone's shared components (docs/phone-design.md §3): bars, section heads, speakers, the waiting-message
-//! list and the dot matrix.
+//! The phone's shared components (docs/phone-design.md §3): bars, section heads, the waiting-message list
+//! and the dot matrix.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -81,9 +81,6 @@ pub fn section_head(key: String, title: &str, count: usize, pad_top: f32, t: &To
         .child(text(title.to_owned()).font(style::small(500.0)).color(t.muted).grow(1.0))
         .child(text(count.to_string()).font(style::small(400.0)).color(t.muted))
 }
-
-/// Who speaks, above the first thing they say.
-pub fn speaker(name: String, color: Color) -> El { text(name).font(style::small(500.0)).color(color).truncate().key("speaker") }
 
 // ------------------------------------------------------------------------------------------ pending inputs
 

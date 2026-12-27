@@ -51,7 +51,7 @@ pub fn meta(weight: f32) -> TextStyle { style(14.0, weight, 19.0) }
 /// Times and figures.
 pub fn time() -> TextStyle { scaled(TextStyle::new(13.0, 400.0).lh(19.0).mono()) }
 pub fn mono() -> TextStyle { scaled(TextStyle::new(14.0, 400.0).lh(21.0).mono()) }
-/// Section heads, speakers and a bar's sub line.
+/// Section heads and a bar's sub line.
 pub fn small(weight: f32) -> TextStyle { scaled(TextStyle::new(12.0, weight).lh(16.0).mono()) }
 
 /// `over` laid on `under` at `k`: the one place a shade is derived from two tokens. `Color` is linear, so the

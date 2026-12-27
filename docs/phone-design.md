@@ -11,9 +11,10 @@ Code: `src/phone_style.rs` (tokens, type, buttons), `src/phone_parts.rs` (shared
 
 1. **One text edge, x = 20**, and a right margin of 20. Text uses the whole width; there is no empty column.
 2. **Lines, not boxes.** Sections are separated by space or a 1 px `border.default` line. The only filled areas are code
-   blocks (`surface.panel`), selected rows, primary buttons and sheets (`surface.raised`).
+   blocks (`surface.panel`), selected rows, primary buttons, sheets (`surface.raised`) and message bands (the user's
+   and the pending one, under the conversation and the Manager transcript).
 3. **Two typefaces with two jobs.** Allo for what people wrote and for controls; OpenMono for facts: times, counts,
-   section heads, speakers, tool lines, states, commands.
+   section heads, tool lines, states, commands.
 4. **Colour means something.** Amber: needs you. The agent's colour: that agent, or work running. Accent: a link-like
    action or the current tab. Blue dot: unread. Red: failed.
 5. **A state is never only a colour.** It also has a word, a weight or a mark, and an accessibility label.
@@ -22,8 +23,8 @@ Code: `src/phone_style.rs` (tokens, type, buttons), `src/phone_parts.rs` (shared
 
 ## Type (size/line, weight)
 
-Root title 20/26 700 · Heading 17/23 700 · Body 16/24 (own words 500, replies 400) · List and buttons 15/21 · Meta 14/19 ·
-Time 13/19 mono · Command and code 14/21 mono · Small 12/16 mono (heads, speakers, states). All scale with the system's
+Root title 20/26 700 · Heading 17/23 700 · Body 16/24 400 · List and buttons 15/21 · Meta 14/19 ·
+Time 13/19 mono · Command and code 14/21 mono · Small 12/16 mono (heads, states). All scale with the system's
 text size; rows have minimum heights and grow.
 
 ## Grid
@@ -44,8 +45,11 @@ column of times in Sessions · radius 6 for buttons and code, 10 for the top of 
 - **Request in the list**: amber rule at the left; `Needs you`, title, what it wants, the command, `Open` and `Allow once`.
 - **Request in a conversation**: amber line on top, no scrim, cannot be dragged away. `Deny`, `For session`, `Allow once`
   side by side with the scope of the middle one under them. A long command scrolls in place.
-- **Speaker**: `You` or the agent's name above the first thing said in a turn. The name is the session's current agent;
-  Core does not say which agent wrote an older turn.
+- **Message band**: the user's message is a full-bleed band like the desktop's, filled `sidebar.mix(panel, 0.5)` with a
+  2 px `secondary` bar at the screen's left; its text starts on the x = 20 edge with a 20 right margin and 10 padding
+  above and below, weight 400. The pending message has the same shape in `band` with a 2 px `border` bar, muted text
+  and its note. Images and pastes stay inside. The agent's reply is plain text with nothing above it. In the Manager
+  transcript the user's lines share one band; the Manager's are plain text.
 - **Tool line and sub agent**: ruled lines; neighbours share the rule between them.
 - **Composer**: line on top, text, then agent, model, effort and context, and a 44 px square button. An edit of a waiting
   message says so above the text, with **Cancel**.

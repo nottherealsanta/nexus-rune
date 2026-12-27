@@ -38,7 +38,7 @@ impl Entry {
 /// depend on it until the row is measured.
 pub fn estimate(row: &Row) -> f32 {
     match row {
-        Row::User { text, .. } | Row::Pending { text, .. } => SPEAKER + wrapped(text, 24.0),
+        Row::User { text, .. } | Row::Pending { text, .. } => BAND + wrapped(text, 24.0),
         Row::Text { text, .. } => wrapped(text, 24.0).min(900.0),
         Row::Activity { .. } => 39.0,
         Row::Child { .. } => 53.0,
@@ -50,8 +50,8 @@ pub fn estimate(row: &Row) -> f32 {
     }
 }
 
-/// The speaker's name above a turn, with the space under it.
-pub const SPEAKER: f32 = 21.0;
+/// A user or pending band's padding above and below its text.
+const BAND: f32 = 20.0;
 
 /// The height of `text` at about 36 characters a line, which fits the narrowest common phone column.
 fn wrapped(text: &str, line: f32) -> f32 {
