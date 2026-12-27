@@ -287,8 +287,8 @@ fn a_finger_leaves_no_hover_fill_behind() {
             wait(rt, 1.0);
         };
         let fill = |rt: &Rt| {
-            let i = rt.elements().iter().position(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} missing"));
-            format!("{:?}", rt.core().effective_surface_fill(i))
+            let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} missing"));
+            format!("{:?}", e.effective_fill)
         };
         open(&mut rt);
         let resting = fill(&rt);

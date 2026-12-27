@@ -13,6 +13,12 @@ const LONG_SESSION: &str = r#"{"id":"s1","project_id":"p1","title":"A deliberate
 const CHILD: &str = r#"{"id":"c1","project_id":"p1","parent_id":"s1","title":"Inspect parser","agent":"build","model":"copilot/gpt-6-luna","effort":"high","status":"idle","revision":1,"created":10.0,"updated":15.2,"archived":false}"#;
 const FORK: &str = r#"{"id":"f1","project_id":"p1","parent_id":"s1","parent_call_id":"call_fork","title":"Fork check","agent":"fork","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":20.0,"updated":22.0,"archived":false}"#;
 
+const SCALED_DIAGRAM: &str = r#"flowchart LR
+  A[Internet] --- B["Archer C5<br/>192.168.0.1"]
+  B -->|5 GHz Wi-Fi, now preferred| D[steve]
+  B -->|uplink, likely 2.4 GHz| C["TL-WR840N<br/>192.168.10.1"]
+  C -->|Ethernet, 100 Mbps| D"#;
+
 const LONG_INLINE: &str = "src/{alerts,ask_ui,browser_comment,browser_comment_bar,browser_pane,commands,compose,composer_usage,diagram_view,…}";
 const LONG_URL: &str = "https://example.com/releases/2026/12/20/a-very-long-url-without-any-natural-break-opportunity-0123456789abcdefghijklmnopqrstuvwxyz";
 
@@ -110,14 +116,16 @@ fn answer(mut stream: TcpStream, scenario: &str, log: Log) {
                 "sessions":[{SESSION},{CHILD},{FORK}],
                 "running":[],"approvals":[],"questions":[]}}"#
         )),
-        ("table" | "table-long" | "mermaid", "/api/session/s1/open") => Some(serde_json::json!({
+        ("table" | "table-long" | "mermaid" | "mermaid-scaled", "/api/session/s1/open") => Some(serde_json::json!({
             "session": serde_json::from_str::<serde_json::Value>(if scenario == "table-long" { LONG_SESSION } else { SESSION }).unwrap(),
             "messages": [
                 {"id":"u1", "seq":1, "role":"user", "created":1.0, "parts":[{"type":"text","text":"Show a table"}]},
-                {"id":"a1", "seq":2, "role":"assistant", "created":2.0, "parts":[{"type":"text","text":if scenario == "mermaid" {
-                    "Before.\n\n```mermaid\nflowchart LR\n  A[Build A] --> C[Merge]\n  B[Build B] --> C\n  C --> D[Try it]\n```\n\nAfter."
+                {"id":"a1", "seq":2, "role":"assistant", "created":2.0, "parts":[{"type":"text","text":if scenario == "mermaid-scaled" {
+                    format!("Before.\n\n```mermaid\n{SCALED_DIAGRAM}\n```\n\nAfter.")
+                } else if scenario == "mermaid" {
+                    "Before.\n\n```mermaid\nflowchart LR\n  A[Build A] --> C[Merge]\n  B[Build B] --> C\n  C --> D[Try it]\n```\n\nAfter.".to_owned()
                 } else {
-                    "Before.\n\n| **Name** | Value |\n| --- | --- |\n| a\\|b | [link](https://example.com) |\n\nAfter."
+                    "Before.\n\n| **Name** | Value |\n| --- | --- |\n| a\\|b | [link](https://example.com) |\n\nAfter.".to_owned()
                 }}]}
             ], "messages_more":false, "turns":[], "starting":null
         }).to_string()),
@@ -467,6 +475,35 @@ fn mermaid_full_screen_button_opens_a_zoomable_dialog() {
     let after = run_client("mermaid-full-after", "mermaid", "1280x800", Some(&script), "2.5", Some(&snap));
     assert!(after.keyed("diagram-canvas"), "the full-screen dialog is missing: {:?}", after.texts());
     for key in ["diagram-zoom-in", "diagram-zoom-out", "diagram-fit"] { assert!(after.keyed(key), "{key}"); }
+}
+
+#[test]
+fn mermaid_hover_edge_label_matches_the_scaled_base_label() {
+    let base = run_client("mermaid-scaled-base", "mermaid-scaled", "1000x800", None, "3.0", None);
+    let base_rect = base.rect("e:B>D.t0");
+    let label = base.elements.iter().find(|e| e["key"] == "e:B>D.t0").expect("scaled edge label");
+    assert_eq!(label["text"], "5 GHz Wi-Fi, now preferred", "edge label text: {label}");
+    let scale = label["scale"].as_f64().expect("edge label scale");
+    assert!(scale < 0.95, "the diagram must be scaled below 1 to exercise the hover fit: scale={scale}");
+    let edge = base.rect("hover:e:B>D.0");
+    let (x, y) = (edge[0] + 20.0, edge[1] + edge[3] / 2.0);
+    let script = format!(r#"[{{"t":2.0,"type":"move","x":{x:.1},"y":{y:.1}}}]"#);
+    let hovered = run_client("mermaid-scaled-hover", "mermaid-scaled", "1000x800", Some(&script), "3.0", None);
+    let hover_label = hovered.elements.iter()
+        .find(|e| e["key"] == "t0" && e["text"] == "5 GHz Wi-Fi, now preferred"
+            && e["path"].as_str().is_some_and(|p| p.contains("/hover:e:B>D.0/") && p.ends_with("/t0")))
+        .expect("hover label for the hovered edge");
+    assert!(hover_label["opacity"].as_f64().unwrap_or(0.0) > 0.9, "the hovered edge label is not lit: {hover_label}");
+    let hover_path = hover_label["path"].as_str().expect("hover label path");
+    let parent_path = hover_path.rsplit_once('/').expect("hover label parent").0;
+    let parent_scale = hovered.elements.iter()
+        .find(|e| e["path"] == parent_path).expect("hover label parent element")["scale"].as_f64().unwrap();
+    assert!((parent_scale - 1.0).abs() < 0.01,
+        "the hover label must carry the diagram scale itself, not sit inside a scaled container: parent scale={parent_scale}");
+    let rect = hover_label["rect"].as_array().expect("rect");
+    let hover_rect = [rect[0].as_f64().unwrap(), rect[1].as_f64().unwrap(), rect[2].as_f64().unwrap(), rect[3].as_f64().unwrap()];
+    assert!(hover_rect.iter().zip(base_rect).all(|(h, b)| (h - b).abs() <= 1.0),
+        "hovered edge label {hover_rect:?} does not match the scaled base label {base_rect:?} (scale {scale})");
 }
 
 #[test]
