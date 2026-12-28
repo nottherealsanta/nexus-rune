@@ -6266,9 +6266,10 @@ fn multiline_typing_grows_composer_immediately() {
 
 #[test]
 fn a_long_draft_wraps_before_the_usage_readout_which_stays_right_above_send() {
-    let long = "a long draft that wraps over several lines ".repeat(8);
+    // Scripted typing is one key at a time (about 27 a second), so the snapshot waits for all of it.
+    let long = "a long draft that wraps over several lines ".repeat(4);
     let script = format!(r#"[{{"t":1.2,"type":"tap","key":"composer"}},{{"t":1.4,"type":"type","text":"{long}"}}]"#);
-    let r = run_client("composer-long-draft", "1200x800", Some("s1"), Some(&script), "2.4");
+    let r = run_client("composer-long-draft", "1200x800", Some("s1"), Some(&script), "9.5");
     let (draft, usage, send) = (rect(&r, "composer"), rect(&r, "usage"), rect(&r, "send"));
     assert!(draft[3] >= 48.0, "the draft is on one line: {draft:?}");
     assert!(draft[0] + draft[2] <= usage[0], "the draft {draft:?} runs under the usage {usage:?}");
