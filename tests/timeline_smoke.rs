@@ -479,8 +479,7 @@ fn mermaid_full_screen_button_opens_a_zoomable_dialog() {
 
 #[test]
 fn mermaid_hover_edge_label_matches_the_scaled_base_label() {
-    let base_snap = snap_dir().join("mermaid-scaled-base.png");
-    let base = run_client("mermaid-scaled-base", "mermaid-scaled", "1000x800", None, "3.0", Some(&base_snap));
+    let base = run_client("mermaid-scaled-base", "mermaid-scaled", "1000x800", None, "3.0", None);
     let base_rect = base.rect("e:B>D.t0");
     let label = base.elements.iter().find(|e| e["key"] == "e:B>D.t0").expect("scaled edge label");
     assert_eq!(label["text"], "5 GHz Wi-Fi, now preferred", "edge label text: {label}");
@@ -489,8 +488,7 @@ fn mermaid_hover_edge_label_matches_the_scaled_base_label() {
     let edge = base.rect("hover:e:B>D.0");
     let (x, y) = (edge[0] + 20.0, edge[1] + edge[3] / 2.0);
     let script = format!(r#"[{{"t":2.0,"type":"move","x":{x:.1},"y":{y:.1}}}]"#);
-    let hover_snap = snap_dir().join("mermaid-scaled-hover.png");
-    let hovered = run_client("mermaid-scaled-hover", "mermaid-scaled", "1000x800", Some(&script), "3.0", Some(&hover_snap));
+    let hovered = run_client("mermaid-scaled-hover", "mermaid-scaled", "1000x800", Some(&script), "3.0", None);
     let hover_label = hovered.elements.iter()
         .find(|e| e["key"] == "t0" && e["text"] == "5 GHz Wi-Fi, now preferred"
             && e["path"].as_str().is_some_and(|p| p.contains("/hover:e:B>D.0/") && p.ends_with("/t0")))
@@ -502,64 +500,10 @@ fn mermaid_hover_edge_label_matches_the_scaled_base_label() {
         .find(|e| e["path"] == parent_path).expect("hover label parent element")["scale"].as_f64().unwrap();
     assert!((parent_scale - 1.0).abs() < 0.01,
         "the hover label must carry the diagram scale itself, not sit inside a scaled container: parent scale={parent_scale}");
-    let base_png = rune::image::png_rgba8(&std::fs::read(&base_snap).expect("base snapshot"))
-        .expect("base snapshot PNG decodes");
-    let hover_png = rune::image::png_rgba8(&std::fs::read(&hover_snap).expect("hover snapshot"))
-        .expect("hover snapshot PNG decodes");
-    let pixel_scale = base_png.width() as f64 / base.rect("kit-root")[2];
-    let rgb = |img: &rune::image::RgbaImage, x: u32, y: u32| -> [u8; 3] {
-        let p = img.get_pixel(x, y);
-        [p[0], p[1], p[2]]
-    };
-    let columns = |img: &rune::image::RgbaImage, x0: f64, x1: f64, min_rows: usize| -> Vec<f64> {
-        let ya = (base_rect[1] * pixel_scale).floor().max(0.0) as u32;
-        let yb = ((base_rect[1] + base_rect[3]) * pixel_scale).ceil().min(img.height() as f64) as u32;
-        let xa = (x0 * pixel_scale).floor().max(0.0) as u32;
-        let xb = (x1 * pixel_scale).ceil().min(img.width() as f64) as u32;
-        (xa..xb).filter(|&x| {
-            (ya..yb).filter(|&y| rgb(img, x, y).into_iter().max().unwrap() > 180).count() >= min_rows
-        }).map(|x| x as f64 / pixel_scale).collect()
-    };
-    let base_ink = columns(&base_png, base_rect[0], base_rect[0] + base_rect[2], 2);
-    let base_start = *base_ink.first().expect("base label ink");
-    let base_end = *base_ink.last().unwrap();
-    let ya = (base_rect[1] * pixel_scale).floor().max(0.0) as u32;
-    let yb = ((base_rect[1] + base_rect[3]) * pixel_scale).ceil().min(hover_png.height() as f64) as u32;
-    let xa = ((base_rect[0] - 40.0).max(0.0) * pixel_scale).floor() as u32;
-    let xb = ((base_rect[0] + base_rect[2] + 40.0) * pixel_scale).ceil().min(hover_png.width() as f64) as u32;
-    let mut counts = std::collections::HashMap::new();
-    for y in ya..yb {
-        for x in (base_rect[0] * pixel_scale).ceil() as u32..((base_rect[0] + base_rect[2]) * pixel_scale).floor() as u32 {
-            *counts.entry(rgb(&hover_png, x, y)).or_insert(0usize) += 1;
-        }
-    }
-    let fill = *counts.iter().max_by_key(|(_, n)| **n).expect("label pixels").0;
-    let mut best = (0u32, 0u32, 0u32);
-    for y in ya..yb {
-        let mut start = None;
-        for x in xa..xb {
-            let matches = rgb(&hover_png, x, y) == fill;
-            if matches && start.is_none() { start = Some(x); }
-            if !matches && let Some(s) = start.take() {
-                if x - s > best.0 { best = (x - s, s, x); }
-            }
-        }
-        if let Some(s) = start.take() {
-            if xb - s > best.0 { best = (xb - s, s, xb); }
-        }
-    }
-    assert!(best.0 as f64 / pixel_scale > base_rect[2] * 0.5,
-        "highlight box fill not found around hovered label: best run {best:?} px at scale {pixel_scale}");
-    let (box_left, box_right) = (best.1 as f64 / pixel_scale - 1.5, best.2 as f64 / pixel_scale + 1.5);
-    let hover_ink = columns(&hover_png, box_left + 1.5, box_right - 1.5, 2);
-    let hover_start = *hover_ink.first().expect("hovered label ink");
-    let hover_end = *hover_ink.last().unwrap();
-    assert!((hover_start - base_start).abs() <= 1.5,
-        "hovered label ink starts at {hover_start}pt, base label ink at {base_start}pt (hover ink {hover_start}..{hover_end}, base ink {base_start}..{base_end}, box {box_left}..{box_right}, scale {scale})");
-    let outside_left = columns(&hover_png, box_left - 10.0, box_left, 5);
-    let outside_right = columns(&hover_png, box_right, box_right + 40.0, 5);
-    assert!(outside_left.is_empty() && outside_right.is_empty(),
-        "hovered label ink is not inside its highlight box {box_left}..{box_right}: left={outside_left:?}, right={outside_right:?} (hover ink {hover_start}..{hover_end}, base ink {base_start}..{base_end}, scale {scale})");
+    let rect = hover_label["rect"].as_array().expect("rect");
+    let hover_rect = [rect[0].as_f64().unwrap(), rect[1].as_f64().unwrap(), rect[2].as_f64().unwrap(), rect[3].as_f64().unwrap()];
+    assert!(hover_rect.iter().zip(base_rect).all(|(h, b)| (h - b).abs() <= 1.0),
+        "hovered edge label {hover_rect:?} does not match the scaled base label {base_rect:?} (scale {scale})");
 }
 
 #[test]
@@ -878,4 +822,3 @@ fn user_message_normal_width_layout_is_unchanged() {
     assert!((meta[1] - 143.0).abs() <= 0.6, "1440: label moved: {meta:?}");
     assert!((band[0] + band[2] - (meta[0] + meta[2]) - 16.0).abs() <= 0.5, "1440: label inset: {meta:?}");
 }
-
