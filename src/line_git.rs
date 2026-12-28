@@ -11,21 +11,16 @@ use crate::scm::{self, Status};
 pub struct LineGit {
     /// The project and worktree (`None`: the project's own) `status` describes or is being read for.
     key: Option<(String, Option<String>)>,
-    status: Option<LineStatus>,
+    status: Option<Status>,
     loading: bool,
     /// Git may have changed there since the last read was sent.
     pub stale: bool,
 }
 
-pub struct LineStatus {
-    pub status: Status,
-    pub push_upstream: bool,
-}
-
 impl LineGit {
     pub fn is_about(&self, worktree: &Option<String>) -> bool { self.key.as_ref().is_some_and(|k| &k.1 == worktree) }
 
-    pub fn status_for(&self, project: &str, worktree: &Option<String>) -> Option<&LineStatus> {
+    pub fn status_for(&self, project: &str, worktree: &Option<String>) -> Option<&Status> {
         self.key.as_ref().filter(|k| k.0 == project && &k.1 == worktree).and(self.status.as_ref())
     }
 }
@@ -59,10 +54,7 @@ pub fn sync(s: &mut State) {
 fn receive(s: &mut State, asked: (String, Option<String>), r: Result<Value, String>) {
     s.line_git.loading = false;
     if s.line_git.key.as_ref() != Some(&asked) { return; }
-    s.line_git.status = r.ok().map(|v| LineStatus {
-        push_upstream: v["push_upstream"]["remote"].as_str().is_some() && v["push_upstream"]["branch"].as_str().is_some(),
-        status: scm::parse_status(&v),
-    });
+    s.line_git.status = r.ok().map(|v| scm::parse_status(&v));
     s.model.bump();
 }
 
@@ -103,7 +95,7 @@ mod tests {
         receive(&mut s, key("/a"), Ok(answer.clone()));
         assert!(s.line_git.status_for("p", &Some("/b".into())).is_none() && !s.line_git.loading);
         receive(&mut s, key("/b"), Ok(answer));
-        assert_eq!(s.line_git.status_for("p", &Some("/b".into())).map(|x| x.status.ahead), Some(Some(1)));
+        assert_eq!(s.line_git.status_for("p", &Some("/b".into())).map(|x| x.ahead), Some(Some(1)));
         assert!(s.line_git.status_for("p", &None).is_none(), "never another checkout's data");
         // While a read is out nothing else is sent: the stale mark waits for it.
         s.line_git.loading = true;

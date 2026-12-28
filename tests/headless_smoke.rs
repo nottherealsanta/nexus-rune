@@ -3288,21 +3288,17 @@ fn the_line_branch_opens_the_picker_for_the_sessions_worktree() {
     let r = run_client_at("tree-switch", "1440x900", Some("s1"), Some(script), "3.5", fake_core(tree_body));
     assert!(r.log.iter().any(|l| l.starts_with("GET /api/project/p1/git?worktree=") && l.ends_with("feat")), "{:?}", r.log);
     assert!(r.keyed("branch:main"), "the picker is open: {:?}", r.texts());
-    assert!(r.keyed("git-sync"), "the line now has the worktree's own counts");
 }
 
 #[test]
-fn a_worktree_session_shows_its_own_counts_and_pressing_them_syncs_that_checkout() {
+fn a_worktree_sessions_line_reads_its_branch_once_and_has_no_sync_or_publish() {
     let feat = |r: &Run| r.log.iter().filter(|l| l.starts_with("GET /api/project/p1/git?worktree=") && l.ends_with("feat")).count();
     let r = run_client_at("tree-counts", "1440x900", Some("s1"), None, "3", fake_core(tree_body));
-    assert!(r.elements.iter().any(|e| e["label"] == "Sync, behind 0, ahead 3"), "{:?}", r.texts());
+    assert!(r.elements.iter().any(|e| e["label"] == "Switch branch: feat"), "{:?}", r.texts());
+    assert!(!r.keyed("git-sync") && !r.keyed("git-publish"), "those are Source Control's: {:?}", r.texts());
     assert_eq!(feat(&r), 1, "read once, not polled: {:?}", r.log);
     let phone = run_client_at("tree-phone", "390x844", Some("s1"), None, "3", fake_core(tree_body));
     assert_eq!(feat(&phone), 0, "{:?}", phone.log);
-    let script = r#"[{"t":2.0,"type":"tap","key":"git-sync"}]"#;
-    let r = run_client_at("tree-sync", "1440x900", Some("s1"), Some(script), "3.5", fake_core(tree_body));
-    assert!(r.log.iter().any(|l| l.starts_with("GET /api/project/p1/git/live?worktree=") && l.ends_with("feat")), "{:?}", r.log);
-    assert!(!r.log.iter().any(|l| l == "GET /api/project/p1/git/live"), "{:?}", r.log);
 }
 
 #[test]
