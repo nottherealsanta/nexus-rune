@@ -52,6 +52,9 @@ pub struct Toast {
     pub read: bool,
     /// Carries an action or reports a blocked state: stays until handled or dismissed.
     pub sticky: bool,
+    /// Came through `State::notice` with wording that is not known good news: the phone shows it, since it may
+    /// be a failure (many are Core's raw errors).
+    pub doubtful: bool,
 }
 
 pub const CORE_UPDATE_TITLE: &str = "Nexus Core update ready";
@@ -163,7 +166,7 @@ impl Alerts {
         }
         self.next += 1;
         let id = self.next;
-        let toast = Toast { id, level, text, at: now, session, born: now, count: 1, read: false, sticky };
+        let toast = Toast { id, level, text, at: now, session, born: now, count: 1, read: false, sticky, doubtful: false };
         self.history.insert(0, toast.clone());
         self.history.truncate(HISTORY);
         self.toasts.push(toast);
@@ -229,7 +232,16 @@ pub fn flush_notice(s: &mut State) {
             || lower.contains("error") || lower.contains("unreachable") || lower.contains("microphone")
             || lower.starts_with("usage:") { Level::Error }
         else { Level::Info };
-    s.alerts.toast(level, msg, crate::fmt::now());
+    let doubtful = level == Level::Info && !good_news(&lower);
+    let id = s.alerts.toast(level, msg, crate::fmt::now());
+    if let Some(t) = s.alerts.toasts.iter_mut().find(|t| t.id == id) { t.doubtful = doubtful; }
+}
+
+/// Notices that only confirm what the user just did or say how to go on. Anything else may be a failure.
+fn good_news(lower: &str) -> bool {
+    const STARTS: [&str; 18] = ["copied", "saved", "opened", "revealed", "showed", "duplicated", "moved", "added", "removed", "renamed",
+        "archived", "unarchived", "deleted", "connected", "scheduled", "restarting", "starting", "editing a pending input"];
+    STARTS.iter().any(|s| lower.starts_with(s))
 }
 
 // ---------------------------------------------------------------------------------------- banners
@@ -351,7 +363,7 @@ pub fn connection_banner_shown(s: &State) -> bool { banners(s).first().is_some_a
 pub fn phone_update_line(s: &State, t: &Tokens) -> Option<El> {
     let b = banners(s).into_iter().find(|b| b.key == UPDATE_READY)?;
     let font = crate::phone_style::meta(500.0);
-    let (text_edge, lead) = (crate::phone_style::EDGE, crate::phone_style::LEAD);
+    let (text_edge, lead) = (crate::phone_style::TEXT, crate::phone_style::LEAD);
     let (_, command, key) = b.actions[0];
     debug_assert_eq!(command, RELOAD);
     Some(row().key("banner").w_full().min_h(48.0).pl(text_edge).pr(crate::phone_style::RIGHT - 8.0).gap(8.0).center_y()
@@ -407,15 +419,17 @@ const UPDATE_READY: &str = "update-ready";
 /// The banner's own action, not a command: only the web client ever shows it.
 const RELOAD: &str = "web.reload";
 
-/// Text the user has not sent lives in memory only, so a reload would lose it.
+/// What the user has not sent and a reload would lose: it lives in memory, except drafts the phone has stored.
 fn unsent(s: &State) -> bool {
-    !s.draft.text.is_empty() || !s.pastes.is_empty() || !s.images.is_empty()
-        || s.drafts.values().any(|d| !d.text.is_empty())
+    let stored = crate::saved_drafts::holds(s);
+    let answering = s.asks.normal_draft.is_some();
+    ((!stored || answering) && !s.draft.text.is_empty()) || !s.pastes.is_empty() || !s.images.is_empty()
+        || (!stored && s.drafts.values().any(|d| !d.text.is_empty()))
         || s.new_drafts.values().any(|d| !d.text.is_empty() || d.images > 0)
         || s.draft_attach.values().any(|(p, i)| !p.is_empty() || !i.is_empty())
         // A question card makes an empty answer just by being shown.
         || s.asks.drafts.values().any(|d| d.picks.iter().any(|p| !p.input.text.is_empty() || !p.chosen.is_empty()))
-        || s.asks.normal_draft.as_ref().is_some_and(|n| !n.draft.text.is_empty() || !n.pastes.is_empty() || !n.images.is_empty())
+        || s.asks.normal_draft.as_ref().is_some_and(|n| (!stored && !n.draft.text.is_empty()) || !n.pastes.is_empty() || !n.images.is_empty())
         || s.editor.bufs.values().any(|b| b.dirty())
 }
 

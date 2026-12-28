@@ -167,7 +167,7 @@ pub fn phone_disk_line(s: &State, t: &Tokens) -> Option<El> {
     let ink = b.level.color(t);
     let font = style::meta(500.0);
     let icon = if b.level == Level::Error { &ic::X } else { &ic::WARNING };
-    let mut line = row().key("disk-line").w_full().min_h(style::TARGET).pl(style::EDGE)
+    let mut line = row().key("disk-line").w_full().min_h(style::TARGET).pl(style::TEXT)
         .pr(if b.dismissible { 0.0 } else { style::RIGHT }).center_y()
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border).role("alert").label(b.text.clone())
         .child(col().py(12.0).grow(1.0).shrink().min_w(0.0)

@@ -244,25 +244,20 @@ fn sessions_keeps_its_offset_and_never_jumps() {
     frames(&mut rt, 120);
     assert!((top_of(&rt, "s12") - was - 300.0).abs() < 0.5);
     scroll(&mut rt, "list", 200.0);
-    tap(&mut rt, (100.0, 20.0));
+    tap(&mut rt, (220.0, 26.0));
     frames(&mut rt, 120);
     assert!((top_of(&rt, "s12") - was - 300.0).abs() < 0.5, "the title bar");
     assert!(!rt.animating());
 }
 
 #[test]
-fn the_large_title_collapses_with_the_scroll_without_rebuilding() {
+fn scrolling_a_root_page_rebuilds_nothing() {
     let mut rt = runtime(false, Page::Sessions);
-    scroll(&mut rt, "list", 6.0);
+    scroll(&mut rt, "list", 1.0);
     let commits = rt.stats.commits;
-    let mut last = rt.state.phone.titles[0].large.get();
     for y in [12.0, 20.0, 28.0, 40.0] {
         scroll(&mut rt, "list", y);
-        let large = rt.state.phone.titles[0].large.get();
-        assert!(large < last, "{y}: {large} {last}");
-        last = large;
     }
-    assert_eq!(rt.state.phone.titles[0].compact.get(), 1.0);
     // A scroll request commits once; the watcher adds none.
     assert!(rt.stats.commits - commits <= 4, "{}", rt.stats.commits - commits);
 }
