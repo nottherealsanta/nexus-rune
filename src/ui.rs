@@ -1088,8 +1088,9 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     let detail_color = if focused { t.accent } else { t.muted };
     let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
     let mut line2 = row().w_full().h(20.0).pl(24.0).gap(4.0).center_y();
-    if let Some(b) = s.branch_of(&ses.project_id, &ses.directory) {
-        line2 = line2.child(text(format!("⌥ {b}")).font(META).color(detail_color).truncate().shrink().min_w(0.0));
+    if let Some((label, linked)) = s.row_checkout(&ses.project_id, &ses.directory) {
+        if linked { line2 = line2.child(glyph(&ic::WORKTREE, 12.0, detail_color).key(format!("row-worktree-{}", ses.id))); }
+        line2 = line2.child(text(if linked { label } else { format!("⌥ {label}") }).font(META).color(detail_color).truncate().shrink().min_w(0.0));
     }
     if let Some(snippet) = snippet {
         line2 = line2.child(text(format!("· {}", snippet.replace(['[', ']'], "").replace(['\n', '\r'], " ")))

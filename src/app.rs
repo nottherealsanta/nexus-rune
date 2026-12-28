@@ -754,6 +754,21 @@ impl State {
         tree.branch.clone().or_else(|| (!tree.main).then(|| tree.path.trim_end_matches('/').rsplit('/').next().unwrap_or("worktree").to_owned()))
     }
 
+    /// A session row's checkout: its label and whether it is a linked worktree. A directory in none of the
+    /// project's listed checkouts (a worktree of a submodule or of another repository) goes by its folder name.
+    pub fn row_checkout(&self, project: &str, directory: &str) -> Option<(String, bool)> {
+        let trim = |p: &str| p.trim_end_matches('/').to_owned();
+        let within = |dir: &str, root: &str| dir == root || dir.starts_with(&format!("{root}/"));
+        let dir = trim(directory);
+        let trees = self.worktrees.get(project).filter(|trees| !trees.is_empty())?;
+        if let Some(tree) = trees.iter().filter(|t| within(&dir, &trim(&t.path))).max_by_key(|t| t.path.len()) {
+            return self.branch_of(project, directory).map(|label| (label, !tree.main));
+        }
+        let root = trim(&self.model.projects.get(project)?.path);
+        if within(&dir, &root) { return None; }
+        dir.rsplit('/').next().filter(|name| !name.is_empty()).map(|name| (name.to_owned(), true))
+    }
+
     pub fn toggle(&mut self, key: &str) {
         if !self.toggled.remove(key) { self.toggled.insert(key.to_owned()); }
         self.ui_version += 1;
@@ -2344,6 +2359,12 @@ mod tests {
                 {"id":"s2","project_id":"b","directory":"/tmp/b"},{"id":"s3","project_id":"b","directory":"/tmp/b"}]
         }));
         let tree = |p: &str| vec![Worktree { path: p.into(), branch: None, main: true }];
+        assert_eq!(s.row_checkout("a", "/tmp/wt/x"), None, "nothing until the checkouts are listed");
+        s.worktrees.insert("a".into(), vec![Worktree { path: "/tmp/a".into(), branch: Some("main".into()), main: true },
+            Worktree { path: "/tmp/wt/feat".into(), branch: Some("feat/x".into()), main: false }]);
+        assert_eq!(s.row_checkout("a", "/tmp/a/src"), Some(("main".into(), false)));
+        assert_eq!(s.row_checkout("a", "/tmp/wt/feat"), Some(("feat/x".into(), true)));
+        assert_eq!(s.row_checkout("a", "/tmp/wt/submodule-tree/"), Some(("submodule-tree".into(), true)), "a submodule's worktree");
         s.worktrees.insert("a".into(), tree("/tmp/a"));
         s.worktrees.insert("b".into(), tree("/tmp/b"));
         s.project = Some("b".into());
