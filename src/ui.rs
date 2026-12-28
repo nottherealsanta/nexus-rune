@@ -2601,7 +2601,7 @@ fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
     };
     let fits = |fit: &mut FooterFit| {
         let mut git = Vec::new();
-        if let Some(branch) = &fit.branch { git.push(16.0 + base_width(branch) + if items.detached { meta_width("detached") } else { 0.0 }); }
+        if let Some(branch) = &fit.branch { git.push(16.0 + mono_width(branch) + if items.detached { meta_width("detached") } else { 0.0 }); }
         if fit.upstream_label && items.upstream_label > 0.0 { git.push(items.upstream_label); }
         if fit.sync && items.sync > 0.0 { git.push(items.sync); }
         fit.left_w = mono_width(&fit.head) + mono_width(&fit.name)
@@ -4736,7 +4736,7 @@ mod tests {
                     let get = |key: &str| texts.iter().find(|x| x.0 == key).map(|x| x.1.as_str());
                     assert_apart(texts.iter().map(|x| (x.0.to_owned(), x.2)).collect(), width, &case);
                     for (key, value, rect) in &texts {
-                        let font = match *key { "branch-name" => BASE, "git-sync" | "usage" => META, _ => MONO };
+                        let font = match *key { "git-sync" | "usage" => META, _ => MONO };
                         assert!(rect[2] + 0.5 >= natural_width(value, font), "{case}: {key} {value:?} is cut: {rect:?}");
                         assert!(!value.contains("//"), "{case}: {value:?}");
                         if let Some((kept, _)) = value.split_once('…') {

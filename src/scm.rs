@@ -794,17 +794,17 @@ pub struct BranchFit<'a> {
     pub sync: bool,
 }
 
-fn branch_button(s: &State, t: &Tokens, shown: String, detached: bool) -> El {
+fn branch_button(s: &State, t: &Tokens, shown: El, detached: bool) -> El {
     let mut b = row().key("branch-name").h(24.0).px(8.0).center_y().shrink().min_w(0.0).radius(3.0).hover_fill(t.hover).role("button")
-        .child(text(shown).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
+        .child(shown.truncate().shrink().min_w(0.0));
     if detached { b = b.child(text("detached").font(META).color(t.muted)); }
     crate::ui::keyed(b, s.is_phone()).focus_ring(2.0, -2.0, t.accent)
 }
 
-/// The composer's location line's branch button; `shown` is `branch` as far as there is room.
+/// The composer's location line's branch button, in the path's type; `shown` is `branch` as far as there is room.
 pub fn line_branch_button(s: &State, t: &Tokens, shown: String, branch: &str, detached: bool) -> El {
     let label = format!("Switch branch: {branch}");
-    branch_button(s, t, shown, detached).label(label.clone()).help(label).on_press(crate::ui::switch_line_branch)
+    branch_button(s, t, text(shown).font(MONO).color(t.muted), detached).label(label.clone()).help(label).on_press(crate::ui::switch_line_branch)
 }
 
 /// The branch picker button and sync/publish button, shared by the pane footer and the composer's
@@ -835,7 +835,7 @@ pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens, fit: Option<
     if let Some(f) = fit {
         if let Some(shown) = f.branch.clone() { r = r.child(line_branch_button(s, t, shown, &branch, st.head.detached)); }
     } else {
-        let b = branch_button(s, t, branch.clone(), st.head.detached).label(format!("Branch: {branch}"));
+        let b = branch_button(s, t, text(branch.clone()).font(BASE).color(t.text), st.head.detached).label(format!("Branch: {branch}"));
         r = r.child(b.on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx)));
     }
     if fit.is_some_and(|f| !f.sync) { return r; }
