@@ -90,7 +90,7 @@ pub fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
             let v = d.velocity[1];
             if !d.cancelled() && y > 0.0 && (v > FLING || (y > CLOSE_PAST && v > -FLING)) {
                 // The sheet leaves from where the finger let it go.
-                if s.picker.is_some() { crate::pickers::dismiss(s, tx); } else { s.row_menu = None; }
+                if s.picker.is_some() { crate::pickers::dismiss(s, tx); } else { s.row_menu = None; s.phone.project_menu = false; }
                 tx.animated();
                 return;
             }

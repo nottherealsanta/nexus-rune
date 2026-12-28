@@ -2269,7 +2269,11 @@ pub(crate) fn input_action(s: &mut State, id: &str, action: &str) {
 fn submit_edit(s: &mut State) {
     let Some(edit) = s.editing.clone() else { return };
     let text = s.draft.text.trim().to_owned();
-    if text.is_empty() { s.notice = Some("A pending input cannot be empty: esc cancels the edit".into()); return; }
+    if text.is_empty() {
+        let way_out = if s.is_phone() { "Cancel leaves it as it was" } else { "esc cancels the edit" };
+        s.notice = Some(format!("A pending input cannot be empty: {way_out}"));
+        return;
+    }
     net::send_detailed(&s.handle, "PATCH", format!("/api/session/{}/input/{}", edit.session, edit.id), Some(json!({"text": text})), move |s: &mut State, r, _| {
         if s.editing.as_ref() != Some(&edit) { return; }
         match r {
@@ -2290,7 +2294,7 @@ pub fn edit_dispatched(s: &mut State, session: &str) {
     load_inputs(s, session);
 }
 
-fn cancel_edit(s: &mut State) {
+pub(crate) fn cancel_edit(s: &mut State) {
     s.editing = None;
     s.draft.clear();
     s.notice = None;

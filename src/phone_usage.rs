@@ -106,10 +106,10 @@ pub fn settings_row(s: &State, t: &Tokens, press: rune::Color) -> El {
         side = side.child(text(name).font(style::meta(400.0)).color(t.muted).truncate().shrink().min_w(0.0))
             .child(text(left).font(style::meta(400.0)).color(t.muted));
     }
-    row().key(PAGE).w_full().min_h(56.0).pl(EDGE).pr(RIGHT).gap(8.0).center_y().role("button").label(label).press_fill(press)
+    row().key(PAGE).w_full().min_h(48.0).pl(EDGE).pr(RIGHT).gap(8.0).center_y().role("button").label(label).press_fill(press)
         .child(text("Usage").font(style::list(400.0)).color(t.text))
         .child(side)
-        .child(glyph(&ic::CHEVRON_RIGHT, 18.0, t.muted))
+        .child(glyph(&ic::CHEVRON_RIGHT, 16.0, t.muted))
         .on_press(|s: &mut State, tx: &mut Tx| crate::phone::push(s, tx, |s, _| open(s)))
 }
 
@@ -176,9 +176,9 @@ pub fn view(s: &State, t: &Tokens) -> El {
                 let mut words = col().grow(1.0).shrink().min_w(0.0)
                     .child(text(name).font(style::list(700.0)).color(t.text).wrap());
                 if !plan.is_empty() { words = words.child(text(plan).font(style::meta(400.0)).color(t.muted).wrap()); }
-                let mut head = row().key(format!("usage-provider-{id}")).w_full().min_h(56.0).pt(8.0).pl(EDGE).pr(4.0).center_y()
+                let mut head = row().key(format!("usage-provider-{id}")).w_full().min_h(56.0).pt(8.0).pl(style::TEXT).pr(8.0).center_y()
                     .child(words)
-                    .child(parts::lead(glyph(ic::provider_mark(base), 20.0, t.text), 0.0, 8.0, 48.0));
+                    .child(parts::lead(glyph(ic::provider_mark(base), 20.0, t.text), 8.0, 48.0));
                 if !url.is_empty() { head = head.child(link(format!("usage-link-{id}"), url, t)); }
                 page = page.child(head);
             }

@@ -311,6 +311,7 @@ pub struct State {
     /// The handshake's `/api/info`, applied when its stream goes live.
     sync_info: Option<Value>,
     pub saved_list: crate::saved_list::SavedList,
+    pub saved_drafts: crate::saved_drafts::SavedDrafts,
     /// A trigger asked for the selected session's conversation and nothing has answered it yet.
     pub load_wanted: bool,
     /// Live deltas were applied without a rebuild; the next poll draws them.
@@ -605,6 +606,7 @@ impl State {
             history_epoch: 0,
             sync_info: None,
             saved_list: Default::default(),
+            saved_drafts: Default::default(),
             load_wanted: false,
             deltas_undrawn: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -926,6 +928,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::compose::load_history(s);
     load_shown(s);
     crate::saved_list::poll(s);
+    crate::saved_drafts::poll(s);
     crate::compose::refresh_mention(s);
     let panes_changed = crate::panes::poll_watch(s, tx);
     crate::timeline_images::poll(s);
@@ -1122,7 +1125,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             let offline = format!("reconnecting: attempt {attempt} in {retry_in:.1}s ({reason})");
             crate::alerts::classify_offline(s, &offline);
             s.conn = Conn::Offline(offline);
-            if s.alerts.auth_failed { crate::saved_list::forget(s); }
+            if s.alerts.auth_failed { crate::saved_list::forget(s); crate::saved_drafts::forget(s); }
             crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Offline(why) => {
@@ -1132,7 +1135,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             s.browser.registered_stream = None;
             crate::alerts::classify_offline(s, &why);
             s.conn = Conn::Offline(why);
-            if s.alerts.auth_failed { crate::saved_list::forget(s); }
+            if s.alerts.auth_failed { crate::saved_list::forget(s); crate::saved_drafts::forget(s); }
             crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Incompatible { core, client_older } => {
@@ -1213,6 +1216,11 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                     crate::layout::close_archived_sessions(s, &ids);
                 }
                 if ty == "disk.space" { crate::status::set_disk(s, v.get("data").unwrap_or(&Value::Null)); }
+                if ty == "session.deleted" {
+                    if let Some(id) = v.pointer("/data/id").and_then(Value::as_str).or(owner) {
+                        crate::saved_drafts::drop_session(s, id, sel.as_deref() == Some(id));
+                    }
+                }
                 // Core's own event replaces the local row it confirms (FIFO per session and kind).
                 crate::compose::settle_pending_row(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
                 crate::alerts::settle_pending(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
