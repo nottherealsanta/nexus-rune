@@ -12,9 +12,9 @@ use crate::net;
 use crate::phone_style as style;
 use crate::theme::Tokens;
 
-const DISPLAY: TextStyle = TextStyle::new(28.0, 500.0).lh(34.0);
-const BODY: TextStyle = TextStyle::new(16.0, 400.0).lh(22.0);
-const BODY_MED: TextStyle = TextStyle::new(16.0, 500.0).lh(22.0);
+const DISPLAY: TextStyle = TextStyle::new(20.0, 700.0).lh(26.0);
+const BODY: TextStyle = TextStyle::new(15.0, 400.0).lh(21.0);
+const BODY_MED: TextStyle = TextStyle::new(15.0, 500.0).lh(21.0);
 const SECONDARY: TextStyle = TextStyle::new(14.0, 400.0).lh(19.0);
 const META: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0);
 const MONO: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0).mono();
@@ -290,7 +290,7 @@ fn step(n: usize, title: &str, hint: Option<&str>, t: &Tokens) -> El {
         .child(text(title.to_owned()).font(BODY_MED).color(t.text));
     if let Some(h) = hint { body = body.child(el().self_start().px(10.0).py(4.0).radius(style::INSET).fill(style::inset(t, dark(t))).child(text(h.to_owned()).font(MONO).color(t.text))); }
     row().key(format!("connect-step-{n}")).w_full().gap(12.0)
-        .child(el().size(28.0, 28.0).radius(14.0).center().fill(t.panel).child(text(n.to_string()).font(SECONDARY).color(t.text)))
+        .child(text(n.to_string()).font(TextStyle::new(13.0, 400.0).lh(21.0).mono()).color(t.muted).w(16.0))
         .child(body)
 }
 
@@ -311,8 +311,7 @@ fn quiet(label: &str, key: &str, t: &Tokens) -> El {
 pub fn view(s: &State, t: &Tokens, top: f32, bottom: f32) -> El {
     let k = Kit::neutral(s.dark.unwrap_or(false));
     let c = &s.phone.connect;
-    let mut body = col().w_full().px(20.0).gap(22.0).pb(bottom + 24.0).pt(top + 20.0)
-        .child(text("nexus").font(TextStyle::new(20.0, 500.0).lh(26.0).mono()).color(t.secondary))
+    let mut body = col().w_full().px(style::EDGE).gap(18.0).pb(bottom + 24.0).pt(top + 20.0)
         .child(text("Connect to Nexus").font(DISPLAY).color(t.text))
         .child(text("Nexus runs on your computer. This phone talks to it over Wi-Fi or Tailscale. No account, no relay.").font(BODY).color(t.secondary).wrap());
 
@@ -338,8 +337,8 @@ pub fn view(s: &State, t: &Tokens, top: f32, bottom: f32) -> El {
         .text_style(BODY).on_edit(|s: &mut State| &mut s.phone.connect.link)
         .on_submit(|s: &mut State, _| { let raw = s.phone.connect.link.text.clone(); submit(s, &raw); })
         .build(&k).key("connect-link").grow(1.0).shrink().min_w(0.0);
-    // A field is a raised box around the plain input.
-    let field = |input: El| style::lift(row().w_full().h(style::BUTTON).px(14.0).center_y().radius(style::BUTTON_RADIUS), t, dark(t)).child(input);
+    // A field is an outline around the plain input.
+    let field = |input: El| row().w_full().h(style::BUTTON).px(12.0).center_y().radius(style::BUTTON_RADIUS).border(1.0, t.border_strong).child(input);
     let empty = c.link.text.trim().is_empty();
     let link_fill = if empty { style::inset(t, dark(t)) } else { t.text };
     let link_button = style::press(el().key("connect-submit").w_full().h(style::BUTTON).px(16.0).center().radius(style::BUTTON_RADIUS).role("button").label("Connect").fill(link_fill), t, link_fill)
@@ -367,12 +366,12 @@ pub fn view(s: &State, t: &Tokens, top: f32, bottom: f32) -> El {
     }
 
     if !c.recent.is_empty() {
-        let mut list = style::card(t, dark(t)).clip_rounded(style::CARD);
+        let mut list = col().w_full();
         for (i, core) in c.recent.iter().enumerate() {
             let url = core.url.clone();
             let name = core.name.clone().unwrap_or_else(|| host_label(&core.url));
-            list = list.child(row().key(format!("recent-{}", core.url)).w_full().min_h(56.0).px(16.0).gap(12.0).center_y().role("button")
-                .label(format!("Connect to {name}")).press_fill(style::pressed(t, style::raised(t, dark(t))))
+            list = list.child(row().key(format!("recent-{}", core.url)).w_full().min_h(52.0).gap(12.0).center_y().role("button")
+                .label(format!("Connect to {name}")).press_fill(style::pressed(t, t.canvas))
                 .border_sides([0.0, 0.0, if i + 1 < c.recent.len() { 1.0 } else { 0.0 }, 0.0], t.border)
                 .child(col().grow(1.0).shrink().min_w(0.0)
                     .child(text(name).font(BODY).color(t.text).truncate())
@@ -381,7 +380,7 @@ pub fn view(s: &State, t: &Tokens, top: f32, bottom: f32) -> El {
                 .on_press(move |s: &mut State| submit(s, &url)));
         }
         body = body.child(col().gap(8.0)
-            .child(text("Recent").font(TextStyle::new(15.0, 600.0).lh(21.0)).color(t.text))
+            .child(text("Recent").font(style::small(500.0)).color(t.muted))
             .child(list));
     }
 

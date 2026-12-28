@@ -111,7 +111,7 @@ pub fn forget(s: &mut State) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn storage(method: &str, args: &[wasm_bindgen::JsValue]) -> Option<wasm_bindgen::JsValue> {
+pub(crate) fn storage(method: &str, args: &[wasm_bindgen::JsValue]) -> Option<wasm_bindgen::JsValue> {
     use wasm_bindgen::{JsCast, JsValue};
     let storage = js_sys::Reflect::get(&JsValue::from(web_sys::window()?), &JsValue::from_str("localStorage")).ok()?;
     let f = js_sys::Reflect::get(&storage, &JsValue::from_str(method)).ok()?.dyn_into::<js_sys::Function>().ok()?;

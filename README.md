@@ -35,8 +35,8 @@ override and `NEXUS_NSH_THEME` to read the PWA colours from a generated `nexus-n
 A deeper page (a conversation, a subagent, Files, a file, a Settings section) slides in over the one it came from,
 and Back reverses it. A drag from the left edge moves the page with the finger and completes past 40% of the width
 or with a rightward flick. Reduced motion crossfades instead; the drag still follows. Tab switches, notifications
-and links do not animate. Lists return to where they were scrolled, the active tab or the title bar scrolls to the
-top, and the root titles collapse with the scroll. The motion lives in `src/phone.rs` and draws with live values,
+and links do not animate. Lists return to where they were scrolled, and the active tab or the title bar scrolls to the
+top. The motion lives in `src/phone.rs` and draws with live values,
 so a moving page does not rebuild the view. The web app pushes no history entries, leaving the browser nothing to
 swipe back to.
 
@@ -62,8 +62,12 @@ composer's top edge closes it at once.
   there.
 - A cached build always starts at once, also when the computer is unreachable. A newer build downloads completely
   beside it; **Update ready · Reload** then appears, and it is used at the next start anyway. Reload is refused
-  while there is unsent text. If Core is too new for the cached client, the update is downloaded in view and the app
+  while something unsent would be lost: pictures, long pastes, half-chosen answers or an edit of a waiting message.
+  If Core is too new for the cached client, the update is downloaded in view and the app
   restarts into it. The old cache is removed after the new build has started once.
+- Unsent text is kept in browser storage as it is typed (at most 256 KB, per Core) and returns to its session after a
+  reload, an update or a closed page. A rejected (unauthorised) connection drops it. The native iOS app does not store
+  it yet.
 - Fonts are not waited for on a first visit. The build writes brotli 11 and gzip files beside the originals; the
   host (`nexus-nsh/scripts/serve.mjs`) sends them as they are.
 

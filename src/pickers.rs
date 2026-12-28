@@ -406,7 +406,7 @@ fn press_outside(s: &mut State, btn: PointerButton, p: PointerEvent, tx: &mut Tx
     }
 }
 
-/// The phone's picker: a bottom sheet of 56 pt rows (docs/phone-design.md), with the desktop's filter and keys.
+/// The phone's picker: a bottom sheet of 48 pt rows (docs/phone-design.md), with the desktop's filter and keys.
 fn phone_sheet(s: &State, k: &Kit, t: &Tokens, title: &'static str, items: &[&PickItem], idx: usize) -> El {
     use crate::phone_style as style;
     use rune::el;
@@ -426,8 +426,8 @@ fn phone_sheet(s: &State, k: &Kit, t: &Tokens, title: &'static str, items: &[&Pi
         let id = it.id.clone();
         let on = i == idx;
         let model = p.kind == Kind::Model;
-        let name_style = if model { style::scaled(rune::TextStyle::new(16.0, 500.0).lh(24.0).mono()) } else { style::list(500.0) };
-        let mut line = row().key(format!("item-{}", it.id)).w_full().min_h(56.0).pl(style::EDGE).pr(style::RIGHT).gap(8.0).center_y()
+        let name_style = if model { style::scaled(rune::TextStyle::new(14.0, 500.0).lh(21.0).mono()) } else { style::list(500.0) };
+        let mut line = row().key(format!("item-{}", it.id)).w_full().min_h(48.0).pl(style::TEXT).pr(style::RIGHT).gap(8.0).center_y()
             .role("button").label(it.label.clone())
             .child(row().grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
                 .child(text(it.label.clone()).font(name_style).color(t.text).truncate().shrink().min_w(0.0).key(format!("item-label-{}", it.id)))
@@ -441,7 +441,7 @@ fn phone_sheet(s: &State, k: &Kit, t: &Tokens, title: &'static str, items: &[&Pi
             line = line.child(text(it.hint.clone()).font(style::meta(400.0)).color(by).truncate().shrink().min_w(0.0));
         }
         if it.current {
-            line = line.child(el().absolute(style::LEAD - 8.0, 16.0).size(16.0, 24.0).center()
+            line = line.child(el().absolute(style::EDGE, 12.0).size(16.0, 24.0).center()
                 .child(text("✓").font(style::list(700.0)).color(t.accent)));
         }
         let line = line.on_press(move |s: &mut State, tx: &mut Tx| choose(s, tx, Some(id.clone())));
@@ -453,11 +453,10 @@ fn phone_sheet(s: &State, k: &Kit, t: &Tokens, title: &'static str, items: &[&Pi
         .child(row().key("head").w_full().pl(style::EDGE).pr(style::RIGHT).gap(8.0).items_end()
             .child(text(title).font(style::heading()).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
             .child(text(matches).font(style::meta(400.0)).color(t.muted)))
-        .child(row().key("picker-search").w_full().min_h(52.0).pl(style::EDGE).pr(style::RIGHT).center_y()
+        .child(row().key("picker-search").w_full().min_h(48.0).pl(style::TEXT).pr(style::RIGHT).center_y().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .child(col().grow(1.0).shrink().min_w(0.0).child(input.w_full()))
-            .child(el().absolute(style::LEAD - 10.0, 16.0).child(icon(&crate::icons::SEARCH, 20.0).color(t.muted)))
-            .child(el().pin(Some(style::EDGE), None, Some(style::RIGHT), Some(0.0)).h(1.5).fill(t.border_strong)))
-        .child(col().key("items").w_full().max_h(56.0 * 5.0).scroll(ScrollSpec::default())
+            .child(el().absolute(style::EDGE, 15.0).child(icon(&crate::icons::SEARCH, 18.0).color(t.muted))))
+        .child(col().key("items").w_full().max_h(48.0 * 6.5).scroll(ScrollSpec::default())
             .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| crate::phone_sheet::list_scrolled(s, pos.offset[1], tx))
             .child(list));
     if let Some(sel) = items.get(idx).filter(|i| !i.detail.is_empty() && !i.detail[0].is_empty()) {
