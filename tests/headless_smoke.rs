@@ -1345,6 +1345,17 @@ fn manager_small_limit_body(path: &str, d: &Deleted) -> Option<String> {
     Some(serde_json::json!({"text": text, "revision": rev, "limit": 5, "applies": "next_episode"}).to_string())
 }
 
+/// A Core with the Manager fallback consent notice pending, plus the Manager settings config.
+fn manager_fallback_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next()? {
+        "/api/config" => Some(serde_json::json!({"values":{"manager":{"enabled":true,"model":"copilot/gpt-6-luna","fallback_model":"codex/gpt-6-luna"}},"revision":"rev1"}).to_string()),
+        "/api/manager" => Some(serde_json::json!({"enabled":true,"consent":{"provider":"copilot","version":1,"required":false,"accepted_at":1.0,"notice":""},
+            "fallback":{"model":"codex/gpt-6-luna","usable":false,"reason":"acknowledge the privacy notice",
+                "consent":{"provider":"codex","version":1,"required":true,"accepted_at":null,"notice":"Fallback turns send session text to OpenAI."}}}).to_string()),
+        _ => manager_docs_body(path, d),
+    }
+}
+
 /// Memory with a generous limit, but the server refuses the PUT with 400.
 fn manager_reject_body(path: &str, d: &Deleted) -> Option<String> {
     let path_only = path.split('?').next().unwrap_or(path);
@@ -4954,6 +4965,21 @@ fn manager_memory_editor_saves_with_cmd_s() {
     let r = run_client_at("manager-docs-ctrl-s", "1440x2000", Some("s1"), Some(&script), "4.6", fake_core(manager_docs_body));
     assert!(r.log.iter().any(|l| l.starts_with("MANAGER_DOC_BODY PUT ")), "Ctrl+S did not save: {:?}", r.log.iter().filter(|l| l.starts_with("MANAGER_DOC_BODY")).collect::<Vec<_>>());
     assert!(!r.keyed("manager-editor-input"), "the editor stayed open after Ctrl+S");
+}
+
+#[test]
+fn manager_fallback_model_row_and_consent_notice() {
+    let script = manager_script("");
+    let r = run_client_at("manager-fallback-consent-light", "1440x1000", Some("s1"), Some(&script), "3.0", fake_core(manager_fallback_body));
+    for key in ["manager.model", "manager.fallback_model", "manager.fallback_model-notice", "manager.fallback_model-accept"] {
+        assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
+    }
+    assert!(r.texts().iter().any(|t| t.contains("Fallback turns send session text to OpenAI.")), "notice missing: {:?}", r.texts());
+    let accept = manager_script(r#",{"t":2.4,"type":"tap","key":"manager.fallback_model-accept"}"#);
+    let r = run_client_at("manager-fallback-accept", "1440x1000", Some("s1"), Some(&accept), "3.6", fake_core(manager_fallback_body));
+    let body = r.log.iter().find_map(|l| l.strip_prefix("MANAGER_BODY /api/manager/consent ")).expect("consent POST body");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body, serde_json::json!({"accept":true,"provider":"codex","version":1}));
 }
 
 #[test]

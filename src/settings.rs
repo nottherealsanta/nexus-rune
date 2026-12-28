@@ -173,6 +173,7 @@ fn config_path(id: &str) -> Option<&'static str> {
         "manager.live_warm" => "manager.live_warm",
         "manager.effort" => "manager.effort",
         "manager.model" => "manager.model",
+        "manager.fallback_model" => "manager.fallback_model",
         "dictation.wake_acknowledgements" => "wake.acknowledgements",
         "dictation.tts_voice" => "speech.voice",
         _ => return None,
@@ -185,7 +186,7 @@ pub(crate) fn config_value<'a>(s: &'a State, path: &str) -> Option<&'a Value> {
 }
 
 pub fn init_text(s: &mut State) {
-    for id in ["context.title_models", "dictation.wake_acknowledgements", "manager.model", "manager.duplex_url", "browser.user_browser_path", "browser.user_browser_profile"] {
+    for id in ["context.title_models", "dictation.wake_acknowledgements", "manager.model", "manager.fallback_model", "manager.duplex_url", "browser.user_browser_path", "browser.user_browser_profile"] {
         let value = info(s, id);
         s.settings_text.entry(id.to_owned()).or_insert_with(|| rune::TextEdit::new(value));
     }
@@ -274,6 +275,7 @@ pub fn load(s: &mut State) {
     s.settings_text.clear();
     s.settings_text.insert("mcp.address".into(), rune::TextEdit::new(""));
     app::load_config(s);
+    app::load_manager(s);
     for (key, path) in [("provider", "/api/provider"), ("services", "/api/services"), ("voice", "/api/voice"), ("browser", "/api/browser"), ("info", "/api/info")] {
         net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| { if let Ok(v) = r { s.settings_data.insert(key, v); } });
     }
@@ -1280,7 +1282,7 @@ fn wired(id: &str) -> bool {
         | "agents.default_effort" | "manager.enabled" | "manager.mode" | "manager.duplex_url" | "manager.live_warm" | "manager.effort" | "keybindings.list" | "dictation.option_key" | "notifications.sound"
         | "dictation.wake" | "dictation.wake_nexus" | "dictation.wake_hey_nexus" | "dictation.wake_sensitivity" | "dictation.wake_acknowledgements"
         | "tools.search_status" | "tools.pwa" | "tools.pwa_status" | "dictation.stt_model" | "dictation.tts_model" | "dictation.tts_voice" | "dictation.tts_test" | "about.versions" | "about.daemon" | "about.inspector" | "about.onboarding"
-        | "context.title_models" | "manager.model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
+        | "context.title_models" | "manager.model" | "manager.fallback_model" | "manager.privacy" | "tools.search_start" | "browser.chromium" | "browser.status"
         | "browser.user_browser" | "browser.user_browser_path" | "browser.user_browser_profile" | "browser.download" | "browser.clear" | "dictation.stt_download" | "dictation.stt_remove" | "dictation.tts_download" | "dictation.tts_remove"
         | "manager.memory" | "manager.soul")
 }
@@ -1422,7 +1424,7 @@ fn info(s: &State, id: &str) -> String {
         }
         "about.daemon" => d("info").map(|v| format!("{} · pid {} · {}", v["url"].as_str().unwrap_or("?"), v["pid"], v["home"].as_str().unwrap_or("?")))
             .unwrap_or_else(|| "reading…".into()),
-        "context.title_models" | "dictation.wake_acknowledgements" | "manager.model" | "browser.user_browser_path" | "browser.user_browser_profile" => config_path(id).and_then(|p| config_value(s, p)).map(|v| match v {
+        "context.title_models" | "dictation.wake_acknowledgements" | "manager.model" | "manager.fallback_model" | "browser.user_browser_path" | "browser.user_browser_profile" => config_path(id).and_then(|p| config_value(s, p)).map(|v| match v {
             Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
             Value::String(x) => x.clone(),
             other => other.to_string(),
@@ -1917,7 +1919,7 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
                 move |s: &mut State, tx: &mut Tx| commands::run(s, &cmd, tx))
         }
         (_, "number") => stepper(s, id, t),
-        (_, "text") if matches!(id, "context.title_models" | "dictation.wake_acknowledgements" | "manager.model" | "manager.duplex_url" | "browser.user_browser_path" | "browser.user_browser_profile") => {
+        (_, "text") if matches!(id, "context.title_models" | "dictation.wake_acknowledgements" | "manager.model" | "manager.fallback_model" | "manager.duplex_url" | "browser.user_browser_path" | "browser.user_browser_profile") => {
             let Some(edit) = s.settings_text.get(id) else { return loading_status(s, t) };
             let field = text_row(edit, id, r["label"].as_str().unwrap_or_default(), s, t, field_kit);
             match crate::accounts::ref_account(s, &edit.text).filter(|_| id == "manager.model") {
@@ -1971,6 +1973,64 @@ fn control(s: &State, r: &Value, k: &Kit, t: &Tokens, popups: Option<&mut Vec<El
             }
         }
         _ => el(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum FallbackState {
+    Consent { provider: Value, version: Value, notice: String },
+    Unusable(String),
+}
+
+fn fallback_state(s: &State) -> Option<FallbackState> {
+    let fallback = s.manager.as_ref()?.get("fallback")?.as_object()?;
+    if let Some(consent) = fallback.get("consent").filter(|c| c.is_object())
+        && consent.get("required").and_then(Value::as_bool) == Some(true)
+    {
+        return Some(FallbackState::Consent {
+            provider: consent.get("provider").cloned().unwrap_or(Value::Null),
+            version: consent.get("version").cloned().unwrap_or(Value::Null),
+            notice: consent.get("notice").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        });
+    }
+    if fallback.get("usable").and_then(Value::as_bool) == Some(false) {
+        let reason = fallback.get("reason").and_then(Value::as_str).unwrap_or_default().trim();
+        if !reason.is_empty() { return Some(FallbackState::Unusable(reason.to_owned())); }
+    }
+    None
+}
+
+fn fallback_consent_body(state: &FallbackState) -> Option<Value> {
+    let FallbackState::Consent { provider, version, .. } = state else { return None };
+    let mut body = json!({"accept": true, "version": version});
+    if !provider.is_null() { body["provider"] = provider.clone(); }
+    Some(body)
+}
+
+fn accept_fallback_consent(s: &mut State) {
+    let Some(state) = fallback_state(s) else { return };
+    let Some(body) = fallback_consent_body(&state) else { return };
+    net::send(&s.handle, "POST", "/api/manager/consent", Some(body), |s: &mut State, r, _| match r {
+        Ok(_) => app::load_manager(s),
+        Err(e) => { s.notice = Some(e); s.model.bump(); }
+    });
+}
+
+fn fallback_extra(s: &State, t: &Tokens) -> Option<El> {
+    match fallback_state(s)? {
+        FallbackState::Consent { notice, .. } => Some(row().key("manager.fallback_model-notice").w_full().gap(12.0).center_y()
+            .child(text(notice).font(META).color(t.muted).wrap().grow(1.0).shrink().min_w(0.0))
+            .child(secondary_button("Accept".into(), "manager.fallback_model-accept".into(), t, accept_fallback_consent))),
+        FallbackState::Unusable(reason) => Some(text(reason).font(META).color(t.muted).wrap().key("manager.fallback_model-reason")),
+    }
+}
+
+fn fallback_row(s: &State, r: &Value, label: String, note: Option<String>, k: &Kit, t: &Tokens) -> El {
+    let id = r["id"].as_str().unwrap_or_default();
+    let row = settings_row(id, label, note, control(s, r, k, t, None), false, t);
+    match fallback_extra(s, t) {
+        Some(extra) => col().w_full().child(row).child(el().w_full().px(16.0).pb(12.0).child(extra)),
+        None => row,
     }
 }
 
@@ -2477,6 +2537,12 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                 card = crate::lsp_settings::rows(s, card, &mut first, k, t);
                 continue;
             }
+            if id == "manager.fallback_model" {
+                if !first { card = card.child(divider(t)); }
+                first = false;
+                card = card.child(fallback_row(s, r, r["label"].as_str().unwrap_or_default().to_owned(), note, k, t));
+                continue;
+            }
             let mut right = control(s, r, k, t, Some(&mut *popups));
             if !ok { right = col().gap(3.0).opacity(0.6).child(right)
                 .child(text("Not editable in the Rune client yet.").font(META).color(t.faint)); }
@@ -2539,6 +2605,12 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
                 let note = r["note"].as_str().map(str::to_owned);
                 if id == "tools.lsp_servers" {
                     card = crate::lsp_settings::rows(s, card, &mut first, k, t);
+                    continue;
+                }
+                if id == "manager.fallback_model" {
+                    if !first { card = card.child(divider(t)); }
+                    first = false;
+                    card = card.child(fallback_row(s, r, r["label"].as_str().unwrap_or_default().to_owned(), note, k, t));
                     continue;
                 }
                 let right = control(s, r, k, t, Some(&mut *popups));
@@ -3008,6 +3080,46 @@ mod tests {
         s.account_ui.models.insert("claude-2".into(), ("claude".into(), "Work".into()));
         s.settings_text.insert("agent.query".into(), rune::TextEdit::new("work"));
         assert_eq!(agent_pick_matches(&s, "models", "build"), ["claude-2/sonnet"]);
+    }
+
+    #[test]
+    fn manager_fallback_model_is_a_wired_rune_text_row_below_model() {
+        let rows = manifest()["settings"]["section"].as_array().unwrap().iter()
+            .find(|s| s["id"] == "manager").unwrap()["row"].as_array().unwrap();
+        let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+        let model = ids.iter().position(|id| *id == "manager.model").unwrap();
+        assert_eq!(ids.get(model + 1), Some(&"manager.fallback_model"));
+        let row = rows.iter().find(|r| r["id"] == "manager.fallback_model").unwrap();
+        assert_eq!(row["label"], "Fallback model");
+        assert_eq!(row["group"], "Manager");
+        assert_eq!(row["kind"], "text");
+        assert_eq!(row["scope"], "core");
+        assert_eq!(row["clients"], "rune");
+        assert_eq!(row["default"], "codex/gpt-6-luna");
+        assert_eq!(manifest_row("manager.model").unwrap()["note"], "Manager model written as provider/model.");
+        assert_eq!(config_path("manager.fallback_model"), Some("manager.fallback_model"));
+        assert!(wired("manager.fallback_model"));
+        assert_eq!(text_value("manager.fallback_model", " codex/gpt-6-luna "), json!("codex/gpt-6-luna"));
+        assert_eq!(text_value("manager.fallback_model", ""), json!(""));
+    }
+
+    #[test]
+    fn manager_fallback_consent_notice_and_unusable_reason_follow_the_manager_status() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        assert_eq!(fallback_state(&s), None, "a Core without the field is tolerated");
+        s.manager = Some(json!({"enabled": true}));
+        assert_eq!(fallback_state(&s), None);
+        s.manager = Some(json!({"fallback": {"model": "codex/gpt-6-luna", "usable": true, "reason": "", "consent": {"required": false}}}));
+        assert_eq!(fallback_state(&s), None);
+        s.manager = Some(json!({"fallback": {"model": "codex/gpt-6-luna", "usable": false, "reason": "not connected", "consent": {"required": false}}}));
+        assert_eq!(fallback_state(&s), Some(FallbackState::Unusable("not connected".into())));
+        s.manager = Some(json!({"fallback": {"model": "codex/gpt-6-luna", "usable": false, "reason": "acknowledge the notice",
+            "consent": {"provider": "codex", "version": 1, "required": true, "accepted_at": null, "notice": "Session text goes to OpenAI."}}}));
+        let state = fallback_state(&s).expect("the fallback consent notice");
+        assert_eq!(state, FallbackState::Consent { provider: json!("codex"), version: json!(1), notice: "Session text goes to OpenAI.".into() });
+        assert_eq!(fallback_consent_body(&state), Some(json!({"accept": true, "provider": "codex", "version": 1})));
+        assert_eq!(fallback_consent_body(&FallbackState::Unusable("x".into())), None);
     }
 
     #[test]

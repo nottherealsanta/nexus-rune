@@ -1796,7 +1796,7 @@ pub fn load_manager(s: &mut State) {
 /// A reply to a read sent before the call was last started or ended describes the old call: drop it.
 pub(crate) fn manager_loaded<E>(s: &mut State, epoch: u64, r: Result<Value, E>) {
     if epoch != s.manager_ui.start_epoch { return; }
-    if let Ok(v) = r { s.manager = Some(v); crate::manager::sync_status(s); }
+    if let Ok(v) = r { s.manager = Some(v); crate::manager::sync_status(s); s.model.bump(); }
 }
 
 pub fn load_config(s: &mut State) {
@@ -1828,7 +1828,12 @@ pub fn set_config(s: &mut State, path: &str, value: Value) {
 
 pub fn config_written(s: &mut State, r: Result<Value, String>) {
     match r {
-        Ok(v) => { s.config = Some(v); s.model.bump(); }
+        Ok(v) => {
+            let manager_changed = s.config.as_ref().and_then(|c| c.pointer("/values/manager")).cloned() != v.pointer("/values/manager").cloned();
+            s.config = Some(v);
+            if manager_changed { load_manager(s); }
+            s.model.bump();
+        }
         Err(e) => { s.notice = Some(e); load_config(s); }
     }
 }
