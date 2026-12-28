@@ -63,9 +63,9 @@ pub struct Voice {
     pub stt_size: u64,
     /// An in-flight speech model download, shown under the composer instead of the activity rule.
     pub download: Option<Download>,
-    /// Dictation's recording, installed by `start_capture` (native) or its permission answer (browser).
+    /// Dictation's recording, installed once the cue and microphone setup are done.
     pub recording: Option<Recorder>,
-    /// A capture request waiting for the browser's permission answer.
+    /// A capture request waiting for the cue or for browser permission.
     capture_pending: Option<CaptureTicket>,
     capture_seq: u64,
     /// Transcribing the last recording.
@@ -192,14 +192,8 @@ pub fn begin_dictation(s: &mut crate::app::State) {
 
 fn start_microphone(s: &mut crate::app::State) {
     s.voice.dictation = DictationPhase::Requesting;
-    match start_capture(s) {
-        Ok(Some(rec)) => {
-            s.voice.recording = Some(rec);
-            s.voice.dictation = DictationPhase::Idle;
-        }
-        Ok(None) => {}
-        Err(e) => { s.voice.dictation = DictationPhase::Idle; s.notice = Some(format!("Microphone: {e}")); }
-    }
+    let ticket = s.voice.begin_capture();
+    start_capture(s, ticket);
     s.model.bump();
 }
 
@@ -313,21 +307,49 @@ pub fn remove_model(s: &mut crate::app::State, target: &str, token: Option<u64>)
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 pub fn play_cue(cue: Cue) {
-    std::thread::spawn(move || {
-        let spec = rune_media_av::AudioOutputSpec::new(rune_media_av::SampleFormat::F32, 48_000, 1)
-            .buffer_duration(std::time::Duration::from_millis(500));
-        let Ok(output) = crate::open_audio_output(spec) else { return };
-        let mut samples = Vec::new();
-        for &hz in frequencies(cue) {
-            for i in 0..4800 {
-                let time = i as f32 / 48_000.0;
-                let gain = if time < 0.02 { 0.0001 * 1000.0_f32.powf(time / 0.02) }
-                    else if time < 0.09 { 0.1 * 0.001_f32.powf((time - 0.02) / 0.07) } else { 0.0 };
-                samples.push((time * hz * std::f32::consts::TAU).sin() * gain);
-            }
+    std::thread::spawn(move || play_native_cue(cue));
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+fn play_native_cue(cue: Cue) {
+    use std::time::Duration;
+    let spec = rune_media_av::AudioOutputSpec::new(rune_media_av::SampleFormat::F32, 48_000, 1)
+        .buffer_duration(Duration::from_millis(500));
+    let Ok(output) = crate::open_audio_output(spec) else { return };
+    let note_seconds = cue_note_seconds(cue) as f32;
+    let mut samples = Vec::new();
+    for &hz in frequencies(cue) {
+        for i in 0..(48_000.0 * note_seconds).round() as usize {
+            let time = i as f32 / 48_000.0;
+            let gain = if time < 0.02 { 0.0001 * 1000.0_f32.powf(time / 0.02) }
+                else if time < note_seconds - 0.01 { 0.1 * 0.001_f32.powf((time - 0.02) / (note_seconds - 0.03)) } else { 0.0 };
+            samples.push((time * hz * std::f32::consts::TAU).sin() * gain);
         }
-        if output.push_f32(&samples).is_ok() { output.play(); std::thread::sleep(std::time::Duration::from_millis((frequencies(cue).len() as u64 + 2) * 100)); }
-    });
+    }
+    if output.push_f32(&samples).is_err() { return; }
+    output.play();
+    if cue != Cue::DictationStart {
+        std::thread::sleep(Duration::from_millis((frequencies(cue).len() as u64 + 2) * 100));
+        return;
+    }
+    // `finish` drains device-buffered audio as well as the app's queue. Bound the
+    // wait so an interrupted or stalled output device can't block dictation.
+    drain_start_cue(&output);
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+fn drain_start_cue(output: &rune_media_av::AudioOutput) {
+    use std::time::{Duration, Instant};
+    output.finish();
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while output.is_playing() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn cue_note_seconds(cue: Cue) -> f64 {
+    if cue == Cue::DictationStart { 0.07 } else { 0.1 }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -335,25 +357,76 @@ pub fn play_cue(cue: Cue) {
     use wasm_bindgen::JsCast;
     let Ok(context) = web_sys::AudioContext::new() else { return };
     let _ = context.resume();
+    if let Some(last) = schedule_browser_cue(&context, cue) {
+        let close = wasm_bindgen::closure::Closure::once_into_js(move || { let _ = context.close(); });
+        last.set_onended(Some(close.unchecked_ref()));
+    } else {
+        let _ = context.close();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn schedule_browser_cue(context: &web_sys::AudioContext, cue: Cue) -> Option<web_sys::OscillatorNode> {
     let now = context.current_time();
+    let note_seconds = cue_note_seconds(cue);
+    let mut last = None;
     for (i, &frequency) in frequencies(cue).iter().enumerate() {
         let (Ok(osc), Ok(gain)) = (context.create_oscillator(), context.create_gain()) else { continue };
-        let start = now + i as f64 * 0.1;
+        let start = now + i as f64 * note_seconds;
         osc.frequency().set_value(frequency);
         let p = gain.gain();
         let _ = p.set_value_at_time(0.0001, start);
         let _ = p.exponential_ramp_to_value_at_time(0.1, start + 0.02);
-        let _ = p.exponential_ramp_to_value_at_time(0.0001, start + 0.09);
+        let _ = p.exponential_ramp_to_value_at_time(0.0001, start + note_seconds - 0.01);
         let _ = osc.connect_with_audio_node(&gain);
         let _ = gain.connect_with_audio_node(&context.destination());
-        let _ = osc.start_with_when(start);
-        let _ = osc.stop_with_when(start + 0.1);
-        if i + 1 == frequencies(cue).len() {
-            let ctx = context.clone();
-            let close = wasm_bindgen::closure::Closure::once_into_js(move || { let _ = ctx.close(); });
-            osc.set_onended(Some(close.unchecked_ref()));
+        if osc.start_with_when(start).is_err() || osc.stop_with_when(start + note_seconds).is_err() { continue; }
+        last = Some(osc);
+    }
+    last
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn play_browser_start_cue() {
+    use wasm_bindgen::JsValue;
+    use wasm_bindgen_futures::JsFuture;
+
+    // A suspended context may never resolve resume() or fire onended (autoplay policy).
+    async fn bounded(window: &web_sys::Window, done: &js_sys::Promise, ms: i32) -> bool {
+        let mut timer = None;
+        let timeout = js_sys::Promise::new(&mut |_, reject| {
+            timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(&reject, ms).ok();
+        });
+        let ok = timer.is_some() && JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(done, &timeout))).await.is_ok();
+        if let Some(timer) = timer { window.clear_timeout_with_handle(timer); }
+        ok
+    }
+
+    let Some(window) = web_sys::window() else { return };
+    let Ok(context) = web_sys::AudioContext::new() else { return };
+    if let Ok(resume) = context.resume() {
+        if bounded(&window, &resume, 40).await {
+            if let Some(last) = schedule_browser_cue(&context, Cue::DictationStart) {
+                let done = js_sys::Promise::new(&mut |resolve, _| last.set_onended(Some(&resolve)));
+                if bounded(&window, &done, 500).await {
+                    // onended tracks rendering; the device may still be playing buffered samples.
+                    let latency = |key: &str| js_sys::Reflect::get(&context, &JsValue::from_str(key))
+                        .ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let ms = ((latency("baseLatency") + latency("outputLatency")) * 1000.0).ceil() as i32;
+                    if ms > 0 {
+                        let tail = js_sys::Promise::new(&mut |resolve, reject| {
+                            if window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms.min(500)).is_err() {
+                                let _ = reject.call0(&JsValue::UNDEFINED);
+                            }
+                        });
+                        let _ = JsFuture::from(tail).await;
+                    }
+                }
+                last.set_onended(None);
+            }
         }
     }
+    if let Ok(close) = context.close() { let _ = bounded(&window, &close, 40).await; }
 }
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -919,15 +992,19 @@ impl Drop for Recorder {
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 pub fn start() -> Result<Recorder, String> {
-    start_with_limit(Some(MAX_SECONDS as usize * SAMPLE_RATE))
+    open_microphone(acquire_dictation_mic()?)
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
-fn start_with_limit(limit: Option<usize>) -> Result<Recorder, String> {
-    use std::sync::{Arc, Mutex};
+fn acquire_dictation_mic() -> Result<crate::mic::MicGuard, String> {
     if std::env::var_os("NEXUS_RUNE_DICTATION_TEST").is_some() { return Err("test microphone unavailable".into()); }
-    let mic = crate::mic::acquire(crate::mic::MicOwner::Dictation)?;
-    let samples = Arc::new(Mutex::new(CaptureSamples::new(48_000, limit)));
+    crate::mic::acquire(crate::mic::MicOwner::Dictation)
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+fn open_microphone(mic: crate::mic::MicGuard) -> Result<Recorder, String> {
+    use std::sync::{Arc, Mutex};
+    let samples = Arc::new(Mutex::new(CaptureSamples::new(48_000, Some(MAX_SECONDS as usize * SAMPLE_RATE))));
     let config = rune_media_av::AudioInputConfig::new(48_000, 1)
         .buffer_duration(std::time::Duration::from_millis(500))
         .on_samples(capture_sink(&samples));
@@ -935,25 +1012,35 @@ fn start_with_limit(limit: Option<usize>) -> Result<Recorder, String> {
     Ok(Recorder { _mic: Some(mic), _stream: Some(stream), samples, started: crate::fmt::now() })
 }
 
-/// Start dictation's capture. Native opens the microphone immediately; the browser asks for permission
-/// first and installs the recorder when the user answers (`Ok(None)` means "pending").
-pub fn start_capture(s: &mut crate::app::State) -> Result<Option<Recorder>, String> {
-    let ticket = s.voice.begin_capture();
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        let rec = start_with_limit(Some(MAX_SECONDS as usize * SAMPLE_RATE));
-        #[cfg(any(target_os = "ios", target_os = "android"))]
-        let rec = start();
-        let rec = rec.map_err(|e| { if s.voice.accepts(ticket) { s.voice.capture_pending = None; } e })?;
-        if !s.voice.accepts(ticket) { return Err("microphone request was superseded".into()); }
-        s.voice.capture_pending = None;
-        let at = s.draft.anchor.min(s.draft.focus);
-        crate::compose::dictation_started(s, at);
-        Ok(Some(rec))
-    }
-    #[cfg(target_arch = "wasm32")]
-    { start_browser(s, ticket); Ok(None) }
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+fn start_capture(s: &mut crate::app::State, ticket: CaptureTicket) {
+    let handle = s.handle.clone();
+    std::thread::spawn(move || {
+        let mic = acquire_dictation_mic();
+        if mic.is_ok() { play_native_cue(Cue::DictationStart); }
+        handle.update(move |s: &mut crate::app::State, tx: &mut rune::Tx| {
+            // Open only after the cue has drained and the UI confirms the ticket
+            // was not cancelled while the worker was playing it.
+            complete_capture(s, ticket, || mic.and_then(open_microphone));
+            tx.instant();
+        });
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn start_capture(s: &mut crate::app::State, ticket: CaptureTicket) {
+    let handle = s.handle.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        play_browser_start_cue().await;
+        handle.update(move |s: &mut crate::app::State, _: &mut rune::Tx| {
+            if s.voice.accepts(ticket) { start_browser(s, ticket); }
+        });
+    });
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn start_capture(s: &mut crate::app::State, ticket: CaptureTicket) {
+    complete_capture(s, ticket, start);
 }
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -965,23 +1052,19 @@ pub fn cancel_capture(s: &mut crate::app::State) {
     if s.voice.recording.take().is_some() { play_cue(Cue::DictationStop); }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn install_capture(s: &mut crate::app::State, ticket: CaptureTicket, rec: Recorder) -> bool {
-    if !s.voice.accepts(ticket) { return false; }
-    s.voice.capture_pending = None;
-    let at = s.draft.anchor.min(s.draft.focus);
-    crate::compose::dictation_started(s, at);
-    s.voice.recording = Some(rec);
-    s.voice.dictation = DictationPhase::Idle;
-    true
-}
-
-#[cfg(target_arch = "wasm32")]
-fn capture_failed(s: &mut crate::app::State, ticket: CaptureTicket, error: String) {
+fn complete_capture(s: &mut crate::app::State, ticket: CaptureTicket, capture: impl FnOnce() -> Result<Recorder, String>) {
     if !s.voice.accepts(ticket) { return; }
     s.voice.capture_pending = None;
     s.voice.dictation = DictationPhase::Idle;
-    s.notice = Some(format!("Microphone: {error}"));
+    match capture() {
+        Ok(rec) => {
+            let at = s.draft.anchor.min(s.draft.focus);
+            crate::compose::dictation_started(s, at);
+            s.voice.recording = Some(rec);
+        }
+        Err(error) => s.notice = Some(format!("Microphone: {error}")),
+    }
+    s.model.bump();
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1020,13 +1103,7 @@ fn start_browser(s: &mut crate::app::State, ticket: CaptureTicket) {
             Ok(Recorder { context, source, processor, stream, samples, started: crate::fmt::now() })
         }.await;
         handle.update(move |s: &mut crate::app::State, tx: &mut rune::Tx| {
-            match run {
-                Ok(rec) => {
-                    install_capture(s, ticket, rec);
-                }
-                Err(e) => capture_failed(s, ticket, e),
-            }
-            s.model.bump();
+            complete_capture(s, ticket, move || run);
             tx.instant();
         });
     });
@@ -1238,6 +1315,31 @@ mod tests {
 
         voice.capture_pending = None;
         assert!(!voice.accepts(second));
+    }
+
+    #[test]
+    fn cancelling_while_the_start_cue_plays_prevents_mic_open() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = crate::app::State::new(app.handle());
+        s.voice.dictation = DictationPhase::Requesting;
+        let ticket = s.voice.begin_capture();
+        assert!(crate::compose::cancel_dictation(&mut s));
+        complete_capture(&mut s, ticket, || panic!("cancelled capture opened the mic"));
+        assert_eq!(s.voice.dictation, DictationPhase::Idle);
+        assert!(s.voice.recording.is_none());
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+    #[test]
+    fn start_cue_waits_for_output_to_drain() {
+        let spec = rune_media_av::AudioOutputSpec::new(rune_media_av::SampleFormat::F32, 48_000, 1);
+        let output = rune_media_av::AudioOutput::open_silent(spec).unwrap();
+        let frames = (48_000.0 * cue_note_seconds(Cue::DictationStart)) as usize * frequencies(Cue::DictationStart).len();
+        assert_eq!(frames, 6_720, "the cue is 140 ms with no startup padding");
+        output.push_f32(&vec![0.0; frames]).unwrap();
+        output.play();
+        drain_start_cue(&output);
+        assert_eq!(output.heard_frames(), frames as u64);
     }
 
 

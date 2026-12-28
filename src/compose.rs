@@ -336,7 +336,6 @@ pub fn dictation_started(s: &mut State, anchor: usize) {
     fx.pacer = PreviewPacer::default();
     fx.pending_final = None;
     fx.final_seconds = 0.0;
-    crate::voice::play_cue(crate::voice::Cue::DictationStart);
 }
 
 /// The microphone stopped: send the final WAV once any partial request has finished.
@@ -590,6 +589,12 @@ fn typing_starts_dictation(s: &State, ev: &KeyEvent) -> bool {
 
 /// Discard this generation, including any final request already in flight.
 pub fn cancel_dictation(s: &mut State) -> bool {
+    if s.voice.dictation == crate::voice::DictationPhase::Requesting {
+        crate::voice::cancel_dictation(s);
+        s.voice.option_gesture.reset();
+        s.dictation_fx.reset();
+        return true;
+    }
     if !dictation_pending(s) && !s.dictation_fx.listening { return false; }
     crate::voice::cancel_capture(s);
     s.voice.busy = false;
