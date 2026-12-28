@@ -120,6 +120,8 @@ pub struct Session {
     pub last_user: f64,
     /// Start of the latest prompt-started turn (Core's `run_started_at`); absent on older Core.
     pub run_started: Option<f64>,
+    /// Jobs still running in the session and its descendants (Core's `running_shells`).
+    pub running_shells: u64,
     pub directory: String,
     pub created: f64,
     /// The tool call in the parent that started this session (`session` or `fork`).
@@ -534,6 +536,7 @@ pub fn session_of(v: &Value) -> Session {
         updated: f(v, "updated"),
         last_user: f(v, "last_user_message_at"),
         run_started: v.get("run_started_at").and_then(Value::as_f64),
+        running_shells: v.get("running_shells").and_then(Value::as_u64).unwrap_or(0),
         directory: s(v, "directory"),
         created: f(v, "created"),
         parent_call_id: s(v, "parent_call_id"),
@@ -1282,6 +1285,19 @@ mod tests {
             assert!(v.live_error.is_none());
             assert!(v.retries.is_empty());
         }
+    }
+
+    #[test]
+    fn running_shells_is_parsed_and_defaults_to_zero_when_missing() {
+        assert_eq!(session_of(&json!({"id":"s1", "running_shells":2})).running_shells, 2);
+        assert_eq!(session_of(&json!({"id":"s1"})).running_shells, 0);
+        let mut m = Model::default();
+        m.apply(&json!({"type":"session.created", "data":{"id":"s1", "running_shells":3}}));
+        assert_eq!(m.sessions["s1"].running_shells, 3);
+        m.apply(&json!({"type":"session.updated", "data":{"id":"s1", "running_shells":1, "revision":2}}));
+        assert_eq!(m.sessions["s1"].running_shells, 1);
+        m.apply(&json!({"type":"session.updated", "data":{"id":"s1", "revision":3}}));
+        assert_eq!(m.sessions["s1"].running_shells, 0);
     }
 
     #[test]

@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use rune::{Curve, Easing, Effect, El, Icon, KeyEvent, ScrollSpec, TextStyle, Transition, Tx, col, el, icon, memo, row, row_reverse, text};
+use rune::{Curve, Cycle, DotCycle, DotCycleDot, Easing, Effect, El, Icon, KeyEvent, ScrollSpec, TextStyle, Transition, Tx, col, el, icon, memo, row, row_reverse, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, Placement, Popover, ScrollBar, Spinner, TextArea};
 use serde_json::Value;
 
@@ -1071,6 +1071,59 @@ mod sidebar_date_group_tests {
     }
 }
 
+/// The second line's idle shell mark: four dots under the status slot, pulsing slowly.
+const SHELL_MARK_SIDE: f32 = 14.0;
+const SHELL_MARK_X: f32 = 1.0;
+const SHELL_MARK_Y: f32 = 3.0;
+const SHELL_DOT_SIZE: f32 = 2.5;
+const SHELL_DOT_GAP: f32 = 2.0;
+const SHELL_PULSE_PERIOD: f32 = 2.4;
+const SHELL_PULSE_FPS: f32 = 8.0;
+const SHELL_PULSE_STILL: f32 = 0.8;
+const SHELL_PULSE_LOW: f32 = 0.45;
+const SHELL_PULSE_HIGH: f32 = 0.90;
+
+fn shell_dots() -> &'static [DotCycleDot] {
+    static DOTS: std::sync::LazyLock<&'static [DotCycleDot]> = std::sync::LazyLock::new(|| {
+        let stops: &'static [(f32, f32)] = Box::leak((0..=24).map(|k| {
+            let u = k as f32 / 24.0;
+            (u, SHELL_PULSE_LOW + (SHELL_PULSE_HIGH - SHELL_PULSE_LOW) * (1.0 - (u * std::f32::consts::TAU).cos()) / 2.0)
+        }).collect::<Vec<_>>().into_boxed_slice());
+        let start = (SHELL_MARK_SIDE - (2.0 * SHELL_DOT_SIZE + SHELL_DOT_GAP)) / 2.0;
+        let pitch = SHELL_DOT_SIZE + SHELL_DOT_GAP;
+        let phases = [0.0, 0.05, 0.10, 0.15];
+        let mut dots = Vec::with_capacity(4);
+        for (i, phase) in phases.into_iter().enumerate() {
+            let (row, col) = (i / 2, i % 2);
+            dots.push(DotCycleDot {
+                x: start + col as f32 * pitch,
+                y: start + row as f32 * pitch,
+                size: SHELL_DOT_SIZE,
+                radius: SHELL_DOT_SIZE / 2.0,
+                still: SHELL_PULSE_STILL,
+                cycle: Some(Cycle { period: SHELL_PULSE_PERIOD, phase, stops, still: SHELL_PULSE_STILL, fps: SHELL_PULSE_FPS }),
+            });
+        }
+        Box::leak(dots.into_boxed_slice())
+    });
+    *DOTS
+}
+
+/// The idle shell mark appears only on a quiet row; a busy row already has its spinner.
+pub(crate) fn show_running_shells(running_shells: u64, busy: bool) -> bool {
+    running_shells > 0 && !busy
+}
+
+pub(crate) fn running_shells_label(running_shells: u64) -> String {
+    if running_shells == 1 { "shell running".into() } else { format!("{running_shells} shells running") }
+}
+
+fn running_shells_mark(id: &str, t: &Tokens) -> El {
+    el().key(format!("row-running-shells-{id}")).absolute(SHELL_MARK_X, SHELL_MARK_Y)
+        .size(SHELL_MARK_SIDE, SHELL_MARK_SIDE).a11y_hidden()
+        .dot_cycle(DotCycle { view: SHELL_MARK_SIDE, color: t.accent, fps: SHELL_PULSE_FPS, dots: shell_dots(), essential: false })
+}
+
 fn status_slot(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     let m = &s.model;
     // The TUI's row mark precedence (waiting, running, error, unread), in the same interface tokens.
@@ -1087,6 +1140,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     let focused = s.session_list_focused && s.focused_session_row.as_deref().map_or(selected, |id| id == ses.id);
     let detail_color = if focused { t.accent } else { t.muted };
     let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
+    let show_shells = show_running_shells(ses.running_shells, m.busy(&ses.id));
     let mut line2 = row().w_full().h(20.0).pl(24.0).gap(4.0).center_y();
     if let Some((label, linked)) = s.row_checkout(&ses.project_id, &ses.directory) {
         if linked { line2 = line2.child(glyph(&ic::WORKTREE, 12.0, detail_color).key(format!("row-worktree-{}", ses.id))); }
@@ -1101,6 +1155,9 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     let kids = m.children_of(&ses.id).len();
     if kids > 0 {
         line2 = line2.child(text(format!(" · {kids}")).font(META).color(detail_color)).child(glyph(&ic::SESSION, 12.0, detail_color));
+    }
+    if show_shells {
+        line2 = line2.child(running_shells_mark(&ses.id, t));
     }
     let id = ses.id.clone();
     let state = if m.attention(&ses.id) { "needs your input" } else if m.is_failed(&ses.id) { "failed" }
@@ -1125,7 +1182,8 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             let at = tx.press_point().map_or((0.0, 0.0), |p| (p.window_x, p.window_y));
             crate::row_menu::open_session(s, actions_id.clone(), at);
         });
-    let mut r = col().key(ses.id.clone()).w_full().min_h(m::HEIGHT_TOUCH).px(m::SPACE_3).py(m::SPACE_1).radius(m::RADIUS_CONTROL).role("button").focusable(true).no_focus_ring().label(format!("{title}, {state}")).focus_selected(selected).hover_group()
+    let label = if show_shells { format!("{title}, {state}, {}", running_shells_label(ses.running_shells)) } else { format!("{title}, {state}") };
+    let mut r = col().key(ses.id.clone()).w_full().min_h(m::HEIGHT_TOUCH).px(m::SPACE_3).py(m::SPACE_1).radius(m::RADIUS_CONTROL).role("button").focusable(true).no_focus_ring().label(label).focus_selected(selected).hover_group()
         .child(row().w_full().h(20.0).gap(8.0).center_y()
             .child(el().w(16.0).center().child(status_slot(s, &ses.id, k, t)))
             .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if focused { t.accent } else if selected { t.highlight } else { t.text })
@@ -1148,6 +1206,71 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
     if selected { r = r.fill(t.sidebar_selected).radius(0.0); } else { r = r.hover_fill(t.hover); }
     r
+}
+
+#[cfg(test)]
+mod running_shell_tests {
+    use super::*;
+
+    #[test]
+    fn shell_mark_shows_only_when_idle_with_running_shells() {
+        assert!(show_running_shells(1, false));
+        assert!(show_running_shells(2, false));
+        assert!(!show_running_shells(2, true));
+        assert!(!show_running_shells(0, false));
+        assert_eq!(running_shells_label(1), "shell running");
+        assert_eq!(running_shells_label(3), "3 shells running");
+    }
+
+    #[test]
+    fn shell_mark_pulses_four_round_out_of_phase_dots_between_45_and_90_percent() {
+        let dots = shell_dots();
+        assert_eq!(dots.len(), 4);
+        let mut phases = Vec::new();
+        for dot in dots {
+            assert_eq!(dot.size, 2.5);
+            assert_eq!(dot.radius, 1.25);
+            assert_eq!(dot.still, 0.8);
+            let cycle = dot.cycle.expect("pulsing");
+            assert_eq!(cycle.period, 2.4);
+            assert_eq!(cycle.fps, 8.0);
+            assert_eq!(cycle.still, 0.8);
+            let mut low = f32::INFINITY;
+            let mut high = f32::NEG_INFINITY;
+            for k in 0..=240 {
+                let a = cycle.sample(f64::from(k) / 100.0);
+                low = low.min(a);
+                high = high.max(a);
+            }
+            assert!((low - 0.45).abs() < 0.01, "low {low}");
+            assert!((high - 0.90).abs() < 0.01, "high {high}");
+            phases.push(cycle.phase);
+        }
+        phases.sort_by(f32::total_cmp);
+        assert!(phases[0] < phases[3], "dots are slightly out of phase: {phases:?}");
+        let spec = DotCycle { view: SHELL_MARK_SIDE, color: crate::theme::tokens(false).accent, fps: SHELL_PULSE_FPS, dots, essential: false };
+        assert!(spec.held(true), "reduced motion holds the dots still");
+        assert!(!spec.held(false));
+    }
+
+    fn mark_view(state: &(bool, bool), cx: &mut rune::Cx<(bool, bool)>) -> El {
+        cx.reduced_motion(state.1);
+        if state.0 { running_shells_mark("s", crate::theme::tokens(false)) } else { el().size(20.0, 20.0) }
+    }
+
+    fn mark_runtime(show: bool, reduced: bool) -> rune::Runtime<(bool, bool)> {
+        let mut rt = rune::Runtime::new((show, reduced), mark_view, (100.0, 100.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn shell_mark_is_static_with_reduced_motion_and_schedules_nothing_when_hidden() {
+        assert!(mark_runtime(true, false).wake_deadline().is_some(), "a visible pulsing mark schedules its low-rate wake");
+        assert!(mark_runtime(false, false).wake_deadline().is_none(), "no mark, no wake");
+        assert!(mark_runtime(true, true).wake_deadline().is_none(), "reduced motion holds the mark and schedules nothing");
+        assert!(mark_runtime(false, true).wake_deadline().is_none());
+    }
 }
 
 // ------------------------------------------------------------------------------------------- centre
