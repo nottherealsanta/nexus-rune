@@ -1840,7 +1840,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                         if m.users.get(&user_key).is_some_and(|&(py, ph)| (py - y).abs() < 0.5 && (ph - h).abs() < 0.5) { tx.live_only(); return; }
                         m.users.insert(user_key.clone(), (y, h));
                         // The anchored row also determines the spacer; other rows need only live rail updates.
-                        if !first { tx.live_only(); }
+                        if !first || s.prompt_anchors.get(&session_id).is_some_and(|a| a.suspended) { tx.live_only(); }
                     });
                 }
                 // 16 px separate the answer from the request or the work above it; work rows sit 8 px apart.
@@ -1916,11 +1916,40 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                     }
                     if m.users.get(&user_key).is_some_and(|&(py, ph)| (py - y).abs() < 0.5 && (ph - h).abs() < 0.5) { tx.live_only(); return; }
                     m.users.insert(user_key.clone(), (y, h));
-                    if !anchor { tx.live_only(); }
+                    if !anchor || s.prompt_anchors.get(&session_id).is_some_and(|a| a.suspended) { tx.live_only(); }
                 });
                 c = c.child(pending_el);
             }
-            if first_prompt { c = c.child(el().key("first-message-spacer").w_full().h(first_spacer)); }
+            if first_prompt {
+                let mut spacer_el = el().key("first-message-spacer").w_full().h(first_spacer);
+                if let Some(key) = anchor_key.clone() {
+                    let rail_scope = scroll_key.clone();
+                    let session_id = v.session_id.clone();
+                    spacer_el = spacer_el.on_layout_tx(move |s: &mut State, _: [f32; 4], tx: &mut Tx| {
+                        let suspended = s.prompt_anchors.get(&session_id).is_some_and(|a| a.suspended);
+                        if !suspended || !s.first_prompt_sessions.contains(&session_id) {
+                            tx.live_only();
+                            return;
+                        }
+                        let Some(m) = s.rail.get(&rail_scope) else { tx.live_only(); return; };
+                        let Some(&(row_y, _)) = m.users.get(&key) else { tx.live_only(); return; };
+                        let base_spacer = m.view_h - FIRST_MESSAGE_GAP - (m.content_y + m.content_h - m.first_spacer - row_y);
+                        if base_spacer > 0.0 { tx.live_only(); return; }
+                        // The reply outgrew the viewport while suspended: drop the anchor and
+                        // spacer. At the end, follow the bottom; scrolled away, keep the offset.
+                        let at_end = s.timeline_scrolls.borrow().sessions.get(&session_id).is_some_and(|p| p.follow);
+                        s.first_prompt_sessions.remove(&session_id);
+                        s.prompt_anchors.remove(&session_id);
+                        if let Some(m) = s.rail.get_mut(&rail_scope) {
+                            m.first_hold = None;
+                            m.first_animation = None;
+                            m.first_motion = None;
+                            m.first_follow = at_end;
+                        }
+                    });
+                }
+                c = c.child(spacer_el);
+            }
             c
         }
     };
@@ -2048,24 +2077,9 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                         m.first_animation = None;
                         m.first_motion = None;
                         released = true;
-                    } else if suspended && anchored {
-                        let natural = h - first_spacer;
-                        if let Some(anchor) = s.prompt_anchors.get(sid).and_then(|a| a.hold)
-                            && natural > anchor + m.view_h + 0.5
-                        {
-                            // The reply outgrew the viewport while suspended: drop the anchor and
-                            // spacer. At the end, follow the bottom; scrolled away, keep the offset.
-                            let at_end = s.timeline_scrolls.borrow().sessions.get(sid).is_some_and(|p| p.follow);
-                            s.first_prompt_sessions.remove(sid);
-                            s.prompt_anchors.remove(sid);
-                            m.first_hold = None;
-                            m.first_animation = None;
-                            m.first_motion = None;
-                            m.first_follow = at_end;
-                            released = true;
-                        }
                     } else if !holding
                         && anchored
+                        && !suspended
                         && s.prompt_anchors.get(sid).is_some_and(|a| a.eased)
                         && first_spacer > 0.0
                     {
@@ -5975,10 +5989,14 @@ mod first_prompt_scroll_tests {
     }
 
     fn assert_first_message_at_top(rt: &rune::Runtime<State>) {
+        assert_anchor_at_top(rt, "u1");
+    }
+
+    fn assert_anchor_at_top(rt: &rune::Runtime<State>, key: &str) {
         let view = timeline_e(rt).rect;
         let m = &rt.state.rail["timeline"];
-        let (y, h) = m.users["u1"];
-        assert!((y - (view[1] + FIRST_MESSAGE_GAP)).abs() < 1.5, "first message at {y}, viewport top {}: {:?}", view[1], m);
+        let (y, h) = m.users[key];
+        assert!((y - (view[1] + FIRST_MESSAGE_GAP)).abs() < 1.5, "anchor {key} at {y}, viewport top {}: {:?}", view[1], m);
         assert!(h > 0.0);
     }
 
@@ -6416,6 +6434,146 @@ mod first_prompt_scroll_tests {
             rt.frame(0.05);
         }
         for _ in 0..4 { rt.frame(0.05); }
+    }
+
+    fn state_with_earlier_tool() -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 800.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({"sessions": [{"id": "s"}]}));
+        state.model.select(Some("s".into()));
+        state.model.apply_history("s", &json!({
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "parts": [{"type": "text", "text": "first message"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "parts": [
+                    {"type": "tool_call", "id": "c1", "name": "bash", "arguments": "{\"command\":\"ls\"}"}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "parts": [
+                    {"type": "tool_result", "call_id": "c1", "output": "older output line\n".repeat(400)}
+                ]},
+                {"id": "a2", "seq": 4, "role": "assistant", "parts": [{"type": "text", "text": "Earlier answer."}]}
+            ],
+            "turns": []
+        }));
+        state.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+        state.layout.focused_mut().active = Some(0);
+        state.conn = Conn::Live;
+        state
+    }
+
+    fn start_state(state: State) -> rune::Runtime<State> {
+        let mut rt = rune::Runtime::new(state, view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.1);
+        rt
+    }
+
+    #[test]
+    fn a_suspended_later_anchor_survives_older_messages_prepended_above() {
+        let mut rt = start_existing(false);
+        send_second(&mut rt);
+        settle_anchor(&mut rt);
+        let key = rt.state.prompt_anchors["s"].key.clone();
+        assert_anchor_at_top(&rt, &key);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        let scrolled = rt.state.rail["timeline"].offset();
+        assert!(scrolled < held - 1.0, "reader scrolled up: {scrolled} vs {held}");
+        assert!(rt.state.prompt_anchors["s"].suspended);
+
+        rt.update(|s, _| {
+            let messages: Vec<_> = (0..40).map(|i| json!({
+                "id": format!("old{i}"), "seq": -(i as i64 + 1),
+                "role": if i % 2 == 0 { "user" } else { "assistant" },
+                "parts": [{"type": "text", "text": format!("older message {i}\n{}", "older line\n".repeat(3))}]
+            })).collect();
+            s.model.prepend_history("s", &json!({"messages": messages, "turns": [], "more": false}));
+            s.model.bump();
+        });
+        for _ in 0..10 { rt.frame(0.05); }
+        assert!(rt.state.first_prompt_sessions.contains("s"), "anchor survives older history above it");
+        assert!(rt.state.prompt_anchors["s"].suspended, "still suspended");
+        assert!(spacer(&rt).is_some(), "spacer stays mounted");
+        assert!((rt.state.rail["timeline"].offset() - scrolled).abs() < 1.0, "reader stays put");
+
+        wheel_by(&mut rt, -100000.0);
+        for _ in 0..10 { rt.frame(0.05); }
+        assert_anchor_at_top(&rt, &key);
+        settle_scroll(&mut rt);
+        assert!(rt.state.rail["timeline"].first_hold.is_some(), "hold re-armed after settle");
+        assert!(!rt.state.prompt_anchors["s"].suspended, "suspension cleared");
+        assert_anchor_at_top(&rt, &key);
+    }
+
+    #[test]
+    fn a_suspended_later_anchor_survives_an_earlier_row_growing_above_it() {
+        let mut rt = start_state(state_with_earlier_tool());
+        send_second(&mut rt);
+        settle_anchor(&mut rt);
+        let key = rt.state.prompt_anchors["s"].key.clone();
+        assert_anchor_at_top(&rt, &key);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        let scrolled = rt.state.rail["timeline"].offset();
+        assert!(scrolled < held - 1.0, "reader scrolled up: {scrolled} vs {held}");
+        assert!(rt.state.prompt_anchors["s"].suspended);
+
+        rt.update(|s, _| {
+            s.toggle("group:tool:c1");
+            s.open_tools.insert("tool:c1".into());
+            s.toggled.insert("tool:c1:all".into());
+        });
+        let mut clocks = 10.0;
+        for _ in 0..60 {
+            step(&mut rt, clocks);
+            clocks += 0.02;
+        }
+        let m = &rt.state.rail["timeline"];
+        assert!(m.content_h > rt.state.rail["timeline"].view_h * 2.0, "an earlier row grew by more than a viewport: {m:?}");
+        assert!(rt.state.first_prompt_sessions.contains("s"), "anchor survives an earlier row growing");
+        assert!(rt.state.prompt_anchors["s"].suspended, "still suspended");
+        assert!(spacer(&rt).is_some(), "spacer stays mounted");
+        assert!((m.offset() - scrolled).abs() < 1.0, "reader stays put");
+
+        wheel_by(&mut rt, -100000.0);
+        for _ in 0..10 { rt.frame(0.05); }
+        assert_anchor_at_top(&rt, &key);
+        settle_scroll(&mut rt);
+        assert!(rt.state.rail["timeline"].first_hold.is_some(), "hold re-armed after settle");
+        assert!(!rt.state.prompt_anchors["s"].suspended, "suspension cleared");
+        assert_anchor_at_top(&rt, &key);
+    }
+
+    #[test]
+    fn end_and_page_down_return_to_the_anchor_after_a_hand_scroll() {
+        let mut rt = start();
+        open_first_prompt(&mut rt);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
+        rt.update(|_, tx| tx.focus("timeline", false));
+        rt.frame(0.05);
+
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        assert!(rt.state.prompt_anchors["s"].suspended);
+        rt.key(KeyEvent { key: rune::Key::PageDown, mods: rune::Mods::default() });
+        for _ in 0..6 { rt.frame(0.05); }
+        assert!((rt.state.rail["timeline"].offset() - held).abs() < 1.0, "PageDown returns to the anchor: {} vs {held}", rt.state.rail["timeline"].offset());
+        assert_first_message_at_top(&rt);
+        settle_scroll(&mut rt);
+        assert!(rt.state.rail["timeline"].first_hold.is_some(), "hold re-armed after PageDown");
+        assert!(!rt.state.prompt_anchors["s"].suspended);
+
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        assert!(rt.state.prompt_anchors["s"].suspended);
+        rt.key(KeyEvent { key: rune::Key::End, mods: rune::Mods::default() });
+        for _ in 0..6 { rt.frame(0.05); }
+        assert!((rt.state.rail["timeline"].offset() - held).abs() < 1.0, "End returns to the anchor: {} vs {held}", rt.state.rail["timeline"].offset());
+        assert_first_message_at_top(&rt);
+        settle_scroll(&mut rt);
+        assert!(rt.state.rail["timeline"].first_hold.is_some(), "hold re-armed after End");
+        assert!(!rt.state.prompt_anchors["s"].suspended);
     }
 
     #[test]
